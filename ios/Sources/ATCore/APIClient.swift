@@ -179,11 +179,19 @@ public final class APIClient: @unchecked Sendable {
     }
 
     public func download(_ s: AccountSession, mxc: String) async throws -> Data {
+        try await media(s,mxc:mxc,operation:"download")
+    }
+
+    public func thumbnail(_ s: AccountSession, mxc: String) async throws -> Data {
+        try await media(s,mxc:mxc,operation:"thumbnail",query:["width":"400","height":"320","method":"scale"])
+    }
+
+    private func media(_ s: AccountSession, mxc: String, operation: String, query: [String:String] = [:]) async throws -> Data {
         guard mxc.hasPrefix("mxc://") else { throw APIError.invalidAddress }
         let parts = mxc.dropFirst(6).split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard parts.count == 2 else { throw APIError.invalidAddress }
-        do { return try await bytes(s, path: ["client","v1","media","download"] + parts, matrix: true) }
-        catch APIError.http(404, _) { return try await bytes(s, path: ["media","v3","download"] + parts, matrix: true) }
+        do { return try await bytes(s, path: ["client","v1","media",operation] + parts, query:query, matrix:true) }
+        catch APIError.http(404, _) { return try await bytes(s, path: ["media","v3",operation] + parts, query:query, matrix:true) }
     }
 
     public func logout(_ s: AccountSession) async throws {

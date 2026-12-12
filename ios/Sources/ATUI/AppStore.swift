@@ -39,12 +39,14 @@ public final class AppStore {
     private var releases: [String: QueueRelease] = [:]
     private var submittedApprovals: Set<String> = []
     private(set) var sendingDecision: String?
+    @ObservationIgnored let thumbnails = NSCache<NSString, NSData>()
     @ObservationIgnored let avatarImages = NSCache<NSString, NSData>()
     @ObservationIgnored let api = APIClient()
     @ObservationIgnored private let vault = SessionVault()
     @ObservationIgnored private var refreshing = false
 
     public init() {
+        thumbnails.totalCostLimit = 12 * 1024 * 1024
         avatarImages.totalCostLimit = 8 * 1024 * 1024
         do { session = try vault.load() }
         catch { self.error = error.localizedDescription }
@@ -166,6 +168,7 @@ public final class AppStore {
     private func reset() {
         fileFolders = [:]; fileTeam = ""; boardSearch = ""; project = ""; byProject = false; reversed = false
         avatarImages.removeAllObjects()
+        thumbnails.removeAllObjects()
         session = nil
         profile = nil
         matrix = MatrixState()

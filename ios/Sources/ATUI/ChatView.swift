@@ -302,7 +302,11 @@ struct ChatView: View {
             }
             if let file = draft.attachment {
                 HStack {
-                    Label(file.name, systemImage: "paperclip").lineLimit(1)
+                    if file.mime.hasPrefix("image/") {
+                        ImageThumbnail(source:.draft(file)).frame(width:38,height:38)
+                    }
+                    Text(file.name).lineLimit(1).truncationMode(.middle)
+                    Text((file.name as NSString).pathExtension.uppercased()).font(.meta).foregroundStyle(Color.muted)
                     Text(ByteCountFormatter.string(fromByteCount: Int64(file.data.count), countStyle: .file)).font(.meta)
                     Spacer()
                     if uploading { ProgressView("上传中") }
@@ -553,7 +557,7 @@ private struct MessageBubble: View {
                     }
                 }
                 let references = TeamFile.references(message.content[TeamFile.contentKey], teams:store.teams)
-                let displayText = TeamFile.displayBody(message.body, references:references)
+                let displayText = TeamFile.displayBody(message.captionOrText, references:references)
                 let agent = store.allAssistants.contains { $0.matrixUserID == message.sender }
                 if let process {
                     ProcessView(process: process)
@@ -567,7 +571,7 @@ private struct MessageBubble: View {
                     MessageText(text: displayText, mine: mine)
                 }
                 ForEach(Array(references.enumerated()),id:\.offset) { _, file in FileRow(store:store,item:.team(file)) }
-                if let file = message.attachment { FileRow(store: store, file: file) }
+                if let file = message.attachment { FileRow(store:store,file:file,imageURI:message.imageURI) }
                 if agent, let approval = Approval(message: message, roomID: roomID) {
                     TimelineView(.explicit(decisionDates(approval.expiresAt))) { _ in
                         ApprovalActions(store: store, approval: approval, status: store.status(approval))

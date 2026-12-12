@@ -75,3 +75,7 @@ Dashboard src/app/api/agentteams/avatars/[kind]/[name]/route.ts 的 GET 依赖 r
 
 Dashboard 89eda67 的 task-event-timeline.tsx 按时间倒序合并主任务及子任务，相同时主任务优先，其余按节点 ID、序号排列。iOS 新增 TaskEvent，按同一 team 读取 /api/v1/tasks/{taskId}/meta，使用有效 history.ts、seq、actor、action、from、to、note，缺创建或完成记录且存在对应时间时才补边界。保留已读取的事件，节点单独失败可重试。src/lib/task-status.ts 中的 waiting、running、active、success、done、error 作为已有 TaskStage 的附加输入别名，不变更枚举成员。概览结果映射来自 task-detail-sheet.tsx 的 OUTCOME_LABEL。
 TaskSnapshot.originEventId 与任务索引 source_room_id 共同定位来源。先通过 Matrix 原始事件核对同一房间内的发起文字，再对照屏幕高亮。未引入新 API 或修改服务端。
+
+## F30 图片与配文
+
+Dashboard useFileUpload.ts 的 fileMessage 允许只用 body 存文件名，matrix/rooms/[roomId]/send/route.ts 支持群组媒体补充。本机 group_control 实际事件带 action=steer、msgtype=m.image、filename、info、url 和不同的 body。ChatMessage 新增只读 captionOrText 和 imageURI，原始 body 保留。APIClient.thumbnail 沿用下载的 Matrix 鉴权和 404 回退，client/v1/media/thumbnail 与 media/v3/thumbnail 在本机均返回 PNG 200。仅对 mxc 资源请求 400×320 的 scale 缩略图。图像解码、会话级缓存属于 ATUI。

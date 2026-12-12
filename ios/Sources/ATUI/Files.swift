@@ -9,25 +9,38 @@ import WebKit
 struct FileRow: View {
     let store: AppStore
     let file: BrowserFile
-    init(store: AppStore, file: WorkspaceFile) { self.store = store; self.file = .workspace(file) }
+    private var imageURI: String?
+    init(store: AppStore, file: WorkspaceFile, imageURI: String? = nil) {
+        self.store = store; self.file = .workspace(file); self.imageURI = imageURI
+    }
     init(store: AppStore, item: BrowserFile) { self.store = store; file = item }
     @State private var preview = false
     var body: some View {
         Button { preview = true } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "doc.text").frame(width: 26)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(file.displayName).lineLimit(2).truncationMode(.middle).multilineTextAlignment(.leading)
-                    HStack {
-                        if case let .team(entry) = file { Text(entry.team).lineLimit(1) }
-                        Text((file.name as NSString).pathExtension.uppercased())
-                        if let size = file.size { Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)) }
-                    }.foregroundStyle(Color.muted).font(.meta)
-                }
-                Spacer()
-                Image(systemName: "chevron.right").font(.meta)
-            }.frame(minHeight: 44).padding(.horizontal, 8).background(Color.canvas, in: RoundedRectangle(cornerRadius: 8))
+            if let imageURI {
+                VStack(alignment:.leading,spacing:4) {
+                    ImageThumbnail(source:.matrix(store,imageURI)).frame(width:174,height:138)
+                        .background(Color.canvas,in:RoundedRectangle(cornerRadius:10))
+                    Text(file.name).font(.meta).lineLimit(1).truncationMode(.middle).frame(maxWidth:174)
+                }.accessibilityElement(children:.combine).accessibilityLabel("查看原图 " + file.name)
+            } else { metadata }
         }.buttonStyle(.plain).sheet(isPresented: $preview) { FilePreview(store: store, file: file) }
+    }
+
+    private var metadata: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "doc.text").frame(width: 26)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(file.displayName).lineLimit(2).truncationMode(.middle).multilineTextAlignment(.leading)
+                HStack {
+                    if case let .team(entry) = file { Text(entry.team).lineLimit(1) }
+                    Text((file.name as NSString).pathExtension.uppercased())
+                    if let size = file.size { Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)) }
+                }.foregroundStyle(Color.muted).font(.meta)
+            }
+            Spacer()
+            Image(systemName: "chevron.right").font(.meta)
+        }.frame(minHeight: 44).padding(.horizontal, 8).background(Color.canvas, in: RoundedRectangle(cornerRadius: 8))
     }
 }
 

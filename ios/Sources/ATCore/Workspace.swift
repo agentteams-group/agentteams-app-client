@@ -114,6 +114,16 @@ extension APIClient {
 }
 
 extension ChatMessage {
+    public var captionOrText: String {
+        guard let file = attachment else { return body }
+        return file.name == body ? "" : body
+    }
+
+    public var imageURI: String? {
+        guard content["msgtype"] == .string("m.image"), case let .matrix(uri) = attachment?.source else { return nil }
+        return uri
+    }
+
     public var attachment: WorkspaceFile? {
         guard let url = content["url"]?.string, url.hasPrefix("mxc://") else { return nil }
         let file = content["org.agentteams.task_artifact"]?.object

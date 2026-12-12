@@ -6,6 +6,7 @@ import PhotosUI
 #endif
 
 struct Attachment {
+    let id = UUID()
     let name, mime: String
     let data: Data
     var mxc: String?

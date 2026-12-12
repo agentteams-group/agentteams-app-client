@@ -58,6 +58,45 @@ struct APITests {
         try await api.logout(restored)
     }
 
+    @Test func authenticatedImageThumbnailAndCaptionKeepOneMessage() async throws {
+        let api = client { request in
+            let url = try #require(request.url)
+            let query = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems ?? []
+            #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
+            #expect(url.host == "matrix.example.com")
+            #expect(query.contains(.init(name:"method",value:"scale")))
+            #expect(query.contains(.init(name:"width",value:"400")))
+            #expect(query.contains(.init(name:"height",value:"320")))
+            if url.path == "/_matrix/client/v1/media/thumbnail/chat:8448/media-id" { return (404,"{}") }
+            #expect(url.path == "/_matrix/media/v3/thumbnail/chat:8448/media-id")
+            return (200,"png")
+        }
+        var room = ChatRoom(id:"!test:chat")
+        let events = try JSONDecoder().decode([MatrixEvent].self,from:Data(#"""
+        [
+          {"event_id":"$image","sender":"@alice:chat","type":"com.agentteams.group_control","origin_server_ts":10,
+           "content":{"action":"steer","msgtype":"m.image","filename":"头像.png","body":"请查看图片","url":"mxc://chat:8448/media-id","info":{"size":29553,"mimetype":"image/png"}}},
+          {"event_id":"$file","sender":"@alice:chat","type":"m.room.message","origin_server_ts":11,
+           "content":{"msgtype":"m.file","filename":"结果.md","body":"结果.md","url":"mxc://chat:8448/document"}},
+          {"event_id":"$legacy","sender":"@alice:chat","type":"m.room.message","origin_server_ts":12,
+           "content":{"msgtype":"m.image","body":"照片.png","url":"mxc://chat:8448/photo"}}
+        ]
+        """#.utf8))
+        room.ingest(events)
+        let message = try #require(room.timeline.first)
+        #expect(message.attachment?.name == "头像.png")
+        #expect(message.attachment?.size == 29553)
+        #expect(room.timeline.map(\.captionOrText) == ["请查看图片","",""])
+        #expect(room.timeline.compactMap(\.imageURI) == ["mxc://chat:8448/media-id","mxc://chat:8448/photo"])
+        let uri = try #require(message.imageURI)
+        let account = try session()
+        let image = try await api.thumbnail(account,mxc:uri)
+        #expect(image == Data("png".utf8))
+        for path in ["https://chat:8448/image","mxc://chat/../x","mxc://chat/..","mxc://chat/path/file"] {
+            await #expect(throws:APIError.self) { try await api.thumbnail(account,mxc:path) }
+        }
+    }
+
     @Test func saveFileUsesMembershipAndServerAssignedName() async throws {
         let api = client { request in
             if request.httpMethod == "PUT" {
