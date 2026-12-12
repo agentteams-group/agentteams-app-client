@@ -111,6 +111,9 @@ struct QueuedDraft: Identifiable {
     var teams: [Object] = []
     var tasks: [Object] = []
     var archived: [Object] = []
+    var taskNotice: String?
+    var changingTask = false
+    private var resourceRevision = 0
     var work = WorkSelection()
     #if SNAPSHOT
     var sampleFiles: [WorkFile] = []
@@ -156,6 +159,7 @@ struct QueuedDraft: Identifiable {
         if !item.matches(work.query) { work.query = "" }
         if !work.project.isEmpty && work.project != item.group { work.project = item.group }
         work.archive = archived.contains { $0.text("room_id") == item.room }
+        work.archiveScope = .all
         work.select(item)
         section = .work
     }
@@ -287,6 +291,7 @@ struct QueuedDraft: Identifiable {
         submitting = []; attempts = [:]
         questionDrafts = [:]
         archived = []; work = WorkSelection(); preview = nil; history = []
+        changingTask = false; taskNotice = nil
         queues = [:]; stopping = [:]; failed = [:]
         resourceError = nil; syncError = nil; search = ""; section = .assistant
         if expired { error = "登录已失效，请重新登录。" }
@@ -332,13 +337,7 @@ struct QueuedDraft: Identifiable {
                     inviters[id] = invite.invite_state?.events?.first { $0.state_key == user && $0.type == "m.room.member" }?.sender
                 }
                 syncError = nil
-                for id in sync.rooms?.leave?.keys.map({$0}) ?? [] {
-                    drafts[id] = nil; hydrated.remove(id)
-                    queues[id] = nil; stopping[id] = nil; failed[id] = nil
-                    receipts[id] = nil; markers[id] = nil; reading[id] = nil; inviters[id] = nil
-                    questionDrafts = questionDrafts.filter { !$0.key.hasPrefix("question/" + id + "/") }
-                    selections = selections.filter { $0.value != id }
-                }
+                for id in sync.rooms?.leave?.keys.map({$0}) ?? [] { clearRoom(id) }
                 selectInitial()
                 if let id = selected,let page = sync.rooms?.join?[id]?.timeline,
                    page.limited == true || page.events?.contains(where:{ feeds[id]?.missing.contains($0.replacementID ?? "") == true }) == true {
@@ -368,6 +367,8 @@ struct QueuedDraft: Identifiable {
     }
 
     func refresh(_ s: AccountSession) async {
+        resourceRevision += 1
+        let revision = resourceRevision
         var failures: [String] = []
         do {
             let value = try await api.me(s)
@@ -389,11 +390,11 @@ struct QueuedDraft: Identifiable {
                            ("workers",\Workspace.workers),("tasks",\Workspace.tasks)] {
             do {
                 let value = try await api.list(s,key)
-                guard session?.id == s.id else { return }
+                guard session?.id == s.id,revision == resourceRevision else { return }
                 if key == "tasks" { index = value }
                 else { self[keyPath:path] = value }
             } catch {
-                guard session?.id == s.id else { return }
+                guard session?.id == s.id,revision == resourceRevision else { return }
                 if case APIError.http(403,_) = error {
                     self[keyPath:path] = []
                     if key == "managers" { continue }
@@ -405,11 +406,11 @@ struct QueuedDraft: Identifiable {
         }
         do {
             let projects = try await api.projectTasks(s)
-            guard session?.id == s.id,!Task.isCancelled else { return }
+            guard session?.id == s.id,revision == resourceRevision,!Task.isCancelled else { return }
             tasks = ProjectTasks.merge(index:index,workflows:projects.rows)
             if projects.unavailable > 0 { failures.append("\(projects.unavailable) 个项目的工作流暂不可用") }
         } catch {
-            guard session?.id == s.id,!Task.isCancelled else { return }
+            guard session?.id == s.id,revision == resourceRevision,!Task.isCancelled else { return }
             if (error as? APIError)?.isUnauthorized == true { await logout(expired:true); return }
             switch error {
             case APIError.http(403,_),APIError.http(404,_): tasks = index
@@ -418,10 +419,15 @@ struct QueuedDraft: Identifiable {
                 failures.append("项目 · " + error.localizedDescription)
             }
         }
-        if let list = try? await api.controllerJSON(s,["task-rooms","archived"]), session?.id == s.id {
+        do {
+            let list = try await api.controllerJSON(s,["task-rooms","archived"])
+            guard session?.id == s.id,revision == resourceRevision else { return }
             archived = list.rows("rooms")
+            for row in archived { pauseQueue(row.text("room_id")) }
+        } catch {
+            failures.append("归档列表 · " + error.localizedDescription)
         }
-        guard session?.id == s.id else { return }
+        guard session?.id == s.id,revision == resourceRevision else { return }
         if oldAgents != agentIDs { for id in matrix.rooms.keys { rebuild(id) } }
         resourceError = failures.isEmpty ? nil : failures.joined(separator:"\n")
         resourcesReady = true
@@ -523,13 +529,13 @@ struct QueuedDraft: Identifiable {
     }
 
     func enqueue(_ id: String,run: Execution) {
-        guard let draft = drafts[id],draft.edit == nil else { return }
+        guard let draft = drafts[id],draft.edit == nil,!isArchived(id) else { return }
         queues[id,default:[]].append(QueuedDraft(draft:draft,run:run))
         drafts[id] = nil
     }
 
     func drain(_ id: String) async {
-        while let entry = queues[id]?.first,!entry.failed,let room = matrix.rooms[id],!sending.contains(id),gapCursors[id] == nil,
+        while !isArchived(id),let entry = queues[id]?.first,!entry.failed,let room = matrix.rooms[id],!sending.contains(id),gapCursors[id] == nil,
               entry.run.ended(in:room), !Execution.active(room,user:user,agents:agentIDs).contains(where:{ $0.agent == entry.run.agent }) {
             await send(id,queued:entry)
             if queues[id]?.first?.id == entry.id { break }
@@ -537,7 +543,7 @@ struct QueuedDraft: Identifiable {
     }
 
     func send(_ id: String, run: Execution? = nil, stop: Bool = false,queued: QueuedDraft? = nil) async {
-        guard !archived.contains(where:{ $0.text("room_id") == id }) else { error = "房间已归档，恢复后可继续协作。"; return }
+        guard !isArchived(id) else { error = "房间已归档，恢复后可继续协作。"; return }
         guard let room = matrix.rooms[id], !room.encrypted, let s = session, sending.insert(id).inserted else { return }
         defer { sending.remove(id) }
         let draft = queued?.draft ?? drafts[id] ?? Draft()
@@ -618,6 +624,84 @@ struct QueuedDraft: Identifiable {
         if !sent && session?.id == s.id && !stop {
             if let index = queues[id]?.firstIndex(where:{$0.id == transaction}) { queues[id]?[index].failed = true }
             else { failed[id] = transaction }
+        }
+    }
+}
+
+extension Workspace {
+    func isArchived(_ room:String) -> Bool {
+        archived.contains { $0.text("room_id") == room }
+    }
+
+    private func pauseQueue(_ id:String) {
+        guard let queued = queues[id] else { return }
+        for i in queued.indices { queues[id]?[i].failed = true }
+    }
+
+    private func clearRoom(_ id:String) {
+        matrix.rooms[id] = nil; matrix.invites[id] = nil
+        feeds[id] = nil; gapCursors[id] = nil
+        drafts[id] = nil; hydrated.remove(id)
+        queues[id] = nil; stopping[id] = nil; failed[id] = nil
+        receipts[id] = nil; markers[id] = nil; reading[id] = nil; inviters[id] = nil
+        questionDrafts = questionDrafts.filter { !$0.key.hasPrefix("question/" + id + "/") }
+        selections = selections.filter { $0.value != id }
+    }
+
+    func openHistory(_ id:String) async {
+        if matrix.rooms[id] != nil || !isArchived(id) { openRoom(id); return }
+        // Archived rooms may be absent from initial /sync. Only load history the current user can read.
+        await perform { s in
+            let state = try await api.roomState(s,room:id)
+            let page = try await api.request(MessagePage.self,server:s.matrix,
+                path:["_matrix","client","v3","rooms",id,"messages"],token:s.accessToken,
+                query:["dir":"b","limit":"50"])
+            guard session?.id == s.id,isArchived(id),!Task.isCancelled else { return }
+            var room = matrix.rooms[id] ?? ChatRoom(id:id)
+            room.ingestMac(state)
+            room.ingestMac((page.chunk ?? []).filter { $0.isTimelineEvent })
+            room.previousBatch = page.end
+            matrix.rooms[id] = room
+            hydrated.insert(id)
+            rebuild(id)
+            openRoom(id)
+        }
+    }
+
+    func changeRoom(_ change:RoomOperation,room id:String,session s:AccountSession) async throws {
+        let path = ["task-rooms",id,"archive"]
+        let status = try await api.controllerJSON(s,path)
+        guard session?.id == s.id,!Task.isCancelled else { return }
+        guard change.allowed(status,room:id,records:records) else {
+            throw APIError.http(409,"房间状态或权限已变更，请刷新任务后重试。")
+        }
+        let response = try await api.controllerJSON(s,["task-rooms",id,change.rawValue],method:"POST",body:[:])
+        guard session?.id == s.id else { return }
+        if change == .delete {
+            guard response["deleted"] == .bool(true) else { throw APIError.invalidResponse }
+            resourceRevision += 1
+            let removed = Set(RoomOperation.affected(id,records:records).map(\.id))
+            tasks.removeAll { removed.contains(WorkItemRecord($0).id) }
+            if let item = preview?.task,removed.contains(item.id) { preview = nil }
+            if removed.contains(work.outputs.task) { work.outputs = FileLocation() }
+            history.removeAll { $0.room == id || removed.contains($0.work.outputs.task) }
+            archived.removeAll { $0.text("room_id") == id }
+            clearRoom(id)
+            let missed = response["failed_to_kick_users"]?.strings.count ?? 0
+            taskNotice = missed == 0 ? "已永久删除协作房间及关联任务文件。" : "房间已删除，\(missed) 名成员未能移出。"
+            return
+        }
+        let check = try await api.controllerJSON(s,path)
+        guard session?.id == s.id else { return }
+        guard check["archived"] == .bool(change == .archive) else { throw APIError.invalidResponse }
+        resourceRevision += 1
+        if change == .archive {
+            if !isArchived(id) { archived.append(["room_id":.string(id)]) }
+            pauseQueue(id)
+            taskNotice = "协作房间已归档。历史消息和产物已保留。"
+        } else {
+            archived.removeAll { $0.text("room_id") == id }
+            taskNotice = "协作房间已恢复，可以继续发送消息。"
         }
     }
 }

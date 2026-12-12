@@ -84,6 +84,7 @@ import ATCore
         try checkReads()
         try checkProjects()
         try checkFiles()
+        try await checkLifecycle()
         let task = WorkItemRecord(["task_id":.string("a"),"team_id":.string("x"),"status":.string("submitted")])
         let other = WorkItemRecord(["task_id":.string("a"),"team_id":.string("y")])
         precondition(task.stage == "待验收" && task.id != other.id && !task.related(other))
@@ -192,6 +193,17 @@ import ATCore
             for id in isolatedEdits.keys { await client.loadState(id) }
             let unrecovered = client.feeds.values.reduce(0) { $0 + $1.missing.count }
             print("Live history · \(isolatedEdits.count) rooms with orphan edits, \(unrecovered) unresolved roots after hydration")
+            let archived = try await api.controllerJSON(s,["task-rooms","archived"]).rows("rooms")
+            var inspected = 0
+            for room in Set(board.filter(\.main).map(\.room)) where room.hasPrefix("!") {
+                let state = try await api.controllerJSON(s,["task-rooms",room,"archive"])
+                guard state["is_task_room"] == .bool(true) else { continue }
+                if state["archived"] != .bool(true) {
+                    precondition(!RoomOperation.delete.allowed(state,room:room,records:board))
+                }
+                inspected += 1
+            }
+            print("PASS · read-only task room permissions: \(inspected) task rooms, \(archived.count) archived rooms")
             if let main = tasks.map(WorkItemRecord.init).first(where:{$0.main}) {
                 let info = try await api.controllerJSON(s,main.path,query:main.query)
                 let meta = try await api.controllerJSON(s,main.path + ["meta"],query:main.query)

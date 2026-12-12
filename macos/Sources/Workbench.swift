@@ -12,6 +12,7 @@ struct WorkSelection {
     var query = ""
     var descending = false
     var archive = false
+    var archiveScope = ArchiveScope.all
     var tab = "概要"
     var files = FileLocation()
     var outputs = FileLocation()
@@ -58,6 +59,16 @@ struct Workbench: View {
                 }.buttonStyle(.plain)
             }.padding(.horizontal,22)
             Divider()
+            if store.changingTask || store.taskNotice != nil {
+                HStack {
+                    if store.changingTask { ProgressView().controlSize(.small) }
+                    Text(store.taskNotice ?? "正在确认服务端结果…").font(.callout)
+                    Spacer()
+                    if !store.changingTask {
+                        Button("关闭提示",systemImage:"xmark") { store.taskNotice = nil }.labelStyle(.iconOnly).buttonStyle(.plain)
+                    }
+                }.padding(.horizontal,20).padding(.vertical,9).background(Color.canvas)
+            }
             switch store.work.page {
             case .tasks: board
             case .outputs: Library(store:store,outputs:true).id(refresh)
@@ -70,9 +81,16 @@ struct Workbench: View {
     var board: some View {
         let records = store.records
         let archives = Set(store.archived.map { $0.text("room_id") })
+        let scoped = store.archived.filter { store.work.archiveScope.matches($0,user:store.user) }
+        let visible = Set(scoped.map { $0.text("room_id") })
+        let unlisted = scoped.filter { row in
+            let id = row.text("room_id")
+            return store.work.archive && store.work.project.isEmpty && !id.isEmpty && !records.contains { $0.room == id } &&
+                (store.work.query.isEmpty || row.text("name").localizedCaseInsensitiveContains(store.work.query))
+        }
         let matching = records.filter { item in
             (store.work.project.isEmpty || item.group == store.work.project) &&
-            archives.contains(item.room) == store.work.archive && item.matches(store.work.query)
+            (store.work.archive ? visible.contains(item.room) : !archives.contains(item.room)) && item.matches(store.work.query)
         }.sorted { store.work.descending ? $0.title > $1.title : $0.title < $1.title }
         let grouped = Dictionary(grouping:matching,by:\.stage)
         return HStack(spacing:0) {
@@ -89,6 +107,11 @@ struct Workbench: View {
                     Button("排序",systemImage:"arrow.up.arrow.down") { store.work.descending.toggle() }.labelStyle(.iconOnly)
                     Toggle("归档",isOn:$store.work.archive).toggleStyle(.button)
                 }.controlSize(.small)
+                if store.work.archive {
+                    Picker("归档范围",selection:$store.work.archiveScope) {
+                        ForEach(ArchiveScope.allCases,id:\.self) { Text($0.rawValue).tag($0) }
+                    }.controlSize(.small)
+                }
                 ScrollView {
                     LazyVStack(alignment:.leading,spacing:3) {
                         ForEach(["进行中","待验收","需修订","受阻","待开始","失败","已完成","已取消","未知状态"],id:\.self) { stage in
@@ -115,11 +138,19 @@ struct Workbench: View {
                                 }
                             }
                         }
-                        if matching.isEmpty { Text("没有匹配的任务").foregroundStyle(.secondary).padding() }
-                        if store.work.archive {
-                            ForEach(store.archived.map { $0.text("room_id") }.filter { id in !records.contains { $0.room == id } },id:\.self) { id in
-                                Button("查看归档房间") { store.openRoom(id) }.help(id)
-                            }
+                        if matching.isEmpty && unlisted.isEmpty { Text("没有匹配的任务").foregroundStyle(.secondary).padding() }
+                        ForEach(unlisted.indices,id:\.self) { index in
+                            let entry = unlisted[index]
+                            let id = entry.text("room_id")
+                            let name = entry.text("name").isEmpty ? "归档房间" : entry.text("name")
+                            let flags = entry.merging(["archived":.bool(true),"is_task_room":.bool(true)]) { old,_ in old }
+                            HStack {
+                                Button(name) { Task { await store.openHistory(id) } }.buttonStyle(.plain).help(id)
+                                Spacer()
+                                if flags["can_archive"] == .bool(true) || flags["can_delete"] == .bool(true) {
+                                    TaskActions(store:store,room:id,title:name,permissions:flags).id(id)
+                                }
+                            }.padding(8)
                         }
                     }
                 }
@@ -150,29 +181,23 @@ struct TaskPanel: View {
     @State private var traceError: String?
     @State private var errors: [String] = []
     @State private var traceOpen = false
-    @State private var reason = ""
-    @State private var action = ""
-    @State private var busy = false
     var related: [WorkItemRecord] { store.records.filter { item.related($0) } }
-    var archived: Bool { permissions["archived"] == .bool(true) }
+    var archived: Bool { permissions["archived"] == .bool(true) || store.isArchived(item.room) }
+    var targets: [WorkItemRecord] {
+        guard !archived else { return [] }
+        if item.projectSummary {
+            return related.filter { $0.workflowNode && !store.isArchived($0.room)
+                && $0.canCancel($0.raw,level:store.profile?.permissionLevel,teams:store.teams) }
+        }
+        return item.canCancel(detail,level:store.profile?.permissionLevel,teams:store.teams) ? [item] : []
+    }
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             HStack {
                 Text(item.title).font(.system(size:19,weight:.medium)).lineLimit(2)
                 Spacer()
                 Text(item.stage).foregroundStyle(.secondary)
-                Menu("操作") {
-                    if item.main && !item.finished && !archived && store.profile != nil && !detail.isEmpty {
-                        Button("取消任务",role:.destructive) { action = "cancel" }
-                    }
-                    if permissions["can_archive"] == .bool(true) {
-                        Button(archived ? "恢复任务" : "归档任务") { action = archived ? "unarchive" : "archive" }
-                    }
-                    if archived && permissions["can_delete"] == .bool(true) {
-                        Button("永久删除",role:.destructive) { action = "delete" }
-                    }
-                    Button("刷新详情") { Task { await load() } }
-                }.fixedSize().disabled(busy)
+                TaskActions(store:store,room:item.room,title:item.title,permissions:permissions,targets:targets,reload:load)
             }
             Text([item.team,item.owner,item.key].filter{ !$0.isEmpty }.joined(separator:"  ·  "))
                 .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
@@ -196,36 +221,7 @@ struct TaskPanel: View {
                 }.frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,6)
             }
         }.padding(20).frame(maxWidth:.infinity,maxHeight:.infinity)
-        .task(id:item.status) { await load() }
-        .alert(actionTitle,isPresented:Binding(get:{!action.isEmpty},set:{if !$0 { action = "" }})) {
-            if action == "cancel" { TextField("必填取消原因",text:$reason) }
-            Button("返回",role:.cancel) {}
-            Button("确认",role:.destructive) {
-                let operation = action
-                Task { await perform(operation) }
-            }.disabled(action == "cancel" && reason.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-        } message: {
-            Text(action == "delete" ? "将永久删除关联协作房间及任务文件，无法恢复。" : item.title)
-        }
-    }
-    var actionTitle: String {
-        ["cancel":"取消未完成任务并保留已有结果","delete":"永久删除任务","archive":"归档协作房间","unarchive":"恢复协作房间"][action] ?? ""
-    }
-    func perform(_ operation: String) async {
-        guard !busy, !operation.isEmpty else { return }
-        busy = true
-        defer { busy = false }
-        await store.perform { s in
-            if operation == "cancel" {
-                _ = try await store.api.controllerJSON(s,item.path + ["cancel"],query:item.query,method:"POST",body:["reason":.string(reason)])
-            } else {
-                let url = s.controller.url(["api","v1","task-rooms",item.room,operation])
-                _ = try await Dashboard.fetch(url,token:s.accessToken,method:"POST",body:Data("{}".utf8))
-            }
-            guard store.session?.id == s.id else { return }
-            await store.refresh(s)
-            await load()
-        }
+        .task(id:[item.status,item.room,String(store.isArchived(item.room))]) { await load() }
     }
 
     func load() async {
@@ -234,10 +230,13 @@ struct TaskPanel: View {
         return
         #else
         guard let s = store.session else { return }
-        errors = []
+        errors = []; detail = [:]; permissions = [:]; meta = [:]; files = []
+        if !item.room.isEmpty {
+            do { permissions = try await store.api.controllerJSON(s,["task-rooms",item.room,"archive"]) }
+            catch { errors.append("房间权限 · " + error.localizedDescription) }
+        }
         if item.projectSummary { detail = item.raw; return }
         if item.workflowNode {
-            detail = item.raw
             meta = item.raw
             do {
                 let info = try await store.api.controllerJSON(s,item.path,query:item.query)
@@ -250,15 +249,15 @@ struct TaskPanel: View {
         }
         do {
             let info = try await store.api.controllerJSON(s,item.path,query:item.query)
-            detail = info["task"]?.object ?? [:]
+            guard let task = info["task"]?.object,task.text("id") == item.key,task.text("team") == item.team else {
+                throw APIError.invalidResponse
+            }
+            detail = task
         } catch { errors.append("概要 · " + error.localizedDescription) }
         do { meta = try await store.api.controllerJSON(s,item.path + ["meta"],query:item.query) }
         catch { errors.append("事件 · " + error.localizedDescription) }
         do { files = try await store.api.outputs(s,task:item) }
         catch { errors.append("产物 · " + error.localizedDescription) }
-        if !item.room.isEmpty {
-            permissions = (try? await store.api.controllerJSON(s,["task-rooms",item.room,"archive"])) ?? [:]
-        }
         #endif
     }
     @ViewBuilder var overview: some View {
@@ -269,9 +268,19 @@ struct TaskPanel: View {
         }
         ViewThatFits {
             HStack {
-                if !item.room.isEmpty { Button("打开协作房间") { store.openRoom(item.room) }.buttonStyle(Primary()) }
+                if !item.room.isEmpty {
+                    Button(archived ? "查看归档消息" : "打开协作房间") {
+                        Task { await store.openHistory(item.room) }
+                    }.buttonStyle(Primary())
+                }
                 let source = item.sourceRoom
                 if !source.isEmpty && source != item.room { Button("来源会话") { store.openRoom(source) } }
+            }
+        }
+        if let cancellation = detail["cancellation"]?.object {
+            Text("取消原因 · " + cancellation.text("reason")).textSelection(.enabled)
+            if let stage = CancellationProjection(rawValue:detail.text("cancellationProjection")) {
+                Text(stage.description).font(.caption).foregroundStyle(.secondary)
             }
         }
         let pending = children.filter { !$0.finished }
