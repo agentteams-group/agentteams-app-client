@@ -81,13 +81,13 @@ data class BoardTask(
     val assignee: String, val roomId: String?, val summary: String?,
     val executionRoomId: String? = null, val sourceRoomId: String? = null,
     val parentTaskId: String? = null, val dependencies: List<String> = emptyList(), val kind: String? = null,
-    val created: String = "", val runId: String = "",
+    val created: String = "", val runId: String = "", val mainTaskId: String? = null,
 ) {
     val stage: TaskStage get() = TaskStage.from(status)
     val scope: Map<String, String> get() = if (teamId.isEmpty()) emptyMap() else mapOf("team" to teamId)
     val canCancel: Boolean get() = stage in setOf(TaskStage.PENDING, TaskStage.ASSIGNED, TaskStage.ACTIVE, TaskStage.REVIEW) &&
         (kind == "main" || projectId.isNotEmpty())
-    val traceTaskId: String get() = parentTaskId ?: taskId
+    val traceTaskId: String get() = mainTaskId ?: parentTaskId ?: taskId
 }
 
 private val projectDate = Regex("20[0-9]{6}")

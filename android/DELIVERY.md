@@ -24,7 +24,7 @@
 | F18 | 工具类别 | 缺工具分类 | 待验证 · 终端和任务动作实测，文件、搜索、目录、外部工具、未知类别及嵌套错误有单测，其他类型待真实样本 |
 | F19 | 可见思考摘要 | 缺可见摘要 | 待验证 · 仅展示运行时投递的 thinking 块，折叠实测通过 |
 | F20 | 任务派发卡 | 缺任务派发卡 | 待验证 · 真实 Leader 任务派发卡进入对应任务，按任务、执行和来源房间匹配，失效链接有提示 |
-| F21 | 任务与子任务进度 | 缺任务进度卡 | 待验证 · 真实主任务进度及完成状态通过，待验收、阻塞和返工待联调 |
+| F21 | 任务与子任务进度 | 缺任务进度卡 | 待验证 · 看板、聊天卡和任务概要按同一团队与项目统计全部后代。索引不完整时隐藏分母及进度条。当前步骤、依赖和待验收、阻塞、返工有测试，本地任务都是已完成 |
 | F22 | 运行时能力 | 缺运行能力检查 | 待验证 · 实测五人群选择执行中的 tester 有控制，切换 reviewer 后无控制，切回恢复。controller、能力与身份单测，旧版无能力部署待验 |
 | F23 | 当前轮补充 | 缺补充发送 | 待验证 · Manager 私聊、Leader 及团队群定向补充分别收到 STEER_OK、STEER2_OK 和 GROUP_OK。图片实发后出现回复与拒绝回执冲突，见下文 |
 | F24 | 排队 | 缺独立队列 | 已验收 · Q1_OK、Q2_OK 按两轮完成顺序发送。断网立即发送失败，停止后仍保留，点击重试只发一次。实测跨会话隔离及移除后无投递 |
@@ -42,7 +42,7 @@
 | F36 | 依赖拓扑 | 缺依赖图 | 已验收 · 实测适配、双指缩放、平移、图例、节点列表及上下游切换。#1853 汇合节点与五项依赖一一匹配，能打开节点下多个产物 |
 | F37 | 事件和 Trace | 缺时间线与 Trace | 阻塞 · 真实 29 条时间线逐项计数及跳节点通过，Trace 仍返回 503，保留重试与时间线 |
 | F38 | 跨入口跳转 | 仅能跳房间 | 已验收 · 聊天卡、任务、节点、事件与产物能互通。#185 来源跨 433 条原始记录直接高亮，原筛选、节点和滚动位置可恢复 |
-| F39 | 全局产物 | 缺全局产物 | 待验证 · 按团队区分独立任务分组，活动时间或名称排序，真实项目→任务→两个产物。单文件没有时间字段，保留响应顺序或按名称 |
+| F39 | 全局产物 | 缺全局产物 | 已验收 · 两团队独立任务分组，按最近活动或名称排序，点击面包屑返回。#1853 实测 result.md 和 36 份子产物，文档、代码和数据可筛选，同名文件按目录区分，预览返回保持选中。单文件无时间字段，保留服务端顺序或按文件名排序 |
 | F40 | 我的文件导航 | 缺个人和团队浏览 | 已验收 · 个人与团队按文件名和路径搜索，列表、目录树、网格、预览和下载已实测。切换到另一团队后回到 dev-team 原目录，搜索结果返回保留。大目录继续加载见下文 |
 | F41 | 预览格式 | 缺文件格式预览 | 待验证 · 真实 HTML 切换预览和源码，Markdown、图片、本地 PDF 和 PPTX 翻页通过，旧 PPT 仍需样本验证 |
 | F42 | 文件预览状态 | 缺预览状态 | 待验证 · 系统下载 qa.md 哈希核对通过，超限原件直下载和拒绝访问已测契约，真实大文件待验 |
@@ -186,5 +186,11 @@
 - F30 对照 Dashboard 89eda67 的 sections/chat/hooks/useFileUpload.ts 与 ChatRoom.tsx 580–624 行，先上传再发房间事件。Android 的附件草稿在同一登录会话和房间内保留上传结果。PUT 失败时重试复用 mxc 和事务，上传本身失败时重新上传，编辑后解除失败状态。单测覆盖以上两类错误、跨房间及重新登录隔离。
 - API 35 辅助模拟器用系统文件应用复制 29553 字节的 Dashboard 头像 PNG，粘贴、预览并加配文。飞行模式发送失败，恢复网络后由用户手动重试。GET /_matrix/client/v3/rooms/{room}/messages?dir=b&limit=100 返回唯一匹配事件，类型 m.image，文件名 Paste-avatar.png，配文及 m.mentions 中的 Manager 身份正确，Manager 回复 PASTE_OK。见 clip-system 至 clip-reply。已添加拖入单个 content URI 的入口，分屏跨应用拖入待补测。
 - F43 主模拟器从历史保存至个人文件和 dev-team。个人区文件名为 f8c110d32e4759fe-Paste-avatar.png，团队区从 Dashboard src/app/api/agentteams/collaboration-files/route.ts 128–152 行对应 POST 响应读取 key，实际为 聊天附件/c28e84a5-a4b7-4472-8ba0-6242192987bc-Paste-avatar.png。首次团队操作 Dashboard 登录过期，重新连接后成功，Matrix 会话保持。分别从聊天打开已保存的远端文件。原始图片、个人区 GET 和团队区通过系统文件选择器导出的副本 SHA-256 均为 8a086201e7bb454d462ef90bc8e063728c00a5772c1453db549f9e6749665fc7。见 save-latest 至 save-exported。
-- F36 辅助模拟器通过 EmulatorController.sendTouch 双触点执行放大、平移和缩小，在 #1853 的 6/6 依赖图中选中 exec-f640b2c7c 开头的汇合节点，五个上游与 GET /api/v1/tasks 对应。打开节点多项产物列表并预览 evidence/baseline-e5b4cc00/AC8_repo_regression_pytest.txt。见 top-board 至 top-node-file。F37 再查 GET /api/v1/tasks/task-d2bc264e2947e6e624cd29efb54426bc/traces?team=dev-team 仍为 503。
+- F36 辅助模拟器通过 EmulatorController.sendTouch 双触点执行放大、平移和缩小，在 #1853 的 6/6 依赖图中选中 exec-f640b2c7c 开头的汇合节点，五个上游与 GET /api/v1/tasks 对应。另选有 36 项产物的 exec-6f14169d 节点，预览 evidence/baseline-e5b4cc00/AC8_repo_regression_pytest.txt。见 top-board 至 top-node-file。F37 再查 GET /api/v1/tasks/task-d2bc264e2947e6e624cd29efb54426bc/traces?team=dev-team 仍为 503。
 - 辅助模拟器使用 upload-retry 构建，走查后退出账号并关闭。主模拟器保留 file-reopen 安装包，Gradle Debug 和 AndroidTest 构建通过，77 项 JVM、11 项设备测试通过。lintDebug 为 0 错误、3 警告。
+
+## F21、F35、F39 任务进度与产物归属
+
+- 核对 Dashboard 89eda67 src/lib/task-hierarchy.ts、src/hooks/use-projects.ts 377 行及 RoomTasksPanel.tsx，Controller main_task_list.go 79–133 行和 task_meta_commit.go 711–718 行。优先使用直接父任务构建层级，Trace 仍使用主任务 ID。按团队、项目隔离，跳过重复、循环和无权限记录。当前步骤优先展示运行中和待处理的节点，未开始节点必须满足前置依赖。只从任务状态计数。索引 complete 为 false 时隐藏比例和进度条。GET /api/v1/tasks 实际为 complete=true，4 主任务、17 执行节点，全部 completed。
+- progress-board、progress-overview 显示 #1853 的 6/6 进度，主任务结果可预览。产物列表已从原先的路径首字母和截断路径调整为类型图标、文件名、所属任务、目录、字节大小。artifacts-all 至 artifacts-root 实测团队和类型筛选、活动及名称排序、面包屑、查看和返回。exec-6f14169d 有 36 份产物，按名称排列后 AC8_repo_regression_pytest.txt 分别位于 evidence/baseline-e5b4cc00 和 evidence/head-57131a44。点开第二份显示 136 passed in 1.38s，返回高亮第二份。契约测试验证 GET files 保留完整 name、team、artifactId 和 version。
+- task-progress Gradle 构建成功，80 项 JVM、13 项设备测试通过，lintDebug 0 错误、3 警告。新增设备测试覆盖隐藏不完整分母及文件选中语义。未伪造活动中任务或修改共享环境的任务状态。

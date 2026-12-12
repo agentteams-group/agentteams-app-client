@@ -39,12 +39,12 @@ import java.security.MessageDigest
         fun boardTask(project: Project?, previous: BoardTask?): BoardTask {
             val room = matrixRoomId(room_id) ?: previous?.executionRoomId
             val source = matrixRoomId(source_room_id) ?: previous?.sourceRoomId
-            val parent = listOfNotNull(main_task_id, parent_task_id).firstOrNull { it.isNotEmpty() && it != task_id }
+            val parent = listOfNotNull(parent_task_id, main_task_id).firstOrNull { it.isNotEmpty() && it != task_id }
             return BoardTask("$team_id/$project_id/$task_id", task_id, project_id, team_id, title,
                 project?.title ?: project_id.ifEmpty { "独立任务" }, if (task_kind == null) previous?.status ?: status else status,
                 assigned_to.ifEmpty { previous?.assignee ?: "未分配" },
                 room ?: source, previous?.summary ?: spec, room, source, parent ?: previous?.parentTaskId,
-                depends_on ?: previous?.dependencies.orEmpty(), task_kind, created_at, run_id)
+                depends_on ?: previous?.dependencies.orEmpty(), task_kind, created_at, run_id, main_task_id?.takeIf { it.isNotBlank() })
         }
     }
 }
@@ -75,7 +75,10 @@ import java.security.MessageDigest
     val isDirectory: Boolean get() = type == "directory"
 }
 @Serializable data class WorkspaceFiles(val entries: List<WorkspaceFile> = emptyList())
-@Serializable data class TaskFile(val name: String, val artifactId: String? = null, val version: String? = null, val size: Long? = null)
+@Serializable data class TaskFile(val name: String, val artifactId: String? = null, val version: String? = null, val size: Long? = null) {
+    val displayName get() = name.substringAfterLast('/')
+    val directory get() = name.substringBeforeLast('/', "")
+}
 @Serializable data class TaskFiles(val files: List<TaskFile> = emptyList())
 data class FilePayload(val bytes: ByteArray, val mime: String)
 
@@ -98,16 +101,15 @@ fun taskLink(body: String): TaskLink? {
 
 fun taskTopology(task: BoardTask, tasks: List<BoardTask>): List<List<BoardTask>> {
     val scope = tasks.filter { it.teamId == task.teamId && it.projectId == task.projectId }
-    val parent = scope.firstOrNull { it.taskId == task.parentTaskId } ?: task
-    val included = mutableSetOf(parent.taskId)
-    do {
-        val size = included.size
-        scope.filter { it.parentTaskId in included }.forEach { included += it.taskId }
-    } while (included.size != size)
+    val indexed = scope.associateBy { it.taskId }
+    var parent = task
+    val visited = mutableSetOf<String>()
+    while (visited.add(parent.taskId)) parent = indexed[parent.parentTaskId] ?: break
+    val included = parent.subtasks(scope).mapTo(mutableSetOf(parent.taskId)) { it.taskId }
     if (included.size == 1 && task.projectId.isNotEmpty() && task.kind != "main") {
         included += scope.map { it.taskId }
     }
-    val remaining = scope.filter { it.taskId in included }.toMutableList()
+    val remaining = indexed.values.filter { it.taskId in included }.toMutableList()
     val placed = mutableSetOf<String>()
     val rows = mutableListOf<List<BoardTask>>()
     while (remaining.isNotEmpty()) {

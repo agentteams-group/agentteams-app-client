@@ -3,10 +3,16 @@ package org.agentteams.mobile
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -57,12 +63,38 @@ private fun category(name: String) = when (name.substringAfterLast('.').lowercas
     else -> "其他"
 }
 
+@Composable internal fun ArtifactRow(file: TaskFile, owner: String, active: Boolean, open: () -> Unit) {
+    val type = category(file.displayName)
+    val icon = when (type) {
+        "图片" -> Icons.Outlined.Image
+        "文档" -> Icons.Outlined.Description
+        "数据" -> Icons.Outlined.TableChart
+        "代码" -> Icons.Outlined.Code
+        else -> Icons.Outlined.InsertDriveFile
+    }
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().semantics { selected = active }.clickable(onClick = open)
+        .background(if (active) colors.primaryContainer else colors.surface).heightIn(min = 52.dp).padding(vertical = 6.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+        Icon(icon, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
+        Column(Modifier.weight(1f)) {
+            Text(file.displayName, style = MaterialTheme.typography.labelMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text("$type · $owner", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (file.directory.isNotEmpty()) Text(file.directory, style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        file.size?.let { Text("$it B", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant) }
+    }
+    HorizontalDivider()
+}
+
 @Composable internal fun TaskFileRows(tasks: List<BoardTask>, model: AppViewModel, byName: Boolean = false) {
     var entries by remember(tasks) { mutableStateOf<List<Pair<BoardTask, TaskFile>>?>(null) }
     var type by rememberSaveable { mutableIntStateOf(0) }
     var retry by remember { mutableIntStateOf(0) }
     var preview by remember { mutableStateOf<PreviewFile?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var selectedFile by rememberSaveable { mutableStateOf<String?>(null) }
     var error by remember(tasks) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val types = listOf("全部", "图片", "文档", "数据", "代码", "其他")
@@ -79,14 +111,16 @@ private fun category(name: String) = when (name.substringAfterLast('.').lowercas
         }
         entries = result
     }
-    val matches = entries.orEmpty().filter { type == 0 || category(it.second.name) == types[type] }
+    val matches = entries.orEmpty().filter { type == 0 || category(it.second.displayName) == types[type] }
     if (entries == null || busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     error?.let { ErrorBanner(it); Action("重试") { retry++ } }
     if (entries != null && matches.isEmpty() && error == null) Text("暂无匹配产物")
-    val sorted = if (byName) matches.sortedBy { it.second.name } else matches
+    val sorted = if (byName) matches.sortedBy { it.second.displayName.lowercase() } else matches
     sorted.forEach { (task, file) ->
-        SummaryRow(file.name, "${category(file.name)} · ${task.title}", file.size?.let { "$it B" }.orEmpty()) {
+        val key = "${task.id}/${file.name}"
+        ArtifactRow(file, task.title, selectedFile == key) {
             if (!busy) scope.launch {
+                selectedFile = key
                 busy = true
                 try { preview = previewFile(file.name) { model.taskFile(task, file) } }
                 catch (failure: Exception) {

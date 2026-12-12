@@ -300,6 +300,23 @@ class ApiTest {
         assertEquals("30000", request.requestUrl?.queryParameter("timeout"))
     }
 
+    @Test fun taskFileUsesOriginalNestedPathAndVersionEvenWhenNamesMatch() = runBlocking {
+        enqueue("""{"files":[{"name":"evidence/A/result.md","artifactId":"first","version":"v1","size":180},
+            {"name":"evidence/B/result.md","artifactId":"second","version":"v2","size":0}]}""")
+        server.enqueue(MockResponse().setBody("").addHeader("Content-Type", "text/markdown"))
+        val task = BoardTask("blue//qa", "qa", "", "blue", "验证", "", "completed", "qa", null, null)
+        val entries = api.taskFiles(session(), task)
+        assertEquals(listOf("result.md", "result.md"), entries.map { it.displayName })
+        assertEquals("evidence/B", entries.last().directory)
+        assertEquals(0, api.taskFile(session(), task, entries.last()).bytes.size)
+        assertEquals("/controller/api/v1/tasks/qa/files?team=blue", server.takeRequest().path)
+        val request = server.takeRequest().requestUrl!!
+        assertEquals("evidence/B/result.md", request.queryParameter("name"))
+        assertEquals("second", request.queryParameter("artifactId"))
+        assertEquals("v2", request.queryParameter("version"))
+        assertEquals("blue", request.queryParameter("team"))
+    }
+
     @Test fun taskActionsAndTraceUseTheSameTeamScope() = runBlocking {
         enqueue("""{"projection":"applied"}""")
         enqueue("""{"traces":[{"trace":{"id":"trace"},"observations":[]}],"retrieval_complete":true}""")

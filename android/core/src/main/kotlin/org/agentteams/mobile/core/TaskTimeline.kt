@@ -3,6 +3,34 @@ package org.agentteams.mobile.core
 import java.time.Instant
 import java.util.Locale
 
+private fun BoardTask.descendants(children: (BoardTask) -> List<BoardTask>): List<BoardTask> {
+    val result = mutableListOf<BoardTask>()
+    val visited = mutableSetOf(taskId)
+    fun visit(parent: BoardTask) {
+        for (child in children(parent)) {
+            if (!visited.add(child.taskId)) continue
+            result += child
+            visit(child)
+        }
+    }
+    visit(this)
+    return result
+}
+
+fun BoardTask.subtasks(tasks: List<BoardTask>): List<BoardTask> {
+    val children = tasks.filter { it.teamId == teamId && it.projectId == projectId }.groupBy { it.parentTaskId }
+    return descendants { children[it.taskId].orEmpty() }
+}
+
+fun BoardTask.currentStep(steps: List<BoardTask>): BoardTask? {
+    if (stage in setOf(TaskStage.COMPLETED, TaskStage.CANCELLED, TaskStage.FAILED)) return null
+    for (status in listOf(TaskStage.ACTIVE, TaskStage.REVIEW, TaskStage.REVISION, TaskStage.BLOCKED, TaskStage.FAILED, TaskStage.ASSIGNED)) {
+        steps.firstOrNull { it.stage == status }?.let { return it }
+    }
+    val finished = steps.filter { it.stage == TaskStage.COMPLETED }.mapTo(mutableSetOf()) { it.taskId }
+    return steps.firstOrNull { it.stage == TaskStage.PENDING && finished.containsAll(it.dependencies) }
+}
+
 fun boardRows(tasks: List<BoardTask>, archived: Set<String>, search: String): Map<BoardTask, List<BoardTask>> {
     fun BoardTask.key(id: String?) = Triple(teamId, projectId, id)
     val children = tasks.groupBy { it.key(it.parentTaskId) }
@@ -12,17 +40,9 @@ fun boardRows(tasks: List<BoardTask>, archived: Set<String>, search: String): Ma
     val ids = visible.mapTo(mutableSetOf()) { it.key(it.taskId) }
     val query = search.trim()
     return visible.filter { it.key(it.parentTaskId) !in ids }.associateWith { root ->
-        val descendants = mutableListOf<BoardTask>()
-        val visited = mutableSetOf(root.id)
-        fun visit(parent: BoardTask) {
-            for (child in children[parent.key(parent.taskId)].orEmpty()) {
-                if (child.key(child.taskId) !in ids || !visited.add(child.id)) continue
-                descendants += child
-                visit(child)
-            }
+        root.descendants { parent ->
+            children[parent.key(parent.taskId)].orEmpty().filter { it.key(it.taskId) in ids }
         }
-        visit(root)
-        descendants
     }.filter { (root, nodes) ->
         query.isEmpty() || (nodes + root).any { t ->
             listOf(t.title, t.taskId, t.runId, t.assignee, t.projectId, t.teamId, t.projectTitle).any { it.contains(query, true) }

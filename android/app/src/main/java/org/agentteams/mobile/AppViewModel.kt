@@ -17,6 +17,7 @@ data class RoomDestination(val id: String, val name: String, val target: String?
 data class AppState(
     val session: AccountSession? = null, val loadingSession: Boolean = true, val profile: Profile? = null,
     val matrix: MatrixState = MatrixState(), val managers: List<Assistant> = emptyList(), val workers: List<Assistant> = emptyList(),
+    val taskIndexComplete: Boolean = false,
     val tasks: List<BoardTask> = emptyList(), val attention: List<WorkItem> = emptyList(), val submitted: Set<String> = emptySet(),
     val loading: Boolean = false, val busy: Boolean = false, val sending: Boolean = false,
     val error: String? = null, val syncError: String? = null, val resourceErrors: List<String> = emptyList(),
@@ -262,11 +263,12 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
                     if (!current(s)) return
                 }
                 val merged = tasks.associateBy { it.id }.toMutableMap()
-                load("任务索引") {
+                val catalog = load("任务索引") {
                     try { api.tasks(s) } catch (error: ApiException) {
                         if (error.status == 404) TaskList() else throw error
                     }
-                }?.let { catalog ->
+                }
+                if (catalog != null) {
                     if (!catalog.complete) errors += "部分任务暂未同步"
                     catalog.tasks.forEach { record ->
                         val project = projects.firstOrNull { it.project_id == record.project_id && it.team_id == record.team_id }
@@ -275,7 +277,7 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
                     }
                 }
                 updateFor(s) { state ->
-                    state.copy(tasks = merged.values.filterNot { it.executionRoomId in state.deletedRooms }.sortedBy { it.id },
+                    state.copy(taskIndexComplete = catalog?.complete == true, tasks = merged.values.filterNot { it.executionRoomId in state.deletedRooms }.sortedBy { it.id },
                         attention = attention.filterNot { it.item.room_id in state.deletedRooms })
                 }
             }

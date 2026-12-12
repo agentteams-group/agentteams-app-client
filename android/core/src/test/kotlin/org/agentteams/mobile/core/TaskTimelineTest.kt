@@ -20,6 +20,32 @@ class TaskTimelineTest {
         assertTrue(boardRows(all, emptySet(), "missing").isEmpty())
     }
 
+    @Test fun nestedStepsUseDirectParentWhileTraceKeepsMainTask() {
+        val record = json.decodeFromString<TaskList.Record>("""{"task_id":"sub","team_id":"team","project_id":"project",
+            "title":"对照日志","task_kind":"execution","parent_task_id":"node","main_task_id":"root","status":"in_progress"}""")
+        val leaf = record.boardTask(null, null)
+        val tasks = listOf(root, child, leaf, leaf.copy(teamId = "other", id = "other/project/sub"), child)
+        assertEquals("node", leaf.parentTaskId)
+        assertEquals("root", leaf.traceTaskId)
+        assertEquals(listOf(child, leaf), root.subtasks(tasks))
+        assertEquals(listOf(leaf), child.subtasks(tasks))
+        assertEquals(root.subtasks(tasks), boardRows(tasks, emptySet(), "")[root])
+        assertEquals(setOf(root, child, leaf), taskTopology(leaf, tasks).flatten().toSet())
+    }
+
+    @Test fun currentStepComesFromControllerStatusAndRespectsPrerequisites() {
+        val waiting = child.copy(id = "wait", taskId = "wait", status = "planned", dependencies = listOf("node"))
+        val main = root.copy(status = "in_progress")
+        val active = child.copy(status = "in_progress")
+        assertEquals(active, main.currentStep(listOf(waiting, active)))
+        assertEquals(waiting, main.currentStep(listOf(waiting, child)))
+        assertNull(main.currentStep(listOf(waiting)))
+        assertNull(root.currentStep(listOf(active)))
+        for ((status, stage) in mapOf("submitted" to TaskStage.REVIEW, "blocked" to TaskStage.BLOCKED, "revision" to TaskStage.REVISION)) {
+            assertEquals(stage, main.currentStep(listOf(waiting, child.copy(status = status)))?.stage)
+        }
+    }
+
     @Test fun timelineCombinesTimedNodeEventsWithOneCreationAndOneCompletion() {
         val main = json.decodeFromString<TaskMetadata>("""{
             "created_at":"2026-12-12T05:32:16Z","completed_at":"2026-12-12T06:01:01Z","result_status":"SUCCESS",

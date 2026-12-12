@@ -59,7 +59,7 @@ import org.agentteams.mobile.core.*
                 }
                 if (key !in collapsed) items(items, key = { it.id }) { task ->
                     val children = rows[task].orEmpty()
-                    val progress = if (children.isEmpty()) "" else " · ${children.count { it.stage == TaskStage.COMPLETED }}/${children.size}"
+                    val progress = if (children.isEmpty() || !state.taskIndexComplete) "" else " · ${children.count { it.stage == TaskStage.COMPLETED }}/${children.size}"
                     val owner = task.assignee.removePrefix("@").substringBefore(':')
                     val identifier = task.runId.ifBlank { task.taskId }
                     SummaryRow(task.title, "$owner$progress · $identifier", task.stage.label, account = state.avatarKey(task.assignee)) {
@@ -95,6 +95,17 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
     }
 }
 
+@Composable internal fun StepProgress(steps: List<BoardTask>, complete: Boolean) {
+    if (steps.isEmpty()) return
+    val done = steps.count { it.stage == TaskStage.COMPLETED }
+    if (!complete) {
+        Text("已完成 $done 步 · 部分任务暂未同步")
+        return
+    }
+    Text("已完成 $done / ${steps.size} 步")
+    LinearProgressIndicator({ done.toFloat() / steps.size }, Modifier.fillMaxWidth().padding(top = 6.dp), color = MaterialTheme.colorScheme.tertiary)
+}
+
 @Composable fun TaskDetailScreen(task: BoardTask?, state: AppState, model: AppViewModel) {
     BackHandler(onBack = model::back)
     Scaffold(topBar = { TopAppBar(title = { Text("任务详情", style = MaterialTheme.typography.titleSmall) }, navigationIcon = {
@@ -121,6 +132,7 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
     var meta by remember { mutableStateOf<TaskMetadata?>(null) }
     var files by remember { mutableStateOf<List<TaskFile>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var selectedFile by rememberSaveable(task.id) { mutableStateOf<String?>(null) }
     var filesError by remember { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf<PreviewFile?>(null) }
     var working by remember { mutableStateOf(false) }
@@ -132,7 +144,7 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
     var archives by remember { mutableStateOf<Map<String, ArchiveStatus>>(emptyMap()) }
     val scope = rememberCoroutineScope()
     val graph = remember(task, state.tasks) { taskTopology(task, state.tasks) }
-    val children = graph.flatten().filter { it.parentTaskId == task.taskId }
+    val children = remember(task, state.tasks) { task.subtasks(state.tasks) }
     val targets = children.ifEmpty { listOf(task) }
     val rooms = targets.mapNotNull { it.executionRoomId }
     val archiveIds = if (rooms.size == targets.size) rooms.distinct() else emptyList()
@@ -188,10 +200,8 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
     val details = listOfNotNull(result, meta?.elapsed?.let { "耗时 $it" })
     if (details.isNotEmpty()) Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
     if (children.isNotEmpty()) {
-        val done = children.count { it.stage == TaskStage.COMPLETED }
         Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(10.dp)).padding(12.dp)) {
-            Text("子任务进度   $done / ${children.size} 已完成")
-            LinearProgressIndicator({ done.toFloat() / children.size }, Modifier.fillMaxWidth().padding(top = 6.dp), color = MaterialTheme.colorScheme.tertiary)
+            StepProgress(children, state.taskIndexComplete)
         }
     }
     Tabs(listOf("概要", "拓扑", "事件"), page) { page = it }
@@ -201,7 +211,7 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
             OutlinedCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(10.dp)) {
                     Text("下一步", style = MaterialTheme.typography.labelMedium)
-                    val next = children.firstOrNull { it.stage !in setOf(TaskStage.COMPLETED, TaskStage.CANCELLED) }
+                    val next = task.currentStep(children)
                     Text(next?.let { "${it.title} · ${it.stage.label}" } ?: when (task.stage) {
                         TaskStage.REVIEW -> "等待验收"
                         TaskStage.COMPLETED -> "查看任务结果和交付文件"
@@ -228,8 +238,11 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
             if (files == null && filesError == null) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (files?.isEmpty() == true) Text("暂无产物")
             files.orEmpty().forEach { file ->
-                SummaryRow(file.name, file.size?.let { "$it B" }.orEmpty()) {
-                    if (!working) perform { preview = previewFile(file.name) { model.taskFile(task, file) } }
+                ArtifactRow(file, task.title, selectedFile == file.name) {
+                    if (!working) perform {
+                        selectedFile = file.name
+                        preview = previewFile(file.name) { model.taskFile(task, file) }
+                    }
                 }
             }
         }

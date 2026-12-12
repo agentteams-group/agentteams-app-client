@@ -656,17 +656,16 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
             val taskId = meta?.text("task_id") ?: meta?.text("main_task_id")
             val task = linkedTask ?: if (taskId == null) null else state.tasks.singleOrNull { it.taskId == taskId && room != null && room.id in listOf(it.sourceRoomId, it.executionRoomId) }
             if (task != null) {
-                val children = state.tasks.filter { it.parentTaskId == task.taskId && it.teamId == task.teamId && it.projectId == task.projectId }
+                val children = remember(task, state.tasks) { task.subtasks(state.tasks) }
                 OutlinedCard(onClick = { model.openRoomTask(task.id) }) {
                     Column(Modifier.fillMaxWidth().padding(9.dp)) {
                         Text(task.title, style = MaterialTheme.typography.labelMedium)
                         Text("${task.assignee.substringBefore(':').removePrefix("@")} · ${task.stage.label}")
                         Text("来自 $name · 查看任务", style = MaterialTheme.typography.bodySmall)
-                        if (children.isNotEmpty()) {
-                            val done = children.count { it.stage == TaskStage.COMPLETED }
-                            Text("$done / ${children.size} 个步骤完成")
-                            LinearProgressIndicator({ done.toFloat() / children.size }, Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.tertiary)
+                        task.currentStep(children)?.let { step ->
+                            Text("${step.stage.label} · ${step.title}", maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
+                        StepProgress(children, state.taskIndexComplete)
                     }
                 }
             }
