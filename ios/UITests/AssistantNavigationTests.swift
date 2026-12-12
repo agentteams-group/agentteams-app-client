@@ -332,6 +332,46 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testHistoryReadingPosition() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_HISTORY_ROOM"] != nil && env["AT_IOS_LIVE_UI"] == "1",
+                          "Requires an already read assistant room with several pages of history.")
+        let name = try XCTUnwrap(env["AT_IOS_HISTORY_ROOM"])
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let room = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",name + "、")).firstMatch
+        XCTAssertTrue(room.waitForExistence(timeout:15))
+        room.tap()
+        XCTAssertTrue(app.buttons["搜索会话"].waitForExistence(timeout:10))
+        let older = app.buttons["加载更早消息"]
+        let timeline = app.scrollViews.firstMatch
+        XCTAssertTrue(timeline.waitForExistence(timeout:8))
+        let timestamps = timeline.staticTexts.matching(NSPredicate(format:"identifier BEGINSWITH 'chat.time.'"))
+        for page in 1...4 {
+            for _ in 0..<20 {
+                if older.exists && older.isHittable { break }
+                timeline.swipeDown(velocity:.fast)
+            }
+            XCTAssertTrue(older.wait(for:\.isHittable,toEqual:true,timeout:4))
+            let first = timestamps.firstMatch
+            XCTAssertTrue(first.waitForExistence(timeout:4))
+            let key = first.identifier
+            let before = first.frame.minY
+            capture("historyBefore\(page)")
+            older.tap()
+            let marker = timeline.staticTexts[key]
+            let found = marker.waitForExistence(timeout:6)
+            capture("historyAfter\(page)")
+            XCTAssertTrue(found)
+            XCTAssertFalse(older.exists && older.isHittable)
+            let after = marker.frame.minY
+            print("Page \(page) anchor before \(before) after \(after)")
+            XCTAssertEqual(before,after,accuracy:2)
+        }
+    }
+
+    @MainActor
     func testArtifactHierarchy() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_ARTIFACT_TEAM"] != nil && env["AT_IOS_ARTIFACT_HTML"] != nil,

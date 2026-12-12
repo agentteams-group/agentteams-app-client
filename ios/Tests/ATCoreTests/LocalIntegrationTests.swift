@@ -205,6 +205,34 @@ func localMatrixHistoryBoundaries() async throws {
             if room.fullyRead == room.latestEventID { #expect(room.latestMention(for:s.userID) == nil) }
         }
         print("Previously read assistant reminders: \(digests), direct mentions: \(mentions)")
+        let workers = try await api.workers(s).workers ?? []
+        let managers = try await api.managers(s).managers ?? []
+        let agents = Set((workers + managers).compactMap(\.matrixUserID))
+        var pages = 0, anchored = 0, regrouped = 0
+        for team in try await api.teams(s).teams ?? [] {
+            guard let id = team.leaderDMRoomID, var room = state.rooms[id], !room.encrypted else { continue }
+            var previous: [ConversationRow] = []
+            for page in 0...4 {
+                for root in room.missingEditRoots {
+                    room.restoreOriginals([try await api.originalMessage(s,room:id,event:root)])
+                }
+                let rows = room.conversation(agents:agents)
+                for row in previous.prefix(3) {
+                    let matches = rows.filter { $0.eventIDs.contains(row.id) }
+                    #expect(matches.count == 1)
+                    if let current = matches.first {
+                        anchored += 1
+                        if current.id != row.id { regrouped += 1 }
+                    }
+                }
+                guard page < 4, let cursor = room.previousBatch else { break }
+                previous = rows
+                let history = try await api.messages(s,room:id,from:cursor)
+                room.prepend(history,from:cursor)
+                pages += 1
+            }
+        }
+        print("Team assistant pages: \(pages), retained events: \(anchored), regrouped: \(regrouped)")
         var restored = 0, paged = 0
         for var room in state.rooms.values where !room.encrypted && !room.missingEditRoots.isEmpty {
             let roots = room.missingEditRoots

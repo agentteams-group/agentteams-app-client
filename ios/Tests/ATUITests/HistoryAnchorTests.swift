@@ -1,19 +1,54 @@
 import Testing
-import CoreGraphics
+import Foundation
+import ATCore
 @testable import ATUI
 
 struct HistoryAnchorTests {
     @Test func keepsBubbleOffsetAndAvoidsOffscreenSearchMatch() {
         let frames = HistoryFrames()
-        frames.record("a",frame:CGRect(x:0,y:80,width:300,height:44),viewport:600)
-        frames.record("b",frame:CGRect(x:0,y:133,width:300,height:68),viewport:600)
-        frames.record("off",frame:CGRect(x:0,y:700,width:300,height:20),viewport:600)
+        frames.record("a",frame:CGRect(x:0,y:80,width:300,height:44),viewport:600,screenY:80)
+        frames.record("b",frame:CGRect(x:0,y:133,width:300,height:68),viewport:600,screenY:133)
+        frames.record("off",frame:CGRect(x:0,y:700,width:300,height:20),viewport:600,screenY:700)
         let anchor = frames.anchor(["a","b","off"],highlighted:"b")
         #expect(anchor?.id == "b")
         #expect(anchor?.alignment == 0.25)
         #expect(frames.anchor(["a","b","off"],highlighted:"off")?.id == "a")
         #expect(frames.anchor(["off"],highlighted:nil) == nil)
-        frames.record("a",frame:CGRect(x:0,y:12,width:300,height:604),viewport:600)
-        #expect(frames.anchor(["a"],highlighted:nil)?.alignment == 0)
+    }
+
+    @Test func liveEditArrivingDuringHistoryDoesNotDisappearWithOlderRows() throws {
+        var room = ChatRoom(id:"!r:s")
+        let events = try JSONDecoder().decode([MatrixEvent].self,from:Data(#"""
+        [
+          {"type":"m.room.message","event_id":"$root","sender":"@agent:s","origin_server_ts":20,"content":{"body":"收到"}},
+          {"type":"m.room.message","event_id":"$prior","sender":"@a:s","origin_server_ts":10,"content":{"body":"更早"}},
+          {"type":"m.room.message","event_id":"$edit","sender":"@agent:s","origin_server_ts":30,"content":{"m.relates_to":{"rel_type":"m.replace","event_id":"$root"},"m.new_content":{"body":"已核对"}}},
+          {"type":"m.room.redaction","event_id":"$redact","redacts":"$edit","origin_server_ts":40,"content":{}}
+        ]
+        """#.utf8))
+        room.ingest([events[0]])
+        let original = room.latestEventID
+        room.ingest([events[1]])
+        #expect(!room.latestMessageAdvanced(from:original,to:room.latestEventID))
+        room.ingest([events[2]])
+        let revision = room.latestEventID
+        #expect(room.latestMessageAdvanced(from:original,to:revision))
+        #expect(room.messages.map(\.body) == ["更早","已核对"])
+        room.ingest([events[3]])
+        #expect(!room.latestMessageAdvanced(from:revision,to:room.latestEventID))
+    }
+
+    @Test func tallBubbleStaysBelowTopAfterPrepending() throws {
+        let frames = HistoryFrames()
+        for height: CGFloat in [510,600,604,1800] {
+            frames.record("a",frame:CGRect(x:0,y:120,width:300,height:height),viewport:600,screenY:199)
+            let anchor = try #require(frames.anchor(["a"],highlighted:nil))
+            #expect(anchor.alignment == (height >= 600 ? 0.5 : 1))
+            #expect(anchor.correction(at:1262) == 1063)
+            #expect(anchor.correction(at:112) == -87)
+            #expect(anchor.correction(at:199) == 0)
+        }
+        frames.record("a",frame:CGRect(x:0,y:0,width:300,height:600),viewport:0,screenY:0)
+        #expect(frames.anchor(["a"],highlighted:nil) == nil)
     }
 }

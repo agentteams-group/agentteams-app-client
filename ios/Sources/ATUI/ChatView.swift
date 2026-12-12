@@ -238,7 +238,10 @@ struct ChatView: View {
                                 let cursor = room?.previousBatch
                                 let anchor = frames.anchor(messages.prefix(3).map(\.id),highlighted:highlighted)
                                 await older()
-                                if cursor != room?.previousBatch { restoreAnchor = anchor }
+                                if cursor != room?.previousBatch, let anchor,
+                                   frames.anchor([anchor.id],highlighted:nil) == anchor {
+                                    restoreAnchor = anchor
+                                }
                             }
                         }.frame(minHeight: 44).disabled(loadingHistory)
                     }
@@ -266,11 +269,19 @@ struct ChatView: View {
                                         GeometryReader { geometry in
                                             let rect = geometry.frame(in:.scrollView)
                                             Color.clear.onChange(of:rect,initial:true) { _, frame in
-                                                frames.record(row.id,frame:frame,viewport:geometry.bounds(of:.scrollView)?.height ?? 0)
+                                                frames.record(row.id,frame:frame,viewport:geometry.bounds(of:.scrollView)?.height ?? 0,
+                                                              screenY:geometry.frame(in:.global).minY)
                                             }.onDisappear { frames.remove(row.id) }
                                         }
                                     }
                                 }
+                                #if os(iOS)
+                                .background {
+                                    if let saved = restoreAnchor, row.eventIDs.contains(saved.id) {
+                                        HistoryOffset(anchor:$restoreAnchor,saved:saved).allowsHitTesting(false)
+                                    }
+                                }
+                                #endif
                                 .background {
                                     if highlighted == row.id {
                                         RoundedRectangle(cornerRadius:10)
@@ -296,12 +307,12 @@ struct ChatView: View {
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(destination.event == nil && thread == nil ? .bottom : .top)
             .modifier(ChatScroll(following: $following) { newMessages = false; acknowledge() })
-            .onChange(of: last) { _, latest in
-                guard ready, !loadingHistory, let latest else { return }
+            .onChange(of: last) { prior, latest in
+                guard ready, let latest, room?.latestMessageAdvanced(from:prior,to:latest) == true else { return }
                 if thread != nil, messages.contains(where: {
                     $0.message.sender == store.session?.userID && $0.eventIDs.contains(latest)
                 }) { return }
-                if following && thread == nil && !locating {
+                if following && thread == nil && !locating && !loadingHistory {
                     proxy.scrollTo("bottom", anchor: .bottom)
                     acknowledge()
                 } else { newMessages = true }
@@ -311,11 +322,16 @@ struct ChatView: View {
             }
             .task(id:restoreAnchor) {
                 guard let saved = restoreAnchor else { return }
-                defer { restoreAnchor = nil }
-                guard let row = messages.first(where:{ $0.eventIDs.contains(saved.id) }) else { return }
+                guard let row = messages.first(where:{ $0.eventIDs.contains(saved.id) }) else {
+                    restoreAnchor = nil
+                    return
+                }
                 await Task.yield()
                 guard !Task.isCancelled else { return }
                 proxy.scrollTo(row.id,anchor:UnitPoint(x:0.5,y:saved.alignment))
+                #if !os(iOS)
+                restoreAnchor = nil
+                #endif
             }
             .task(id:scrollTarget) {
                 guard let target = scrollTarget else { return }
@@ -645,18 +661,28 @@ struct ChatView: View {
     }
 }
 
+extension ChatRoom {
+    func latestMessageAdvanced(from prior: String?, to latest: String?) -> Bool {
+        guard let latest, latest != prior, let event = events[latest] else { return false }
+        guard let prior, let previous = events[prior] else { return true }
+        return event.timestamp >= previous.timestamp
+    }
+}
+
 // Keep geometry out of observable view state while the user scrolls.
 final class HistoryFrames {
     struct Anchor: Equatable {
         let id: String
-        let alignment: CGFloat
+        let screenY, alignment: CGFloat
+
+        func correction(at y: CGFloat) -> CGFloat { y - screenY }
     }
     private var visible = [String:Anchor]()
 
-    func record(_ id: String, frame: CGRect, viewport: CGFloat) {
+    func record(_ id: String, frame: CGRect, viewport: CGFloat, screenY: CGFloat) {
         guard frame.minY >= 0, frame.minY < viewport else { remove(id); return }
         let space = viewport - frame.height
-        visible[id] = Anchor(id:id,alignment:space > 0 ? min(1,frame.minY / space) : 0)
+        visible[id] = Anchor(id:id,screenY:screenY,alignment:space > 0 ? min(1,frame.minY / space) : 0.5)
     }
 
     func remove(_ id: String) { visible[id] = nil }
@@ -666,6 +692,41 @@ final class HistoryFrames {
         return ids.compactMap { visible[$0] }.first
     }
 }
+
+#if os(iOS)
+// A lazy stack uses estimated heights during scrollTo. Correct the residual once
+// the real bubble is laid out, unless the reader has already started scrolling.
+private struct HistoryOffset: UIViewRepresentable {
+    @Binding var anchor: HistoryFrames.Anchor?
+    let saved: HistoryFrames.Anchor
+
+    final class Probe: UIView {
+        var restore: ((UIView) -> Void)?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window != nil else { return }
+            DispatchQueue.main.async { self.restore?(self) }
+        }
+    }
+
+    func makeUIView(context: Context) -> Probe {
+        let view = Probe()
+        view.restore = { view in
+            guard anchor == saved else { return }
+            defer { anchor = nil }
+            guard let window = view.window else { return }
+            var parent = view.superview
+            while let current = parent, !(current is UIScrollView) { parent = current.superview }
+            guard let scroll = parent as? UIScrollView, !scroll.isTracking, !scroll.isDecelerating else { return }
+            let delta = saved.correction(at:view.convert(.zero,to:window).y)
+            if abs(delta) > 0.5 { scroll.contentOffset.y += delta }
+        }
+        return view
+    }
+
+    func updateUIView(_ view: Probe, context: Context) {}
+}
+#endif
 
 private struct ChatScroll: ViewModifier {
     @Binding var following: Bool
@@ -720,6 +781,7 @@ private struct MessageBubble: View {
                         Text("已停止").font(.meta).foregroundStyle(Color.muted)
                     }
                     Text(Date(timeIntervalSince1970: message.timestamp / 1000), style: .time).font(.meta).foregroundStyle(Color.muted)
+                        .accessibilityIdentifier((process == nil ? "chat.time." : "chat.process.time.") + message.id)
                     if mine {
                         Text(read ? "已读" : "已发送").font(.meta).foregroundStyle(Color.muted)
                         Text("你").fontWeight(.medium)
