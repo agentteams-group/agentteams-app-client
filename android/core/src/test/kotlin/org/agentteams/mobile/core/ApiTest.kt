@@ -18,6 +18,18 @@ class ApiTest {
     private val api = ApiClient()
     private fun session() = AccountSession(server.url("/matrix/").toString(), server.url("/controller/").toString(), "test-token", "@alice:s")
     private fun enqueue(body: String, code: Int = 200) { server.enqueue(MockResponse().setResponseCode(code).setBody(body).addHeader("Content-Type", "application/json")) }
+    @Test fun sessionReceiptsUseMatrixV1AndStopIfThePageCursorRepeats() = runBlocking {
+        enqueue("""{"chunk":[{"event_id":"r1","type":"com.agentteams.session_receipt","content":{"version":1,"status":"read",
+            "m.relates_to":{"rel_type":"com.agentteams.session_receipt","event_id":"edit"}}}],"next_batch":"a+b"}""")
+        enqueue("""{"chunk":[{"event_id":"other","type":"m.room.message"}],"next_batch":"a+b"}""")
+        assertEquals(listOf("r1"), api.sessionReceipts(session(), "!r:s", "edit").map { it.event_id })
+        val path = server.takeRequest().requestUrl!!
+        assertEquals(listOf("matrix","_matrix","client","v1","rooms","!r:s","relations","edit","com.agentteams.session_receipt"), path.pathSegments)
+        assertEquals("b", path.queryParameter("dir"))
+        assertEquals("100", path.queryParameter("limit"))
+        assertEquals("a+b", server.takeRequest().requestUrl!!.queryParameter("from"))
+    }
+
     @Test fun groupControlUsesDedicatedEventTypeAndFlatMatrixPayload() = runBlocking {
         val run = ChatExecution("turn", "@agent:s", "running", group = true, media = true)
         val txn = "abbadabb-0000-4000-8000-000000000001"

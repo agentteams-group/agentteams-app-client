@@ -46,6 +46,15 @@ data class AppState(
     }
     val assistants: List<Assistant> by lazy { managers + workers }
     val agentIds by lazy { assistants.map { it.matrixUserID }.toSet() }
+    val humanIds by lazy {
+        buildSet {
+            session?.userId?.let(::add)
+            for (team in teams) {
+                val humans = team.humanMembers + listOfNotNull(team.admin) + team.members.filter { it.role == "human" }
+                humans.mapNotNullTo(this) { it.matrixUserID ?: it.matrixUserId }
+            }
+        }
+    }
     val rooms: List<ChatRoom> get() = matrix.rooms.values.sortedByDescending { it.lastContent?.timestamp ?: 0 }
     val reminders: List<Pair<String, ChatMessage>> get() = rooms.flatMap { room ->
         room.reminders(session?.userId.orEmpty()).map { room.id to it }
@@ -501,7 +510,18 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
             return
         }
         val events = api.roomState(s, id)
-        updateFor(s) { it.copy(matrix = it.matrix.copy(rooms = it.matrix.rooms + (id to (it.matrix.rooms[id] ?: ChatRoom(id)).ingest(events)))) }
+        updateFor(s) { state ->
+            val room = (state.matrix.rooms[id] ?: ChatRoom(id)).copy(members = emptyMap(), fullMembership = true).ingest(events)
+            state.copy(matrix = state.matrix.copy(rooms = state.matrix.rooms + (id to room)))
+        }
+    }
+    suspend fun loadReceipts(room: String, revision: String) {
+        val s = activeSession()
+        val receipts = api.sessionReceipts(s, room, revision)
+        if (receipts.isEmpty()) return
+        updateFor(s) { state ->
+            state.copy(matrix = state.matrix.updateRoom(room) { it.ingest(receipts) })
+        }
     }
     suspend fun searchRoom(room: String, term: String, cursor: String?) = api.searchRoom(activeSession(), room, term, cursor)
 
@@ -527,17 +547,20 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
     }
     suspend fun send(room: String, text: String, target: String?, transactionId: String, extra: JsonObject = buildJsonObject {},
                      attachment: AttachmentDraft? = null): Boolean {
-        val s = mutable.value.session ?: return false
+        val snapshot = mutable.value
+        val s = snapshot.session ?: return false
         val type = if (extra.obj(GROUP_CONTROL_EVENT) != null) GROUP_CONTROL_EVENT else "m.room.message"
-        if (mutable.value.sending || !mutable.value.writable(room, type)) return false
+        if (snapshot.sending || !snapshot.writable(room, type)) return false
+        val chat = snapshot.matrix.rooms.getValue(room)
+        val fields = chat.withAudience(extra, snapshot.agentIds, snapshot.humanIds)
         mutable.update { it.copy(sending = true) }
         try {
             val body = target?.let { "@${it.removePrefix("@").substringBefore(':')} $text" } ?: text
-            if (attachment == null) api.send(s, room, body, transactionId, target, extra)
+            if (attachment == null) api.send(s, room, body, transactionId, target, fields)
             else {
                 val control = GROUP_CONTROL_EVENT in extra || "com.agentteams.control" in extra
                 val original = if (control) mutable.value.execution(room, target.orEmpty()) else null
-                val sent = api.sendFile(s, room, attachment, transactionId, target, body, extra, canSend = {
+                val sent = api.sendFile(s, room, attachment, transactionId, target, body, fields, canSend = {
                     val latest = mutable.value
                     current(s) && latest.writable(room, type) &&
                         (!control || (latest.syncReady && original != null && original == latest.execution(room, target.orEmpty())))

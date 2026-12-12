@@ -97,9 +97,9 @@ data class RoomTimeline(val events: Map<String, MatrixEvent> = emptyMap()) {
 
     internal val executions by lazy { messages.filter { it.content.obj("com.agentteams.execution") != null } }
     internal val sessionReceipts by lazy {
-        events.values.asSequence().filter { it.type == "com.agentteams.session_receipt" && it.event_id !in redacted &&
+        events.values.asSequence().filter { it.type == SESSION_RECEIPT && it.event_id !in redacted &&
             it.unsigned?.obj("redacted_because") == null && it.content["version"] == JsonPrimitive(1) &&
-            it.content.text("status") == "read" && it.content.obj("m.relates_to")?.text("rel_type") == it.type }
+            (it.content.text("status") == "read" || it.content.text("status") == "received") && it.content.obj("m.relates_to")?.text("rel_type") == it.type }
             .groupBy { it.content.obj("m.relates_to")?.text("event_id") }
     }
 }
@@ -109,7 +109,8 @@ data class ChatRoom(
     val encrypted: Boolean = false, val unread: Int = 0, val highlights: Int = 0,
     val receipts: Map<String, String> = emptyMap(), val fullyRead: String? = null,
     val previousBatch: String? = null, val timeline: RoomTimeline = RoomTimeline(),
-    val powerLevels: JsonObject? = null,
+    val powerLevels: JsonObject? = null, val fullMembership: Boolean = false,
+    val threadReceipts: Map<Pair<String, String>, String> = emptyMap(),
 ) {
     val events get() = timeline.events
 
@@ -132,6 +133,7 @@ data class ChatRoom(
         var encryption = encrypted
         var levels = powerLevels
         val readers = receipts.toMutableMap()
+        val threads = threadReceipts.toMutableMap()
         var marker = fullyRead
         val people = members.toMutableMap()
         var changed: MutableMap<String, MatrixEvent>? = null
@@ -139,7 +141,10 @@ data class ChatRoom(
             when (event.type) {
                 "m.fully_read" -> marker = event.content.text("event_id")
                 "m.receipt" -> event.content.forEach { (id, value) ->
-                    (value as? JsonObject)?.obj("m.read")?.keys?.forEach { readers[it] = id }
+                    (value as? JsonObject)?.obj("m.read")?.forEach { (user, info) ->
+                        val thread = (info as? JsonObject)?.text("thread_id")
+                        if (thread.isNullOrBlank()) readers[user] = id else threads[user to thread] = id
+                    }
                 }
                 "m.room.name" -> title = event.content.text("name") ?: title
                 "m.room.encryption", "m.room.encrypted" -> encryption = true
@@ -154,7 +159,7 @@ data class ChatRoom(
                 updates[event.event_id] = event
             }
         }
-        return copy(powerLevels = levels, receipts = readers, fullyRead = marker, name = title, encrypted = encryption, members = people,
+        return copy(powerLevels = levels, receipts = readers, threadReceipts = threads, fullyRead = marker, name = title, encrypted = encryption, members = people,
             timeline = changed?.let(::RoomTimeline) ?: timeline)
     }
     private val redacted get() = timeline.redacted
@@ -236,15 +241,17 @@ data class ChatRoom(
     }
 
     fun readBy(message: ChatMessage, agents: Set<String>): Boolean {
+        if (events[message.id]?.content?.obj(READ_AUDIENCE) != null) return readMembers(message, agents).any { it.read }
         val mentioned = message.content.obj("m.mentions")?.get("user_ids") as? JsonArray
         fun addressed(user: String) = user != message.sender && user in members &&
             (mentioned.isNullOrEmpty() || JsonPrimitive(user) in mentioned)
         if (events[message.id]?.groupSteer == true) {
             return groupAck(message.id, agents)?.content?.text("status") == "accepted"
         }
-        if (receipts.any { (user, id) -> addressed(user) && user !in agents &&
-                (id == message.revisionId || message.revisionId == message.id && (events[id]?.origin_server_ts ?: -1) > message.timestamp) }) return true
-        return timeline.sessionReceipts[message.revisionId].orEmpty().any { it.sender in agents && addressed(it.sender) }
+        if (members.keys.any { user -> addressed(user) && user !in agents && hasRead(user, message) }) return true
+        return timeline.sessionReceipts[message.revisionId].orEmpty().any {
+            it.sender in agents && addressed(it.sender) && it.content.text("status") == "read"
+        }
     }
 
     fun execution(userId: String, assistants: Set<String>): ChatExecution? {
@@ -287,7 +294,7 @@ data class MatrixState(
         }
         response.rooms.join.forEach { (id, joined) ->
             var room = nextRooms[id] ?: ChatRoom(id)
-            room = if (joined.timeline.limited) room.copy(timeline = RoomTimeline(), previousBatch = joined.timeline.prev_batch)
+            room = if (joined.timeline.limited) room.copy(timeline = RoomTimeline(), fullMembership = false, previousBatch = joined.timeline.prev_batch)
                 else room.copy(previousBatch = room.previousBatch ?: joined.timeline.prev_batch)
             room = room.ingest(joined.state.events + joined.timeline.events + joined.ephemeral.events + joined.account_data.events)
             joined.unread_notifications?.let { room = room.copy(unread = it.notification_count, highlights = it.highlight_count) }

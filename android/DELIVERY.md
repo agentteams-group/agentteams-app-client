@@ -14,7 +14,7 @@
 | F08 | 输入与发送 | 可发送重试，缺跨房草稿与发送状态 | 已验收 · Markdown 跨房草稿保留，明文保留标记，已发送到已读切换，断网同一事务重试通过 |
 | F09 | 提及与引用 | 有提及，缺引用定位 | 已验收 · 选择头像和成员，实发目标完整 ID 与被引用事件均匹配，跨页引用定位和撤回占位已走查 |
 | F10 | 搜索与定位 | 缺搜索与定位 | 已验收 · POST 房间检索分页 50 → 52，点击旧回复加载历史并进入话题，返回恢复原会话。无搜索能力的降级有契约测试 |
-| F11 | 未读、已读与提醒 | 能发已读，缺对端回执与提醒定位 | 已验收 · 房间未读、@定位、历史不抢已读已核实。01:00 平台助手实发消息，角标出现，点击定位后清除，Matrix m.fully_read 指向原提醒，冷启动不再出现 |
+| F11 | 未读、已读与提醒 | 能发已读，缺对端回执与提醒定位 | 已验收 · 房间计数、@定位、提醒和历史不抢已读通过。私聊和五人群实测发送时受众、定向已读与成员头像。旧编辑回执不沿用，话题隔离有契约测试 |
 | F12 | 消息菜单与话题 | 缺主动编辑、撤回、话题和菜单 | 已验收 · Android 按本人和其他发送人显示不同菜单，长按结构化正文可进入话题，原位返回及引用通过；本人编辑和撤回见实测。共享 Codex Harness 对编辑再次启动运行的风险仍在，详见下文 |
 | F13 | 房间上下文 | 缺上下文视图 | 已验收 · dev-team 管理员、Leader 和 Worker 头像及角色在浅深色均可见，关联任务与最近活动能回到原消息。私聊文件保存和回看通过 |
 | F14 | 消息块合并 | 有基础替换，缺结构块合并 | 已验收 · 按 Agent、运行、线程和补充隔离。#1853 的工具修订、审批、回复和两文件报告在冷启动、断线和再次加载时各保留单份。迟到及重复投递有单测 |
@@ -302,3 +302,11 @@
 - 对照 streaming-reply 手机稿，在两个新的单成员私密房间分别跑原版与新版。同一账号另一设备实发原文和 60 次 m.replace，前五次预热，余下 55 次约每 160 ms 更新，文本含 Markdown 和逐步换行。首段、过程与终稿见 stream-before、stream-after。上方输出标志随终稿消失，最终各一条右侧气泡，客户端断言 m.fully_read 与最新修订相同。历史接口均只返回原文和终稿两个消息事件。两个房间 leave 和 forget 均 200，再查 joined_rooms 都已退出。
 - gfxinfo 基线 124 帧、P50 17 ms、P95 36 ms、慢 UI 线程 6 次。新版 122 帧、P50 17 ms、P95 24 ms、慢 UI 线程 0 次。卡顿帧比例 62.10% → 51.64%。发送成功到观察到首条已读约 34.7 → 58.0 ms、终稿 28.2 → 32.7 ms，含 20 ms 轮询间隔，不等于首帧时间。单次模拟器数据不能证明稳定流畅，真机未连接。
 - 移除临时设备入口后 stream-tested 与实测包 SHA-256 一致，106 项 JVM、26 项设备测试通过，lint 0 错误 9 警告。
+
+## F08、F11、F12、F15 阅读状态
+
+- 12 月 13 日 04:00–04:06，Android 15 API 35，main-dev、Codex。Dashboard 89eda67 src/hooks/use-matrix.ts 第 426、1114 行，rooms/[roomId]/send/route.ts 第 86–114 行及 src/lib/message-read-status.ts。本人消息点击时间或长按「阅读状态」看头像、名称、完整 Matrix ID 和阅读状态，沿用紧凑的 11sp 状态行。只有一人时直接标记，超过一人分别计数。
+- Android 从打开会话的 GET /rooms/{roomId}/state 及后续增量记录成员，按完整 ID 生成 com.agentteams.read_audience 版本 1。与网页发送前请求 joined_members 的实现有差别，Android 不增加每次发消息的前置网络请求。未获得完整成员状态或同步空档后暂不附加名单，普通消息的发送不依赖额外查询。仅有延迟入群或离群事件时，名单可能滞后。编辑不重新生成名单，使用根事件的受众及最新修订的回执。旧版无名单的消息保留已有的简要已读状态。
+- 对照 use-global-matrix-sync.ts 第 228–261 行，按话题保存 m.read，无法解析事件位置时不使用回执的发送时间推断。支持明确提及、全房间和旧版前缀提及。Agent 必须有受支持的回执，received 与 read 区分。打开详情时才分页请求 GET /_matrix/client/v1/rooms/{room}/relations/{latestEvent}/com.agentteams.session_receipt，保留现有证据，可重试。
+- read-page、read-history 是原有 00:10 私聊及 Manager 回执。READQA0403 从 Android 发送，独立核对两人快照、明确目标和 received、read，回复与原消息匹配。见 read-draft、read-quick、read-detail、read-complete。SEEN0404 指定 dev-team-tester，Matrix 发送时 5 人与 joined_members 一致，4 个 Agent 均 received，仅 tester 返回 read。长按及冷启动后点击时间都只列 tester，见 read-directed-menu、read-directed-detail、read-final-chat、read-final-result。原任务计数仍为 21，保留本地聊天记录。
+- 补充缺失完整名单、同名不同域、跨话题、编辑新回执、无能力 Agent、历史成员、关系分页和失败重试测试。read-final 构建通过，112 项 JVM、27 项设备测试，lint 0 错误 9 警告。

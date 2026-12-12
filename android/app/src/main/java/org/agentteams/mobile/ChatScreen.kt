@@ -272,6 +272,9 @@ import java.util.UUID
         } catch (error: Exception) { if (error is CancellationException) throw error; roomError = error.localizedMessage }
     }
     LaunchedEffect(destination.id, archived) { prepare() }
+    LaunchedEffect(room?.fullMembership) {
+        if (ready && !archived && room?.fullMembership == false) prepare()
+    }
     LaunchedEffect(destination.id, ready, room?.missingRoots, state.syncError) {
         if (ready && room != null && room.missingRoots.isNotEmpty() && state.syncError == null && !room.encrypted) {
             try { model.recoverEdits(destination.id, room.missingRoots) }
@@ -675,8 +678,17 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
     val name = if (mine) "你" else room?.members?.get(message.sender)?.removePrefix("@")?.substringBefore(':') ?: message.sender
     var menu by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
-    val read = mine && remember(room?.events, room?.receipts, room?.members, state.assistants, message.revisionId) {
+    val tracked = mine && room?.events?.get(message.id)?.content?.obj(READ_AUDIENCE) != null
+    val readers = if (!tracked) emptyList() else
+        remember(room.events, room.receipts, room.threadReceipts, state.agentIds, state.humanIds, message.revisionId) {
+            room.readMembers(message, state.agentIds, state.humanIds)
+        }
+    val read = mine && !tracked && remember(room?.events, room?.receipts, room?.threadReceipts, room?.members, state.agentIds, message.revisionId) {
         room?.readBy(message, state.agentIds) == true
+    }
+    var showReaders by remember(message.revisionId) { mutableStateOf(false) }
+    if (showReaders && room != null) {
+        ReadingDetails(readers, state, { model.loadReceipts(room.id, message.revisionId) }) { showReaders = false }
     }
     val rejected = remember(room?.events, room?.members, state.assistants, mine, message.id) {
         if (mine && room?.events?.get(message.id)?.groupSteer == true)
@@ -689,7 +701,15 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
             Row(Modifier.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (!mine) Text(name, style = MaterialTheme.typography.labelMedium)
                 val time = remember(message.timestamp) { DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(message.timestamp)) }
-                Text(when { message.stopped -> "已停止"; message.streaming -> "正在输出…"; mine && read -> "$time 已读"; mine -> "$time 已发送"; else -> time },
+                val status = when {
+                    message.stopped -> "已停止"
+                    message.streaming -> "正在输出…"
+                    readers.isNotEmpty() -> "$time ${readers.readSummary()}"
+                    read -> "$time 已读"
+                    mine -> "$time 已发送"
+                    else -> time
+                }
+                Text(status, if (tracked) Modifier.clickable(onClickLabel = "查看阅读状态") { showReaders = true } else Modifier,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                 if (mine) Text(name, style = MaterialTheme.typography.labelMedium)
             }
@@ -726,6 +746,7 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("复制") }, onClick = { clipboard.setText(AnnotatedString(message.body)); menu = false })
+                    if (tracked) DropdownMenuItem(text = { Text("阅读状态") }, onClick = { menu = false; showReaders = true })
                     val actions = mutableListOf("话题")
                     if (room != null && state.writable(room.id)) {
                         actions.add("引用")
@@ -765,6 +786,47 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
         }
         if (mine) Avatar("我", true, state.avatarKey(message.sender))
     }
+}
+
+internal fun List<ReadMember>.readSummary(): String {
+    val read = count { it.read }
+    return if (size == 1) { if (read == 1) "已读" else "未读" }
+    else "已读 $read · 未读 ${size - read}"
+}
+
+@Composable internal fun ReadingDetails(readers: List<ReadMember>, state: AppState, refresh: suspend () -> Unit, close: () -> Unit) {
+    var retry by remember { mutableIntStateOf(0) }
+    var loading by remember { mutableStateOf(true) }
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(retry) {
+        failed = false
+        loading = true
+        try { refresh() }
+        catch (e: Exception) { if (e is CancellationException) throw e; failed = true }
+        finally { loading = false }
+    }
+    AlertDialog(onDismissRequest = close, title = { Text("阅读状态", style = MaterialTheme.typography.titleMedium) },
+        text = {
+            Column {
+                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (failed) ErrorBanner("未能刷新阅读状态")
+                if (readers.isEmpty() && !loading && !failed) Text("暂无可用的阅读回执")
+                LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                    items(readers, key = { it.id }) { member ->
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Avatar(member.name, true, state.avatarKey(member.id))
+                            Column(Modifier.weight(1f)) {
+                                Text(member.name, style = MaterialTheme.typography.bodyMedium)
+                                Text(member.id, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text(if (member.read) "已读" else "未读", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }, dismissButton = { if (failed) Action("重试") { retry++ } },
+        confirmButton = { Action("完成") { close() } })
 }
 
 @Composable private fun ChatAttachment(message: ChatMessage, state: AppState, model: AppViewModel) {

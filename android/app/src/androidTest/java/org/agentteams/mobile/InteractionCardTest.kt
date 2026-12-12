@@ -14,6 +14,33 @@ import org.junit.Test
 class InteractionCardTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun readDetailsSeparateIdenticalNamesAndKeepEvidenceWhenRefreshFails() {
+        val members = listOf(ReadMember("@sam:a", "Sam", true), ReadMember("@sam:b", "Sam", false))
+        assertEquals("已读 1 · 未读 1", members.readSummary())
+        assertEquals("已读", members.take(1).readSummary())
+        assertEquals("未读", members.takeLast(1).readSummary())
+        var count = 0
+        var closed = false
+        compose.setContent {
+            AppTheme {
+                ReadingDetails(members, AppState(), {
+                    if (count++ == 0) throw java.io.IOException()
+                }) { closed = true }
+            }
+        }
+        compose.onNodeWithText("未能刷新阅读状态").assertIsDisplayed()
+        compose.onAllNodesWithText("Sam").assertCountEquals(2)
+        compose.onNodeWithText("@sam:a").assertIsDisplayed()
+        compose.onNodeWithText("@sam:b").assertIsDisplayed()
+        compose.onNodeWithText("重试").performClick()
+        compose.onNodeWithText("未能刷新阅读状态").assertDoesNotExist()
+        compose.onNodeWithText("完成").performClick()
+        compose.runOnIdle {
+            assertEquals(2, count)
+            assertTrue(closed)
+        }
+    }
+
     @Test fun longPressOnRenderedMarkdownOpensMessageActionsOnce() {
         var opened = 0
         compose.setContent {
