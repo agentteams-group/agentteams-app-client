@@ -84,6 +84,8 @@ struct ChatView: View {
         }
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(Color.surface, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
         #endif
         .sheet(isPresented: $context) { roomContext }
         .task { if !ready { await prepare() } }
@@ -258,7 +260,7 @@ struct ChatView: View {
             }
             Button("打开话题") { thread = message.threadID ?? message.id; scrollTarget = thread }
             if message.sender == store.session?.userID && !store.readOnly.contains(destination.id) {
-                if message.content["msgtype"]?.string == "m.text" && message.content["com.agentteams.answer"] == nil {
+                if message.content["msgtype"]?.string == "m.text" && message.content["com.agentteams.answer"] == nil && message.content[TeamFile.contentKey] == nil {
                     Button("编辑") { draft.text = message.body; draft.edit = message.id; draft.reply = nil }
                 }
                 Button("撤回", role: .destructive) { retract = message }
@@ -270,6 +272,20 @@ struct ChatView: View {
         VStack(spacing: 0) {
             Divider()
             if ready { controls }
+            if !draft.references.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(spacing:8) {
+                        ForEach(draft.references) { file in
+                            Button {
+                                draft.references.removeAll { $0.id == file.id }
+                            } label: {
+                                Label(file.team + " / " + file.displayName, systemImage:"link").lineLimit(1)
+                                Image(systemName:"xmark.circle.fill")
+                            }.frame(minHeight:44).accessibilityLabel("移除引用 " + file.displayName)
+                        }
+                    }
+                }.fixedSize(horizontal:false,vertical:true)
+            }
             if let file = draft.attachment {
                 HStack {
                     Label(file.name, systemImage: "paperclip").lineLimit(1)
@@ -292,7 +308,9 @@ struct ChatView: View {
             }
             HStack(spacing: 0) {
                 if draft.edit == nil {
-                    AttachButton(store: store, attachment: Binding(get: { draft.attachment }, set: { draft.attachment = $0 })).disabled(uploading)
+                    AttachButton(store:store, target:destination.name,
+                                 attachment:Binding(get:{ draft.attachment },set:{ draft.attachment = $0 }),
+                                 references:Binding(get:{ draft.references },set:{ draft.references = $0 })).disabled(uploading || store.sending)
                 }
                 Menu {
                     ForEach((room?.members.keys.sorted() ?? []).filter { $0 != store.session?.userID }, id: \.self) { user in
@@ -307,7 +325,7 @@ struct ChatView: View {
                 Button(draft.failed ? "重试" : store.sending ? "发送中" : supplement ? "补充" : "发送") {
                     Task { await send() }
                 }.buttonStyle(ActionStyle())
-                    .disabled(!ready || uploading || store.sending || (draft.attachment == nil && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                    .disabled(!ready || uploading || store.sending || (draft.attachment == nil && draft.references.isEmpty && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             }.padding(.trailing, 6).background(Color.canvas, in: RoundedRectangle(cornerRadius: 13))
                 .padding(.vertical, 6)
         }.padding(.horizontal, 12).background(Color.surface)
@@ -323,7 +341,7 @@ struct ChatView: View {
                     Spacer()
                     if !run.group && !store.stopping(run, room: destination.id) {
                         Button("排队") { Task { await send(queue: run) } }.buttonStyle(ActionStyle(primary: false))
-                            .disabled((draft.attachment == nil && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || draft.edit != nil || store.sending || uploading)
+                            .disabled((draft.attachment == nil && draft.references.isEmpty && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || draft.edit != nil || store.sending || uploading)
                     }
                     if run.stop && !store.stopping(run, room: destination.id) {
                         Button("停止") {
@@ -392,6 +410,16 @@ struct ChatView: View {
                 store.drafts[originalKey]?.failed = true
                 return
             }
+        }
+        if !outgoing.references.isEmpty {
+            guard outgoing.edit == nil else { roomError = "编辑消息时请先移除文件引用。"; return }
+            let payload = TeamFile.payload(outgoing.references)
+            guard TeamFile.references(payload,teams:store.teams) == outgoing.references else {
+                roomError = "团队文件区已变更，请重新选择文件。"
+                return
+            }
+            extra[TeamFile.contentKey] = payload
+            text = TeamFile.body(text,references:outgoing.references)
         }
         if let edit = outgoing.edit {
             extra = ChatMessage.editContent(event: edit, text: text)
@@ -509,6 +537,8 @@ private struct MessageBubble: View {
                             .overlay(alignment: .leading) { Color.line.frame(width: 2) }
                     }
                 }
+                let references = TeamFile.references(message.content[TeamFile.contentKey], teams:store.teams)
+                let displayText = TeamFile.displayBody(message.body, references:references)
                 let agent = store.allAssistants.contains { $0.matrixUserID == message.sender }
                 if let process {
                     ProcessView(process: process)
@@ -516,11 +546,12 @@ private struct MessageBubble: View {
                     RunView(store: store, roomID: roomID, message: message)
                 } else if agent, let id = message.assignment, let task = store.tasks.first(where: { $0.taskID == id && $0.roomID == roomID }) {
                     TaskCard(store: store, task: task, sender: name)
-                } else if agent && !message.body.isEmpty {
-                    AgentText(store: store, text: message.body, sender: name)
-                } else if !message.body.isEmpty {
-                    MessageText(text: message.body, mine: mine)
+                } else if agent && !displayText.isEmpty {
+                    AgentText(store: store, text: displayText, sender: name)
+                } else if !displayText.isEmpty {
+                    MessageText(text: displayText, mine: mine)
                 }
+                ForEach(Array(references.enumerated()),id:\.offset) { _, file in FileRow(store:store,item:.team(file)) }
                 if let file = message.attachment { FileRow(store: store, file: file) }
                 if agent, let approval = Approval(message: message, roomID: roomID) {
                     TimelineView(.explicit(decisionDates(approval.expiresAt))) { _ in

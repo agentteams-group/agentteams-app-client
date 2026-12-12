@@ -19,7 +19,9 @@ struct Attachment {
 struct AttachButton: View {
     let store: AppStore
     @State private var selecting = false
+    let target: String
     @Binding var attachment: Attachment?
+    @Binding var references: [TeamFile]
     @State private var importing = false
     @State private var failure: String?
     #if os(iOS)
@@ -36,9 +38,19 @@ struct AttachButton: View {
         .accessibilityLabel("添加附件")
         .sheet(isPresented: $selecting) {
             NavigationStack {
-                PersonalFiles(store: store) { file in
-                    selecting = false
+                FileBrowser(store: store) { picked in
                     guard let session = store.session else { return }
+                    selecting = false
+                    if case let .team(file) = picked {
+                        guard !references.contains(where:{ $0.id == file.id }) else { return }
+                        guard file.name.utf16.count <= 256, references.count < 20 else {
+                            failure = "最多引用 20 个文件，文件名不能超过 256 个字符。"
+                            return
+                        }
+                        references.append(file)
+                        return
+                    }
+                    guard case let .workspace(file) = picked else { return }
                     Task {
                         do {
                             let data = try await store.api.data(session, file: file)
@@ -46,7 +58,7 @@ struct AttachButton: View {
                             attachment = Attachment(name: file.name, mime: UTType(filenameExtension: (file.name as NSString).pathExtension)?.preferredMIMEType ?? "application/octet-stream", data: data)
                         } catch { failure = error.localizedDescription }
                     }
-                }.detailBar("选入当前会话").toolbar { Button("取消") { selecting = false } }
+                }.detailBar("选入 " + target).toolbar { Button("取消") { selecting = false } }
             }
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in

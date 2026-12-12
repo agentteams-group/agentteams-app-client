@@ -1,0 +1,255 @@
+import SwiftUI
+import ATCore
+
+enum BrowserFile: Hashable, Identifiable {
+    case workspace(WorkspaceFile)
+    case team(TeamFile)
+
+    var id: Self { self }
+    var name: String {
+        switch self { case let .workspace(file): file.name; case let .team(file): file.name }
+    }
+    var displayName: String {
+        if case .team(let file) = self { return file.displayName }
+        return SaveDirectory.displayName(for:path) ?? name
+    }
+    var size: Int64? {
+        switch self { case let .workspace(file): file.size; case let .team(file): file.size }
+    }
+    var path: [String] {
+        switch self { case let .workspace(file): Array(file.path.dropFirst(3)); case let .team(file): file.components }
+    }
+    var source: String {
+        switch self {
+        case let .team(file): return ([file.team] + path.dropLast()).joined(separator:" / ")
+        case let .workspace(file):
+            switch file.source {
+            case .matrix: return "会话附件"
+            case let .artifact(task, _, _, _): return "任务 / " + task
+            case let .personal(_, folder): return (["个人文件"] + folder).joined(separator:" / ")
+            }
+        }
+    }
+    var destination: SaveDirectory? {
+        guard case let .workspace(file) = self else { return nil }
+        switch file.source { case .artifact: return .task; case .matrix: return .chat; case .personal: return nil }
+    }
+}
+
+struct FileBrowser: View {
+    let store: AppStore
+    var pick: ((BrowserFile) -> Void)?
+    @State private var pickerTeam = ""
+    @State private var pickerFolders: [String:[String]] = [:]
+
+    private var selection: String {
+        get { pick == nil ? store.fileTeam : pickerTeam }
+        nonmutating set { if pick == nil { store.fileTeam = newValue } else { pickerTeam = newValue } }
+    }
+    private var team: Team? { store.teams.first { $0.name == selection } }
+
+    var body: some View {
+        VStack(alignment:.leading, spacing:0) {
+            Menu {
+                Button("个人文件") { selection = "" }
+                ForEach(store.teams) { team in
+                    Button(team.title) { selection = team.name }
+                }
+            } label: {
+                Label(selection.isEmpty ? "个人文件" : team?.title ?? selection, systemImage:selection.isEmpty ? "person" : "person.2")
+                Image(systemName:"chevron.down").font(.meta)
+            }.frame(minHeight:44)
+            if !selection.isEmpty && team == nil {
+                Text("当前团队不可访问，请切换文件区。")
+            } else if team != nil && store.session?.dashboardID == nil {
+                DashboardConnection(store:store)
+            } else {
+                let scope = selection
+                FileListing(store:store, team:team, pick:pick, folder:Binding(get:{
+                    (pick == nil ? store.fileFolders : pickerFolders)[scope] ?? []
+                }, set:{
+                    if pick == nil { store.fileFolders[scope] = $0 } else { pickerFolders[scope] = $0 }
+                })).id([scope, team?.title ?? "", store.session?.dashboardID?.uuidString ?? ""])
+            }
+        }.frame(maxHeight:.infinity,alignment:.topLeading).padding(.horizontal,14).font(.copy)
+    }
+}
+
+private struct FileListing: View {
+    struct Entry: Identifiable {
+        let name: String
+        let file: BrowserFile?
+        var id: String { name + (file == nil ? "/" : "") }
+    }
+    let store: AppStore
+    let team: Team?
+    let pick: ((BrowserFile) -> Void)?
+    @Binding var folder: [String]
+    @State private var tree = false
+    @State private var grid = false
+    @State private var expanded = Set<[String]>()
+    @State private var entries: [[String]:[Entry]] = [:]
+    @State private var matches: [BrowserFile] = []
+    @State private var search = ""
+    @State private var loading = false
+    @State private var failure: String?
+    @State private var expired = false
+    @State private var request = UUID()
+
+    var body: some View {
+        VStack(alignment:.leading, spacing:0) {
+            HStack {
+                Image(systemName:"magnifyingglass").foregroundStyle(Color.muted)
+                TextField("搜索文件名或路径", text:$search).textFieldStyle(.plain)
+                if !search.isEmpty {
+                    Button { search = "" } label: { Image(systemName:"xmark.circle.fill").frame(width:44,height:44) }
+                        .accessibilityLabel("清空搜索")
+                } else {
+                    Button { tree.toggle(); grid = false } label: {
+                        Image(systemName:tree ? "list.bullet" : "list.bullet.indent").frame(width:44,height:44)
+                    }.accessibilityLabel(tree ? "目录列表" : "目录树")
+                    Button { grid.toggle(); tree = false } label: {
+                        Image(systemName:grid ? "list.bullet" : "square.grid.2x2").frame(width:44,height:44)
+                    }.accessibilityLabel(grid ? "列表" : "网格")
+                }
+            }
+            if search.isEmpty && !folder.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack {
+                        Button("根目录") { folder = [] }.frame(minHeight:44)
+                        ForEach(folder.indices,id:\.self) { index in
+                            Image(systemName:"chevron.right").foregroundStyle(Color.muted)
+                            Button(folder[index]) { folder = Array(folder.prefix(index + 1)) }.frame(minHeight:44)
+                        }
+                    }
+                }
+            }
+            if loading { ProgressView("读取中…") }
+            if expired { DashboardConnection(store:store) }
+            if let failure {
+                ErrorBanner(text:failure)
+                Button("重试") { Task { await load() } }.buttonStyle(ActionStyle(primary:false))
+            }
+            ScrollView {
+                if search.isEmpty {
+                    if !loading && failure == nil && entries[folder]?.isEmpty == true { Text("此目录为空").padding() }
+                    rows(folder)
+                } else {
+                    let files = matches.filter { $0.path.joined(separator:"/").localizedCaseInsensitiveContains(search) }
+                    if !loading && failure == nil && files.isEmpty { Text("此文件区中没有匹配项").foregroundStyle(Color.muted) }
+                    LazyVStack(alignment:.leading, spacing:6) {
+                        ForEach(files) { file in
+                            Text(file.source).font(.meta).foregroundStyle(Color.muted)
+                            row(file)
+                        }
+                    }
+                }
+            }.refreshable { await load() }
+        }.task(id:folder + [search.isEmpty ? "list" : "search"]) {
+            expanded = []
+            await load()
+        }
+    }
+
+    @ViewBuilder private func row(_ file: BrowserFile) -> some View {
+        if let pick {
+            Button { pick(file) } label: {
+                Label(file.displayName,systemImage:team == nil ? "paperclip" : "link")
+                    .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+            }
+        } else { FileRow(store:store,item:file) }
+    }
+
+    private func rows(_ prefix: [String]) -> AnyView {
+        AnyView(LazyVGrid(columns:Array(repeating:GridItem(.flexible()), count:grid ? 2 : 1),spacing:6) {
+            ForEach(entries[prefix] ?? []) { entry in
+                if let file = entry.file { row(file) }
+                else {
+                    let child = prefix + [entry.name]
+                    let open = tree && expanded.contains(child)
+                    Button {
+                        if !tree { folder = child }
+                        else if open { expanded.remove(child) }
+                        else { expanded.insert(child) }
+                    } label: {
+                        Label(entry.name,systemImage:open ? "folder.fill" : "folder")
+                            .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+                    }
+                    if open {
+                        if let items = entries[child] {
+                            if items.isEmpty { Text("此目录为空").foregroundStyle(Color.muted) }
+                            else { rows(child).padding(.leading,12) }
+                        } else {
+                            ProgressView().task {
+                                guard let session = store.session else { return }
+                                do {
+                                    let items = try await list(session, child)
+                                    if !Task.isCancelled { entries[child] = items }
+                                } catch { if !Task.isCancelled { expanded.remove(child); show(error) } }
+                            }
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    private func show(_ error: Error) {
+        if case APIError.http(401, _) = error, team != nil { expired = true }
+        failure = error.localizedDescription
+    }
+
+    private func list(_ session: AccountSession, _ path: [String]) async throws -> [Entry] {
+        if let team {
+            let files = try await store.api.teamFiles(session, team:team, folder:path)
+            return files.map { Entry(name:$0.name, file:$0.directory ? nil : .team($0)) }
+        }
+        guard let owner = store.profile?.name else { throw APIError.invalidResponse }
+        let result = try await store.api.request(Directory.self,server:session.controller,
+            path:["api","v1","humans",owner,"files"] + path, token:session.accessToken, query:path.isEmpty ? [:] : ["list":"1"])
+        return (result.entries ?? []).filter { WorkspaceFile.safeName($0.name) }.map {
+            Entry(name:$0.name, file:$0.type == "directory" ? nil :
+                .workspace(WorkspaceFile(name:$0.name,source:.personal(owner:owner,folder:path),size:$0.size)))
+        }
+    }
+
+    private func load() async {
+        guard let session = store.session, let owner = store.profile?.name else { return }
+        let token = UUID()
+        request = token
+        failure = nil; expired = false; loading = true
+        defer { if token == request { loading = false } }
+        do {
+            if search.isEmpty {
+                let path = folder
+                let result = try await list(session,path)
+                guard token == request, !Task.isCancelled else { return }
+                entries = [path:result]
+                expanded = []
+                return
+            }
+            matches = []
+            if let team {
+                try await Task.sleep(for:.milliseconds(350))
+                var pending: [[String]] = [[]]
+                while let path = pending.popLast() {
+                    let files = try await store.api.teamFiles(session,team:team,folder:path)
+                    guard token == request, !Task.isCancelled else { return }
+                    pending += files.filter(\.directory).map(\.components)
+                    matches += files.filter { !$0.directory }.map(BrowserFile.team)
+                }
+            } else {
+                var query = ["recursive":"1"]
+                var cursors = Set<String>()
+                while true {
+                    let page = try await store.api.request(FilePage.self,server:session.controller,
+                        path:["api","v1","humans",owner,"files"],token:session.accessToken,query:query)
+                    guard token == request, !Task.isCancelled else { return }
+                    matches += page.entries.compactMap { $0.file(owner:owner).map(BrowserFile.workspace) }
+                    guard let next = page.nextKey, !next.isEmpty, cursors.insert(next).inserted else { break }
+                    query["cursor"] = next
+                }
+            }
+        } catch { if token == request && !Task.isCancelled { show(error) } }
+    }
+}

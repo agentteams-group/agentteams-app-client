@@ -102,6 +102,33 @@ func localMatrixEditsAndReceipts() async throws {
         try await waitFor { $0.timeline.map(\.id) == [reply] }
         try await api.redact(session, room: room, event: reply, transactionID: UUID().uuidString)
         try await waitFor { $0.timeline.isEmpty }
+        if env["AT_IOS_SELF_REF"] == "1" {
+            let linked = try await api.connectDashboard(session, password:#require(env["AT_IOS_PASSWORD"]))
+            do {
+                let teams = try await api.teams(linked).teams ?? []
+                var reference: TeamFile?
+                for team in teams {
+                    let root = try await api.teamFiles(linked,team:team,folder:[])
+                    guard let folder = root.first(where:{ $0.directory && $0.name == SaveDirectory.chat.rawValue }) else { continue }
+                    let entries = try await api.teamFiles(linked,team:team,folder:folder.components)
+                    if let first = entries.first(where:{ !$0.directory }) { reference = first; break }
+                }
+                let file = try #require(reference)
+                let id = try await api.send(session,room:room,body:TeamFile.body("引用验证",references:[file]),
+                    transactionID:UUID().uuidString,extra:[TeamFile.contentKey:TeamFile.payload([file])])
+                try await waitFor { $0.timeline.last?.id == id }
+                let message = try #require(state.rooms[room]?.timeline.last)
+                let refs = TeamFile.references(message.content[TeamFile.contentKey],teams:teams)
+                #expect(refs == [file])
+                #expect(TeamFile.displayBody(message.body,references:refs) == "引用验证")
+                try await api.redact(session,room:room,event:id,transactionID:UUID().uuidString)
+                try await waitFor { $0.timeline.isEmpty }
+            } catch {
+                await api.logoutDashboard(linked)
+                throw error
+            }
+            await api.logoutDashboard(linked)
+        }
         try await leave()
         try await api.logout(session)
     } catch {

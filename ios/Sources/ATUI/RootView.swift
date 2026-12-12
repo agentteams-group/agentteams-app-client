@@ -92,7 +92,7 @@ public struct RootView: View {
                 Tabs(labels: ["任务看板", "产物", "我的文件"], selected: $store.workspace).padding(.horizontal, 16)
                 if store.workspace == 0 { TaskBoardView(store: store) }
                 else if store.workspace == 1 { Artifacts(store: store) }
-                else { PersonalFiles(store: store) }
+                else { FileBrowser(store: store) }
             }
         } else if index != 2 {
             ScrollView {

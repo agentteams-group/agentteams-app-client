@@ -8,15 +8,18 @@ import WebKit
 
 struct FileRow: View {
     let store: AppStore
-    let file: WorkspaceFile
+    let file: BrowserFile
+    init(store: AppStore, file: WorkspaceFile) { self.store = store; self.file = .workspace(file) }
+    init(store: AppStore, item: BrowserFile) { self.store = store; file = item }
     @State private var preview = false
     var body: some View {
         Button { preview = true } label: {
             HStack(spacing: 8) {
                 Image(systemName: "doc.text").frame(width: 26)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(file.name).lineLimit(2).multilineTextAlignment(.leading)
+                    Text(file.displayName).lineLimit(2).truncationMode(.middle).multilineTextAlignment(.leading)
                     HStack {
+                        if case let .team(entry) = file { Text(entry.team).lineLimit(1) }
                         Text((file.name as NSString).pathExtension.uppercased())
                         if let size = file.size { Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)) }
                     }.foregroundStyle(Color.muted).font(.meta)
@@ -25,142 +28,6 @@ struct FileRow: View {
                 Image(systemName: "chevron.right").font(.meta)
             }.frame(minHeight: 44).padding(.horizontal, 8).background(Color.canvas, in: RoundedRectangle(cornerRadius: 8))
         }.buttonStyle(.plain).sheet(isPresented: $preview) { FilePreview(store: store, file: file) }
-    }
-}
-
-struct PersonalFiles: View {
-    let store: AppStore
-    var pick: ((WorkspaceFile) -> Void)?
-    @State private var pickerFolder: [String] = []
-    private var folder: [String] {
-        get { pick == nil ? store.fileFolder : pickerFolder }
-        nonmutating set { if pick == nil { store.fileFolder = newValue } else { pickerFolder = newValue } }
-    }
-    @State private var tree = false
-    @State private var allFiles: [WorkspaceFile] = []
-    @State private var expanded = Set<String>()
-    @State private var entries: [Directory.Entry] = []
-    @State private var search = ""
-    @State private var grid = false
-    @State private var loading = false
-    @State private var failure: String?
-    private var owner: String { store.profile?.name ?? "" }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                TextField("搜索文件名或路径", text: $search).textFieldStyle(.plain)
-                Button { tree.toggle(); grid = false } label: {
-                    Image(systemName: tree ? "list.bullet" : "list.bullet.indent").frame(width: 44, height: 44)
-                }.accessibilityLabel(tree ? "目录列表" : "目录树")
-                Button { grid.toggle(); tree = false } label: {
-                    Image(systemName: grid ? "list.bullet" : "square.grid.2x2").frame(width: 44,height: 44)
-                }.accessibilityLabel(grid ? "列表" : "网格")
-            }
-            ScrollView(.horizontal) {
-                HStack {
-                    Button("个人文件") { folder = [] }.frame(minHeight: 44)
-                    ForEach(folder.indices, id: \.self) { index in
-                        Image(systemName: "chevron.right")
-                        Button(folder[index]) { folder = Array(folder.prefix(index + 1)) }.frame(minHeight: 44)
-                    }
-                }
-            }
-            if loading { ProgressView("读取中…") }
-            if let failure {
-                ErrorBanner(text: failure)
-                Button("重试") { Task { await load() } }.buttonStyle(ActionStyle(primary: false))
-            }
-            if tree || !search.isEmpty {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 6) {
-                        if search.isEmpty {
-                            folders(folder)
-                        } else {
-                            let matches = allFiles.filter { $0.path.dropFirst(3).joined(separator: "/").localizedCaseInsensitiveContains(search) }
-                            if !loading && matches.isEmpty { Text("个人文件中没有匹配项").foregroundStyle(Color.muted) }
-                            ForEach(matches) { file in
-                                Text(file.path.dropFirst(3).dropLast().joined(separator: "/")).font(.meta).foregroundStyle(Color.muted)
-                                row(file)
-                            }
-                        }
-                    }
-                }.refreshable { await load() }
-            } else {
-                ScrollView {
-                    let items = entries
-                    if items.isEmpty && !loading && failure == nil { Text("此目录为空").padding() }
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: grid ? 2 : 1), spacing: 8) {
-                        ForEach(items) { entry in
-                            if entry.type == "directory" {
-                                Button { folder.append(entry.name) } label: {
-                                    Label(entry.name, systemImage: "folder").frame(maxWidth: .infinity, minHeight: 44,alignment: .leading)
-                                }
-                            } else {
-                                let file = WorkspaceFile(name: entry.name, source: .personal(owner: owner, folder: folder), size: entry.size)
-                                row(file)
-                            }
-                        }
-                    }
-                }.refreshable { await load() }
-            }
-        }.padding(.horizontal, 14).task(id: folder + [tree || !search.isEmpty ? "recursive" : "directory"]) { await load() }
-    }
-
-    @ViewBuilder private func row(_ file: WorkspaceFile) -> some View {
-        if let pick {
-            Button { pick(file) } label: {
-                Label(file.name, systemImage: "paperclip").frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            }
-        } else { FileRow(store: store, file: file) }
-    }
-
-    private func folders(_ prefix: [String]) -> AnyView {
-        let files = allFiles.filter { $0.path.dropFirst(3).starts(with: prefix) }
-        let depth = 3 + prefix.count
-        let children = Set(files.filter { $0.path.count > depth + 1 }.map { $0.path[depth] })
-        return AnyView(VStack(alignment: .leading, spacing: 5) {
-            ForEach(children.sorted(), id: \.self) { name in
-                let child = prefix + [name]
-                let key = child.joined(separator: "/")
-                Button {
-                    if expanded.contains(key) { expanded.remove(key) } else { expanded.insert(key) }
-                } label: {
-                    Label(name, systemImage: expanded.contains(key) ? "folder.fill" : "folder").frame(minHeight: 44)
-                }
-                if expanded.contains(key) { folders(child).padding(.leading, 12) }
-            }
-            ForEach(files.filter { $0.path.count == depth + 1 }) { row($0) }
-        })
-    }
-
-    private func load() async {
-        guard let s = store.session, !owner.isEmpty else { return }
-        loading = true; failure = nil
-        let requested = folder
-        defer { if requested == folder { loading = false } }
-        do {
-            if tree || !search.isEmpty {
-                var result: [WorkspaceFile] = []
-                var query = ["recursive":"1"]
-                var cursors = Set<String>()
-                while true {
-                    let page = try await store.api.request(FilePage.self, server: s.controller, path: ["api","v1","humans",owner,"files"],
-                                                           token: s.accessToken, query: query)
-                    guard s.id == store.session?.id, !Task.isCancelled else { return }
-                    result += page.entries.compactMap { $0.file(owner: owner) }
-                    guard let next = page.nextKey, !next.isEmpty, cursors.insert(next).inserted else { break }
-                    query["cursor"] = next
-                }
-                allFiles = result
-                return
-            }
-            entries = []
-            let directory = try await store.api.request(Directory.self, server: s.controller,
-                path: ["api","v1","humans",owner,"files"] + folder, token: s.accessToken, query: folder.isEmpty ? [:] : ["list":"1"])
-            guard requested == folder, !Task.isCancelled else { return }
-            entries = (directory.entries ?? []).filter { WorkspaceFile.safeName($0.name) }
-        } catch { if requested == folder && !Task.isCancelled { failure = error.localizedDescription } }
     }
 }
 
@@ -262,7 +129,7 @@ struct Artifacts: View {
 
 private struct FilePreview: View {
     let store: AppStore
-    let file: WorkspaceFile
+    let file: BrowserFile
     @State private var url: URL?
     @State private var source: String?
     @State private var readable: String?
@@ -270,6 +137,11 @@ private struct FilePreview: View {
     @State private var state: String?
     @State private var retry = 0
     @State private var saving = false
+    @State private var confirmTeam: Team?
+    @State private var saved: BrowserFile?
+    @State private var openSaved: BrowserFile?
+    @State private var linkDashboard = false
+    private var writable: [Team] { store.teams.filter { $0.includes(human: store.profile?.name ?? "") } }
     @State private var mode = 0
     @Environment(\.dismiss) private var dismiss
     private var ext: String { (file.name as NSString).pathExtension.lowercased() }
@@ -277,7 +149,15 @@ private struct FilePreview: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 6) {
-                if let size = file.size { Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)).font(.meta) }
+                HStack {
+                    Text(file.source).lineLimit(2)
+                    Spacer()
+                    if let size = file.size { Text(ByteCountFormatter.string(fromByteCount:size,countStyle:.file)) }
+                }.font(.meta).foregroundStyle(Color.muted)
+                if file.displayName != file.name {
+                    DisclosureGroup("存储文件名") { Text(file.name).textSelection(.enabled) }.font(.meta)
+                }
+                if linkDashboard { DashboardConnection(store:store) }
                 if let failure {
                     ErrorBanner(text: failure)
                     Button("重试") { retry += 1 }.buttonStyle(ActionStyle(primary: false))
@@ -304,19 +184,45 @@ private struct FilePreview: View {
                         Text("请下载后打开")
                         #endif
                     }
-                    if let state { Text(state).font(.meta) }
+                    Spacer(minLength:0)
+                    if let saved {
+                        Button { openSaved = saved } label: {
+                            Label("已保存至 " + saved.source + "，点此打开", systemImage:"checkmark.circle")
+                                .frame(minHeight:44)
+                        }
+                    } else if let state { Text(state).font(.meta) }
                     HStack {
-                        ShareLink(item: url) { Label("下载或分享", systemImage: "square.and.arrow.up") }.frame(minHeight: 44)
+                        ShareLink(item:url) { Label("下载或分享",systemImage:"square.and.arrow.up") }.frame(minHeight:44)
                         Spacer()
-                        if case .personal = file.source {} else {
-                            Button(saving ? "保存中…" : "保存到个人文件") { Task { await save(url) } }
-                                .buttonStyle(ActionStyle()).disabled(saving)
+                        if file.destination != nil {
+                            Menu {
+                                Button("保存到我的文件") { Task { await save(url) } }
+                                if !writable.isEmpty {
+                                    Section("保存到团队文件区") {
+                                        ForEach(writable) { team in
+                                            Button(team.title) { confirmTeam = team }
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Text(saving ? "保存中…" : "保存到文件区").foregroundStyle(Color.rgb(0x22252A))
+                                    .padding(.horizontal,10).padding(.vertical,6)
+                                    .background(Color.lime,in:RoundedRectangle(cornerRadius:8))
+                                    .frame(minHeight:44)
+                            }.disabled(saving)
+                            .confirmationDialog("保存后团队成员可见",isPresented:Binding(get:{ confirmTeam != nil },set:{ if !$0 { confirmTeam = nil } }),
+                                                titleVisibility:.visible,presenting:confirmTeam) { team in
+                                Button("保存到 " + team.title) { Task { await save(url, team:team) } }
+                                Button("取消", role:.cancel) {}
+                            }
                         }
                     }
                 } else { ProgressView("正在加载…") }
             }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .padding(.horizontal, 14).detailBar(file.name).toolbar { Button("完成") { dismiss() } }
+                .padding(.horizontal, 14).detailBar(file.displayName).toolbar { Button("完成") { dismiss() } }
         }.task(id: retry) { await load() }
+        .sheet(item:$openSaved) { item in FilePreview(store:store,file:item) }
+        .onChange(of:store.session?.dashboardID) { _, _ in linkDashboard = false; if url == nil { retry += 1 } }
         .onDisappear { if let url { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) } }
     }
 
@@ -347,7 +253,11 @@ private struct FilePreview: View {
         failure = nil
         do {
             guard WorkspaceFile.safeName(file.name) else { throw APIError.invalidAddress }
-            let data = try await store.api.data(s, file: file)
+            let data: Data
+            switch file {
+            case let .workspace(entry): data = try await store.api.data(s,file:entry)
+            case let .team(entry): data = try await store.api.teamData(s,file:entry)
+            }
             guard !Task.isCancelled, store.session?.id == s.id else { return }
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -358,22 +268,30 @@ private struct FilePreview: View {
                 else { state = "文件较大，已关闭源码模式。" }
             }
             url = local
-        } catch { failure = error.localizedDescription }
+        } catch {
+            if case .team = file, case APIError.http(401, _) = error { linkDashboard = true }
+            failure = error.localizedDescription
+        }
     }
 
-    private func save(_ url: URL) async {
-        guard let s = store.session, let owner = store.profile?.name else { return }
+    private func save(_ url: URL, team: Team? = nil) async {
+        guard !saving, let s = store.session, let owner = store.profile?.name, let directory = file.destination else { return }
         saving = true
+        saved = nil
+        state = "正在保存到 " + (team?.title ?? "个人文件") + " / " + directory.rawValue
         defer { saving = false }
         do {
-            let directory = try await store.api.request(Directory.self, server: s.controller,
-                path: ["api","v1","humans",owner,"files"], token: s.accessToken)
-            let duplicate = directory.entries?.contains { $0.name == file.name } == true
-            let name = duplicate ? UUID().uuidString.prefix(8) + "-" + file.name : file.name
-            _ = try await store.api.bytes(s, path: ["humans",owner,"files",String(name)], data: Data(contentsOf: url),
-                                          mime: UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream", createOnly: true)
-            state = "已保存至个人文件 / " + name
-        } catch { state = error.localizedDescription }
+            let data = try Data(contentsOf:url,options:.mappedIfSafe)
+            let mime = UTType(filenameExtension:ext)?.preferredMIMEType ?? "application/octet-stream"
+            if let team {
+                saved = .team(try await store.api.saveToTeam(s,team:team,human:owner,directory:directory,name:file.name,data:data,mime:mime))
+            } else {
+                saved = .workspace(try await store.api.saveToPersonal(s,human:owner,directory:directory,name:file.name,data:data,mime:mime))
+            }
+        } catch {
+            if team != nil, case APIError.http(401, _) = error { linkDashboard = true }
+            state = error.localizedDescription
+        }
     }
 }
 

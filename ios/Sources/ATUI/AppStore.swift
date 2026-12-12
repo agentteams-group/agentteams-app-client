@@ -24,7 +24,8 @@ public final class AppStore {
     var teams: [Team] = []
     var path: [Route] = []
     var workspace = 0
-    var fileFolder: [String] = []
+    var fileFolders: [String:[String]] = [:]
+    var fileTeam = ""
     var boardSearch = ""
     var project = ""
     var byProject = false
@@ -163,7 +164,7 @@ public final class AppStore {
     }
 
     private func reset() {
-        fileFolder = []; boardSearch = ""; project = ""; byProject = false; reversed = false
+        fileFolders = [:]; fileTeam = ""; boardSearch = ""; project = ""; byProject = false; reversed = false
         avatarImages.removeAllObjects()
         session = nil
         profile = nil
@@ -534,6 +535,7 @@ struct QueuedMessage: Identifiable {
 }
 
 struct Draft {
+    var references: [TeamFile] = []
     var attachment: Attachment?
     var text = ""
     var mention: String?

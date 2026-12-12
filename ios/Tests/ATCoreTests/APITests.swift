@@ -33,7 +33,7 @@ struct APITests {
                 if path.contains("/avatars/agent/default") { return (200, "image") }
                 if path.contains("/collaboration-files") {
                     #expect(request.url?.query?.contains("team=blue") == true)
-                    return (200, #"{"root":"teams/blue/shared/","objects":[{"key":"docs/","isPrefix":true,"size":0},{"key":"../x","isPrefix":false,"size":1},{"key":"other/z","isPrefix":false,"size":1}]}"#)
+                    return (200, #"{"root":"teams/blue/shared/","objects":[{"key":".keep","size":0,"isPrefix":false},{"key":"docs/","isPrefix":true,"size":0},{"key":"../x","isPrefix":false,"size":1},{"key":"other/z","isPrefix":false,"size":1}]}"#)
                 }
                 #expect(path.contains("/auth/logout"))
                 return (200,"{}")
@@ -56,6 +56,71 @@ struct APITests {
         #expect(entries.map(\.name) == ["docs"])
         #expect(entries.first?.directory == true)
         try await api.logout(restored)
+    }
+
+    @Test func saveFileUsesMembershipAndServerAssignedName() async throws {
+        let api = client { request in
+            if request.httpMethod == "PUT" {
+                #expect(request.url?.path.contains("/api/v1/humans/alice/files/聊天附件/") == true)
+                #expect(request.value(forHTTPHeaderField:"If-None-Match") == "*")
+                #expect(request.bodyData == Data("text".utf8))
+                return (201,"{}")
+            }
+            #expect(request.httpMethod == "POST")
+            #expect(request.value(forHTTPHeaderField:"Cookie") == "at_dash_sess=sample")
+            #expect(request.value(forHTTPHeaderField:"Authorization") == nil)
+            let url = try #require(request.url)
+            #expect(url.path.hasSuffix("/agentteams/collaboration-files"))
+            #expect(URLComponents(url:url, resolvingAgainstBaseURL:false)?.queryItems?.contains(.init(name:"prefix",value:"任务文件/")) == true)
+            let boundary = try #require(request.value(forHTTPHeaderField:"Content-Type")?.components(separatedBy:"boundary=").last)
+            let body = String(decoding:request.bodyData,as:UTF8.self)
+            #expect(body == "--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"报告.txt\"\r\nContent-Type: text/plain\r\n\r\ntext\r\n--\(boundary)--\r\n")
+            return (200,#"{"key":"任务文件/abc-报告.txt"}"#)
+        }
+        var linked = try session()
+        linked.dashboard = DashboardAccess(id:UUID(),cookie:"at_dash_sess=sample",matrixToken:"second")
+        let team = try JSONDecoder().decode(Team.self,from:Data(#"{"name":"t","teamName":"blue","humanMembers":["alice"]}"#.utf8))
+        let data = Data("text".utf8)
+        let saved = try await api.saveToTeam(linked, team:team, human:"alice", directory:.task, name:"报告.txt", data:data, mime:"text/plain")
+        #expect(saved.id == "teams/blue/shared/任务文件/abc-报告.txt")
+        #expect(saved.displayName == "abc-报告.txt")
+        let filename = "\(UUID().uuidString)-hello.png"
+        let image = TeamFile(team:"t",root:saved.root,components:["聊天附件",filename],directory:false,size:13)
+        #expect(image.displayName == "hello.png")
+        #expect(image.id.hasSuffix(filename))
+        #expect(TeamFile(team:"t",root:saved.root,components:["docs",filename],directory:false,size:13).displayName == filename)
+        let personal = try await api.saveToPersonal(linked, human:"alice", directory:.chat, name:"报告.txt", data:data, mime:"text/plain")
+        #expect(personal.name.hasSuffix("-报告.txt"))
+        #expect(UUID(uuidString:String(personal.name.prefix(36))) != nil)
+        for name in ["../other", "a\nb", "a\"b"] {
+            await #expect(throws: APIError.self) {
+                try await api.saveToTeam(linked, team:team, human:"alice", directory:.task, name:name, data:data, mime:"text/plain")
+            }
+        }
+        await #expect(throws: APIError.self) {
+            try await api.saveToTeam(linked, team:team, human:"eve", directory:.task, name:"other", data:data, mime:"text/plain")
+        }
+    }
+
+    @Test func teamReferencesBindToReadableRootAndOnlyStripExactSuffix() throws {
+        let team = try JSONDecoder().decode(Team.self,from:Data(#"{"name":"t","teamName":"blue"}"#.utf8))
+        let ref = TeamFile(team:"t",root:"teams/blue/shared/",components:["docs","a\".txt"],directory:false,size:7)
+        let refs = [ref]
+        let body = TeamFile.body("请检查", references:refs)
+        #expect(body == "请检查\n\n引用的工作空间文件（请读取这些指定文件，不要重新选择文件）：\n- 文件名：\"a\\\".txt\"；团队工作空间 \"t\"；文件键：\"teams/blue/shared/docs/a\\\".txt\"")
+        #expect(TeamFile.displayBody(body, references:refs) == "请检查")
+        #expect(TeamFile.displayBody(body + "!", references:refs) == body + "!")
+        #expect(TeamFile.displayBody(TeamFile.body("", references:refs),references:refs) == "")
+        let envelope = TeamFile.payload(refs)
+        #expect(TeamFile.references(envelope, teams:[team]) == refs)
+        #expect(TeamFile.references(envelope, teams:[]).isEmpty)
+        let item = try #require(ref.reference.object)
+        for key in ["teams/blue/shared/../a\".txt","teams/t/shared/a\".txt","teams/blue/shared/other"] {
+            var invalid = item
+            invalid["key"] = .string(key)
+            #expect(TeamFile.references(.array([.object(invalid)]),teams:[team]).isEmpty)
+        }
+        #expect(TeamFile.references(.array(Array(repeating:ref.reference,count:25)),teams:[team]).count == 20)
     }
 
     @Test func dashboardFailsClosedOnOtherAccountOrMissingLogin() async throws {
