@@ -149,3 +149,8 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 
 - Dashboard 89eda67 的 assistant-reminder-settings.tsx 第 24–76 行按 team 或 manager 区分 GET、PUT。Controller e5b4cc001 的 assistant_handler.go 第 88–182 行确认 PUT 直接返回新视图，校验 owner、revision、30 至 31536000 秒及当前路由。assistant_route.go 将 recipient 绑定到完整 Matrix ID。
 - iOS 仅修改 ATUI。继续使用 /api/v1/assistant/context，提交 owner、revision、enabled、everySeconds。检查 roomId 与响应中存在的 recipient，兼容未传 recipient 的旧响应。403、409 后清除可提交版本，不自动重放写入。没有 ATCore 或服务端协议变化。
+
+## F14、F26 至 F28 请求版本和答复范围
+
+- Dashboard 89eda67 的 intervention-card.tsx 第 56–67、124–145、258–286 行及 src/lib/intervention-timeout.ts 提供推荐、选择管理员例外、默认 30 分钟等待窗口的依据。Codex Harness d8e658f 的 bridge.py 第 1006–1041、1119–1159 行给出逐题校验、description、expires_at 毫秒和审批正文结构。Controller 仓库 e5b4cc001 的 plugins/teamharness/mcp/room/notify.py 第 566–573 行与 hitl_answer.py 第 7–47、84–88 行说明 request_attention 的提问和正式回执。Human 答复不代表业务批准或执行恢复。
+- ATCore 的 Approval、QuestionRequest、HumanQuestion 和 Option 新增 Equatable，包内保留源消息版本、块序号、选项说明、推荐与截止时间。公开方法、Matrix 消息和审批指令不变。ATUI 提交前复核当前消息快照，同一原始事件被改写时旧决策不再有效。仅在 Codex 正文前后格式和请求编号严格匹配时精简可见命令提示。搜索、复制和传输保留原文。无 UIKit 和服务端改动。

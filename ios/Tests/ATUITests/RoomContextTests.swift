@@ -4,6 +4,19 @@ import Testing
 @testable import ATUI
 
 struct RoomContextTests {
+    @Test func codexApprovalKeepsTheEntireActionAndOnlyRemovesKnownInstructions() throws {
+        let data = #"{"org.agentteams.approval":{"version":1,"runtime":"codex","request_id":"a","context_id":"ctx:1","status":"pending","tool_name":"mcp"}}"#
+        let request = ChatMessage(id:"$a",sender:"@agent:s",timestamp:1,body:"",
+            content:try JSONDecoder().decode([String:JSONValue].self,from:Data(data.utf8)))
+        let card = try #require(Approval(message:request,roomID:"!room:s"))
+        let summary = "提交意见？\n作用于当前任务"
+        let raw = "Codex needs human input (a): \(summary)\nUse /approve a, /reject a, or /answer a text."
+        #expect(card.codexPrompt(raw) == summary)
+        #expect(card.codexPrompt(raw + "\n需要复核") == nil)
+        #expect(card.codexPrompt(raw.replacingOccurrences(of:"/reject a",with:"/reject b")) == nil)
+        #expect(card.codexPrompt(summary) == nil)
+    }
+
     @Test func oneLinePreviewRetainsLabelsAndShowsAttachments() throws {
         let events = try JSONDecoder().decode([MatrixEvent].self,from:Data(#"""
         [

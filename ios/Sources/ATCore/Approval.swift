@@ -14,7 +14,8 @@ extension ChatMessage {
     }
 }
 
-public struct Approval: Identifiable, Sendable {
+public struct Approval: Identifiable, Sendable, Equatable {
+    package let sourceVersion: String
     public let id: String
     public let eventID: String
     public let roomID: String
@@ -40,6 +41,7 @@ public struct Approval: Identifiable, Sendable {
         if data["reply_format"]?.string != "com.agentteams.answer", ["hermes", "deepseek-harness", "openhuman", "codex"].contains(runtime),
            !Self.valid(context, colon: runtime == "codex") { return nil }
         self.id = "\(roomID)/\(message.sender)/\(runtime)/\(context)/\(requestID)"
+        sourceVersion = message.latestID
         self.eventID = message.id; self.roomID = roomID; sender = message.sender
         self.tool = tool; parameters = data["parameters"]?.string ?? ""
         severity = data["severity"]?.string

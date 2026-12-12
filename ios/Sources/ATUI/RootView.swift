@@ -141,21 +141,27 @@ public struct RootView: View {
         let mentions = store.rooms.filter { $0.highlights > 0 }
         let questions = store.questions
         let approvals = store.approvals
-        if !store.attention.isEmpty || !approvals.isEmpty || !questions.isEmpty || !mentions.isEmpty || !digests.isEmpty {
-            section("待处理与提醒")
-            ForEach(digests) { room in
-                ForEach(room.reminders(for:user)) { item in
-                    reminder(item.content["org.agentteams.assistant_reminder"]?.object?["title"]?.string ?? "助手提醒",room.id,item.id)
+        let deadlines = (questions.map(\.responseDeadline) + approvals.compactMap(\.expiresAt)).sorted()
+        let dates = [Date.distantPast] + deadlines.map { Date(timeIntervalSince1970:$0 / 1000) }
+        TimelineView(.explicit(dates)) { _ in
+            let questions = questions.filter { store.status($0) == .pending }
+            let approvals = approvals.filter { store.status($0) == .pending }
+            if !store.attention.isEmpty || !approvals.isEmpty || !questions.isEmpty || !mentions.isEmpty || !digests.isEmpty {
+                section("待处理与提醒")
+                ForEach(digests) { room in
+                    ForEach(room.reminders(for:user)) { item in
+                        reminder(item.content["org.agentteams.assistant_reminder"]?.object?["title"]?.string ?? "助手提醒",room.id,item.id)
+                    }
                 }
-            }
-            ForEach(store.attention) { work in
-                if let id = work.item.room_id { reminder(work.item.question, id, work.item.event_id) }
-            }
-            ForEach(questions) { item in reminder(item.questions.first?.text ?? "待回答", item.roomID, item.eventID) }
-            ForEach(approvals) { item in reminder("审批 · " + item.tool, item.roomID, item.eventID) }
-            ForEach(mentions) { room in
-                Button { store.openRoom(room.id,event:room.latestMention(for:user),mention:true) } label: {
-                    Label("@我 · \(room.name) · \(room.highlights) 条",systemImage:"at").frame(minHeight:44)
+                ForEach(store.attention) { work in
+                    if let id = work.item.room_id { reminder(work.item.question, id, work.item.event_id) }
+                }
+                ForEach(questions) { item in reminder(item.questions.first?.text ?? "待回答", item.roomID, item.eventID) }
+                ForEach(approvals) { item in reminder("审批 · " + item.tool, item.roomID, item.eventID) }
+                ForEach(mentions) { room in
+                    Button { store.openRoom(room.id,event:room.latestMention(for:user),mention:true) } label: {
+                        Label("@我 · \(room.name) · \(room.highlights) 条",systemImage:"at").frame(minHeight:44)
+                    }
                 }
             }
         }

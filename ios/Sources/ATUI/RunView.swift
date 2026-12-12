@@ -12,6 +12,7 @@ struct RunView: View {
             Label(runStatus[status] ?? message.body, systemImage: status == "completed" ? "checkmark.circle" : "circle.dotted")
                 .font(.meta).foregroundStyle(status == "running" ? Color.running : Color.muted)
         } else {
+            let requests = QuestionRequest.parse(message,roomID:roomID)
             ForEach(message.segments) { segment in
                 let block = segment.block
                 if let process = segment.process {
@@ -33,9 +34,14 @@ struct RunView: View {
                             Text(block["payload"]?.display ?? message.body).textSelection(.enabled)
                         }.foregroundStyle(Color.waiting).frame(minHeight: 44)
                     case "confirmation":
-                        if let status = block["status"]?.string, ["answered","expired","cancelled"].contains(status) {
+                        if let question = requests.first(where:{ $0.blockIndex == segment.id }) {
+                            TimelineView(.explicit(decisionDates(question.responseDeadline))) { _ in
+                                QuestionActions(store:store,request:question,status:store.status(question))
+                                    .id(question.sourceVersion)
+                            }
+                        } else if let status = block["status"]?.string, ["answered","expired","cancelled"].contains(status) {
                             Text(["answered":"已答复","expired":"已过期","cancelled":"已取消"][status] ?? status)
-                        } else if block["question"] == nil && block["questions"] == nil { Text(message.body) }
+                        } else { Text(block["question"]?.string ?? message.body) }
                     default: Text(block["text"]?.string ?? block["message"]?.string ?? message.body).textSelection(.enabled)
                     }
                 }

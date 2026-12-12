@@ -57,6 +57,18 @@ struct HITLTests {
         #expect(!pending.resolved(in:[invalid]))
     }
 
+    @Test func inlineQuestionUsesSourcePositionAndDashboardHints() throws {
+        let raw = #"{"org.agentteams.run":{"version":"1","blocks":[{"type":"text","text":"before"},{"type":"confirmation","confirmation_id":"q","question":"继续？","options":[{"id":"yes","label":"是","recommended":true,"description":"说明"}]},{"type":"text","text":"after"},{"type":"confirmation","confirmation_id":"q2","tool_name":"select_team_admin","question":"谁？","expires_at":9000000,"options":[{"id":"p","label":"Alice","recommended":true}]}]}}"#
+        let input = try message(raw)
+        let items = QuestionRequest.parse(input,roomID:"!room:s")
+        #expect(items.map(\.blockIndex) == [1,3])
+        #expect(items.map(\.responseDeadline) == [1_800_001,9_000_000])
+        #expect(items.first?.initialChoices == ["0":["yes"]])
+        #expect(items.last?.initialChoices.isEmpty == true)
+        #expect(items.first?.questions.first?.options.first?.detail == "说明")
+        #expect(items.map { input.segments[$0.blockIndex].block["confirmation_id"]?.string } == ["q","q2"])
+    }
+
     @Test func receiptUpdatesOriginalCardAndKeepsScrollTargets() throws {
         let raw = #"{"org.agentteams.run":{"version":"1","blocks":[{"type":"confirmation","confirmation_id":"q","question":"继续？","status":"pending"}]}}"#
         let pending = try message(raw)

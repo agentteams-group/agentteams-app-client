@@ -89,7 +89,7 @@ public final class AppStore {
     private var pendingStops: [String: Set<String>] = [:]
     private var releases: [String: QueueRelease] = [:]
     private var submittedApprovals: Set<String> = []
-    private(set) var sendingDecision: String?
+    private(set) var sendingDecisions = Set<String>()
     @ObservationIgnored let thumbnails = NSCache<NSString, NSData>()
     @ObservationIgnored let avatarImages = NSCache<NSString, NSData>()
     @ObservationIgnored let api: APIClient
@@ -180,8 +180,10 @@ public final class AppStore {
     }
 
     func status(_ question: QuestionRequest) -> DecisionStatus {
-        question.status(in: matrix.rooms[question.roomID]?.messages ?? [], user: session?.userID ?? "",
-                        submitted: submittedApprovals.contains(question.id))
+        let state = question.status(in: matrix.rooms[question.roomID]?.messages ?? [], user: session?.userID ?? "",
+                                    submitted: submittedApprovals.contains(question.id))
+        if state == .pending && question.responseDeadline <= Date().timeIntervalSince1970 * 1000 { return .expired }
+        return state
     }
 
     func status(_ approval: Approval) -> DecisionStatus {
@@ -277,7 +279,7 @@ public final class AppStore {
         tasks = []
         attention = []
         queues = [:]; pendingStops = [:]; releases = [:]; sendingRooms = []
-        submittedApprovals = []; sendingDecision = nil
+        submittedApprovals = []; sendingDecisions = []
         path = []
         resourceErrors = []
         syncError = nil
@@ -667,19 +669,21 @@ public final class AppStore {
     }
 
     func answer(_ question: QuestionRequest, selected: [String: Set<String>], custom: [String: String], transactionID: String) async -> Bool {
-        guard let session, !sending, questions.contains(where: { $0.id == question.id && $0.eventID == question.eventID }),
-              let (body, content) = question.response(selected: selected, custom: custom, actor: session.userID) else { return false }
-        sendingDecision = question.id
-        defer { sendingDecision = nil }
+        guard let session, !sending(in:question.roomID) else { return false }
+        guard questions.contains(question) else { error = "提问已更新或结束，请查看最新内容。"; return false }
+        guard let (body, content) = question.response(selected:selected,custom:custom,actor:session.userID) else { return false }
+        sendingDecisions.insert(question.id)
+        defer { if self.session?.id == session.id { sendingDecisions.remove(question.id) } }
         let sent = await send(room: question.roomID, text: body, target: question.sender, transactionID: transactionID, extra: content)
         if sent { submittedApprovals.insert(question.id) }
         return sent
     }
 
     func answer(_ approval: Approval, approve: Bool, transactionID: String) async -> Bool {
-        guard let s = session, !sending, approvals.contains(where: { $0.id == approval.id && $0.eventID == approval.eventID }) else { return false }
-        sendingDecision = approval.id
-        defer { sendingDecision = nil }
+        guard let s = session, !sending(in:approval.roomID) else { return false }
+        guard approvals.contains(approval) else { error = "审批已更新或结束，请重新核对请求。"; return false }
+        sendingDecisions.insert(approval.id)
+        defer { if session?.id == s.id { sendingDecisions.remove(approval.id) } }
         let sent = await send(room: approval.roomID, text: approval.command(approve: approve), target: approval.sender,
                               transactionID: transactionID, extra: approval.answerContent(approve: approve, actor: s.userID))
         if sent { submittedApprovals.insert(approval.id) }

@@ -1,14 +1,23 @@
 import Foundation
 
-public struct HumanQuestion: Identifiable, Sendable {
-    public struct Option: Identifiable, Sendable { public let id: String; public let label: String }
+public struct HumanQuestion: Identifiable, Sendable, Equatable {
+    public struct Option: Identifiable, Sendable, Equatable {
+        public let id: String
+        public let label: String
+        package let detail: String?
+        package let recommended: Bool
+    }
     public let id: String
     public let text: String
     public let options: [Option]
     public let multiSelect: Bool
 }
 
-public struct QuestionRequest: Identifiable, Sendable {
+public struct QuestionRequest: Identifiable, Sendable, Equatable {
+    package let sourceVersion: String
+    package let blockIndex: Int
+    package let responseDeadline: Double
+    package let initialChoices: [String:Set<String>]
     public let requestID: String
     public let roomID: String
     public let eventID: String
@@ -20,10 +29,8 @@ public struct QuestionRequest: Identifiable, Sendable {
     public var expired: Bool { expiresAt.map { $0 <= Date().timeIntervalSince1970 * 1000 } ?? false }
 
     public static func parse(_ message: ChatMessage, roomID: String) -> [QuestionRequest] {
-        guard let run = message.content["org.agentteams.run"]?.object, run["version"]?.string == "1",
-              case .array(let blocks) = run["blocks"] else { return [] }
-        return blocks.compactMap { raw in
-            guard let block = raw.object, block["type"]?.string == "confirmation",
+        message.blocks.enumerated().compactMap { offset, block in
+            guard block["type"]?.string == "confirmation",
                   block["status"] == nil || block["status"] == .string("pending"),
                   let request = block["confirmation_id"]?.string, !request.isEmpty else { return nil }
             let source: [JSONValue]
@@ -35,7 +42,8 @@ public struct QuestionRequest: Identifiable, Sendable {
                     options = entries.compactMap { entry in
                         guard let value = entry.object, let id = value["id"]?.string, !id.isEmpty,
                               let label = value["label"]?.string, !label.isEmpty else { return nil }
-                        return HumanQuestion.Option(id: id, label: label)
+                        return HumanQuestion.Option(id:id, label:label, detail:value["description"]?.string,
+                                                    recommended:value["recommended"] == .bool(true))
                     }
                 }
                 guard Set(options.map(\.id)).count == options.count else { return nil }
@@ -44,8 +52,17 @@ public struct QuestionRequest: Identifiable, Sendable {
             guard questions.count == source.count, !questions.isEmpty,
                   Set(questions.map(\.id)).count == questions.count else { return nil }
             var expires: Double?
-            if case .number(let value) = block["expires_at"] { expires = value }
-            return QuestionRequest(requestID: request, roomID: roomID, eventID: message.id, sender: message.sender, questions: questions,
+            if case .number(let value) = block["expires_at"], value > 0 { expires = value }
+            var initial = [String:Set<String>]()
+            if block["tool_name"] != .string("select_team_admin") {
+                for question in questions {
+                    if let option = question.options.first(where:\.recommended) { initial[question.id] = [option.id] }
+                }
+            }
+            // Dashboard uses a 30-minute response window when the runtime supplies no valid deadline.
+            let deadline = expires ?? message.timestamp + 1_800_000
+            return QuestionRequest(sourceVersion:message.latestID, blockIndex:offset,
+                                   responseDeadline:deadline, initialChoices:initial, requestID: request, roomID: roomID, eventID: message.id, sender: message.sender, questions: questions,
                                    requestedOf: block["requested_of"]?.string, expiresAt: expires)
         }
     }

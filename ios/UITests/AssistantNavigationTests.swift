@@ -54,6 +54,45 @@ final class AssistantNavigationTests: XCTestCase {
         capture("back")
     }
 
+    @MainActor
+    func testResolvedCodexApproval() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_APPROVAL_ROOM"] != nil,
+                          "Requires an assistant with a recent, already approved Codex request.")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let name = try XCTUnwrap(env["AT_IOS_APPROVAL_ROOM"])
+        let room = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",name + "、")).firstMatch
+        XCTAssertTrue(room.waitForExistence(timeout:15))
+        room.tap()
+        let search = app.buttons["搜索会话"]
+        XCTAssertTrue(search.waitForExistence(timeout:10))
+        search.tap()
+        let input = app.textFields["搜索本会话消息"]
+        XCTAssertTrue(input.waitForExistence(timeout:5))
+        input.tap()
+        input.typeText("Codex needs human input")
+        let result = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "Codex needs human input")).firstMatch
+        let earlier = app.buttons["搜索更早消息"]
+        for _ in 0..<3 where !result.exists {
+            guard earlier.waitForExistence(timeout:5) else { break }
+            earlier.tap()
+            if result.waitForExistence(timeout:2) { break }
+        }
+        XCTAssertTrue(result.waitForExistence(timeout:5))
+        result.tap()
+        XCTAssertTrue(app.staticTexts["已批准"].waitForExistence(timeout:8))
+        XCTAssertFalse(app.buttons["允许本次"].exists)
+        let details = app.buttons["查看工具参数"]
+        XCTAssertTrue(details.waitForExistence(timeout:5))
+        capture("approval")
+        details.tap()
+        XCTAssertTrue(app.buttons["收起工具参数"].waitForExistence(timeout:5))
+        XCTAssertFalse(app.buttons["拒绝"].exists)
+        capture("approvalDetails")
+    }
+
     private func edgeBack(_ app: XCUIApplication) {
         let left = app.coordinate(withNormalizedOffset:CGVector(dx:0.005,dy:0.55))
         let right = app.coordinate(withNormalizedOffset:CGVector(dx:0.9,dy:0.55))

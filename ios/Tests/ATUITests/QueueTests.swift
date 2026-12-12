@@ -38,6 +38,69 @@ struct QueueTests {
         return item
     }
 
+    @Test func timedOutDecisionsCannotBePostedAndLateReceiptsRemainAuthoritative() async throws {
+        let store = try setup()
+        let raw = #"""
+        {"org.agentteams.approval":{"version":1,"runtime":"codex","request_id":"a","context_id":"ctx:1","status":"pending","tool_name":"mcp","expires_at":1},
+         "org.agentteams.run":{"version":"1","blocks":[{"type":"confirmation","confirmation_id":"q","question":"查阅？","status":"pending"}]}}
+        """#
+        func event(_ id: String, _ content: String) throws -> MatrixEvent {
+            MatrixEvent(event_id:id,sender:"@a:s",type:"m.room.message",origin_server_ts:2,state_key:nil,redacts:nil,
+                        content:try JSONDecoder().decode([String:JSONValue].self,from:Data(content.utf8)))
+        }
+        store.matrix.rooms[room]?.ingest([try event("$req",raw)])
+        let message = try #require(store.matrix.rooms[room]?.messages.first { $0.id == "$req" })
+        let question = try #require(QuestionRequest.parse(message,roomID:room).first)
+        let approval = try #require(Approval(message:message,roomID:room))
+        #expect(store.status(question) == .expired && store.status(approval) == .expired)
+        #expect(store.approvals.isEmpty && store.questions.isEmpty)
+        QueueProtocol.handle = { _ in Issue.record("Expired request sent"); return 200 }
+        defer { QueueProtocol.handle = nil }
+        let sent = await store.answer(question,selected:[:],custom:["0":"yes"],transactionID:"question")
+        let approved = await store.answer(approval,approve:true,transactionID:"approval")
+        #expect(!sent && !approved)
+        store.matrix.rooms[room]?.ingest([try event("$receipt",raw.replacingOccurrences(of:"pending",with:"cancelled"))])
+        #expect(store.status(question) == .cancelled && store.status(approval) == .cancelled)
+    }
+
+    @Test func decisionMustMatchCurrentParametersAndQuestionsAfterEdit() async throws {
+        let store = try setup()
+        let now = Date().timeIntervalSince1970 * 1000
+        func request(_ value: String) throws -> [String:JSONValue] {
+            try JSONDecoder().decode([String:JSONValue].self,from:Data("""
+            {"org.agentteams.approval":{"version":1,"runtime":"codex","request_id":"a","context_id":"ctx:1","status":"pending","tool_name":"mcp","parameters":"\(value)"},
+             "org.agentteams.run":{"version":"1","blocks":[{"type":"confirmation","confirmation_id":"q","question":"\(value)"}]}}
+            """.utf8))
+        }
+        let original = MatrixEvent(event_id:"$ask",sender:"@a:s",type:"m.room.message",origin_server_ts:now,
+                                   state_key:nil,redacts:nil,content:try request("first"))
+        store.matrix.rooms[room]?.ingest([original])
+        let approval = try #require(store.approvals.first)
+        let question = try #require(store.questions.first)
+        let updated = MatrixEvent(event_id:"$update",sender:"@a:s",type:"m.room.message",origin_server_ts:now+1,
+            state_key:nil,redacts:nil,content:["m.relates_to":.object(["rel_type":.string("m.replace"),"event_id":.string("$ask")]),
+                                                "m.new_content":.object(try request("second"))])
+        store.matrix.rooms[room]?.ingest([updated])
+        var attempts: [String] = []
+        QueueProtocol.handle = { request in
+            attempts.append(request.url!.lastPathComponent)
+            return attempts.count == 1 ? 503 : 200
+        }
+        defer { QueueProtocol.handle = nil }
+        let stale = await store.answer(approval,approve:true,transactionID:"old")
+        let oldText = await store.answer(question,selected:[:],custom:["0":"ok"],transactionID:"old-text")
+        #expect(!stale && !oldText && attempts.isEmpty)
+        let current = try #require(store.approvals.first)
+        #expect(current.parameters == "second")
+        let failed = await store.answer(current,approve:false,transactionID:"retry")
+        #expect(!failed && store.status(current) == .pending)
+        let accepted = await store.answer(current,approve:false,transactionID:"retry")
+        let duplicate = await store.answer(current,approve:true,transactionID:"duplicate")
+        #expect(accepted && !duplicate && store.status(current) == .submitted)
+        #expect(attempts == ["retry","retry"])
+        #expect(store.questions.count == 1)
+    }
+
     @Test func attachmentReadsRespectThreadAndChangedCaption() async throws {
         let store = try setup()
         let key = room + "|$thread"

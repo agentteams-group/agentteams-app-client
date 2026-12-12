@@ -724,8 +724,10 @@ private struct MessageBubble: View {
                     }
                 }
                 let references = TeamFile.references(message.content[TeamFile.contentKey], teams:store.teams)
-                let displayText = TeamFile.displayBody(message.captionOrText, references:references)
                 let agent = store.allAssistants.contains { $0.matrixUserID == message.sender }
+                let approval = agent ? Approval(message:message,roomID:roomID) : nil
+                let prompt = approval?.codexPrompt(message.body)
+                let displayText = prompt == nil ? TeamFile.displayBody(message.captionOrText, references:references) : ""
                 if let process {
                     ProcessView(process: process)
                 } else if agent && (message.execution != nil || !message.blocks.isEmpty) {
@@ -761,16 +763,10 @@ private struct MessageBubble: View {
                         }
                     }
                 }
-                if agent, let approval = Approval(message: message, roomID: roomID) {
+                if let approval {
                     TimelineView(.explicit(decisionDates(approval.expiresAt))) { _ in
-                        ApprovalActions(store: store, approval: approval, status: store.status(approval))
-                    }
-                }
-                if agent {
-                    ForEach(QuestionRequest.parse(message, roomID: roomID)) { question in
-                        TimelineView(.explicit(decisionDates(question.expiresAt))) { _ in
-                            QuestionActions(store: store, request: question, status: store.status(question))
-                        }
+                        ApprovalActions(store:store,approval:approval,prompt:prompt,status:store.status(approval))
+                            .id(approval.sourceVersion)
                     }
                 }
             }
@@ -779,7 +775,7 @@ private struct MessageBubble: View {
     }
 }
 
-private func decisionDates(_ expiresAt: Double?) -> [Date] {
+func decisionDates(_ expiresAt: Double?) -> [Date] {
     guard let expiresAt else { return [.distantPast] }
     return [.distantPast, Date(timeIntervalSince1970: expiresAt / 1000)]
 }
@@ -798,13 +794,22 @@ private extension DecisionStatus {
     }
 }
 
-private struct QuestionActions: View {
+struct QuestionActions: View {
     var store: AppStore
     let request: QuestionRequest
     let status: DecisionStatus
     @State private var selected: [String: Set<String>] = [:]
     @State private var custom: [String: String] = [:]
     @State private var transaction = UUID().uuidString
+    @State private var confirming = false
+
+    init(store:AppStore, request:QuestionRequest, status:DecisionStatus) {
+        self.store = store
+        self.request = request
+        self.status = status
+        _selected = State(initialValue:request.initialChoices)
+    }
+
     var body: some View {
         let editable = status == .pending && store.canAnswer(request)
         VStack(alignment: .leading, spacing: 7) {
@@ -812,6 +817,9 @@ private struct QuestionActions: View {
             if let user = request.requestedOf { Text("指定答复人 · " + user).font(.meta).foregroundStyle(Color.muted) }
             ForEach(request.questions) { question in
                 Text(question.text).font(.copy)
+                if editable && !question.options.isEmpty {
+                    Text(question.multiSelect ? "可多选，也可填写回答" : "单选，也可填写回答").font(.meta).foregroundStyle(Color.muted)
+                }
                 if editable {
                     ForEach(question.options) { option in
                         Button {
@@ -822,8 +830,14 @@ private struct QuestionActions: View {
                             selected[question.id] = choices
                             transaction = UUID().uuidString
                         } label: {
-                            Label(option.label, systemImage: (selected[question.id] ?? []).contains(option.id) ? "checkmark.circle.fill" : "circle")
-                        }.frame(minHeight: 44)
+                            let checked = selected[question.id]?.contains(option.id) == true
+                            VStack(alignment:.leading,spacing:3) {
+                                Label(option.label + (option.recommended ? " · 推荐" : ""), systemImage:checked ? "checkmark.circle.fill" : "circle")
+                                if let detail = option.detail, !detail.isEmpty {
+                                    Text(detail).font(.meta).foregroundStyle(Color.muted)
+                                }
+                            }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityAddTraits(selected[question.id]?.contains(option.id) == true ? .isSelected : [])
                     }
                     TextField("补充回答", text: Binding(get: { custom[question.id] ?? "" }, set: {
                         custom[question.id] = $0
@@ -832,38 +846,89 @@ private struct QuestionActions: View {
                 }
             }
             if editable {
-                Button(store.sendingDecision == request.id ? "提交中…" : "提交回答") {
-                    Task { _ = await store.answer(request, selected: selected, custom: custom, transactionID: transaction) }
+                let response = request.response(selected:selected,custom:custom,actor:store.session?.userID ?? "")
+                Button(store.sendingDecisions.contains(request.id) ? "提交中…" : "提交回答") {
+                    confirming = true
                 }.buttonStyle(ActionStyle())
-                    .disabled(store.sending || request.response(selected: selected, custom: custom, actor: store.session?.userID ?? "") == nil)
+                    .disabled(store.sending(in:request.roomID) || response == nil)
+                    .confirmationDialog("将回答发到当前会话？",isPresented:$confirming,titleVisibility:.visible) {
+                        Button("确认提交") {
+                            Task { _ = await store.answer(request,selected:selected,custom:custom,transactionID:transaction) }
+                        }
+                    } message: { Text(request.sender + "\n" + (response?.0 ?? "")) }
             } else { Text(status.title).font(.meta).foregroundStyle(Color.muted) }
-        }.panel(waiting: status == .pending).disabled(store.sendingDecision == request.id)
+        }.panel(waiting:status == .pending).disabled(store.sendingDecisions.contains(request.id))
+    }
+}
+
+extension Approval {
+    func codexPrompt(_ body: String) -> String? {
+        let prefix = "Codex needs human input (\(requestID)): "
+        let suffix = "\nUse /approve \(requestID), /reject \(requestID), or /answer \(requestID) text."
+        guard runtime == "codex", body.hasPrefix(prefix), body.hasSuffix(suffix) else { return nil }
+        let summary = body.dropFirst(prefix.count).dropLast(suffix.count)
+        return summary.isEmpty ? nil : String(summary)
     }
 }
 
 private struct ApprovalActions: View {
     var store: AppStore
     let approval: Approval
+    let prompt: String?
     let status: DecisionStatus
+    @State private var expanded = false
     @State private var choice: Bool?
     @State private var approveTransaction = UUID().uuidString
     @State private var rejectTransaction = UUID().uuidString
+    private var canDecide: Bool { status == .pending && !store.readOnly.contains(approval.roomID) }
+
+    private var details: some View {
+        Button { expanded.toggle() } label: {
+            HStack(spacing:4) {
+                Image(systemName:expanded ? "chevron.down" : "chevron.right")
+                Text(expanded ? "收起工具参数" : "查看工具参数")
+            }.font(.meta).foregroundStyle(Color.muted).frame(minHeight:44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(expanded ? "收起工具参数" : "查看工具参数")
+    }
+
+    private var actions: some View {
+        HStack(spacing:10) {
+            Button("拒绝", role:.destructive) { choice = false }.buttonStyle(ActionStyle(primary:false))
+            Button("允许本次") { choice = true }.buttonStyle(ActionStyle())
+        }.disabled(store.sending(in:approval.roomID))
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("工具审批 · \(approval.tool)", systemImage: "hand.raised")
-            Text(approval.sender + " · " + approval.runtime).font(.meta)
+        VStack(alignment:.leading,spacing:5) {
+            HStack(alignment:.firstTextBaseline) {
+                Label("工具审批 · \(approval.tool)",systemImage:"hand.raised").font(.bar)
+                Spacer(minLength:4)
+                Text(store.sendingDecisions.contains(approval.id) ? "提交中…" : status.title)
+                    .font(.meta).foregroundStyle(status == .pending ? Color.waiting : .muted)
+            }
+            if let prompt { Text(verbatim:prompt).font(.copy).textSelection(.enabled) }
             if let risk = approval.riskDetails { Text(risk).font(.copy) }
             if let severity = approval.severity { Text("风险级别 · " + severity).font(.meta).foregroundStyle(Color.waiting) }
-            if !approval.parameters.isEmpty {
-                DisclosureGroup("参数") { Text(approval.parameters).font(.meta.monospaced()).textSelection(.enabled) }
+            if canDecide && !expanded {
+                ViewThatFits(in:.horizontal) {
+                    HStack(spacing:10) { details.fixedSize(); Spacer(minLength:0); actions.fixedSize() }
+                    VStack(alignment:.leading,spacing:0) {
+                        details
+                        actions.frame(maxWidth:.infinity,alignment:.trailing)
+                    }
+                }
+            } else {
+                details
+                if expanded {
+                    Text(approval.sender + " · " + approval.runtime).font(.meta).textSelection(.enabled)
+                    Text("请求 · " + approval.requestID).font(.meta).textSelection(.enabled)
+                    if !approval.contextID.isEmpty {
+                        Text("执行上下文 · " + approval.contextID).font(.meta).textSelection(.enabled)
+                    }
+                    if !approval.parameters.isEmpty { ToolValue(text:approval.parameters) }
+                    if canDecide { actions.frame(maxWidth:.infinity,alignment:.trailing) }
+                }
             }
-            if status == .pending && !store.readOnly.contains(approval.roomID) {
-                HStack {
-                    Button("允许本次") { choice = true }.buttonStyle(ActionStyle())
-                    Button("拒绝", role: .destructive) { choice = false }.buttonStyle(ActionStyle(primary: false))
-                    if store.sendingDecision == approval.id { Text("提交中…").font(.meta) }
-                }.disabled(store.sending)
-            } else { Text(status.title).font(.meta).foregroundStyle(Color.muted) }
         }
         .panel(waiting: status == .pending)
         .confirmationDialog(choice == true ? "批准这次工具调用？" : "拒绝这次工具调用？", isPresented: Binding(get: { choice != nil }, set: { if !$0 { choice = nil } }), titleVisibility: .visible) {
@@ -872,6 +937,6 @@ private struct ApprovalActions: View {
                 Task { _ = await store.answer(approval, approve: approve, transactionID: approve ? approveTransaction : rejectTransaction) }
                 choice = nil
             }
-        } message: { Text("仅处理请求 \(approval.requestID)，结果将发送到当前协作房间。") }
+        } message: { Text("\(approval.sender) · \(approval.tool)\n仅处理请求 \(approval.requestID)，结果将发送到当前协作房间。") }
     }
 }
