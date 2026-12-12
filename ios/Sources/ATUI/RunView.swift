@@ -239,20 +239,18 @@ struct TaskCard: View {
     let task: BoardTask
     let sender: String
     var body: some View {
-        let nodes = store.taskIndex.filter { $0.team_id == task.teamID && $0.main_task_id == task.taskID && $0.task_kind == "execution" }
-        let completed = nodes.filter { $0.status == "completed" }.count
         VStack(alignment: .leading, spacing: 6) {
             let assignee = store.allAssistants.first { $0.matrixUserID == task.assignee }?.name ?? task.assignee
             Text(task.title).font(.bar).fixedSize(horizontal: false, vertical: true)
             Text("\(sender) 派发 · 负责人 \(assignee)").font(.meta).foregroundStyle(Color.muted)
                 .fixedSize(horizontal: false, vertical: true)
-            if store.taskIndexComplete && !nodes.isEmpty {
-                ProgressView(value: Double(completed), total: Double(nodes.count))
-                let running = nodes.first { $0.status == "in_progress" }?.title
-                Text("\(completed) / \(nodes.count) 个节点完成" + (running.map { " · " + $0 } ?? ""))
+            if let progress = store.taskProgress[task.id] {
+                ProgressView(value:Double(progress.completed), total:Double(progress.total)).tint(Color.running)
+                Text("\(progress.completed) / \(progress.total) 个节点完成").font(.meta).foregroundStyle(Color.muted)
+                if let step = progress.step(parent:task.status) { Text(step).lineLimit(2) }
             }
             HStack {
-                Text(task.status == "revision" ? "需修订" : task.stage.rawValue)
+                Status(value:task.status)
                 Spacer()
                 Button("查看任务") { store.path.append(.task(task.id)) }.buttonStyle(ActionStyle(primary: false))
             }

@@ -58,6 +58,7 @@ public final class AppStore {
     var readOnly = Set<String>()
     var taskIndex: [TaskRecord] = []
     var taskIndexComplete = false
+    private(set) var taskProgress = [String:TaskProgress]()
     var tasks: [BoardTask] = []
     var attention: [WorkItem] = []
     var resourceErrors: [String] = []
@@ -271,6 +272,7 @@ public final class AppStore {
         archived = []; readOnly = []; archiveError = nil; deletedRoom = nil
         taskIndex = []
         taskIndexComplete = false
+        taskProgress = [:]
         tasks = []
         attention = []
         queues = [:]; pendingStops = [:]; releases = [:]; sendingRooms = []
@@ -400,6 +402,7 @@ public final class AppStore {
             guard session?.id == s.id, !Task.isCancelled else { return }
             taskIndex = index.tasks ?? []
             taskIndexComplete = index.complete == true
+            taskProgress = TaskProgress.index(taskIndex,complete:taskIndexComplete)
             tasks = TaskRecord.merge(taskIndex, workflow: tasks.filter { !$0.projectID.isEmpty })
             if index.complete == false { failures.append("部分项目的任务尚未加载") }
         } catch { failures.append("任务列表：\(error.localizedDescription)") }
@@ -462,6 +465,7 @@ public final class AppStore {
         if action == .delete {
             deletedRoom = name
             matrix.rooms.removeValue(forKey: room)
+            for task in tasks where task.roomID == room { taskProgress[task.id] = nil }
             tasks.removeAll { $0.roomID == room }
             taskIndex.removeAll { $0.room_id == room || $0.room_id == "room:" + room }
             clearQueue(room)

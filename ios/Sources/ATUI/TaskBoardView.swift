@@ -4,6 +4,7 @@ import ATCore
 struct TaskBoardView: View {
     @Bindable var store: AppStore
     @State private var archives = false
+    @State private var collapsed = Set<String>()
     private func scope(_ task: BoardTask) -> String { (task.teamID ?? "") + "/" + task.projectID }
     private var filtered: [BoardTask] {
         store.tasks.filter { task in
@@ -42,14 +43,29 @@ struct TaskBoardView: View {
                     ForEach(groups, id: \.self) { key in
                         let items = rows.filter { (store.byProject ? scope($0) : $0.stage.rawValue) == key }
                         if !items.isEmpty {
-                            Text("\(key)   \(items.count)").font(.bar).padding(.top, 5)
-                            ForEach(store.reversed ? Array(items.reversed()) : items) { task in
+                            let hidden = collapsed.contains(key)
+                            Button {
+                                if hidden { collapsed.remove(key) } else { collapsed.insert(key) }
+                            } label: {
+                                HStack {
+                                    Image(systemName:hidden ? "chevron.right" : "chevron.down").font(.meta)
+                                    Text("\(key)   \(items.count)").font(.bar)
+                                    Spacer()
+                                }.frame(minHeight:44).contentShape(Rectangle())
+                            }.buttonStyle(.plain).accessibilityValue(hidden ? "已折叠" : "已展开")
+                            ForEach(hidden ? [] : store.reversed ? Array(items.reversed()) : items) { task in
                                 Button { store.path.append(.task(task.id)) } label: {
                                     VStack(alignment: .leading, spacing: 6) {
                                         HStack(alignment: .top) {
                                             Text(task.title).font(.copy.weight(.medium)).lineLimit(2).multilineTextAlignment(.leading)
                                             Spacer()
                                             Status(value: task.status)
+                                        }
+                                        if let progress = store.taskProgress[task.id] {
+                                            HStack {
+                                                Text("\(progress.completed) / \(progress.total) 个节点完成")
+                                                if let step = progress.step(parent:task.status) { Text(step).lineLimit(1) }
+                                            }.font(.meta).foregroundStyle(Color.muted)
                                         }
                                         HStack {
                                             if !task.projectTitle.isEmpty { Text(task.projectTitle) }
@@ -63,7 +79,9 @@ struct TaskBoardView: View {
                     }
                 }.padding(.horizontal, 14).padding(.bottom, 16)
             }.refreshable { await store.refresh() }.background(Color.canvas)
-        }.sheet(isPresented: $archives) { ArchiveList(store: store) }
+        }.onChange(of:store.boardSearch) { _, _ in collapsed.removeAll() }
+        .onChange(of:store.byProject) { _, _ in collapsed.removeAll() }
+        .sheet(isPresented: $archives) { ArchiveList(store: store) }
     }
 }
 
@@ -138,12 +156,11 @@ struct TaskDetailView: View {
     private var overview: some View {
         VStack(alignment: .leading, spacing: 9) {
             if !nodes.isEmpty {
-                let completed = nodes.filter { TaskStage(status:$0.status ?? "") == .completed }.count
-                let next = nodes.first { ["in_progress","assigned","blocked","revision","submitted","running"].contains($0.status ?? "") }
-                if let next { Text("当前步骤 · " + (next.title ?? next.id)).font(.bar) }
+                let progress = TaskProgress(nodes:nodes)
+                if let step = progress.step(parent:snapshot?.status ?? task.status) { Text(step).font(.bar) }
                 HStack {
-                    Text("子任务 · \(completed) / \(nodes.count)").font(.bar)
-                    ProgressView(value:Double(completed),total:Double(nodes.count)).tint(Color.running)
+                    Text("子任务 · \(progress.completed) / \(progress.total)").font(.bar)
+                    ProgressView(value:Double(progress.completed),total:Double(progress.total)).tint(Color.running)
                 }
             }
             Text(task.taskID).font(.meta.monospaced()).textSelection(.enabled)
@@ -336,7 +353,7 @@ private struct NodePage: View {
 
     var body: some View {
         NavigationStack {
-            page(node).navigationDestination(for:String.self) { id in
+            page(nodes.first { $0.taskId == node.taskId } ?? node).navigationDestination(for:String.self) { id in
                 if let target = nodes.first(where:{ $0.taskId == id }) { page(target) }
             }
         }.font(.copy)
@@ -355,6 +372,7 @@ private struct NodeDetails: View {
     let nodes: [TaskNode]
     @State private var files: [WorkspaceFile] = []
     @State private var summary: String?
+    @State private var summaryError: String?
     @State private var failure: String?
     @State private var loading = true
     @State private var retry = 0
@@ -372,7 +390,16 @@ private struct NodeDetails: View {
                     DisclosureGroup("节点说明") { Text(spec).textSelection(.enabled) }
                 }
                 if let summary, !summary.isEmpty {
-                    DisclosureGroup("执行结果") { MarkdownContent(source:summary).textSelection(.enabled) }
+                    if TaskStage(status:node.status ?? "") == .blocked || node.status == "revision" {
+                        Text(node.status == "revision" ? "修订说明" : "执行说明").font(.bar)
+                        MarkdownContent(source:summary).textSelection(.enabled)
+                    } else {
+                        DisclosureGroup("执行结果") { MarkdownContent(source:summary).textSelection(.enabled) }
+                    }
+                }
+                if let summaryError {
+                    ErrorBanner(text:"执行结果 · " + summaryError)
+                    Button("重试") { retry += 1 }.buttonStyle(ActionStyle(primary:false))
                 }
                 dependencies("上游",ids:node.dependsOn ?? [])
                 dependencies("下游",ids:nodes.filter { $0.dependsOn?.contains(node.taskId) == true }.map(\.taskId))
@@ -385,18 +412,21 @@ private struct NodeDetails: View {
                 } else if files.isEmpty && !loading { Text("暂无节点产物").foregroundStyle(Color.muted) }
                 ForEach(files) { file in FileRow(store:store,file:file) }
             }.frame(maxWidth:.infinity,alignment:.leading).padding(14)
-        }.task(id:retry) {
+        }.task(id:[node.taskId,node.status ?? "",String(retry)]) {
             guard let s = store.session else { return }
-            loading = true; failure = nil
-            defer { loading = false }
+            loading = true; failure = nil; summaryError = nil
+            defer { if !Task.isCancelled { loading = false } }
             do {
                 let list = try await store.api.detail(ArtifactList.self,s,task:task,part:"files",node:node.taskId)
+                guard !Task.isCancelled, s.id == store.session?.id else { return }
                 files = (list.files ?? []).map { $0.file(task:node.taskId,team:task.teamID) }
             } catch { if !Task.isCancelled { failure = error.localizedDescription } }
-            if !Task.isCancelled {
-                let meta = try? await store.api.detail([String:JSONValue].self,s,task:task,part:"meta",node:node.taskId)
-                summary = meta?["summary"]?.string
-            }
+            guard !Task.isCancelled, s.id == store.session?.id else { return }
+            do {
+                let meta = try await store.api.detail([String:JSONValue].self,s,task:task,part:"meta",node:node.taskId)
+                guard !Task.isCancelled, s.id == store.session?.id else { return }
+                summary = meta["summary"]?.string
+            } catch { if !Task.isCancelled { summaryError = connectionMessage(error) } }
         }
     }
 
