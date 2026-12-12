@@ -8,6 +8,7 @@ enum WorkPage: String, CaseIterable {
 struct WorkSelection {
     var page = WorkPage.tasks
     var task: String?
+    var boardTop: String?
     var project = ""
     var query = ""
     var descending = false
@@ -35,6 +36,7 @@ struct WorkSelection {
         let matches = records.filter { (next.isEmpty || $0.group == next) && $0.matches(query) }
         if let item = matches.first(where:{ $0.id == taskByProject[next] }) ?? matches.first { select(item) }
         else { task = nil }
+        boardTop = task
     }
 }
 
@@ -134,7 +136,7 @@ struct Workbench: View {
                                         }.padding(9).frame(maxWidth:.infinity,alignment:.leading)
                                         .background(store.work.task == item.id ? Color.chosen : .clear,in:RoundedRectangle(cornerRadius:8))
                                         .contentShape(Rectangle())
-                                    }.buttonStyle(.plain)
+                                    }.buttonStyle(.plain).id(item.id)
                                 }
                             }
                         }
@@ -152,8 +154,8 @@ struct Workbench: View {
                                 }
                             }.padding(8)
                         }
-                    }
-                }
+                    }.scrollTargetLayout()
+                }.scrollPosition(id:$store.work.boardTop,anchor:.top)
             }.padding(12).frame(width:254)
             Divider()
             if let task = matching.first(where:{$0.id == store.work.task}) ?? matching.first {
@@ -166,6 +168,7 @@ struct Workbench: View {
                 if let item = matching.first { store.work.select(item) }
                 else { store.work.task = nil }
             }
+            if let top = store.work.boardTop,!ids.contains(top) { store.work.boardTop = store.work.task }
         }
     }
 }

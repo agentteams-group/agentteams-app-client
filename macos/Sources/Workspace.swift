@@ -210,6 +210,7 @@ struct QueuedDraft: Identifiable {
         work.archive = archived.contains { $0.text("room_id") == item.room }
         work.archiveScope = .all
         work.select(item)
+        work.boardTop = item.id
         section = .work
     }
     var copyTeams:[String] {
@@ -836,6 +837,7 @@ extension Workspace {
         guard !removed.isEmpty else { return }
         if let item = preview?.task,removed.contains(item.id) { preview = nil }
         if let id = work.task,removed.contains(id) { work.task = nil }
+        if let id = work.boardTop,removed.contains(id) { work.boardTop = nil }
         if removed.contains(work.outputs.task) { work.outputs = FileLocation() }
         history.removeAll { removed.contains($0.work.outputs.task) || removed.contains($0.work.task ?? "") }
     }

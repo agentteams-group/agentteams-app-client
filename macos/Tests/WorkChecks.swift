@@ -59,7 +59,7 @@ func checkProjects() throws {
     selection.switchProject("other/",records:nodes)
     selection.select(nodes.last!)
     selection.switchProject("support/",records:nodes)
-    precondition(selection.task == nodes[2].id)
+    precondition(selection.task == nodes[2].id && selection.boardTop == nodes[2].id)
     precondition(WorkItemRecord.duration(start:"2026-12-12T08:30:00Z",end:"2026-12-12T09:32:13.456Z") == "1 小时 2 分 13 秒")
     precondition(WorkItemRecord.duration(start:"invalid",end:"invalid") == nil)
     print("PASS · dependency ranks and edges, cyclic and missing inputs, project selection and duration")

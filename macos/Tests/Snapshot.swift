@@ -264,6 +264,38 @@ import ATCore
             card.cacheDisplay(in:card.bounds,to:image)
             try image.representation(using:.png,properties:[:])!.write(to:URL(filePath:CommandLine.arguments[1]).appending(path:"tools-\(width).png"))
         }
+        // A jump from chat must reveal a task far outside the initial viewport.
+        let board = Workspace(restore:false)
+        board.signed = store.signed
+        board.tasks = (1...60).map { number in
+            let title = String(format:"发布检查 %02d",number)
+            return ["title":.string(title),"task_id":.string("task-\(number)"),"team_id":.string("客户支持"),
+                    "spec":.string("核对知识库条目，检查链接和访问权限。"),
+                    "summary":.string(number <= 20 ? "" : "已确认链接可访问，权限配置符合发布范围。"),
+                    "status":.string(number <= 20 ? "in_progress" : "completed")]
+        }
+        board.openTask(board.records[41])
+        board.work.query = "发布"
+        let list = NSHostingView(rootView:Workbench(store:board).background(Color.surface))
+        window.contentView = list
+        window.setContentSize(NSSize(width:840,height:540))
+        for file in ["board-jump.png","board-back.png"] {
+            if file == "board-back.png" {
+                board.work.boardTop = board.records[38].id
+                try await Task.sleep(for:.milliseconds(350))
+                board.openTask(board.records[3])
+                try await Task.sleep(for:.milliseconds(350))
+                precondition(board.work.task == board.records[3].id && board.work.boardTop == board.records[3].id)
+                board.goBack()
+            }
+            try await Task.sleep(for:.milliseconds(500))
+            precondition(board.work.query == "发布" && board.work.task == board.records[41].id)
+            if file == "board-back.png" { precondition(board.work.boardTop == board.records[38].id) }
+            list.layoutSubtreeIfNeeded()
+            let image = list.bitmapImageRepForCachingDisplay(in:list.bounds)!
+            list.cacheDisplay(in:list.bounds,to:image)
+            try image.representation(using:.png,properties:[:])!.write(to:URL(filePath:CommandLine.arguments[1]).appending(path:file))
+        }
         window.orderOut(nil)
     }
 }

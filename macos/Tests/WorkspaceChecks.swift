@@ -259,15 +259,20 @@ private final class StubMatrix: URLProtocol {
     let child = WorkItemRecord(["task_id":.string("B"),"room_id":.string(id),"team_id":.string("one")])
     store.tasks = [main.raw,child.raw]
     store.openTask(main)
+    precondition(store.work.boardTop == main.id)
     store.work.tab = "拓扑"
     store.work.query = "A"
     store.openTask(child)
+    precondition(store.work.boardTop == child.id)
+    store.work.boardTop = main.id
     precondition(store.work.query.isEmpty && store.work.tab == "概要" && store.work.task == child.id)
     store.openRoom(id)
     store.goBack()
     precondition(store.work.task == child.id && store.section == .work)
+    precondition(store.work.boardTop == main.id)
     store.goBack()
     precondition(store.work.query == "A" && store.work.tab == "拓扑" && store.work.task == main.id)
+    precondition(store.work.boardTop == main.id)
     store.goBack()
     precondition(store.selected == id && store.section == .assistant && store.reading[id] == "$start")
     store.humans = [["matrixUserID":.string("@person:s"),"name":.string("name")]]
