@@ -78,10 +78,11 @@ import org.agentteams.mobile.core.*
                     val question = QuestionRequest.parse(message, room.orEmpty()).firstOrNull { it.requestId == data.text("confirmation_id") }
                     if (chat != null && question != null && state.assistants.any { it.matrixUserID == message.sender }) {
                         key(question.id) {
+                            val submission = question.submission(user, chat.messages)
                             val status = requestStatus(question.receipt(chat.messages), question.expiresAt,
-                                question.id in state.submitted || question.sentBy(user, chat.messages), state.writable(chat.id))
+                                question.id in state.submitted || submission != null, state.writable(chat.id))
                                 ?: if (!question.allows(user)) "等待 ${question.requestedOf} 答复" else null
-                            QuestionCard(question, user, state.sending, status) { selected, custom, txn ->
+                            QuestionCard(question, user, state.sending, status, submission?.text("answer")) { selected, custom, txn ->
                                 model.answer(question, selected, custom, txn)
                             }
                         }

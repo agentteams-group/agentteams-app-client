@@ -16,6 +16,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.focus.FocusDirection
@@ -942,50 +945,95 @@ internal fun List<ReadMember>.readSummary(): String {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun QuestionCard(request: QuestionRequest, user: String, sending: Boolean, status: String?,
+                                      submittedAnswer: String? = null,
                                       send: suspend (Map<String, Set<String>>, Map<String, String>, String) -> Boolean) {
     val scope = rememberCoroutineScope()
     var transaction by rememberSaveable(request.id) { mutableStateOf(UUID.randomUUID().toString()) }
     var failed by rememberSaveable(request.id) { mutableStateOf(false) }
     var submitting by remember(request.id) { mutableStateOf(false) }
-    var selected by rememberSaveable(request.id) { mutableStateOf<Map<String, Set<String>>>(emptyMap()) }
+    var selected by rememberSaveable(request.id) { mutableStateOf(request.initialChoices()) }
     var custom by rememberSaveable(request.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
-    val editable = status == null && !sending && !submitting
+    var sent by rememberSaveable(request.id) { mutableStateOf<String?>(null) }
+    val answer = (submittedAnswer ?: sent)?.removePrefix("【干预答复】")?.trim()
+    val editable = status == null && answer == null && !sending && !submitting
     fun changed() {
         failed = false
         transaction = UUID.randomUUID().toString()
     }
-    OutlinedCard {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("提问 · ${request.sender}", style = MaterialTheme.typography.titleSmall)
-            request.questions.forEach { question ->
-                Text(if (question.multiSelect) "${question.text}（可多选）" else question.text)
-                question.options.forEach { (id, label) ->
-                    val choices = selected[question.id].orEmpty()
-                    FilterChip(selected = id in choices, enabled = editable, label = { Text(label) }, onClick = {
-                        changed()
-                        custom = custom - question.id
-                        selected = selected + (question.id to if (id in choices) choices - id else if (question.multiSelect) choices + id else setOf(id))
-                    })
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("提问 · ${request.sender}", style = MaterialTheme.typography.labelMedium)
+            if (answer != null || status != null) {
+                request.questions.forEach { question ->
+                    Text(question.text)
+                    if (answer == null && question.options.isNotEmpty()) {
+                        Text(question.options.joinToString(" · ") { it.label }, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
-                OutlinedTextField(custom[question.id].orEmpty(), {
+                if (!answer.isNullOrBlank()) Text(answer, style = MaterialTheme.typography.bodyMedium)
+                Text(status ?: "已提交，等待运行时确认", style = MaterialTheme.typography.labelSmall)
+                return@Column
+            }
+            val response = request.response(selected, custom, user)
+            if (failed) ErrorBanner("答复未送达，内容已保留")
+            request.questions.forEachIndexed { index, question ->
+                Text(if (question.multiSelect) "${question.text}（可多选）" else question.text)
+                val freeText = question.options.isEmpty() || question.id in custom
+                if (freeText) OutlinedTextField(custom[question.id].orEmpty(), {
                     changed()
                     custom = custom + (question.id to it)
                     if (it.isNotBlank()) selected = selected - question.id
-                }, enabled = editable, label = { Text(if (question.options.isEmpty()) "输入回答" else "或自行回答") })
-            }
-            if (status != null) Text(status, style = MaterialTheme.typography.labelSmall)
-            else {
-                if (failed) ErrorBanner("答复未送达，内容已保留")
-                Action(if (submitting) "正在提交…" else if (failed) "重试答复" else "提交答复",
-                    editable && request.response(selected, custom, user) != null, primary = true) {
-                    submitting = true
-                    scope.launch {
-                        try { failed = !send(selected, custom, transaction) }
-                        finally { submitting = false }
+                }, enabled = editable, label = { Text(if (question.options.isEmpty()) "输入回答" else "自行回答") })
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val choices = selected[question.id].orEmpty()
+                    question.options.sortedByDescending { it.recommended }.forEach { option ->
+                        QuestionChoice(option, option.id in choices, question.multiSelect, editable) {
+                            changed()
+                            custom = custom - question.id
+                            selected = selected + (question.id to when {
+                                option.id in choices -> choices - option.id
+                                question.multiSelect -> choices + option.id
+                                else -> setOf(option.id)
+                            })
+                        }
+                    }
+                    if (!freeText) Action("自填", editable) {
+                        changed()
+                        selected = selected - question.id
+                        custom = custom + (question.id to "")
+                    }
+                    if (index == request.questions.lastIndex) {
+                        Action(if (submitting) "正在提交…" else if (failed) "重试答复" else "提交答复",
+                            editable && response != null, primary = true) {
+                            submitting = true
+                            scope.launch {
+                                try {
+                                    failed = !send(selected, custom, transaction)
+                                    if (!failed) sent = response?.first
+                                } finally { submitting = false }
+                            }
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable private fun QuestionChoice(option: QuestionOption, chosen: Boolean, multi: Boolean, enabled: Boolean, toggle: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(6.dp)
+    val interaction = if (multi) Modifier.toggleable(chosen, enabled, Role.Checkbox) { toggle() }
+        else Modifier.selectable(chosen, enabled, Role.RadioButton, toggle)
+    Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).then(interaction), contentAlignment = Alignment.Center) {
+        Column(Modifier.heightIn(min = 28.dp).background(if (chosen) colors.secondaryContainer else colors.surface, shape)
+            .border(1.dp, if (chosen) colors.onSurface else colors.outlineVariant, shape)
+            .padding(horizontal = 8.dp, vertical = 4.dp), verticalArrangement = Arrangement.Center) {
+            Text(option.label, style = MaterialTheme.typography.labelMedium)
+            if (option.recommended) Text("推荐", style = MaterialTheme.typography.labelSmall, color = colors.tertiary)
+            option.description?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant) }
         }
     }
 }

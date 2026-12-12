@@ -2,17 +2,23 @@ package org.agentteams.mobile.core
 
 import kotlinx.serialization.json.*
 
-data class HumanQuestion(val id: String, val text: String, val options: List<Pair<String, String>>, val multiSelect: Boolean)
+data class QuestionOption(val id: String, val label: String, val description: String? = null, val recommended: Boolean = false)
+data class HumanQuestion(val id: String, val text: String, val options: List<QuestionOption>, val multiSelect: Boolean)
 data class QuestionRequest(val requestId: String, val roomId: String, val eventId: String, val sender: String,
                            val questions: List<HumanQuestion>, val expiresAt: Long?, val requestedOf: String? = null) {
     val id: String get() = "$roomId/$sender/$requestId"
     fun expired(now: Long = System.currentTimeMillis()): Boolean = expiresAt?.let { it <= now } ?: false
     fun allows(user: String) = requestedOf.isNullOrBlank() || requestedOf == user
-    fun sentBy(user: String, messages: List<ChatMessage>) = messages.any { other ->
-        val answer = other.content.obj("com.agentteams.answer")
-        other.sender == user && other.decisionTarget == eventId && answer?.text("confirmation_id") == requestId &&
-            answer.text("agent_id") == sender && answer.text("kind") == "ask_user"
+    fun initialChoices() = questions.mapNotNull { q ->
+        q.options.firstOrNull { it.recommended }?.let { q.id to setOf(it.id) }
+    }.toMap()
+    fun submission(user: String, messages: List<ChatMessage>): JsonObject? = messages.firstNotNullOfOrNull { other ->
+        if (other.sender != user || other.decisionTarget != eventId) return@firstNotNullOfOrNull null
+        other.content.obj("com.agentteams.answer")?.takeIf {
+            it.text("confirmation_id") == requestId && it.text("agent_id") == sender && it.text("kind") == "ask_user"
+        }
     }
+    fun sentBy(user: String, messages: List<ChatMessage>) = submission(user, messages) != null
     fun receipt(messages: List<ChatMessage>): String? = messages.asReversed().firstNotNullOfOrNull { message ->
         if (message.sender != sender) null else message.blocks.firstNotNullOfOrNull { raw ->
             val block = raw.obj("payload") ?: raw
@@ -29,12 +35,12 @@ data class QuestionRequest(val requestId: String, val roomId: String, val eventI
         val responses = questions.map { q ->
             val choices = selected[q.id].orEmpty()
             val text = custom[q.id].orEmpty().trim()
-            if ((choices.isNotEmpty() && text.isNotEmpty()) || (!q.multiSelect && choices.size > 1) || choices.any { choice -> q.options.none { it.first == choice } } ||
+            if ((choices.isNotEmpty() && text.isNotEmpty()) || (!q.multiSelect && choices.size > 1) || choices.any { choice -> q.options.none { it.id == choice } } ||
                 (choices.isEmpty() && text.isEmpty())) return null
-            val ordered = q.options.filter { it.first in choices }
-            lines += (ordered.map { it.second } + listOf(text).filter { it.isNotEmpty() }).joinToString("；")
+            val ordered = q.options.filter { it.id in choices }
+            lines += (ordered.map { it.label } + listOf(text).filter { it.isNotEmpty() }).joinToString("；")
             buildJsonObject {
-                put("id", q.id); put("selected", JsonArray(ordered.map { JsonPrimitive(it.first) })); put("custom", text)
+                put("id", q.id); put("selected", JsonArray(ordered.map { JsonPrimitive(it.id) })); put("custom", text)
             }
         }
         val body = "【干预答复】\n" + lines.joinToString("\n")
@@ -59,17 +65,18 @@ data class QuestionRequest(val requestId: String, val roomId: String, val eventI
                 val questions = source.mapIndexedNotNull { index, item ->
                     val q = item as? JsonObject ?: return@mapIndexedNotNull null
                     val text = q.text("question")?.takeIf { it.isNotBlank() } ?: return@mapIndexedNotNull null
-                    val options = (q["options"] as? JsonArray).orEmpty().mapNotNull { option ->
-                        val value = option as? JsonObject ?: return@mapNotNull null
-                        val id = value.text("id") ?: return@mapNotNull null
-                        val label = value.text("label") ?: return@mapNotNull null
-                        id to label
+                    val options = (q["options"] as? JsonArray).orEmpty().map { option ->
+                        val value = option as? JsonObject ?: return@mapIndexedNotNull null
+                        val id = value.text("id")?.takeIf { it.isNotBlank() } ?: return@mapIndexedNotNull null
+                        val label = value.text("label")?.takeIf { it.isNotBlank() } ?: return@mapIndexedNotNull null
+                        QuestionOption(id, label, value.text("description")?.takeIf { it.isNotBlank() },
+                            value["recommended"] == JsonPrimitive(true))
                     }
                     HumanQuestion(q.text("id") ?: index.toString(), text, options, (q["multi_select"] as? JsonPrimitive)?.booleanOrNull == true)
                 }
-                if (questions.any { q -> q.options.map { it.first }.distinct().size != q.options.size }) return@mapNotNull null
+                if (questions.any { q -> q.options.map { it.id }.distinct().size != q.options.size }) return@mapNotNull null
                 if (questions.isEmpty() || questions.size != source.size || questions.map { it.id }.distinct().size != questions.size) return@mapNotNull null
-                QuestionRequest(request, roomId, message.id, message.sender, questions, (block["expires_at"] as? JsonPrimitive)?.longOrNull, block.text("requested_of"))
+                QuestionRequest(request, roomId, message.id, message.sender, questions, (block["expires_at"] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0 }, block.text("requested_of"))
             }
         }
     }

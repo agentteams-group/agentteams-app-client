@@ -145,7 +145,7 @@ class InteractionCardTest {
 
     @Test fun questionRetryKeepsTheTransactionAndOnlySendsCompleteResponses() {
         val request = QuestionRequest("question", "room", "event", "@bot:s", listOf(
-            HumanQuestion("framework", "选择平台", listOf("a" to "Android", "b" to "iOS"), true),
+            HumanQuestion("framework", "选择平台", listOf(QuestionOption("a", "Android"), QuestionOption("b", "iOS")), true),
             HumanQuestion("note", "填写说明", emptyList(), false)
         ), null)
         val attempts = mutableListOf<String>()
@@ -168,11 +168,44 @@ class InteractionCardTest {
         compose.onNodeWithText("提交答复").performClick()
         compose.onNodeWithText("重试答复").performClick()
         compose.onNodeWithText("已提交，等待运行时确认").assertExists()
-        compose.onNodeWithText("Android").assertIsNotEnabled()
+        compose.onNodeWithText("Android；iOS\nQA").assertExists()
+        compose.onNodeWithText("提交答复").assertDoesNotExist()
         compose.runOnIdle {
             assertEquals(2, attempts.size)
             assertEquals(attempts[0], attempts[1])
         }
+    }
+
+    @Test fun questionRestoresTheOtherDevicesAnswerInsteadOfAnUnsentLocalChoice() {
+        val request = QuestionRequest("q", "room", "event", "@bot:s", listOf(
+            HumanQuestion("scope", "确认范围", listOf(QuestionOption("team", "本团队", "限成员", true),
+                QuestionOption("all", "所有人")), false)
+        ), null)
+        var remote by mutableStateOf<String?>(null)
+        var status by mutableStateOf<String?>(null)
+        compose.setContent {
+            AppTheme {
+                QuestionCard(request, "@me:s", false, status, remote) { _, _, _ -> error("unintended submit") }
+            }
+        }
+        compose.onNodeWithText("本团队").assertIsSelected()
+        compose.onNodeWithText("限成员").assertIsDisplayed()
+        compose.onNodeWithText("所有人").performClick().assertIsSelected()
+        compose.onNodeWithText("本团队").assertIsNotSelected()
+        compose.onNodeWithText("自填").performClick()
+        compose.onNodeWithText("提交答复").assertIsNotEnabled()
+        compose.onNodeWithText("自行回答").performTextInput("草稿")
+        compose.onNodeWithText("所有人").assertIsNotSelected()
+        compose.runOnIdle {
+            remote = "【干预答复】\n仅开发和测试"
+            status = "已提交，等待运行时确认"
+        }
+        compose.onNodeWithText("仅开发和测试").assertIsDisplayed()
+        compose.onNodeWithText("草稿").assertDoesNotExist()
+        compose.onNodeWithText("提交答复").assertDoesNotExist()
+        compose.runOnIdle { status = "已答复" }
+        compose.onNodeWithText("已答复").assertIsDisplayed()
+        compose.onNodeWithText("仅开发和测试").assertIsDisplayed()
     }
 
     @Test fun approvalExpiresEvenWithTheDialogOpenAndReceiptTakesPrecedence() {

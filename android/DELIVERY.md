@@ -29,7 +29,7 @@
 | F23 | 当前轮补充 | 缺补充发送 | 待验证 · 三类真实文本补充、拒绝后取回目标和图片、运行结束后防止失败补充误发均已走查。Codex 图片回复与拒绝回执仍冲突 |
 | F24 | 排队 | 缺独立队列 | 已验收 · Q1_OK、Q2_OK 按两轮完成顺序发送。断网立即发送失败，停止后仍保留，点击重试只发一次。实测跨会话隔离及移除后无投递 |
 | F25 | 停止 | 缺停止确认 | 已验收 · Manager 私聊和 dev-team 五人群实测。选 tester、切到无运行的 reviewer、切回 tester，点击后停止中，匹配的 stopped 回执后才显示已停止 |
-| F26 | Ask User | 已有问答协议，需补卡片状态 | 待验证 · 按块位置显示，必答与自填互斥、多选、部分填写、发送中禁用和同事务重试均有测试。当前 Codex 返回 NO_TOOL，未触发真实提问 |
+| F26 | Ask User | 已有问答协议，需补卡片状态 | 待验证 · 已保留推荐项、说明和原卡答复，区分提交和回执。多选、自填、失败重试、另一设备答复覆盖草稿均有测试。当前 Codex 返回 NO_TOOL，未触发真实提问 |
 | F27 | 工具审批 | 已有审批协议，需补回执状态 | 待验证 · 实测历史 MCP 审批动作、仓库范围、参数和回执。超时与拒绝有设备测试，新请求原轮恢复待验 |
 | F28 | 等待用户与恢复 | 缺跨端后续处理状态 | 待验证 · 兼容 Dashboard m.reference，同账号 4 组历史答复先提交再接收回执，重复回放无新增。待真实多端同时提交及 Ask User 原轮恢复 |
 | F29 | 语音输入 | 缺录音和转写 | 已验收 · API 35 模拟器通过系统麦克风输入测试语音，设备上真实模型转写中文。权限拒绝、静音重试、录音计时、取消、追加草稿、手动编辑和断网复测通过，未向聊天发送语音 |
@@ -339,3 +339,9 @@
 - Controller task_tracing.go:255–310 与 task_tracing_test.go:121 读取 includeRelated，旧 Android 项目请求发送 related=true 导致服务忽略关联节点。先由契约测试复现，再改为 includeRelated=true。主任务及其执行节点仍查主任务。Controller 查询预算 90 秒，Android 原先 45 秒读超时、60 秒整次超时，仅对 Trace 放宽到 100 秒、120 秒，解析移到后台。
 - 对照 Dashboard 96881f2 的 src/lib/tracing-types.ts:52–100 与服务端 task_tracing.go:198–209、467–530。逐字段取 usageDetails 及 usage，只有部分计数时注明下限。处理嵌套 attributes、HTTP 错误、已取消与未结束，缺失原因合并展示，采集详情保留原始记录。权限失效不保留旧链路。移除输出 32,768 字符截断，长内容在卡片内打开分段滚动的详情，不丢末尾或拆开代理对。
 - trace-detail 构建通过，120 项 JVM、28 项设备测试，lint 0 错误 9 警告。设备测试读取 33 KiB 后的最后一行并返回原卡，属于组件测试。真实主任务时间线刷新失败后仍可跳到执行节点，见 trace-new-board、trace-new-main、trace-new-events、trace-new-state、trace-new-retry、trace-new-node。不以组件数据代替线上链路。
+
+## F16、F26、F28 提问卡原位更新
+
+- 12 月 13 日 04:27–04:31。Dashboard 96881f2 src/lib/a2ui/protocol.ts:64–99、intervention-card.tsx:55–70、237–253、ChatRoom.tsx:818。Codex bridge.py:1459–1490、1585–1605 以选项 label 兼任 ID，另发 description，限制每题单选。TeamHarness mcp/room/notify.py:566–575 传递实际 options。Android 仍根据每题 multi_select 决定多选，按服务端 ID 回传。推荐选项在最前，每题最多默认选中一个，用户按提交才会发送。不对审批预选。无正数期限的提问不按已超时处理，空白 ID 和标签不作为有效选项。
+- Android 对同一用户、同一原事件、同一 Agent 和 confirmation_id 的 ask_user 答复读取可见答案，冷启动后也可由时间线还原。另一端已提交时不再展示本机草稿，按 Agent 回执显示最终状态，不推断继续执行。答复失败保留输入和事务，切换到自填时清除该题选择。提交后禁用重复操作，回执后保留问题与答复。
+- 按 lime-mobile.png 与原型第 271–280 行对照。在 Android 15 API 35 组件预览使用同一组示例，330 dp 宽时两项、自填和提交一行，242 dp 时按钮换行，视觉高度 28 dp、热区至少 48 dp。示例图和临时预览代码仅存本地 previews/，与真实会话截图分开。没有向本地服务注入提问或审批。移除预览入口后 ask-verified 构建通过，122 项 JVM、29 项设备测试，lint 0 错误 9 警告。真实原轮恢复待验。
