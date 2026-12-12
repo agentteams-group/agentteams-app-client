@@ -4,6 +4,8 @@ AgentTeams 的移动接入端。连接已有的 AT 服务，使用现有账号�
 
 首期提供 iOS 和 Android 原生接入端，App 显示名称为 **AgentTeams Mobile**。两个平台分别构建，共用接入约定。鸿蒙尚未实现，后续可在 `harmony/` 中维护 ArkTS 工程。
 
+Mac App 的规划见 [macOS 首版功能清单](docs/macos-feature-scope.md)。
+
 ```text
 android/
   app/                        Kotlin / Jetpack Compose App、Keystore
