@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentTeams · App Client 设计原型</title>
+<style>
+:root{color-scheme:light;--running:#075b8a;--waiting:#805012;--success:#25603c;--danger:#a63838;font:15px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+*{box-sizing:border-box}body{margin:0;background:var(--board);color:var(--text)}button,input,textarea{font:inherit;color:inherit}button{cursor:pointer}button:disabled{opacity:.55;cursor:default}button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}button:focus:not(:focus-visible){outline:none}h1,h2,h3,p{margin:0}h1{font-size:26px;line-height:1.25;letter-spacing:-.035em}h2{font-size:17px;line-height:1.4}h3{font-size:15px}small,.sub{color:var(--muted);font-size:13px}.mono,small{font-variant-numeric:tabular-nums}svg{width:20px;height:20px;flex:none;vertical-align:middle}.offscreen{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}.hide{display:none!important}
+.review{max-width:1200px;margin:auto;padding:18px 24px;display:flex;align-items:center;justify-content:space-between;gap:12px}.product{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:-.025em}.mark{display:grid;place-items:center;background:var(--accent);color:var(--on-accent);width:31px;height:31px;border-radius:10px}.mode{display:flex;gap:3px;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:3px}.mode button{min-height:33px;padding:3px 11px}.mode [aria-pressed=true]{background:var(--selected);color:var(--accent);font-weight:650}.stage{padding:0 20px 24px}.app{width:100%;height:780px;max-height:calc(100dvh - 92px);min-height:505px;max-width:410px;margin:auto;display:flex;position:relative;overflow:hidden;border-radius:22px;border:1px solid var(--line);box-shadow:0 18px 60px var(--shadow);background:var(--surface)}.app.mac{max-width:1160px}
+.desktop-nav{display:none}.mac .desktop-nav{display:flex;width:185px;flex:none;flex-direction:column;gap:6px;padding:24px 13px 13px;background:var(--canvas);border-right:1px solid var(--line)}.desktop-nav .product{margin:0 10px 24px}.desktop-nav .nav-button{padding:0 11px;min-height:43px;justify-content:flex-start;gap:11px}.desktop-nav .account{margin-top:auto}.collection{display:none}.mac .collection{display:flex;flex-direction:column;width:251px;flex:none;min-height:0;border-right:1px solid var(--line);overflow:auto}.collection .heading{padding:23px 19px 11px}.collection .heading h2{font-size:19px}.collection .rows{padding:3px 8px 15px}.collection .row{padding-left:8px;padding-right:8px}.collection .avatar{width:33px;height:33px;border-radius:11px}.collection [aria-current=true]{background:var(--selected);border-radius:9px}.page{position:relative;flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}.bar{min-height:61px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--line);padding:5px 12px;background:var(--surface);flex:none}.bar .heading{flex:1;min-width:0;line-height:1.32}.bar .heading strong{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:16px}.bar .avatar{width:35px;height:35px;border-radius:11px}.mac .bar{padding-inline:20px}.mac .bar .back{display:none}.body{overflow:auto;flex:1;min-height:0;overscroll-behavior:contain;scrollbar-width:thin}.content{padding:24px 18px 22px}.mac .content{padding:27px 28px}.root-header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:17px}.root-header p{margin-top:5px}.root-header .icon{background:var(--canvas);border:1px solid var(--line)}.nav{display:flex;justify-content:space-around;flex:none;border-top:1px solid var(--line);padding:4px 9px max(5px,env(safe-area-inset-bottom));background:var(--surface)}.nav-button{display:flex;align-items:center;justify-content:center;min-width:0;gap:4px;padding:5px 11px;font-size:12px;color:var(--muted)}.nav .nav-button{flex:1;flex-direction:column;min-height:51px}.nav-button[aria-current=true]{color:var(--accent);background:var(--selected);font-weight:650}.nav-button span{position:relative}.nav-button i{display:inline-block;background:var(--accent);width:6px;height:6px;border-radius:50%;position:absolute;top:0;right:-9px}.mac .nav{display:none}
+button{background:none;border:0;border-radius:8px}.btn,.icon{display:inline-flex;min-height:42px;align-items:center;justify-content:center;gap:6px;padding:0 10px;font-weight:650;font-size:13px;white-space:nowrap}.icon{width:44px;padding:0;flex:none;color:var(--muted)}.icon svg{width:19px;height:19px}.btn:hover,.icon:hover,.row:hover{background:var(--canvas)}.btn.primary{background:var(--accent);color:var(--on-accent)}.btn.primary:hover{filter:brightness(.94)}.btn.outline{border:1px solid var(--line);background:var(--surface)}.btn.danger{color:var(--danger)}.tabs{display:flex;gap:4px;margin:0 0 16px;overflow:auto;border-bottom:1px solid var(--line)}.tabs button{min-height:43px;padding:2px 11px;border-bottom:2px solid transparent;border-radius:0;color:var(--muted);white-space:nowrap;font-weight:600;font-size:13px}.tabs button[aria-pressed=true]{color:var(--accent);border-color:var(--accent)}.section-label{font-size:12px;font-weight:650;color:var(--muted);margin:21px 0 2px}.row{display:flex;align-items:center;gap:11px;width:100%;min-height:65px;text-align:left;border-radius:0;border-bottom:1px solid var(--line);padding:10px 3px}.row .row-text{flex:1;min-width:0}.row strong,.row .description{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.row strong{font-weight:650}.row .description{color:var(--muted);font-size:13px;margin-top:2px}.row .meta{display:grid;justify-items:end;gap:3px;max-width:35%}.avatar{width:42px;height:42px;flex:none;display:grid;place-items:center;border-radius:13px;background:var(--selected);color:var(--accent);font-weight:700;font-size:15px}.avatar.team{background:color-mix(in srgb,var(--running) 11%,var(--surface));color:var(--running)}.avatar.you{background:var(--canvas);color:var(--muted)}.count{font-size:11px;min-width:19px;text-align:center;border-radius:10px;padding:1px 5px;color:var(--on-accent);background:var(--accent)}.badge{display:inline-flex;gap:5px;align-items:center;padding:2px 8px;border-radius:20px;font-size:12px;font-weight:680;color:var(--tone,var(--accent));background:color-mix(in srgb,var(--tone,var(--accent)) 10%,var(--surface));white-space:nowrap}.badge:before{content:"";width:5px;height:5px;background:currentColor;border-radius:50%}.running{--tone:var(--running)}.waiting{--tone:var(--waiting)}.success{--tone:var(--success)}.danger{--tone:var(--danger)}.aside{display:flex;align-items:center;gap:8px;margin-top:16px}.aside>div{flex:1}.group{margin-top:24px}.group-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:2px}.search{display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:10px;background:var(--canvas);padding:0 10px;margin-bottom:12px;color:var(--muted)}.search input{width:100%;min-height:43px;border:0;background:transparent;outline:none}.search:focus-within{outline:2px solid var(--accent)}.search svg{width:17px;height:17px}.mac .kanban{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.mac .kanban .group{background:var(--canvas);border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:10px}.mac .kanban .row .avatar{display:none}.mac .kanban .row{gap:5px}.mac .kanban .row .meta{max-width:none}.mac .kanban .row strong{white-space:normal}
+.chat{max-width:720px;margin:auto;padding:14px 14px 18px}.mac .chat{padding-inline:24px}.day{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--muted);margin:2px 0 13px}.day:before,.day:after{content:"";height:1px;background:var(--line);flex:1}.message{display:grid;grid-template-columns:34px minmax(0,1fr);gap:8px;margin-bottom:15px}.message .avatar{width:34px;height:34px;font-size:13px;border-radius:11px}.sender{display:flex;align-items:baseline;gap:9px;margin-bottom:4px;font-size:13px}.sender b{font-size:14px}.message .bubble{border-radius:0 11px 11px 11px;background:var(--canvas);padding:9px 11px;overflow-wrap:anywhere}.message.mine .bubble{background:var(--selected)}.message .bubble p+p{margin-top:7px}.chat-flow{display:grid;gap:8px;margin-top:8px}.card{border:1px solid var(--line);border-radius:12px;padding:11px 12px;background:var(--surface);min-width:0}.card h3{margin:0 0 4px}.card .actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:9px}.card .actions .btn{min-height:41px}.card .actions .btn:last-child{margin-left:auto}.card-title{display:flex;align-items:center;gap:7px;text-align:left}.card-title svg{width:17px;height:17px;color:var(--tone,var(--accent))}.card-title strong{flex:1}.approval,.question{background:color-mix(in srgb,var(--waiting) 4%,var(--surface));border-color:color-mix(in srgb,var(--waiting) 28%,var(--line));--tone:var(--waiting)}.approval .params{margin-top:7px}.params{font-size:12px;color:var(--muted)}.params summary{cursor:pointer;padding:7px 0}.params pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:3px 0 4px;padding:7px;background:var(--canvas);border-radius:7px;color:var(--text)}.run{padding:0;overflow:hidden}.run>summary{list-style:none;padding:10px 11px;cursor:pointer}.run>summary::-webkit-details-marker,.step>summary::-webkit-details-marker{display:none}.run[open]>summary,.step[open]>summary{border-bottom:1px solid var(--line)}.run-list{padding:0 11px 3px}.step>summary{display:flex;gap:7px;align-items:center;min-height:35px;cursor:pointer;font-size:13px}.step>summary svg{width:15px;height:15px;color:var(--tone,var(--accent))}.step>summary span{flex:1}.step:not(:last-child){border-bottom:1px solid var(--line)}.step-data{padding:6px 0 8px 22px;color:var(--muted);font-size:12px;overflow-wrap:anywhere}.meter{height:5px;border-radius:5px;background:var(--line);overflow:hidden;margin-top:8px}.meter span{display:block;height:100%;background:var(--accent)}.progress-row{display:flex;justify-content:space-between;align-items:center;gap:7px;margin-top:7px}.card.task-card{width:100%;text-align:left}.card.task-card:hover{background:var(--canvas)}.quote{border-left:2px solid var(--accent);padding-left:8px;color:var(--muted);font-size:13px}.composer-wrap{padding:6px 11px 10px;border-top:1px solid var(--line);background:var(--surface);flex:none}.mac .composer-wrap{padding-inline:22px}.composer{border:1px solid var(--line);background:var(--canvas);border-radius:13px;padding:5px 6px 5px 2px;display:flex;align-items:flex-end;gap:2px}.composer textarea{line-height:1.45;display:block;resize:none;flex:1;min-width:0;padding:9px 3px;border:0;outline:0;background:transparent;height:42px}.composer textarea:focus-visible{outline:none}.composer:focus-within{border-color:var(--accent)}.composer .icon{width:38px}.composer-row{display:flex;align-items:center;justify-content:space-between;gap:4px;min-height:41px;margin-bottom:3px}.composer-row .btn{min-height:36px;padding-inline:7px}.composer-row .badge{overflow:hidden;text-overflow:ellipsis}.composer-row>div{display:flex;gap:2px}.notice{padding:7px 4px;color:var(--muted);font-size:12px}.pill-radio{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}.pill-radio button[aria-pressed=true]{background:var(--selected);border-color:var(--accent)}.pill-radio button{min-height:38px}.details-head{margin:6px 0 16px}.details-head h1{margin:7px 0 7px}.task-summary{margin:17px 0 18px;padding:13px;background:var(--canvas);border-radius:12px}.details-content{display:grid;gap:13px}.file-icon{background:var(--canvas)}.topology{display:flex;align-items:center;gap:5px;margin:1px 0 12px;overflow:auto;padding:4px 2px}.node{min-width:84px;min-height:48px;border:1px solid var(--line);padding:5px;font-size:12px}.node[aria-pressed=true]{background:var(--selected);border-color:var(--accent);color:var(--accent)}.arrow{color:var(--muted);font-size:14px}.list-event{display:grid;grid-template-columns:47px 1fr;gap:9px;padding:9px 0;border-bottom:1px solid var(--line)}.paper{margin:12px 0;background:var(--surface);border:1px solid var(--line);padding:18px;color:var(--text);border-radius:4px;min-height:215px}.doc-tools{display:flex;align-items:center;justify-content:space-between;gap:5px}.doc-tools .btn{margin-left:0}.field{display:grid;gap:5px;font-size:13px;margin:11px 0;color:var(--muted)}.field input{width:100%;min-height:42px;border:1px solid var(--line);border-radius:8px;background:var(--canvas);padding:8px 10px}.callout{color:var(--muted);padding:18px 0;font-size:14px}.menu{border:1px solid var(--line);border-radius:12px;margin-top:12px;padding:8px;background:var(--surface)}.menu .btn{display:flex;width:100%;justify-content:flex-start}.flash{position:absolute;left:50%;bottom:102px;transform:translateX(-50%);z-index:1;max-width:90%;width:max-content;padding:8px 12px;border-radius:9px;background:var(--text);color:var(--surface);font-size:13px;box-shadow:0 3px 14px var(--shadow);pointer-events:none}
+@media(max-width:900px){.mac .collection{width:187px}.mac .desktop-nav{width:153px}.mac .collection .row .meta{display:none}.mac .kanban{grid-template-columns:1fr}.mac .kanban .row .avatar{display:grid}}
+@media(max-width:660px){.mac .collection{display:none}.mac .desktop-nav{width:57px;padding:8px 5px}.desktop-nav .product{margin:7px auto 12px}.desktop-nav .product .brand-name,.desktop-nav .nav-button span{display:none}.desktop-nav .nav-button{justify-content:center;padding:0}.mac .bar .back{display:inline-flex}.mac .content{padding:19px 14px}.mac .chat{padding-inline:12px}}
+@media(max-width:440px){.review{padding:6px 8px;gap:5px}.review .product{font-size:12px;gap:5px}.review .mark{width:25px;height:25px}.review .mode button{font-size:12px;padding-inline:7px}.stage{padding:0}.app{height:calc(100dvh - 49px);max-height:none;min-height:420px;max-width:none;border-radius:0;border-inline:0}.app.mac{width:100%}.composer .btn{padding-inline:7px}.composer .icon{width:32px}.composer-row .btn{font-size:12px}.chat{padding-inline:12px}.tabs button{padding-inline:8px}}
+:root{
+  --canvas:#f4f6fa;--surface:#fff;--text:#182235;--muted:#515e71;--line:#dce2ed;
+  --accent:#274fcb;--on-accent:#fff;--selected:#e8eeff;--board:#edf1f8;--shadow:#18223516;
+}
+body[data-palette="purple"]{
+  --canvas:#f8f5f2;--text:#292435;--muted:#62596c;--line:#e7e0e9;
+  --accent:#6746b7;--selected:#eee7fa;--board:#f1ecf2;--shadow:#31254016;
+}
+body[data-palette="clay"]{
+  --canvas:#f5f5f4;--text:#232326;--muted:#5d5a60;--line:#e4e0df;
+  --accent:#a54128;--selected:#f9e7e0;--board:#f0ece9;--shadow:#31252216;
+}
+body[data-theme="dark"]{
+  color-scheme:dark;--canvas:#171c27;--surface:#202633;--text:#edf1fa;--muted:#abb6ca;--line:#354155;
+  --accent:#afc2ff;--on-accent:#182644;--selected:#2b3654;--board:#10141f;--shadow:#0004;
+  --running:#a5daff;--waiting:#f1ce94;--success:#abe1ba;--danger:#ffadad;
+}
+body[data-theme="dark"][data-palette="purple"]{
+  --canvas:#211c28;--surface:#2a2333;--text:#f2ecf7;--muted:#c0b2cd;--line:#493c53;
+  --accent:#ceb6ff;--on-accent:#301e50;--selected:#39304e;--board:#18151e;
+}
+body[data-theme="dark"][data-palette="clay"]{
+  --canvas:#202022;--surface:#2b2828;--text:#f5f1ef;--muted:#c7b9b4;--line:#4d4140;
+  --accent:#ffb59d;--on-accent:#481e12;--selected:#48322e;--board:#191718;
+}
+body[data-palette="dashboard"]{
+  --action-primary:#daee7b;--action-primary-hover:#cee36e;--action-primary-foreground:#22252a;
+  --canvas:#f1f2f4;--surface:#fff;--sidebar:#fff;--text:#22252a;--muted:#5e646d;--line:#e5e7eb;
+  --accent:#25282d;--on-accent:#fff;--selected:#eceef1;--board:#f1f2f4;--shadow:#22252a14;
+  --running:#007833;--waiting:oklch(.47 .11 68);--success:oklch(.46 .14 152);--danger:oklch(.47 .19 26);
+}
+body[data-palette="dashboard"][data-theme="dark"]{
+  --canvas:#1b1d22;--surface:#22252b;--sidebar:#17191e;--text:#eeeff3;--muted:#a5aab4;--line:#34373e;
+  --accent:#e9ebef;--on-accent:#24262c;--selected:#2d3037;--board:#131519;--shadow:#0004;
+  --running:#62e89a;--waiting:oklch(.85 .13 80);--success:oklch(.81 .15 152);--danger:oklch(.72 .19 22);
+}
+body[data-palette="dashboard"] .desktop-nav{background:var(--sidebar)}
+body[data-palette="dashboard"] :is(.btn.primary,.mark){background:var(--action-primary);color:var(--action-primary-foreground)}
+body[data-palette="dashboard"] .btn.primary:enabled:is(:hover,:active){background:var(--action-primary-hover);filter:none}
+body[data-palette="dashboard"] .btn.primary:active{transform:translateY(1px)}
+body[data-palette="dashboard"] .btn.primary:disabled{background:var(--selected);color:var(--muted);opacity:1;filter:none}
+body[data-palette="dashboard"] .tabs button[aria-pressed=true]{border-color:var(--action-primary);font-weight:700}
+body[data-palette="dashboard"] .meter span{background:var(--running)}
+body[data-palette="dashboard"] .avatar.team{background:var(--selected);color:var(--text)}
+.review-controls{display:flex;align-items:center;gap:7px;min-width:0}
+.palette{min-height:41px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--text);font:inherit;font-size:13px;padding-inline:8px;min-width:0}
+.mac .bar .back{display:inline-flex}
+.collection .row strong{white-space:normal;line-height:1.25}
+.step>summary{min-height:44px}
+.history-steps>summary{list-style:none;padding:10px 11px;cursor:pointer}
+.history-steps>summary::-webkit-details-marker{display:none}
+.history-steps[open]>summary{border-bottom:1px solid var(--line)}
+.run-current{border-top:1px solid var(--line);padding:0 11px}
+.history-steps[open]>.card-title svg:last-child{transform:rotate(90deg)}
+@media(max-width:480px){
+  .review{flex-wrap:wrap;min-height:48px}.review .product small{display:none}.review-controls{gap:3px}
+  .palette{max-width:114px;font-size:12px;min-height:38px;padding-inline:1px}.review .mode button{padding-inline:4px}
+}
+@media(max-width:350px){.review .product span:nth-child(2){display:none}.composer-row .btn{padding-inline:4px}.composer-row .badge{font-size:11px}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+</style>
+</head>
+<body data-palette="dashboard">
+<header class="review">
+  <div class="product"><span class="mark" id="review-mark" aria-hidden="true"></span><span>AgentTeams</span><small>示例原型</small></div>
+  <div class="review-controls">
+    <select class="palette" id="palette" aria-label="配色方案">
+      <option value="dashboard">Dashboard</option>
+      <option value="blue">A · 雾蓝白</option>
+      <option value="purple">B · 暖白紫</option>
+      <option value="clay">C · 石墨陶橙</option>
+    </select>
+    <div class="mode" aria-label="预览模式">
+      <button data-action="mode:phone" aria-pressed="true">手机</button><button data-action="mode:mac" aria-pressed="false">Mac</button>
+      <button data-action="theme" aria-pressed="false" aria-label="切换深色主题">深色</button>
+    </div>
+  </div>
+</header>
+<main class="stage"><div id="app" class="app" aria-label="AgentTeams 客户端演示"></div></main>
+<script>
+const paths={
+  mark:'<circle cx="12" cy="7" r="3"/><circle cx="6" cy="16" r="3"/><circle cx="18" cy="16" r="3"/><path d="M10 9.5l-2.5 4m6.5-4 2.5 4M9 16h6"/>',
+  chat:'<path d="M20 11a8 7 0 0 1-8 7H5l1.5-3A7 6 0 0 1 4 11a8 7 0 0 1 16 0Z"/><path d="M8 11h8"/>',
+  team:'<circle cx="9" cy="8" r="3"/><path d="M3 19v-1a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v1m1-13a3 3 0 0 1 0 6m3 7v-1a5 5 0 0 0-2-4"/>',
+  work:'<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M3 12h18m-11 0v2h4v-2"/>',
+  file:'<path d="M7 3h7l4 4v13H7zM14 3v5h4m-8 4h5m-5 4h5"/>',
+  folder:'<path d="M3 7h7l2 2h9v10H3z"/>',
+  arrow:'<path d="M14 6l-6 6 6 6m-6-6h12"/>',
+  next:'<path d="m9 6 6 6-6 6"/>',
+  search:'<circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 4 4"/>',
+  account:'<circle cx="12" cy="12" r="9"/><circle cx="12" cy="9" r="3"/><path d="M6 19a6 6 0 0 1 12 0"/>',
+  mic:'<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 11a6 6 0 0 0 12 0m-6 6v4m-3 0h6"/>',
+  plus:'<path d="M12 5v14M5 12h14"/>',
+  stop:'<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  tool:'<path d="M14 5a5 5 0 0 0-6 6l-4 4a2 2 0 1 0 3 3l4-4a5 5 0 0 0 6-6l-3 3-2-2 2-4Z"/>',
+  shield:'<path d="M12 3l7 3v5c0 4-3 7-7 9-4-2-7-5-7-9V6l7-3Z"/><path d="M12 8v4m0 3h.01"/>',
+  check:'<path d="m5 12 4 4 10-10"/>',
+  clock:'<circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/>',
+  more:'<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+};
+const icon=name=>`<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${paths[name]}</svg>`;
+const mark=`<span class="mark" aria-hidden="true">${icon('mark')}</span>`;
+document.querySelector('#review-mark').innerHTML=icon('mark');
+const app=document.querySelector('#app');
+const roots={assistant:['助手','chat'],teams:['我的团队','team'],work:['工作台','work']};
+const workTabs={tasks:'任务看板',artifacts:'产物',files:'我的文件'};
+const rooms={leader:['支持团队助手','知','团队助手 · 客户支持'],platform:['AgentTeams 助手','AT','平台助手'],team:['客户支持团队','支','团队群聊 · 6 位成员'],release:['知识库发布','发','任务协作房间']};
+const tasks=[
+  {id:'kb',name:'发布客户支持知识库',team:'客户支持团队',agent:'知识库助手',done:3,total:5,status:'进行中',tone:'running'},
+  {id:'faq',name:'验收常见问题清单',team:'客户支持团队',agent:'内容审查助手',done:2,total:2,status:'待验收',tone:'waiting'},
+  {id:'template',name:'更新工单回复模板',team:'客户支持团队',agent:'平台助手',done:4,total:4,status:'已完成',tone:'success'},
+];
+const files={report:{name:'知识库验收报告.pdf',info:'PDF · 2.4 MB',content:'验证范围包含 5 项检查。已通过目录、链接与内容检查，权限与发布策略等待人工确认。'},summary:{name:'发布检查清单.md',info:'Markdown · 18 KB',content:'目录结构、链接完整性和访问权限已验证。发布前确认可访问范围。'},access:{name:'访问权限检查.json',info:'JSON · 8 KB',content:'已检查现有团队成员范围。对外发布权限尚未应用。'}};
+const state={mode:'phone',theme:'light',area:'assistant',work:'tasks',route:'home',history:[],room:'leader',task:'kb',detail:'overview',node:'validate',file:'report',fileScope:'personal',filePage:1,board:'status',filter:'',drafts:{},sent:{},queued:[],approval:'pending',answer:'',answerSent:false,run:'active',voice:'idle',context:'',queryOpen:false,attachment:false,historyOpen:false};
+const personalFiles=new Set(['summary']);
+const escapeText=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const btn=(label,action,kind='',glyph='')=>`<button class="btn ${kind}" data-action="${action}">${glyph?icon(glyph):''}${label}</button>`;
+const tool=(label,action,glyph)=>`<button class="icon" type="button" aria-label="${label}" title="${label}" data-action="${action}">${icon(glyph)}</button>`;
+const badge=(label,tone='')=>`<span class="badge ${tone}">${label}</span>`;
+const avatar=(label,kind='')=>`<span class="avatar ${kind}" aria-hidden="true">${label}</span>`;
+const label=(title,description='')=>`<div class="root-header"><div><h1>${title}</h1>${description?`<p class="sub">${description}</p>`:''}</div>${tool('账号与连接','account','account')}</div>`;
+const tabs=(labels,value,action,title)=>`<nav class="tabs" aria-label="${title}">${Object.entries(labels).map(([k,v])=>`<button data-action="${action}:${k}" aria-pressed="${value===k}">${v}</button>`).join('')}</nav>`;
+const nav=()=>Object.entries(roots).map(([key,[title,glyph]])=>`<button class="nav-button" data-action="area:${key}" aria-current="${state.area===key}">${icon(glyph)}<span>${title}${key==='assistant'?'<i aria-label="有未读"></i>':''}</span></button>`).join('');
+const row=(title,description,action,glyph,meta='',selected=false)=>`<button class="row" data-action="${action}" aria-current="${selected}">${glyph}<span class="row-text"><strong>${title}</strong><span class="description">${description}</span></span><span class="meta">${meta||icon('next')}</span></button>`;
+const meter=(current,total)=>`<div class="meter" role="progressbar" aria-label="子任务完成数" aria-valuenow="${current}" aria-valuemax="${total}"><span style="width:${current/total*100}%"></span></div>`;
+const roomRow=(id,desc,time='',unread='')=>row(rooms[id][0],desc,`room:${id}`,avatar(rooms[id][1],id==='team'||id==='release'?'team':''),`${time?`<small>${time}</small>`:''}${unread?`<span class="count">${unread}</span>`:''}`,state.route==='chat'&&state.room===id);
+const taskRow=task=>row(task.name,`${task.agent} · ${task.done}/${task.total}`,`task:${task.id}`,avatar(icon('work'),'file-icon'),badge(task.status,task.tone),state.route==='task'&&state.task===task.id);
+const fileRow=id=>row(files[id].name,files[id].info,`file:${id}`,avatar(icon('file'),'file-icon'),'',state.route==='file'&&state.file===id);
+const bar=(title,description='',actions='',picture='')=>`<header class="bar"><span class="back">${tool('返回','back','arrow')}</span>${picture}<div class="heading"><strong>${title}</strong>${description?`<small>${description}</small>`:''}</div>${actions}</header>`;
+function assistants(){return `<div class="section-label">平台助手</div>${roomRow('platform','可以协助你查看平台与资源','09:24')}<div class="section-label">团队助手</div>${roomRow('leader','知识库已完成初检，等待确认发布范围','10:42','2')}`;}
+function teams(){return `<div class="section-label">已加入的团队</div>${row('客户支持团队','6 位成员 · 知识库发布进行中','team-page',avatar('支','team'),'<span class="count">2</span>',state.route==='team')}`;}
+function left(){
+  const name=state.area==='work'?workTabs[state.work]:roots[state.area][0];
+  const rows=state.area==='assistant'?assistants():state.area==='teams'?`${teams()}${roomRow('team','团队群聊')}${roomRow('release','任务协作房间')}`: state.work==='tasks'?tasks.map(taskRow).join(''):Object.keys(files).map(fileRow).join('');
+  return `<aside class="collection" aria-label="${name}列表"><div class="heading"><h2>${name}</h2></div><div class="rows">${rows}</div></aside>`;
+}
+function home(){
+  if(state.area==='assistant')return `<div class="content">${label('助手')}${assistants()}</div>`;
+  if(state.area==='teams')return `<div class="content">${label('我的团队')}${teams()}</div>`;
+  const body=state.work==='tasks'?board():state.work==='artifacts'?`<div class="section-label">客户支持团队 / 知识库发布</div>${Object.keys(files).map(fileRow).join('')}`:filesView();
+  return `<div class="content">${label('工作台')}${tabs(workTabs,state.work,'work','工作台')} ${body}</div>`;
+}
+function board(){
+  const matching=tasks.filter(task=>`${task.name}${task.agent}${task.team}${task.id}`.includes(state.filter));
+  const groups=state.board==='status'?['进行中','待验收','已完成'].map(name=>[name,matching.filter(task=>task.status===name)]):[['客户支持知识库',matching]];
+  return `<label class="search">${icon('search')}<input id="task-search" aria-label="搜索任务" value="${escapeText(state.filter)}" placeholder="搜索任务、负责人或项目"></label>${tabs({status:'按状态',project:'按项目'},state.board,'board','任务视图')}<div id="groups" class="kanban">${groups.map(([name,entries])=>`<section class="group"><div class="group-top"><h2>${name}</h2><small>${entries.length}</small></div>${entries.map(taskRow).join('')||'<p class="callout">暂无匹配任务</p>'}</section>`).join('')}</div>`;
+}
+function filesView(){
+  const personal=state.fileScope==='personal';
+  const entries=personal?[...personalFiles].reverse():['access','report'];
+  return `${tabs({personal:'个人文件',team:'团队文件'},state.fileScope,'scope','文件区')}<div class="section-label">${personal?'个人文件 / 聊天附件':'团队文件 / 客户支持团队'}</div>${entries.map(fileRow).join('')}`;
+}
+function teamView(){return `<div class="content"><div class="details-head">${badge('成员')}<h1>客户支持团队</h1><p class="sub">1 位 Leader · 3 位 Agent · 2 位人类成员</p></div><section class="group"><h2>协作房间</h2>${roomRow('team','周五发布窗口已同步','10:38','2')}${roomRow('release','知识库发布 · 等待确认发布范围','10:42')}</section><section class="group"><h2>成员</h2>${row('知识库助手','Leader · 在线','room:leader',avatar('知'))}${row('内容审查助手','Worker · 正在执行','task:faq',avatar('审','team'))}</section></div>`;}
+function step(iconName,text,status,tone,info,open=false){return `<details class="step ${tone}" ${open?'open':''}><summary>${icon(iconName)}<span>${text}</span><small>${status}</small></summary><div class="step-data">${info}</div></details>`;}
+function chat(){
+  const [agent,initial,role]=rooms[state.room];
+  const active=state.run==='active';
+  const pending=state.approval==='pending';
+  const result={submitted:'已提交 · 等待 Agent 回执',approved:'已允许本次操作',rejected:'已拒绝本次操作'}[state.approval];
+  const permission={
+    pending:['clock','等待审批','waiting','审批后检查团队级发布权限。'],
+    submitted:['clock','等待回执','waiting','已发出决策，正在等待原请求回执。'],
+    approved:['check','已通过 · 1.8 秒','success','结果：当前团队范围有效。'],
+    rejected:['shield','未执行','waiting','本次请求被拒绝，工具未运行。'],
+  }[state.approval];
+  const runSteps=`<section class="card run" aria-label="执行过程">
+    <details class="history-steps" ${state.historyOpen?'open':''}>
+      <summary class="card-title">${icon('tool')}<strong>执行过程</strong><small>4 次调用 · 1 次失败</small>${icon('next')}</summary>
+      <div class="run-list">
+        ${step('check','核对目录结构','2.4 秒','success','参数：支持知识库 / 5 份文档。结果：目录完整。')}
+        ${step('check','检查文档链接','4.8 秒','success','参数：检查内部引用。结果：28 条链接均可访问。')}
+        ${step('shield','读取上次发布记录','失败 · 0.8 秒','danger','结果：未找到上次发布记录。可以继续首次发布检查。')}
+      </div>
+    </details>
+    <div class="run-current">${step(permission[0],'发布前权限检查',permission[1],permission[2],`工具：publish_kb · ${permission[3]}`)}</div>
+  </section>`;
+  const progress=`<button class="card task-card" data-action="task:kb">
+    <span class="card-title">${icon('work')}<strong>发布客户支持知识库</strong>${icon('next')}</span>
+    <span class="progress-row"><small>3 / 5 个步骤完成</small>${badge('进行中','running')}</span>${meter(3,5)}
+  </button>`;
+  const approval=`<div class="card approval">
+    <div class="card-title">${icon('shield')}<strong>工具审批</strong>${badge(pending?'待处理':state.approval==='submitted'?'等待回执':'已处理','waiting')}</div>
+    <p style="margin-top:6px">允许知识库助手检查发布权限？</p>
+    <details class="params"><summary>查看工具参数</summary><pre>publish_kb\n范围：客户支持团队\n模式：仅验证权限</pre></details>
+    ${pending?`<div class="actions">${btn('拒绝','approval:rejected','outline')}${btn('允许本次','approval:approved','primary')}</div>`:`<p class="notice" role="status">${result}</p>`}
+  </div>`;
+  const question=`<div class="card question">
+    <div class="card-title">${icon('chat')}<strong>请确认发布范围</strong></div>
+    <p class="sub">首批知识库应该开放给哪些同事？</p>
+    ${state.answerSent?`<p class="notice" role="status">已提交 · ${state.answer==='team'?'仅本团队':'全部支持人员'}</p>`:`
+      <div class="pill-radio">
+        <button class="btn outline" data-action="answer:team" aria-pressed="${state.answer==='team'}">仅本团队</button>
+        <button class="btn outline" data-action="answer:all" aria-pressed="${state.answer==='all'}">全部支持人员</button>
+      </div>
+      <div class="actions"><button class="btn primary" data-action="answer-send" ${state.answer?'':'disabled'}>提交答复</button></div>`}
+  </div>`;
+  const flow=runSteps+progress+approval+question+row('知识库验收报告.pdf','任务产物 · PDF · 2.4 MB','file:report',avatar(icon('file'),'file-icon'));
+  const header=bar(agent,role,`${tool('搜索会话','chat-search','search')}${tool('会话上下文','context','more')}`,avatar(initial));
+  const context=state.context==='room'?`<section class="card"><h3>会话上下文</h3><div class="actions">${btn('成员','team-page','outline')}${btn('任务','task:kb','outline')}${btn('文件','file:report','outline')}</div></section>`:state.context==='attachments'?`<section class="card"><h3>从工作区选取附件</h3>${row('发布检查清单.md','个人文件 · 18 KB','select-attachment',avatar(icon('file'),'file-icon'))}</section>`:'';
+  const history=(state.sent[state.room]||[]).map((message,index)=>`<article class="message ${message.agent?'':'mine'}" data-message="${index}">
+    ${message.agent?avatar(initial):avatar('我','you')}
+    <div><div class="sender"><b>${message.agent?agent:'你'}</b><small>${message.label}</small></div><div class="bubble"><p>${escapeText(message.text)}</p></div></div>
+  </article>`).join('');
+  const search=state.queryOpen?`<label class="search">${icon('search')}<input id="chat-search" placeholder="搜索本会话消息" aria-label="搜索本会话消息"></label><p class="sub" id="chat-search-result"></p>`:'';
+  return {header,body:`<div class="chat">${search}${context}<div class="day">今天</div><article class="message mine">${avatar('我','you')}<div><div class="sender"><b>你</b><small>10:36</small></div><div class="bubble"><p>请检查客户支持知识库，准备发布验收报告。</p></div></div></article><article class="message">${avatar(initial)}<div><div class="sender"><b>${agent}</b><small>10:42</small></div><div class="bubble"><p>目录和链接已核对。准备检查发布权限，再确认首批开放范围。</p></div><div class="chat-flow">${flow}</div></div></article>${history}</div>`,footer:composer(active)};
+}
+function composer(active){
+  const voiceLabel={recording:'正在录音 · 点击麦克风完成',transcribing:'正在转写…',ready:'语音已转写，可编辑后发送'}[state.voice];
+  return `<div class="composer-wrap">${state.attachment?`<div class="notice">发布检查清单.md ${btn('移除','remove-attachment')}</div>`:''}${voiceLabel?`<div class="notice" role="status">${voiceLabel} ${state.voice==='recording'||state.voice==='transcribing'?btn('取消','voice-cancel'):''}</div>`:''}${state.queued.length?`<details class="params"><summary>排队的消息 · ${state.queued.length} 条</summary>${state.queued.map((msg,i)=>`<div class="progress-row"><span>${escapeText(msg)}</span>${btn('立即发送',`queue-send:${i}`)}${btn('移除',`queue-remove:${i}`)}</div>`).join('')}</details>`:''}<div class="composer-row">${badge(active?'知识库助手 · 正在执行':'本轮已停止',active?'running':'')}<div>${active?`${btn('排队','queue','outline')}${btn('停止','stop','danger','stop')}`:''}</div></div><div class="composer">${tool('添加附件','attachment','plus')}<label for="draft" class="offscreen">消息</label><textarea id="draft" rows="1" placeholder="${active?'补充当前任务…':'写消息…'}">${escapeText(state.drafts[state.room]||'')}</textarea>${tool(state.voice==='recording'?'完成录音':'开始录音','voice','mic')}${btn(active?'发送补充':'发送','send','primary')}</div></div>`;
+}
+function taskView(){
+  const t=tasks.find(item=>item.id===state.task);
+  const nav=tabs({overview:'概要',topology:'拓扑',events:'事件'},state.detail,'detail','任务详情');
+  const overview=`<div class="details-content"><div class="card"><h3>下一步</h3><p>确认发布权限和首批开放范围，完成后提交验收。</p><div class="actions">${btn('打开协作房间','room:release','primary','chat')}</div></div><div><h2>任务说明</h2><p class="sub">整理客户支持知识库，验证链接和访问权限，提交发布验收报告。</p></div><div><h2>任务产物</h2>${fileRow('report')}</div></div>`;
+  const topology=`<div class="topology" aria-label="任务依赖拓扑">${[['prepare','准备内容'],['validate','发布检查'],['review','验收']].map(([id,title])=>`<button class="node" data-action="node:${id}" aria-pressed="${state.node===id}">${title}</button>`).join('<span class="arrow" aria-hidden="true">→</span>')}</div><section class="card"><div class="card-title"><strong>${{prepare:'准备内容',validate:'发布检查',review:'验收'}[state.node]}</strong>${badge(state.node==='validate'?'进行中':state.node==='prepare'?'已完成':'待依赖',state.node==='validate'?'running':'')}</div><p class="sub">节点产物</p>${(state.node==='validate'?['summary','access']:state.node==='prepare'?['summary']:['report']).map(fileRow).join('')}</section>`;
+  const events=`<div class="details-content">${[['10:42','请求确认发布范围','知识库助手'],['10:39','更新发布检查进度','知识库助手'],['10:36','创建任务','你']].map(([time,action,actor])=>`<div class="list-event"><small>${time}</small><div><strong>${action}</strong><p class="sub">${actor}</p></div></div>`).join('')}<details class="card params"><summary>查看 Trace · 3 个执行步骤</summary><pre>核对目录结构 · 2.4 秒\n检查文档链接 · 4.8 秒\n发布前权限检查 · 等待审批</pre></details></div>`;
+  return `<div class="content"><div class="details-head">${badge(t.status,t.tone)}<h1>${t.name}</h1><p class="sub">${t.team} · ${t.agent}</p></div><div class="task-summary"><div class="progress-row" style="margin-top:0"><strong>子任务进度</strong><small>${t.done} / ${t.total} 已完成</small></div>${meter(t.done,t.total)}</div>${nav}${{overview,topology,events}[state.detail]}</div>`;
+}
+function fileView(){
+  const f=files[state.file],pdf=state.file==='report',raw=state.context==='source';
+  return `<div class="content"><div class="details-head"><h1>${f.name}</h1><p class="sub">${f.info}</p></div><div class="doc-tools">${pdf?`<small>第 ${state.filePage} / 2 页</small><div>${btn('上一页','page:prev','outline')}${btn('下一页','page:next','outline')}</div>`:tabs({preview:'预览',source:'源码'},raw?'source':'preview','raw','文件查看方式')}</div><article class="paper"><h2>${pdf?(state.filePage===1?'知识库验收报告':'发布前检查'):f.name}</h2><p style="margin-top:12px">${raw?`{ "summary": "${f.content}" }`:state.filePage===2?'确认首批开放范围后，知识库助手将继续验收。':f.content}</p></article><div class="doc-tools">${btn('下载原文件','download','outline')}${personalFiles.has(state.file)?'<span class="sub">在我的文件中</span>':btn('保存到我的文件','save','primary')}</div></div>`;
+}
+function accountView(){return `<div class="content"><div class="root-header"><h1>账号与连接</h1></div><section class="card"><h2>示例工作区</h2><p class="sub">当前以团队管理员身份预览</p><label class="field">Matrix 地址<input readonly value="https://matrix.example.com"></label><label class="field">Controller 地址<input readonly value="https://at.example.com"></label>${btn('返回工作区','back','primary')}</section></div>`;}
+function render(){
+  const core=state.route==='chat'?chat():{};
+  const page=state.route==='home'?home():state.route==='team'?teamView():state.route==='task'?taskView():state.route==='file'?fileView():state.route==='account'?accountView():core.body;
+  const headers={team:['我的团队',''],task:['任务详情',''],file:['文件预览',''],account:['账号','']};
+  const header=core.header||(headers[state.route]?bar(...headers[state.route]):'');
+  app.className=`app ${state.mode==='mac'?'mac':''} ${state.theme==='dark'?'dark':''}`;
+  app.innerHTML=`<nav class="desktop-nav" aria-label="主导航"><div class="product">${mark}<span class="brand-name">AgentTeams</span></div>${nav()}<button class="nav-button account" data-action="account" aria-label="账号与连接">${icon('account')}<span>账号与连接</span></button></nav>${left()}<section class="page">${header}<div class="body" id="page-body">${page}</div>${core.footer||''}${state.route==='home'?`<nav class="nav" aria-label="主导航">${nav()}</nav>`:''}<div class="flash hide" id="announcement" role="status"></div></section>`;
+  if(state.route==='chat')syncComposerActions();
+}
+function syncComposerActions(){
+  const empty=!state.attachment&&!app.querySelector('#draft').value.trim();
+  app.querySelectorAll('[data-action="send"],[data-action="queue"]').forEach(button=>button.disabled=empty);
+}
+function open(route,change={}){
+  state.history.push({route:state.route,area:state.area,work:state.work,room:state.room,task:state.task,detail:state.detail,node:state.node,file:state.file,context:state.context,scroll:app.querySelector('#page-body').scrollTop});
+  Object.assign(state,{route,context:'',queryOpen:false},change);
+  render();
+}
+function update(keepScroll=true){
+  const scroll=app.querySelector('#page-body')?.scrollTop||0;
+  render();
+  if(keepScroll)app.querySelector('#page-body').scrollTop=scroll;
+}
+function say(text){
+  const target=app.querySelector('#announcement');
+  target.textContent=text;
+  target.classList.remove('hide');
+  setTimeout(()=>target.classList.add('hide'),2100);
+}
+function send(text,label){
+  const room=state.room;
+  const history=state.sent[room]??=[];
+  history.push({text,label});
+  state.drafts[state.room]='';
+  state.attachment=false;
+  state.voice='idle';
+  render();
+  const body=app.querySelector('#page-body');
+  body.scrollTop=body.scrollHeight;
+  if(state.run!=='active')return;
+  setTimeout(()=>{
+    if(state.run!=='active')return;
+    const reply={agent:true,text:'收到补充。',label:'正在更新'};
+    const index=history.push(reply)-1;
+    if(state.route==='chat'&&state.room===room){
+      update();
+      const timeline=app.querySelector('#page-body');
+      timeline.scrollTop=timeline.scrollHeight;
+    }
+    setTimeout(()=>{
+      reply.text=state.run==='active'?'收到补充。我会把它加入当前的发布检查。':'收到补充。当前执行已停止。';
+      reply.label='刚刚';
+      if(state.route!=='chat'||state.room!==room)return;
+      const message=app.querySelector(`[data-message="${index}"]`);
+      if(message){message.querySelector('p').textContent=reply.text;message.querySelector('small').textContent=reply.label;}
+    },650);
+  },330);
+}
+function change(action){
+  const [key,value]=action.split(':');
+  if(key==='mode'){
+    state.mode=value;
+    document.querySelectorAll('[data-action^="mode:"]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.action===action)));
+    update();
+  }else if(key==='theme'){
+    state.theme=state.theme==='light'?'dark':'light';
+    document.body.dataset.theme=state.theme;
+    document.querySelector('[data-action="theme"]').setAttribute('aria-pressed',String(state.theme==='dark'));
+    update();
+  }else if(key==='area'||key==='work'){
+    state.area=key==='area'?value:'work';
+    if(key==='work')state.work=value;
+    state.route='home'; state.history=[]; render();
+  }else if(key==='room')open('chat',{room:value});
+  else if(key==='team-page')open('team');
+  else if(key==='task')open('task',{task:value,detail:'overview'});
+  else if(key==='file')open('file',{file:value,filePage:1});
+  else if(key==='account')open('account');
+  else if(key==='back'){
+    const last=state.history.pop();
+    if(last){Object.assign(state,last);render();app.querySelector('#page-body').scrollTop=last.scroll;}
+  }else if(key==='board'||key==='detail'||key==='node'){
+    state[key]=value;update();
+  }else if(key==='scope'){
+    state.fileScope=value;update();
+  }else if(key==='raw'){
+    state.context=value;update();
+  }else if(key==='page'){
+    state.filePage=value==='next'?2:1;update();
+  }else if(key==='save'){
+    personalFiles.add(state.file);update();say('已保存 · 工作台 / 我的文件');
+  }else if(key==='download')say('示例文件 · 下载位置由系统选择');
+  else if(key==='context'||key==='attachment'){
+    const name=key==='context'?'room':'attachments';
+    state.context=state.context===name?'':name;update(false);
+  }else if(key==='select-attachment'||key==='remove-attachment'){
+    state.attachment=key==='select-attachment';state.context='';update();
+  }else if(key==='chat-search'){
+    state.queryOpen=!state.queryOpen;update(false);app.querySelector('#chat-search')?.focus();
+  }else if(key==='answer'){
+    state.answer=value;update();
+  }else if(key==='answer-send'){
+    if(state.answer){state.answerSent=true;update();}
+  }else if(key==='approval'){
+    state.approval='submitted';update();setTimeout(()=>{state.approval=value;update()},1000);
+  }else if(key==='queue'||key==='send'){
+    const draft=(state.drafts[state.room]||'').trim();
+    const text=state.attachment?`${draft}${draft?' · ':''}发布检查清单.md`:draft;
+    if(!text){app.querySelector('#draft').focus();return}
+    if(key==='queue'){
+      state.queued.push(text);state.drafts[state.room]='';state.attachment=false;update();say('已加入排队');
+    }else send(text,state.run==='active'?'已补充到当前轮':'已发送');
+  }else if(key==='queue-remove'||key==='queue-send'){
+    const [text]=state.queued.splice(Number(value),1);
+    if(key==='queue-send')send(text,state.run==='active'?'已补充到当前轮':'已发送'); else update();
+  }else if(key==='stop'){
+    state.run='stopped';
+    for(const message of state.queued.splice(0)) (state.sent[state.room]??=[]).push({text:message,label:'上轮停止后已发送'});
+    update();say('本轮已停止');
+  }else if(key==='voice-cancel'){
+    state.voice='idle';update();
+  }else if(key==='voice'){
+    if(state.voice==='recording'){
+      state.voice='transcribing';update();
+      const recordingRoom=state.room;
+      setTimeout(()=>{
+        if(state.voice!=='transcribing'||state.room!==recordingRoom)return;
+        const previous=state.drafts[recordingRoom]||'';
+        state.drafts[recordingRoom]=`${previous}${previous?' ':''}请把首批范围限定在客户支持团队。`;
+        state.voice='ready';update();app.querySelector('#draft')?.focus();
+      },550);
+    }else if(state.voice!=='transcribing'){state.voice='recording';update();}
+  }
+}
+document.addEventListener('click',event=>{
+  const button=event.target.closest('button[data-action]');
+  if(button)change(button.dataset.action);
+});
+document.querySelector('#palette').addEventListener('change',event=>{
+  document.body.dataset.palette=event.target.value;
+});
+app.addEventListener('toggle',event=>{
+  if(event.target.matches('.history-steps'))state.historyOpen=event.target.open;
+},true);
+app.addEventListener('input',event=>{
+  if(event.target.id==='draft'){
+    state.drafts[state.room]=event.target.value;
+    syncComposerActions();
+  }
+  if(event.target.id==='task-search'){
+    state.filter=event.target.value;
+    const staged=document.createElement('div'); staged.innerHTML=board();
+    app.querySelector('#groups').replaceWith(staged.querySelector('#groups'));
+  }
+  if(event.target.id==='chat-search'){
+    const term=event.target.value.trim();
+    const messages=[...app.querySelectorAll('.chat .message')];
+    const matches=messages.filter(message=>message.textContent.includes(term));
+    messages.forEach(message=>message.hidden=Boolean(term)&&!matches.includes(message));
+    app.querySelector('#chat-search-result').textContent=term?`找到 ${matches.length} 条消息`:'';
+  }
+});
+app.addEventListener('keydown',event=>{
+  if(state.mode==='mac'&&event.target.id==='draft'&&event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();change('send')}
+});
+render();
+</script>
+</body>
+</html>
