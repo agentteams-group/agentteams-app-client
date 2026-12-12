@@ -20,14 +20,14 @@ struct Timeline: View {
     var title: String { row.title }
 
     var body: some View {
-        let messages = room.messages
+        let feed = store.feeds[room.id] ?? RoomFeed(room,agents:store.agentIDs)
+        let messages = feed.messages
         let visible = messages.filter { item in
-            if item.content.isDigest(item.sender) { return false }
+            if feed.owner[item.id] != nil { return false }
             if let root = draft.thread, item.id != root && item.content.thread != root { return false }
-            return (search.isEmpty || item.body.localizedCaseInsensitiveContains(search))
-              && (item.content["com.agentteams.execution"] == nil || !item.body.isEmpty)
+            return search.isEmpty || item.body.localizedCaseInsensitiveContains(search)
         }
-        let receipt = messages.last.map { room.receipt(for:$0) }
+        let receipt = feed.receipt
         VStack(spacing:0) {
             HStack {
                 Avatar(store:store,name:title,pictures:store.pictures(room))
@@ -77,7 +77,7 @@ struct Timeline: View {
                                 Text(search.isEmpty ? "暂无消息" : "未找到匹配消息").foregroundStyle(.secondary).frame(maxWidth:.infinity)
                             }
                             ForEach(visible) { item in
-                                bubble(item,all:messages,proxy:proxy)
+                                bubble(item,feed:feed,proxy:proxy)
                                     .background(anchor == item.id ? Color.lime.opacity(0.14) : .clear,in:RoundedRectangle(cornerRadius:9))
                                     .id(item.id)
                             }
@@ -166,9 +166,10 @@ struct Timeline: View {
             guard store.selected == room.id else { return }
             search = ""; searching = false
             store.drafts[room.id]?.thread = nil
-            anchor = id
+            let target = store.feeds[room.id]?.owner[id] ?? id
+            anchor = target
             await Task.yield()
-            proxy.scrollTo(id,anchor:.center)
+            proxy.scrollTo(target,anchor:.center)
         }
     }
 
@@ -195,7 +196,8 @@ struct Timeline: View {
         }.frame(width:300,height:360).padding()
     }
 
-    func bubble(_ item: ChatMessage, all: [ChatMessage], proxy: ScrollViewProxy) -> some View {
+    func bubble(_ item: ChatMessage, feed: RoomFeed, proxy: ScrollViewProxy) -> some View {
+        let all = feed.messages
         let mine = item.sender == store.user
         let name = mine ? "你" : (row.assistant && store.agentIDs.contains(item.sender) ? title : room.members[item.sender] ?? item.sender)
         let time = Date(timeIntervalSince1970:item.timestamp/1000)
@@ -207,7 +209,8 @@ struct Timeline: View {
                     if !mine { Text(name).fontWeight(.medium) }
                     Text(time,format:.dateTime.hour().minute()).foregroundStyle(.secondary)
                         .help(time.formatted())
-                    if item.streaming { Text("正在输出…").foregroundStyle(.secondary) }
+                    if feed.stopped.contains(item.id) { Text("已停止").foregroundStyle(.secondary) }
+                    else if item.streaming { Text("正在输出…").foregroundStyle(.secondary) }
                     if item.content["org.agentteams.assistant_reminder"] != nil { Label("主动提醒",systemImage:"bell") }
                     if item.content["m.mentions"]?.object?["user_ids"]?.strings.contains(store.user) == true { Text("@你") }
                     if mine {
@@ -226,13 +229,14 @@ struct Timeline: View {
                 if let media = item.media {
                     FileRow(file:media) { store.preview = media }
                 }
-                if !item.body.isEmpty && item.media?.name != item.body {
+                if !item.body.isEmpty && item.media?.name != item.body && !(item.processOnly && feed.process[item.id] != nil)
+                    && item.content["com.agentteams.execution"] == nil {
                     Text((try? AttributedString(markdown:item.body,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(item.body)).textSelection(.enabled).lineSpacing(4)
                         .fixedSize(horizontal:false,vertical:true).padding(.horizontal,12).padding(.vertical,9)
                         .background(mine ? Color.chosen : Color.canvas,in:RoundedRectangle(cornerRadius:11))
                 }
                 if !mine && store.agentIDs.contains(item.sender) {
-                    AgentCards(store:store,room:room,message:item,all:all)
+                    AgentCards(store:store,room:room,message:item,all:all,tools:feed.process[item.id] ?? [])
                 }
             }
             if mine { Avatar(store:store,name:"我",pictures:[store.portrait(item.sender,in:room)]) }

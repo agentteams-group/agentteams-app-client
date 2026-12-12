@@ -64,6 +64,7 @@ import ATCore
         print("PASS · streaming edits, sender validation, receipts, controls, thread and prefix")
         let env = ProcessInfo.processInfo.environment
         try await checkWorkspace()
+        try checkFeed()
         let task = WorkItemRecord(["task_id":.string("a"),"team_id":.string("x"),"status":.string("submitted")])
         let other = WorkItemRecord(["task_id":.string("a"),"team_id":.string("y")])
         precondition(task.stage == "待验收" && task.id != other.id && !task.related(other))
@@ -99,11 +100,26 @@ import ATCore
                 }
                 await Dashboard.logout(signed)
             }
+            let initial = try await api.macSync(s, since:nil).sync
             var state = MatrixState()
-            state.apply(try await api.macSync(s, since: nil).sync)
+            state.apply(initial)
             let teams = try await api.list(s, "teams")
             let tasks = try await api.list(s, "tasks")
             let assistants = try await api.list(s, "managers")
+            let workers = try await api.list(s,"workers")
+            let agents = Set((assistants + workers).compactMap { $0["matrixUserID"]?.string })
+            let feeds = state.rooms.values.map { RoomFeed($0,agents:agents) }
+            guard feeds.allSatisfy({ f in Set(f.messages.map(\.id)).count == f.messages.count }) else { throw APIError.invalidResponse }
+            print("PASS · live feed: \(feeds.reduce(0) { $0 + $1.messages.count }) unique roots, \(feeds.reduce(0) { $0 + $1.process.count }) process groups, \(feeds.reduce(0) { $0 + $1.missing.count }) missing roots")
+            let client = Workspace(restore:false,api:api)
+            client.signed = LoginSession(account:s,cookie:nil)
+            client.managers = assistants
+            client.workers = workers
+            client.apply(initial)
+            let isolatedEdits = client.feeds.filter { !$0.value.missing.isEmpty }
+            for id in isolatedEdits.keys { await client.loadState(id) }
+            let unrecovered = client.feeds.values.reduce(0) { $0 + $1.missing.count }
+            print("Live history · \(isolatedEdits.count) rooms with orphan edits, \(unrecovered) unresolved roots after hydration")
             if let main = tasks.map(WorkItemRecord.init).first(where:{$0.main}) {
                 let info = try await api.controllerJSON(s,main.path,query:main.query)
                 let meta = try await api.controllerJSON(s,main.path + ["meta"],query:main.query)
@@ -168,6 +184,8 @@ import ATCore
                 guard let current = state.rooms[id], current.messages.count == 1,
                       let row = current.messages.first, row.id == first, row.body == body,
                       current.receipt(for:row) == edit else { throw APIError.invalidResponse }
+                let feed = RoomFeed(current,agents:[])
+                guard feed.messages.count == 1,feed.messages.first?.body == body,feed.receipt == edit else { throw APIError.invalidResponse }
                 try await api.markRead(s,room:id,event:edit)
             }
         } catch {

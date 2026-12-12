@@ -58,4 +58,19 @@ private final class StubMatrix: URLProtocol {
     await store.send(id)
     precondition(StubMatrix.requests.count == 4 && store.error?.contains("归档") == true)
     print("PASS · retry identity, ordered queue after termination, isolated drafts, archive guard")
+    let batch1 = #"""
+    {"next_batch":"one","rooms":{"join":{"!r:s":{"timeline":{"prev_batch":"older","events":[
+        {"type":"m.room.message","event_id":"$start","sender":"@bot:s","origin_server_ts":10,"content":{"body":"首段","streaming":true}}
+    ]}}}}}
+    """#
+    let batch2 = #"""
+    {"next_batch":"two","rooms":{"join":{"!r:s":{"timeline":{"limited":true,"prev_batch":"gap","events":[
+        {"type":"m.room.message","event_id":"$update","sender":"@bot:s","origin_server_ts":12,"content":{"body":"* 终稿","m.new_content":{"body":"终稿"},"m.relates_to":{"rel_type":"m.replace","event_id":"$start"}}}
+    ]}}}}}
+    """#
+    store.apply(try JSONDecoder().decode(SyncResponse.self,from:Data(batch1.utf8)))
+    store.apply(try JSONDecoder().decode(SyncResponse.self,from:Data(batch2.utf8)))
+    precondition(store.feeds[id]?.messages.first?.body == "终稿" && store.feeds[id]?.receipt == "$update")
+    precondition(store.matrix.rooms[id]?.previousBatch == "older" && store.feeds[id]?.missing.isEmpty == true)
+    print("PASS · limited reconnect preserves original, last edit and pagination cursor")
 }

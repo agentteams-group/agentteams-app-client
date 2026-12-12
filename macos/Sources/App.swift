@@ -221,7 +221,7 @@ struct RoomList: View {
     }
     @ViewBuilder func roomButton(_ item: Conversation) -> some View {
         if let room = store.matrix.rooms[item.id] {
-            let recent = room.messages.last { !$0.content.isDigest($0.sender) && $0.content["com.agentteams.execution"] == nil }
+            let recent = store.feeds[item.id]?.messages.last { $0.content["com.agentteams.execution"] == nil }
             Button { store.selected = item.id } label: {
                 HStack(spacing:9) {
                     Avatar(store:store,name:item.title,pictures:store.pictures(room))

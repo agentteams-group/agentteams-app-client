@@ -202,7 +202,7 @@ extension APIClient {
                                      token:s.accessToken,query:["limit":"20"])
         guard page.event.event_id == event else { throw APIError.invalidResponse }
         return ([page.event] + (page.events_before ?? []) + (page.events_after ?? []))
-            .filter { ["m.room.message","m.room.redaction"].contains($0.type) }
+            .filter { $0.isTimelineEvent }
     }
     func macSync(_ s: AccountSession,since: String?) async throws -> MacSync {
         var query = ["timeout":since == nil ? "0" : "30000",

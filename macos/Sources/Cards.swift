@@ -6,8 +6,8 @@ struct AgentCards: View {
     let room: ChatRoom
     let message: ChatMessage
     let all: [ChatMessage]
+    let tools: [Object]
     var body: some View {
-        let tools = message.blocks.filter { ["tool_call","tool_result","thinking","error"].contains($0.text("type")) }
         if !tools.isEmpty {
             DisclosureGroup {
                 ForEach(Array(tools.enumerated()),id:\.offset) { _, block in

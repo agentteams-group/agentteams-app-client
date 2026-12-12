@@ -16,7 +16,7 @@ import ATCore
           {"event_id":"$c","type":"m.room.message","sender":"@bot:s","origin_server_ts":1770000050000,"content":{"body":"允许检查知识库的发布权限吗？","msgtype":"m.text","org.agentteams.approval":{"version":1,"status":"pending","runtime":"qwenpaw","request_id":"sample","tool_name":"发布权限检查","parameters":"客户支持知识库 · 只读"}}}
         ]}}}}}
         """#
-        store.matrix.apply(try JSONDecoder().decode(SyncResponse.self,from:Data(fixture.utf8)))
+        store.apply(try JSONDecoder().decode(SyncResponse.self,from:Data(fixture.utf8)))
         store.hydrated = ["!chat:s"]
         store.selectInitial()
         let view = NSHostingView(rootView:AnyView(RootView(store:store)))

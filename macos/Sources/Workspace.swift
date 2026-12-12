@@ -45,6 +45,8 @@ struct QueuedDraft: Identifiable {
     let temporary: Bool
     var profile: Profile?
     var matrix = MatrixState()
+    var feeds: [String:RoomFeed] = [:]
+    private var gapCursors: [String:String] = [:]
     var receipts: [String:[String:String]] = [:]
     var inviters: [String:String] = [:]
     var managers: [Object] = []
@@ -132,7 +134,7 @@ struct QueuedDraft: Identifiable {
             let name = room.name == room.id ? peers.prefix(3).joined(separator:"、") : room.name
             add(room.id, name.isEmpty ? "未命名会话" : name, "协作房间")
         }
-        let times = matrix.rooms.mapValues { $0.lastActivity }
+        let times = feeds.mapValues(\.lastActivity)
         return result.sorted { (times[$0.id] ?? 0) > (times[$1.id] ?? 0) }
     }
 
@@ -166,6 +168,7 @@ struct QueuedDraft: Identifiable {
         signed = nil
         portraits.clear()
         matrix = MatrixState()
+        feeds = [:]; gapCursors = [:]
         receipts = [:]; inviters = [:]
         profile = nil
         selections = [:]; drafts = [:]; managers = []; workers = []; teams = []; tasks = []
@@ -178,6 +181,27 @@ struct QueuedDraft: Identifiable {
         await Dashboard.logout(previous)
     }
 
+    func rebuild(_ id: String) {
+        feeds[id] = matrix.rooms[id].map { RoomFeed($0,agents:agentIDs) }
+    }
+
+    func apply(_ sync: SyncResponse) {
+        // A limited batch may contain only edits to messages in the previous batch.
+        // Retain those roots and redactions, then fill the missing interval separately.
+        let old = matrix.rooms
+        matrix.apply(sync)
+        for (id,change) in sync.rooms?.join ?? [:] {
+            if change.timeline?.limited == true,let before = old[id] {
+                matrix.rooms[id]?.events.merge(before.events) { current,_ in current }
+                matrix.rooms[id]?.previousBatch = before.previousBatch
+                gapCursors[id] = change.timeline?.prev_batch
+                hydrated.remove(id)
+            }
+            if feeds[id] == nil || change.timeline?.events?.isEmpty == false { rebuild(id) }
+        }
+        for id in sync.rooms?.leave?.keys.map({$0}) ?? [] { feeds[id] = nil; gapCursors[id] = nil }
+    }
+
     func connect(_ s: AccountSession) async {
         async let resources: Void = refreshLoop(s)
         while !Task.isCancelled && s.id == session?.id {
@@ -185,16 +209,12 @@ struct QueuedDraft: Identifiable {
                 let packet = try await api.macSync(s,since:matrix.nextBatch)
                 let sync = packet.sync
                 guard !Task.isCancelled, s.id == session?.id else { break }
-                matrix.apply(sync)
+                apply(sync)
                 for (id,readers) in packet.receipts {
                     receipts[id,default:[:]].merge(readers) { _,new in new }
                 }
                 for (id,invite) in sync.rooms?.invite ?? [:] {
                     inviters[id] = invite.invite_state?.events?.first { $0.state_key == user && $0.type == "m.room.member" }?.sender
-                }
-                for (id,change) in sync.rooms?.join ?? [:] where change.timeline?.limited == true {
-                    hydrated.remove(id)
-                    if selected == id { Task { await self.loadState(id) } }
                 }
                 syncError = nil
                 for id in sync.rooms?.leave?.keys.map({$0}) ?? [] {
@@ -204,6 +224,10 @@ struct QueuedDraft: Identifiable {
                     selections = selections.filter { $0.value != id }
                 }
                 selectInitial()
+                if let id = selected,let page = sync.rooms?.join?[id]?.timeline,
+                   page.limited == true || page.events?.contains(where:{ feeds[id]?.missing.contains($0.replacementID ?? "") == true }) == true {
+                    Task { await self.loadState(id) }
+                }
                 for (id,run) in stopping where matrix.rooms[id].map({run.ended(in:$0)}) == true {
                     stopping[id] = nil
                 }
@@ -238,6 +262,7 @@ struct QueuedDraft: Identifiable {
             if (error as? APIError)?.isUnauthorized == true { await logout(expired:true); return }
             failures.append(error.localizedDescription)
         }
+        let oldAgents = agentIDs
         for (key,path) in [("managers",\Workspace.managers),("teams",\Workspace.teams),
                            ("workers",\Workspace.workers),("tasks",\Workspace.tasks)] {
             do {
@@ -254,6 +279,7 @@ struct QueuedDraft: Identifiable {
             archived = list.rows("rooms")
         }
         guard session?.id == s.id else { return }
+        if oldAgents != agentIDs { for id in matrix.rooms.keys { rebuild(id) } }
         resourceError = failures.isEmpty ? nil : failures.joined(separator:"\n")
         selectInitial()
     }
@@ -275,13 +301,35 @@ struct QueuedDraft: Identifiable {
     }
 
     func loadState(_ id: String) async {
-        guard !hydrated.contains(id), hydrating.insert(id).inserted else { return }
+        guard hydrating.insert(id).inserted else { return }
         defer { hydrating.remove(id) }
         await perform { s in
-            let events = try await api.roomState(s,room:id)
-            guard s.id == session?.id, matrix.rooms[id] != nil else { return }
-            matrix.rooms[id]?.ingest(events)
+            if !hydrated.contains(id) {
+                let events = try await api.roomState(s,room:id)
+                guard !Task.isCancelled,s.id == session?.id,matrix.rooms[id] != nil else { return }
+                matrix.rooms[id]?.ingest(events)
+            }
+            while let cursor = gapCursors[id] {
+                let page = try await api.messages(s,room:id,from:cursor)
+                guard !Task.isCancelled,s.id == session?.id,gapCursors[id] == cursor else { return }
+                let batch = (page.chunk ?? []).filter { $0.isTimelineEvent }
+                let overlaps = batch.contains { matrix.rooms[id]?.events[$0.event_id ?? ""] != nil }
+                matrix.rooms[id]?.ingest(batch)
+                gapCursors[id] = overlaps || page.end == cursor ? nil : page.end
+                rebuild(id)
+            }
+            let missing = feeds[id]?.missing.sorted() ?? []
+            for ref in missing {
+                if Task.isCancelled { return }
+                let path = ["_matrix","client","v3","rooms",id,"event",ref]
+                guard let event = try? await api.request(MatrixEvent.self,server:s.matrix,path:path,token:s.accessToken),
+                      s.id == session?.id,event.event_id == ref,event.type == "m.room.message" else { continue }
+                matrix.rooms[id]?.ingest([event])
+            }
+            if !missing.isEmpty { rebuild(id) }
+            guard !Task.isCancelled,s.id == session?.id,matrix.rooms[id] != nil else { return }
             hydrated.insert(id)
+            if queues[id]?.isEmpty == false { await drain(id) }
         }
     }
 
@@ -290,7 +338,8 @@ struct QueuedDraft: Identifiable {
         await perform { s in
             let page = try await api.messages(s,room:id,from:cursor)
             guard s.id == session?.id, cursor == matrix.rooms[id]?.previousBatch else { return }
-            matrix.rooms[id]?.ingest((page.chunk ?? []).filter { ["m.room.message","m.room.redaction"].contains($0.type) })
+            matrix.rooms[id]?.ingest((page.chunk ?? []).filter { $0.isTimelineEvent })
+            rebuild(id)
             matrix.rooms[id]?.previousBatch = page.end == cursor ? nil : page.end
         }
     }
@@ -299,20 +348,20 @@ struct QueuedDraft: Identifiable {
         guard let s = session, selected == id, NSApp.isActive, NSApp.keyWindow != nil else { return }
         do {
             try await api.markRead(s,room:id,event:event)
-            guard session?.id == s.id, let room = matrix.rooms[id], let last = room.messages.last,
-                  room.receipt(for:last) == event else { return }
+            guard session?.id == s.id,feeds[id]?.receipt == event else { return }
             matrix.rooms[id]?.unread = 0; matrix.rooms[id]?.highlights = 0
         } catch { /* Preserve unread state until a successful receipt. */ }
     }
 
     func locate(_ id: String,event: String) async -> Bool {
-        if matrix.rooms[id]?.messages.contains(where:{ $0.id == event }) == true { return true }
+        if feeds[id]?.messages.contains(where:{ $0.id == event }) == true { return true }
         await perform { s in
             let page = try await api.context(s,room:id,event:event)
             guard s.id == session?.id else { return }
             matrix.rooms[id]?.ingest(page)
+            rebuild(id)
         }
-        return matrix.rooms[id]?.messages.contains(where:{ $0.id == event }) == true
+        return feeds[id]?.messages.contains(where:{ $0.id == event }) == true
     }
 
     func enqueue(_ id: String,run: Execution) {
@@ -322,7 +371,7 @@ struct QueuedDraft: Identifiable {
     }
 
     func drain(_ id: String) async {
-        while let entry = queues[id]?.first,!entry.failed,let room = matrix.rooms[id],!sending.contains(id),
+        while let entry = queues[id]?.first,!entry.failed,let room = matrix.rooms[id],!sending.contains(id),gapCursors[id] == nil,
               entry.run.ended(in:room), !Execution.active(room,user:user,agents:agentIDs).contains(where:{ $0.agent == entry.run.agent }) {
             await send(id,queued:entry)
             if queues[id]?.first?.id == entry.id { break }
