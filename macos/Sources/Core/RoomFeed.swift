@@ -25,6 +25,7 @@ private struct RunKey: Hashable {
     let sender: String
     let run: String
     let thread: String?
+    let supplement: String?
 }
 
 extension MatrixEvent {
@@ -37,7 +38,12 @@ extension MatrixEvent {
     var displayEvent: MatrixEvent? {
         if type == "m.room.message" { return self }
         guard type == "com.agentteams.group_control",content["version"] == .number(1),
-              content.text("action") == "steer",let event_id,let sender else { return nil }
+              content.text("action") == "steer" else { return nil }
+        return message(with:content)
+    }
+
+    func message(with content:Object) -> MatrixEvent? {
+        guard let event_id,let sender else { return nil }
         let record: Object = ["event_id":.string(event_id),"origin_server_ts":.number(timestamp),
                               "sender":.string(sender),"type":.string("m.room.message"),"content":.object(content)]
         return try? JSONDecoder().decode(MatrixEvent.self,from:JSONEncoder().encode(record))
@@ -94,7 +100,7 @@ struct RoomFeed {
         let ordered = events.compactMap(\.displayEvent).sorted(by:MatrixEvent.earlier)
         var edits: [String:[MatrixEvent]] = [:]
         var stopTimes: [String:[String:Double]] = [:]
-        var stopEvents: [String:String] = [:]
+        var stopEvents: [String:Set<String>] = [:]
         for event in ordered {
             guard let sender = event.sender,let id = event.event_id else { continue }
             if let ref = event.replacementID {
@@ -103,10 +109,11 @@ struct RoomFeed {
                 if room.events[ref]?.sender == sender { edits[ref,default:[]].append(event) }
             } else if agents.contains(sender),let state = event.content["com.agentteams.execution"]?.object,
                       state.text("status") == "stopped",!state.text("run_id").isEmpty {
-                let target = state["message_id"]?.string ?? state["message_run_id"]?.string ?? state.text("run_id")
-                if !target.isEmpty && stopTimes[sender]?[target] == nil {
+                let run = state.text("run_id")
+                let targets = [state.text("message_id"),state.text("message_run_id"),run,"codex:message:\(room.id):\(run)"]
+                for target in targets where !target.isEmpty && stopTimes[sender]?[target] == nil {
                     stopTimes[sender,default:[:]][target] = event.timestamp
-                    stopEvents[id] = target
+                    stopEvents[id,default:[]].insert(target)
                 }
             }
         }
@@ -118,7 +125,9 @@ struct RoomFeed {
             let run = event.content["org.agentteams.run"]?.object?["run_id"]?.string ?? event.content.text("org.agentteams.run_id")
             let stopKey = stopTimes[sender]?[id] != nil ? id : run
             let cutoff = stopTimes[sender]?[stopKey]
-            if cutoff != nil {
+            if let cutoff {
+                if event.timestamp > cutoff && (event.content["org.agentteams.answer_preview"] == .bool(true)
+                    || event.content["org.agentteams.progress_only"] == .bool(true)) { continue }
                 stopped.insert(id)
                 matched[sender,default:[]].insert(stopKey)
             }
@@ -133,14 +142,21 @@ struct RoomFeed {
             // Scope the shared ATCore resolver to one root and its winning edit.
             // Scanning all edits for every bubble is quadratic in long rooms.
             var row = ChatRoom(id:room.id)
-            row.ingest([event])
-            if let edit { row.ingest([edit]) }
+            if var content = edit?.content["m.new_content"]?.object,
+               content["m.relates_to"] != event.content["m.relates_to"] {
+                // A replacement changes the payload but cannot move the original to a new thread.
+                content["m.relates_to"] = event.content["m.relates_to"]
+                row.ingest([event.message(with:content) ?? event])
+            } else {
+                row.ingest([event])
+                if let edit { row.ingest([edit]) }
+            }
             if let message = row.messages.first { messages.append(message) }
         }
         receipt = latest?.event_id
         lastActivity = latest?.timestamp ?? 0
         messages.removeAll { item in
-            if let target = stopEvents[item.id] { return matched[item.sender]?.contains(target) == true }
+            if let targets = stopEvents[item.id] { return matched[item.sender]?.isDisjoint(with:targets) == false }
             return false
         }
 
@@ -148,7 +164,9 @@ struct RoomFeed {
         var calls: [String:[String:Int]] = [:]
         var turns: [RunKey:[ChatMessage]] = [:]
         for item in messages where agents.contains(item.sender) {
-            let key = RunKey(sender:item.sender,run:item.runKey,thread:item.content.thread ?? room.events[item.id]?.content.thread)
+            let supplement = item.content["org.agentteams.run"]?.object?["supplement_event_id"]?.string
+            let key = RunKey(sender:item.sender,run:item.runKey,thread:item.content.thread,
+                             supplement:supplement?.hasPrefix("$") == true ? supplement : nil)
             if !key.run.isEmpty { turns[key,default:[]].append(item) }
             let tools = item.blocks.filter {
                 ["tool_call","tool_result","thinking","error"].contains($0.text("type"))
@@ -182,7 +200,7 @@ struct RoomFeed {
     private mutating func projectAnswers(_ turns: [RunKey:[ChatMessage]]) {
         var answers: [String:ChatBubble] = [:]
         var hidden: Set<String> = []
-        var ended: Set<String> = []
+        var ended = stopped
         for entries in turns.values {
             let terminal = entries.last { $0.ending != nil }
             if terminal != nil { ended.formUnion(entries.map(\.id)) }
@@ -209,11 +227,11 @@ struct RoomFeed {
                 text = previews.filter { $0.content["org.agentteams.answer_segment"] == .bool(true) }
                     .map(\.body).joined(separator:"\n").trimmingCharacters(in:.whitespacesAndNewlines)
             } else { text = last.body }
-            answers[first.id] = ChatBubble(id:first.id,message:final ?? last,text:text,streaming:final == nil && terminal == nil)
+            answers[first.id] = ChatBubble(id:first.id,message:final ?? last,text:text,streaming:final == nil && !ended.contains(last.id))
         }
         // A stopped turn need not send a result for every outstanding call.
         // Keep observed outcomes and let missing ones use the unconfirmed label.
-        for id in stopped.union(ended) {
+        for id in ended {
             guard var steps = process[id] else { continue }
             for i in steps.indices where ["running","pending","waiting_approval"].contains(steps[i].text("status")) {
                 steps[i]["status"] = nil

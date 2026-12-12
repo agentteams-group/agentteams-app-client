@@ -101,4 +101,48 @@ func checkFeed() throws {
     turns.ingest([try ending("failed")])
     precondition(!conversation().bubbles.contains { $0.id == "$p" } && conversation().process["$end"]?.count == 1)
     print("PASS · stable answer slot, segments, quiet terminal, failed turn, sender isolation and durable reply")
+    try checkConcurrentReplies()
+}
+
+private func checkConcurrentReplies() throws {
+    var room = ChatRoom(id:"!r:s")
+    func reply(_ id:String,_ time:Int,_ text:String,supplement:String? = nil,live:Bool = false) throws -> MatrixEvent {
+        var run:Object = ["run_id":.string("work")]
+        if let supplement { run["supplement_event_id"] = .string(supplement) }
+        return try sampleEvent(id,time,["org.agentteams.run":.object(run),"body":.string(text),
+            "msgtype":.string(live ? "m.notice" : "m.text"),"org.agentteams.answer_preview":.bool(live),
+            "org.agentteams.streaming":.bool(live)])
+    }
+    func feed() -> RoomFeed { RoomFeed(room,agents:["@agent:s"]) }
+    room.ingest([try reply("$p",1,"主答复",live:true),
+                 try reply("$q",2,"第一次补充",supplement:"$m1",live:true),
+                 try reply("$r",3,"第二次补充",supplement:"$m2",live:true),
+                 try reply("$answer",4,"第一次补充的终稿",supplement:"$m1")])
+    precondition(feed().bubbles.map(\.text) == ["主答复","第一次补充的终稿","第二次补充"])
+    precondition(feed().bubbles.map(\.streaming) == [true,false,true])
+    precondition(feed().root(for:"$answer",in:room) == "$q")
+    let stop = try sampleEvent("$stop",5,["com.agentteams.execution":.object([
+        "run_id":.string("controller"),"message_run_id":.string("work"),"status":.string("stopped")])])
+    let late = try reply("$late",6,"迟到的增量",live:true)
+    room.ingest([late,stop,late])
+    let stopped = feed()
+    precondition(stopped.bubbles.map(\.text) == ["主答复","第一次补充的终稿","第二次补充"])
+    precondition(stopped.bubbles.allSatisfy { !$0.streaming })
+    precondition(stopped.receipt == "$stop")
+    print("PASS · main and two supplements keep separate slots, stop freezes late answer segments")
+
+    let root = try sampleEvent("$original",10,["body":.string("原文"),
+        "m.relates_to":.object(["rel_type":.string("m.thread"),"event_id":.string("$topic"),
+                                 "m.in_reply_to":.object(["event_id":.string("$quoted")])])])
+    let edit = try sampleEvent("$rev",11,["m.relates_to":.object(["rel_type":.string("m.replace"),"event_id":.string("$original")]),
+        "m.new_content":.object(["body":.string("新文"),
+            "m.relates_to":.object(["rel_type":.string("m.thread"),"event_id":.string("$other")])])])
+    let fallback = try sampleEvent("$thread",12,["body":.string("话题内"),
+        "m.relates_to":.object(["rel_type":.string("m.thread"),"event_id":.string("$topic"),
+                       "is_falling_back":.bool(true),"m.in_reply_to":.object(["event_id":.string("$topic")])])])
+    room.ingest([edit,root,fallback])
+    let updated = feed().messages.first { $0.id == "$original" }!
+    precondition(updated.body == "新文" && updated.content.thread == "$topic" && updated.reply == "$quoted")
+    precondition(feed().messages.last?.reply == nil)
+    print("PASS · edits preserve the original thread and quote, fallback replies do not duplicate the topic")
 }

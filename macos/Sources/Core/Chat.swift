@@ -109,7 +109,11 @@ extension ChatMessage {
         }
         return text.firstMatch(of:#/^You are assigned task \*\*([^*]+)\*\*:/#).map { String($0.1) }
     }
-    var reply: String? { content["m.relates_to"]?.object?["m.in_reply_to"]?.object?["event_id"]?.string }
+    var reply: String? {
+        guard let relation = content["m.relates_to"]?.object else { return nil }
+        if relation.text("rel_type") == "m.thread" && relation["is_falling_back"] == .bool(true) { return nil }
+        return relation["m.in_reply_to"]?.object?["event_id"]?.string
+    }
 }
 
 extension ChatRoom {
