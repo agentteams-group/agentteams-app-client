@@ -14,7 +14,7 @@ data class ChatExecution(
             (runId == queued.runId || startedAt > queued.startedAt)
 
     fun appliesTo(message: ChatMessage): Boolean {
-        if (agentId != message.sender || message.stopped) return false
+        if (agentId != message.sender || message.stopped || message.ended) return false
         if (messageRunId != null) return message.runId == messageRunId || message.containsEvent(messageRunId)
         return !group && (message.replyId?.let { it == runId } ?: (message.timestamp >= startedAt))
     }
@@ -144,14 +144,18 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
     }
     val stops = mutableMapOf<Pair<String, String>, ChatMessage>()
     val ended = mutableSetOf<Pair<String, String>>()
+    val terminalMessages = mutableMapOf<String, MutableSet<String>>()
     for (message in messages) {
         val execution = message.content.obj("com.agentteams.execution")
         val preview = message.content["org.agentteams.answer_preview"] == JsonPrimitive(true)
         val ending = message.blocks.singleOrNull()?.takeIf { it.text("type") == "error" }?.let { (it.obj("payload") ?: it).text("kind") }
         if (message.sender in agents) {
             if (ending in setOf("quiet", "cancelled", "failed")) message.runId?.let { ended += message.sender to it }
-            if (execution != null && execution.text("status") in setOf("completed", "stopped", "failed")) {
-                execution.text("message_run_id")?.let { ended += message.sender to it }
+            if (execution != null && execution.text("status") in setOf("completed", "stopped", "failed", "unavailable")) {
+                execution.text("message_run_id")?.takeIf(String::isNotBlank)?.let { ended += message.sender to it }
+                execution.text("message_id")?.takeIf(String::isNotBlank)?.let {
+                    terminalMessages.getOrPut(message.sender) { mutableSetOf() }.add(it)
+                }
             }
         }
         if (execution != null && execution.text("status") in setOf("running", "stopping", "completed")) continue
@@ -183,9 +187,17 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
             display.add(if (next < 0) display.size else next, ack.copy(body = "已停止", stopped = true))
         }
     }
-    if (ended.isNotEmpty()) display.forEachIndexed { index, item ->
-        val run = item.runId ?: return@forEachIndexed
-        if (item.sender to run in ended) display[index] = item.copy(ended = true)
+    if (stops.isNotEmpty()) display.removeAll { item ->
+        val control = item.content.obj("com.agentteams.control") ?: return@removeAll false
+        val agent = control.text("agent_id") ?: return@removeAll false
+        val run = control.text("run_id") ?: return@removeAll false
+        val ack = stops[agent to run] ?: return@removeAll false
+        control.text("action") == "stop" && item.timestamp <= ack.timestamp
+    }
+    if (ended.isNotEmpty() || terminalMessages.isNotEmpty()) display.forEachIndexed { index, item ->
+        val targets = terminalMessages[item.sender]
+        val matched = targets != null && (item.id in targets || item.revisionId in targets || item.sourceIds.any { it in targets })
+        if (matched || item.sender to item.runId in ended) display[index] = item.copy(ended = true)
     }
     return groupAttachments(display)
 }

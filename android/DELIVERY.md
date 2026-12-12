@@ -25,7 +25,7 @@
 | F19 | 可见思考摘要 | 缺可见摘要 | 已验收 · 在真实 Manager 历史中展开 7 次调用，三段可见摘要与 Matrix thinking.content 哈希吻合，前后顺序与原事件一致 |
 | F20 | 任务派发卡 | 缺任务派发卡 | 已验收 · dev-team 群中的 Leader 派发卡含标题、来源、负责人和 5/5。点进 #185 正确详情并打开协作房间，返回保持原位置。已删除任务链接显示不可访问 |
 | F21 | 任务与子任务进度 | 缺任务进度卡 | 已验收 · 看板、聊天卡和任务概要显示当前步骤和进度。API 35 模拟器验证待验收、阻塞、返工及 0/1 → 0/2 → 1/2，返工历史不重复计数。索引不完整时隐藏分母及进度条 |
-| F22 | 运行时能力 | 缺运行能力检查 | 待验证 · 实测五人群选择执行中的 tester 有控制，切换 reviewer 后无控制，切回恢复。controller、能力与身份单测，旧版无能力部署待验 |
+| F22 | 运行时能力 | 缺运行能力检查 | 待验证 · 五人群选择执行中的 tester 有控制，切换 reviewer 后无控制，切回恢复。已验证停止回执、冷启动重放，旧版无能力部署及 unavailable 待实测 |
 | F23 | 当前轮补充 | 缺补充发送 | 待验证 · 三类真实文本补充、拒绝后取回目标和图片、运行结束后防止失败补充误发均已走查。Codex 图片回复与拒绝回执仍冲突 |
 | F24 | 排队 | 缺独立队列 | 已验收 · Q1_OK、Q2_OK 按两轮完成顺序发送。断网立即发送失败，停止后仍保留，点击重试只发一次。实测跨会话隔离及移除后无投递 |
 | F25 | 停止 | 缺停止确认 | 已验收 · Manager 私聊和 dev-team 五人群实测。选 tester、切到无运行的 reviewer、切回 tester，点击后停止中，匹配的 stopped 回执后才显示已停止 |
@@ -310,3 +310,9 @@
 - 对照 use-global-matrix-sync.ts 第 228–261 行，按话题保存 m.read，无法解析事件位置时不使用回执的发送时间推断。支持明确提及、全房间和旧版前缀提及。Agent 必须有受支持的回执，received 与 read 区分。打开详情时才分页请求 GET /_matrix/client/v1/rooms/{room}/relations/{latestEvent}/com.agentteams.session_receipt，保留现有证据，可重试。
 - read-page、read-history 是原有 00:10 私聊及 Manager 回执。READQA0403 从 Android 发送，独立核对两人快照、明确目标和 received、read，回复与原消息匹配。见 read-draft、read-quick、read-detail、read-complete。SEEN0404 指定 dev-team-tester，Matrix 发送时 5 人与 joined_members 一致，4 个 Agent 均 received，仅 tester 返回 read。长按及冷启动后点击时间都只列 tester，见 read-directed-menu、read-directed-detail、read-final-chat、read-final-result。原任务计数仍为 21，保留本地聊天记录。
 - 补充缺失完整名单、同名不同域、跨话题、编辑新回执、无能力 Agent、历史成员、关系分页和失败重试测试。read-final 构建通过，112 项 JVM、27 项设备测试，lint 0 错误 9 警告。
+
+## F15、F16、F22、F25 执行终态与停止回执
+
+- 12 月 13 日 04:06–04:12，Dashboard 89eda67 的 src/lib/direct-execution.ts 与 group-execution.ts 包含 unavailable。Codex bridge.py 第 851–856、1901–1903 行的私聊结束通知可带 message_id 和 run_id，未定义 unavailable。Hermes hermes_matrix/overlay_adapter.py 第 449–462 行也发送执行状态。群聊可用 message_run_id 关联。修正此前只按 message_run_id 结束流式显示的处理，按发送者和对应输出匹配。仅在相同 Agent 的同一 run_id 确认 stopped 后才收起此前的停止请求。
+- API 35、main-dev，Manager 私聊 STOP0409。Android 发出后 1,147 ms 收到 running，21,144 ms 看到工具，29,370 ms 发起停止。相对停止请求，853 ms 后 stopping，1,450 ms 后取消正文，1,452 ms 后 stopped。end-live、end-stopping、end-wait、end-stop、end-expand 对照过程。已停止后保留一份结果，未收到工具结果显示「结果未确认」。冷启动 end-reopened 仍未重复展示请求。end-team-chat、end-readers、end-avatars 对照实际群聊、定向已读和成员头像。
+- 先复现两个失败断言，再覆盖另一 Agent、其他轮次、较晚的请求以及乱序。当前部署历史无 unavailable 样本，保留待验证。end-status 构建通过，114 项 JVM、27 项设备测试，lint 0 错误 9 警告。

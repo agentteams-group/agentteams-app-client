@@ -228,6 +228,45 @@ class RunTest {
         assertFalse(visibleTimeline(listOf(first, end), setOf("@bot:a")).single().streaming)
     }
 
+    @Test fun unavailableStopsOnlyTheReferencedOutputAndNeverClaimsAToolResult() {
+        val live = message("answer") { put("m.streaming", true); put("org.agentteams.run_id", "turn") }
+        val other = message("active") { put("m.streaming", true); put("org.agentteams.run_id", "other") }
+        fun end(key: String, target: String) = message("end") {
+            putJsonObject("com.agentteams.execution") {
+                put("run_id", "request"); put("status", "unavailable"); put(key, target)
+            }
+        }
+        val agents = setOf(live.sender)
+        for (end in listOf(end("message_id", "answer"), end("message_run_id", "turn"))) {
+            val history = visibleTimeline(listOf(end, live, other), agents)
+            val previous = history.first { it.id == live.id }
+            assertFalse(previous.streaming)
+            assertFalse(previous.stopped)
+            assertEquals(live.body, previous.body)
+            assertTrue(history.first { it.id == other.id }.streaming)
+            assertFalse(ChatExecution("request", live.sender, "running").appliesTo(previous))
+            assertTrue(visibleTimeline(listOf(end.copy(sender = "@bot:b"), live), agents).last().streaming)
+        }
+    }
+
+    @Test fun stoppedReceiptFoldsOnlyEarlierStopControlsForThatAgentAndRun() {
+        fun request(id: String, run: String, agent: String = "@bot:a") = message(id, "@me:a") {
+            putJsonObject("com.agentteams.control") {
+                put("agent_id", agent); put("run_id", run); put("action", "stop")
+            }
+        }
+        val ack = message("ack") {
+            putJsonObject("com.agentteams.execution") { put("run_id", "run"); put("status", "stopped") }
+        }.copy(timestamp = 2)
+        val requests = listOf(request("mine", "run"), request("other", "new"), request("peer", "run", "@bot:b"),
+            request("late", "run").copy(timestamp = 3))
+        val agents = setOf(ack.sender)
+        assertEquals(requests, visibleTimeline(requests, agents))
+        val result = visibleTimeline(requests + ack, agents)
+        assertEquals(listOf("other", "peer", "ack", "late"), result.map { it.id })
+        assertEquals("ack", result.single { it.stopped }.id)
+    }
+
     @Test fun onlyMatchingAgentCanMarkTurnStopped() {
         val live = message("answer") { put("org.agentteams.run_id", "turn"); put("m.streaming", true) }
         val ack = message("stop") {
