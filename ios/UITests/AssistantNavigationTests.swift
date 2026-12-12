@@ -122,6 +122,66 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testInboxAcrossTabs() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_TEAM"] != nil,
+                          "Requires a signed-in account with a joined team.")
+        continueAfterFailure = false
+        let team = try XCTUnwrap(env["AT_IOS_TEAM"])
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.staticTexts["平台助手"].waitForExistence(timeout:15))
+        let panel = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "待处理与提醒")).firstMatch
+        func checkPanel(_ name: String) {
+            if panel.exists {
+                XCTAssertNotEqual(panel.label, "待处理与提醒 · 0")
+                panel.tap()
+                XCTAssertTrue(panel.wait(for:\.isHittable,toEqual:true,timeout:3))
+                capture(name)
+                panel.tap()
+            } else {
+                capture(name)
+            }
+        }
+        checkPanel("inboxAssistants")
+        app.buttons["我的团队"].tap()
+        let row = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",team)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout:8))
+        checkPanel("inboxTeams")
+        XCTAssertTrue(row.isHittable)
+        row.tap()
+        XCTAssertTrue(app.staticTexts["团队群聊"].waitForExistence(timeout:5))
+        capture("inboxTeamRooms")
+        edgeBack(app)
+        XCTAssertTrue(row.waitForExistence(timeout:5))
+        app.buttons["工作台"].tap()
+        XCTAssertTrue(app.buttons["已归档任务房间"].waitForExistence(timeout:5))
+        checkPanel("inboxBoard")
+        app.buttons["助手"].tap()
+        XCTAssertTrue(app.staticTexts["平台助手"].waitForExistence(timeout:5))
+        if let digest = env["AT_IOS_DIGEST"], !digest.isEmpty {
+            // Opt-in only. Going to the end marks the source room read.
+            XCTAssertTrue(panel.waitForExistence(timeout:5))
+            panel.tap()
+            let item = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",digest + " · ")).firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout:5))
+            let title = item.label
+            item.tap()
+            let latest = app.buttons["↓ 回到最新"]
+            XCTAssertTrue(latest.waitForExistence(timeout:10))
+            capture("digestTarget")
+            latest.tap()
+            XCTAssertTrue(latest.waitForNonExistence(timeout:5))
+            edgeBack(app)
+            XCTAssertTrue(app.staticTexts["平台助手"].waitForExistence(timeout:5))
+            if panel.exists && !item.exists { panel.tap() }
+            let original = app.buttons.matching(NSPredicate(format:"label == %@",title)).firstMatch
+            XCTAssertTrue(original.waitForNonExistence(timeout:5))
+            capture("digestRead")
+        }
+    }
+
+    @MainActor
     func testWorkspaceImageEdgeBack() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_PERSONAL_IMAGE"] != nil,

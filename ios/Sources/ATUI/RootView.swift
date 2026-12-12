@@ -35,11 +35,15 @@ public struct RootView: View {
                         if store.profile == nil || store.matrix.nextBatch == nil {
                             ProgressView("正在连接…").frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else {
-                            ZStack {
-                                ForEach(labels.indices, id: \.self) { index in
-                                    page(index).opacity(index == store.selectedTab ? 1 : 0)
-                                        .allowsHitTesting(index == store.selectedTab)
-                                        .accessibilityHidden(index != store.selectedTab)
+                            let inbox = store.inboxItems
+                            TimelineView(.explicit([Date.distantPast] + inbox.compactMap(\.deadline).sorted())) { _ in
+                                let visible = inbox.visible(at:.now)
+                                ZStack {
+                                    ForEach(labels.indices, id: \.self) { index in
+                                        page(index,items:visible).opacity(index == store.selectedTab ? 1 : 0)
+                                            .allowsHitTesting(index == store.selectedTab)
+                                            .accessibilityHidden(index != store.selectedTab)
+                                    }
                                 }
                             }.frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
@@ -91,11 +95,11 @@ public struct RootView: View {
         }
     }
 
-    @ViewBuilder private func page(_ index: Int) -> some View {
+    @ViewBuilder private func page(_ index: Int, items: [InboxItem]) -> some View {
         if index == 2 && index == store.selectedTab {
             VStack(spacing: 0) {
                 Tabs(labels: ["任务看板", "产物", "我的文件"], selected: $store.workspace).padding(.horizontal, 16)
-                if store.workspace == 0 { TaskBoardView(store: store) }
+                if store.workspace == 0 { TaskBoardView(store: store, items: items) }
                 else if store.workspace == 1 { Artifacts(store: store) }
                 else { FileBrowser(store: store) }
             }
@@ -103,27 +107,33 @@ public struct RootView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if index == 0 {
+                        InboxPanel(store:store,items:items)
                         let rooms = store.assistantRooms
                         ForEach(["平台助手", "团队助手"], id: \.self) { title in
                             let group = rooms.filter { ($0.team == nil) == (title == "平台助手") }
                             if !group.isEmpty {
                                 section(title)
                                 ForEach(group) { item in
-                                    ConversationRow(store: store, id: item.id, title: item.name)
+                                    ConversationRow(store: store, id: item.id, title: item.name,
+                                                    pending: items.filter { $0.room == item.id && $0.kind != .mention }.total)
                                 }
                             }
                         }
                         if rooms.isEmpty { section("暂无可访问的助手") }
-                        reminders
                     } else {
                         let teams = store.teams.filter { store.matrix.rooms[$0.teamRoomID ?? ""] != nil }
+                        let teamRooms = Dictionary(uniqueKeysWithValues:teams.map { ($0.id,store.teamRoomIDs($0)) })
+                        let joined = teamRooms.values.reduce(into:Set<String>()) { $0.formUnion($1) }
+                        InboxPanel(store:store,items:items.filter { joined.contains($0.room) })
                         if !store.matrix.invites.isEmpty {
                             section("房间邀请")
                             ForEach(store.matrix.invites.keys.sorted(), id: \.self) { id in InviteRow(store: store, id: id) }
                         }
                         section(teams.isEmpty ? "尚未加入团队" : "已加入的团队")
                         ForEach(teams) { team in
-                            ConversationRow(store: store, id: team.teamRoomID ?? "", title: team.title, team: team)
+                            let ids = teamRooms[team.id] ?? []
+                            let pending = items.filter { ids.contains($0.room) && !($0.room == team.teamRoomID && $0.kind == .mention) }
+                            ConversationRow(store: store, id: team.teamRoomID ?? "", title: team.title, team: team, pending:pending.total)
                         }
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
@@ -134,44 +144,6 @@ public struct RootView: View {
     private func section(_ title: String) -> some View {
         Text(title).font(.meta).foregroundStyle(Color.muted).padding(.top, 16).padding(.bottom, 4)
     }
-
-    @ViewBuilder private var reminders: some View {
-        let user = store.session?.userID ?? ""
-        let digests = store.rooms.filter { !$0.reminders(for:user).isEmpty }
-        let mentions = store.rooms.filter { $0.highlights > 0 }
-        let questions = store.questions
-        let approvals = store.approvals
-        let deadlines = (questions.map(\.responseDeadline) + approvals.compactMap(\.expiresAt)).sorted()
-        let dates = [Date.distantPast] + deadlines.map { Date(timeIntervalSince1970:$0 / 1000) }
-        TimelineView(.explicit(dates)) { _ in
-            let questions = questions.filter { store.status($0) == .pending }
-            let approvals = approvals.filter { store.status($0) == .pending }
-            if !store.attention.isEmpty || !approvals.isEmpty || !questions.isEmpty || !mentions.isEmpty || !digests.isEmpty {
-                section("待处理与提醒")
-                ForEach(digests) { room in
-                    ForEach(room.reminders(for:user)) { item in
-                        reminder(item.content["org.agentteams.assistant_reminder"]?.object?["title"]?.string ?? "助手提醒",room.id,item.id)
-                    }
-                }
-                ForEach(store.attention) { work in
-                    if let id = work.item.room_id { reminder(work.item.question, id, work.item.event_id) }
-                }
-                ForEach(questions) { item in reminder(item.questions.first?.text ?? "待回答", item.roomID, item.eventID) }
-                ForEach(approvals) { item in reminder("审批 · " + item.tool, item.roomID, item.eventID) }
-                ForEach(mentions) { room in
-                    Button { store.openRoom(room.id,event:room.latestMention(for:user),mention:true) } label: {
-                        Label("@我 · \(room.name) · \(room.highlights) 条",systemImage:"at").frame(minHeight:44)
-                    }
-                }
-            }
-        }
-    }
-
-    private func reminder(_ title: String, _ room: String, _ event: String?) -> some View {
-        Button { store.openRoom(room, event: event) } label: {
-            Label(title, systemImage: "bell").frame(minHeight: 44)
-        }
-    }
 }
 
 private struct ConversationRow: View {
@@ -179,6 +151,7 @@ private struct ConversationRow: View {
     let id: String
     let title: String
     var team: Team?
+    var pending = 0
     var body: some View {
         let room = store.matrix.rooms[id]
         let last = room?.lastDisplayMessage
@@ -194,6 +167,7 @@ private struct ConversationRow: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 VStack(alignment: .trailing, spacing: 3) {
                     if let last { Text(Date(timeIntervalSince1970: last.updatedAt / 1000), style: .time).foregroundStyle(Color.muted) }
+                    if pending > 0 { Text("待处理 \(pending)").foregroundStyle(Color.waiting) }
                     if let highlights = room?.highlights, highlights > 0 {
                         Text("@\(highlights)").foregroundStyle(Color.running).accessibilityLabel("\(highlights) 条提及")
                     }

@@ -159,3 +159,8 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 
 - Dashboard 89eda67 的 src/components/dashboard/sections/chat/views/toolcalls/ 下 index.tsx 第 31–65 行、tool-call-card.tsx 第 24–36、214–253 行和 task-tool.ts 第 32–75 行区分工具操作、结果和任务业务状态。Codex Harness d8e658f 的 src/agentteams_codex/tool_progress.py 第 52–99 行提供 execute_command、apply_patch、server.tool 及起止事件参数、结果。AgentTeams e5b4cc001 的 shared/lib/run_progress.py 第 7–14 行将超过 4096 UTF-8 字节的值限制为 preview 字符串并置 truncated 为 true。
 - ATCore 仅将 RunProcess.Step.taskReceipt 从私有改为包内只读，复用原有回执解析。ATUI 兼容 args 和 arguments 的对象或 JSON 字符串。仅同时存在预览字符串和截断标志才按预览展示。无公开接口、线上字段或服务端改动，剪贴板操作留在 UI 层。
+
+## F05、F11 待办与提醒计数
+
+- AgentTeams e5b4cc001 的 agentteams-controller/internal/server/attention_read.go 第 15–72、145–161、190–198 行确认 GET /api/v1/projects/{id}/attention 默认仅返回未解决项，room_id 和 event_id 可选。Dashboard 89eda67 的 src/lib/agentteams-projects-api.ts 第 541–558 行和 src/components/dashboard/sections/project-attention-panel.tsx 第 42–72 行区分已超时和已处理。ATCore.AttentionItem 仅读取可选的包内 expires_at，复用 TaskEvent.date 解析。未更改公开调用、请求或回执。
+- 同版 Controller 的 assistant_delivery.go 第 94 行以路由名作为 title。Dashboard 的 src/lib/assistant-reminders.ts 取第一段正文并去掉 Markdown 链接地址。ATUI 按已加入会话、权限和收件人筛选，原房间和原事件定位。没有 room_id 或无权查看的任务不计入可跳转列表。聚合入口不会提交决定，跳转后回到末尾才沿用现有已读逻辑。

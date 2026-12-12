@@ -191,6 +191,7 @@ public struct AttentionItem: Decodable, Sendable {
     public let question: String
     public let event_id: String?
     public let resolved: Bool
+    package let expires_at: JSONValue?
 }
 
 public struct WorkItem: Identifiable, Sendable {

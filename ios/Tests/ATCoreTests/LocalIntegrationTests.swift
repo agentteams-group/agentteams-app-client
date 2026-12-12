@@ -241,6 +241,37 @@ func localMatrixHistoryBoundaries() async throws {
     try await api.logout(s)
 }
 
+// Run after opening a specific reminder and returning to the latest message on the simulator.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["AT_IOS_READ_DIGEST"] != nil))
+func localDigestReceipt() async throws {
+    let env = ProcessInfo.processInfo.environment
+    let title = try #require(env["AT_IOS_READ_DIGEST"])
+    let address = try ServerAddress("http://127.0.0.1:18080")
+    let api = APIClient()
+    let s = try await api.login(matrix:address,controller:address,username:#require(env["AT_IOS_USER"]),
+                                password:#require(env["AT_IOS_PASSWORD"]))
+    do {
+        var state = MatrixState()
+        state.apply(try await api.sync(s,since:nil))
+        let matches = state.rooms.values.compactMap { room -> (ChatRoom,ChatMessage)? in
+            guard let message = room.messages.last(where:{ message in
+                let marker = message.content["org.agentteams.assistant_reminder"]?.object
+                return marker?["recipient"]?.string == s.userID && marker?["title"]?.string == title
+            }) else { return nil }
+            return (room,message)
+        }
+        let (room,message) = try #require(matches.max { $0.1.timestamp < $1.1.timestamp })
+        let marker = try #require(room.fullyRead.flatMap { room.events[$0] })
+        #expect(marker.timestamp >= message.updatedAt)
+        #expect(!room.reminders(for:s.userID).contains { $0.id == message.id })
+        print("Latest matching digest covered by read marker: \(marker.timestamp >= message.updatedAt), unread count: \(room.unread)")
+    } catch {
+        try? await api.logout(s)
+        throw error
+    }
+    try await api.logout(s)
+}
+
 // Read invitation and membership snapshots without accepting or declining any invitation.
 @Test(.enabled(if: ProcessInfo.processInfo.environment["AT_IOS_MEMBERSHIP"] == "1"))
 func localRoomMembership() async throws {

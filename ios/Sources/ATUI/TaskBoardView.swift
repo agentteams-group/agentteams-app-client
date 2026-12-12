@@ -3,6 +3,7 @@ import ATCore
 
 struct TaskBoardView: View {
     @Bindable var store: AppStore
+    let items: [InboxItem]
     @State private var archives = false
     @State private var collapsed = Set<String>()
     private func scope(_ task: BoardTask) -> String { (task.teamID ?? "") + "/" + task.projectID }
@@ -37,6 +38,7 @@ struct TaskBoardView: View {
             Divider()
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
+                    InboxPanel(store:store,items:items)
                     let rows = filtered
                     let groups = store.byProject ? Set(rows.map(scope)).sorted() : TaskStage.allCases.map(\.rawValue)
                     if rows.isEmpty { Text(store.loading ? "加载中…" : "暂无匹配任务").foregroundStyle(Color.muted).padding() }

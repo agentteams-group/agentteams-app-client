@@ -38,6 +38,72 @@ struct QueueTests {
         return item
     }
 
+    @Test func digestUsesFirstParagraphWithoutLinkTargetsAndClearsOnRead() throws {
+        let store = try setup()
+        let body = " [PR #1](https://example.invalid)\r\n已完成\r\n \r\n第二段"
+        let marker: JSONValue = .object(["recipient":.string("@u:s"),"title":.string("团队助手")])
+        let message = MatrixEvent(event_id:"$digest",sender:"@a:s",type:"m.room.message",origin_server_ts:2,
+            state_key:nil,redacts:nil,content:["body":.string(body),"org.agentteams.assistant_reminder":marker])
+        store.matrix.rooms[room]?.ingest([message])
+        store.matrix.rooms[room]?.unread = 1
+        let item = try #require(store.inboxItems.first)
+        #expect(item.title == "团队助手 · PR #1 已完成")
+        #expect(item.event == "$digest")
+        store.matrix.rooms[room]?.fullyRead = "$digest"
+        #expect(store.inboxItems.isEmpty)
+    }
+
+    @Test func inboxKeepsDistinctDecisionsAndFoldsTheControllerCopyUntilTimeout() throws {
+        let store = try setup()
+        let now = Date.now
+        let stamp = now.timeIntervalSince1970 * 1000
+        let payload = try JSONDecoder().decode([String:JSONValue].self,from:Data("""
+        {"org.agentteams.approval":{"version":1,"runtime":"codex","request_id":"a","context_id":"ctx:1","status":"pending","tool_name":"mcp","expires_at":\(stamp+60000)},
+         "org.agentteams.run":{"version":"1","blocks":[{"type":"confirmation","confirmation_id":"q","question":"查阅？"}]}}
+        """.utf8))
+        store.matrix.rooms[room]?.ingest([MatrixEvent(event_id:"$ask",sender:"@a:s",type:"m.room.message",
+            origin_server_ts:stamp,state_key:nil,redacts:nil,content:payload)])
+        let project = try JSONDecoder().decode(Project.self,from:Data(#"{"project_id":"p","title":"项目","status":"active"}"#.utf8))
+        let record = try JSONDecoder().decode(AttentionItem.self,from:Data(#"""
+        {"task_id":"t","task_title":"任务","kind":"decision","question":"查阅？","room_id":"!dm:s",
+         "event_id":"$ask","resolved":false,"expires_at":"2020-01-01T01:02:03.000Z"}
+        """#.utf8))
+        store.attention = [WorkItem(project:project,item:record)]
+        let items = store.inboxItems
+        let current = items.visible(at:now)
+        #expect(current.count == 2 && Set(current.map(\.id)).count == 2)
+        #expect(current.allSatisfy { $0.event == "$ask" && $0.room == room })
+        #expect(items.visible(at:now.addingTimeInterval(65)).count == 1)
+        let later = items.visible(at:now.addingTimeInterval(1801))
+        #expect(later.count == 1 && later.first?.title.contains("已超时") == true)
+        store.profile = nil
+        #expect(store.inboxItems.isEmpty)
+    }
+
+    @Test func teamInboxUsesJoinedRoomsAndRoutesMentionsToTheOriginalEvent() throws {
+        let store = try setup()
+        let team = try JSONDecoder().decode(Team.self,from:Data(#"{"name":"team","teamRoomID":"!group:s","leaderDMRoomID":"!private:s"}"#.utf8))
+        store.teams = [team]
+        var chat = ChatRoom(id:"!group:s")
+        chat.highlights = 3
+        chat.ingest([MatrixEvent(event_id:"$ping",sender:"@a:s",type:"m.room.message",origin_server_ts:2,
+            state_key:nil,redacts:nil,content:["body":.string("@u"),"m.mentions":.object(["user_ids":.array([.string("@u:s")])])])])
+        store.matrix.rooms[chat.id] = chat
+        store.matrix.rooms["!private:s"] = ChatRoom(id:"!private:s")
+        store.matrix.rooms["!private:s"]?.highlights = 4
+        store.matrix.rooms[room]?.highlights = 2
+        let items = store.inboxItems.visible(at:.now)
+        #expect(items.total == 5)
+        let group = items.filter { store.teamRoomIDs(team).contains($0.room) }
+        #expect(group.total == 3)
+        let mention = try #require(group.first)
+        store.openRoom(mention.room,event:mention.event,mention:mention.kind == .mention)
+        guard case .room(let destination) = store.path.last else { Issue.record("Missing destination"); return }
+        #expect(destination.id == chat.id && destination.event == "$ping" && destination.mention)
+        store.readOnly.insert(chat.id)
+        #expect(store.inboxItems.total == 2)
+    }
+
     @Test func timedOutDecisionsCannotBePostedAndLateReceiptsRemainAuthoritative() async throws {
         let store = try setup()
         let raw = #"""
