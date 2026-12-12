@@ -33,7 +33,8 @@ public final class AppStore {
     private var restorePath: [Route] = []
     var selectedTab = 0
     var queues: [String: [QueuedMessage]] = [:]
-    var stopping = Set<String>()
+    private var pendingStops: [String: Set<String>] = [:]
+    private var releases: [String: QueueRelease] = [:]
     var submittedApprovals: Set<String> = []
     @ObservationIgnored let avatarImages = NSCache<NSString, NSData>()
     @ObservationIgnored let api = APIClient()
@@ -156,7 +157,7 @@ public final class AppStore {
         taskIndex = []
         tasks = []
         attention = []
-        queues = [:]; stopping = []
+        queues = [:]; pendingStops = [:]; releases = [:]
         submittedApprovals = []
         path = []
         resourceErrors = []
@@ -204,7 +205,15 @@ public final class AppStore {
                 let response = try await api.sync(s, since: matrix.nextBatch)
                 guard !Task.isCancelled, session?.id == s.id else { return }
                 matrix.apply(response)
-                if queues.values.contains(where: { !$0.isEmpty }) { Task { await drain() } }
+                for room in response.rooms?.leave?.keys.map({ $0 }) ?? [] {
+                    clearQueue(room)
+                }
+                for room in Array(pendingStops.keys) {
+                    let current = Set(active(room).map(\.id))
+                    pendingStops[room]?.formIntersection(current)
+                    if pendingStops[room]?.isEmpty == true { pendingStops[room] = nil }
+                }
+                if !queues.isEmpty { Task { await drain() } }
                 delay = 1
                 syncError = nil
                 restore()
@@ -316,7 +325,7 @@ public final class AppStore {
             matrix.rooms.removeValue(forKey: room)
             tasks.removeAll { $0.roomID == room }
             taskIndex.removeAll { $0.room_id == room }
-            queues.removeValue(forKey: room)
+            clearQueue(room)
             drafts = drafts.filter { !$0.key.hasPrefix(room + "|") }
             path = []
         }
@@ -369,32 +378,66 @@ public final class AppStore {
         matrix.rooms[id]?.previousBatch = page.end == from || (page.chunk ?? []).isEmpty ? nil : page.end
     }
 
-    func active(_ id: String) -> [Execution] {
+    private func latest(_ id: String) -> [Execution] {
         guard let session, !readOnly.contains(id), let room = matrix.rooms[id], !room.encrypted else { return [] }
-        return room.executions(user: session.userID, agents: Set(allAssistants.compactMap(\.matrixUserID)))
+        return room.latestExecutions(user: session.userID, agents: Set(allAssistants.compactMap(\.matrixUserID)))
     }
 
-    func drain() async {
+    func active(_ id: String) -> [Execution] {
+        latest(id).filter { $0.status == "running" || $0.status == "stopping" }
+    }
+
+    func stopping(_ run: Execution, room: String) -> Bool {
+        run.status == "stopping" || pendingStops[room]?.contains(run.id) == true
+    }
+
+    private func clearQueue(_ room: String) {
+        queues[room] = nil
+        releases[room] = nil
+        pendingStops[room] = nil
+    }
+
+    func removeQueued(_ item: QueuedMessage, room: String) {
+        queues[room]?.removeAll { $0.id == item.id }
+        if queues[room]?.isEmpty == true { queues[room] = nil }
+    }
+
+    private func drain() async {
         guard let s = session else { return }
-        for id in Array(queues.keys) {
-            while session?.id == s.id, !sending, let next = queues[id]?.first, !next.failed,
-                  let room = matrix.rooms[id], room.members[next.agent] != nil,
-                  !active(id).contains(where: { $0.agent == next.agent }),
-                  room.messages.contains(where: {
-                      $0.sender == next.agent && $0.execution?["run_id"]?.string == next.run &&
-                      ["completed","stopped","failed","unavailable"].contains($0.execution?["status"]?.string ?? "")
-                  }) {
-                let success = await send(room: id, text: next.text, target: next.mention, transactionID: next.id, extra: next.extra)
-                guard session?.id == s.id, queues[id]?.first?.id == next.id else { break }
-                if success { queues[id]?.removeFirst() }
-                else { queues[id]?[0].failed = true }
+        for room in Array(queues.keys) where session?.id == s.id && !sending {
+            if let first = queues[room]?.first, !first.failed {
+                await sendQueued(first, room: room, automatic: true)
             }
         }
     }
 
+    func sendQueued(_ item: QueuedMessage, room: String, automatic: Bool = false) async {
+        guard let s = session, !sending, queues[room]?.contains(where: { $0.id == item.id }) == true else { return }
+        guard let run = latest(room).first(where: { $0.agent == item.agent && !$0.group }),
+              !stopping(run, room: room) else {
+            if !automatic { error = "无法确认当前执行状态，请稍后重试。" }
+            return
+        }
+        let fresh = releases[room, default: QueueRelease()].consume(run, for: item.agent)
+        guard !automatic || fresh else { return }
+        let sent: Bool
+        if run.status == "running" {
+            guard run.steer && (item.extra["url"] == nil || run.media) else {
+                error = "当前执行不支持这条补充。"
+                return
+            }
+            sent = await control(run, room: room, stop: false, text: item.text, transaction: item.id, extra: item.extra)
+        } else {
+            sent = await send(room: room, text: item.text, target: item.mention, transactionID: item.id, extra: item.extra)
+        }
+        guard session?.id == s.id, let index = queues[room]?.firstIndex(where: { $0.id == item.id }) else { return }
+        if sent { removeQueued(item, room: room) }
+        else { queues[room]?[index].failed = true }
+    }
+
     func control(_ run: Execution, room: String, stop: Bool, text: String, transaction: String,
                  extra: [String: JSONValue] = [:]) async -> Bool {
-        guard let s = session, !sending, active(room).contains(run), !stopping.contains(run.id),
+        guard let s = session, !sending, active(room).contains(run), !stopping(run, room: room),
               stop ? run.stop : run.steer else { error = "执行状态已更新，请重新确认目标。"; return false }
         var content = extra.merging(run.control(stop: stop, transaction: transaction)) { _, new in new }
         if run.group {
@@ -407,7 +450,7 @@ public final class AppStore {
             guard await send(room: room, text: text, target: nil, transactionID: transaction, extra: content) else { return false }
         }
         guard session?.id == s.id else { return false }
-        if stop { stopping.insert(run.id) }
+        if stop && active(room).contains(run) { pendingStops[room, default: []].insert(run.id) }
         return true
     }
 
@@ -459,7 +502,7 @@ enum Route: Hashable {
 }
 
 struct QueuedMessage: Identifiable {
-    let id, agent, run, text: String
+    let id, agent, text: String
     let mention: String?
     let extra: [String: JSONValue]
     var failed = false

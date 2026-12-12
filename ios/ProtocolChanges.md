@@ -36,3 +36,7 @@ ATCore 只使用 Foundation。保留旧的公开方法、模型和项目工作�
 - 增加 ChatRoom.conversation 和 ChatMessage.segments，保留 timeline 和原始事件。依据 Dashboard src/components/dashboard/sections/chat/views/run-process-disclosure.tsx，同一房间、发送人、话题、run 的相邻思考摘要及工具折叠，正文、提问、附件分开。按 tool_call_id 更新，保留原有参数与定位 ID。Codex Harness src/agentteams_codex/tool_progress.py 的 started_at 和 finished_at 是毫秒，工具结果可能通过 m.replace 送达。
 - Dashboard src/lib/chat-ir/assemble.ts 的 isStructuredRunAnswer 和 isPersistedQuotedReply 能识别仍带 progress_only 的团队终稿。实测 dev-team 返回 org.agentteams.reply_txn 以 matrix-reply: 开头，先前只检查 progress_only 导致终稿与预览重复。消息块回合使用 message_run_id 关联执行回执，兼容 Codex 的房间与发起事件组合 ID。
 - Dashboard views/toolcalls/task-tool.ts 通过 structuredContent 或 content 的 text 解析 TeamHarness 任务回执。即使外层成功，内部 ok=false 也独立计入工具失败，保留运行终态。无新增接口或 UIKit 依赖。
+
+## F22–F25 私聊队列
+
+Dashboard docs/chat-message-queue.md、src/lib/direct-execution.ts、src/lib/chat-message-queue.ts 与 QueuedMessagesRunner.tsx 仅允许已核实双方成员的私聊，每个 Agent 的一次 completed 最多放行队首一条。先记录回执再发请求，失败在原位等待重试。stopping、stopped、failed、unavailable 以及新的执行开始后收到的旧回执都不放行。补充和停止仍使用原来的控制事件。新增 ChatRoom.latestExecutions 和 QueueRelease，原 executions 只返回可操作运行的语义保持不变。

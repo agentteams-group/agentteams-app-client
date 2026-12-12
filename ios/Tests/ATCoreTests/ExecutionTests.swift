@@ -39,4 +39,39 @@ struct ExecutionTests {
         #expect(room.timeline.map(\.body) == ["完成"])
         #expect(room.timeline.first?.streaming == false)
     }
+
+    @Test func oneVerifiedDirectCompletionReleasesOneInput() throws {
+        var room = ChatRoom(id:"!r:s")
+        room.members = ["@u:s":"U","@a:s":"A"]
+        var release = QueueRelease()
+        func current() -> Execution? {
+            room.latestExecutions(user: "@u:s", agents: ["@a:s"]).first
+        }
+        func consume(_ agent: String) -> Bool { release.consume(current(), for: agent) }
+        room.ingest([try event("1","running","first",1)])
+        #expect(!consume("@a:s"))
+        room.ingest([try event("2","completed","first",2)])
+        #expect(!consume("@other:s"))
+        #expect(consume("@a:s"))
+        #expect(!consume("@a:s"))
+        room.ingest([try event("3","running","next",3),try event("4","completed","first",4)])
+        #expect(!consume("@a:s"))
+        room.ingest([try event("5","completed","next",5)])
+        #expect(consume("@a:s"))
+        room.members["@b:s"] = "B"
+        #expect(current() == nil)
+    }
+
+    @Test(arguments: ["stopping", "stopped", "failed", "unavailable"])
+    func inactiveRunDoesNotDrainOrRestart(_ status: String) throws {
+        var room = ChatRoom(id:"!r:s")
+        room.members = ["@u:s":"U","@a:s":"A"]
+        var release = QueueRelease()
+        room.ingest(try [event("1","running","one",1),event("2",status,"one",2),event("3","running","one",3)])
+        let latest = room.latestExecutions(user:"@u:s", agents:["@a:s"]).first
+        #expect(latest?.status == status)
+        let released = release.consume(latest, for:"@a:s")
+        #expect(!released)
+        #expect(room.executions(user:"@u:s", agents:["@a:s"]).isEmpty)
+    }
 }

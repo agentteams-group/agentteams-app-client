@@ -17,6 +17,19 @@ public struct Execution: Equatable, Sendable, Identifiable {
     }
 }
 
+/// One value per room and signed-in session. Reserve the receipt before awaiting HTTP delivery.
+public struct QueueRelease: Sendable {
+    private var last: String?
+    public init() {}
+
+    public mutating func consume(_ execution: Execution?, for agent: String) -> Bool {
+        guard let execution, !execution.group, execution.agent == agent, execution.status == "completed",
+              last != execution.id else { return false }
+        last = execution.id
+        return true
+    }
+}
+
 extension ChatMessage {
     public var assistantWake: Bool {
         guard content["msgtype"] == .string("m.notice"),
@@ -62,22 +75,33 @@ extension ChatMessage {
 
 extension ChatRoom {
     public func executions(user: String, agents: Set<String>) -> [Execution] {
+        latestExecutions(user: user, agents: agents).filter { $0.status == "running" }
+    }
+
+    public func latestExecutions(user: String, agents: Set<String>) -> [Execution] {
         guard members[user] != nil else { return [] }
-        var latest: [String: Execution] = [:]
-        var ended = Set<String>()
+        var starts = [String: String]()
+        var last = [String: String]()
+        var byRun = [String: Execution]()
+        let phases = ["running":0, "stopping":1, "stopped":2, "completed":2, "failed":2, "unavailable":2]
         for m in messages where agents.contains(m.sender) && m.sender != user && members[m.sender] != nil {
             guard let data = m.execution, let run = data["run_id"]?.string, !run.isEmpty,
-                  let status = data["status"]?.string, let caps = data["capabilities"]?.strings else { continue }
-            let group = (caps.contains("group_stop") || caps.contains("group_steer")) && data["message_run_id"]?.string != nil && data["controllers"]?.strings.contains(user) == true
+                  let status = data["status"]?.string, let phase = phases[status], let caps = data["capabilities"]?.strings else { continue }
+            let group = (caps.contains("group_stop") || caps.contains("group_steer")) && data["message_run_id"]?.string?.isEmpty == false && data["controllers"]?.strings.contains(user) == true
             let prefix = group ? "group_" : ""
             let steer = caps.contains(prefix + "steer"), stop = caps.contains(prefix + "stop")
             guard group ? (steer || stop) : (members.count == 2 && steer && stop) else { continue }
             let item = Execution(agent: m.sender, run: run, status: status, group: group, steer: steer,
                                  stop: stop, media: caps.contains(prefix + "steer_media"))
-            if status == "running" { latest[m.sender] = item }
-            if ["stopping","stopped","completed","failed","unavailable"].contains(status) { ended.insert(item.id) }
+            if status == "running" && byRun[item.id] == nil { starts[m.sender] = item.id }
+            last[m.sender] = item.id
+            if let prior = byRun[item.id], let previous = phases[prior.status], phase <= previous { continue }
+            byRun[item.id] = item
         }
-        return latest.values.filter { !ended.contains($0.id) }.sorted { $0.agent < $1.agent }
+        return last.keys.sorted().compactMap { agent in
+            guard let key = starts[agent] ?? last[agent] else { return nil }
+            return byRun[key]
+        }
     }
 
     public var timeline: [ChatMessage] { visibleMessages(mergeTools: true) }
