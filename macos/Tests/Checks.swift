@@ -84,6 +84,7 @@ import ATCore
         try await checkHistory()
         try checkFeed()
         try checkTools()
+        try checkAssignments()
         try checkReads()
         try checkProjects()
         try checkFiles()
@@ -168,6 +169,27 @@ import ATCore
             print("PASS · \(verifiedReminders) read-only reminder contexts matched room, recipient and interval")
             let workers = try await api.list(s,"workers")
             let agents = Set((assistants + workers).compactMap { $0["matrixUserID"]?.string })
+            if env["AT_TEST_ASSIGNMENTS"] == "1" {
+                let filter = #"{"room":{"timeline":{"limit":100},"state":{"lazy_load_members":true}},"presence":{"types":[]}}"#
+                let batch = try await api.request(SyncResponse.self,server:s.matrix,path:["_matrix","client","v3","sync"],
+                    token:s.accessToken,query:["timeout":"0","filter":filter])
+                var history = MatrixState()
+                history.apply(batch)
+                access.workers = workers
+                access.tasks = board.map(\.raw)
+                var linked = 0,waiting = 0
+                for room in history.rooms.values {
+                    let feed = RoomFeed(room,agents:agents)
+                    for entry in feed.bubbles where agents.contains(entry.message.sender) && entry.message.assignment != nil {
+                        guard let task = access.linkedTask(entry.message,in:room.id) else { waiting += 1; continue }
+                        precondition(task.room == room.id || task.sourceRoom == room.id)
+                        access.openTask(task)
+                        precondition(access.work.task == task.id)
+                        linked += 1
+                    }
+                }
+                print("Local assignment sample · \(linked) linked to exact tasks, \(waiting) awaiting matching records")
+            }
             let feeds = state.rooms.values.map { RoomFeed($0,agents:agents) }
             let previewCount = feeds.reduce(0) { $0 + $1.messages.filter(\.answerPreview).count }
             let livePreviews = feeds.reduce(0) { $0 + $1.bubbles.filter { $0.message.answerPreview && $0.streaming }.count }

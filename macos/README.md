@@ -17,6 +17,7 @@
 - 设置 `AT_TEST_AVATARS=1` 与本机登录测试变量会验证 Dashboard 会话、账号一致性和图片解码。本机验证本人、平台助手与 8 个 Worker 共 10 张图片成功。截图测试可指定 `AT_SNAPSHOT_ASSETS` 指向 Dashboard 的 `public/avatars` 目录。
 
 - `./build.sh test` 覆盖同一消息的流式更新、非原作者编辑、回执、运行控制、话题及部署路径前缀。
+- 设置 `AT_TEST_ASSIGNMENTS=1` 与本机登录测试变量，检查每房间最近 100 条事件中已知 Agent 派发的任务是否可定位，输出匹配与待同步数量。样本为零时不能作为真实派发验收。
 - `AT_TEST_VAULT=1 ./build.sh test` 仅写读并清理独立的测试钥匙串条目。配合本机登录变量设置 `AT_TEST_RECOVERY=1` 会用无效旧令牌验证 401 和恢复路径，不会注销正在使用的客户端。
 - `./build.sh snapshot` 在输出目录生成浅色与深色窗口截图。测试数据独立于真实账号。
 - 设置环境变量 `AT_TEST_LOCAL`、`AT_TEST_USER`、`AT_TEST_PASSWORD` 后运行测试可登录本机服务，测试结束退出独立会话。额外开启 `AT_TEST_SELF_ROOM=1` 会创建无邀请的临时私有房间，确认仅有本人后发送、编辑两次、标记已读，最后离开并遗忘房间。在此模式下，`AT_TEST_BACKFILL=1` 可验证跳过中间编辑的真实断点补齐。开启 `AT_TEST_SELF_MEDIA=1` 会上传一张两帧 GIF，重新同步并逐字节验证。遗忘房间不会清除服务器上的媒体。

@@ -12,25 +12,18 @@ struct AgentCards: View {
                         phase:store.feeds[room.id]?.phases[message.id])
         }
         if let task = store.linkedTask(message,in:room.id) {
-            Button { store.openTask(task) } label: {
-                VStack(alignment:.leading,spacing:6) {
-                    HStack {
-                        Label(task.title,systemImage:"briefcase")
-                        Spacer()
-                        Text(task.stage).foregroundStyle(.secondary)
-                    }
-                    Text(task.owner).font(.caption)
-                    let children = store.records.filter { $0.parent == task.key && $0.group == task.group }
-                    if !children.isEmpty {
-                        let count = children.filter { $0.stage == "已完成" }.count
-                        ProgressView("\(count) / \(children.count) 步已完成",value:Double(count),total:Double(children.count)).font(.caption)
-                    }
-                }.padding(10).background(Color.canvas,in:RoundedRectangle(cornerRadius:9))
-            }.buttonStyle(.plain)
+            AssignmentCard(store:store,task:task,room:room,message:message)
             if let file = message.content["org.agentteams.task_artifact"]?.object {
                 let entry = WorkFile(source:.task(task,file),path:file.text("name"),size:file["size"]?.bytes ?? 0)
                 FileRow(file:entry) { store.preview = entry }
             }
+        } else if message.assignment != nil {
+            HStack {
+                Label("任务已派发，详情待同步",systemImage:"briefcase")
+                Button("刷新") {
+                    if let s = store.session { Task { await store.refresh(s) } }
+                }
+            }.font(.caption)
         }
         ForEach(Array(message.blocks.enumerated()),id:\.offset) { _,block in
             if let review = ReviewReport(block) {
@@ -61,6 +54,55 @@ struct AgentCards: View {
     private var feedVersion: String { store.feeds[room.id]?.latestID[message.id] ?? message.id }
 }
 
+private struct AssignmentCard:View {
+    let store:Workspace
+    let task:WorkItemRecord
+    let room:ChatRoom
+    let message:ChatMessage
+
+    var body:some View {
+        let progress = AssignmentProgress(task:task,records:store.records,complete:store.taskIndexComplete)
+        VStack(alignment:.leading,spacing:6) {
+            Button { store.openTask(task) } label: {
+                HStack {
+                    Label(task.title,systemImage:"briefcase").multilineTextAlignment(.leading)
+                    Spacer(minLength:4)
+                    Text(task.stage).font(.caption).foregroundStyle(.secondary).fixedSize()
+                    Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).help("查看任务详情")
+            if message.assignment != nil || message.body.contains("TASK_ASSIGNED:") {
+                let by = room.members[message.sender] ?? message.sender
+                Text(task.owner.isEmpty ? "\(by) 派发" : "\(by) 派发给 \(task.owner)").font(.caption).foregroundStyle(.secondary)
+            } else if !task.owner.isEmpty {
+                Text("负责人 · " + task.owner).font(.caption).foregroundStyle(.secondary)
+            }
+            if let current = progress.current {
+                Text(current.stage + " · " + current.title).font(.caption).lineLimit(2)
+            }
+            if let total = progress.total {
+                HStack {
+                    ProgressView(value:Double(progress.done),total:Double(total)).tint(.green)
+                    Text("\(progress.done) / \(total) 步已完成").monospacedDigit().fixedSize()
+                }.font(.caption)
+            }
+            let source = task.sourceRoom
+            if !source.isEmpty || (!task.room.isEmpty && task.room != room.id) {
+                HStack {
+                    if source == room.id { Text("来源 · 本会话").foregroundStyle(.secondary) }
+                    else if !source.isEmpty,source != task.room,store.matrix.rooms[source] != nil,store.canAccessRoom(source) {
+                        Button("来源会话") { store.openRoom(source) }
+                    }
+                    if !task.room.isEmpty,task.room != room.id,store.canAccessRoom(task.room),
+                       store.matrix.rooms[task.room] != nil || store.isArchived(task.room) {
+                        Button("协作房间") { Task { await store.openHistory(task.room) } }
+                    }
+                }.font(.caption).controlSize(.small)
+            }
+        }.padding(10).background(Color.canvas,in:RoundedRectangle(cornerRadius:9))
+    }
+}
+
 extension Workspace {
     func task(for link: CollaborationLink) -> WorkItemRecord? {
         let matches = records.filter { $0.key == link.key && $0.room == link.room }
@@ -68,12 +110,20 @@ extension Workspace {
     }
 
     func linkedTask(_ message: ChatMessage,in room: String) -> WorkItemRecord? {
+        if let notice = message.assignment {
+            let key = notice.text("task_id"),root = notice.text("main_task_id"),project = notice.text("project_id")
+            let matching = records.filter {
+                $0.key == key && (root.isEmpty || $0.root == root) && (project.isEmpty || $0.project == project)
+                    && ($0.room == room || $0.sourceRoom == room)
+            }
+            return matching.count == 1 ? matching.first : nil
+        }
         if message.content["org.agentteams.task_artifact"] == nil,let link = message.collaboration {
             return task(for:link)
         }
         guard let id = message.mentionedTask else { return nil }
         let matches = records.filter { $0.key == id }
-        let scoped = matches.filter { $0.room == room || $0.raw.text("source_room_id") == room }
+        let scoped = matches.filter { $0.room == room || $0.sourceRoom == room }
         return scoped.count == 1 ? scoped.first : matches.count == 1 ? matches.first : nil
     }
 }

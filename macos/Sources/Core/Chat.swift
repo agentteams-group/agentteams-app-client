@@ -103,8 +103,15 @@ extension ChatMessage {
         }
         return items
     }
+    var assignment: Object? {
+        guard let meta = content["org.agentteams.coordination"]?.object?["channel_meta"]?.object,
+              meta.text("sender_id") == sender,let control = meta["teamharness_coordination"]?.object,
+              control.text("kind") == "task_assigned",!control.text("task_id").isEmpty else { return nil }
+        return control
+    }
     var mentionedTask: String? {
         if let file = content["org.agentteams.task_artifact"]?.object { return file["taskId"]?.string }
+        if let assignment { return assignment.text("task_id") }
         if let collaboration { return collaboration.key }
         let text = body.trimmingCharacters(in:.whitespacesAndNewlines)
             .replacingOccurrences(of:#"^(?:@\S+\s+)+"#,with:"",options:.regularExpression)

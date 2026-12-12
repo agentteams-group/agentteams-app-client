@@ -127,6 +127,7 @@ struct QueuedDraft: Identifiable {
     var workers: [Object] = []
     var teams: [Object] = []
     var tasks: [Object] = []
+    var taskIndexComplete = false
     var archived: [Object] = []
     var taskNotice: String?
     var changingTask = false
@@ -326,7 +327,7 @@ struct QueuedDraft: Identifiable {
         feeds = [:]; gaps = [:]
         receipts = [:]; markers = [:]; reading = [:]; inviters = [:]; humans = []
         profile = nil
-        selections = [:]; drafts = [:]; managers = []; workers = []; teams = []; tasks = []
+        selections = [:]; drafts = [:]; managers = []; workers = []; teams = []; tasks = []; taskIndexComplete = false
         submitted = []; hydrated = []; hydrating = []; sending = []; uploads = [:]
         submitting = []; attempts = [:]
         questionDrafts = [:]
@@ -435,13 +436,17 @@ struct QueuedDraft: Identifiable {
         } else { humans = [] }
         let oldAgents = agentIDs
         var index: [Object] = []
+        var complete = false
         for (key,path) in [("managers",\Workspace.managers),("teams",\Workspace.teams),
                            ("workers",\Workspace.workers),("tasks",\Workspace.tasks)] {
             do {
-                let value = try await api.list(s,key)
+                let result = try await api.controllerJSON(s,[key])
+                guard case .array = result[key] else { throw APIError.invalidResponse }
                 guard session?.id == s.id,revision == resourceRevision else { return }
-                if key == "tasks" { index = value }
-                else { self[keyPath:path] = value }
+                if key == "tasks" {
+                    index = result.rows(key)
+                    complete = result["complete"] == .bool(true)
+                } else { self[keyPath:path] = result.rows(key) }
             } catch {
                 guard session?.id == s.id,revision == resourceRevision else { return }
                 if case APIError.http(403,_) = error {
@@ -472,6 +477,7 @@ struct QueuedDraft: Identifiable {
                 failures.append("项目 · " + error.localizedDescription)
             }
         }
+        taskIndexComplete = complete
         do {
             let list = try await api.controllerJSON(s,["task-rooms","archived"])
             guard session?.id == s.id,revision == resourceRevision else { return }

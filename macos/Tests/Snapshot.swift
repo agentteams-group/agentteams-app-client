@@ -26,7 +26,7 @@ import ATCore
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:1160,height:780),styleMask:[.borderless],backing:.buffered,defer:false)
         window.contentView = view
         window.orderBack(nil)
-        for file in ["chat.png","chat-dark.png","decisions.png","chat-compact.png","attachment.png","report.png","board.png","graph.png","output.png","tree.png","file.png"] {
+        for file in ["chat.png","chat-dark.png","decisions.png","chat-compact.png","attachment.png","report.png","assignment.png","board.png","graph.png","output.png","tree.png","file.png"] {
             let dark = file == "chat-dark.png"
             if file == "attachment.png" {
                 store.drafts["!chat:s"] = Draft(file:Attachment(name:"知识库首页.png",bytes:Data(count:286400)),text:"请核对配图。")
@@ -73,8 +73,9 @@ import ATCore
                 view.rootView = AnyView(FilePreview(store:store,file:sample).frame(width:760,height:620).background(Color.surface))
                 window.setContentSize(NSSize(width:760,height:620))
             }
-            if file == "board.png" {
+            if file == "assignment.png" {
                 window.setContentSize(NSSize(width:1160,height:780))
+                store.taskIndexComplete = true
                 store.tasks = ["发布客户支持知识库","检查目录与链接","核对开放范围","检查发布权限","生成验收报告"].enumerated().map { i,title in
                     ["task_id":.string("KB-10\(i)"),"title":.string(title),"team_id":.string("客户支持"),
                      "task_kind":.string(i == 0 ? "main" : "execution"),"parent_task_id":.string(i == 0 ? "" : "KB-100"),
@@ -83,8 +84,18 @@ import ATCore
                      "depends_on":.array([[],[],["KB-101"],["KB-101"],["KB-102","KB-103"]][i].map(JSONValue.string)),
                      "spec":.string("整理主要条目，确认发布权限和首批开放范围，完成后提交验收报告。")]
                 }
-                store.openTask(store.records[0])
+                store.matrix.rooms["!chat:s"]?.members["@bot:s"] = "平台助手"
+                store.matrix.rooms["!delivery:s"] = ChatRoom(id:"!delivery:s",name:"知识库协作")
+                store.tasks[0]["room_id"] = .string("!delivery:s")
+                store.tasks[0]["source_room_id"] = .string("!chat:s")
+                let assignment = #"""
+                {"next_batch":"dispatch","rooms":{"join":{"!chat:s":{"timeline":{"events":[
+                  {"event_id":"$dispatch","type":"m.room.message","sender":"@bot:s","origin_server_ts":1770000210000,"content":{"msgtype":"m.text","body":"已安排知识库助手处理发布检查。","org.agentteams.coordination":{"channel_meta":{"sender_id":"@bot:s","agent_matrix_user_id":"@worker:s","teamharness_coordination":{"kind":"task_assigned","task_id":"KB-100","main_task_id":"KB-100"}}}}}
+                ]}}}}}
+                """#
+                store.apply(try JSONDecoder().decode(SyncResponse.self,from:Data(assignment.utf8)))
             }
+            if file == "board.png" { store.openTask(store.records[0]) }
             if file == "graph.png" { store.work.tab = "拓扑" }
             if file == "output.png" {
                 let task = store.records[0]

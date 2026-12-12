@@ -48,6 +48,19 @@ struct WorkItemRecord: Identifiable {
     }
 }
 
+struct AssignmentProgress {
+    let done:Int
+    let total:Int?
+    let current:WorkItemRecord?
+
+    init(task:WorkItemRecord,records:[WorkItemRecord],complete:Bool) {
+        let children = records.filter { $0.group == task.group && $0.parent == task.key }
+        done = children.filter { $0.stage == "已完成" }.count
+        total = !children.isEmpty && (complete || task.projectSummary) ? children.count : nil
+        current = children.first { $0.stage == "进行中" } ?? children.first { !$0.finished }
+    }
+}
+
 struct WorkFile: Identifiable {
     enum Source {
         case task(WorkItemRecord,Object)

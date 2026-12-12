@@ -123,12 +123,11 @@ struct Workbench: View {
                                             Text(item.title).lineLimit(2).multilineTextAlignment(.leading)
                                             Text([item.owner,item.team].filter { !$0.isEmpty }.joined(separator:" · "))
                                                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                            let children = records.filter { $0.group == item.group && $0.parent == item.key }
-                                            if !children.isEmpty {
-                                                let done = children.filter { $0.stage == "已完成" }.count
+                                            let progress = AssignmentProgress(task:item,records:records,complete:store.taskIndexComplete)
+                                            if let total = progress.total {
                                                 HStack {
-                                                    ProgressView(value:Double(done),total:Double(children.count)).tint(.green)
-                                                    Text("\(done)/\(children.count)").font(.caption).monospacedDigit()
+                                                    ProgressView(value:Double(progress.done),total:Double(total)).tint(.green)
+                                                    Text("\(progress.done)/\(total)").font(.caption).monospacedDigit()
                                                 }
                                             }
                                         }.padding(9).frame(maxWidth:.infinity,alignment:.leading)
@@ -262,9 +261,9 @@ struct TaskPanel: View {
     }
     @ViewBuilder var overview: some View {
         let children = related.filter { $0.parent == item.key }
-        if !children.isEmpty {
-            let done = children.filter { $0.stage == "已完成" }.count
-            ProgressView("子任务进度 · \(done) / \(children.count)",value:Double(done),total:Double(children.count))
+        let progress = AssignmentProgress(task:item,records:children,complete:store.taskIndexComplete)
+        if let total = progress.total {
+            ProgressView("子任务进度 · \(progress.done) / \(total)",value:Double(progress.done),total:Double(total))
         }
         ViewThatFits {
             HStack {
