@@ -386,7 +386,13 @@ struct Timeline: View {
         }.contextMenu {
             Button("复制") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(entry.text,forType:.string) }
             if searching { Button("定位原消息") { jump(item.id,proxy:proxy) } }
-            if canWrite { Button("引用回复") { changeDraft { $0.edit = nil; $0.quote = item }; focusDraft() } }
+            if canWrite && draft.edit == nil {
+                Button("引用回复") {
+                    store.drafts[room.id,default:Draft()].quote = item
+                    store.drafts[room.id]?.transaction = UUID().uuidString
+                    focusDraft()
+                }
+            }
             if draft.thread == nil {
                 Button("查看话题") {
                     returnID = bottom ? nil : topID
@@ -398,9 +404,10 @@ struct Timeline: View {
                 }
             }
             if mine && canWrite {
-                if item.content.text("msgtype") == "m.text",draft.file == nil,room.events[item.id]?.type == "m.room.message",
+                if item.content.text("msgtype") == "m.text",draft.edit == nil,draft.file == nil,!store.sending.contains(room.id),
+                   room.events[item.id]?.type == "m.room.message",
                    item.content["com.agentteams.control"] == nil,item.content["com.agentteams.answer"] == nil {
-                    Button("编辑") { changeDraft { $0.edit = item; $0.quote = nil; $0.text = item.body }; focusDraft() }
+                    Button("编辑") { store.drafts[room.id] = draft.editing(item); focusDraft() }
                 }
                 if canRedact { Button("撤回",role:.destructive) { retract = item } }
             }
@@ -416,12 +423,6 @@ struct Timeline: View {
         }
     }
 
-    func changeDraft(_ change:(inout Draft)->Void) {
-        var d = draft
-        change(&d)
-        d.transaction = UUID().uuidString
-        store.drafts[room.id] = d
-    }
 }
 
 private struct UploadStyle: ProgressViewStyle {
@@ -536,18 +537,14 @@ struct Composer: View {
             if let pending = store.stopping[room.id] {
                 Text(pending.map { room.members[$0.run.agent] ?? $0.run.agent }.joined(separator:"、") + " · 停止中…").font(.caption)
             }
-            if let source = draft.quote ?? draft.edit {
+            if let source = draft.quote ?? draft.edit?.message {
                 HStack {
                     Text((draft.edit == nil ? "回复 · " : "编辑 · ") + source.body).lineLimit(1)
                     Spacer()
-                    Button("取消") {
-                        if draft.edit != nil { store.drafts[room.id]?.text = "" }
-                        store.drafts[room.id]?.edit = nil; store.drafts[room.id]?.quote = nil
-                        store.drafts[room.id]?.transaction = UUID().uuidString
-                    }
+                    Button("取消") { store.drafts[room.id]?.cancelContext() }.disabled(busy)
                 }.font(.caption)
             }
-            if !runs.isEmpty {
+            if !runs.isEmpty && draft.edit == nil {
                 HStack {
                     Text(run.map { (room.members[$0.agent] ?? $0.agent) + " · 正在执行" } ?? "选择 @ 对象以控制运行")
                         .font(.caption).foregroundStyle(.green)
@@ -577,6 +574,7 @@ struct Composer: View {
                         }
                     }
                 } label: { Label("提及成员",systemImage:"at").labelStyle(.iconOnly) }.menuStyle(.borderlessButton).fixedSize().help("提及成员")
+                    .disabled(busy || draft.edit != nil)
                 if !draft.target.isEmpty { Text(room.members[draft.target] ?? draft.target).lineLimit(1).font(.caption) }
                 TextField(run?.steer == true ? "补充当前任务…" : "写消息…",text:Binding(get:{draft.text},set:{ value in
                     store.drafts[room.id,default:Draft()].text = value

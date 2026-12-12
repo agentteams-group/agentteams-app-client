@@ -31,14 +31,29 @@ extension Dictionary where Key == String,Value == JSONValue {
 
 struct Draft {
     enum Attempt { case message, supplement(Execution) }
+    final class Edit {
+        let message:ChatMessage
+        let previous:Draft
+        init(_ message:ChatMessage,previous:Draft) { self.message = message; self.previous = previous }
+    }
     var file: Attachment?
     var text = ""
     var target = ""
     var quote: ChatMessage?
-    var edit: ChatMessage?
+    var edit: Edit?
     var thread: String?
     var transaction = UUID().uuidString { didSet { attempt = nil } }
     var attempt:Attempt?
+
+    func editing(_ message:ChatMessage) -> Draft {
+        guard edit == nil else { return self }
+        return Draft(text:message.body,edit:Edit(message,previous:self),thread:thread)
+    }
+
+    mutating func cancelContext() {
+        if let edit { self = edit.previous }
+        else { quote = nil; transaction = UUID().uuidString }
+    }
 
     func changesTarget(_ run:Execution?) -> Bool {
         switch attempt {
@@ -721,7 +736,7 @@ struct QueuedDraft: Identifiable {
             extra = run.control(stop ? "stop" : "steer")
             if !stop && draft.file != nil && !run.media { error = "当前运行不支持补充附件，请使用排队。"; return }
         }
-        if let edit = draft.edit, !stop {
+        if let edit = draft.edit?.message, !stop {
             guard edit.sender == user else { return }
             extra = ["m.relates_to":.object(["rel_type":.string("m.replace"),"event_id":.string(edit.id)]),
                      "m.new_content":.object(["body":.string(body),"msgtype":.string("m.text")])]
@@ -796,9 +811,9 @@ struct QueuedDraft: Identifiable {
             }
             if queued != nil { queues[id]?.removeAll { $0.id == transaction }; return }
             if drafts[id]?.transaction == transaction {
-                drafts[id] = Draft(thread:draft.thread)
+                drafts[id] = draft.edit?.previous ?? Draft(thread:draft.thread)
             } else if otherDrafts[id]?[draft.thread ?? ""]?.transaction == transaction {
-                otherDrafts[id]?[draft.thread ?? ""] = nil
+                otherDrafts[id]?[draft.thread ?? ""] = draft.edit?.previous
             }
         }
         if !sent && session?.id == s.id,queued != nil,let index = queues[id]?.firstIndex(where:{$0.id == transaction}) {

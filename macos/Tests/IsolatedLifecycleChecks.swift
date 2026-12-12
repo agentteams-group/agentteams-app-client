@@ -266,6 +266,26 @@ private struct CheckFailure: LocalizedError {
           let inRoom = own?.filter({ $0.body == mainDraft.text }),inRoom.count == 1,
           inRoom[0].content["m.relates_to"] == nil else { throw CheckFailure("wrong thread destination or multiline body") }
     print("PASS · second device received one multiline reply in the thread and one separate room message")
+    first.switchThread(in:room,to:root)
+    let original = Draft(text:"后续草稿",target:fixture.userID,quote:reply,thread:root,attempt:.message)
+    first.drafts[room] = original.editing(inThread[0])
+    first.drafts[room]?.text = "取消这次编辑"
+    first.drafts[room]?.cancelContext()
+    guard first.drafts[room]?.text == original.text,first.drafts[room]?.quote?.id == replyID,
+          first.drafts[room]?.transaction == original.transaction else { throw CheckFailure("edit cancel lost draft") }
+    first.drafts[room] = original.editing(inThread[0])
+    first.drafts[room]?.text = "修订 👋"
+    first.switchThread(in:room,to:nil)
+    first.switchThread(in:room,to:root)
+    await first.send(room)
+    try await sync(second,b)
+    guard let restored = first.drafts[room],restored.transaction == original.transaction,restored.attempt != nil,
+          restored.text == original.text,restored.target == fixture.userID,restored.quote?.id == replyID,
+          restored.thread == root,restored.edit == nil,
+          let edited = second.feeds[room]?.messages.first(where:{ $0.id == inThread[0].id }),
+          edited.body == "修订 👋",edited.content.thread == root,edited.reply == nil
+    else { throw CheckFailure("thread edit inherited mention or lost pending reply") }
+    print("PASS · cancel and submit preserve draft, quote, recipient and retry ID while edited reply stays in its thread")
 }
 
 private func handler(_ name:String,_ arguments:[String:String]) throws {
