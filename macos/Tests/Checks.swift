@@ -294,6 +294,17 @@ import ATCore
                 } catch APIError.http(503,let reason) { print("UNAVAILABLE · Trace: \(reason)") }
             }
             let login = LoginSession(account:s,cookie:nil)
+            if env["AT_TEST_IMAGES"] == "1" {
+                let files = feeds.flatMap(\.bubbles).compactMap { $0.message.media }.filter { $0.imageMessage }
+                var decoded = 0
+                for file in files.prefix(10) {
+                    if let image = await access.thumbnail(file) {
+                        precondition(image.width <= 600 && image.height <= 600)
+                        decoded += 1
+                    }
+                }
+                print("Local image history · \(decoded) of \(min(files.count,10)) Matrix thumbnails decoded")
+            }
             let me = try await api.me(s)
             let personal = try await api.personalFiles(s,owner:me.name)
             print("PASS · personal directory: \(personal.count) entries")

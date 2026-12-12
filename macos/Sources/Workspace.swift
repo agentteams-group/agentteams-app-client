@@ -108,6 +108,7 @@ struct QueuedDraft: Identifiable {
     var signed: LoginSession?
     var session: AccountSession? { signed?.account }
     let portraits = PortraitCache()
+    let messageImages = NSCache<NSString,CGImage>()
     let temporary: Bool
     var profile: Profile?
     var matrix = MatrixState()
@@ -219,6 +220,7 @@ struct QueuedDraft: Identifiable {
     init(restore:Bool = true,api:APIClient = APIClient(),mediaTransport:URLSession = Dashboard.transport) {
         self.api = api
         self.mediaTransport = mediaTransport
+        messageImages.totalCostLimit = 24 * 1024 * 1024
         temporary = !restore
         guard restore else { return }
         do { signed = try vault.load() }
@@ -332,6 +334,7 @@ struct QueuedDraft: Identifiable {
         checkingRoomAccess = false
         signed = nil
         portraits.clear()
+        messageImages.removeAllObjects()
         matrix = MatrixState()
         feeds = [:]; gaps = [:]
         receipts = [:]; markers = [:]; reading = [:]; inviters = [:]; humans = []

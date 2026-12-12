@@ -26,7 +26,7 @@ import ATCore
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:1160,height:780),styleMask:[.borderless],backing:.buffered,defer:false)
         window.contentView = view
         window.orderBack(nil)
-        for file in ["chat.png","chat-dark.png","decisions.png","chat-compact.png","attachment.png","report.png","assignment.png","board.png","graph.png","output.png","tree.png","file.png"] {
+        for file in ["chat.png","chat-dark.png","decisions.png","chat-compact.png","attachment.png","report.png","assignment.png","board.png","graph.png","output.png","tree.png","file.png","images.png"] {
             let dark = file == "chat-dark.png"
             if file == "attachment.png" {
                 store.drafts["!chat:s"] = Draft(file:Attachment(name:"知识库首页.png",bytes:Data(count:286400)),text:"请核对配图。")
@@ -114,6 +114,22 @@ import ATCore
                 store.work.files.layout = "树形"
                 store.work.files.expanded = ["客户支持/","客户支持/发布检查/"]
                 store.work.page = .files
+            }
+            if file == "images.png" {
+                let uri = "mxc://s/example"
+                let sample = URL(filePath:CommandLine.arguments[1]).appending(path:"graph.png")
+                let image = NSImage(contentsOf:sample)!.cgImage(forProposedRect:nil,context:nil,hints:nil)!
+                store.messageImages.setObject(image,forKey:(store.session!.id.uuidString + uri) as NSString)
+                let photos = #"""
+                {"next_batch":"photos","rooms":{"join":{"!chat:s":{"timeline":{"events":[
+                  {"event_id":"$photo1","type":"m.room.message","sender":"@me:s","origin_server_ts":1770000250000,"content":{"msgtype":"m.image","url":"mxc://s/example","filename":"验收步骤.png","body":"帮我核对这张图里的验收步骤。"}},
+                  {"event_id":"$photo2","type":"m.room.message","sender":"@bot:s","origin_server_ts":1770000350000,"content":{"msgtype":"m.image","url":"mxc://s/example","filename":"任务拓扑.png","body":"有两个步骤可以并行。\n权限检查结束后就能生成报告。"}}
+                ]}}}}}
+                """#
+                store.apply(try JSONDecoder().decode(SyncResponse.self,from:Data(photos.utf8)))
+                store.openRoom("!chat:s")
+                view.rootView = AnyView(RootView(store:store))
+                window.setContentSize(NSSize(width:1160,height:780))
             }
             window.appearance = NSAppearance(named:dark ? .darkAqua : .aqua)
             try await Task.sleep(for:.milliseconds(450))

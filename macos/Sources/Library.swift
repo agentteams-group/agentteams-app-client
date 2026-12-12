@@ -278,7 +278,6 @@ struct FilePreview: View {
     @State private var data: Data?
     @State private var failure: String?
     @State private var source = false
-    @State private var zoom = 1.0
     @State private var saving = false
     @State private var destination = ""
     @State private var saved: String?
@@ -336,11 +335,8 @@ struct FilePreview: View {
     @ViewBuilder func content(_ data: Data) -> some View {
         if file.type == "pdf", let pdf = PDFDocument(data:data) {
             PDFReader(document:pdf)
-        } else if ["jpg","jpeg","png","gif","webp","heic","tiff"].contains(file.type),let image = NSImage(data:data) {
-            Slider(value:$zoom,in:0.1...3).frame(width:140)
-            ScrollView([.vertical,.horizontal]) {
-                Image(nsImage:image).resizable().frame(width:image.size.width * zoom,height:image.size.height * zoom)
-            }
+        } else if file.imageMessage || file.category == "图片",let image = NSImage(data:data) {
+            ImageReader(image:image)
         } else if ["pptx","ppt","docx","xlsx"].contains(file.type), let local {
             QuickPreview(url:local)
         } else if data.count <= 2_000_000, let text = String(data:data,encoding:.utf8), !text.contains("\0") {
@@ -435,6 +431,30 @@ struct FilePreview: View {
             copyID = String(UUID().uuidString.prefix(8))
             saved = "已保存至 " + (destination.isEmpty ? "个人文件" : destination) + " / " + name
         } catch { failure = error.localizedDescription }
+    }
+}
+
+private struct ImageReader: View {
+    let image:NSImage
+    @State private var zoom:CGFloat?
+    var body:some View {
+        GeometryReader { area in
+            let fit = min(1,area.size.width / max(1,image.size.width),max(1,area.size.height - 40) / max(1,image.size.height))
+            let scale = zoom ?? fit
+            VStack(spacing:8) {
+                HStack {
+                    Button("适合窗口") { zoom = nil }
+                    Button("原始大小") { zoom = 1 }
+                    Slider(value:Binding(get:{ scale },set:{ zoom = $0 }),in:min(fit,0.1)...3)
+                        .frame(width:142).accessibilityLabel("图片缩放")
+                    Text("\(Int(scale * 100))%").monospacedDigit()
+                }.frame(height:32)
+                ScrollView([.vertical,.horizontal]) {
+                    Image(nsImage:image).resizable().frame(width:image.size.width * scale,height:image.size.height * scale)
+                        .frame(minWidth:area.size.width,minHeight:max(0,area.size.height - 40))
+                }
+            }
+        }
     }
 }
 

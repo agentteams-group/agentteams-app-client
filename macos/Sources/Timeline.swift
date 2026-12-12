@@ -370,7 +370,11 @@ struct Timeline: View {
                     }.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 if let media = item.media {
-                    FileRow(file:media) { store.preview = media }
+                    if media.imageMessage {
+                        ChatImage(store:store,file:media,mine:mine).id(media.id)
+                    } else {
+                        FileRow(file:media) { store.preview = media }
+                    }
                 }
                 if !entry.text.isEmpty && item.media?.name != entry.text && !(item.processOnly && feed.process[item.id] != nil)
                     && item.content["com.agentteams.execution"] == nil {

@@ -73,6 +73,7 @@ struct WorkFile: Identifiable {
     let size: Int
     var date = ""
     var directory = false
+    var imageMessage = false
     var name: String { String(path.split(separator:"/").last ?? "") }
     var id: String {
         switch source {

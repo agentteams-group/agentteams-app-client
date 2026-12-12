@@ -77,7 +77,8 @@ extension ChatMessage {
         let uri = content.text("url")
         guard Portrait.media(uri) != nil else { return nil }
         let name = content["filename"]?.string ?? body
-        return WorkFile(source:.media(uri),path:name.isEmpty ? "附件" : name,size:content["info"]?.object?["size"]?.bytes ?? 0)
+        return WorkFile(source:.media(uri),path:name.isEmpty ? "附件" : name,size:content["info"]?.object?["size"]?.bytes ?? 0,
+                        imageMessage:content.text("msgtype") == "m.image")
     }
     var streaming: Bool {
         let live = content["org.matrix.msc4357.live"]
