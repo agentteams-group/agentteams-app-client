@@ -62,4 +62,15 @@ func checkTools() throws {
     precondition(final.phases["$a"] == .completed)
     precondition(ToolActivity(final.process["$a"]!.first!,index:0).status == "结果未确认")
     print("PASS · execution phase follows its own run, delayed updates cannot reopen an ended turn")
+    active = ChatRoom(id:"!s:s")
+    let partial = try sampleEvent("$preview",1050,["body":.string("已核对一项"),"org.agentteams.streaming":.bool(true),
+        "org.agentteams.run":.object(["run_id":.string("turn")])])
+    active.ingest([origin,partial,try phase("$start",900,"running")])
+    precondition(feed().bubbles.last?.streaming == true)
+    active.ingest([try phase("$lost",1100,"unavailable"),try phase("$late",1200,"running")])
+    let lost = feed()
+    precondition(lost.phases["$a"]?.rawValue == "unavailable" && lost.stopped.isEmpty)
+    precondition(lost.bubbles.last?.streaming == false && lost.bubbles.last?.text == "已核对一项")
+    precondition(ToolActivity(lost.process["$a"]!.first!,index:0).status == "结果未确认")
+    print("PASS · unavailable run keeps partial text and unconfirmed tools without implying stop or success")
 }

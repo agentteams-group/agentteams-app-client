@@ -19,6 +19,7 @@ struct ToolProcess:View {
             case .stopped: return "已停止"
             case .completed: return "已结束"
             case .failed: return "执行失败"
+            case .unavailable: return "运行不可用"
             case .running: break
             }
         }

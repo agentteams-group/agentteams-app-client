@@ -331,6 +331,9 @@ struct Timeline: View {
                     Text(time,format:.dateTime.hour().minute()).foregroundStyle(.secondary)
                         .help(time.formatted())
                     if feed.stopped.contains(item.id) || feed.stopped.contains(entry.id) { Text("已停止").foregroundStyle(.secondary) }
+                    else if feed.phases[item.id] == .unavailable && feed.process[item.id] == nil {
+                        Text("运行不可用").foregroundStyle(Color.pendingTool)
+                    }
                     else if entry.streaming { Text("正在输出…").foregroundStyle(.secondary) }
                     if let notice = item.notice(for:store.user) {
                         if notice.reminder != nil { Label("主动提醒",systemImage:"bell") }

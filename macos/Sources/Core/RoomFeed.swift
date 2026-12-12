@@ -77,8 +77,8 @@ struct ChatBubble: Identifiable {
 }
 
 enum RunPhase:String {
-    case running,stopping,stopped,completed,failed
-    var ended:Bool { self == .completed || self == .failed || self == .stopped }
+    case running,stopping,stopped,completed,failed,unavailable
+    var ended:Bool { self == .completed || self == .failed || self == .stopped || self == .unavailable }
 }
 
 // Keep each original bubble at its original position. A receipt, in contrast,
