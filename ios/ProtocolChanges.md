@@ -118,3 +118,9 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 - Dashboard 89eda67 的 src/lib/direct-execution.ts、group-execution.ts 和 ChatRoom.tsx 第 407–420、536–581 行区分运行能力、@、当前轮回复和单一执行目标。src/app/api/matrix/rooms/[roomId]/send/route.ts 第 38–48、80–85 行及 Codex Harness d8e658f 的 src/agentteams_codex/bridge.py 第 615–650、679 行是群聊事务、目标房间、Agent 与 run 的依据。iOS 继续发送 m.room.message 中的 com.agentteams.control 或 com.agentteams.group_control 事件，重试复用事务，不更改服务端和共享载荷。
 - Dashboard docs/chat-message-queue.md 要求运行中提前发送走补充，src/lib/chat-message-queue.ts 直接发送已保存的请求，QueuedMessagesRunner.tsx 只取直接执行。iOS 按产品要求选择运行中提前发送走补充，同时允许已核对助手房间、两名成员和完整 Matrix ID、具备 group_steer 能力的 Leader 私聊使用本地队列。多人群聊不自动出队。此差异仅在客户端生效。
 - ATCore.Execution 在内部保留可选的消息运行标识和开始事件时间。新增包内目标选择、队列资格和 QueueRelease.consume 重载。旧公开调用仍只消费直接执行。新逻辑仅接受同一 Agent 的 completed，重复回执、历史缺口后缺少开始依据的其他轮次、成员变化、只读与加密房间不放行。队列仅在本次登录的内存中保存。ATCore 未引入 UIKit。
+
+## F01、F02、F03、F48 登录失败与权限恢复
+
+- Dashboard 89eda67 的 src/app/api/auth/login/route.ts 第 195–232 行将 Matrix 登录 HTTP 401、403 归为身份验证失败。Controller e5b4cc001 的 agentteams-controller/internal/server/http.go 第 136–148 行要求 GET /api/v1/me 的调用人有 Matrix 身份。ATCore 增加包内 loginHuman 和 ControllerLoginError 以区分这两步，公开 APIClient.login 仍抛出原始错误。Controller 校验失败仍尝试注销新建的 Matrix 会话。ServerAddress 额外拒绝空端口、零端口和超出 65535 的值。没有新增网络请求类型或修改共享模型字段。
+- Dashboard src/components/dashboard/sections/chat/ChatSection.tsx 第 152–153、292–298 行和 src/lib/team-access.ts 第 3–7 行在列表与跳转都限制助手访问。iOS 延续 Controller 的 permissionLevel 1 平台权限，团队助手优先比对完整 admin.matrixUserId。同步仍包含房间时，也在已知受限房间过滤提醒，拦截打开、标已读、自动出队、控制与发送。权限变化在刷新后撤回对应导航、队列和草稿。服务端仍决定最终权限。
+- 同一账号、相同 Matrix 和 Controller 根地址重新登录后，等待首次同步与资源刷新完成，再逐层恢复允许访问的路径。对不可访问的节点及其子页面放弃恢复，之后不会因普通刷新跳转。账号或部署变化清空先前上下文。访问失效后的恢复只在当前进程内进行。生产凭据仅使用系统钥匙串，登录表单只在成功后记住两项已验证地址。

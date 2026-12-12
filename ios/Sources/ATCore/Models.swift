@@ -39,6 +39,9 @@ public struct ServerAddress: Codable, Hashable, Sendable {
               let host = c.host, !host.isEmpty,
               c.user == nil, c.password == nil, c.query == nil, c.fragment == nil,
               let url = c.url else { throw APIError.invalidAddress }
+        if let hostEnd = c.rangeOfHost?.upperBound, c.string?[hostEnd...].first == ":" {
+            guard let port = c.port, (1...65535).contains(port) else { throw APIError.invalidAddress }
+        }
         base = url
     }
 

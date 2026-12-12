@@ -58,6 +58,15 @@ public final class APIClient: @unchecked Sendable {
     }
 
     public func login(matrix: ServerAddress, controller: ServerAddress, username: String, password: String) async throws -> AccountSession {
+        do { return try await loginHuman(matrix:matrix,controller:controller,username:username,password:password) }
+        catch let failure as ControllerLoginError { throw failure.cause }
+    }
+
+    package struct ControllerLoginError: Error {
+        package let cause: Error
+    }
+
+    package func loginHuman(matrix: ServerAddress, controller: ServerAddress, username: String, password: String) async throws -> AccountSession {
         let login = try await request(LoginResponse.self, server: matrix, path: ["_matrix", "client", "v3", "login"], method: "POST", body: [
             "type": .string("m.login.password"),
             "identifier": .object(["type": .string("m.id.user"), "user": .string(username)]),
@@ -65,7 +74,7 @@ public final class APIClient: @unchecked Sendable {
         ])
         let session = AccountSession(matrix: matrix, controller: controller, accessToken: login.access_token, userID: login.user_id)
         do { _ = try await me(session) }
-        catch { try? await logout(session); throw error }
+        catch { try? await logout(session); throw ControllerLoginError(cause:error) }
         return session
     }
 

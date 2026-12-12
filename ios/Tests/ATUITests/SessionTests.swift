@@ -1,0 +1,156 @@
+import Foundation
+import Testing
+@testable import ATCore
+@testable import ATUI
+
+private final class MemoryVault: SessionStorage {
+    var saved: AccountSession?
+    func save(_ session: AccountSession) { saved = session }
+    func clear() { saved = nil }
+}
+
+@Suite(.serialized) @MainActor
+struct SessionTests {
+    let address = "https://test.invalid/base"
+    let leader = RoomDestination(id:"!private:s",name:"研发助手",target:"@leader:s",team:"dev")
+
+    private func setup() throws -> (AppStore,MemoryVault) {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [LoginProtocol.self]
+        let server = try ServerAddress(address)
+        let vault = MemoryVault()
+        let session = AccountSession(matrix:server,controller:server,accessToken:"expired",userID:"@alice:s")
+        vault.save(session)
+        let api = APIClient(transport:URLSession(configuration:config))
+        let store = AppStore(session:session,api:api,vault:vault)
+        store.matrix.rooms[leader.id] = ChatRoom(id:leader.id)
+        store.path = [.team("dev"),.room(leader)]
+        store.drafts["!private:s|"] = Draft(text:"private")
+        store.selectedTab = 1
+        store.thumbnails.setObject(NSData(),forKey:"test")
+        return (store,vault)
+    }
+
+    @Test func sameAccountReopensOnlyCurrentAuthorizedDestinations() async throws {
+        let (store,vault) = try setup()
+        await store.refresh()
+        #expect(store.session == nil && vault.saved == nil)
+        #expect(store.matrix.rooms.isEmpty && store.path.isEmpty)
+        #expect(store.thumbnails.object(forKey:"test") == nil)
+        let ok = await store.login(matrix:address,controller:address,username:"alice",password:"pass")
+        #expect(ok && vault.saved?.userID == "@alice:s")
+        await store.refresh()
+        #expect(store.path.isEmpty)
+        store.matrix.nextBatch = "sync"
+        store.matrix.rooms[leader.id] = ChatRoom(id:leader.id)
+        store.matrix.rooms["!team:s"] = ChatRoom(id:"!team:s")
+        await store.refresh()
+        #expect(store.path == [.team("dev"),.room(leader)])
+        #expect(store.drafts["!private:s|"]?.text == "private")
+        await store.logout()
+        #expect(store.drafts.isEmpty && vault.saved == nil && store.selectedTab == 0)
+    }
+
+    @Test func lostRoomDoesNotReopenOnLaterRefresh() async throws {
+        let (store,_) = try setup()
+        await store.refresh()
+        _ = await store.login(matrix:address,controller:address,username:"alice",password:"pass")
+        store.matrix.nextBatch = "sync"
+        store.matrix.rooms["!team:s"] = ChatRoom(id:"!team:s")
+        await store.refresh()
+        #expect(store.path == [.team("dev")])
+        store.matrix.rooms[leader.id] = ChatRoom(id:leader.id)
+        await store.refresh()
+        #expect(store.path == [.team("dev")])
+        #expect(store.drafts.isEmpty)
+    }
+
+    @Test func differentIdentityOrDeploymentCannotInheritDrafts() async throws {
+        for (login,controller) in [("other",address),("alice",address + "/different")] {
+            let (store,_) = try setup()
+            await store.refresh()
+            let ok = await store.login(matrix:address,controller:controller,username:login,password:"pass")
+            #expect(ok && store.selectedTab == 0 && store.drafts.isEmpty)
+            store.matrix.nextBatch = "sync"
+            store.matrix.rooms["!team:s"] = ChatRoom(id:"!team:s")
+            store.matrix.rooms[leader.id] = ChatRoom(id:leader.id)
+            await store.refresh()
+            #expect(store.path.isEmpty)
+            if login == "other" {
+                #expect(store.assistantRooms.isEmpty)
+                #expect(!store.rooms.contains { $0.id == leader.id })
+                store.openRoom(leader.id,event:"$reminder")
+                #expect(store.path.isEmpty)
+                store.openRoom("!team:s")
+                #expect(store.path.count == 1)
+            }
+        }
+    }
+
+    @Test func changedRoleClosesPrivateRouteAndBlocksPost() async throws {
+        let (store,_) = try setup()
+        await store.refresh()
+        _ = await store.login(matrix:address,controller:address,username:"other",password:"pass")
+        store.matrix.nextBatch = "sync"
+        store.matrix.rooms[leader.id] = ChatRoom(id:leader.id)
+        store.matrix.rooms["!team:s"] = ChatRoom(id:"!team:s")
+        store.path = [.team("dev"),.room(leader)]
+        store.drafts["!private:s|"] = Draft(text:"private")
+        await store.refresh()
+        #expect(store.path == [.team("dev")])
+        #expect(store.drafts.isEmpty)
+        let sent = await store.send(room:leader.id,text:"denied",target:nil,transactionID:"txn")
+        #expect(!sent)
+    }
+
+    @Test func failuresPointAtTheRightInput() async throws {
+        let (store,vault) = try setup()
+        await store.refresh()
+        for (user,controller,field) in [("rejected",address,LoginIssue.Field.credentials),
+                                        ("alice",address + "/forbidden",.controller),
+                                        ("alice",address + "/unknown",.controller)] {
+            let ok = await store.login(matrix:address,controller:controller,username:user,password:"pass")
+            #expect(!ok && store.loginIssue?.field == field && vault.saved == nil)
+            #expect(store.loginIssue?.message.contains("expired") == false)
+        }
+    }
+}
+
+private final class LoginProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request:URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request:URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let url = request.url!
+        var status = 200, body = "{}"
+        switch url.lastPathComponent {
+        case "login":
+            let stream = request.httpBodyStream ?? InputStream(data:request.httpBody ?? Data())
+            stream.open()
+            defer { stream.close() }
+            guard let json = try? JSONSerialization.jsonObject(with:stream) as? [String:Any],
+                  let user = (json["identifier"] as? [String:String])?["user"] else {
+                client?.urlProtocol(self,didFailWithError:APIError.invalidResponse)
+                return
+            }
+            if user == "rejected" { status = 403 }
+            else {
+                let identity = user == "other" ? "@alice:other" : "@alice:s"
+                body = #"{"access_token":"fresh","user_id":"\#(identity)"}"#
+            }
+        case "txn": body = #"{"event_id":"$unexpected"}"#
+        case "me":
+            if request.value(forHTTPHeaderField:"Authorization") == "Bearer expired" { status = 401 }
+            else if url.path.contains("/forbidden/") { status = 403 }
+            else if url.path.contains("/unknown/") { status = 404 }
+            else { body = #"{"name":"alice","permissionLevel":2}"# }
+        case "teams": body = #"{"teams":[{"name":"dev","teamName":"研发","teamRoomID":"!team:s","leaderName":"leader","leaderDMRoomID":"!private:s","admin":{"name":"alice","matrixUserId":"@alice:s"}}]}"#
+        case "workers": body = #"{"workers":[{"name":"leader","team":"dev","matrixUserID":"@leader:s"}]}"#
+        case "archived": body = #"{"rooms":[]}"#
+        default: break
+        }
+        client?.urlProtocol(self,didReceive:HTTPURLResponse(url:url,statusCode:status,httpVersion:nil,headerFields:nil)!,cacheStoragePolicy:.notAllowed)
+        client?.urlProtocol(self,didLoad:Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}

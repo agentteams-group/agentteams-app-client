@@ -13,6 +13,36 @@ func connectionMessage(_ error: Error) -> String {
     }
 }
 
+struct LoginIssue {
+    enum Field { case matrix, controller, credentials }
+    let field: Field
+    let message: String
+
+    init(_ error: Error) {
+        if let failure = error as? APIClient.ControllerLoginError {
+            field = .controller
+            switch failure.cause {
+            case APIError.http(401,_), APIError.http(403,_):
+                message = "Controller 未授权此账号，请检查部署地址和 Human 账号权限。"
+            case is DecodingError: message = "Controller 返回内容异常，请检查地址和部署前缀。"
+            default: message = connectionMessage(failure.cause)
+            }
+        } else {
+            switch error {
+            case APIError.http(401,_), APIError.http(403,_):
+                field = .credentials
+                message = "账号或密码未通过 Matrix 验证，请核对后重试。"
+            case is DecodingError:
+                field = .matrix
+                message = "Matrix 返回内容异常，请检查地址和部署前缀。"
+            default:
+                field = .matrix
+                message = connectionMessage(error)
+            }
+        }
+    }
+}
+
 @MainActor @Observable
 public final class AppStore {
     public private(set) var session: AccountSession?
@@ -34,6 +64,7 @@ public final class AppStore {
     var error: String?
     var loading = false
     var authenticating = false
+    var loginIssue: LoginIssue?
     private var sendingRooms = Set<String>()
     var sending: Bool { !sendingRooms.isEmpty }
     func sending(in room: String) -> Bool { sendingRooms.contains(room) }
@@ -58,8 +89,9 @@ public final class AppStore {
     @ObservationIgnored let thumbnails = NSCache<NSString, NSData>()
     @ObservationIgnored let avatarImages = NSCache<NSString, NSData>()
     @ObservationIgnored let api: APIClient
-    @ObservationIgnored private let vault = SessionVault()
-    @ObservationIgnored private var refreshing = false
+    @ObservationIgnored private let vault: any SessionStorage
+    @ObservationIgnored private var refreshing: UUID?
+    private var refreshed = false
 
     #if os(iOS)
     // A force quit can bypass FileDownload.deinit. Clear only this app's preview cache once per launch.
@@ -68,12 +100,15 @@ public final class AppStore {
     }()
     #endif
 
-    init(session: AccountSession, api: APIClient) {
+    init(session: AccountSession, api: APIClient, vault: any SessionStorage = SessionVault()) {
+        self.vault = vault
         self.session = session
         self.api = api
     }
 
     public init() {
+        let vault = SessionVault()
+        self.vault = vault
         api = APIClient()
         #if os(iOS)
         _ = Self.clearStalePreviews
@@ -84,7 +119,15 @@ public final class AppStore {
         catch { self.error = error.localizedDescription }
     }
 
-    var rooms: [ChatRoom] { matrix.rooms.values.sorted { $0.lastActivity > $1.lastActivity } }
+    private func allowsRoom(_ id: String) -> Bool {
+        if let team = teams.first(where: { $0.leaderDMRoomID == id }) { return isAdmin(team) }
+        if managers.contains(where: { $0.roomID == id || $0.leaderDMRoomID == id }) {
+            return profile?.permissionLevel == 1
+        }
+        return true
+    }
+
+    var rooms: [ChatRoom] { matrix.rooms.values.filter { allowsRoom($0.id) }.sorted { $0.lastActivity > $1.lastActivity } }
     var allAssistants: [Assistant] { managers + workers }
     func isAdmin(_ team: Team) -> Bool {
         guard let profile, let session else { return false }
@@ -97,7 +140,7 @@ public final class AppStore {
         let joined = Set(matrix.rooms.keys)
         if profile.permissionLevel == 1 {
             for manager in managers where !teams.contains(where: { $0.leaderName == manager.name }) {
-                for id in [manager.roomID, manager.leaderDMRoomID].compactMap({ $0 }) where joined.contains(id) {
+                for id in [manager.roomID, manager.leaderDMRoomID].compactMap({ $0 }) where joined.contains(id) && !teams.contains(where: { $0.leaderDMRoomID == id }) {
                     guard !result.contains(where: { $0.id == id }) else { continue }
                     result.append(RoomDestination(id: id, name: manager.name == "default" ? "AgentTeams 助手" : manager.name,
                                                   target: manager.matrixUserID))
@@ -150,24 +193,24 @@ public final class AppStore {
     }
 
     func login(matrix rawMatrix: String, controller rawController: String, username: String, password: String) async -> Bool {
-        guard !authenticating else { return false }
-        authenticating = true; error = nil
+        guard session == nil, !authenticating else { return false }
+        authenticating = true; error = nil; loginIssue = nil
         defer { authenticating = false }
         do {
-            let s = try await api.login(matrix: ServerAddress(rawMatrix), controller: ServerAddress(rawController),
+            let s = try await api.loginHuman(matrix: ServerAddress(rawMatrix), controller: ServerAddress(rawController),
                                         username: username.trimmingCharacters(in: .whitespacesAndNewlines), password: password)
             do { try vault.save(s) }
-            catch { try? await api.logout(s); throw error }
+            catch { try? await api.logout(s); self.error = error.localizedDescription; return false }
             if let previous = expiredSession, previous.userID != s.userID || previous.controller != s.controller || previous.matrix != s.matrix {
                 drafts = [:]
                 restorePath = []
                 selectedTab = 0
                 workspace = 0
+                expiredSession = nil
             }
-            expiredSession = nil
             session = s
             return true
-        } catch { self.error = connectionMessage(error); return false }
+        } catch { loginIssue = LoginIssue(error); return false }
     }
 
     func connectDashboard(password: String) async throws {
@@ -189,6 +232,7 @@ public final class AppStore {
         do { try vault.clear() }
         catch { self.error = error.localizedDescription; return }
         reset()
+        expiredSession = nil
         drafts = [:]
         restorePath = []
         selectedTab = 0
@@ -198,6 +242,7 @@ public final class AppStore {
     }
 
     private func reset() {
+        refreshing = nil; refreshed = false; loading = false
         fileFolders = [:]; fileTeam = ""; boardSearch = ""; project = ""; byProject = false; reversed = false
         avatarImages.removeAllObjects()
         thumbnails.removeAllObjects()
@@ -230,21 +275,42 @@ public final class AppStore {
         error = "登录已过期，请重新登录。"
     }
 
+    private func revokeRoomAccess(_ id: String) {
+        clearQueue(id)
+        drafts = drafts.filter { !$0.key.hasPrefix(id + "|") }
+        if let index = path.firstIndex(where: { route in
+            if case .room(let room) = route { return room.id == id }
+            return false
+        }) {
+            path.removeSubrange(index...)
+            error = "此会话已不可访问。"
+        }
+    }
+
     private func restore() {
-        guard matrix.nextBatch != nil, profile != nil, !restorePath.isEmpty else { return }
+        guard matrix.nextBatch != nil, refreshed, profile != nil, let previous = expiredSession else { return }
+        expiredSession = nil
+        defer { restorePath = [] }
+        drafts = drafts.filter { key, _ in
+            guard let room = key.split(separator:"|",maxSplits:1).first.map(String.init) else { return false }
+            return matrix.rooms[room] != nil && allowsRoom(room)
+        }
+        guard session?.userID == previous.userID, path.isEmpty else { return }
         for item in restorePath {
             switch item {
             case .room(let room):
-                guard matrix.rooms[room.id] != nil else { return }
-                if room.target != nil && !assistantRooms.contains(where: { $0.id == room.id }) { return }
+                guard matrix.rooms[room.id] != nil, allowsRoom(room.id) else { return }
+                if room.target != nil || room.team != nil {
+                    guard let current = assistantRooms.first(where: { $0.id == room.id }),
+                          current.target == room.target, current.team == room.team else { return }
+                }
             case .team(let id):
-                guard teams.contains(where: { $0.name == id }) else { return }
+                guard let room = teams.first(where:{ $0.name == id })?.teamRoomID, matrix.rooms[room] != nil else { return }
             case .task(let id):
                 guard tasks.contains(where: { $0.id == id }) else { return }
             }
+            path.append(item)
         }
-        path = restorePath
-        restorePath = []
     }
 
     func syncContinuously(_ s: AccountSession) async {
@@ -255,7 +321,8 @@ public final class AppStore {
                 guard !Task.isCancelled, session?.id == s.id else { return }
                 matrix.apply(response)
                 for room in response.rooms?.leave?.keys.map({ $0 }) ?? [] {
-                    clearQueue(room)
+                    if readOnly.contains(room) { clearQueue(room) }
+                    else { revokeRoomAccess(room) }
                 }
                 for room in Array(pendingStops.keys) {
                     let current = Set(active(room).map(\.id))
@@ -284,9 +351,9 @@ public final class AppStore {
     }
 
     func refresh() async {
-        guard let s = session, !refreshing else { return }
-        refreshing = true; loading = true
-        defer { refreshing = false; loading = false }
+        guard let s = session, refreshing == nil else { return }
+        refreshing = s.id; loading = true
+        defer { if refreshing == s.id { refreshing = nil; loading = false } }
         var failures: [String] = []
         do {
             let value = try await api.me(s)
@@ -351,6 +418,8 @@ public final class AppStore {
             failures.append("归档：\(error.localizedDescription)")
         }
         resourceErrors = failures
+        for id in matrix.rooms.keys where !allowsRoom(id) { revokeRoomAccess(id) }
+        refreshed = true
         restore()
     }
 
@@ -387,6 +456,7 @@ public final class AppStore {
 
     func openRoom(_ id: String, name: String? = nil, event: String? = nil, mention: Bool = false) {
         guard let room = matrix.rooms[id] else { error = "尚未加入此房间。"; return }
+        guard allowsRoom(id) else { error = "当前账号无权访问此助手会话。"; return }
         var destination = assistantRooms.first { $0.id == id } ?? RoomDestination(id: id, name: name ?? room.name, target: nil)
         destination.event = event
         destination.mention = mention
@@ -444,7 +514,7 @@ public final class AppStore {
     }
 
     private func latest(_ id: String) -> [Execution] {
-        guard let session, !readOnly.contains(id), let room = matrix.rooms[id], !room.encrypted else { return [] }
+        guard let session, allowsRoom(id), !readOnly.contains(id), let room = matrix.rooms[id], !room.encrypted else { return [] }
         return room.latestExecutions(user: session.userID, agents: Set(allAssistants.compactMap(\.matrixUserID)))
     }
 
@@ -478,7 +548,7 @@ public final class AppStore {
     }
 
     func canQueue(_ run: Execution, room: String) -> Bool {
-        guard let s = session, !readOnly.contains(room), let chat = matrix.rooms[room] else { return false }
+        guard let s = session, allowsRoom(room), !readOnly.contains(room), let chat = matrix.rooms[room] else { return false }
         let peer = assistantRooms.first { $0.id == room }?.target
         return chat.canQueue(run,user:s.userID,assistant:peer)
     }
@@ -537,7 +607,7 @@ public final class AppStore {
     }
 
     func send(room: String, text: String, target: String?, transactionID: String, extra: [String: JSONValue] = [:]) async -> Bool {
-        guard let s = session, !sending(in:room), !readOnly.contains(room), let current = matrix.rooms[room], !current.encrypted else { return false }
+        guard let s = session, allowsRoom(room), !sending(in:room), !readOnly.contains(room), let current = matrix.rooms[room], !current.encrypted else { return false }
         if let target, current.members[target] == nil { error = "提及的成员已不在房间。"; return false }
         sendingRooms.insert(room)
         defer { if session?.id == s.id { sendingRooms.remove(room) } }
@@ -570,7 +640,7 @@ public final class AppStore {
     }
 
     func markRead(_ id: String, through event: String) async {
-        guard let s = session, let room = matrix.rooms[id], room.latestEventID == event,
+        guard let s = session, allowsRoom(id), let room = matrix.rooms[id], room.latestEventID == event,
               let receipt = room.receiptEventID, room.fullyRead != event else { return }
         do {
             try await api.markRead(s, room: id, event: event, receipt: receipt)

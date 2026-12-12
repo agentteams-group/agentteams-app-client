@@ -7,6 +7,9 @@ struct ContractTests {
         #expect(throws: APIError.self) { try ServerAddress("https://user:password@example.com") }
         #expect(throws: APIError.self) { try ServerAddress("https://example.com?token=secret") }
         #expect(throws: APIError.self) { try ServerAddress("file:///tmp/server") }
+        for input in ["http://localhost:0", "http://localhost:65536/at", "https://example.com:"] {
+            #expect(throws: APIError.self) { try ServerAddress(input) }
+        }
         let address = try ServerAddress(" https://example.com/at/ ")
         let url = address.url(["rooms", "!room/a:#?:server", "messages"], query: ["from": "a+b&c"])
         #expect(url.pathComponents.last == "messages")

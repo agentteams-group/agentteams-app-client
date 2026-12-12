@@ -82,6 +82,7 @@ public struct RootView: View {
             }
         }
         .font(.copy).foregroundStyle(Color.ink).tint(.ink)
+        .onChange(of:store.session?.id) { _, id in if id == nil { accountPresented = false } }
         .task(id: scenePhase == .active ? store.session?.id : nil) {
             if scenePhase == .active, let session = store.session { await store.refreshContinuously(session) }
         }
@@ -231,8 +232,8 @@ private struct TeamPage: View {
 
 private struct LoginView: View {
     var store: AppStore
-    @AppStorage("matrixAddress") private var matrix = ""
-    @AppStorage("controllerAddress") private var controller = ""
+    @State private var matrix = UserDefaults.standard.string(forKey:"matrixAddress") ?? ""
+    @State private var controller = UserDefaults.standard.string(forKey:"controllerAddress") ?? ""
     @State private var username = ""
     @State private var password = ""
 
@@ -243,35 +244,53 @@ private struct LoginView: View {
                     .foregroundStyle(Color.rgb(0x22252A)).background(Color.lime, in: RoundedRectangle(cornerRadius: 11))
                 Text("登录 AgentTeams").font(.heading)
                 Text("连接你的工作区").foregroundStyle(Color.muted)
-                address("Matrix 地址", $matrix)
-                address("Controller 地址", $controller)
+                address("Matrix 地址", $matrix, .matrix)
+                address("Controller 地址", $controller, .controller)
                 Text("账号").font(.section).padding(.top, 6)
                 TextField("用户名或完整 Matrix ID", text: $username).textContentType(.username).addressInput()
                     .padding(.horizontal, 11).frame(minHeight: 44).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
                 SecureField("密码", text: $password).textContentType(.password)
                     .padding(.horizontal, 11).frame(minHeight: 44).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
+                issue(.credentials)
                 if let error = store.error { ErrorBanner(text: error) }
                 HStack {
                     Spacer()
                     if store.authenticating { ProgressView() }
                     Button("登录") {
-                        Task { if await store.login(matrix: matrix, controller: controller, username: username, password: password) { password = "" } }
+                        Task {
+                            if await store.login(matrix:matrix,controller:controller,username:username,password:password) {
+                                UserDefaults.standard.set(store.session?.matrix.base.absoluteString,forKey:"matrixAddress")
+                                UserDefaults.standard.set(store.session?.controller.base.absoluteString,forKey:"controllerAddress")
+                                password = ""
+                            }
+                        }
                     }.buttonStyle(ActionStyle())
                         .disabled(store.authenticating || (try? ServerAddress(matrix)) == nil || (try? ServerAddress(controller)) == nil ||
                                   username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
                 }
             }.textFieldStyle(.plain).padding(24).frame(maxWidth: 480)
+                .disabled(store.authenticating)
+                .onChange(of:matrix) { store.loginIssue = nil }
+                .onChange(of:controller) { store.loginIssue = nil }
+                .onChange(of:username) { store.loginIssue = nil }
+                .onChange(of:password) { store.loginIssue = nil }
         }.frame(maxWidth: .infinity).background(Color.surface)
     }
 
-    private func address(_ label: String, _ value: Binding<String>) -> some View {
+    @ViewBuilder private func issue(_ field: LoginIssue.Field) -> some View {
+        if let issue = store.loginIssue, issue.field == field {
+            Text(issue.message).font(.meta).foregroundStyle(.red)
+        }
+    }
+
+    private func address(_ label: String, _ value: Binding<String>, _ field: LoginIssue.Field) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(label).fontWeight(.medium)
             TextField("https://", text: value).addressInput().accessibilityLabel(label)
                 .padding(.horizontal, 11).frame(minHeight: 44).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
             if !value.wrappedValue.isEmpty, (try? ServerAddress(value.wrappedValue)) == nil {
-                Text("请输入有效的 HTTP 或 HTTPS 地址").font(.meta).foregroundStyle(.red)
-            }
+                Text("请输入有效的 HTTP 或 HTTPS 地址，检查主机名和端口。").font(.meta).foregroundStyle(.red)
+            } else { issue(field) }
         }
     }
 }
