@@ -286,7 +286,7 @@ import java.util.UUID
             if (!atEnd) TextButton(onClick = { follow = true; scope.launch { list.scrollToItem(0) } }, modifier = Modifier.align(Alignment.End)) { Text(if ((room?.unread ?: 0) > 0) "↓ 新消息" else "↓ 回到底部") }
             HorizontalDivider()
             if (reply != null || editing != null) Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (editing != null) "正在编辑" else "引用 · " + (timeline.find { it.id == reply }?.body ?: "原消息已撤回"),
+                Text(if (editing != null) "正在编辑" else "引用 · " + (timeline.find { it.id == reply }?.quotedBody ?: "原消息已撤回"),
                     Modifier.weight(1f), maxLines = 2)
                 Action("取消") { reply = null; if (editing != null) draft = ""; editing = null }
             }
@@ -517,9 +517,16 @@ import java.util.UUID
                     supportingContent = { Text(id) }, trailingContent = { Text(role) })
             }
             item { SectionTitle("关联任务") }
-            items(relatedTasks) { SummaryRow(it.title, it.stage.label) { contextOpen = false; model.openRoomTask(it.id) } }
+            items(relatedTasks) { task ->
+                val owner = task.assignee.removePrefix("@").substringBefore(':')
+                SummaryRow(task.title, "$owner · ${task.stage.label}", account = state.taskAvatar(task)) {
+                    contextOpen = false
+                    model.openRoomTask(task.id)
+                }
+            }
             item { SectionTitle("会话文件") }
-            items(visible.asReversed().filter { it.attachment != null }) { entry ->
+            val files = visible.flatMap { if (it.attachment != null) listOf(it) else it.relatedFiles }
+            items(files.asReversed()) { entry ->
                 SummaryRow(entry.content.text("filename") ?: entry.body, entry.sender, account = state.avatarKey(entry.sender)) {
                     contextOpen = false
                     locate(entry.id)
@@ -628,7 +635,7 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
                     color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
             message.replyId?.let { id ->
-                Text("↳ " + (room?.messages?.find { it.containsEvent(id) }?.body ?: "原消息已撤回或尚未加载"),
+                Text("↳ " + (room?.messages?.find { it.containsEvent(id) }?.quotedBody ?: "原消息已撤回或尚未加载"),
                     Modifier.clickable { locate(id) }, maxLines = 2, style = MaterialTheme.typography.bodySmall)
             }
             val link = remember(message.body) { taskLink(message.body) }
@@ -636,7 +643,7 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
             Box {
                 val shape = if (mine) RoundedCornerShape(11.dp, 0.dp, 11.dp, 11.dp) else RoundedCornerShape(0.dp, 11.dp, 11.dp, 11.dp)
                 val bg = if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer
-                if (message.blocks.isNotEmpty()) RunContent(message, state, model, link, linkedTask != null, runLabel, review)
+                if (message.blocks.isNotEmpty()) RunContent(message, state, model, link, linkedTask != null, runLabel, review) { menu = true }
                 else if (message.body.isNotBlank()) Box(Modifier.widthIn(max = 310.dp).background(bg, shape)
                     .combinedClickable(onLongClick = { menu = true }, onClick = { menu = true }).padding(horizontal = 9.dp, vertical = 6.dp)) {
                     if (message.body.contains(markdownToken) || hasTable(message.body)) MarkdownText(message.body, onMessage = { menu = true })

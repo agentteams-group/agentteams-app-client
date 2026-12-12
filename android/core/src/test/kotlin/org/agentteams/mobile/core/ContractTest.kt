@@ -36,6 +36,10 @@ class ContractTest {
         val other = task.copy(teamId = "other", executionRoomId = "!other:s")
         val body = "已受理。[查看任务](#workbench/tasks/qa/collaboration?room=%21exec%3As)"
         val link = assertNotNull(taskLink(body))
+        val receipt = ChatMessage("receipt", "@lead:s", 123, body, kotlinx.serialization.json.buildJsonObject {})
+        assertEquals("已受理。", receipt.quotedBody)
+        assertEquals("查看任务", receipt.copy(body = link.markdown).quotedBody)
+        assertEquals("保持原文", receipt.copy(body = "保持原文").quotedBody)
         assertEquals(task, link.resolve("!source:s", listOf(task, other)))
         assertNull(link.resolve("!wrong:s", listOf(task, other)))
         assertNull(link.resolve("!source:s", listOf(other)))

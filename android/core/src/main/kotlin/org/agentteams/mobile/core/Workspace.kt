@@ -106,6 +106,11 @@ fun taskLink(body: String): TaskLink? {
     } catch (_: IllegalArgumentException) { null }
 }
 
+val ChatMessage.quotedBody: String get() {
+    val link = taskLink(body) ?: return body
+    return body.replace(link.markdown, "").trim().ifEmpty { "查看任务" }
+}
+
 fun taskTopology(task: BoardTask, tasks: List<BoardTask>): List<List<BoardTask>> {
     val scope = tasks.filter { it.teamId == task.teamId && it.projectId == task.projectId }
     val indexed = scope.associateBy { it.taskId }

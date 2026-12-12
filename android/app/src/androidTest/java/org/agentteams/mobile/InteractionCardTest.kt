@@ -1,6 +1,8 @@
 package org.agentteams.mobile
 
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import org.agentteams.mobile.core.*
@@ -11,6 +13,15 @@ import org.junit.Test
 
 class InteractionCardTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun longPressOnRenderedMarkdownOpensMessageActionsOnce() {
+        var opened = 0
+        compose.setContent {
+            AppTheme { MarkdownText("**已受理**，正在执行", Modifier.testTag("run-text")) { opened++ } }
+        }
+        compose.onNodeWithTag("run-text").performTouchInput { longClick() }
+        compose.runOnIdle { assertEquals(1, opened) }
+    }
 
     @Test fun pendingDecisionExpiresWithoutFakingCompletionOrLosingStepExpansion() {
         val pending = mutableStateOf(listOf(PendingDecision("等待答复", null)))

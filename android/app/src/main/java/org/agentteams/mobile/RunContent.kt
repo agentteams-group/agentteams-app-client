@@ -33,7 +33,7 @@ import org.agentteams.mobile.core.*
     return (pending.firstOrNull { it.label != "等待回执" } ?: pending.firstOrNull())?.label
 }
 
-@Composable internal fun RunContent(message: ChatMessage, state: AppState, model: AppViewModel, link: TaskLink?, linked: Boolean, runLabel: String?, review: (String) -> Unit) {
+@Composable internal fun RunContent(message: ChatMessage, state: AppState, model: AppViewModel, link: TaskLink?, linked: Boolean, runLabel: String?, review: (String) -> Unit, onMessage: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val room = state.selectedRoom?.id
         val execution = room?.let { state.execution(it, message.sender) }
@@ -55,7 +55,7 @@ import org.agentteams.mobile.core.*
             when (type) {
                 "text" -> {
                     val text = data.text("text") ?: message.body
-                    MarkdownText(if (link == null) text else text.replace(link.markdown, if (linked) "" else "（任务已删除或暂不可访问）"))
+                    MarkdownText(if (link == null) text else text.replace(link.markdown, if (linked) "" else "（任务已删除或暂不可访问）"), onMessage = onMessage)
                 }
                 "confirmation" -> {
                     val chat = state.matrix.rooms[room]
