@@ -42,7 +42,7 @@ internal fun AppState.avatarKey(user: String?): AvatarKey? {
     val account = session ?: return null
     if (user == null) return null
     val agent = assistants.find { it.matrixUserID == user }
-    if (agent != null) return AvatarKey("agent", agent.name)
+    if (agent != null) return agent.name.takeUnless { it.isBlank() || it == "." || it == ".." }?.let { AvatarKey("agent", it) }
     if (user.substringAfter(':') != account.userId.substringAfter(':')) return null
     val name = if (user == account.userId && profile != null) profile.name else user.removePrefix("@").substringBefore(':')
     return if (name.isBlank() || name == "." || name == "..") null else AvatarKey("human", name)

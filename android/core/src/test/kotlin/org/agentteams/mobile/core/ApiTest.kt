@@ -50,6 +50,33 @@ class ApiTest {
         assertNull(fallback.getHeader("Authorization"))
     }
 
+    @Test fun deletionRequiresFreshRoomRightsAndArchivedState() = runBlocking {
+        val s = session()
+        for (state in listOf("""{"is_task_room":true,"archived":true}""",
+            """{"is_task_room":true,"can_delete":true}""", """{"archived":true,"can_delete":true}""")) {
+            enqueue(state)
+            assertFailsWith<IllegalStateException> { api.deleteArchived(s, "!room:s") }
+            assertEquals("GET", server.takeRequest().method)
+        }
+        enqueue("""{"is_task_room":true,"archived":true,"can_delete":true}""")
+        enqueue("{}", 409)
+        assertEquals(409, assertFailsWith<ApiException> { api.deleteArchived(s, "!room:s") }.status)
+        assertEquals("/controller/api/v1/task-rooms/!room:s/archive", server.takeRequest().path)
+        val deletion = server.takeRequest()
+        assertEquals("POST", deletion.method)
+        assertEquals("/controller/api/v1/task-rooms/!room:s/delete", deletion.path)
+        assertEquals("{}", deletion.body.readUtf8())
+    }
+
+    @Test fun archivedHistoryStartsWithoutCursorAndContinuesBackward() = runBlocking {
+        enqueue("""{"chunk":[],"end":"cursor"}""")
+        val result = api.messages(session(), "!room:s", null)
+        assertEquals("cursor", result.end)
+        val url = server.takeRequest().requestUrl!!
+        assertNull(url.queryParameter("from"))
+        assertEquals("b", url.queryParameter("dir"))
+    }
+
     @After fun close() { server.shutdown() }
 
     @Test fun loginCarriesHumanTokenToControllerAndDoesNotStorePassword() = runBlocking {
@@ -98,6 +125,14 @@ class ApiTest {
         val url = server.takeRequest().requestUrl!!
         assertEquals("team/a", url.queryParameter("team"))
         assertEquals("true", url.queryParameter("includeTasks"))
+    }
+
+    @Test fun reconnectUsesCursorWithoutWaitingForNewMessages() = runBlocking {
+        enqueue("""{"next_batch":"newer"}""")
+        assertEquals("newer", api.sync(session(), "previous", catchUp = true).next_batch)
+        val url = server.takeRequest().requestUrl!!
+        assertEquals("previous", url.queryParameter("since"))
+        assertEquals("0", url.queryParameter("timeout"))
     }
 
     @Test fun syncEncodesCursorWithoutLeakingToken() = runBlocking {

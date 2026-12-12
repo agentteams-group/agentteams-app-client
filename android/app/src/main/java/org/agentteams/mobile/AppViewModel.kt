@@ -23,11 +23,15 @@ data class AppState(
     val error: String? = null, val syncError: String? = null, val resourceErrors: List<String> = emptyList(),
     val selectedRoom: RoomDestination? = null, val selectedTask: String? = null,
     val teams: List<Team> = emptyList(), val archivedRooms: List<ArchivedRoom> = emptyList(),
+    val archiveLoaded: Boolean = false, val deletedRooms: Set<String> = emptySet(),
     val attachments: Map<String, AttachmentDraft> = emptyMap(),
     val queues: Map<String, List<QueuedMessage>> = emptyMap(),
     val roomBeforeTask: RoomDestination? = null,
     val selectedTab: Int = 0, val taskHistory: List<String> = emptyList(),
 ) {
+    fun archived(room: String) = archivedRooms.any { it.room_id == room }
+    fun writable(room: String) = room !in deletedRooms && !archived(room) && matrix.rooms[room]?.encrypted == false
+
     fun execution(room: String, target: String): ChatExecution? {
         val user = session?.userId ?: return null
         val agents = assistants.map { it.matrixUserID }.toSet()
@@ -36,7 +40,7 @@ data class AppState(
     }
     val assistants: List<Assistant> get() = managers + workers
     val rooms: List<ChatRoom> get() = matrix.rooms.values.sortedByDescending { it.messages.lastOrNull()?.timestamp ?: 0 }
-    val approvals: List<Approval> get() = pendingApprovals(matrix, assistants, session?.userId.orEmpty(), submitted)
+    val approvals: List<Approval> get() = pendingApprovals(matrix, assistants, session?.userId.orEmpty(), submitted).filterNot { archived(it.roomId) }
     val assistantRooms: List<RoomDestination> get() {
         val platform = managers.mapNotNull { manager ->
             val id = matrix.directRooms[manager.matrixUserID]?.firstOrNull { it in matrix.rooms }
@@ -50,7 +54,7 @@ data class AppState(
         }
         return (platform + leaders).distinctBy { it.id }
     }
-    val questions: List<QuestionRequest> get() = rooms.flatMap { room ->
+    val questions: List<QuestionRequest> get() = rooms.filterNot { archived(it.id) }.flatMap { room ->
         room.messages.asReversed().filter { it.sender != session?.userId && assistants.any { assistant -> assistant.matrixUserID == it.sender } }
             .flatMap { QuestionRequest.parse(it, room.id) }.distinctBy { it.id }
             .filter { !it.expired() && it.id !in submitted && !it.resolved(room.messages) }
@@ -62,6 +66,12 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
     private val mutable = MutableStateFlow(AppState())
     val state: StateFlow<AppState> = mutable.asStateFlow()
     private val refreshLock = Mutex()
+    private val archiveLock = Mutex()
+    private data class ReturnTo(val matrix: String, val controller: String, val user: String,
+        val tab: Int, val room: RoomDestination?, val task: String?) {
+        fun matches(s: AccountSession) = s.matrix == matrix && s.controller == controller && s.userId == user
+    }
+    private var returnTo: ReturnTo? = null
 
     init {
         viewModelScope.launch {
@@ -111,7 +121,8 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
                     withContext(NonCancellable) { withTimeoutOrNull(3000) { runCatching { api.logout(session) } } }
                     throw error
                 }
-                mutable.value = AppState(session = session, loadingSession = false)
+                returnTo = returnTo?.takeIf { it.matches(session) }
+                mutable.value = AppState(session = session, loadingSession = false, selectedTab = returnTo?.tab ?: 0)
                 completed()
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -127,6 +138,7 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
         viewModelScope.launch {
             try {
                 vault.clear()
+                returnTo = null
                 mutable.value = AppState(loadingSession = false)
                 try {
                     try { s.dashboard?.let { api.dashboardLogout(s, it) } } finally { api.logout(s) }
@@ -142,18 +154,51 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
         }
     }
 
+    fun disconnected() {
+        mutable.update { it.copy(syncError = "网络连接中断，恢复后会自动同步") }
+    }
+
+    private fun restorePosition(s: AccountSession) {
+        val saved = returnTo?.takeIf { it.matches(s) } ?: return
+        val snapshot = mutable.value
+        if (snapshot.loading || snapshot.matrix.nextBatch == null || !current(s)) return
+        if (snapshot.profile == null) return
+        returnTo = null
+        if (snapshot.selectedRoom != null || snapshot.selectedTask != null || snapshot.selectedTab != saved.tab) return
+        val room = saved.room?.takeIf { it.id in snapshot.matrix.rooms || snapshot.archived(it.id) }
+        val task = saved.task?.takeIf { id -> snapshot.tasks.any { it.id == id } }
+        mutable.update { it.copy(selectedRoom = room, selectedTask = task) }
+    }
+
     suspend fun runForeground() {
         state.map { it.session }.distinctUntilChanged().collectLatest { s ->
             if (s != null) coroutineScope {
                 launch {
+                    var catchUp = true
                     while (isActive && current(s)) {
                         try {
-                            val response = api.sync(s, mutable.value.matrix.nextBatch)
+                            val response = api.sync(s, mutable.value.matrix.nextBatch, catchUp)
+                            catchUp = false
                             updateFor(s) { it.copy(matrix = it.matrix.apply(response), syncError = null) }
+                            restorePosition(s)
                         } catch (error: Exception) {
                             if (error is CancellationException) throw error
-                            updateFor(s) { it.copy(syncError = error.localizedMessage) }
-                            if ((error as? ApiException)?.status == 401) break
+                            if ((error as? ApiException)?.status == 401) {
+                                if (current(s) && !mutable.value.busy) {
+                                    val previous = mutable.value
+                                    returnTo = ReturnTo(s.matrix, s.controller, s.userId, previous.selectedTab,
+                                        previous.selectedRoom, previous.selectedTask)
+                                    updateFor(s) { it.copy(busy = true) }
+                                    withContext(NonCancellable) {
+                                        val cleared = runCatching { vault.clear() }.isSuccess
+                                        if (current(s)) mutable.value = AppState(loadingSession = false,
+                                            error = if (cleared) "登录已过期，请重新登录。" else "登录已过期，本地凭据清除失败。")
+                                    }
+                                    break
+                                }
+                            }
+                            catchUp = true
+                            updateFor(s) { it.copy(syncError = if (error is ApiException) error.localizedMessage else "网络连接中断，正在重试") }
                             delay(3000)
                         }
                     }
@@ -163,7 +208,7 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
                         if (snapshot.sending || snapshot.syncError != null || snapshot.session?.id != s.id) return@collect
                         for ((room, queue) in snapshot.queues) {
                             val first = queue.firstOrNull() ?: continue
-                            if (!first.failed && snapshot.matrix.rooms[room]?.finished(first.execution) == true) {
+                            if (snapshot.archiveLoaded && snapshot.writable(room) && !first.failed && snapshot.matrix.rooms[room]?.finished(first.execution) == true) {
                                 dispatchQueued(room, first)
                                 break
                             }
@@ -188,11 +233,13 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
             load("Manager") { api.managers(s) }?.let { value -> updateFor(s) { it.copy(managers = value) } }
             load("助手") { api.workers(s) }?.let { value -> updateFor(s) { it.copy(workers = value) } }
             load("我的团队") { api.teams(s) }?.let { value -> updateFor(s) { it.copy(teams = value) } }
+            load("归档房间") { loadArchived() }
             load("任务看板") { api.projects(s) }?.let { projects ->
                 val tasks = mutableListOf<BoardTask>()
                 val attention = mutableListOf<WorkItem>()
                 projects.forEach { project ->
-                    load("任务 ${project.title}") { api.workflow(s, project) }?.let { tasks += it.boardTasks }
+                    val workflow = load("任务 ${project.title}") { api.workflow(s, project) }
+                    tasks += workflow?.boardTasks ?: mutable.value.tasks.filter { it.teamId == project.team_id && it.projectId == project.project_id }
                     load("待办 ${project.title}") { api.attention(s, project) }?.let { items -> attention += items.filter { !it.resolved }.map { WorkItem(project, it) } }
                     if (!current(s)) return
                 }
@@ -209,10 +256,17 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
                         merged[key] = record.boardTask(project, merged[key])
                     }
                 }
-                updateFor(s) { it.copy(tasks = merged.values.sortedBy { task -> task.id }, attention = attention) }
+                updateFor(s) { state ->
+                    state.copy(tasks = merged.values.filterNot { it.executionRoomId in state.deletedRooms }.sortedBy { it.id },
+                        attention = attention.filterNot { it.item.room_id in state.deletedRooms })
+                }
             }
             updateFor(s) { it.copy(resourceErrors = errors) }
-        } finally { updateFor(s) { it.copy(loading = false) }; refreshLock.unlock() }
+        } finally {
+            updateFor(s) { it.copy(loading = false) }
+            refreshLock.unlock()
+        }
+        restorePosition(s)
     }
 
     private fun operation(block: suspend (AccountSession) -> Unit) {
@@ -245,8 +299,27 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
     suspend fun archiveStatus(room: String) = api.archiveStatus(activeSession(), room)
     suspend fun loadArchived() {
         val s = activeSession()
-        val rooms = api.archivedRooms(s)
-        updateFor(s) { it.copy(archivedRooms = rooms) }
+        archiveLock.lock()
+        try {
+            val rooms = api.archivedRooms(s)
+            updateFor(s) { state -> state.copy(archivedRooms = rooms.filterNot { it.room_id in state.deletedRooms }, archiveLoaded = true) }
+        } finally { archiveLock.unlock() }
+    }
+    suspend fun deleteArchived(id: String) {
+        val s = activeSession()
+        check(mutable.value.archivedRooms.any { it.room_id == id && it.can_delete })
+        api.deleteArchived(s, id)
+        updateFor(s) { state ->
+            state.copy(
+                deletedRooms = state.deletedRooms + id,
+                archivedRooms = state.archivedRooms.filterNot { it.room_id == id },
+                matrix = state.matrix.copy(rooms = state.matrix.rooms - id, invites = state.matrix.invites - id),
+                tasks = state.tasks.filterNot { it.executionRoomId == id },
+                attention = state.attention.filterNot { it.item.room_id == id },
+                attachments = state.attachments - id, queues = state.queues - id,
+            )
+        }
+        if (current(s)) refresh()
     }
     suspend fun setArchived(rooms: List<String>, archived: Boolean) {
         val s = activeSession()
@@ -338,6 +411,17 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
 
     suspend fun loadRoom(id: String) {
         val s = mutable.value.session ?: return
+        if (mutable.value.archived(id)) {
+            val history = api.messages(s, id, null)
+            updateFor(s) { state ->
+                if (!state.archived(id)) state else {
+                    val room = (state.matrix.rooms[id] ?: ChatRoom(id)).copy(previousBatch = history.end)
+                        .ingest(history.chunk.asReversed())
+                    state.copy(matrix = state.matrix.copy(rooms = state.matrix.rooms + (id to room)))
+                }
+            }
+            return
+        }
         val events = api.roomState(s, id)
         updateFor(s) { it.copy(matrix = it.matrix.copy(rooms = it.matrix.rooms + (id to (it.matrix.rooms[id] ?: ChatRoom(id)).ingest(events)))) }
     }
@@ -352,7 +436,7 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
     suspend fun send(room: String, text: String, target: String?, transactionId: String, extra: JsonObject = buildJsonObject {},
                      attachment: AttachmentDraft? = null): Boolean {
         val s = mutable.value.session ?: return false
-        if (mutable.value.sending || mutable.value.matrix.rooms[room]?.encrypted != false) return false
+        if (mutable.value.sending || !mutable.value.writable(room)) return false
         mutable.update { it.copy(sending = true) }
         try {
             val body = target?.let { "@${it.removePrefix("@").substringBefore(':')} $text" } ?: text
@@ -361,7 +445,8 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
             return current(s)
         } catch (error: Exception) {
             if (error is CancellationException) throw error
-            updateFor(s) { it.copy(error = error.localizedMessage) }; return false
+            if (error !is java.io.IOException || error is ApiException) updateFor(s) { it.copy(error = error.localizedMessage) }
+            return false
         } finally { updateFor(s) { it.copy(sending = false) } }
     }
     suspend fun answer(question: QuestionRequest, selected: Map<String, Set<String>>, custom: Map<String, String>, transactionId: String): Boolean {
@@ -374,12 +459,17 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
     }
     suspend fun answer(approval: Approval, approve: Boolean, transactionId: String): Boolean {
         val s = mutable.value.session ?: return false
+        if (mutable.value.approvals.none { it == approval }) {
+            updateFor(s) { it.copy(error = "请求已过期或已处理，请刷新房间。") }
+            return false
+        }
         if (approval.expired()) { updateFor(s) { it.copy(error = "这个审批请求已超时，请刷新房间。") }; return false }
         val sent = send(approval.roomId, approval.command(approve), approval.sender, transactionId, approval.answerContent(approve, s.userId))
         if (sent) updateFor(s) { it.copy(submitted = it.submitted + approval.id) }
         return sent
     }
     fun redact(room: String, event: String) = operation { s ->
+        require(mutable.value.writable(room))
         require(mutable.value.matrix.rooms[room]?.events?.get(event)?.sender == s.userId)
         api.redact(s, room, event, java.util.UUID.randomUUID().toString())
     }

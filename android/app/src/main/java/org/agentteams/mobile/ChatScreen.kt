@@ -17,6 +17,9 @@ import androidx.compose.material.icons.outlined.*
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import kotlinx.serialization.json.*
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.*
@@ -146,12 +149,8 @@ import java.util.UUID
             }
         } catch (error: Exception) { if (error is CancellationException) throw error; roomError = error.localizedMessage }
     }
-    LaunchedEffect(destination.id) { prepare() }
+    LaunchedEffect(destination.id, archived) { prepare() }
     LaunchedEffect(room?.id) { if (room == null && ready) { ready = false; roomError = "你已离开这个房间。" } }
-    LaunchedEffect(relatedTasks.isEmpty()) {
-        if (relatedTasks.isNotEmpty()) try { model.loadArchived() }
-        catch (failure: Exception) { if (failure is CancellationException) throw failure }
-    }
     LaunchedEffect(list) {
         snapshotFlow { list.isScrollInProgress to list.canScrollBackward }.collect { (scrolling, away) ->
             if (scrolling) follow = !away
@@ -165,7 +164,7 @@ import java.util.UUID
             locate(destination.eventId)
         } else if (ready && atEnd && thread == null && query == null && messages.isNotEmpty()) {
             list.scrollToItem(0)
-            model.markRead(destination.id)
+            if (!archived) model.markRead(destination.id)
         }
     }
     Scaffold(modifier = Modifier.imePadding(), topBar = {
@@ -173,7 +172,7 @@ import java.util.UUID
             IconButton(onClick = ::back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
             Avatar(destination.name, account = state.avatarKey(destination.target))
             Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                Text(destination.name, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                Text(destination.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(if (thread != null) "话题" else if (destination.target != null) "助手" else "协作房间 · ${members.size + 1} 位成员",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -257,10 +256,10 @@ import java.util.UUID
                     }
                 }
                 BasicTextField(draft, { draft = it; failed = false; transaction = UUID.randomUUID().toString() },
-                    Modifier.weight(1f).padding(vertical = 8.dp), maxLines = 6,
+                    Modifier.weight(1f).heightIn(min = 48.dp).semantics { contentDescription = "消息输入框" }, maxLines = 6,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                     decorationBox = { input ->
-                        Box {
+                        Box(Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.CenterStart) {
                             if (draft.isEmpty()) Text(if (canSteer) "补充当前任务…" else "写消息…", color = MaterialTheme.colorScheme.onSurfaceVariant)
                             input()
                         }
@@ -318,7 +317,7 @@ import java.util.UUID
                 ErrorBanner(error)
                 Row {
                     TextButton(onClick = { scope.launch { prepare() } }) { Text("重试") }
-                    if (!ready) TextButton(onClick = { model.join(destination.id) }, enabled = !state.busy) { Text("加入此房间") }
+                    if (!ready && !archived) TextButton(onClick = { model.join(destination.id) }, enabled = !state.busy) { Text("加入此房间") }
                 }
             }
             if (room?.encrypted == true) {
@@ -365,7 +364,18 @@ import java.util.UUID
         LazyColumn(contentPadding = PaddingValues(16.dp)) {
             item { ReminderPanel(destination.id, state, model) }
             item { SectionTitle("成员") }
-            items(members.entries.toList()) { Text("${it.value} · ${it.key}", Modifier.padding(vertical = 5.dp)) }
+            items(members.entries.toList()) { (id, displayName) ->
+                val agent = state.assistants.find { it.matrixUserID == id }
+                val role = when {
+                    agent == null -> "成员"
+                    agent in state.managers -> "Manager"
+                    state.teams.any { it.leaderName == agent.name } -> "Leader"
+                    else -> "Worker"
+                }
+                ListItem(leadingContent = { Avatar(displayName, true, state.avatarKey(id)) },
+                    headlineContent = { Text(agent?.name ?: displayName) },
+                    supportingContent = { Text(id) }, trailingContent = { Text(role) })
+            }
             item { SectionTitle("关联任务") }
             items(relatedTasks) { SummaryRow(it.title, it.stage.label) { contextOpen = false; model.openRoomTask(it.id) } }
             item { SectionTitle("会话文件") }
@@ -426,9 +436,12 @@ import java.util.UUID
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("复制") }, onClick = { clipboard.setText(AnnotatedString(message.body)); menu = false })
-                    val actions = mutableListOf("引用", "话题")
-                    if (mine && message.attachment == null) actions.add("编辑")
-                    if (mine) actions.add("撤回")
+                    val actions = mutableListOf("话题")
+                    if (room != null && state.writable(room.id)) {
+                        actions.add("引用")
+                        if (mine && message.attachment == null) actions.add("编辑")
+                        if (mine) actions.add("撤回")
+                    }
                     actions.forEach { label -> DropdownMenuItem(text = { Text(label) }, onClick = { menu = false; action(label) }) }
                 }
             }

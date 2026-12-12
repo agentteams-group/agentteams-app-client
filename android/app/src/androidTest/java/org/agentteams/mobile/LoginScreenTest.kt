@@ -1,6 +1,7 @@
 package org.agentteams.mobile
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import org.junit.Rule
@@ -10,6 +11,20 @@ import org.junit.Assert.assertNull
 
 class LoginScreenTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun compactActionsKeepTouchBoundsAndExposeTabSelection() {
+        compose.setContent {
+            AppTheme {
+                androidx.compose.foundation.layout.Column {
+                    Action("发送", primary = true) {}
+                    Tabs(listOf("任务看板", "产物"), 0) {}
+                }
+            }
+        }
+        compose.onNodeWithText("发送").assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        compose.onNodeWithText("任务看板").assertIsSelected()
+        compose.onNodeWithText("产物").assertIsNotSelected()
+    }
 
     @Test fun missingFieldsCannotSubmit() {
         compose.setContent { MaterialTheme { LoginScreen(false) { _, _, _, _, _ -> error("Must not submit empty login") } } }

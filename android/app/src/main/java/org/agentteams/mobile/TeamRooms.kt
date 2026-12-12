@@ -20,6 +20,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import org.agentteams.mobile.core.ArchivedRoom
+import org.agentteams.mobile.core.text
 import org.agentteams.mobile.core.AvatarKey
 import org.agentteams.mobile.core.Team
 
@@ -29,9 +31,24 @@ import org.agentteams.mobile.core.Team
     var query by rememberSaveable { mutableStateOf("") }
     var archiveOpen by rememberSaveable { mutableStateOf(false) }
     var archiveError by remember { mutableStateOf<String?>(null) }
+    var deletion by remember { mutableStateOf<ArchivedRoom?>(null) }
+    var result by remember { mutableStateOf<String?>(null) }
     var archiveBusy by remember { mutableStateOf(false) }
     var topology by remember { mutableStateOf<Team?>(null) }
     val scope = rememberCoroutineScope()
+    fun runArchive(action: suspend () -> String?) {
+        archiveBusy = true
+        archiveError = null
+        result = null
+        scope.launch {
+            try { result = action() }
+            catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                archiveError = failure.localizedMessage
+                model.refresh()
+            } finally { archiveBusy = false }
+        }
+    }
     val archiveIds = state.archivedRooms.map { it.room_id }.toSet()
     val assistantIds = (state.teams.map { it.leaderDMRoomID } + state.managers.map { it.roomID }).toSet()
     val rooms = state.rooms.filter { it.id !in archiveIds && it.id !in assistantIds }
@@ -41,7 +58,10 @@ import org.agentteams.mobile.core.Team
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(query, { query = it }, label = { Text("搜索团队或房间") }, modifier = Modifier.weight(1f), singleLine = true)
-            IconButton(onClick = { archiveOpen = true }) { Icon(Icons.Default.Archive, "已归档房间") }
+            IconButton(onClick = {
+                archiveOpen = true
+                runArchive { model.loadArchived(); null }
+            }) { Icon(Icons.Default.Archive, "已归档房间") }
         }
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 16.dp)) {
             if (rooms.isEmpty() && state.loading) item { LinearProgressIndicator() }
@@ -99,24 +119,44 @@ import org.agentteams.mobile.core.Team
         }, confirmButton = { TextButton(onClick = { topology = null }) { Text("完成") } })
     }
     if (archiveOpen) ModalBottomSheet(onDismissRequest = { if (!archiveBusy) archiveOpen = false }) {
+        val team = state.teams.find { it.name == selected }
+        val archived = state.archivedRooms.filter { room ->
+            team == null || team.matches(room.room_meta?.text("teamName")) || room.room_id in byTeam[team].orEmpty()
+        }
         LazyColumn(contentPadding = PaddingValues(16.dp)) {
-            item { SectionTitle("已归档房间") }
-            if (state.archivedRooms.isEmpty() && archiveError == null) item { Text("暂无已归档房间") }
+            item { SectionTitle(team?.let { "${it.title} · 已归档房间" } ?: "已归档房间") }
+            if (archiveBusy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            result?.let { item { Text(it) } }
+            if (!archiveBusy && archived.isEmpty() && archiveError == null) item { Text("暂无已归档房间") }
             archiveError?.let { item { ErrorBanner(it) } }
-            items(state.archivedRooms, key = { it.room_id }) { room ->
+            items(archived, key = { it.room_id }) { room ->
                 ListItem(headlineContent = { Text(room.name ?: room.room_id) },
                     modifier = Modifier.clickable(enabled = !archiveBusy) { archiveOpen = false; model.openRoom(room.room_id, room.name) },
                     trailingContent = {
-                        if (room.can_archive) TextButton(enabled = !archiveBusy, onClick = {
-                            archiveBusy = true; archiveError = null
-                            scope.launch {
-                                try { model.setArchived(listOf(room.room_id), archived = false) }
-                                catch (failure: Exception) { if (failure is CancellationException) throw failure; archiveError = failure.localizedMessage }
-                                finally { archiveBusy = false }
+                        Row {
+                            if (room.can_archive) Action("恢复", !archiveBusy) {
+                                runArchive { model.setArchived(listOf(room.room_id), false); "已恢复协作房间" }
                             }
-                        }) { Text("恢复") }
+                            if (room.can_delete) Action("删除", !archiveBusy, danger = true) { deletion = room }
+                        }
                     })
             }
         }
+    }
+    deletion?.let { room ->
+        val tasks = state.tasks.filter { it.executionRoomId == room.room_id }
+        AlertDialog(onDismissRequest = { deletion = null }, title = { Text("永久删除协作房间？") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(room.name ?: room.room_id)
+                    tasks.forEach { Text("· ${it.title}") }
+                    Text("所有成员的房间消息和关联任务文件将永久删除，无法恢复。请先将需要的文件保存到个人或团队文件区。")
+                }
+            }, confirmButton = {
+                Action("永久删除", danger = true) {
+                    deletion = null
+                    runArchive { model.deleteArchived(room.room_id); "已永久删除房间和关联任务文件" }
+                }
+            }, dismissButton = { Action("取消") { deletion = null } })
     }
 }

@@ -26,12 +26,39 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import org.agentteams.mobile.core.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import android.net.ConnectivityManager
+import android.net.Network
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 
 @Composable fun AppRoot(model: AppViewModel) {
     val state by model.state.collectAsStateWithLifecycle()
     val owner = LocalLifecycleOwner.current
-    LaunchedEffect(model, owner) { owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { model.runForeground() } }
+    val context = LocalContext.current
+    LaunchedEffect(model, owner) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val manager = requireNotNull(context.getSystemService(ConnectivityManager::class.java))
+            callbackFlow<Network?> {
+                val callback = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) { trySend(network) }
+                    override fun onLost(network: Network) { trySend(null) }
+                }
+                manager.registerDefaultNetworkCallback(callback)
+                trySend(manager.activeNetwork)
+                awaitClose { manager.unregisterNetworkCallback(callback) }
+            }.distinctUntilChanged().collectLatest { network ->
+                if (network != null) model.runForeground() else model.disconnected()
+            }
+        }
+    }
     AppTheme {
         Surface(Modifier.fillMaxSize()) {
             when {
@@ -118,7 +145,9 @@ import org.agentteams.mobile.core.*
                 }
             }
             IconButton(onClick = model::refresh, enabled = !state.loading) { Icon(Icons.Default.Refresh, "刷新") }
-            IconButton(onClick = { account = true }) { Icon(Icons.Outlined.AccountCircle, "账号与连接") }
+            IconButton(onClick = { account = true }, modifier = Modifier.semantics { contentDescription = "账号与连接" }) {
+                Avatar(state.profile?.name ?: "我", small = true, account = state.avatarKey(state.session?.userId))
+            }
         }
         state.syncError?.let { ErrorBanner("会话同步：$it") }
         ResourceErrors(state.resourceErrors)
@@ -141,7 +170,7 @@ import org.agentteams.mobile.core.*
             Row(Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
                 titles.forEachIndexed { index, title ->
                     Column(Modifier.weight(1f).background(if (tab == index) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
-                        .clickable { model.selectTab(index) }.heightIn(min = 51.dp).padding(5.dp),
+                        .selectable(tab == index, role = Role.Tab) { model.selectTab(index) }.heightIn(min = 51.dp).padding(5.dp),
                         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                         Icon(icons[index], null, Modifier.size(20.dp))
                         Text(title, style = MaterialTheme.typography.labelMedium)
@@ -158,8 +187,13 @@ import org.agentteams.mobile.core.*
     ModalBottomSheet(onDismissRequest = close) {
         Column(Modifier.padding(24.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("账号与连接", style = MaterialTheme.typography.titleLarge)
-            Text(state.profile?.name ?: "同步中")
-            Text(state.session?.userId.orEmpty())
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Avatar("我", account = state.avatarKey(state.session?.userId))
+                Column {
+                    Text(state.profile?.name ?: "同步中")
+                    Text(state.session?.userId.orEmpty(), style = MaterialTheme.typography.bodySmall)
+                }
+            }
             Text("Matrix", style = MaterialTheme.typography.labelLarge)
             Text(state.session?.matrix.orEmpty())
             Text("Controller", style = MaterialTheme.typography.labelLarge)

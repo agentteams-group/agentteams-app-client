@@ -61,8 +61,8 @@ import java.security.MessageDigest
     @Serializable data class Trace(val task_id: String? = null, val trace: JsonObject, val observations: List<JsonObject> = emptyList())
 }
 
-@Serializable data class ArchiveStatus(val archived: Boolean = false, val is_task_room: Boolean = false, val can_archive: Boolean = false)
-@Serializable data class ArchivedRoom(val room_id: String, val name: String? = null, val can_archive: Boolean = false, val room_meta: JsonObject? = null)
+@Serializable data class ArchiveStatus(val archived: Boolean = false, val is_task_room: Boolean = false, val can_archive: Boolean = false, val can_delete: Boolean = false)
+@Serializable data class ArchivedRoom(val room_id: String, val name: String? = null, val can_archive: Boolean = false, val room_meta: JsonObject? = null, val can_delete: Boolean = false)
 @Serializable data class ArchivedRooms(val rooms: List<ArchivedRoom> = emptyList())
 @Serializable data class WorkspaceFile(val name: String, val type: String = "file", val size: Long? = null) {
     val isDirectory: Boolean get() = type == "directory"
@@ -118,6 +118,7 @@ suspend fun ApiClient.taskTraces(s: AccountSession, task: BoardTask): TaskTraceB
     return json.decodeFromString(controller(s, path, if (main) task.scope else task.scope + ("related" to "true")))
 }
 suspend fun ApiClient.cancelTask(s: AccountSession, task: BoardTask, reason: String) {
+    require(reason.isNotBlank() && task.canCancel) { "请填写取消原因并确认任务尚未结束" }
     val path = if (task.kind == "main") listOf("tasks", task.taskId, "cancel") else listOf("projects", task.projectId, "tasks", task.taskId, "cancel")
     controller(s, path, task.scope, "POST", buildJsonObject { put("reason", reason) })
 }
@@ -125,6 +126,11 @@ suspend fun ApiClient.archiveStatus(s: AccountSession, room: String): ArchiveSta
     json.decodeFromString(controller(s, listOf("task-rooms", room, "archive")))
 suspend fun ApiClient.archivedRooms(s: AccountSession): List<ArchivedRoom> =
     json.decodeFromString<ArchivedRooms>(controller(s, listOf("task-rooms", "archived"))).rooms
+suspend fun ApiClient.deleteArchived(s: AccountSession, room: String) {
+    val status = archiveStatus(s, room)
+    check(status.is_task_room && status.archived && status.can_delete) { "房间状态或权限已变化，无法删除" }
+    controller(s, listOf("task-rooms", room, "delete"), method = "POST", body = buildJsonObject {})
+}
 suspend fun ApiClient.setArchived(s: AccountSession, room: String, archived: Boolean) {
     controller(s, listOf("task-rooms", room, if (archived) "archive" else "unarchive"), method = "POST", body = buildJsonObject {})
 }

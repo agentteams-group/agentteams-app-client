@@ -1,6 +1,7 @@
 package org.agentteams.mobile
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
@@ -81,7 +82,7 @@ private val type = Typography(
 @Composable internal fun Tabs(names: List<String>, selected: Int, select: (Int) -> Unit) {
     Row(Modifier.horizontalScroll(rememberScrollState())) {
         names.forEachIndexed { index, name ->
-            Column(Modifier.clickable(role = Role.Tab) { select(index) }.widthIn(min = 48.dp),
+            Column(Modifier.selectable(index == selected, role = Role.Tab) { select(index) }.widthIn(min = 48.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(Modifier.heightIn(min = 46.dp).padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
                     Text(name, style = if (index == selected) label else compact,

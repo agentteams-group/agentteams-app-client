@@ -99,15 +99,19 @@ class ApiClient {
         json.decodeFromString(controller(s, listOf("projects", project.project_id, "workflow"), project.scope + ("includeTasks" to "true")))
     suspend fun attention(s: AccountSession, project: Project): List<AttentionItem> =
         json.decodeFromString<AttentionResponse>(controller(s, listOf("projects", project.project_id, "attention"), project.scope)).items
-    suspend fun sync(s: AccountSession, since: String?): SyncResponse {
-        val query = mutableMapOf("timeout" to if (since == null) "0" else "30000",
+    suspend fun sync(s: AccountSession, since: String?, catchUp: Boolean = false): SyncResponse {
+        val query = mutableMapOf("timeout" to if (since == null || catchUp) "0" else "30000",
             "filter" to """{"room":{"timeline":{"limit":50},"state":{"lazy_load_members":true}},"presence":{"types":[]}}""")
         since?.let { query["since"] = it }
         return json.decodeFromString(matrix(s, listOf("sync"), query = query))
     }
     suspend fun roomState(s: AccountSession, room: String): List<MatrixEvent> = json.decodeFromString(matrix(s, listOf("rooms", room, "state")))
-    suspend fun messages(s: AccountSession, room: String, from: String): MessagePage =
-        json.decodeFromString(matrix(s, listOf("rooms", room, "messages"), query = mapOf("dir" to "b", "limit" to "50", "from" to from)))
+    suspend fun messages(s: AccountSession, room: String, from: String?): MessagePage =
+        json.decodeFromString(matrix(s, listOf("rooms", room, "messages"), query = buildMap {
+            put("dir", "b")
+            put("limit", "50")
+            if (from != null) put("from", from)
+        }))
     suspend fun join(s: AccountSession, room: String) { matrix(s, listOf("join", room), "POST", body = buildJsonObject {}) }
     suspend fun rejectInvite(s: AccountSession, room: String) { matrix(s, listOf("rooms", room, "leave"), "POST", body = buildJsonObject {}) }
     suspend fun createDirectRoom(s: AccountSession, user: String): String {

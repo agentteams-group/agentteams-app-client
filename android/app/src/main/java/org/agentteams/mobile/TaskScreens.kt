@@ -236,6 +236,7 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
             perform { model.cancelTask(task, reason.trim()); reason = "" }
         }) { Text("确认取消") } }, dismissButton = { TextButton(onClick = { cancel = false }) { Text("关闭") } })
     if (archive) AlertDialog(onDismissRequest = { archive = false }, title = { Text(if (archived) "恢复归档房间？" else "归档协作房间？") },
+        text = { Text(if (archived) "恢复后成员可以继续协作。" else "归档后所有成员停止同步这些房间，仍可查看历史和产物。") },
         confirmButton = { TextButton(onClick = {
             archive = false
             perform {
