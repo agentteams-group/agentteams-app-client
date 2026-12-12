@@ -130,6 +130,25 @@ class InteractionCardTest {
         compose.onNodeWithText("已取消").assertExists()
     }
 
+    @Test fun approvedToolShowsPromptAndScopeWithoutReopeningTheDecision() {
+        val request = Approval("room", "event", "@bot:s", "codex", "0", "context", "mcp",
+            """{"serverName":"github"}""", 1, true, "Allow this tool?")
+        compose.setContent {
+            AppTheme {
+                ApprovalCard(request, false, requestStatus("approved", 1, true, true)) { _, _ -> error("settled") }
+            }
+        }
+        compose.onNodeWithText("Allow this tool?").assertExists()
+        compose.onNodeWithText("github").assertExists()
+        compose.onNodeWithText("已允许").assertExists()
+        compose.onNodeWithText("允许本次").assertDoesNotExist()
+        compose.onNodeWithText("拒绝").assertDoesNotExist()
+        compose.onNodeWithText("查看工具参数").performClick()
+        compose.onNodeWithText(request.parameters).assertExists()
+        compose.onNodeWithText("收起参数").performClick()
+        compose.onNodeWithText(request.parameters).assertDoesNotExist()
+    }
+
     @Test fun rejectionWaitsForRuntimeReceipt() {
         val approval = Approval("room", "event", "@bot:s", "codex", "r", "context", "read", "", null, true)
         var sent by mutableStateOf(false)

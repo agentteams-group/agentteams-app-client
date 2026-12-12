@@ -6,6 +6,20 @@ import kotlin.test.*
 
 class HITLTest {
     private fun message(content: String, sender: String = "@worker:s") = ChatMessage("request", sender, 1, "Human input", json.parseToJsonElement(content).jsonObject)
+    @Test fun onlyExactStructuredCodexEnvelopeUsesCardInsteadOfFallbackCommands() {
+        val request = message("""{"org.agentteams.approval":{"version":1,"runtime":"codex","request_id":"0",
+            "context_id":"session:turn","status":"pending","tool_name":"mcp","reply_format":"com.agentteams.answer"}}""")
+        val body = "Codex needs human input (0): Allow this tool?\nUse /approve 0, /reject 0, or /answer 0 text."
+        fun parse(value: String) = Approval.parse(request.copy(body = value), "room")!!
+        assertEquals("Allow this tool?", parse(body).prompt)
+        assertNull(parse(body + " more details").prompt)
+        assertNull(parse(body.replace("/reject 0", "/reject 1")).prompt)
+        val approval = parse(body).copy(parameters = """{"serverName":"github","_meta":{"tool_params":{"owner":"team","repo":"app","issue_number":12}}}""")
+        assertEquals("github · team/app #12", approval.scopeLabel)
+        assertEquals("/work", approval.copy(parameters = """{"cwd":"/work"}""").scopeLabel)
+        assertNull(approval.copy(parameters = "plain").scopeLabel)
+    }
+
     @Test fun pendingDecisionRequiresCurrentRunAndResolvesOnlyOnMatchingReceipts() {
         val run = ChatExecution("input", "@worker:s", "running", startedAt = 10)
         val ask = message("""{"org.agentteams.run":{"version":"1","blocks":[{"type":"confirmation",
@@ -47,6 +61,15 @@ class HITLTest {
         assertEquals("approved", approval.receipt(listOf(accepted)))
         val answer = ChatMessage("answered", "@me:s", 2, "", approval.answerContent(false, "@me:s"))
         assertTrue(approval.sentBy("@me:s", listOf(answer)))
+        fun relation(type: String) = buildJsonObject { put("rel_type", type); put("event_id", approval.eventId) }
+        val reference = answer.copy(relation = relation("m.reference"))
+        assertTrue(approval.sentBy("@me:s", listOf(reference)))
+        assertFalse(approval.sentBy("@me:s", listOf(answer.copy(relation = relation("m.thread")))))
+        assertFalse(approval.sentBy("@me:s", listOf(reference.copy(relation = buildJsonObject {
+            put("rel_type", "m.reference"); put("event_id", approval.eventId)
+            putJsonObject("m.in_reply_to") { put("event_id", "other") }
+        }))))
+        assertFalse(approval.copy(contextId = "another").sentBy("@me:s", listOf(reference)))
         assertFalse(approval.copy(contextId = "elsewhere").sentBy("@me:s", listOf(answer)))
         assertFalse(approval.sentBy("@me:elsewhere", listOf(answer)))
     }
@@ -79,6 +102,10 @@ class HITLTest {
         val answer = assertNotNull(request.response(emptyMap(), mapOf("0" to "yes"), "@human:s"))
         val own = ChatMessage("answer", "@human:s", 2, answer.first, answer.second)
         assertTrue(request.sentBy("@human:s", listOf(own)))
+        val reference = own.copy(relation = buildJsonObject { put("rel_type", "m.reference"); put("event_id", input.id) })
+        assertTrue(request.sentBy("@human:s", listOf(reference)))
+        assertFalse(request.copy(eventId = "other").sentBy("@human:s", listOf(reference)))
+        assertFalse(request.resolved(listOf(reference)))
         assertFalse(request.sentBy("@human:s", listOf(own.copy(sender = "@human:other"))))
         assertFalse(request.resolved(listOf(own)))
     }

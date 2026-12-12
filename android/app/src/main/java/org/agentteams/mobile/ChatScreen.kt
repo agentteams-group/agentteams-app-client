@@ -689,13 +689,15 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
                 Text("↳ " + (room?.messages?.find { it.containsEvent(id) }?.quotedBody ?: "原消息已撤回或尚未加载"),
                     Modifier.clickable { locate(id) }, maxLines = 2, style = MaterialTheme.typography.bodySmall)
             }
+            val request = if (room != null && state.assistants.any { it.matrixUserID == message.sender })
+                Approval.parse(message, room.id) else null
             val link = remember(message.body) { taskLink(message.body) }
             val linkedTask = if (room != null) link?.resolve(room.id, state.tasks) else null
             Box {
                 val shape = if (mine) RoundedCornerShape(11.dp, 0.dp, 11.dp, 11.dp) else RoundedCornerShape(0.dp, 11.dp, 11.dp, 11.dp)
                 val bg = if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer
                 if (message.blocks.isNotEmpty()) RunContent(message, state, model, link, linkedTask != null, runLabel, review) { menu = true }
-                else if (message.body.isNotBlank()) Box(Modifier.widthIn(max = 310.dp).background(bg, shape)
+                else if (request?.prompt == null && message.body.isNotBlank()) Box(Modifier.widthIn(max = 310.dp).background(bg, shape)
                     .combinedClickable(onLongClick = { menu = true }, onClick = { menu = true }).padding(horizontal = 9.dp, vertical = 6.dp)) {
                     if (message.body.contains(markdownToken) || hasTable(message.body)) MarkdownText(message.body, onMessage = { menu = true })
                     else Text(message.body)
@@ -732,14 +734,11 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
             for (delivery in message.relatedFiles) key(delivery.id) {
                 ChatAttachment(delivery, state, model)
             }
-            if (room != null && state.assistants.any { it.matrixUserID == message.sender }) {
-                val request = Approval.parse(message, room.id)
-                if (request != null) {
-                    val status = requestStatus(request.receipt(room.messages), request.expiresAt,
-                        request.id in state.submitted || request.sentBy(state.session?.userId.orEmpty(), room.messages),
-                        state.writable(room.id))
-                    ApprovalCard(request, state.sending, status) { approve, txn -> model.answer(request, approve, txn) }
-                }
+            if (request != null && room != null) {
+                val status = requestStatus(request.receipt(room.messages), request.expiresAt,
+                    request.id in state.submitted || request.sentBy(state.session?.userId.orEmpty(), room.messages),
+                    state.writable(room.id))
+                ApprovalCard(request, state.sending, status) { approve, txn -> model.answer(request, approve, txn) }
             }
         }
         if (mine) Avatar("我", true, state.avatarKey(message.sender))
@@ -907,26 +906,41 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun ApprovalCard(approval: Approval, sending: Boolean, status: String?, send: suspend (Boolean, String) -> Boolean) {
     var failed by rememberSaveable(approval.id) { mutableStateOf(false) }
     var submitting by remember(approval.id) { mutableStateOf(false) }
-    var choice by remember { mutableStateOf<Boolean?>(null) }
+    var choice by remember(approval.id) { mutableStateOf<Boolean?>(null) }
     val approveId = rememberSaveable(approval.id) { UUID.randomUUID().toString() }
     val rejectId = rememberSaveable(approval.id) { UUID.randomUUID().toString() }
     val scope = rememberCoroutineScope()
     OutlinedCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("工具审批 · ${approval.tool}", style = MaterialTheme.typography.labelMedium)
-            var details by rememberSaveable { mutableStateOf(false) }
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            var details by rememberSaveable(approval.id) { mutableStateOf(false) }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("工具审批 · ${approval.tool}", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+                if (submitting) Text("正在提交…")
+                else if (status != null) Text(status, style = MaterialTheme.typography.labelSmall)
+            }
             Text("${approval.sender} · ${approval.runtime}", style = MaterialTheme.typography.bodySmall)
-            if (approval.parameters.isNotEmpty()) Action(if (details) "收起参数" else "查看工具参数") { details = !details }
-            if (details) SelectionContainer { Text(approval.parameters, style = MaterialTheme.typography.bodySmall) }
+            approval.prompt?.let { Text(it) }
+            remember(approval.parameters) { approval.scopeLabel }?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             if (failed && status == null) ErrorBanner("审批未送达，请重试")
-            if (submitting) Text("正在提交…")
-            else if (status != null) Text(status, style = MaterialTheme.typography.labelSmall)
-            else Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Action("拒绝", !sending) { choice = false }
-                Action("允许本次", !sending, primary = true) { choice = true }
+            if (details) SelectionContainer {
+                Text(approval.parameters, Modifier.fillMaxWidth().heightIn(max = 180.dp)
+                    .verticalScroll(rememberScrollState()), style = MaterialTheme.typography.bodySmall)
+            }
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                maxItemsInEachRow = if (details) 1 else 2) {
+                if (approval.parameters.isNotEmpty()) Action(if (details) "收起参数" else "查看工具参数") { details = !details }
+                if (!submitting && status == null) {
+                    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                        Action("拒绝", !sending) { choice = false }
+                        Action("允许本次", !sending, primary = true) { choice = true }
+                    }
+                }
             }
         }
     }

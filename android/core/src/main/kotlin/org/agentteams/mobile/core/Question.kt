@@ -10,7 +10,7 @@ data class QuestionRequest(val requestId: String, val roomId: String, val eventI
     fun allows(user: String) = requestedOf.isNullOrBlank() || requestedOf == user
     fun sentBy(user: String, messages: List<ChatMessage>) = messages.any { other ->
         val answer = other.content.obj("com.agentteams.answer")
-        other.sender == user && other.replyId == eventId && answer?.text("confirmation_id") == requestId &&
+        other.sender == user && other.decisionTarget == eventId && answer?.text("confirmation_id") == requestId &&
             answer.text("agent_id") == sender && answer.text("kind") == "ask_user"
     }
     fun receipt(messages: List<ChatMessage>): String? = messages.asReversed().firstNotNullOfOrNull { message ->

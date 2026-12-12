@@ -7,7 +7,18 @@ data class Approval(
     val runtime: String, val requestId: String, val contextId: String,
     val tool: String, val parameters: String, val expiresAt: Long?,
     val structuredReply: Boolean = false,
+    val prompt: String? = null,
 ) {
+    val scopeLabel: String? get() {
+        val params = runCatching { json.parseToJsonElement(parameters) as? JsonObject }.getOrNull() ?: return null
+        val args = params.obj("_meta")?.obj("tool_params")
+        val repo = args?.text("repo")?.let { name ->
+            val path = listOfNotNull(args.text("owner"), name).joinToString("/")
+            val issue = (args["issue_number"] as? JsonPrimitive)?.longOrNull
+            if (issue == null) path else "$path #$issue"
+        }
+        return listOfNotNull(params.text("cwd"), params.text("serverName"), repo).joinToString(" · ").ifBlank { null }
+    }
     fun receipt(messages: List<ChatMessage>) = messages.asReversed().firstNotNullOfOrNull { other ->
         val data = other.content.obj("org.agentteams.approval")
         data?.text("status")?.takeIf {
@@ -18,7 +29,7 @@ data class Approval(
     }
     fun sentBy(user: String, messages: List<ChatMessage>) = messages.any { other ->
         val answer = other.content.obj("com.agentteams.answer")
-        other.sender == user && other.replyId == eventId && answer?.text("confirmation_id") == requestId &&
+        other.sender == user && other.decisionTarget == eventId && answer?.text("confirmation_id") == requestId &&
             (!structuredReply || (answer.text("kind") == "tool_approval" &&
                 answer.text("agent_id") == sender && answer.text("context_id") == contextId))
     }
@@ -53,9 +64,14 @@ data class Approval(
             if (!structured && runtime in listOf("hermes", "deepseek-harness", "openhuman", "codex") &&
                 !context.matches(Regex(if (runtime == "codex") "[A-Za-z0-9_.:-]+" else "[A-Za-z0-9_.-]+"))) return null
             val tool = data.text("tool_name")?.takeIf { it.isNotEmpty() } ?: return null
+            val prompt = if (structured && runtime == "codex") {
+                val prefix = "Codex needs human input ($request): "
+                val suffix = "\nUse /approve $request, /reject $request, or /answer $request text."
+                message.body.removeSurrounding(prefix, suffix).takeIf { it != message.body && it.isNotBlank() }
+            } else null
             return Approval(roomId, message.id, message.sender, runtime, request, context, tool,
                 data.text("parameters") ?: "", (data["expires_at"] as? JsonPrimitive)?.longOrNull,
-                data.text("reply_format") == "com.agentteams.answer")
+                structured, prompt)
         }
     }
 }

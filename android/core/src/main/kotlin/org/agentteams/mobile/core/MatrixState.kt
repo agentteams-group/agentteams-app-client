@@ -41,6 +41,8 @@ data class ChatMessage(val id: String, val sender: String, val timestamp: Long, 
     fun containsEvent(event: String) = event == id || event == revisionId || event in sourceIds
     val isReminder get() = content.obj("org.agentteams.assistant_reminder") != null
     val replyId get() = relation?.obj("m.in_reply_to")?.text("event_id")
+    internal val decisionTarget get() = replyId?.takeIf { it.isNotBlank() }
+        ?: relation?.takeIf { it.text("rel_type") == "m.reference" }?.text("event_id")?.takeIf { it.isNotBlank() }
     val attachmentTarget get() = when (relation?.text("rel_type")) {
         "com.agentteams.attachment", "org.agentteams.attachment" -> relation.text("event_id")
         else -> null
