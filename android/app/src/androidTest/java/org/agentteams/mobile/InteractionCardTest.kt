@@ -221,6 +221,57 @@ class InteractionCardTest {
         compose.onNodeWithText("工具调用 · tool6").assertIsDisplayed()
     }
 
+    @Test fun conflictingDeviceSubmissionsNeverIdentifyAnUnconfirmedWinner() {
+        val ask = QuestionRequest("q", "room", "event", "@bot:s", listOf(
+            HumanQuestion("scope", "开放范围", emptyList(), false)
+        ), null)
+        fun reply(id: String, text: String): ChatMessage {
+            val (body, extra) = ask.response(emptyMap(), mapOf("scope" to text), "@me:s")!!
+            return ChatMessage(id, "@me:s", 10, body, extra)
+        }
+        val receipt = ChatMessage("end", ask.sender, 30, "", json.parseToJsonElement(
+            """{"org.agentteams.run":{"version":"1","blocks":[{"type":"confirmation","confirmation_id":"q","status":"answered"}]}}"""
+        ).jsonObject)
+        var messages by mutableStateOf(listOf(reply("1", "本团队"), reply("retry", "本团队")))
+        compose.setContent {
+            AppTheme { RoomQuestion(ask, "@me:s", messages, false, false, true) { _, _, _ -> error("duplicate") } }
+        }
+        compose.onNodeWithText("本团队").assertIsDisplayed()
+        compose.runOnIdle { messages = messages + reply("2", "所有人") }
+        compose.onNodeWithText("已提交不同答复").assertIsDisplayed()
+        compose.onNodeWithText("已提交，等待运行时确认").assertIsDisplayed()
+        compose.runOnIdle { messages = messages + receipt }
+        compose.onNodeWithText("已提交不同答复，回执未指明采用哪一份").assertIsDisplayed()
+        compose.onNodeWithText("已答复").assertIsDisplayed()
+        compose.onNodeWithText("本团队").assertDoesNotExist()
+        compose.onNodeWithText("所有人").assertDoesNotExist()
+        compose.onNodeWithText("提交答复").assertDoesNotExist()
+    }
+
+    @Test fun revisedQuestionDoesNotCarryOverAnAnswerOrSelectionForTheSameOptionId() {
+        val original = QuestionRequest("q", "room", "event", "@bot:s", listOf(
+            HumanQuestion("scope", "开放范围", listOf(QuestionOption("a", "本团队")), false)
+        ), null)
+        var request by mutableStateOf(original)
+        compose.setContent {
+            AppTheme { QuestionCard(request, "@me:s", false, null) { _, _, _ -> true } }
+        }
+        compose.onNodeWithText("本团队").performClick()
+        compose.onNodeWithText("提交答复").assertIsEnabled()
+        compose.runOnIdle {
+            request = original.copy(questions = listOf(
+                HumanQuestion("scope", "新的范围", listOf(QuestionOption("a", "所有人")), false)))
+        }
+        compose.onNodeWithText("所有人").assertIsNotSelected()
+        compose.onNodeWithText("提交答复").assertIsNotEnabled()
+        compose.onNodeWithText("所有人").performClick()
+        compose.onNodeWithText("提交答复").performClick()
+        compose.onNodeWithText("已提交，等待运行时确认").assertExists()
+        compose.runOnIdle { request = original }
+        compose.onNodeWithText("本团队").assertIsNotSelected()
+        compose.onNodeWithText("所有人").assertDoesNotExist()
+    }
+
     @Test fun questionRetryKeepsTheTransactionAndOnlySendsCompleteResponses() {
         val request = QuestionRequest("question", "room", "event", "@bot:s", listOf(
             HumanQuestion("framework", "选择平台", listOf(QuestionOption("a", "Android"), QuestionOption("b", "iOS")), true),

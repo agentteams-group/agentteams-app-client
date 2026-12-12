@@ -12,13 +12,14 @@ data class QuestionRequest(val requestId: String, val roomId: String, val eventI
     fun initialChoices() = questions.mapNotNull { q ->
         q.options.firstOrNull { it.recommended }?.let { q.id to setOf(it.id) }
     }.toMap()
-    fun submission(user: String, messages: List<ChatMessage>): JsonObject? = messages.firstNotNullOfOrNull { other ->
-        if (other.sender != user || other.decisionTarget != eventId) return@firstNotNullOfOrNull null
+    fun submissions(user: String, messages: List<ChatMessage>) = messages.asSequence().mapNotNull { other ->
+        if (other.sender != user || other.decisionTarget != eventId) return@mapNotNull null
         other.content.obj("com.agentteams.answer")?.takeIf {
             it.text("confirmation_id") == requestId && it.text("agent_id") == sender && it.text("kind") == "ask_user"
         }
-    }
-    fun sentBy(user: String, messages: List<ChatMessage>) = submission(user, messages) != null
+    }.distinctBy { it["responses"] ?: it["answer"] }
+
+    fun sentBy(user: String, messages: List<ChatMessage>) = submissions(user, messages).any()
     fun receipt(messages: List<ChatMessage>): String? = messages.asReversed().firstNotNullOfOrNull { message ->
         if (message.sender != sender) null else message.blocks.firstNotNullOfOrNull { raw ->
             val block = raw.obj("payload") ?: raw
@@ -76,7 +77,10 @@ data class QuestionRequest(val requestId: String, val roomId: String, val eventI
                 }
                 if (questions.any { q -> q.options.map { it.id }.distinct().size != q.options.size }) return@mapNotNull null
                 if (questions.isEmpty() || questions.size != source.size || questions.map { it.id }.distinct().size != questions.size) return@mapNotNull null
-                QuestionRequest(request, roomId, message.id, message.sender, questions, (block["expires_at"] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0 }, block.text("requested_of"))
+                // Dashboard's default window starts at the original event, even after an edit or reconnect.
+                val deadline = (block["expires_at"] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0 }
+                    ?: (message.timestamp + 30 * 60_000L)
+                QuestionRequest(request, roomId, message.id, message.sender, questions, deadline, block.text("requested_of"))
             }
         }
     }

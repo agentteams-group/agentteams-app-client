@@ -5,7 +5,7 @@ import org.junit.Test
 import kotlin.test.*
 
 class HITLTest {
-    private fun message(content: String, sender: String = "@worker:s") = ChatMessage("request", sender, 1, "Human input", json.parseToJsonElement(content).jsonObject)
+    private fun message(content: String, sender: String = "@worker:s") = ChatMessage("request", sender, System.currentTimeMillis(), "Human input", json.parseToJsonElement(content).jsonObject)
     @Test fun onlyExactStructuredCodexEnvelopeUsesCardInsteadOfFallbackCommands() {
         val request = message("""{"org.agentteams.approval":{"version":1,"runtime":"codex","request_id":"0",
             "context_id":"session:turn","status":"pending","tool_name":"mcp","reply_format":"com.agentteams.answer"}}""")
@@ -87,11 +87,20 @@ class HITLTest {
         assertFalse(request.last().resolved(listOf(message("""{"org.agentteams.run":{"version":"1","blocks":[{"type":"confirmation","confirmation_id":"a","status":"cancelled"}]}}"""))))
     }
 
-    @Test fun questionWithNoDeadlineRemainsOpenAndRejectsBlankOptionIds() {
+    @Test fun questionFallsBackToOriginalTimestampAndRejectsBlankOptionIds() {
         val raw = """{"org.agentteams.run":{"version":"1","blocks":[{"type":"confirmation","confirmation_id":"c",
             "expires_at":0,"question":"选择范围","options":[{"id":"team","label":"本团队"}]}]}}"""
-        val request = QuestionRequest.parse(message(raw), "!r:s").single()
-        assertFalse(request.expired())
+        val original = message(raw)
+        val request = QuestionRequest.parse(original, "!r:s").single()
+        val deadline = original.timestamp + 30 * 60_000
+        assertEquals(deadline, request.expiresAt)
+        assertFalse(request.expired(deadline - 1))
+        assertTrue(request.expired(deadline))
+        val old = original.copy(timestamp = 10, revisionId = "later")
+        val expired = QuestionRequest.parse(old, "!r:s").single()
+        assertNull(expired.response(mapOf("0" to setOf("team")), emptyMap(), "@me:s"))
+        val explicit = message(raw.replace("expires_at\":0", "expires_at\":100"))
+        assertEquals(100L, QuestionRequest.parse(explicit, "!r:s").single().expiresAt)
         assertNotNull(request.response(mapOf("0" to setOf("team")), emptyMap(), "@me:s"))
         assertTrue(QuestionRequest.parse(message(raw.replace("team\"", " \"")), "!r:s").isEmpty())
     }
@@ -106,10 +115,16 @@ class HITLTest {
         val answer = request.response(request.initialChoices(),emptyMap(),"@me:s")!!
         val event = ChatMessage("other-device","@me:s",2,answer.first,answer.second,
             relation = buildJsonObject { put("rel_type","m.reference"); put("event_id",question.id) })
-        assertEquals("本团队", request.submission("@me:s", listOf(event))?.text("answer")?.substringAfter('\n'))
-        assertNull(request.submission("@me:elsewhere", listOf(event)))
-        assertNull(request.copy(sender = "@worker:other").submission("@me:s", listOf(event)))
-        assertNull(request.copy(requestId = "r").submission("@me:s", listOf(event)))
+        assertEquals("本团队", request.submissions("@me:s", listOf(event)).singleOrNull()?.text("answer")?.substringAfter('\n'))
+        assertNull(request.submissions("@me:elsewhere", listOf(event)).singleOrNull())
+        assertNull(request.copy(sender = "@worker:other").submissions("@me:s", listOf(event)).singleOrNull())
+        assertNull(request.copy(requestId = "r").submissions("@me:s", listOf(event)).singleOrNull())
+        val retry = event.copy(id = "retry")
+        val second = request.response(mapOf("0" to setOf("all")), emptyMap(), "@me:s")!!
+        val conflict = event.copy(id = "second", content = second.second)
+        assertEquals(1, request.submissions("@me:s", listOf(event, retry)).count())
+        assertEquals(2, request.submissions("@me:s", listOf(event, retry, conflict)).count())
+        assertTrue(request.sentBy("@me:s", listOf(event, conflict)))
         assertFalse(request.resolved(listOf(event)))
     }
 

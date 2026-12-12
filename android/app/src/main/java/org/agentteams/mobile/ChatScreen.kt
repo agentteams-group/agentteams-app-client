@@ -975,14 +975,14 @@ internal fun List<ReadMember>.readSummary(): String {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun QuestionCard(request: QuestionRequest, user: String, sending: Boolean, status: String?,
                                       submittedAnswer: String? = null,
-                                      send: suspend (Map<String, Set<String>>, Map<String, String>, String) -> Boolean) {
+                                      send: suspend (Map<String, Set<String>>, Map<String, String>, String) -> Boolean) = key(request) {
     val scope = rememberCoroutineScope()
-    var transaction by rememberSaveable(request.id) { mutableStateOf(UUID.randomUUID().toString()) }
-    var failed by rememberSaveable(request.id) { mutableStateOf(false) }
-    var submitting by remember(request.id) { mutableStateOf(false) }
-    var selected by rememberSaveable(request.id) { mutableStateOf(request.initialChoices()) }
-    var custom by rememberSaveable(request.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var sent by rememberSaveable(request.id) { mutableStateOf<String?>(null) }
+    var transaction by rememberSaveable { mutableStateOf(UUID.randomUUID().toString()) }
+    var failed by rememberSaveable { mutableStateOf(false) }
+    var submitting by remember { mutableStateOf(false) }
+    var selected by rememberSaveable { mutableStateOf(request.initialChoices()) }
+    var custom by rememberSaveable { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var sent by rememberSaveable { mutableStateOf<String?>(null) }
     val answer = (submittedAnswer ?: sent)?.removePrefix("【干预答复】")?.trim()
     val editable = status == null && answer == null && !sending && !submitting
     fun changed() {

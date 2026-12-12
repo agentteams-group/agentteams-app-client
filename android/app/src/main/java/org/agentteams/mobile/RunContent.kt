@@ -80,11 +80,8 @@ import org.agentteams.mobile.core.*
                     val question = QuestionRequest.parse(message, room.orEmpty()).firstOrNull { it.requestId == data.text("confirmation_id") }
                     if (chat != null && question != null && state.assistants.any { it.matrixUserID == message.sender }) {
                         key(question.id) {
-                            val submission = question.submission(user, chat.messages)
-                            val status = requestStatus(question.receipt(chat.messages), question.expiresAt,
-                                question.id in state.submitted || submission != null, state.writable(chat.id))
-                                ?: if (!question.allows(user)) "等待 ${question.requestedOf} 答复" else null
-                            QuestionCard(question, user, state.sending, status, submission?.text("answer")) { selected, custom, txn ->
+                            RoomQuestion(question, user, chat.messages, state.sending, question.id in state.submitted,
+                                state.writable(chat.id)) { selected, custom, txn ->
                                 model.answer(question, selected, custom, txn)
                             }
                         }
@@ -111,6 +108,22 @@ import org.agentteams.mobile.core.*
         }
         if (pending.isNotEmpty()) RunSteps(pending, active, runLabel, focusedCall)
     }
+}
+
+@Composable internal fun RoomQuestion(question: QuestionRequest, user: String, messages: List<ChatMessage>,
+                                     sending: Boolean, submitted: Boolean, writable: Boolean,
+                                     send: suspend (Map<String, Set<String>>, Map<String, String>, String) -> Boolean) {
+    val answers = question.submissions(user, messages).take(2).toList()
+    val receipt = question.receipt(messages)
+    val status = requestStatus(receipt, question.expiresAt, submitted || answers.isNotEmpty(), writable)
+        ?: if (!question.allows(user)) "等待 ${question.requestedOf} 答复" else null
+    // The receipt identifies the question but not which device's submission was accepted.
+    val text = when {
+        answers.size < 2 -> answers.firstOrNull()?.text("answer")
+        receipt == "answered" -> "已提交不同答复，回执未指明采用哪一份"
+        else -> "已提交不同答复"
+    }
+    QuestionCard(question, user, sending, status, text, send)
 }
 
 @Composable internal fun ReviewCard(data: JsonObject, event: String, revision: String, editable: Boolean, review: (String) -> Unit) {
