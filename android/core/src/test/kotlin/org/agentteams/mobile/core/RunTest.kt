@@ -205,6 +205,36 @@ class RunTest {
         assertEquals(2, visibleTimeline(listOf(root, step)).size)
     }
 
+    @Test fun qwenThinkingOnThePlaceholderThreadAndMainTimelineToolShareOneRow() {
+        val root = message("root") {
+            put("msgtype", "m.notice"); put("org.agentteams.run_id", "qwenpaw:abc")
+            put("org.agentteams.progress_only", true)
+        }.copy(body = "处理中...")
+        fun progress(id: String, type: String, thread: String? = null) = message(id) {
+            if (thread != null) putJsonObject("m.relates_to") { put("rel_type", "m.thread"); put("event_id", thread) }
+            putJsonObject("org.agentteams.run") {
+                put("run_id", root.runId)
+                putJsonArray("blocks") { addJsonObject { put("type", type) } }
+            }
+        }
+        val thought = progress("summary", "thinking", root.id)
+        val tool = progress("read", "tool_call")
+        val agents = setOf(root.sender)
+        val rows = visibleTimeline(listOf(root, thought, tool), agents)
+        assertEquals(listOf("thinking", "tool_call"), rows.single().blocks.map { it.text("type") })
+        for (id in listOf(root.id, thought.id, tool.id)) {
+            assertEquals(root.id, rows.topic(id).root)
+            assertTrue(rows.single().containsEvent(id))
+        }
+        val unrelated = progress("summary", "thinking", "other")
+        assertEquals(3, visibleTimeline(listOf(root, unrelated, tool), agents).size)
+        val interleaved = visibleTimeline(listOf(root, unrelated.copy(id = "external"), thought), agents)
+        assertEquals(listOf("root", "external", "summary"), interleaved.map { it.id })
+        assertEquals(3, visibleTimeline(listOf(root, thought, tool)).size)
+        val final = root.copy(body = "原文", editedAt = 9)
+        assertEquals(final, visibleTimeline(listOf(final, thought, tool), agents).first())
+    }
+
     @Test fun finalReplacesOnlyItsOwnPreview() {
         val preview = message("a") {
             putJsonObject("org.agentteams.run") { put("run_id", "r") }

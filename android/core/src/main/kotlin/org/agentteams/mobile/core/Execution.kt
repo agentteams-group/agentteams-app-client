@@ -221,11 +221,21 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
         val previous = steps.lastOrNull()
         val progress = message.runId != null && message.attachment == null && message.blocks.isNotEmpty() &&
             message.blocks.all { it.text("type") == "tool_call" || it.text("type") == "thinking" }
-        if (!progress || previous?.sender != message.sender || previous.runId != message.runId ||
-            previous.threadId != message.threadId ||
-            previous.content.obj("org.agentteams.run")?.text("supplement_event_id") !=
-            message.content.obj("org.agentteams.run")?.text("supplement_event_id")) flush()
-        if (progress) steps += message else display += message
+        if (!progress) {
+            flush()
+            display += message
+            continue
+        }
+        // QwenPaw threads thinking under its placeholder but posts tool calls in the room.
+        val root = display.lastOrNull()
+        val step = if (root != null && root.id == message.threadId && root.threadId == null &&
+            root.sender in agents && root.processMarker && root.runId?.startsWith("qwenpaw:") == true &&
+            root.answerKey() == message.answerKey().copy(thread = null) &&
+            (previous == null || previous.answerKey() == root.answerKey())) {
+            message.copy(id = root.id, relation = null, sourceIds = message.sourceIds + message.id)
+        } else message
+        if (previous != null && previous.answerKey() != step.answerKey()) flush()
+        steps += step
     }
     flush()
     if (folded.isNotEmpty()) display.forEachIndexed { index, item ->
