@@ -217,7 +217,7 @@ struct QueuedDraft: Identifiable {
     var sending: Set<String> = []
     var uploads: [String:Progress] = [:]
     var queues: [String:[QueuedDraft]] = [:]
-    var stopping: [String:[Execution]] = [:]
+    var stopping: [String:[(run:Execution,event:String)]] = [:]
     var failed: [String:String] = [:]
     var hydrating: Set<String> = []
     var hydrated: Set<String> = []
@@ -373,7 +373,12 @@ struct QueuedDraft: Identifiable {
 
     private func reconcileStops(_ id:String) {
         guard let requests = stopping[id],let room = matrix.rooms[id],gaps[id] == nil else { return }
-        let pending = requests.filter { run in
+        let pending = requests.filter { request in
+            let run = request.run
+            if run.group,feeds[id]?.groupAck(request.event,agent:run.agent,run:run.id)?.text("status") == "rejected" {
+                error = "\(room.members[run.agent] ?? run.agent) 未接受停止请求，请查看当前运行状态。"
+                return false
+            }
             guard let result = run.confirmation(in:room,user:user) else { return true }
             if result == "unavailable" { error = "运行已不可用，无法确认是否停止。" }
             return false
@@ -382,7 +387,7 @@ struct QueuedDraft: Identifiable {
     }
 
     func isStopping(_ run:Execution,in id:String) -> Bool {
-        stopping[id]?.contains(where:run.matches) == true
+        stopping[id]?.contains(where:{ run.matches($0.run) }) == true
     }
 
     func apply(_ sync: SyncResponse) {
@@ -751,7 +756,7 @@ struct QueuedDraft: Identifiable {
             guard session?.id == s.id else { return }
             sent = true
             if stop,let run {
-                stopping[id,default:[]].append(run)
+                stopping[id,default:[]].append((run,response.text("event_id")))
                 // Sync may have already delivered the Agent's acknowledgement during the PUT.
                 reconcileStops(id)
                 return

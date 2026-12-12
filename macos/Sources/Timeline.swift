@@ -505,7 +505,7 @@ struct Composer: View {
             }
             if busy && store.uploads[room.id] == nil { ProgressView(reading ? "读取附件…" : "发送中…").controlSize(.small) }
             if let pending = store.stopping[room.id] {
-                Text(pending.map { room.members[$0.agent] ?? $0.agent }.joined(separator:"、") + " · 停止中…").font(.caption)
+                Text(pending.map { room.members[$0.run.agent] ?? $0.run.agent }.joined(separator:"、") + " · 停止中…").font(.caption)
             }
             if let source = draft.quote ?? draft.edit {
                 HStack {

@@ -89,6 +89,22 @@ private final class StubMatrix: URLProtocol {
     await store.send(id,run:run,stop:true)
     precondition(StubMatrix.requests.count == before + 3)
     precondition(store.isStopping(run,in:id) && store.isStopping(runs[1],in:id))
+    func refusal(_ name:String,from:String = "@first:s",request:String = "$sent",turn:String = "same") throws -> MatrixEvent {
+        try sampleEvent(name,17,["version":.number(1),"request_event_id":.string(request),
+            "run_id":.string(turn),"status":.string("rejected")],from:from,type:"com.agentteams.group_control_ack")
+    }
+    room.ingestMac([try refusal("$wrong-sender",from:"@stranger:s"),try refusal("$wrong-key",request:"$old"),
+                    try refusal("$wrong-run",turn:"other"),try refusal("$withdrawn"),
+                    try sampleEvent("$removed",18,["redacts":.string("$withdrawn")],from:agent,type:"m.room.redaction")])
+    store.matrix.rooms[id] = room
+    store.rebuild(id)
+    precondition(store.isStopping(run,in:id) && store.isStopping(runs[1],in:id))
+    room.ingestMac([try refusal("$refusal",from:other)])
+    store.matrix.rooms[id] = room
+    store.rebuild(id)
+    precondition(store.isStopping(run,in:id) && !store.isStopping(runs[1],in:id))
+    precondition(store.error?.contains("助手乙") == true && store.queues[id]?.count == 1)
+    print("PASS · rejected stop restores only the exact Agent and request, stale and withdrawn receipts ignored")
     room.ingest([try event("$stopping","stopping"),try event("$end-b","stopped",from:other)])
     store.matrix.rooms[id] = room
     store.rebuild(id)

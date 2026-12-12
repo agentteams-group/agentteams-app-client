@@ -26,7 +26,7 @@ import ATCore
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:1160,height:780),styleMask:[.borderless],backing:.buffered,defer:false)
         window.contentView = view
         window.orderBack(nil)
-        for file in ["chat.png","chat-dark.png","decisions.png","chat-compact.png","attachment.png","report.png","assignment.png","board.png","graph.png","output.png","tree.png","file.png","images.png","inbox-jump.png","inbox.png","answered.png","team-avatars.png"] {
+        for file in ["chat.png","chat-dark.png","decisions.png","chat-compact.png","attachment.png","report.png","assignment.png","board.png","graph.png","output.png","tree.png","file.png","images.png","inbox-jump.png","inbox.png","answered.png","team-avatars.png","group-control.png"] {
             let dark = file == "chat-dark.png"
             if file == "attachment.png" {
                 store.drafts["!chat:s"] = Draft(file:Attachment(name:"知识库首页.png",bytes:Data(count:286400)),text:"请核对配图。")
@@ -178,6 +178,17 @@ import ATCore
                 store.openRoom("!support:s")
                 view.rootView = AnyView(RootView(store:store))
                 window.setContentSize(NSSize(width:1060,height:640))
+            }
+            if file == "group-control.png" {
+                let controls = #"""
+                {"next_batch":"controls","rooms":{"join":{"!support:s":{"timeline":{"events":[
+                  {"type":"com.agentteams.group_control","event_id":"$steer","sender":"@me:s","origin_server_ts":1770000520000,"content":{"version":1,"action":"steer","targets":[{"agent_id":"@reviewer:s","run_id":"check"}],"msgtype":"m.text","body":"请再核对一次权限设置。"}},
+                  {"type":"com.agentteams.group_control_ack","event_id":"$accepted","sender":"@reviewer:s","origin_server_ts":1770000521000,"content":{"version":1,"request_event_id":"$steer","run_id":"check","status":"accepted"}},
+                  {"type":"com.agentteams.group_control","event_id":"$late","sender":"@me:s","origin_server_ts":1770000540000,"content":{"version":1,"action":"steer","targets":[{"agent_id":"@reviewer:s","run_id":"check"}],"msgtype":"m.text","body":"也检查一下外部链接。"}},
+                  {"type":"com.agentteams.group_control_ack","event_id":"$rejected","sender":"@reviewer:s","origin_server_ts":1770000542000,"content":{"version":1,"request_event_id":"$late","run_id":"check","status":"rejected","reason":"run_ended"}}
+                ]}}}}}
+                """#
+                store.apply(try JSONDecoder().decode(SyncResponse.self,from:Data(controls.utf8)))
             }
             window.appearance = NSAppearance(named:dark ? .darkAqua : .aqua)
             try await Task.sleep(for:.milliseconds(450))

@@ -78,6 +78,14 @@ func checkReads() throws {
     precondition(readers("$steer").first?.read == true)
     room.ingest([try sampleEvent("$redact",8,["redacts":.string("$ok")],type:"m.room.redaction")])
     precondition(readers("$steer").isEmpty)
+    let rejected:Object = ["version":.number(1),"request_event_id":.string("$steer"),
+        "run_id":.string("run"),"status":.string("rejected"),"reason":.string("run_ended")]
+    room.ingestMac([try sampleEvent("$refused",9,rejected,type:"com.agentteams.group_control_ack")])
+    let status = RoomFeed(room,agents:["@agent:s"])
+    precondition(readers("$steer").isEmpty)
+    precondition(status.supplementStatus("$steer",in:room,agents:["@agent:s"]) == .ended)
+    precondition(status.supplementStatus("$steer",in:room,agents:[]) == nil)
+    precondition(status.supplementStatus("$reply",in:room,agents:["@agent:s"]) == nil)
     print("PASS · original audience, mention, edits, read positions, thread isolation and scoped run receipts")
     var chat = ChatRoom(id:rid)
     let reminder: Object = ["recipient":.string(me),"title":.string("工作简报")]

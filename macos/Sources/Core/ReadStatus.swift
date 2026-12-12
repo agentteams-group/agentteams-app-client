@@ -27,7 +27,7 @@ extension MatrixEvent {
                   let relation = content["m.relates_to"]?.object,relation.text("rel_type") == type else { return nil }
             return relation["event_id"]?.string
         case "com.agentteams.group_control_ack":
-            guard content.text("status") == "accepted",!content.text("run_id").isEmpty else { return nil }
+            guard ["accepted","rejected"].contains(content.text("status")),!content.text("run_id").isEmpty else { return nil }
             return content["request_event_id"]?.string
         default: return nil
         }
@@ -54,7 +54,27 @@ private extension ChatMessage {
     }
 }
 
+enum SupplementStatus:String {
+    case waiting = "补充待确认", accepted = "补充已接受", rejected = "补充未被接受", ended = "运行已结束，补充未被接受"
+}
+
 extension RoomFeed {
+    func groupAck(_ request:String,agent:String,run:String) -> Object? {
+        evidence[request]?.filter {
+            $0.type == "com.agentteams.group_control_ack" && $0.sender == agent && $0.content.text("run_id") == run
+        }.max(by:MatrixEvent.earlier)?.content
+    }
+
+    func supplementStatus(_ request:String,in room:ChatRoom,agents:Set<String>) -> SupplementStatus? {
+        guard let event = room.events[request],event.type == "com.agentteams.group_control",
+              event.content.text("action") == "steer",event.content["version"] == .number(1) else { return nil }
+        let targets = event.content.rows("targets")
+        guard targets.count == 1,let target = targets.first,agents.contains(target.text("agent_id")) else { return nil }
+        guard let ack = groupAck(request,agent:target.text("agent_id"),run:target.text("run_id")) else { return .waiting }
+        if ack.text("status") == "accepted" { return .accepted }
+        return ack.text("reason") == "run_ended" ? .ended : .rejected
+    }
+
     func readers(_ item: ChatMessage,in room: ChatRoom,positions: ReadPositions,agents: Set<String>,humans: Set<String>) -> [MessageReader] {
         // Edits have a new receipt target but retain the audience of the original.
         guard let original = room.events[item.id]?.content,
@@ -68,7 +88,7 @@ extension RoomFeed {
         for event in evidence[target] ?? [] {
             guard let sender = event.sender else { continue }
             if event.type == "com.agentteams.group_control_ack" {
-                guard room.events[item.id]?.type == "com.agentteams.group_control",
+                guard event.content.text("status") == "accepted",room.events[item.id]?.type == "com.agentteams.group_control",
                       original.rows("targets").contains(where:{
                           $0.text("agent_id") == sender && $0.text("run_id") == event.content.text("run_id")
                       }) else { continue }

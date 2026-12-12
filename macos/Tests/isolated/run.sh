@@ -27,7 +27,7 @@ curl -fs --retry 10 --retry-all-errors --retry-delay 1 --max-time 3 "$MAC_TEST_M
   exit 1
 }
 export MAC_TEST_CHECKS="$here/../output/macos/Checks"
-export MAC_TEST_DECISION="$here/Tests/isolated/decision.py"
+export MAC_TEST_HANDLERS="$here/Tests/isolated"
 export PYTHONPATH="$core/plugins/teamharness:$core/plugins/teamharness/mcp:$core/shared/lib"
 export PYTHONDONTWRITEBYTECODE=1
 cd "$core/agentteams-controller"

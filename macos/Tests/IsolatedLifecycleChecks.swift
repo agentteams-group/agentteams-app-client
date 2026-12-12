@@ -13,7 +13,8 @@ private struct CheckFailure: LocalizedError {
           [matrix,controller].allSatisfy({ $0.wholeMatch(of:#/http:\/\/127\.0\.0\.1:[0-9]+/#) != nil }),
           let room = input["room"],room.hasSuffix(":mac-lifecycle.invalid"),
           let decline = input["decline"],decline.hasSuffix(":mac-lifecycle.invalid"),
-          let password = input["password"],let token = input["fixtureToken"] else { throw APIError.invalidResponse }
+          let password = input["password"],let token = input["fixtureToken"],let peerToken = input["peerToken"]
+    else { throw APIError.invalidResponse }
     let api = APIClient()
     func login(_ name:String) async throws -> AccountSession {
         let session = try await api.macLogin(matrix:ServerAddress(matrix),controller:ServerAddress(controller),user:name,password:password)
@@ -59,6 +60,9 @@ private struct CheckFailure: LocalizedError {
                                  userID:"@fixture:mac-lifecycle.invalid")
     let second = try await workspace(login("bob"))
     try await checkDecisionSync(api,fixture:fixture,first:member,second:second)
+    let peer = AccountSession(matrix:alice.matrix,controller:alice.controller,accessToken:peerToken,
+                              userID:"@peer:mac-lifecycle.invalid")
+    try await checkGroupSync(api,fixture:fixture,peer:peer,store:member)
     let path = ["task-rooms",room,"archive"]
     let rights = try await api.controllerJSON(alice,path), other = try await api.controllerJSON(bob,path)
     guard RoomOperation.archive.allowed(rights,room:room,records:[]),
@@ -201,20 +205,7 @@ private struct CheckFailure: LocalizedError {
         else { throw CheckFailure("receipt or reply history on second device") }
     }
     print("PASS · scripted owner receipts settle both cards on both devices with original answers")
-    func harness(_ events:[String:String]) throws {
-        guard let script = ProcessInfo.processInfo.environment["MAC_TEST_DECISION"] else { throw APIError.invalidResponse }
-        let process = Process(),pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath:"/usr/bin/env")
-        process.arguments = ["python3",script]
-        process.standardInput = pipe
-        try process.run()
-        try pipe.fileHandleForWriting.write(contentsOf:JSONEncoder().encode(events.merging([
-            "room":room,"token":fixture.accessToken]) { _,value in value }))
-        try pipe.fileHandleForWriting.close()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { throw CheckFailure("TeamHarness handler") }
-    }
-    try harness([:])
+    try handler("decision",["room":room,"token":fixture.accessToken])
     try await sync(first,a)
     guard let entry = first.inbox(room).first(where:\.pending),case .question(let request) = entry.decision,
           let response = request.response(selected:["decision":["test"]],custom:[:],actor:a.userID),
@@ -223,7 +214,7 @@ private struct CheckFailure: LocalizedError {
     let decision = Decision.question(request)
     await first.submit(decision,source:entry.message,sessionID:a.id,body:response.0,data:response.1)
     guard let event = first.submitted[decision.key]?.event else { throw CheckFailure("attention submit") }
-    try harness(["answer":event,"tool":rejection.id])
+    try handler("decision",["room":room,"token":fixture.accessToken,"answer":event,"tool":rejection.id])
     for (store,account) in [(first,a),(second,b)] {
         try await sync(store,account)
         guard store.status(decision,source:entry.message) == .answered,
@@ -248,4 +239,87 @@ private struct CheckFailure: LocalizedError {
           let positions = sender.receipts[room],timeline.readers(reply,in:chat,positions:positions,
               agents:[],humans:[]).first?.read == true else { throw CheckFailure("thread read marker or public receipt") }
     print("PASS · thread marker on another device and receipt seen by the original sender")
+}
+
+private func handler(_ name:String,_ arguments:[String:String]) throws {
+    guard let directory = ProcessInfo.processInfo.environment["MAC_TEST_HANDLERS"] else { throw APIError.invalidResponse }
+    let process = Process(),pipe = Pipe()
+    process.executableURL = URL(fileURLWithPath:"/usr/bin/env")
+    process.arguments = ["python3","\(directory)/\(name).py"]
+    process.standardInput = pipe
+    try process.run()
+    try pipe.fileHandleForWriting.write(contentsOf:JSONEncoder().encode(arguments))
+    try pipe.fileHandleForWriting.close()
+    process.waitUntilExit()
+    guard process.terminationStatus == 0 else { throw CheckFailure("\(name) handler") }
+}
+
+@MainActor private func checkGroupSync(_ api:APIClient,fixture:AccountSession,peer:AccountSession,store:Workspace) async throws {
+    guard let user = store.session else { throw APIError.invalidResponse }
+    let id = try await api.matrixJSON(fixture,["createRoom"],method:"POST",body:[
+        "preset":.string("private_chat"),"invite":.array([.string(user.userID),.string(peer.userID)])
+    ]).text("room_id")
+    try await api.join(user,room:id)
+    try await api.join(peer,room:id)
+    store.workers = [fixture,peer].map { ["matrixUserID":.string($0.userID)] }
+    func sync() async throws { store.apply(try await api.macSync(user,since:store.matrix.nextBatch)) }
+    func run(_ step:String,steer:String? = nil,stop:String? = nil) throws {
+        var args = ["room":id,"fixture":fixture.accessToken,"peer":peer.accessToken,"step":step]
+        args["steer"] = steer
+        args["stop"] = stop
+        try handler("group",args)
+    }
+    try run("start")
+    try await sync()
+    await store.loadState(id)
+    guard let room = store.matrix.rooms[id] else { throw CheckFailure("group room") }
+    let runs = Execution.active(room,user:user.userID,agents:store.agentIDs)
+    guard runs.count == 2,let target = runs.first(where:{ $0.agent == fixture.userID }),target.media,target.stop
+    else { throw CheckFailure("two concurrent group controls") }
+    for text in ["queued one","queued two"] {
+        store.drafts[id] = Draft(text:text,target:target.agent)
+        store.enqueue(id,run:target)
+    }
+    store.drafts[id] = Draft(file:try Attachment.image(samplePhoto),text:"check caption",target:target.agent)
+    await store.send(id,run:target)
+    await store.send(id,run:target,stop:true)
+    try await sync()
+    guard let steer = store.feeds[id]?.messages.first(where:{ $0.content.text("action") == "steer" }),
+          let stop = store.stopping[id]?.first?.event,let sent = store.matrix.rooms[id],
+          store.feeds[id]?.supplementStatus(steer.id,in:sent,agents:store.agentIDs) == .waiting
+    else { throw CheckFailure("group control send") }
+    try run("refuse",steer:steer.id,stop:stop)
+    try await sync()
+    await store.drain(id)
+    guard !store.isStopping(target,in:id),store.queues[id]?.count == 2,
+          store.feeds[id]?.supplementStatus(steer.id,in:sent,agents:store.agentIDs) == .accepted
+    else { throw CheckFailure("steer acknowledgement or stop rejection") }
+    print("PASS · GroupRun admitted the addressed image and caption only, refused stop released controls but not queue")
+    await store.send(id,run:target,stop:true)
+    guard let retry = store.stopping[id]?.first?.event,retry != stop else { throw CheckFailure("stop retry") }
+    try run("confirm",stop:retry)
+    try await sync()
+    await store.drain(id)
+    guard store.isStopping(target,in:id),store.queues[id]?.count == 2 else { throw CheckFailure("early release") }
+    try run("end")
+    for text in ["gap","latest"] { _ = try await api.send(peer,room:id,body:text,transactionID:UUID().uuidString) }
+    let limited = try await api.request(MacSync.self,server:user.matrix,path:["_matrix","client","v3","sync"],
+        token:user.accessToken,query:["timeout":"0","since":store.matrix.nextBatch ?? "",
+        "filter":#"{"room":{"timeline":{"limit":1}}}"#])
+    store.apply(limited)
+    await store.drain(id)
+    guard store.missingHistory(id),store.queues[id]?.count == 2 else { throw CheckFailure("queue crossed sync gap") }
+    await store.loadState(id)
+    await store.drain(id)
+    guard !store.missingHistory(id),!store.isStopping(target,in:id),store.queues[id]?.isEmpty == true,
+          let restored = store.matrix.rooms[id],
+          Execution.active(restored,user:user.userID,agents:store.agentIDs).map(\.agent) == [peer.userID]
+    else { throw CheckFailure("group terminal recovery") }
+    let history = try await api.request(MessagePage.self,server:peer.matrix,
+        path:["_matrix","client","v3","rooms",id,"messages"],token:peer.accessToken,query:["dir":"b","limit":"50"])
+    let queued = (history.chunk ?? []).reversed().filter { $0.content.text("body").contains("queued ") }
+    guard queued.map({ $0.content.text("body") }) == ["\(target.agent) queued one","\(target.agent) queued two"],
+          queued.allSatisfy({ $0.type == "m.room.message" && $0.content["m.mentions"]?.object?["user_ids"]?.strings == [target.agent] })
+    else { throw CheckFailure("queue count, order or address") }
+    print("PASS · stopped receipt alone held queue, recovered terminal after limited sync released once in order and kept peer active")
 }

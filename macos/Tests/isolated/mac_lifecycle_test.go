@@ -40,7 +40,7 @@ func TestMacLifecycle(t *testing.T) {
 		return u
 	}
 	service, alice, bob := register("service"), register("alice"), register("bob")
-	script := register("fixture")
+	script, peer := register("fixture"), register("peer")
 	cfg.AdminUser, cfg.AdminPassword = service.UserID, service.Password
 	mx = matrix.NewTuwunelClient(cfg, &http.Client{Timeout: 15 * time.Second})
 	meta := map[string]any{"roomKind": "task_room", "teamName": "alpha", "teamAdmin": map[string]any{"userId": alice.UserID},
@@ -90,7 +90,7 @@ func TestMacLifecycle(t *testing.T) {
 	httpServer := httptest.NewServer(server.Mux)
 	defer httpServer.Close()
 	input, _ := json.Marshal(map[string]string{"matrix": cfg.ServerURL, "controller": httpServer.URL, "room": room.RoomID,
-		"decline": decline.RoomID, "password": alice.Password, "fixtureToken": script.AccessToken})
+		"decline": decline.RoomID, "password": alice.Password, "fixtureToken": script.AccessToken, "peerToken": peer.AccessToken})
 	cmd := exec.CommandContext(ctx, os.Getenv("MAC_TEST_CHECKS"), "--isolated-lifecycle")
 	cmd.Stdin = bytes.NewReader(input)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr

@@ -1,7 +1,7 @@
 import SwiftUI
 import ATCore
 
-private extension Color {
+extension Color {
     static let pendingTool = Color(nsColor:NSColor(name:nil) { mode in
         NSColor(Color(rgb:mode.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua ? 0xffc775 : 0x92530b))
     })

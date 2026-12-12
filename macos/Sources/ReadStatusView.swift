@@ -14,12 +14,14 @@ struct ReadStatus: View {
         let readers = feed.readers(item,in:room,positions:store.receipts[room.id] ?? [:],
                                    agents:store.agentIDs,humans:store.humanIDs)
         let count = readers.filter(\.read).count
-        let summary = readers.isEmpty ? "已发送" : readers.count == 1 ? (count == 1 ? "已读" : "未读") : "已读 \(count)/\(readers.count)"
+        let status = feed.supplementStatus(item.id,in:room,agents:store.agentIDs)
+        let summary = status?.rawValue ?? (readers.isEmpty ? "已发送" : readers.count == 1 ? (count == 1 ? "已读" : "未读") : "已读 \(count)/\(readers.count)")
+        let color:Color = status == .rejected || status == .ended ? .pendingTool : .secondary
         if room.events[item.id]?.content["com.agentteams.read_audience"] == nil {
-            Text("已发送").font(.caption).foregroundStyle(.secondary)
+            Text(summary).font(.caption).foregroundStyle(color)
         } else {
             Button(summary) { open = true }
-                .buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
+                .buttonStyle(.plain).font(.caption).foregroundStyle(color)
                 .help("查看阅读详情").accessibilityLabel("阅读详情，" + summary)
                 .popover(isPresented:$open) {
                     VStack(alignment:.leading,spacing:10) {
