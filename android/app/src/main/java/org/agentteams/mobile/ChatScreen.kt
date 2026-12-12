@@ -59,13 +59,8 @@ import java.util.UUID
     val timeline = remember(room?.events) { room?.messages.orEmpty() }
     val receipt = remember(room?.events) { room?.latestRevision }
     var thread by rememberSaveable { mutableStateOf<String?>(null) }
-    val agents = remember(state.managers, state.workers) { state.assistants.map { it.matrixUserID }.toSet() }
-    val visible = remember(timeline, agents) {
-        visibleTimeline(timeline, agents).filter {
-            it.body.isNotBlank() || it.attachment != null || it.content.obj("org.agentteams.run") != null ||
-                it.content.obj("org.agentteams.approval") != null
-        }
-    }
+    val agents = state.agentIds
+    val visible = room?.timeline?.visibleMessages(agents).orEmpty()
     val messages = remember(visible, thread) {
         val root = thread
         if (root == null) visible else visible.filter { it.containsEvent(root) || it.threadId == root }
@@ -681,11 +676,11 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
     var menu by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
     val read = mine && remember(room?.events, room?.receipts, room?.members, state.assistants, message.revisionId) {
-        room?.readBy(message, state.assistants.map { it.matrixUserID }.toSet()) == true
+        room?.readBy(message, state.agentIds) == true
     }
     val rejected = remember(room?.events, room?.members, state.assistants, mine, message.id) {
         if (mine && room?.events?.get(message.id)?.groupSteer == true)
-            room.rejectedSupplement(message.id, message.sender, state.assistants.map { it.matrixUserID }.toSet())
+            room.rejectedSupplement(message.id, message.sender, state.agentIds)
         else null
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

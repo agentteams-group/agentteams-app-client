@@ -40,11 +40,12 @@ data class AppState(
 
     fun execution(room: String, target: String): ChatExecution? {
         val user = session?.userId ?: return null
-        val agents = assistants.map { it.matrixUserID }.toSet()
+        val agents = agentIds
         val chat = matrix.rooms[room] ?: return null
         return chat.execution(user, agents) ?: chat.groupExecution(user, agents, target)
     }
     val assistants: List<Assistant> by lazy { managers + workers }
+    val agentIds by lazy { assistants.map { it.matrixUserID }.toSet() }
     val rooms: List<ChatRoom> get() = matrix.rooms.values.sortedByDescending { it.lastContent?.timestamp ?: 0 }
     val reminders: List<Pair<String, ChatMessage>> get() = rooms.flatMap { room ->
         room.reminders(session?.userId.orEmpty()).map { room.id to it }
@@ -200,12 +201,19 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
                             withContext(Dispatchers.Default) {
                                 val cursor = mutable.value.matrix.nextBatch
                                 val response = api.sync(s, cursor, catchUp)
-                                if (cursor != null && response.hasTaskDispatch(mutable.value.assistants.map { it.matrixUserID }.toSet())) {
+                                if (cursor != null && response.hasTaskDispatch(mutable.value.agentIds)) {
                                     dispatch.trySend(Unit)
                                 }
                                 mutable.update { snapshot ->
                                     if (snapshot.session?.id != s.id) snapshot
-                                    else snapshot.copy(matrix = snapshot.matrix.apply(response), syncReady = true, syncError = null)
+                                    else {
+                                        val matrix = snapshot.matrix.apply(response)
+                                        val open = snapshot.selectedRoom?.id
+                                        if (open != null && open in response.rooms.join) {
+                                            matrix.rooms[open]?.timeline?.visibleMessages(snapshot.agentIds)
+                                        }
+                                        snapshot.copy(matrix = matrix, syncReady = true, syncError = null)
+                                    }
                                 }
                             }
                             catchUp = false

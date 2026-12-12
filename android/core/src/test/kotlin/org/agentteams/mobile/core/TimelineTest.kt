@@ -50,6 +50,46 @@ class TimelineTest {
         assertTrue(state.apply(sync(levels(0))).rooms.getValue("r").canSend("@me:a"))
     }
 
+    @Test fun receiptsAndIdenticalReplaysReuseMessagesButRevisionsAndRedactionsInvalidateThem() {
+        val base = ChatRoom("r").ingest(listOf(root, edit(20, true)))
+        val receipt = MatrixEvent("m.receipt", buildJsonObject {
+            putJsonObject("edit20") { putJsonObject("m.read") { putJsonObject("@me:a") {} } }
+        })
+        val replay = base.ingest(listOf(root.copy(), receipt)).copy(fullyRead = "edit20")
+        assertEquals("edit20", replay.receipts["@me:a"])
+        assertSame(base.events, replay.events)
+        assertSame(base.messages, replay.messages)
+        val final = replay.ingest(listOf(edit(30, false)))
+        assertEquals("回答30", final.messages.single().body)
+        assertEquals("回答20", base.messages.single().body)
+        assertNotSame(base.messages, final.messages)
+        val removed = final.ingest(listOf(root.copy(unsigned = buildJsonObject { putJsonObject("redacted_because") {} })))
+        assertTrue(removed.messages.isEmpty())
+        assertEquals("回答30", final.messages.single().body)
+        val history = final.copy(previousBatch = "older").withHistory("older", MessagePage(listOf(root.copy(event_id = "before"))))
+        assertEquals(2, history.messages.size)
+        assertEquals(1, final.messages.size)
+    }
+
+    @Test fun visibleMessageCacheIsScopedToAgentIdentityAndEventSnapshot() {
+        val stop = root.copy(event_id = "stop", origin_server_ts = 22, content = buildJsonObject {
+            putJsonObject("com.agentteams.execution") {
+                put("status", "stopped"); put("run_id", "run"); put("message_id", root.event_id)
+            }
+        })
+        val room = ChatRoom("r").ingest(listOf(root, edit(20, true), stop))
+        val agents = mutableSetOf(root.sender)
+        val stopped = room.timeline.visibleMessages(agents)
+        assertTrue(stopped.single().stopped)
+        assertSame(stopped, room.copy(unread = 1).timeline.visibleMessages(agents))
+        agents.clear()
+        assertTrue(room.timeline.visibleMessages(agents).single().streaming)
+        val after = room.ingest(listOf(edit(30, false))).timeline.visibleMessages(agents)
+        assertEquals("回答30", after.single().body)
+        assertFalse(after.single().streaming)
+        assertEquals("回答20", stopped.single().body)
+    }
+
     @Test fun roomSummarySkipsRawExecutionAndProgressAndFollowsEdits() {
         val progress = root.copy(event_id = "tool", origin_server_ts = 45, content = buildJsonObject {
             put("body", "command only")

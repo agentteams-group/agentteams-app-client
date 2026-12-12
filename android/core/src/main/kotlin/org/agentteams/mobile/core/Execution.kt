@@ -83,7 +83,7 @@ fun ChatRoom.groupExecution(user: String, agents: Set<String>, target: String): 
     if (user !in members || target !in agents || target !in members) return null
     val ended = mutableMapOf<String, String>()
     var latest: ChatExecution? = null
-    for (message in messages) {
+    for (message in timeline.executions) {
         if (message.sender != target) continue
         val data = message.content.obj("com.agentteams.execution") ?: continue
         val id = data.text("run_id")?.takeIf { it.isNotBlank() } ?: continue
@@ -103,11 +103,6 @@ fun ChatRoom.groupExecution(user: String, agents: Set<String>, target: String): 
 }
 
 val ChatMessage.runId: String? get() = content.obj("org.agentteams.run")?.text("run_id") ?: content.text("org.agentteams.run_id")
-val ChatMessage.blocks: List<JsonObject> get() {
-    val run = content.obj("org.agentteams.run") ?: return emptyList()
-    if (run.text("version") !in setOf(null, "0", "1")) return emptyList()
-    return (run["blocks"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
-}
 
 private fun collapseSteps(group: List<ChatMessage>): ChatMessage {
     val first = group.first()
