@@ -3,6 +3,31 @@ import Foundation
 @testable import ATCore
 
 struct WorkspaceTests {
+    @Test func eventsIncludeNodeHistoryWithStableOrderAndMissingBoundaryTimes() throws {
+        let root = try JSONDecoder().decode([String:JSONValue].self, from: Data(#"{"created_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:01:00Z","history":[{"action":"execution_in_progress","to":"in_progress","ts":"2026-01-01T00:00:03Z"},{"action":"review_task","to":"completed","ts":"2026-01-01T00:01:00.123Z"}]}"#.utf8))
+        let node = try JSONDecoder().decode([String:JSONValue].self, from: Data(#"{"history":[{"ts":1767225603000,"action":"assign_task","seq":1,"to":"assigned","actor":"leader"},{"ts":"2026-01-01T00:00:03Z","seq":2,"action":"amend: 说明","to":"assigned","from":"assigned"},{"ts":"missing","action":"review_task"},{"ts":0,"action":"create_task"}]}"#.utf8))
+        let events = TaskEvent.timeline(root:root, nodes:["exec-1":node])
+        #expect(events.map(\.label) == ["验收通过","开始执行","补充任务","已派发","任务创建"])
+        #expect(events[2].note == "说明")
+        #expect(events[3].actor == "leader")
+        #expect(events.map(\.nodeID) == [nil,nil,"exec-1","exec-1",nil])
+        #expect(Set(events.map(\.id)).count == events.count)
+        #expect(TaskEvent.timeline(root:["history":.array([])],nodes:[:]).isEmpty)
+        #expect(TaskEvent.timeline(root:["completed_at":.string("2026-01-01T00:01:00Z")],nodes:[:]).first?.label == "已完成")
+    }
+
+    @Test func dashboardAliasesKeepFailureAndRevisionDistinct() {
+        #expect(TaskStage(status:"running") == .active)
+        #expect(TaskStage(status:"waiting") == .pending)
+        #expect(TaskStage(status:"success") == .completed)
+        #expect(TaskStage(status:"error") == .blocked)
+        #expect(TaskStage.label("failed") == "失败")
+        #expect(TaskStage.label("submitted") == "待验收")
+        #expect(TaskStage.label("revision") == "需修订")
+        #expect(TaskStage.label("blocked") == "阻塞")
+        #expect(TaskStage.label("unrecognized") == "未知状态")
+    }
+
     @Test func nestedPathsAreRelativeToPersonalRoot() throws {
         let page = try JSONDecoder().decode(FilePage.self, from: Data(#"{"entries":[{"path":"files/目录/报告.md","size":2},{"path":"files/../x","size":1},{"path":"other/path","size":3}],"nextKey":"more"}"#.utf8))
         let files = page.entries.compactMap { $0.file(owner: "alice") }

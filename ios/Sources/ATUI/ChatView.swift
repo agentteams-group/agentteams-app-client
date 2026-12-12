@@ -16,6 +16,8 @@ struct ChatView: View {
     @State private var following = true
     @State private var newMessages = false
     @State private var scrollTarget: String?
+    @State private var highlighted: String?
+    @State private var locating = false
     @State private var retract: ChatMessage?
     @State private var initialRead: String?
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -200,6 +202,14 @@ struct ChatView: View {
                                 }.foregroundStyle(Color.muted)
                             }
                             bubble(message, process: row.process)
+                                .background {
+                                    if highlighted == row.id {
+                                        RoundedRectangle(cornerRadius:10)
+                                            .fill(Color.lime.opacity(0.14))
+                                            .overlay { RoundedRectangle(cornerRadius:10).stroke(Color.running,lineWidth:1) }
+                                            .padding(-3)
+                                    }
+                                }
                             if let initialRead, row.eventIDs.contains(initialRead) && index < messages.count - 1 {
                                 Text("以下为未读消息").font(.meta).foregroundStyle(Color.muted)
                             }
@@ -213,10 +223,10 @@ struct ChatView: View {
                 }.padding(.horizontal, 12).padding(.vertical, 7)
             }
             .scrollDismissesKeyboard(.interactively)
-            .defaultScrollAnchor(.bottom)
+            .defaultScrollAnchor(destination.event == nil ? .bottom : .top)
             .modifier(ChatScroll(following: $following) { newMessages = false; acknowledge() })
             .onChange(of: last) { _, _ in
-                if following && thread == nil {
+                if following && thread == nil && !locating && (ready || destination.event == nil) {
                     proxy.scrollTo("bottom", anchor: .bottom)
                     acknowledge()
                 } else { newMessages = true }
@@ -224,18 +234,22 @@ struct ChatView: View {
             .onChange(of: ready) { _, connected in
                 if connected && following && destination.event == nil { acknowledge() }
             }
-            .onChange(of: scrollTarget) { _, target in
-                guard let target else { return }
+            .task(id:scrollTarget) {
+                guard let target = scrollTarget else { return }
+                let anchor = messages.first { $0.eventIDs.contains(target) }?.id ?? target
                 following = target == "bottom"
-                withAnimation(reduced || target == "bottom" ? nil : .easeOut(duration: 0.2)) {
-                    let anchor = messages.first { $0.eventIDs.contains(target) }?.id ?? target
-                    proxy.scrollTo(anchor, anchor: target == "bottom" ? .bottom : .center)
+                highlighted = following ? nil : anchor
+                await Task.yield()
+                guard !Task.isCancelled, target == scrollTarget else { return }
+                withAnimation(reduced || following || locating ? nil : .easeOut(duration:0.2)) {
+                    proxy.scrollTo(anchor, anchor:following ? .bottom : .center)
                 }
+                if locating { following = false; locating = false; newMessages = false }
                 scrollTarget = nil
             }
             .overlay(alignment: .bottomTrailing) {
-                if newMessages {
-                    Button("↓ 新消息") { thread = nil; scrollTarget = "bottom"; newMessages = false }
+                if newMessages || (highlighted != nil && !following && thread == nil) {
+                    Button(newMessages ? "↓ 新消息" : "↓ 回到最新") { thread = nil; scrollTarget = "bottom"; newMessages = false }
                         .buttonStyle(ActionStyle(primary: false)).padding(.trailing, 12)
                 }
             }
@@ -243,7 +257,7 @@ struct ChatView: View {
     }
 
     private func acknowledge() {
-        guard ready, room?.fullyRead != room?.latestEventID, !store.readOnly.contains(destination.id), thread == nil, store.path.last == .room(destination) else { return }
+        guard ready, !locating, room?.fullyRead != room?.latestEventID, !store.readOnly.contains(destination.id), thread == nil, store.path.last == .room(destination) else { return }
         Task { await store.markRead(destination.id) }
     }
 
@@ -454,13 +468,13 @@ struct ChatView: View {
     }
 
     private func locate(_ id: String) async {
-        thread = nil
+        locating = true; following = false; thread = nil
         while room?.events[id] == nil, let cursor = room?.previousBatch, !Task.isCancelled {
             await older()
             if cursor == room?.previousBatch { break }
         }
         if let message = room?.timeline.first(where: { $0.id == id || $0.latestID == id }) { scrollTarget = message.id }
-        else { roomError = "原消息已撤回或暂不可读。" }
+        else { locating = false; roomError = "原消息已撤回或暂不可读。" }
     }
 
     private func prepare() async {
@@ -469,6 +483,7 @@ struct ChatView: View {
         do {
             if !store.readOnly.contains(destination.id) { try await store.loadRoom(destination.id) }
             guard !Task.isCancelled else { return }
+            locating = destination.event != nil
             ready = true
             initialRead = room?.fullyRead
             if let id = destination.event { await locate(id) }
@@ -490,7 +505,7 @@ private struct ChatScroll: ViewModifier {
             }.onScrollGeometryChange(for: Bool.self) { geometry in
                 isNearBottom(geometry)
             } action: { _, atBottom in
-                if atBottom { following = true; reachedBottom() }
+                if atBottom && (interacting || following) { following = true; reachedBottom() }
                 else if interacting { following = false }
             }
         } else {

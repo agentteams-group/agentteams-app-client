@@ -70,3 +70,8 @@ Dashboard src/app/api/agentteams/avatars/[kind]/[name]/route.ts 的 GET 依赖 r
 - Dashboard 89eda67 的 src/lib/collaboration-files.ts 与 src/app/api/agentteams/collaboration-files/route.ts 按 team.name 找团队，按 teamName 或 name 构造根。GET 的 prefix 按层列举。POST 采用 multipart 的 file 字段和固定前缀 聊天附件/ 或 任务文件/，返回实际相对 key。只有团队管理员和 humanMembers 出现在保存列表，服务端最终裁决。目录浏览不提供写操作。仅在展示时省略保存路径下的 UUID 前缀，仍使用原始 key 下载和引用。
 - 对照 src/components/dashboard/sections/chat/save-to-human-files.tsx，个人区 PUT /api/v1/humans/{owner}/files/{目录}/{文件名}。AgentTeams e5b4cc001 的 agentteams-controller/internal/server/human_files_handler.go 中 putFile 仅判断 If-Match，其他请求进入 PutObject。iOS 仍发 If-None-Match 星号，使用 UUID 替代毫秒时间戳降低同名覆盖风险。该请求头的测试只证明客户端有发送，无法证明服务端会拒绝冲突。
 - src/lib/file-refs.ts、ChatRoom.tsx 和 FileRefPickerDialog.tsx 确认 com.agentteams.file_refs 的 refs 信封及正文后缀。新增 TeamFile 编解码，团队名和共享根须同时匹配，最多 20 条。只在后缀完全一致时隐藏。其他不可解析引用保留消息原文。个人文件仍以 Matrix 媒体发送。未扩展原有 WorkspaceFile.Source 枚举，未修改共享接口及其他客户端。
+
+## F35 至 F38 任务事件与状态
+
+Dashboard 89eda67 的 task-event-timeline.tsx 按时间倒序合并主任务及子任务，相同时主任务优先，其余按节点 ID、序号排列。iOS 新增 TaskEvent，按同一 team 读取 /api/v1/tasks/{taskId}/meta，使用有效 history.ts、seq、actor、action、from、to、note，缺创建或完成记录且存在对应时间时才补边界。保留已读取的事件，节点单独失败可重试。src/lib/task-status.ts 中的 waiting、running、active、success、done、error 作为已有 TaskStage 的附加输入别名，不变更枚举成员。概览结果映射来自 task-detail-sheet.tsx 的 OUTCOME_LABEL。
+TaskSnapshot.originEventId 与任务索引 source_room_id 共同定位来源。先通过 Matrix 原始事件核对同一房间内的发起文字，再对照屏幕高亮。未引入新 API 或修改服务端。

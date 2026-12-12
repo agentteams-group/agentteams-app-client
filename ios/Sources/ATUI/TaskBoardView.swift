@@ -71,7 +71,7 @@ struct Status: View {
     let value: String
     var body: some View {
         let stage = TaskStage(status: value)
-        let label = ["revision":"需修订","failed":"失败","assigned":"已派发","submitted":"待验收"][value] ?? stage.rawValue
+        let label = TaskStage.label(value)
         HStack(spacing: 4) {
             Circle().fill(stage.color).frame(width: 6, height: 6)
             Text(label).font(.meta)
@@ -88,12 +88,20 @@ struct TaskDetailView: View {
     @State private var files: [WorkspaceFile] = []
     @State private var failures: [String] = []
     @State private var selected: TaskNode?
-    @State private var scale: CGFloat = 1
+    @State private var focusedNode: String?
+    @GestureState private var pinch: CGFloat = 1
+    @State private var scale: CGFloat?
+    @State private var diagramSize: CGSize = .zero
+    @State private var viewport: CGFloat = 0
     @State private var refresh = 0
     @State private var trace: JSONValue?
     @State private var traceError: String?
     @State private var tracing = false
     @State private var loading = true
+    private var revision: [String] {
+        let records = store.taskIndex.filter { $0.team_id == task.teamID && $0.main_task_id == task.taskID }
+        return [String(refresh),task.status] + records.map { $0.task_id + "/" + ($0.status ?? "") }.sorted()
+    }
     private var nodes: [TaskNode] { snapshot?.nodes ?? [] }
     private var record: TaskRecord? { store.taskIndex.first { $0.team_id == task.teamID && $0.task_id == task.taskID } }
 
@@ -104,7 +112,7 @@ struct TaskDetailView: View {
                 Spacer()
                 Status(value: snapshot?.status ?? task.status)
             }.padding(.horizontal, 14).padding(.top, 6)
-            Tabs(labels: ["概要","拓扑","事件","产物"], selected: $tab).padding(.horizontal, 14)
+            Tabs(labels: ["概要","拓扑","事件"], selected: $tab).padding(.horizontal, 14)
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if loading { ProgressView() }
@@ -115,13 +123,13 @@ struct TaskDetailView: View {
                     switch tab {
                     case 1: graph
                     case 2: events
-                    case 3: fileRows(files)
                     default: overview
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(14)
-            }.id(tab)
+            }.id(tab).refreshable { refresh += 1 }
         }.background(Color.surface).detailBar("任务详情")
-        .task(id: refresh) { await load() }
+        .task(id:revision) { await load() }
+        .onChange(of:selected?.taskId) { _, id in if let id { focusedNode = id } }
         .sheet(item: $selected) { node in
             NodePage(store: store, task: task, node: node, nodes: nodes)
         }
@@ -129,12 +137,29 @@ struct TaskDetailView: View {
 
     private var overview: some View {
         VStack(alignment: .leading, spacing: 9) {
+            if !nodes.isEmpty {
+                let completed = nodes.filter { TaskStage(status:$0.status ?? "") == .completed }.count
+                let next = nodes.first { ["in_progress","assigned","blocked","revision","submitted","running"].contains($0.status ?? "") }
+                if let next { Text("当前步骤 · " + (next.title ?? next.id)).font(.bar) }
+                HStack {
+                    Text("子任务 · \(completed) / \(nodes.count)").font(.bar)
+                    ProgressView(value:Double(completed),total:Double(nodes.count)).tint(Color.running)
+                }
+            }
             Text(task.taskID).font(.meta.monospaced()).textSelection(.enabled)
             LabeledContent("负责人", value: snapshot?.assignedTo ?? task.assignee)
             if !task.projectTitle.isEmpty { LabeledContent("所属项目", value: task.projectTitle) }
-            if let result = snapshot?.resultStatus { LabeledContent("执行结果", value: result) }
-            if let start = meta["created_at"]?.string, let end = meta["completed_at"]?.string,
-               let a = ISO8601DateFormatter().date(from: start), let b = ISO8601DateFormatter().date(from: end) {
+            if let dependencies = record?.depends_on, !dependencies.isEmpty {
+                let names = dependencies.map { id in
+                    store.taskIndex.first { $0.task_id == id && $0.team_id == task.teamID }?.title ?? id
+                }
+                LabeledContent("前置依赖",value:names.joined(separator:"、"))
+            }
+            if let result = snapshot?.resultStatus ?? meta["result_status"]?.string {
+                let labels = ["SUCCESS":"成功","SUCCESS_WITH_NOTES":"成功（附注）","REVISION_NEEDED":"需修订","BLOCKED":"阻塞"]
+                LabeledContent("执行结果",value:labels[result] ?? result)
+            }
+            if let a = TaskEvent.date(meta["created_at"]), let b = TaskEvent.date(meta["completed_at"]), b >= a {
                 LabeledContent("耗时", value: Duration.seconds(b.timeIntervalSince(a)).formatted(.time(pattern: .hourMinuteSecond)))
             }
             if let spec = snapshot?.spec ?? meta["spec"]?.string, !spec.isEmpty {
@@ -144,18 +169,15 @@ struct TaskDetailView: View {
                 Text("任务结果").font(.bar)
                 Text(.init(summary)).textSelection(.enabled)
             }
-            if let active = nodes.first(where: { ["in_progress","assigned","blocked","revision","submitted"].contains($0.status ?? "") }) {
-                Text("当前步骤 · " + (active.title ?? active.id))
-            }
-            if !nodes.isEmpty {
-                Text("子任务 · \(nodes.filter { $0.status == "completed" }.count) / \(nodes.count)").font(.bar)
-                nodeList
-            }
+            if !nodes.isEmpty { nodeList }
             if !files.isEmpty { Text("交付文件").font(.bar); fileRows(files) }
             TaskActions(store: store, task: task, main: record?.task_kind == "main")
             if let id = task.roomID, !store.readOnly.contains(id) { Button("进入协作房间") { store.openRoom(id, name: task.title) }.buttonStyle(ActionStyle()) }
-            if let id = record?.source_room_id, !id.isEmpty {
-                Button("定位来源消息") { store.openRoom(id, event: snapshot?.originEventId) }.buttonStyle(ActionStyle(primary: false))
+            if let source = record?.source_room_id ?? meta["source_room_id"]?.string, !source.isEmpty {
+                let id = source.hasPrefix("room:") ? String(source.dropFirst(5)) : source
+                Button(snapshot?.originEventId == nil ? "进入来源会话" : "定位来源消息") {
+                    store.openRoom(id, event:snapshot?.originEventId)
+                }.buttonStyle(ActionStyle(primary:false))
             }
         }
     }
@@ -181,10 +203,26 @@ struct TaskDetailView: View {
     @ViewBuilder private var graph: some View {
         if nodes.isEmpty { Text("暂无依赖信息") }
         else {
+            let fit = viewport > 0 && diagramSize.width > 0 ? min(1,viewport / diagramSize.width) : 1
+            let zoom = min(2,max(min(0.6,fit),(scale ?? fit) * pinch))
             HStack {
-                Button("适配") { scale = 1 }.buttonStyle(ActionStyle(primary: false))
-                Slider(value: $scale, in: 0.6...2).accessibilityLabel("拓扑缩放")
-                Text(scale, format: .percent.precision(.fractionLength(0)))
+                Button("适配") { scale = nil }.buttonStyle(ActionStyle(primary:false))
+                Spacer()
+                Button { scale = max(min(0.6,fit),zoom - 0.2) } label: {
+                    Image(systemName:"minus").frame(width:44,height:44)
+                }.disabled(zoom <= min(0.6,fit)).accessibilityLabel("缩小拓扑")
+                let percentage = Int((zoom * 100).rounded()).description + "%"
+                Text(percentage).font(.copy.monospacedDigit())
+                    .frame(minWidth:42).accessibilityLabel("拓扑缩放比例")
+                    .accessibilityValue(percentage)
+                Button { scale = min(2,zoom + 0.2) } label: {
+                    Image(systemName:"plus").frame(width:44,height:44)
+                }.disabled(zoom >= 2).accessibilityLabel("放大拓扑")
+            }
+            ScrollView(.horizontal) {
+                HStack(spacing:10) {
+                    ForEach(Set(nodes.map { $0.status ?? "" }).sorted(),id:\.self) { Status(value:$0) }
+                }
             }
             let layers = TaskNode.layers(nodes)
             ScrollView(.horizontal) {
@@ -196,7 +234,12 @@ struct TaskDetailView: View {
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(node.title ?? node.id).lineLimit(2)
                                         Status(value: node.status ?? "")
-                                    }.frame(width: 122 * scale, alignment: .leading).panel()
+                                    }.frame(width:122, alignment:.leading).panel()
+                                    .overlay {
+                                        if node.taskId == focusedNode {
+                                            RoundedRectangle(cornerRadius:11).stroke(Color.running,lineWidth:1.5)
+                                        }
+                                    }
                                 }.buttonStyle(.plain).anchorPreference(key: NodeAnchors.self, value: .bounds) { [node.taskId:$0] }
                             }
                         }
@@ -217,25 +260,22 @@ struct TaskDetailView: View {
                         }.stroke(Color.muted, lineWidth: 1)
                     }
                 }
-            }
+                .fixedSize()
+                .onGeometryChange(for:CGSize.self) { $0.size } action: { diagramSize = $0 }
+                .scaleEffect(zoom,anchor:.topLeading)
+                .frame(width:diagramSize.width > 0 ? diagramSize.width * zoom : nil,
+                       height:diagramSize.height > 0 ? diagramSize.height * zoom : nil,alignment:.topLeading)
+                .frame(minWidth:viewport)
+            }.onGeometryChange(for:CGFloat.self) { $0.size.width } action: { viewport = $0 }
+            .simultaneousGesture(MagnifyGesture()
+                .updating($pinch) { value, state, _ in state = value.magnification }
+                .onEnded { value in scale = min(2,max(min(0.6,fit),(scale ?? fit) * value.magnification)) })
             Text("节点列表").font(.bar)
             nodeList
         }
     }
 
     @ViewBuilder private var events: some View {
-        if case .array(let events) = meta["history"], !events.isEmpty {
-            ForEach(Array(events.enumerated()), id: \.offset) { _, value in
-                let item = value.object ?? [:]
-                VStack(alignment: .leading, spacing: 4) {
-                    Label(item["action"]?.string ?? "任务更新", systemImage: "circle.fill").font(.bar)
-                    Text([item["ts"]?.string,item["actor"]?.string,item["to"]?.string].compactMap { $0 }.joined(separator: " · "))
-                        .font(.meta).foregroundStyle(Color.muted)
-                    if let note = item["note"]?.string { Text(note).textSelection(.enabled) }
-                }
-            }
-        } else { Text("暂无事件") }
-        Divider()
         Button(tracing ? "正在读取…" : traceError == nil ? "查看 Trace" : "重试 Trace") {
             Task { await loadTrace() }
         }.buttonStyle(ActionStyle(primary: false)).disabled(tracing)
@@ -250,6 +290,10 @@ struct TaskDetailView: View {
             } else { Text("暂无 Trace") }
             ForEach(trace.object?["gaps"]?.strings ?? [], id: \.self) { Text($0) }
         }
+        Divider()
+        if !loading {
+            TaskEventList(store:store,task:task,root:meta,nodes:nodes,selected:$selected)
+        }
     }
 
     private func loadTrace() async {
@@ -257,17 +301,20 @@ struct TaskDetailView: View {
         tracing = true; traceError = nil
         defer { tracing = false }
         do { trace = try await store.api.detail(JSONValue.self, s, task: task, part: "traces") }
+        catch APIError.http(503, let detail) { traceError = "Trace 暂不可用（503）· " + detail }
         catch { traceError = error.localizedDescription }
     }
 
     private func load() async {
         guard let s = store.session else { return }
         loading = true; failures = []
-        defer { loading = false }
+        defer { if !Task.isCancelled { loading = false } }
         do { snapshot = try await store.api.detail(TaskSnapshot.self, s, task: task).task }
-        catch { failures.append("概要 · " + error.localizedDescription) }
+        catch { if !Task.isCancelled { failures.append("概要 · " + error.localizedDescription) } }
+        guard !Task.isCancelled else { return }
         do { meta = try await store.api.detail([String: JSONValue].self, s, task: task, part: "meta") }
-        catch { failures.append("事件 · " + error.localizedDescription) }
+        catch { if !Task.isCancelled { failures.append("事件 · " + error.localizedDescription) } }
+        guard !Task.isCancelled else { return }
         var artifacts = snapshot?.artifacts ?? []
         do { artifacts += try await store.api.detail(ArtifactList.self, s, task: task, part: "files").files ?? [] }
         catch { failures.append("产物 · " + error.localizedDescription) }
@@ -288,31 +335,90 @@ private struct NodePage: View {
     let task: BoardTask
     let node: TaskNode
     let nodes: [TaskNode]
-    @State private var files: [WorkspaceFile] = []
-    @State private var failure: String?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(node.title ?? node.id).font(.bar)
-                    Status(value: node.status ?? "")
-                    Text(node.assignedTo ?? "未分配")
-                    Text(node.spec ?? "").textSelection(.enabled)
-                    Text("上游 · " + nodes.filter { node.dependsOn?.contains($0.taskId) == true }.map(\.id).joined(separator: "、"))
-                    Text("下游 · " + nodes.filter { $0.dependsOn?.contains(node.taskId) == true }.map(\.id).joined(separator: "、"))
-                    Text("节点产物").font(.bar)
-                    if let failure { ErrorBanner(text: failure) }
-                    ForEach(files) { file in FileRow(store: store, file: file) }
-                }.frame(maxWidth: .infinity, alignment: .leading).padding()
-            }.detailBar("节点详情").toolbar { Button("完成") { dismiss() } }
-        }.task {
+            page(node).navigationDestination(for:String.self) { id in
+                if let target = nodes.first(where:{ $0.taskId == id }) { page(target) }
+            }
+        }.font(.copy)
+    }
+
+    private func page(_ item: TaskNode) -> some View {
+        NodeDetails(store:store,task:task,node:item,nodes:nodes)
+            .detailBar("节点详情").toolbar { Button("完成") { dismiss() } }
+    }
+}
+
+private struct NodeDetails: View {
+    let store: AppStore
+    let task: BoardTask
+    let node: TaskNode
+    let nodes: [TaskNode]
+    @State private var files: [WorkspaceFile] = []
+    @State private var summary: String?
+    @State private var failure: String?
+    @State private var loading = true
+    @State private var retry = 0
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment:.leading,spacing:8) {
+                Text(node.title ?? node.id).font(.bar)
+                HStack {
+                    Status(value:node.status ?? "")
+                    Text(node.assignedTo ?? "未分配").foregroundStyle(Color.muted)
+                }
+                Text(node.taskId).font(.meta.monospaced()).textSelection(.enabled)
+                if let spec = node.spec, !spec.isEmpty {
+                    DisclosureGroup("节点说明") { Text(spec).textSelection(.enabled) }
+                }
+                if let summary, !summary.isEmpty {
+                    DisclosureGroup("执行结果") { Text(summary).textSelection(.enabled) }
+                }
+                dependencies("上游",ids:node.dependsOn ?? [])
+                dependencies("下游",ids:nodes.filter { $0.dependsOn?.contains(node.taskId) == true }.map(\.taskId))
+                Divider()
+                Text("节点产物 · \(files.count)").font(.bar)
+                if loading { ProgressView() }
+                if let failure {
+                    ErrorBanner(text:failure)
+                    Button("重试") { retry += 1 }.buttonStyle(ActionStyle(primary:false))
+                } else if files.isEmpty && !loading { Text("暂无节点产物").foregroundStyle(Color.muted) }
+                ForEach(files) { file in FileRow(store:store,file:file) }
+            }.frame(maxWidth:.infinity,alignment:.leading).padding(14)
+        }.task(id:retry) {
             guard let s = store.session else { return }
+            loading = true; failure = nil
+            defer { loading = false }
             do {
-                let list = try await store.api.detail(ArtifactList.self, s, task: task, part: "files", node: node.taskId)
-                files = (list.files ?? []).map { $0.file(task: node.taskId, team: task.teamID) }
-            } catch { failure = error.localizedDescription }
+                let list = try await store.api.detail(ArtifactList.self,s,task:task,part:"files",node:node.taskId)
+                files = (list.files ?? []).map { $0.file(task:node.taskId,team:task.teamID) }
+            } catch { if !Task.isCancelled { failure = error.localizedDescription } }
+            if !Task.isCancelled {
+                let meta = try? await store.api.detail([String:JSONValue].self,s,task:task,part:"meta",node:node.taskId)
+                summary = meta?["summary"]?.string
+            }
+        }
+    }
+
+    @ViewBuilder private func dependencies(_ label: String, ids: [String]) -> some View {
+        if ids.isEmpty { Text(label + " · 无").font(.meta).foregroundStyle(Color.muted) }
+        else {
+            Text(label).font(.bar)
+            ForEach(ids,id:\.self) { id in
+                if let item = nodes.first(where:{ $0.taskId == id }) {
+                    NavigationLink(value:id) {
+                        HStack {
+                            Text(item.title ?? item.id).multilineTextAlignment(.leading)
+                            Spacer()
+                            Status(value:item.status ?? "")
+                            Image(systemName:"chevron.right").font(.meta)
+                        }.frame(minHeight:44)
+                    }.buttonStyle(.plain)
+                } else { Text(id).font(.meta) }
+            }
         }
     }
 }
