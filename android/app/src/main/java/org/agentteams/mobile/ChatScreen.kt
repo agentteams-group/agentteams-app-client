@@ -58,7 +58,7 @@ import java.util.UUID
     val focus = LocalFocusManager.current
     val room = state.matrix.rooms[destination.id]
     val team = state.teams.firstOrNull { it.teamRoomID == destination.id }
-    val teamIcon = team?.leaderName?.takeIf { it.isNotBlank() }?.let { AvatarKey("agent", it) }
+    val teamIcon = remember(state.teams, state.tasks, destination.id) { state.roomAvatar(destination.id) }
     val timeline = remember(room?.events) { room?.messages.orEmpty() }
     val receipt = remember(room?.events) { room?.latestRevision }
     var thread by rememberSaveable { mutableStateOf<String?>(null) }

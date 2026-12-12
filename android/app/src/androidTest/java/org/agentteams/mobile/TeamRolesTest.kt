@@ -12,6 +12,20 @@ import org.junit.Test
 class TeamRolesTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun roomAvatarFollowsOnlyOneTeamAndNeverUsesSourceRoomAsOwnership() {
+        val team = Team("red", teamRoomID = "!group:s", leaderName = "red-lead")
+        val other = Team("blue", teamRoomID = "!blue:s", leaderName = "blue-lead")
+        val task = BoardTask("red//t", "t", "", "red", "报告", "独立任务", "completed", "qa", "!task:s", null,
+            executionRoomId = "!task:s", sourceRoomId = "!source:s")
+        val state = AppState(teams = listOf(team, other), tasks = listOf(task))
+        check(state.roomAvatar("!group:s") == AvatarKey("agent", "red-lead"))
+        check(state.roomAvatar("!blue:s") == AvatarKey("agent", "blue-lead"))
+        check(state.roomAvatar("!task:s") == team.icon)
+        check(state.roomAvatar("!source:s") == null)
+        check(state.copy(tasks = listOf(task, task.copy(teamId = "blue"))).roomAvatar("!task:s") == null)
+        check(team.copy(leaderName = "..").icon == null)
+    }
+
     @Test fun roomWriteAccessIsCheckedSeparatelyForControlsAndMessages() {
         val chat = ChatRoom("room", powerLevels = buildJsonObject {
             putJsonObject("events") { put(GROUP_CONTROL_EVENT, 50) }

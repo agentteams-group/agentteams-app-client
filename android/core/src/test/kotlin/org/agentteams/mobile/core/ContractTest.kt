@@ -19,6 +19,15 @@ class ContractTest {
         assertNull(team.memberAvatar(""))
     }
 
+    @Test fun legacyTeamRolesResolveAvatarsWithoutGuessingSharedNames() {
+        val team = Team("dev", members = listOf(Team.Member("sam", "human"), Team.Member("qa", "worker"),
+            Team.Member("sam2", "human"), Team.Member("sam2", "worker"), Team.Member("unknown")))
+        assertEquals(AvatarKey("human", "sam"), team.memberAvatar("sam"))
+        assertEquals(AvatarKey("agent", "qa"), team.memberAvatar("qa"))
+        assertNull(team.memberAvatar("sam2"))
+        assertNull(team.memberAvatar("unknown"))
+    }
+
     @Test fun taskActivityUsesExecutionRoomsAndKeepsUnknownTimesLast() {
         val first = BoardTask("a", "a", "", "dev", "A", "", "completed", "leader", "!dm:s", null, sourceRoomId = "!dm:s")
         val second = first.copy(id = "b", taskId = "b", executionRoomId = "!room:s")

@@ -52,7 +52,8 @@ import org.agentteams.mobile.core.*
             }
             projects.isEmpty() -> Text(if (state.loading) "正在加载…" else "暂无可查看的任务")
             else -> projects.forEach { (id, group) ->
-                SummaryRow(group.first().projectLabel, "${group.size} 项任务") { selectedProject = id }
+                val icon = state.teams.singleOrNull { it.matches(group.first().teamId) }?.icon
+                SummaryRow(group.first().projectLabel, "${group.size} 项任务", account = icon) { selectedProject = id }
             }
         }
     }

@@ -18,8 +18,10 @@ data class AvatarKey(val kind: String, val name: String) {
 
 fun Team.memberAvatar(name: String): AvatarKey? {
     if (name.isBlank() || name == "." || name == ".." || ':' in name || '@' in name) return null
-    val worker = name == leaderName || workerMembers.any { it.name == name }
-    val human = name == admin?.name || humanMembers.any { it.name == name }
+    val worker = name == leaderName || workerMembers.any { it.name == name } ||
+        members.any { it.name == name && (it.role == "worker" || it.role == "team_leader") }
+    val human = name == admin?.name || humanMembers.any { it.name == name } ||
+        members.any { it.name == name && it.role == "human" }
     if (worker == human) return null
     return AvatarKey(if (worker) "agent" else "human", name)
 }

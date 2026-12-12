@@ -103,9 +103,10 @@ private val type = Typography(
 
 @Composable internal fun Avatar(name: String, small: Boolean = false, account: AvatarKey? = null) {
     val images = LocalImages.current
-    val picture by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, images, account) {
-        value = null
-        if (images != null && account != null) value = images.get(account)
+    val picture by key(images, account) {
+        produceState<androidx.compose.ui.graphics.ImageBitmap?>(null) {
+            if (images != null && account != null) value = images.get(account)
+        }
     }
     Box(Modifier.size(if (small) 28.dp else 34.dp).clip(RoundedCornerShape(8.dp))
         .background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {

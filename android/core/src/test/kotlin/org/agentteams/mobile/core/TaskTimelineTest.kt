@@ -9,6 +9,17 @@ class TaskTimelineTest {
         title = "验收节点", executionRoomId = "!n:s", assignee = "tester", runId = "x517")
     private val all = listOf(child, root)
 
+    @Test fun executionRoomUsesItsOnlyMainTaskRegardlessOfIndexOrder() {
+        val team = Team("team")
+        val main = root.copy(kind = "main", executionRoomId = "!r:s")
+        val node = child.copy(kind = "execution", executionRoomId = "!r:s")
+        val other = main.copy(teamId = "other", title = "另一个团队")
+        assertEquals(main, team.roomTask(listOf(node, other, main), "!r:s"))
+        assertNull(team.roomTask(listOf(node, other), "!r:s"))
+        assertNull(team.roomTask(listOf(main, main.copy(taskId = "another")), "!r:s"))
+        assertNull(team.roomTask(listOf(main), "!origin:s"))
+    }
+
     @Test fun boardFiltersChildrenWithoutFlatteningOrMixingProjects() {
         val orphan = child.copy(id = "other/project/node", teamId = "other")
         assertEquals(listOf(root), boardRows(all, emptySet(), "").keys.toList())

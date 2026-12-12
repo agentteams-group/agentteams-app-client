@@ -24,6 +24,7 @@ import org.agentteams.mobile.core.ArchivedRoom
 import org.agentteams.mobile.core.text
 import org.agentteams.mobile.core.AvatarKey
 import org.agentteams.mobile.core.Team
+import org.agentteams.mobile.core.roomTask
 
 @Composable internal fun TeamRoomsScreen(state: AppState, model: AppViewModel) {
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
@@ -73,7 +74,7 @@ import org.agentteams.mobile.core.Team
                     val role = if (team.isAdmin(state.profile, state.session?.userId)) "管理员" else "成员"
                     item(key = team.name) {
                         SummaryRow(team.title, "$role · ${visible.size} 个房间 · ${recent.preview}",
-                            recent.activityLabel, visible.sumOf { it.unread }, team.leaderName.takeIf { it.isNotBlank() }?.let { AvatarKey("agent", it) }) { selected = team.name; query = "" }
+                            recent.activityLabel, visible.sumOf { it.unread }, team.icon) { selected = team.name; query = "" }
                     }
                 } else {
                     item {
@@ -87,8 +88,8 @@ import org.agentteams.mobile.core.Team
                     visible.groupBy { if (it.id == team.teamRoomID) "团队群聊" else "任务协作房间" }.forEach { (label, group) ->
                         item { SectionTitle(label) }
                         items(group, key = { it.id }) { room ->
-                            val title = state.tasks.firstOrNull { it.executionRoomId == room.id && team.matches(it.teamId) }?.title ?: room.name
-                            val icon = team.leaderName.takeIf { it.isNotBlank() && room.id == team.teamRoomID }?.let { AvatarKey("agent", it) }
+                            val title = team.roomTask(state.tasks, room.id)?.title ?: room.name
+                            val icon = state.roomAvatar(room.id)
                             ConversationRow(title, room, icon) { model.openRoom(room.id, title) }
                         }
                     }

@@ -48,6 +48,14 @@ internal fun AppState.avatarKey(user: String?): AvatarKey? {
     return if (name.isBlank() || name == "." || name == "..") null else AvatarKey("human", name)
 }
 
+internal val Team.icon: AvatarKey? get() = leaderName.takeIf { it.isNotBlank() && it != "." && it != ".." }?.let { AvatarKey("agent", it) }
+
+internal fun AppState.roomAvatar(room: String): AvatarKey? {
+    teams.singleOrNull { it.teamRoomID == room }?.let { return it.icon }
+    val owner = tasks.filter { it.executionRoomId == room }.map { it.teamId }.distinct().singleOrNull() ?: return null
+    return teams.singleOrNull { it.matches(owner) }?.icon
+}
+
 internal fun AppState.taskAvatar(task: BoardTask): AvatarKey? {
     if (':' in task.assignee) return avatarKey(task.assignee)
     return teams.singleOrNull { it.name == task.teamId }?.memberAvatar(task.assignee)

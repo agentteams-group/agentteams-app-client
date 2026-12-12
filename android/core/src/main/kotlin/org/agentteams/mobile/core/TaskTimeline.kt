@@ -48,6 +48,10 @@ fun BoardTask.currentStep(steps: List<BoardTask>): BoardTask? {
     return steps.firstOrNull { it.stage == TaskStage.PENDING && finished.containsAll(it.dependencies) }
 }
 
+fun Team.roomTask(tasks: List<BoardTask>, room: String) = tasks.singleOrNull {
+    it.executionRoomId == room && matches(it.teamId) && it.kind != "execution" && it.parentTaskId == null
+}
+
 fun boardRows(tasks: List<BoardTask>, archived: Set<String>, search: String): Map<BoardTask, List<BoardTask>> {
     fun BoardTask.key(id: String?) = Triple(teamId, projectId, id)
     val children = tasks.groupBy { it.key(it.parentTaskId) }
