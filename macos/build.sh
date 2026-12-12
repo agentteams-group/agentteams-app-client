@@ -10,8 +10,8 @@ if [[ "$sdk" == */CommandLineTools/* && -d /Library/Developer/CommandLineTools/S
 fi
 flags=(-sdk "$sdk" -target "$(uname -m)-apple-macosx14.0" -swift-version 5 -parse-as-library -j 4)
 mkdir -p "$out"
-if [[ ! -f "$out/libATCore.a" || -n "$(find ../ios/Sources/ATCore -name '*.swift' -newer "$out/libATCore.a" -print -quit)" ]]; then
-  swiftc "${flags[@]}" -module-name ATCore -emit-module -emit-module-path "$out/ATCore.swiftmodule" -emit-library -static ../ios/Sources/ATCore/*.swift -o "$out/libATCore.a"
+if [[ ! -f "$out/libATCore.a" || build.sh -nt "$out/libATCore.a" || -n "$(find ../ios/Sources/ATCore -name '*.swift' -newer "$out/libATCore.a" -print -quit)" ]]; then
+  swiftc "${flags[@]}" -package-name AgentTeams -module-name ATCore -emit-module -emit-module-path "$out/ATCore.swiftmodule" -emit-library -static ../ios/Sources/ATCore/*.swift -o "$out/libATCore.a"
 fi
 flags+=(-I "$out" -L "$out" -lATCore)
 if [[ "${1:-}" == test ]]; then
