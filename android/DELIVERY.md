@@ -320,5 +320,10 @@
 ## F43、F50 同一服务端的交叉核对
 
 - 12 月 13 日 04:15–04:16，main-dev、Codex、同一管理员。Android d3a3ec3 在 Android 15 API 35 模拟器运行临时设备测试。另在 macOS 27.2.1 用 Swift 6.4.2 编译 macOS 5fa75dc 的 Core 与其依赖、iOS 92fdce4 的 ATCore，两份命令行程序只做读取。Swift 两端共用临时会话，Android 使用模拟器已登录的独立会话。测试结束临时 Dashboard 和 Matrix 会话退出均返回 200。未在其他工作区写文件。
-- 三份结果按完整 Matrix 账号散列。按团队、任务 ID 和状态排序后的 21 条记录一致。同步中正文含 SEEN0404 的 5 个事件以房间、事件 ID、发送者、正文比对一致，含控制等事件，不能据此推断有 5 条可见消息。与 03:00 前的个人区和 dev-team 两份 Paste-avatar.png 相同路径各自列出、读取，均为 29,553 B，SHA-256 为 8a086201e7bb454d462ef90bc8e063728c00a5772c1453db549f9e6749665fc7。三份汇总逐字节相同，见本地 tests/{android,mac,ios}-cross.txt、VerifyCross.kt、Compare.swift。
+- 三份结果按完整 Matrix 账号散列。按团队、任务 ID 和状态排序后的 21 条记录一致。同步中正文含 SEEN0404 的 5 个事件以房间、事件 ID、发送者、正文比对一致，含控制等事件，不能据此推断有 5 条可见消息。从个人区和 dev-team 各自列出、读取先前保存的两份 Paste-avatar.png，均为 29,553 B，SHA-256 为 8a086201e7bb454d462ef90bc8e063728c00a5772c1453db549f9e6749665fc7。三份汇总逐字节相同，见本地 tests/{android,mac,ios}-cross.txt、VerifyCross.kt、Compare.swift。
 - Android「工作台 → 我的文件 → 聊天附件」分别打开这两份副本，退回后个人区保留选中。见 triple-desk 至 triple-return。F43 的三端文件可见性按真实列表和文件下载结果验收。F50 仍需同时走查三端界面，Swift 命令行没有覆盖 UIKit、SwiftUI 和各系统生命周期。
+
+## F40、F43 过滤团队存储的目录占位文件
+
+- triple-shared 实际显示 0 B 的 .agentteams-keep。服务端 2676de169 的 agentteams-controller/internal/service/deployer.go 第 1235、1246 行在团队共享区写入大小为零的 .keep 和 .agentteams-keep。与 iOS 92fdce4 的 ATCore/Dashboard.swift 一致，Android 只在团队文件列表和搜索中隐藏这两种零字节文件。不删除远端对象，其他空文件、同名目录、大小未知或有内容的文件均保留。
+- 先复现 ApiTest.teamListingOmitsOnlyEmptyStorageMarkers 失败，修复后 markers 通过 115 项 JVM 和 27 项设备测试，lint 0 错误 9 警告。模拟器实测 dev-team 根目录仍有 5 个目录，knowledge 提示文件夹为空，搜索 keep 到末页无结果。两份聊天附件仍在，重开上面核对的团队图片。见 markers-root 至 markers-search-page4。

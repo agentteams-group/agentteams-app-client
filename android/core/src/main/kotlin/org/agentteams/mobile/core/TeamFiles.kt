@@ -68,8 +68,11 @@ suspend fun ApiClient.teamFiles(s: AccountSession, view: DashboardSession, team:
         val row = entry.jsonObject
         val parts = row.text("key")?.trimEnd('/')?.split('/') ?: return@mapNotNull null
         if (parts.dropLast(1) != directory || parts.last().let { it.isBlank() || it == "." || it == ".." || '\\' in it }) return@mapNotNull null
-        WorkspaceFile(parts.last(), if (row["isPrefix"] == JsonPrimitive(true)) "directory" else "file",
-            (row["size"] as? JsonPrimitive)?.longOrNull)
+        val prefix = row["isPrefix"] == JsonPrimitive(true)
+        val size = (row["size"] as? JsonPrimitive)?.longOrNull
+        val name = parts.last()
+        if (!prefix && size == 0L && (name == ".keep" || name == ".agentteams-keep")) return@mapNotNull null
+        WorkspaceFile(name, if (prefix) "directory" else "file", size)
     }
 }
 

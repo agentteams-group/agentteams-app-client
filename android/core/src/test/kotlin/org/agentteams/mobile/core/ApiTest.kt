@@ -214,6 +214,17 @@ class ApiTest {
         Unit
     }
 
+    @Test fun teamListingOmitsOnlyEmptyStorageMarkers() = runBlocking {
+        val s = session()
+        val view = DashboardSession(s.userId, s.controller, "at_dash_sess=sample", "device")
+        enqueue("""{"objects":[{"key":".agentteams-keep","size":0},{"key":".keep","size":0},
+            {"key":"empty.txt","size":0},{"key":".keep/","isPrefix":true,"size":0},
+            {"key":".agentteams-keep","size":8},{"key":".keep"}]}""")
+        assertEquals(listOf(WorkspaceFile("empty.txt", size = 0), WorkspaceFile(".keep", "directory", 0),
+            WorkspaceFile(".agentteams-keep", size = 8), WorkspaceFile(".keep")),
+            api.teamFiles(s, view, "blue", emptyList()))
+    }
+
     @Test fun onlyTeamCookieExpiryRequiresStorageReauthentication() = runBlocking {
         val s = session()
         val view = DashboardSession(s.userId, s.controller, "at_dash_sess=expired", "old-device")
