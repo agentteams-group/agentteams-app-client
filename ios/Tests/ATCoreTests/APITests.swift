@@ -16,6 +16,39 @@ struct APITests {
                        accessToken: "test-token", userID: "@alice:example.com")
     }
 
+    @Test func matrixUploadValidatesResponseAndPreservesBytes() async throws {
+        let server = try ServerAddress("https://matrix.example.com/chat")
+        let account = AccountSession(matrix:server, controller:server, accessToken:"test", userID:"@u:s")
+        let data = Data([0,255,100,20])
+        let name = "图片 & 2.png"
+        var calls = 0
+        let api = client { request in
+            let url = try #require(request.url)
+            #expect(url.path == "/chat/_matrix/media/v3/upload")
+            #expect(URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems == [URLQueryItem(name:"filename",value:name)])
+            #expect(request.httpMethod == "POST")
+            #expect(request.value(forHTTPHeaderField:"Content-Type") == "image/png")
+            #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test")
+            #expect(request.bodyData == data)
+            calls += 1
+            switch calls {
+            case 1: return (413,"{}")
+            case 2: return (200,#"{"content_uri":"mxc://host/.."}"#)
+            case 3: return (200,#"{"content_uri":"mxc://host/a/b"}"#)
+            default: return (200,#"{"content_uri":"mxc://host/a"}"#)
+            }
+        }
+        do {
+            _ = try await api.upload(account,name:name,data:data,mime:"image/png")
+            Issue.record("Expected upload size error")
+        } catch APIError.http(413, _) {}
+        for _ in 0..<2 {
+            await #expect(throws:APIError.self) { try await api.upload(account,name:name,data:data,mime:"image/png") }
+        }
+        let uri = try await api.upload(account,name:name,data:data,mime:"image/png")
+        #expect(uri == "mxc://host/a")
+    }
+
     @Test func threadReceiptAndPrivateReadMarkerUseSeparateTargets() async throws {
         var calls = 0
         let api = client { request in

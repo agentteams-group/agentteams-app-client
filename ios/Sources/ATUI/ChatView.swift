@@ -4,7 +4,6 @@ import ATCore
 struct ChatView: View {
     @Bindable var store: AppStore
     let destination: RoomDestination
-    @State private var uploading = false
     @State private var showQueue = false
     @State private var expandedItem: String?
     @State private var ready = false
@@ -41,15 +40,13 @@ struct ChatView: View {
         return .supplement(run)
     }
     private var sending: Bool { store.sending(in:destination.id) }
-    private var changedTarget: Bool { draft.failedRoute.map { $0 != route } ?? false }
+    private var changedTarget: Bool { draft.changedTarget(route, selected:selectedRun) }
     private var key: String { destination.id + "|" + (thread ?? "") }
     private var draft: Draft {
         get { store.drafts[key] ?? Draft() }
         nonmutating set {
             var next = newValue
-            next.transaction = UUID().uuidString
-            next.failed = false
-            next.failedRoute = nil
+            next.edited()
             store.drafts[key] = next
         }
     }
@@ -289,8 +286,11 @@ struct ChatView: View {
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(destination.event == nil && thread == nil ? .bottom : .top)
             .modifier(ChatScroll(following: $following) { newMessages = false; acknowledge() })
-            .onChange(of: last) { _, _ in
-                guard ready, !loadingHistory else { return }
+            .onChange(of: last) { _, latest in
+                guard ready, !loadingHistory, let latest else { return }
+                if thread != nil, messages.contains(where: {
+                    $0.message.sender == store.session?.userID && $0.eventIDs.contains(latest)
+                }) { return }
                 if following && thread == nil && !locating {
                     proxy.scrollTo("bottom", anchor: .bottom)
                     acknowledge()
@@ -362,7 +362,9 @@ struct ChatView: View {
                 }
             }
             if message.sender == store.session?.userID && !store.readOnly.contains(destination.id) {
-                if message.content["msgtype"]?.string == "m.text" && message.content["com.agentteams.answer"] == nil && message.content[TeamFile.contentKey] == nil {
+                if message.content["msgtype"]?.string == "m.text", message.attachment == nil,
+                   message.content["com.agentteams.answer"] == nil, message.content[TeamFile.contentKey] == nil,
+                   draft.attachment == nil, draft.references.isEmpty, !draft.busy, !sending {
                     Button("编辑") { draft.text = message.body; draft.edit = message.id; draft.reply = nil }
                 }
                 Button("撤回", role: .destructive) { retract = message }
@@ -397,9 +399,15 @@ struct ChatView: View {
                     Text((file.name as NSString).pathExtension.uppercased()).font(.meta).foregroundStyle(Color.muted)
                     Text(ByteCountFormatter.string(fromByteCount: Int64(file.data.count), countStyle: .file)).font(.meta)
                     Spacer()
-                    if uploading { ProgressView("上传中") }
-                    Button("移除") { draft.attachment = nil }.frame(minHeight: 44).disabled(uploading)
+                    Button("移除") { draft.attachment = nil }.frame(minHeight: 44).disabled(draft.busy)
                 }
+            }
+            if draft.reading != nil {
+                ProgressView("正在读取附件…").controlSize(.small).font(.meta)
+            } else if let percent = draft.uploadPercent {
+                ProgressView(value: Double(percent), total: 100) {
+                    Text(percent == 100 ? "等待服务器确认…" : "上传中 \(percent)%")
+                }.font(.meta).tint(.running)
             }
             if changedTarget {
                 HStack {
@@ -407,7 +415,7 @@ struct ChatView: View {
                     Spacer()
                     Button("重新确认目标") { draft.failedRoute = nil }.frame(minHeight:44)
                 }
-            } else if draft.failed { Text("发送失败，草稿已保留").foregroundStyle(.red) }
+            } else if draft.failed { Text(draft.failedQueue == nil ? "发送失败，草稿已保留" : "排队失败，草稿已保留").foregroundStyle(.red) }
             if let id = draft.edit ?? draft.reply {
                 HStack {
                     Text(draft.edit != nil ? "编辑消息" : room?.excerpt(id) ?? "原消息已撤回或尚未加载").lineLimit(1)
@@ -420,9 +428,8 @@ struct ChatView: View {
             }
             HStack(spacing: 0) {
                 if draft.edit == nil {
-                    AttachButton(store:store, target:destination.name,
-                                 attachment:Binding(get:{ draft.attachment },set:{ draft.attachment = $0 }),
-                                 references:Binding(get:{ draft.references },set:{ draft.references = $0 })).disabled(uploading || sending)
+                    AttachButton(store:store, target:destination.name, draftKey:key,
+                                 references:Binding(get:{ draft.references },set:{ draft.references = $0 })).id(key).disabled(draft.busy || sending)
                 }
                 Menu {
                     ForEach((room?.members.keys.sorted() ?? []).filter { $0 != store.session?.userID }, id: \.self) { user in
@@ -435,10 +442,11 @@ struct ChatView: View {
                 VoiceButton(draft: Binding(get: { draft.text }, set: { draft.text = $0 }))
                 #endif
                 let target = route
-                Button(sending ? "发送中" : draft.failed ? "重试" : target == .message ? "发送" : "发送补充") {
-                    Task { await send(target) }
+                let retryQueue = draft.failedQueue
+                Button(sending ? "发送中" : retryQueue != nil ? "重试排队" : draft.failed ? "重试" : target == .message ? "发送" : "发送补充") {
+                    Task { await send(target,queue:retryQueue) }
                 }.buttonStyle(ActionStyle())
-                    .disabled(!ready || changedTarget || uploading || sending || (draft.attachment == nil && draft.references.isEmpty && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                    .disabled(!ready || changedTarget || draft.busy || sending || (draft.attachment == nil && draft.references.isEmpty && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             }.padding(.trailing, 6).background(Color.canvas, in: RoundedRectangle(cornerRadius: 13))
                 .padding(.vertical, 6)
         }.padding(.horizontal, 12).background(Color.surface)
@@ -454,7 +462,7 @@ struct ChatView: View {
                     Spacer()
                     if store.canQueue(run,room:destination.id) && !store.stopping(run, room: destination.id) {
                         Button("排队") { Task { await send(route,queue:run) } }.buttonStyle(ActionStyle(primary: false))
-                            .disabled((draft.attachment == nil && draft.references.isEmpty && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || draft.edit != nil || draft.failedRoute != nil || sending || uploading)
+                            .disabled((draft.attachment == nil && draft.references.isEmpty && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || draft.edit != nil || draft.failedRoute != nil || sending || draft.busy)
                     }
                     if run.stop && !store.stopping(run, room: destination.id) {
                         Button("停止") {
@@ -496,7 +504,7 @@ struct ChatView: View {
     }
 
     private func send(_ target: SendRoute, queue: Execution? = nil) async {
-        guard let sessionID = store.session?.id, !uploading, !sending, !changedTarget, target == route else { return }
+        guard let sessionID = store.session?.id, !draft.busy, !sending, !changedTarget, target == route else { return }
         let outgoing = draft
         let originalKey = key
         var text = outgoing.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -506,24 +514,19 @@ struct ChatView: View {
             return
         }
         let mention = outgoing.mention ?? (destination.team != nil && outgoing.reply == nil ? destination.target : nil)
-        if var file = outgoing.attachment, let session = store.session {
+        if let attachment = outgoing.attachment {
             guard outgoing.edit == nil else { roomError = "编辑消息时请先移除附件。"; return }
-            uploading = true
-            defer { uploading = false }
             do {
-                if file.mxc == nil {
-                    file.mxc = try await store.api.upload(session, name: file.name, data: file.data, mime: file.mime)
-                }
-                guard session.id == store.session?.id, store.drafts[originalKey]?.transaction == outgoing.transaction else { return }
-                store.drafts[originalKey]?.attachment = file
-                guard visible, key == originalKey, store.path.last == .room(destination) else { return }
+                let file = try await store.uploadAttachment(attachment,for:originalKey,route:target,queue:queue)
+                guard sessionID == store.session?.id, store.drafts[originalKey]?.transaction == outgoing.transaction,
+                      visible, key == originalKey, store.path.last == .room(destination) else { return }
                 guard target == route else { store.error = "执行目标已变化，请确认后重新发送。"; return }
                 extra = file.content
                 if text.isEmpty { text = file.name }
             } catch {
-                guard session.id == store.session?.id, store.drafts[originalKey]?.transaction == outgoing.transaction else { return }
-                store.error = error.localizedDescription
-                store.drafts[originalKey]?.failed = true
+                guard sessionID == store.session?.id, store.drafts[originalKey]?.transaction == outgoing.transaction,
+                      visible, key == originalKey, !(error is CancellationError) else { return }
+                store.error = connectionMessage(error)
                 return
             }
         }

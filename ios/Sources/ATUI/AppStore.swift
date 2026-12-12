@@ -712,6 +712,22 @@ struct Draft {
     var transaction = UUID().uuidString
     var failed = false
     var failedRoute: SendRoute?
+    var failedQueue: Execution?
+    var reading: UUID?
+    var uploadPercent: Int?
+    var busy: Bool { reading != nil || uploadPercent != nil }
+
+    func changedTarget(_ route: SendRoute, selected: Execution?) -> Bool {
+        if let failedQueue { return failedQueue != selected }
+        return failedRoute.map { $0 != route } ?? false
+    }
+
+    mutating func edited() {
+        transaction = UUID().uuidString
+        failed = false
+        failedRoute = nil
+        failedQueue = nil
+    }
 }
 
 struct RoomDestination: Identifiable, Hashable {

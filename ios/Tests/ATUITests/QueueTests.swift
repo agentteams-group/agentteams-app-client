@@ -38,6 +38,83 @@ struct QueueTests {
         return item
     }
 
+    @Test func attachmentReadsRespectThreadAndChangedCaption() async throws {
+        let store = try setup()
+        let key = room + "|$thread"
+        let file = Attachment(name:"照片.png",mime:"image/png",data:Data([42]))
+        store.drafts[room + "|"] = Draft(text:"outside")
+        try await store.readAttachment(for:key) {
+            #expect(store.drafts[key]?.busy == true)
+            store.drafts[key]?.text = "caption"
+            return file
+        }
+        #expect(store.drafts[room + "|"]?.attachment == nil)
+        #expect(store.drafts[key]?.text == "caption")
+        #expect(store.drafts[key]?.attachment?.id == file.id)
+        #expect(store.drafts[key]?.busy == false)
+        try await store.readAttachment(for:key) {
+            store.drafts[key] = Draft(text:"different draft")
+            return file
+        }
+        #expect(store.drafts[key]?.attachment == nil)
+    }
+
+    @Test func captionChangeWhileUploadingKeepsBytesAndInvalidatesSend() async throws {
+        let store = try setup()
+        let key = room + "|"
+        let file = Attachment(name:"photo.png",mime:"image/png",data:Data([42]))
+        store.drafts[key] = Draft(attachment:file,text:"first")
+        let original = try #require(store.drafts[key]?.transaction)
+        var calls = 0
+        QueueProtocol.handle = { _ in
+            calls += 1
+            #expect(store.drafts[key]?.busy == true)
+            store.drafts[key]?.text = "second"
+            store.drafts[key]?.edited()
+            return 200
+        }
+        defer { QueueProtocol.handle = nil }
+        _ = try await store.uploadAttachment(file,for:key,route:.message,queue:nil)
+        let changed = try #require(store.drafts[key])
+        #expect(changed.text == "second" && changed.transaction != original)
+        #expect(changed.attachment?.mxc == "mxc://s/photo")
+        #expect(!changed.failed && !changed.busy)
+        let cached = try #require(changed.attachment)
+        _ = try await store.uploadAttachment(cached,for:key,route:.message,queue:nil)
+        #expect(calls == 1)
+    }
+
+    @Test func failedQueueUploadRetriesOnlyForOriginalRunAndReusesMedia() async throws {
+        let store = try setup()
+        let key = room + "|"
+        let run = try #require(store.active(room).first)
+        let file = Attachment(name:"photo.png",mime:"image/png",data:Data([42]))
+        store.drafts[key] = Draft(attachment:file,text:"caption")
+        let transaction = try #require(store.drafts[key]?.transaction)
+        var calls = 0
+        QueueProtocol.handle = { _ in calls += 1; return calls == 1 ? 413 : 200 }
+        defer { QueueProtocol.handle = nil }
+        do {
+            _ = try await store.uploadAttachment(file,for:key,route:.message,queue:run)
+            Issue.record("Expected upload failure")
+        } catch APIError.http(413, _) {}
+        let failed = try #require(store.drafts[key])
+        #expect(failed.failed && !failed.busy)
+        #expect(failed.failedQueue == run)
+        #expect(failed.changedTarget(.message,selected:nil))
+        #expect(!failed.changedTarget(.message,selected:run))
+        #expect(failed.transaction == transaction && failed.text == "caption")
+        #expect(failed.attachment?.mxc == nil)
+        let uploaded = try await store.uploadAttachment(file,for:key,route:.message,queue:run)
+        #expect(uploaded.content["url"] == .string("mxc://s/photo"))
+        #expect(uploaded.content["msgtype"] == .string("m.image"))
+        store.drafts[key]?.text = "new caption"
+        let cached = try #require(store.drafts[key]?.attachment)
+        _ = try await store.uploadAttachment(cached,for:key,route:.message,queue:run)
+        #expect(calls == 2)
+        #expect(store.drafts[key]?.busy == false)
+    }
+
     @Test func unsupportedMediaIsNotSentAsTextControl() async throws {
         let store = try setup()
         let run = try #require(store.active(room).first)
@@ -128,14 +205,18 @@ struct QueueTests {
 }
 
 private final class QueueProtocol: URLProtocol, @unchecked Sendable {
-    static var handle: ((URLRequest) -> Int)?
+    @MainActor static var handle: ((URLRequest) -> Int)?
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
+        Task { @MainActor in respond() }
+    }
+    @MainActor private func respond() {
         let status = Self.handle?(request) ?? 500
         let response = HTTPURLResponse(url:request.url!,statusCode:status,httpVersion:nil,headerFields:nil)!
         client?.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
-        client?.urlProtocol(self,didLoad:Data(#"{"event_id":"$ok"}"#.utf8))
+        let payload = request.url?.lastPathComponent == "upload" ? #"{"content_uri":"mxc://s/photo"}"# : #"{"event_id":"$ok"}"#
+        client?.urlProtocol(self,didLoad:Data(payload.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}

@@ -10,6 +10,7 @@ public enum APIError: LocalizedError {
         case .http(let status, let detail):
             if status == 401 { return "登录已失效，请退出后重新登录。" }
             if status == 403 { return "当前账号没有访问权限：\(detail)" }
+            if status == 413 { return "文件超过服务器允许的大小，请选择较小的文件。" }
             if status == 404 { return "服务未提供此接口，请确认地址和 AT 版本。\(detail)" }
             return "请求失败（\(status)）：\(detail)"
         case .invalidResponse: return "服务返回了无法识别的响应。"
@@ -20,6 +21,15 @@ public enum APIError: LocalizedError {
 
 // Never forward a login body or a bearer token through a redirect.
 private final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    let progress: (@Sendable (Int) -> Void)?
+    init(progress: (@Sendable (Int) -> Void)? = nil) { self.progress = progress }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+                    totalBytesSent: Int64, totalBytesExpectedToSend total: Int64) {
+        guard total > 0 else { return }
+        progress?(min(100, Int(100 * Double(totalBytesSent) / Double(total))))
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
                     completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
@@ -191,6 +201,11 @@ public final class APIClient: @unchecked Sendable {
     public func bytes(_ s: AccountSession, path: [String], query: [String: String] = [:],
                       matrix: Bool = false, data: Data? = nil, mime: String = "application/octet-stream",
                       createOnly: Bool = false) async throws -> Data {
+        try await bytes(s, path:path, query:query, matrix:matrix, data:data, mime:mime, createOnly:createOnly, delegate:nil)
+    }
+
+    private func bytes(_ s: AccountSession, path: [String], query: [String:String], matrix: Bool, data: Data?,
+                       mime: String, createOnly: Bool, delegate: URLSessionTaskDelegate?) async throws -> Data {
         var request = try fileRequest(s,path:path,query:query,matrix:matrix)
         if let data {
             request.httpMethod = matrix ? "POST" : "PUT"
@@ -198,7 +213,7 @@ public final class APIClient: @unchecked Sendable {
             if createOnly { request.setValue("*", forHTTPHeaderField: "If-None-Match") }
             request.httpBody = data
         }
-        let (bytes, response) = try await transport.data(for: request)
+        let (bytes, response) = try await transport.data(for: request, delegate: delegate)
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
             throw APIError.http(http.statusCode, HTTPURLResponse.localizedString(forStatusCode: http.statusCode))
@@ -207,9 +222,15 @@ public final class APIClient: @unchecked Sendable {
     }
 
     public func upload(_ s: AccountSession, name: String, data: Data, mime: String) async throws -> String {
-        let result = try await bytes(s, path: ["media","v3","upload"], query: ["filename":name], matrix: true, data: data, mime: mime)
+        try await upload(s, name:name, data:data, mime:mime) { _ in }
+    }
+
+    package func upload(_ s: AccountSession, name: String, data: Data, mime: String,
+                        progress: @escaping @Sendable (Int) -> Void) async throws -> String {
+        let result = try await bytes(s, path:["media","v3","upload"], query:["filename":name], matrix:true,
+                                     data:data, mime:mime, createOnly:false, delegate:NoRedirect(progress:progress))
         guard let url = try JSONDecoder().decode([String: JSONValue].self, from: result)["content_uri"]?.string,
-              url.hasPrefix("mxc://") else { throw APIError.invalidResponse }
+              mediaParts(url) != nil else { throw APIError.invalidResponse }
         return url
     }
 
@@ -227,10 +248,15 @@ public final class APIClient: @unchecked Sendable {
         }
     }
 
-    func media<T>(mxc: String, operation: String, fetch: ([String]) async throws -> T) async throws -> T {
-        guard mxc.hasPrefix("mxc://") else { throw APIError.invalidAddress }
+    private func mediaParts(_ mxc: String) -> [String]? {
+        guard mxc.hasPrefix("mxc://") else { return nil }
         let parts = mxc.dropFirst(6).split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        guard parts.count == 2 else { throw APIError.invalidAddress }
+        guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return nil }
+        return parts
+    }
+
+    func media<T>(mxc: String, operation: String, fetch: ([String]) async throws -> T) async throws -> T {
+        guard let parts = mediaParts(mxc) else { throw APIError.invalidAddress }
         do { return try await fetch(["client","v1","media",operation] + parts) }
         catch APIError.http(404, _) { return try await fetch(["media","v3",operation] + parts) }
     }

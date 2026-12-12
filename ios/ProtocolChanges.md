@@ -129,3 +129,8 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 
 - Dashboard 89eda67 的 src/hooks/use-global-matrix-sync.ts 第 326–354 行、src/lib/matrix-invite-store.ts 及 chat-room-sidebar.tsx 以 rooms.invite、join、leave 维护邀请，错误与处理中状态按房间区分。iOS 保留 MatrixState.apply 公开签名，新增包内重载按完整当前 ID 匹配 m.room.member 邀请，不把 m.room.name 的发送者误作邀请人。缺名称回退房间 ID，旧事件缺发送人时如实标明。
 - Dashboard 的 src/app/api/matrix/rooms/[roomId]/{join,leave}/route.ts 与 joined-rooms/route.ts、AgentTeams e5b4cc001 的 agentteams-controller/internal/matrix/client.go 第 1028–1031、1084 行为依据。ATCore 包内增加 GET /_matrix/client/v3/joined_rooms。加入仍为 POST /_matrix/client/v3/join/{id}，使用 ! 房间 ID 时仅采纳返回 room_id 一致的成功响应。拒绝使用 POST /_matrix/client/v3/rooms/{id}/leave。先读已加入房间并再次核对当前登录与邀请，另一端已加入时取消离开请求、触发同步。服务器没有原子化的条件拒绝，预检后到请求到达前仍有短暂并发窗口。
+
+## F08、F12、F24、F30 Matrix 媒体上传
+
+- 对照 Dashboard 89eda67 的 src/components/dashboard/sections/chat/hooks/useFileUpload.ts 第 61–117 行、src/app/api/matrix/rooms/[roomId]/upload/route.ts 和 AgentTeams e5b4cc001 的 plugins/teamharness/mcp/artifact/publish.py 第 367、490 行。继续使用 POST /_matrix/media/v3/upload?filename= 和二进制请求体。读取 content_uri，沿用 m.image 或 m.file 的 url、info.mimetype 和 info.size。图片和文件均以 filename 存文件名，body 存配文或回退文件名，本机 Matrix 已回读。未更改共享消息格式。
+- ATCore 公开 upload 和 bytes 签名不变，包内增加带进度回调的上传重载，使用 Foundation URLSessionTaskDelegate 统计已发送字节，继续禁止重定向。上传响应与下载共用 mxc 路径校验，拒绝空段、点路径或多余路径段。HTTP 413 显示大小限制。ATUI 将进度绑定至房间与话题草稿，不把字节发送完毕视为消息提交成功。未添加 UIKit 或更改公共模型。
