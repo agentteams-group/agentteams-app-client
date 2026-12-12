@@ -38,11 +38,14 @@ data class AppState(
         return room !in deletedRooms && !archived(room) && !chat.encrypted && chat.canSend(user, type)
     }
 
-    fun execution(room: String, target: String): ChatExecution? {
+    fun execution(room: String, target: String, queued: ChatExecution? = null): ChatExecution? {
         val user = session?.userId ?: return null
         val agents = agentIds
         val chat = matrix.rooms[room] ?: return null
-        return chat.execution(user, agents) ?: chat.groupExecution(user, agents, target)
+        val direct = chat.execution(user, agents)
+        if (direct?.status == "running" || direct?.status == "stopping") return direct
+        val group = chat.groupExecution(user, agents, target, queued)
+        return if (group != null && (direct == null || group.startedAt > direct.startedAt)) group else direct
     }
     fun controlReady(room: String, expected: ChatExecution): Boolean {
         val chat = matrix.rooms[room] ?: return false
@@ -53,7 +56,7 @@ data class AppState(
     }
     fun queuedExecution(room: String, item: QueuedMessage): ChatExecution? {
         if (matrix.rooms[room]?.fullMembership != true) return null
-        return execution(room, item.execution.agentId)?.takeIf {
+        return execution(room, item.execution.agentId, item.execution)?.takeIf {
             it.agentId == item.execution.agentId && it.group == item.execution.group
         }
     }
@@ -259,6 +262,24 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
                             catchUp = true
                             updateFor(s) { it.copy(syncReady = false, syncError = if (error is ApiException) error.localizedMessage else "网络连接中断，正在重试") }
                             delay(3000)
+                        }
+                    }
+                }
+                launch {
+                    state.map { snapshot ->
+                        if (!snapshot.syncReady || snapshot.session?.id != s.id) emptySet()
+                        else snapshot.queues.filter { (room, items) ->
+                            items.isNotEmpty() && room != snapshot.selectedRoom?.id && snapshot.writable(room) &&
+                                snapshot.matrix.rooms[room]?.fullMembership == false
+                        }.keys
+                    }.distinctUntilChanged().collect { rooms ->
+                        for (room in rooms) {
+                            if (!mutable.value.writable(room)) continue
+                            try { loadRoom(room) }
+                            catch (error: Exception) {
+                                if (error is CancellationException) throw error
+                                // Keep the queue paused until reconnect or the user reopens this room.
+                            }
                         }
                     }
                 }
@@ -521,8 +542,10 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
             }
             return
         }
+        val wasJoined = id in mutable.value.matrix.rooms
         val events = api.roomState(s, id)
         updateFor(s) { state ->
+            if (wasJoined && id !in state.matrix.rooms) return@updateFor state
             val room = (state.matrix.rooms[id] ?: ChatRoom(id)).copy(members = emptyMap(), fullMembership = true).ingest(events)
             state.copy(matrix = state.matrix.copy(rooms = state.matrix.rooms + (id to room)))
         }

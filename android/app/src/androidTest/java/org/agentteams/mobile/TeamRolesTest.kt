@@ -49,6 +49,41 @@ class TeamRolesTest {
         check(!state(stopping).controlReady("r", run))
     }
 
+    @Test fun limitedSyncCanReleaseOnlyTheMatchingQueuedRunAfterMembershipIsRestored() {
+        val me = AccountSession("matrix", "controller", "", "@me:s")
+        val agent = Assistant("bot", matrixUserID = "@bot:s")
+        val run = ChatExecution("active", agent.matrixUserID, "running", group = true, messageRunId = "output", startedAt = 10)
+        val queued = QueuedMessage("next", agent.matrixUserID, "txn", run, null, messageRelations(null, null))
+        fun event(id: String, phase: String, time: Long, group: Boolean = true) = MatrixEvent("m.room.message", buildJsonObject {
+            putJsonObject("com.agentteams.execution") {
+                put("run_id", id); put("status", phase)
+                if (group) {
+                    put("message_run_id", "output")
+                    put("controllers", json.parseToJsonElement("""["@me:s"]"""))
+                    put("capabilities", json.parseToJsonElement("""["group_stop","group_steer"]"""))
+                } else put("capabilities", json.parseToJsonElement("""["stop","steer"]"""))
+            }
+        }, "$id-$phase", agent.matrixUserID, time)
+        val chat = ChatRoom("r", fullMembership = true, members = listOf(me.userId, agent.matrixUserID).associateWith { it })
+        fun state(room: ChatRoom) = AppState(session = me, workers = listOf(agent), syncReady = true,
+            matrix = MatrixState(rooms = mapOf("r" to room)))
+        val start = event("active", "running", 10)
+        val done = event("active", "completed", 20)
+        val mixed = chat.ingest(listOf(event("old", "completed", 5, false), start))
+        check(state(mixed).execution("r", agent.matrixUserID) == run)
+        val afterGap = chat.ingest(listOf(done))
+        check(state(afterGap.copy(fullMembership = false)).queuedExecution("r", queued) == null)
+        check(state(afterGap).queuedExecution("r", queued) == run.copy(status = "completed"))
+        check(state(afterGap).queuedExecution("r", queued.copy(execution = run.copy(messageRunId = "other"))) == null)
+        check(state(chat.ingest(listOf(event("other", "completed", 20)))).queuedExecution("r", queued) == null)
+        val stopped = event("active", "stopped", 21)
+        check(state(chat.ingest(listOf(stopped))).queuedExecution("r", queued) == null)
+        check(state(afterGap.ingest(listOf(stopped))).queuedExecution("r", queued) == null)
+        val next = afterGap.ingest(listOf(event("next", "running", 25)))
+        check(state(next).queuedExecution("r", queued)?.status == "running")
+        check(state(afterGap.copy(members = mapOf(me.userId to "Me"))).queuedExecution("r", queued) == null)
+    }
+
     @Test fun roomWriteAccessIsCheckedSeparatelyForControlsAndMessages() {
         val chat = ChatRoom("room", powerLevels = buildJsonObject {
             putJsonObject("events") { put(GROUP_CONTROL_EVENT, 50) }

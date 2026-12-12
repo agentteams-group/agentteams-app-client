@@ -86,10 +86,11 @@ fun ChatExecution.pendingDecisions(roomId: String, messages: List<ChatMessage>, 
     return pending
 }
 
-fun ChatRoom.groupExecution(user: String, agents: Set<String>, target: String): ChatExecution? {
+fun ChatRoom.groupExecution(user: String, agents: Set<String>, target: String, queued: ChatExecution? = null): ChatExecution? {
     if (user !in members || target !in agents || target !in members) return null
     val ended = mutableMapOf<String, String>()
     var latest: ChatExecution? = null
+    var recovered: ChatExecution? = null
     for (message in timeline.executions) {
         if (message.sender != target) continue
         val data = message.content.obj("com.agentteams.execution") ?: continue
@@ -99,6 +100,10 @@ fun ChatRoom.groupExecution(user: String, agents: Set<String>, target: String): 
         val steer = JsonPrimitive("group_steer") in caps
         val stop = JsonPrimitive("group_stop") in caps
         if (!steer && !stop) continue
+        // A limited sync can contain the completion but omit the start seen at enqueue time.
+        if (queued != null && queued.group && queued.agentId == target && queued.runId == id &&
+            queued.messageRunId == data.text("message_run_id") && message.timestamp >= queued.startedAt &&
+            data.text("status") == "completed") recovered = queued.copy(status = "completed")
         when (val status = data.text("status")) {
             "running" -> latest = ChatExecution(id, target, "running", true, steer, stop, JsonPrimitive("group_steer_media") in caps,
                 messageRunId = data.text("message_run_id"), startedAt = message.timestamp)
@@ -107,6 +112,7 @@ fun ChatRoom.groupExecution(user: String, agents: Set<String>, target: String): 
         }
     }
     return latest?.let { it.copy(status = ended[it.runId] ?: it.status) }
+        ?: recovered?.takeIf { ended[it.runId] == "completed" }
 }
 
 val ChatMessage.runId: String? get() = content.obj("org.agentteams.run")?.text("run_id") ?: content.text("org.agentteams.run_id")
