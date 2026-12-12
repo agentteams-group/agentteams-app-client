@@ -47,9 +47,33 @@ public final class APIClient: @unchecked Sendable {
         }
     }
 
+    package struct RateLimit: LocalizedError {
+        package let seconds: Int
+        package var errorDescription: String? { "请求过于频繁，请在 \(seconds) 秒后重试。" }
+
+        init(milliseconds: JSONValue?, header: String?) {
+            let ms: Double?
+            if case let .number(value) = milliseconds { ms = value }
+            else { ms = milliseconds?.string.flatMap(Double.init) }
+            let valid = [ms.map { $0 / 1000 }, header.flatMap(Double.init)].compactMap { $0 }
+                .first { $0.isFinite && $0 > 0 }
+            seconds = Int(min(300,ceil(valid ?? 30)))
+        }
+    }
+
     public func request<T: Decodable>(_ type: T.Type, server: ServerAddress, path: [String],
                                       token: String? = nil, method: String = "GET",
                                       query: [String: String] = [:], body: [String: JSONValue]? = nil) async throws -> T {
+        do {
+            return try await perform(type,server:server,path:path,token:token,method:method,query:query,body:body)
+        } catch let limit as RateLimit {
+            throw APIError.http(429,limit.localizedDescription)
+        }
+    }
+
+    private func perform<T: Decodable>(_ type: T.Type, server: ServerAddress, path: [String],
+                                       token: String?, method: String, query: [String:String],
+                                       body: [String:JSONValue]?) async throws -> T {
         var request = URLRequest(url: server.url(path, query: query))
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -62,6 +86,9 @@ public final class APIClient: @unchecked Sendable {
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
             let json = try? JSONDecoder().decode([String: JSONValue].self, from: data)
+            if path.first == "_matrix", http.statusCode == 429 || json?["errcode"] == .string("M_LIMIT_EXCEEDED") {
+                throw RateLimit(milliseconds:json?["retry_after_ms"],header:http.value(forHTTPHeaderField:"Retry-After"))
+            }
             throw APIError.http(http.statusCode, json?["error"]?.string ?? json?["message"]?.string ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode))
         }
         return try JSONDecoder().decode(T.self, from: data)
@@ -118,10 +145,15 @@ public final class APIClient: @unchecked Sendable {
         try await sync(s, since: since, wait: true)
     }
     public func sync(_ s: AccountSession, since: String?, wait: Bool) async throws -> SyncResponse {
+        do { return try await syncUpdates(s,since:since,wait:wait) }
+        catch let limit as RateLimit { throw APIError.http(429,limit.localizedDescription) }
+    }
+    package func syncUpdates(_ s: AccountSession, since: String?, wait: Bool) async throws -> SyncResponse {
         var query = ["timeout": since == nil || !wait ? "0" : "30000",
                      "filter": #"{"room":{"timeline":{"limit":50},"state":{"lazy_load_members":true}},"presence":{"types":[]}}"#]
         if let since { query["since"] = since }
-        return try await matrix(SyncResponse.self, s, ["sync"], query: query)
+        return try await perform(SyncResponse.self,server:s.matrix,path:["_matrix","client","v3","sync"],
+                                 token:s.accessToken,method:"GET",query:query,body:nil)
     }
     public func messages(_ s: AccountSession, room: String, from: String) async throws -> MessagePage {
         try await matrix(MessagePage.self, s, ["rooms", room, "messages"], query: ["dir": "b", "limit": "50", "from": from])

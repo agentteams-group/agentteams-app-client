@@ -139,3 +139,8 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 
 - Dashboard 89eda67 的 src/lib/direct-execution.ts 第 26–74 行按阶段选择执行状态，停止回执支持 message_id、message_run_id 及来源事件 ID。Codex Harness d8e658f 的 src/agentteams_codex/bridge.py 第 675–681、1353–1355 行发送回复事件 ID。本机现有两次停止均有 message_run_id。
 - ATCore 在当前房间按完整发送者匹配原消息或其编辑 ID，保留 run_id 和 Codex 消息运行编号兼容路径。已撤回回执不生效。停止之后的流式新根与编辑不覆盖原文，仍保留运行时取消说明。摘要与可操作运行使用相同的阶段优先级，迟到的 running 不覆盖停止中和终态。没有增加请求或更改公开签名。
+
+## F48 Matrix 请求限流
+
+- 对照 Dashboard 89eda67 的 src/lib/matrix-api.ts 第 168–215 行、src/components/dashboard/sections/chat/hooks/useOutboundMessages.ts 第 202–211 行。tuwunel-agentteams 的 src/core/error/response.rs 将 LimitExceeded 映射为 429，src/service/delayed_events/tests.rs 覆盖 retry_after_ms。
+- ATCore 在 Matrix JSON 非成功响应中识别 HTTP 429 或 M_LIMIT_EXCEEDED。优先使用 retry_after_ms，其次为 Retry-After 秒数，向上取整，默认 30 秒，最多 300 秒。公开 request 和 sync 保留原签名和 APIError.http 错误类型。新增包内 syncUpdates 将等待时间传给 ATUI，无 UIKit 依赖、公共模型或请求体变化。仅增量及初始同步自动重试，发送失败由用户决定是否重试。

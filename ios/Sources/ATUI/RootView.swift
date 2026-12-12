@@ -353,7 +353,12 @@ private struct InviteRow: View {
 struct SyncFailure: View {
     let store: AppStore
     var body: some View {
-        if let error = store.syncError {
+        if let until = store.syncLimitedUntil {
+            TimelineView(.periodic(from:.now,by:1)) { context in
+                let seconds = max(0,Int(ceil(until.timeIntervalSince(context.date))))
+                ErrorBanner(text:"同步请求过于频繁，\(seconds) 秒后自动重试。")
+            }
+        } else if let error = store.syncError {
             HStack {
                 ErrorBanner(text:"消息同步中断，正在重连。\n" + error)
                 Button("立即重试") { store.syncRetry = UUID() }.buttonStyle(ActionStyle(primary:false))

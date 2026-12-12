@@ -16,6 +16,40 @@ struct APITests {
                        accessToken: "test-token", userID: "@alice:example.com")
     }
 
+    @Test func rateLimitPreservesPublicErrorAndExposesSyncDelayOnlyToApp() async throws {
+        var requests = 0
+        let api = client { request in
+            requests += 1
+            if request.url?.lastPathComponent == "sync" {
+                #expect(request.url?.query?.contains("since=keep") == true)
+                return (429,#"{"errcode":"M_LIMIT_EXCEEDED","retry_after_ms":"2201"}"#)
+            }
+            #expect(request.url?.lastPathComponent == "txn")
+            return (429,#"{"retry_after_ms":1500}"#)
+        }
+        let s = try session()
+        do {
+            _ = try await api.sync(s,since:"keep")
+            Issue.record("Missing rate limit")
+        } catch APIError.http(429,let message) { #expect(message.contains("3 秒")) }
+        do {
+            _ = try await api.syncUpdates(s,since:"keep",wait:true)
+            Issue.record("Missing sync delay")
+        } catch let limit as APIClient.RateLimit { #expect(limit.seconds == 3) }
+        do {
+            _ = try await api.send(s,room:"!r:s",body:"retry",transactionID:"txn")
+            Issue.record("Missing send failure")
+        } catch APIError.http(429,let message) { #expect(message.contains("2 秒")) }
+        #expect(requests == 3)
+    }
+
+    @Test func rateLimitFallbackUsesBoundedServerDelay() {
+        #expect(APIClient.RateLimit(milliseconds:nil,header:"9").seconds == 9)
+        #expect(APIClient.RateLimit(milliseconds:.string("bad"),header:nil).seconds == 30)
+        #expect(APIClient.RateLimit(milliseconds:.number(-100),header:nil).seconds == 30)
+        #expect(APIClient.RateLimit(milliseconds:.number(900000),header:nil).seconds == 300)
+    }
+
     @Test func matrixUploadValidatesResponseAndPreservesBytes() async throws {
         let server = try ServerAddress("https://matrix.example.com/chat")
         let account = AccountSession(matrix:server, controller:server, accessToken:"test", userID:"@u:s")

@@ -63,6 +63,7 @@ public final class AppStore {
     var attention: [WorkItem] = []
     var resourceErrors: [String] = []
     var syncError: String?
+    private(set) var syncLimitedUntil: Date?
     var syncRetry = UUID()
     var error: String?
     var loading = false
@@ -280,6 +281,7 @@ public final class AppStore {
         path = []
         resourceErrors = []
         syncError = nil
+        syncLimitedUntil = nil
         error = nil
     }
 
@@ -335,7 +337,14 @@ public final class AppStore {
         var delay = 1
         while !Task.isCancelled && session?.id == s.id {
             do {
-                let response = try await api.sync(s, since: matrix.nextBatch, wait: syncError == nil)
+                if let until = syncLimitedUntil {
+                    if until > Date() {
+                        try await Task.sleep(for:.seconds(until.timeIntervalSinceNow))
+                        continue
+                    }
+                    syncLimitedUntil = nil
+                }
+                let response = try await api.syncUpdates(s, since: matrix.nextBatch, wait: syncError == nil)
                 guard !Task.isCancelled, session?.id == s.id else { return }
                 matrix.apply(response,userID:s.userID)
                 if !inviteErrors.isEmpty { inviteErrors = inviteErrors.filter { matrix.invites[$0.key] != nil } }
@@ -354,6 +363,11 @@ public final class AppStore {
                 restore()
             } catch {
                 guard !Task.isCancelled, session?.id == s.id else { return }
+                if let limit = error as? APIClient.RateLimit {
+                    syncLimitedUntil = Date().addingTimeInterval(Double(limit.seconds))
+                    syncError = "同步请求过于频繁。"
+                    continue
+                }
                 syncError = connectionMessage(error)
                 if (error as? APIError)?.isUnauthorized == true { expire(s); return }
                 do { try await Task.sleep(for: .seconds(delay)) } catch { return }

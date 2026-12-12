@@ -137,6 +137,25 @@ struct SessionTests {
         #expect(store.inviteErrors.isEmpty)
     }
 
+    @Test func syncThrottleKeepsCursorAndDraftWhenSuspended() async throws {
+        let (store,_) = try setup()
+        let session = try #require(store.session)
+        store.matrix.nextBatch = "keep"
+        let sync = Task { await store.syncContinuously(session) }
+        defer { sync.cancel() }
+        for _ in 0..<100 where store.syncLimitedUntil == nil { try await Task.sleep(for:.milliseconds(10)) }
+        let until = try #require(store.syncLimitedUntil)
+        #expect(until.timeIntervalSinceNow > 20)
+        sync.cancel()
+        await sync.value
+        #expect(store.syncLimitedUntil == until)
+        #expect(store.matrix.nextBatch == "keep")
+        #expect(store.drafts["!private:s|"]?.text == "private")
+        #expect(store.session?.id == session.id)
+        await store.logout()
+        #expect(store.syncLimitedUntil == nil)
+    }
+
     @Test func failuresPointAtTheRightInput() async throws {
         let (store,vault) = try setup()
         await store.refresh()
@@ -157,6 +176,9 @@ private final class LoginProtocol: URLProtocol, @unchecked Sendable {
         let url = request.url!
         var status = 200, body = "{}"
         switch url.lastPathComponent {
+        case "sync":
+            status = 429
+            body = #"{"errcode":"M_LIMIT_EXCEEDED","retry_after_ms":30000}"#
         case "login":
             let stream = request.httpBodyStream ?? InputStream(data:request.httpBody ?? Data())
             stream.open()
