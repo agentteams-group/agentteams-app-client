@@ -1,5 +1,6 @@
 package org.agentteams.mobile.core
 
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -11,6 +12,7 @@ import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.io.OutputStream
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
 
@@ -20,6 +22,9 @@ class ApiException(val status: Int, detail: String) : IOException(when (status) 
     404 -> "服务未提供此接口，请确认地址和 AT 版本。$detail"
     else -> "请求失败（$status）：$detail"
 })
+
+class PreviewLimit internal constructor(val mime: String, val size: Long, val download: suspend (OutputStream) -> Unit) :
+    IOException("文件过大，无法直接预览")
 
 class ApiClient {
     private val client = OkHttpClient.Builder()
@@ -35,7 +40,8 @@ class ApiClient {
 
     internal suspend fun transfer(server: ServerAddress, path: List<String>, token: String?, method: String = "GET",
         query: Map<String, String> = emptyMap(), content: RequestBody? = null, file: Boolean = false,
-                                  cookie: String? = null, maxBytes: Long = 64L * 1024 * 1024, onHeaders: (Headers) -> Unit = {}): FilePayload = withContext(Dispatchers.IO) {
+        cookie: String? = null, maxBytes: Long = 64L * 1024 * 1024, output: OutputStream? = null,
+        onHeaders: (Headers) -> Unit = {}): FilePayload = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(server.url(path, query)).header("Accept", if (file) "*/*" else "application/json")
             .apply {
                 if (token != null) header("Authorization", "Bearer $token")
@@ -43,6 +49,7 @@ class ApiClient {
             }.method(method, content).build()
         val response = suspendCancellableCoroutine { continuation ->
             val call = client.newCall(request)
+            if (output != null) call.timeout().clearTimeout()
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
@@ -60,9 +67,26 @@ class ApiClient {
                 throw ApiException(it.code, error?.text("error") ?: error?.text("message") ?: it.message)
             }
             onHeaders(it.headers)
-            val source = it.body?.source()
-            if (file && source?.request(maxBytes + 1) == true) throw ApiException(413, "文件超过 ${maxBytes / 1024 / 1024} MB")
-            FilePayload(source?.readByteArray() ?: ByteArray(0), it.body?.contentType()?.toString() ?: "application/octet-stream")
+            val body = it.body ?: return@use FilePayload(ByteArray(0), "application/octet-stream")
+            val mime = body.contentType()?.toString() ?: "application/octet-stream"
+            if (output != null) {
+                val input = body.byteStream()
+                val buffer = ByteArray(32 * 1024)
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                }
+                return@use FilePayload(ByteArray(0), mime)
+            }
+            val size = body.contentLength()
+            if (file && (size > maxBytes || body.source().request(maxBytes + 1))) {
+                throw PreviewLimit(mime, size) { stream ->
+                    transfer(server, path, token, query = query, file = true, cookie = cookie, output = stream)
+                }
+            }
+            FilePayload(body.bytes(), mime)
         }
     }
 

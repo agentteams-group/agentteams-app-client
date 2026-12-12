@@ -1,6 +1,15 @@
 package org.agentteams.mobile
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -18,7 +27,7 @@ import org.agentteams.mobile.core.*
 import java.time.Instant
 
 @Composable internal fun TaskGraph(rows: List<List<BoardTask>>, current: String, open: (String) -> Unit) {
-    var zoom by remember { mutableFloatStateOf(1f) }
+    var zoom by rememberSaveable { mutableFloatStateOf(1f) }
     val columns = rows.maxOfOrNull { it.size } ?: 1
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val fit = (maxWidth / (142.dp * columns)).coerceIn(.6f, 1.5f)
@@ -29,26 +38,46 @@ import java.time.Instant
         }
     }
     val width = 142.dp * zoom
-    val height = 90.dp
-    val positions = rows.flatMapIndexed { y, row -> row.mapIndexed { x, task -> task.taskId to (x to y) } }.toMap()
+    val height = 68.dp * LocalDensity.current.fontScale.coerceAtLeast(1f) + 30.dp
+    val positions = rows.flatMapIndexed { y, row -> row.mapIndexed { x, task ->
+        task.taskId to (x + (columns - row.size) / 2f to y)
+    } }.toMap()
     val line = MaterialTheme.colorScheme.outline
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-        Box(Modifier.requiredSize(width * (rows.maxOfOrNull { it.size } ?: 1), height * rows.size)) {
+    Row(Modifier.fillMaxWidth().pointerInput(Unit) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false)
+            do {
+                val event = awaitPointerEvent()
+                if (event.changes.count { it.pressed } >= 2) {
+                    zoom = (zoom * event.calculateZoom()).coerceIn(.6f, 2f)
+                    event.changes.forEach { it.consume() }
+                }
+            } while (event.changes.any { it.pressed })
+        }
+    }.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.Center) {
+        Box(Modifier.requiredSize(width * columns, height * rows.size)) {
             Canvas(Modifier.matchParentSize()) {
                 val nodeWidth = width.toPx()
                 val lane = height.toPx()
-                val inset = 27.dp.toPx()
+                val inset = lane / 2 - 15.dp.toPx()
                 rows.flatten().forEach { task ->
                     val (x, y) = positions.getValue(task.taskId)
                     val end = Offset((x + .5f) * nodeWidth, (y + .5f) * lane - inset)
-                    (task.dependencies + listOfNotNull(task.parentTaskId)).distinct().forEach dependency@{ id ->
+                    task.dependencies.filter { it in positions }.ifEmpty { listOfNotNull(task.parentTaskId) }.distinct().forEach dependency@{ id ->
                         val (fromX, fromY) = positions[id] ?: return@dependency
                         if (fromY >= y) return@dependency
                         val start = Offset((fromX + .5f) * nodeWidth, (fromY + .5f) * lane + inset)
-                        val mid = (start.y + end.y) / 2
-                        drawLine(line, start, Offset(start.x, mid), 1.dp.toPx())
-                        drawLine(line, Offset(start.x, mid), Offset(end.x, mid), 1.dp.toPx())
-                        drawLine(line, Offset(end.x, mid), end, 1.dp.toPx())
+                        val first = Offset(start.x, start.y + 15.dp.toPx())
+                        val last = Offset(end.x, end.y - 15.dp.toPx())
+                        drawLine(line, start, first, 1.dp.toPx())
+                        if (y == fromY + 1) drawLine(line, first, last, 1.dp.toPx())
+                        else {
+                            val gutter = if (x < columns / 2f) 2.dp.toPx() else size.width - 2.dp.toPx()
+                            drawLine(line, first, Offset(gutter, first.y), 1.dp.toPx())
+                            drawLine(line, Offset(gutter, first.y), Offset(gutter, last.y), 1.dp.toPx())
+                            drawLine(line, Offset(gutter, last.y), last, 1.dp.toPx())
+                        }
+                        drawLine(line, last, end, 1.dp.toPx())
                         val arrow = 4.dp.toPx()
                         drawLine(line, end - Offset(arrow, arrow), end, 1.dp.toPx())
                         drawLine(line, end + Offset(arrow, -arrow), end, 1.dp.toPx())
@@ -56,13 +85,15 @@ import java.time.Instant
                 }
             }
             rows.forEachIndexed { y, row ->
-                row.forEachIndexed { x, task ->
+                row.forEach { task ->
+                    val x = positions.getValue(task.taskId).first
                     val color = task.stage.color()
-                    OutlinedCard(onClick = { open(task.id) }, enabled = task.id != current,
+                    OutlinedCard(onClick = { open(task.id) }, border = BorderStroke(if (task.id == current) 2.dp else 1.dp, if (task.id == current) MaterialTheme.colorScheme.onSurface else color.copy(alpha = .45f)),
                         colors = CardDefaults.outlinedCardColors(containerColor = color.copy(alpha = .12f)),
-                        modifier = Modifier.offset(x = width * x + 6.dp, y = height * y + 18.dp).size(width - 12.dp, 54.dp)) {
+                        modifier = Modifier.offset(x = width * x + 6.dp, y = height * y + 15.dp).size(width - 12.dp, height - 30.dp)
+                            .semantics { selected = task.id == current }) {
                         Column(Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
-                            Text(task.title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(task.title, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text(task.stage.label, color = color, style = MaterialTheme.typography.labelSmall)
                         }
                     }

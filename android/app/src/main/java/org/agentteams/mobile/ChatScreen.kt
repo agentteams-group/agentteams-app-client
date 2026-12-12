@@ -548,7 +548,7 @@ import java.util.UUID
                 val info = message.content.obj("info")
                 val size = (info?.get("size") as? JsonPrimitive)?.longOrNull
                 val image = message.content.text("msgtype") == "m.image"
-                fun open() = attachmentAction { file = PreviewFile(filename, model.attachment(url)) }
+                fun open() = attachmentAction { file = previewFile(filename) { model.attachment(url) } }
                 if (image && (size == null || size <= 4 * 1024 * 1024)) {
                     val thumb by produceState<android.graphics.Bitmap?>(null, url) {
                         value = try {

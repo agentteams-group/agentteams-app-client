@@ -11,6 +11,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import java.io.InputStream
 
 private const val origin = "https://preview.invalid"
+private const val htmlPage = """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{margin:0}iframe{display:block;border:0;width:100%;height:460px}</style>
+<iframe sandbox title="HTML 预览" src="/document"></iframe>"""
 private const val slidesPage = """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="/viewer.css"><style>body,html,#slides{margin:0;height:100%}</style>
 <div id="slides"></div><script type="module" src="/viewer.js"></script>"""
@@ -49,11 +52,17 @@ private const val slidesPage = """<!doctype html><meta name="viewport" content="
                 }
             }
             webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
-                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
+                    request.isForMainFrame || request.url.toString() != "$origin/document"
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                     fun reply(type: String, data: InputStream?) = WebResourceResponse(type, null, data)
+                    if (!slides) return when (request.url.toString()) {
+                        "$origin/" -> WebResourceResponse("text/html", "UTF-8", htmlPage.byteInputStream())
+                        "$origin/document" -> WebResourceResponse("text/html", "UTF-8", file.payload.bytes.inputStream())
+                        else -> reply("text/plain", null)
+                    }
                     return when (request.url.toString()) {
-                        "$origin/" -> reply("text/html", if (slides) slidesPage.byteInputStream() else file.payload.bytes.inputStream())
+                        "$origin/" -> reply("text/html", slidesPage.byteInputStream())
                         "$origin/document" -> reply("application/octet-stream", file.payload.bytes.inputStream())
                         "$origin/viewer.js" -> reply("application/javascript", context.assets.open("viewer.js"))
                         "$origin/viewer.css" -> reply("text/css", context.assets.open("viewer.css"))

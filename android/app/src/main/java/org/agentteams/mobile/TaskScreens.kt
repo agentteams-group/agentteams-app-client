@@ -33,14 +33,14 @@ import org.agentteams.mobile.core.*
         if (task.executionRoomId in archived || childrenByParent[task.id]?.all { it.executionRoomId in archived } == true) return@filter false
         listOf(task.title, task.taskId, task.runId, task.assignee, task.teamId, task.projectId, task.projectTitle).any { it.contains(query.trim(), true) }
     }
-    val sorted = if (sort) tasks.sortedBy { it.title } else tasks.sortedByDescending { it.created }
+    val sorted = sortedTasks(tasks, state, sort)
     val groups = if (mode == 0) sorted.sortedBy { it.stage.ordinal }.groupBy { it.stage.label }
         else sorted.groupBy { it.projectGroup }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         OutlinedTextField(query, { query = it }, label = { Text("搜索任务、Run ID、负责人或项目") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         Row {
             Box(Modifier.weight(1f)) { Column { Tabs(listOf("按状态", "按项目"), mode) { mode = it } } }
-            Action(if (sort) "名称排序" else "时间排序") { sort = !sort }
+            Action(if (sort) "按名称" else "最近活动") { sort = !sort }
         }
         LazyColumn {
             if (groups.isEmpty()) item {
@@ -70,6 +70,17 @@ import org.agentteams.mobile.core.*
         }
     }
 }
+
+@Composable internal fun sortedTasks(tasks: List<BoardTask>, state: AppState, byName: Boolean) =
+    remember(tasks, state.matrix.rooms, byName) {
+        if (byName) tasks.sortedBy { it.title } else {
+            val rooms = state.matrix.rooms.mapValues { (_, room) ->
+                room.events.values.filter { it.type == "m.room.message" }.maxOfOrNull { it.origin_server_ts } ?: 0L
+            }
+            val times = tasks.associate { it.id to it.activityTime(rooms) }
+            tasks.sortedByDescending { times[it.id] }
+        }
+    }
 
 internal val BoardTask.projectGroup get() = "$teamId/$projectId"
 internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter { it.isNotEmpty() }.joinToString(" · ")
@@ -207,21 +218,27 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
             if (files?.isEmpty() == true) Text("暂无产物")
             files.orEmpty().forEach { file ->
                 SummaryRow(file.name, file.size?.let { "$it B" }.orEmpty()) {
-                    if (!working) perform { preview = PreviewFile(file.name, model.taskFile(task, file)) }
+                    if (!working) perform { preview = previewFile(file.name) { model.taskFile(task, file) } }
                 }
             }
         }
         1 -> {
             TaskGraph(graph, node.id) { nodeId = it }
-            Text(graph.flatten().map { it.stage.label }.distinct().joinToString(" · "))
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                graph.flatten().map { it.stage }.distinct().forEach { stage ->
+                    Text("● ", color = stage.color())
+                    Text(stage.label, style = MaterialTheme.typography.bodySmall)
+                }
+            }
             TaskFilter(node.title, graph.flatten().map { it.id to it.title }) { nodeId = it }
             var section by rememberSaveable { mutableIntStateOf(0) }
             Tabs(listOf("子任务概要", "节点产物", "全部产物"), section) { section = it }
             if (section == 0) {
                 Text("${node.assignee} · ${node.stage.label}")
                 val nodes = graph.flatten()
-                Text("上游 · " + nodes.filter { it.taskId in node.dependencies || it.taskId == node.parentTaskId }.joinToString { it.title }.ifBlank { "无" })
-                Text("下游 · " + nodes.filter { node.taskId in it.dependencies || it.parentTaskId == node.taskId }.joinToString { it.title }.ifBlank { "无" })
+                nodes.find { it.taskId == node.parentTaskId }?.let { Text("所属任务 · ${it.title}") }
+                Text("上游 · " + nodes.filter { it.taskId in node.dependencies }.joinToString { it.title }.ifBlank { "无" })
+                Text("下游 · " + nodes.filter { node.taskId in it.dependencies || (it.dependencies.isEmpty() && it.parentTaskId == node.taskId) }.joinToString { it.title }.ifBlank { "无" })
                 node.summary?.let { Text(it) }
                 if (node != task) Action("打开子任务") { model.openTask(node.id) }
             } else TaskFileRows(if (section == 1) listOf(node) else graph.flatten(), model)

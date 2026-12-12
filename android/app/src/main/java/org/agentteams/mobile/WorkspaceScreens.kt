@@ -42,7 +42,13 @@ import org.agentteams.mobile.core.*
 import java.io.File
 import java.util.UUID
 
-internal data class PreviewFile(val name: String, val payload: FilePayload)
+internal data class PreviewFile(val name: String, val payload: FilePayload, val limit: PreviewLimit? = null)
+
+internal suspend fun previewFile(name: String, load: suspend () -> FilePayload) = try {
+    PreviewFile(name, load())
+} catch (limit: PreviewLimit) {
+    PreviewFile(name, FilePayload(ByteArray(0), limit.mime), limit)
+}
 
 @Composable internal fun WorkspaceFilesScreen(model: AppViewModel, select: (suspend (List<String>, String?) -> Unit)? = null) {
     val state by model.state.collectAsStateWithLifecycle()
@@ -113,7 +119,7 @@ internal data class PreviewFile(val name: String, val payload: FilePayload)
         error = null
         scope.launch {
             try {
-                if (select == null) preview = PreviewFile(entry.name, model.workspaceFile(path, team))
+                if (select == null) preview = previewFile(entry.name) { model.workspaceFile(path, team) }
                 else select(path, team)
             } catch (failure: Exception) {
                 if (failure is CancellationException) throw failure
@@ -192,7 +198,7 @@ internal data class PreviewFile(val name: String, val payload: FilePayload)
             try {
                 withContext(Dispatchers.IO) {
                     val output = context.contentResolver.openOutputStream(uri) ?: error("无法打开目标文件")
-                    output.use { it.write(file.payload.bytes) }
+                    output.use { stream -> file.limit?.download?.invoke(stream) ?: stream.write(file.payload.bytes) }
                 }
                 status = "文件已导出"
             } catch (failure: Exception) {
@@ -210,11 +216,13 @@ internal data class PreviewFile(val name: String, val payload: FilePayload)
                 }
                 HorizontalDivider()
                 Text(safe, Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleLarge)
-                Text("$mime · ${file.payload.bytes.size} B", style = MaterialTheme.typography.bodySmall)
-                if (ext in setOf("md", "json", "html", "htm")) Tabs(listOf("预览", "源码"), if (source) 1 else 0) { source = it == 1 }
+                val size = file.limit?.size ?: file.payload.bytes.size.toLong()
+                Text(if (size >= 0) "$mime · $size B" else mime, style = MaterialTheme.typography.bodySmall)
+                if (file.limit == null && ext in setOf("md", "json", "html", "htm")) Tabs(listOf("预览", "源码"), if (source) 1 else 0) { source = it == 1 }
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (ext in listOf("pptx", "ppt")) DocumentView(file, true)
+                if (file.limit != null) Text("超出预览大小限制，可直接下载原文件。")
+                else if (ext in listOf("pptx", "ppt")) DocumentView(file, true)
                 else if (text != null) when {
                     source -> Text(text, fontFamily = FontFamily.Monospace)
                     ext == "md" -> MarkdownText(text)
@@ -242,7 +250,7 @@ internal data class PreviewFile(val name: String, val payload: FilePayload)
                 }) { Text("用系统应用预览") }
                 }
                 status?.let { Text(it) }
-                Action("下载原文件", !busy) { save.launch(safe) }
+                Action(if (busy) "正在处理…" else "下载原文件", !busy) { save.launch(safe) }
             }
         }
     }

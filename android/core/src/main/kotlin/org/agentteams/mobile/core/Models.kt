@@ -90,6 +90,16 @@ data class BoardTask(
     val traceTaskId: String get() = parentTaskId ?: taskId
 }
 
+private val projectDate = Regex("20[0-9]{6}")
+fun BoardTask.activityTime(rooms: Map<String, Long>): Long {
+    val started = created.takeIf { it.isNotBlank() }?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() }
+    val date = projectDate.find(projectId)?.value?.let {
+        runCatching { java.time.LocalDate.parse(it, java.time.format.DateTimeFormatter.BASIC_ISO_DATE)
+            .atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli() }.getOrNull()
+    }
+    return maxOf(rooms[executionRoomId] ?: 0L, started ?: 0L, date ?: 0L)
+}
+
 @Serializable data class Workflow(
     val project_id: String, val title: String, val status: String,
     val team_id: String = "", val source_room_id: String = "",

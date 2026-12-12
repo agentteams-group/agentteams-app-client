@@ -18,7 +18,8 @@ import org.agentteams.mobile.core.*
     var selectedTask by rememberSaveable { mutableStateOf<String?>(null) }
     var byName by rememberSaveable { mutableStateOf(false) }
     val visible = state.tasks.filter { team.isEmpty() || it.teamId == team }
-    val projects = (if (byName) visible.sortedBy { it.title } else visible.sortedByDescending { it.created }).groupBy { it.projectGroup }
+    val groups = sortedTasks(visible, state, byName).groupBy { it.projectGroup }
+    val projects = if (byName) groups.entries.sortedBy { it.value.first().projectLabel }.associate { it.toPair() } else groups
     val tasks = projects[selectedProject].orEmpty()
     val task = tasks.find { it.id == selectedTask }
     BackHandler(selectedProject != null) { if (selectedTask != null) selectedTask = null else selectedProject = null }
@@ -27,7 +28,8 @@ import org.agentteams.mobile.core.*
             TaskFilter(team.ifEmpty { "全部团队" }, listOf("" to "全部团队") + state.teams.map { it.name to it.title }) {
                 team = it; selectedProject = null; selectedTask = null
             }
-            Action(if (byName) "名称排序" else "时间排序") { byName = !byName }
+            if (task == null) Action(if (byName) "按名称" else "最近活动") { byName = !byName }
+            else Action(if (byName) "按名称" else "原始顺序") { byName = !byName }
         }
         Row(Modifier.horizontalScroll(rememberScrollState())) {
             TextButton(onClick = { selectedProject = null; selectedTask = null }) { Text("全部产物") }
@@ -86,7 +88,7 @@ private fun category(name: String) = when (name.substringAfterLast('.').lowercas
         SummaryRow(file.name, "${category(file.name)} · ${task.title}", file.size?.let { "$it B" }.orEmpty()) {
             if (!busy) scope.launch {
                 busy = true
-                try { preview = PreviewFile(file.name, model.taskFile(task, file)) }
+                try { preview = previewFile(file.name) { model.taskFile(task, file) } }
                 catch (failure: Exception) {
                     if (failure is CancellationException) throw failure
                     error = failure.localizedMessage

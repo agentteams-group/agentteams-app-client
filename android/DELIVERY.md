@@ -29,23 +29,23 @@
 | F23 | 当前轮补充 | 缺补充发送 | 待验证 · Codex 私聊实测发送补充，当前轮收到 STEER_OK；群聊补充待验 |
 | F24 | 排队 | 缺独立队列 | 待验证 · 私聊终态后队列自动发送，收到 QUEUED_OK，待多条及失败重试 |
 | F25 | 停止 | 缺停止确认 | 待验证 · 实际停止私聊执行，已确认 stopped 与 message_id 关联，待群聊 |
-| F26 | Ask User | 已有问答协议，需补卡片状态 | 待验证 · 完整 MXID 校验 requested_of，必答、部分填写和多选已有契约，待真实结构化提问 |
+| F26 | Ask User | 已有问答协议，需补卡片状态 | 待验证 · 目标 MXID、必答、部分填写和多选有契约覆盖。实测向 Codex 请求 request_user_input，返回 NO_TOOL，未触发真实结构化提问 |
 | F27 | 工具审批 | 已有审批协议，需补回执状态 | 待验证 · 审批参数、目标与状态卡，回执按 Agent、runtime、context_id 和请求 ID 关联，待真实权限回归 |
 | F28 | 等待用户与恢复 | 缺跨端后续处理状态 | 待验证 · 已区分本地提交、同步自己另一端答复、运行时回执，待多端同时提交 |
 | F29 | 语音输入 | 缺录音和转写 | 阻塞 · 权限弹窗和拒绝提示实测通过，API 35 AVD 无 RecognitionService |
 | F30 | 文本和附件草稿 | 缺附件草稿与配文 | 待验证 · 已核对真实 m.image 配文为单事件，草稿、缩略图、移除及进度已接，剪贴板粘贴待验 |
 | F31 | 交付与审查卡 | 缺交付和审查卡 | 待验证 · 附件预览、保存通过，审查报告支持折叠与选择问题引用到草稿，真实报告待联调 |
 | F32 | 助手提醒 | 缺主动提醒配置 | 开发中 · 模拟器读取到真实助手配置 180 分钟，待冲突与跳转 |
-| F33 | 状态看板 | 有基础看板，缺搜索与完整状态 | 待验证 · API 35 模拟器显示 20 条任务和状态分组，搜索与实时刷新待回归 |
-| F34 | 项目视图 | 缺项目视图和排序 | 待验证 · 按项目切换及排序已接，跨团队同名和选择恢复待验证 |
-| F35 | 任务概要 | 有基础详情，缺节点与完整字段 | 待验证 · 打开 5/5 完成任务，待验收及异常状态待联调 |
-| F36 | 依赖拓扑 | 缺依赖图 | 开发中 · 已查看依赖图、节点列表，复杂交叉连线待优化 |
+| F33 | 状态看板 | 有基础看板，缺搜索与完整状态 | 待验证 · main-dev 20 条任务，标题搜索、状态列表、任务返回后保留关键词通过，Run ID 需有数据的部署 |
+| F34 | 项目视图 | 缺项目视图和排序 | 待验证 · 项目分组、活动和名称排序、搜索后切换视图，团队同名项目有契约覆盖 |
+| F35 | 任务概要 | 有基础详情，缺节点与完整字段 | 待验证 · 打开 5/5 完成任务及取消任务，通过真实主任务、节点查阅信息，待验收和异常状态待联调 |
+| F36 | 依赖拓扑 | 缺依赖图 | 待验证 · 适配、缩放按钮、可选节点、图例、上下游和节点产物已实测，双指缩放和复杂交叉边待设备复测 |
 | F37 | 事件和 Trace | 缺时间线与 Trace | 阻塞 · 事件时间线可见，Trace 接口返回 503 未配置可观测服务 |
 | F38 | 跨入口跳转 | 仅能跳房间 | 待验证 · 从聊天卡片到任务、节点与文件并返回通过，节点返回保留滚动位置，见 tree-main、tree-node、tree-back |
-| F39 | 全局产物 | 缺全局产物 | 开发中 · 项目任务与节点文件列表可打开，时间排序与全量权限待验证 |
+| F39 | 全局产物 | 缺全局产物 | 待验证 · 按团队区分独立任务分组，活动时间或名称排序，真实项目→任务→两个产物。单文件没有时间字段，保留响应顺序或按名称 |
 | F40 | 我的文件导航 | 缺个人和团队浏览 | 待验证 · 个人目录树和跨目录搜索、团队目录实测，递归索引分页有契约测试，团队搜索限当前目录 |
-| F41 | 预览格式 | 缺文件格式预览 | 待验证 · 真实 Markdown、本地 PDF 和 PPTX 翻页通过，HTML 和旧 PPT 待验 |
-| F42 | 文件预览状态 | 缺预览状态 | 开发中 · 已有元信息、源文件下载和失败提示，超限直下载待补 |
+| F41 | 预览格式 | 缺文件格式预览 | 待验证 · 真实 HTML 切换预览和源码，Markdown、图片、本地 PDF 和 PPTX 翻页通过，旧 PPT 仍需样本验证 |
+| F42 | 文件预览状态 | 缺预览状态 | 待验证 · 系统下载 qa.md 哈希核对通过，超限原件直下载和拒绝访问已测契约，真实大文件待验 |
 | F43 | 保存到文件区 | 缺保存到文件区 | 待验证 · 实际保存历史 Markdown 和图片至个人，测试图保存 dev-team 并由普通成员重新打开，三端互验待测 |
 | F44 | 文件选入会话 | 缺工作区选取 | 已验收 · 从个人文件选择后携带配文实发，收到 FILE_OK |
 | F45 | 取消任务 | 缺取消 | 已验收 · 用独立主任务填写原因取消，Controller 复查主任务和节点均 cancelled |
@@ -94,3 +94,11 @@
 - 个人文件 GET /api/v1/humans/{human}/files?recursive=1 使用 nextKey 作为下一页 cursor，对照 human_files_handler.go。见 tree-unfold、tree-search、tree-results。
 - F12 协议影响也涉及 F07、F14。实测同一条私聊测试文本原发和编辑后各收到一次 Codex 运行及 OK 回复，Android 只显示一个更新后的本人气泡。见 f12-menu、f12-thread、f12-back、f12-editing、f12-edited、f12-redacted。与 Dashboard src/lib/matrix-api.ts:534–557 一致，编辑使用 PUT /_matrix/client/v3/rooms/{room}/send/m.room.message/{txn}，附 m.replace、m.new_content。main-dev codex-harness/src/agentteams_codex/bridge.py:117–136 调用 deepseek-harness/scripts/matrix_channel.py:22–94 的 matrix_events，允许个人房间 Human 的 m.text，未排除 m.replace。编辑可能再次触发执行，客户端保留现有协议，其他 Harness 未验证。
 - F31 依据 Dashboard review-report-card.tsx:118–137 生成引用原报告的修复草稿，需本人确认发送，不自动创建任务。实测环境尚无 review.report 样本。本轮 42 项 JVM 测试、Debug 构建、lintDebug 通过。
+
+## Android 15 交互回归
+
+- F33–F36、F39 对比 5 个子任务的拓扑，旧图 s3-topology 的父子关系连线穿过节点，改为优先画依赖边、单列居中、跨层绕行，长标题两行和独立的选中边框。截图 g-search、g-fit、g-select、g-files、g-return、g-project、g-global、g-projects 和 g-htmltask。
+- main-dev 的 GET /api/v1/tasks 未提供 created_at，任务文件也没有时间戳。对照 Dashboard src/lib/project-time.ts 和 artifacts-section.tsx，按已同步的执行房间最近消息、可用创建时间及项目 ID 日期取最新，缺时间的任务在后。文件页明确显示原始顺序或按名称。
+- F41–F42，实测 dev-team 的 18115 B index.html 在 Android WebView 中原先仅有背景色。使用与预览区同高的隔离 iframe，禁脚本、外部资源和跳转，见 current-html 和 current-source。超过 64 MiB 的远端预览改为按原鉴权请求流式下载到系统文档，分块传输与 403 有协议测试。Controller human_files_handler.go 默认个人文件上传上限为 64 MiB，本地无超限实物。
+- F26 本地 Codex 在私聊中返回 NO_TOOL，截图 native-asked。bridge.py:1574–1596 仅接收真实 item/tool/requestUserInput 后发送 confirmation，未修改 Harness 配置或伪造运行事件。
+- 2026-12-13，Gradle :core:test、:app:lintDebug、:app:assembleDebug、:app:assembleDebugAndroidTest 成功。44 项 JVM 测试，4 项 AndroidJUnitRunner 测试通过。lint 保留原 3 个警告。当前账号头像见 current-list、current-teams、current-chat。

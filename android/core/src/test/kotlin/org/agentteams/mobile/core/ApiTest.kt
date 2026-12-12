@@ -18,6 +18,27 @@ class ApiTest {
     private val api = ApiClient()
     private fun session() = AccountSession(server.url("/matrix/").toString(), server.url("/controller/").toString(), "test-token", "@alice:s")
     private fun enqueue(body: String, code: Int = 200) { server.enqueue(MockResponse().setResponseCode(code).setBody(body).addHeader("Content-Type", "application/json")) }
+    @Test fun oversizedPreviewStreamsOriginalFromSameAuthenticatedUrl() = runBlocking {
+        val body = "测试文件".repeat(6000)
+        val address = ServerAddress(session().controller)
+        server.enqueue(MockResponse().setChunkedBody(body, 1024))
+        val limit = assertFailsWith<PreviewLimit> {
+            api.transfer(address, listOf("files"), "token", file = true, maxBytes = 4096)
+        }
+        val first = server.takeRequest()
+        enqueue(body)
+        val output = java.io.ByteArrayOutputStream()
+        limit.download(output)
+        val second = server.takeRequest()
+        assertEquals(first.requestUrl, second.requestUrl)
+        assertEquals("Bearer token", second.getHeader("Authorization"))
+        assertEquals(body, output.toString("UTF-8"))
+        enqueue("forbidden", 403)
+        output.reset()
+        assertEquals(403, assertFailsWith<ApiException> { limit.download(output) }.status)
+        assertEquals(0, output.size())
+    }
+
     @Test fun dashboardCookieOnlyForMatchingAccountAndScopedFiles() = runBlocking {
         server.enqueue(MockResponse().addHeader("Set-Cookie", "at_dash_sess=sample; HttpOnly; Path=/")
             .setBody("""{"success":true,"matrix":{"userId":"@alice:s","accessToken":"dashboard-device"}}"""))

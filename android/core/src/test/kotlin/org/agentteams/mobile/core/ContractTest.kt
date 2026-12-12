@@ -5,6 +5,17 @@ import org.junit.Test
 import kotlin.test.*
 
 class ContractTest {
+    @Test fun taskActivityUsesExecutionRoomsAndKeepsUnknownTimesLast() {
+        val first = BoardTask("a", "a", "", "dev", "A", "", "completed", "leader", "!dm:s", null, sourceRoomId = "!dm:s")
+        val second = first.copy(id = "b", taskId = "b", executionRoomId = "!room:s")
+        val third = first.copy(id = "c", taskId = "c", created = "2026-12-12T05:32:16Z")
+        val times = mapOf("!dm:s" to 2200000000000L, "!room:s" to 1900000000000L)
+        assertEquals(0L, first.activityTime(times))
+        assertEquals(1900000000000L, second.activityTime(times))
+        assertTrue(third.activityTime(times) in 1L..1899999999999L)
+        assertTrue(first.copy(projectId = "project-20261212").activityTime(times) > 0)
+    }
+
     @Test fun taskReceiptMustMatchBothRoomAndTaskScope() {
         val task = BoardTask("dev//qa", "qa", "", "dev", "QA", "", "assigned", "dev-leader", "!exec:s", null,
             executionRoomId = "!exec:s", sourceRoomId = "!source:s")
