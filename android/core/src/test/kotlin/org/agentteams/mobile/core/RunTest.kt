@@ -138,13 +138,36 @@ class RunTest {
     }
 
     @Test fun reviewDraftKeepsSelectedIssueOrderAndOriginalEvent() {
-        val report = Json.parseToJsonElement("""{"round":2,"issues":[
+        val report = Json.parseToJsonElement("""{"round":2,"verdict":"revision_needed","issues":[
             {"id":"a","severity":"suggestion","anchor":"test.kt"},
             {"id":"b","severity":"blocker","repro":"run","owner_node":"qa"}
         ]}""").jsonObject
         assertNull(report.reviewDraft("event", setOf("stale")))
+        assertNull(report.reviewDraft("event", setOf("a", "stale")))
         assertEquals("【修复派单 · 第 2 轮】\n请处理以下 1 个审查问题（原报告事件 event）：\n\n1. [阻断] b\n   复现：run\n   责任节点：qa",
             report.reviewDraft("event", setOf("b")))
+    }
+
+    @Test fun invalidReviewBlocksFallBackToBodyWithoutHidingOtherBlocks() {
+        val issue = """{"id":"i","severity":"suggestion"}"""
+        val valid = """{"type":"review.report","round":2,"verdict":"pass","issues":[$issue,{}]}"""
+        fun parsed(vararg blocks: String) = message("original") {
+            putJsonObject("org.agentteams.run") {
+                put("version", "1")
+                putJsonArray("blocks") { blocks.forEach { add(Json.parseToJsonElement(it)) } }
+            }
+        }
+        val report = parsed(valid).blocks.single()
+        assertEquals(listOf("i"), report.reviewIssues.map { it.text("id") })
+        for (bad in listOf(valid.replace("pass", "unknown"), valid.replace("2", "-1"),
+                valid.replace("2", "\"2\""), valid.replace(issue, "null"))) {
+            val data = Json.parseToJsonElement(bad).jsonObject
+            assertNull(data.reviewDraft("original", setOf("i")))
+            assertTrue(parsed(bad).blocks.isEmpty())
+            assertEquals(listOf(report), parsed(bad, valid).blocks)
+        }
+        val duplicates = parsed(valid.replace("{}", issue)).blocks.single()
+        assertNull(duplicates.reviewDraft("original", setOf("i")))
     }
 
     private fun message(id: String, sender: String = "@bot:a", body: JsonObjectBuilder.() -> Unit) =

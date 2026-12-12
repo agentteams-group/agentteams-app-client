@@ -42,7 +42,9 @@ data class ChatMessage(val id: String, val sender: String, val timestamp: Long, 
     val blocks: List<JsonObject> = content.obj("org.agentteams.run")?.takeIf {
         val version = it.text("version")
         version == null || version == "0" || version == "1"
-    }?.let { (it["blocks"] as? JsonArray)?.filterIsInstance<JsonObject>() }.orEmpty()
+    }?.let { (it["blocks"] as? JsonArray)?.filterIsInstance<JsonObject>() }.orEmpty().filterNot {
+        it.text("type") == "review.report" && (it.obj("payload") ?: it).reviewIssues.isEmpty()
+    }
     fun containsEvent(event: String) = event == id || event == revisionId || event in sourceIds
     val isReminder get() = content.obj("org.agentteams.assistant_reminder") != null
     val replyId get() = relation?.obj("m.in_reply_to")?.text("event_id")

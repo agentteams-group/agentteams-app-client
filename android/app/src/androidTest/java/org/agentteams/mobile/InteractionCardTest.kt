@@ -14,6 +14,38 @@ import org.junit.Test
 class InteractionCardTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun reviewOnlyQuotesSelectedIssuesAndClearsSelectionOnEdit() {
+        val data = Json.parseToJsonElement("""{"round":2,"verdict":"revision_needed","issues":[
+            {"id":"a","severity":"blocker","anchor":"index.html","repro":"打开白屏"},
+            {"id":"b","severity":"suggestion","owner_node":"qa"}
+        ]}""").jsonObject
+        val revision = mutableStateOf("original")
+        val writable = mutableStateOf(true)
+        var draft: String? = null
+        compose.setContent {
+            AppTheme { ReviewCard(data, "original", revision.value, writable.value) { draft = it } }
+        }
+        val heading = compose.onNodeWithText("第 2 轮 · 需修订 · 1 阻断 · 1 建议")
+        val quote = compose.onNodeWithText("引用所选问题到输入框")
+        quote.assertDoesNotExist()
+        heading.performClick()
+        quote.assertIsNotEnabled()
+        compose.onNodeWithText("阻断 · index.html").performClick().assertIsOn()
+        heading.performClick()
+        heading.performClick()
+        quote.performClick()
+        compose.runOnIdle {
+            assertEquals(data.reviewDraft("original", setOf("a")), draft)
+            revision.value = "edited"
+        }
+        quote.assertIsNotEnabled()
+        compose.runOnIdle { writable.value = false }
+        quote.assertDoesNotExist()
+        compose.onAllNodes(isToggleable()).assertCountEquals(0)
+        compose.onNodeWithText("复现：打开白屏").assertIsDisplayed()
+        compose.onNodeWithText("责任节点：qa").assertIsDisplayed()
+    }
+
     @Test fun readDetailsSeparateIdenticalNamesAndKeepEvidenceWhenRefreshFails() {
         val members = listOf(ReadMember("@sam:a", "Sam", true), ReadMember("@sam:b", "Sam", false))
         assertEquals("已读 1 · 未读 1", members.readSummary())

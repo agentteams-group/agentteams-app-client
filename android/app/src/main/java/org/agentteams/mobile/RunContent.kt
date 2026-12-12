@@ -1,6 +1,7 @@
 package org.agentteams.mobile
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -96,35 +97,10 @@ import org.agentteams.mobile.core.*
                 "error" -> if (data.text("kind") == "failed") ErrorBanner(data.text("title") ?: message.body)
                     else Text(data.text("title") ?: message.body, style = MaterialTheme.typography.bodySmall)
                 "review.report" -> {
-                    val issues = data.reviewIssues
-                    val editable = room != null && state.writable(room) && !state.sending &&
-                        state.assistants.any { it.matrixUserID == message.sender } &&
-                        message.sender in state.matrix.rooms[room]?.members.orEmpty()
-                    val verdict = when (data.text("verdict")) {
-                        "pass" -> "审查通过"
-                        "revision_needed" -> "需修订"
-                        "blocked" -> "阻塞"
-                        else -> "审查报告"
-                    }
-                    var expanded by rememberSaveable { mutableStateOf(false) }
-                    var selected by rememberSaveable(message.revisionId) { mutableStateOf(listOf<String>()) }
-                    SectionTitle(data.text("title") ?: "审查报告")
-                    Text("第 ${data["round"] ?: "—"} 轮 · $verdict")
-                    data.text("summary")?.let { Text(it) }
-                    if (issues.isNotEmpty()) Action(if (expanded) "收起问题" else "查看 ${issues.size} 个问题") { expanded = !expanded }
-                    if (expanded) {
-                        issues.forEach { issue ->
-                            val id = requireNotNull(issue.text("id"))
-                            val severity = if (issue.text("severity") == "blocker") "阻断" else "建议"
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (editable) Checkbox(id in selected, { checked ->
-                                    selected = if (checked) selected + id else selected - id
-                                })
-                                Text(listOfNotNull(severity, issue.text("anchor") ?: id, issue.text("repro"), issue.text("owner_node")).joinToString(" · "))
-                            }
-                        }
-                        val draft = data.reviewDraft(message.id, selected.toSet())
-                        if (editable) Action("引用所选问题到输入框", draft != null) { draft?.let(review) }
+                    val editable = chatRoom != null && state.writable(chatRoom.id) && !state.sending &&
+                        state.assistants.any { it.matrixUserID == message.sender } && message.sender in chatRoom.members
+                    key(message.id, index) {
+                        ReviewCard(data, message.id, message.revisionId, editable, review)
                     }
                     state.tasks.filter { it.projectId == data.text("project_id") && it.roomId == state.selectedRoom?.id }
                         .forEach { task -> Action(task.title) { model.openRoomTask(task.id) } }
@@ -133,6 +109,60 @@ import org.agentteams.mobile.core.*
             }
         }
         if (pending.isNotEmpty()) RunSteps(pending, active, runLabel, focusedCall)
+    }
+}
+
+@Composable internal fun ReviewCard(data: JsonObject, event: String, revision: String, editable: Boolean, review: (String) -> Unit) {
+    val issues = remember(data) { data.reviewIssues }
+    val counts = remember(issues) { issues.groupingBy { it.text("id") }.eachCount() }
+    val blockers = issues.count { it.text("severity") == "blocker" }
+    val verdict = when (data.text("verdict")) {
+        "pass" -> "审查通过"
+        "revision_needed" -> "需修订"
+        else -> "阻塞"
+    }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var selected by rememberSaveable(revision) { mutableStateOf(listOf<String>()) }
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().semantics { stateDescription = if (expanded) "已展开" else "已收起" }
+            .clickable(role = Role.Button, onClickLabel = if (expanded) "收起问题" else "展开问题") { expanded = !expanded }
+            .heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(data.text("title")?.ifBlank { null } ?: "审查报告", style = MaterialTheme.typography.labelMedium)
+                Text("第 ${data["round"]} 轮 · $verdict · $blockers 阻断 · ${issues.size - blockers} 建议",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                data.text("summary")?.takeIf { it.isNotBlank() }?.let {
+                    Text(it, maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, Modifier.size(16.dp))
+        }
+        if (expanded) {
+            for (issue in issues) {
+                HorizontalDivider()
+                val id = requireNotNull(issue.text("id"))
+                val severity = if (issue.text("severity") == "blocker") "阻断" else "建议"
+                val selectable = editable && counts[id] == 1
+                val toggle = if (!selectable) Modifier else Modifier.toggleable(id in selected, role = Role.Checkbox) {
+                    selected = if (it) selected + id else selected - id
+                }.heightIn(min = 48.dp)
+                Row(Modifier.fillMaxWidth().then(toggle).padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (selectable) Checkbox(id in selected, onCheckedChange = null)
+                    Column(Modifier.weight(1f)) {
+                        Text("$severity · ${issue.text("anchor")?.ifBlank { null } ?: id}")
+                        issue.text("repro")?.takeIf { it.isNotBlank() }?.let { Text("复现：$it", style = MaterialTheme.typography.bodySmall) }
+                        issue.text("owner_node")?.takeIf { it.isNotBlank() }?.let { Text("责任节点：$it", style = MaterialTheme.typography.bodySmall) }
+                    }
+                }
+            }
+            if (editable && counts.containsValue(1)) {
+                val draft = data.reviewDraft(event, selected.toSet())
+                Box(Modifier.padding(horizontal = 10.dp)) {
+                    Action("引用所选问题到输入框", draft != null, primary = true) { draft?.let(review) }
+                }
+            }
+        }
     }
 }
 

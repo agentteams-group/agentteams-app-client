@@ -226,13 +226,19 @@ private fun groupAttachments(messages: List<ChatMessage>): List<ChatMessage> {
     return rows.filterNot { it.id in grouped }
 }
 
-val JsonObject.reviewIssues get() = (get("issues") as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
-    .filter { !it.text("id").isNullOrBlank() && it.text("severity") in setOf("blocker", "suggestion") }
+val JsonObject.reviewIssues: List<JsonObject> get() {
+    val round = (get("round") as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull
+    if (round == null || !round.isFinite() || round < 1 ||
+        text("verdict") !in setOf("pass", "revision_needed", "blocked")) return emptyList()
+    return (get("issues") as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
+        .filter { !it.text("id").isNullOrBlank() && it.text("severity") in setOf("blocker", "suggestion") }
+}
 
 fun JsonObject.reviewDraft(event: String, selected: Set<String>): String? {
-    val round = (get("round") as? JsonPrimitive)?.intOrNull ?: return null
+    if (selected.isEmpty()) return null
     val picked = reviewIssues.filter { it.text("id") in selected }
-    if (picked.isEmpty()) return null
+    if (picked.size != selected.size || picked.map { it.text("id") }.toSet() != selected) return null
+    val round = get("round")
     return buildString {
         append("【修复派单 · 第 $round 轮】\n请处理以下 ${picked.size} 个审查问题（原报告事件 $event）：\n")
         picked.forEachIndexed { index, issue ->
