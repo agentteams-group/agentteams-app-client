@@ -103,7 +103,11 @@ body[data-palette="dashboard"] .avatar.team{background:var(--selected);color:var
 .app:not(.mac) .composer-row{min-height:44px;margin:0}
 .app:not(.mac) .composer{align-items:center;padding-block:1px}
 .app:not(.mac) .composer textarea{padding-block:11px}
-.app:not(.mac) .history-steps>summary{min-height:44px}
+.app:not(.mac) .history-steps>summary{min-height:44px;padding:4px 10px}
+.run-overview{display:grid;flex:1;line-height:18px}
+.run-overview small{line-height:16px}
+.run-overview em{font-style:normal;color:var(--danger)}
+.run-status{color:var(--tone);text-align:right}
 .app:not(.mac) .chat-flow{gap:6px;margin-top:6px}
 .question .answer-controls{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:7px}
 .answer-controls .pill-radio{margin:0;flex-wrap:wrap}
@@ -224,16 +228,20 @@ function chat(){
     approved:['check','已通过 · 1.8 秒','success','结果：当前团队范围有效。'],
     rejected:['shield','未执行','waiting','本次请求被拒绝，工具未运行。'],
   }[state.approval];
+  const currentStep=step(permission[0],'发布前权限检查',permission[1],permission[2],`工具：publish_kb · ${permission[3]}`);
   const runSteps=`<section class="card run" aria-label="执行过程">
     <details class="history-steps" ${state.historyOpen?'open':''}>
-      <summary class="card-title">${icon('tool')}<strong>执行过程</strong><small>4 次调用 · 1 次失败</small>${icon('next')}</summary>
+      <summary class="card-title">${icon('tool')}${state.mode==='phone'
+        ? `<span class="run-overview"><strong>发布前权限检查</strong><small>4 次调用 · <em>1 次失败</em></small></span><small class="run-status ${permission[2]}">${permission[1]}</small>`
+        : '<strong>执行过程</strong><small>4 次调用 · 1 次失败</small>'}${icon('next')}</summary>
       <div class="run-list">
         ${step('check','核对目录结构','2.4 秒','success','参数：支持知识库 / 5 份文档。结果：目录完整。')}
         ${step('check','检查文档链接','4.8 秒','success','参数：检查内部引用。结果：28 条链接均可访问。')}
         ${step('shield','读取上次发布记录','失败 · 0.8 秒','danger','结果：未找到上次发布记录。可以继续首次发布检查。')}
+        ${state.mode==='phone'?currentStep:''}
       </div>
     </details>
-    <div class="run-current">${step(permission[0],'发布前权限检查',permission[1],permission[2],`工具：publish_kb · ${permission[3]}`)}</div>
+    ${state.mode==='mac'?`<div class="run-current">${currentStep}</div>`:''}
   </section>`;
   const progress=`<button class="card task-card" data-action="task:kb">
     <span class="card-title">${icon('work')}<strong>发布客户支持知识库</strong>${icon('next')}</span>
