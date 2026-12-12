@@ -14,6 +14,7 @@ struct ChatView: View {
     @State private var restoreAnchor: HistoryFrames.Anchor?
     @State private var search: String?
     @State private var thread: String?
+    @State private var threadOrigin: String?
     @State private var context = false
     @State private var following = true
     @State private var newMessages = false
@@ -66,7 +67,7 @@ struct ChatView: View {
             else {
                 if search != nil { results }
                 if let thread {
-                    Button("返回完整会话") { self.thread = nil; scrollTarget = thread }.frame(minHeight: 44)
+                    Button("返回完整会话") { self.thread = nil; scrollTarget = threadOrigin ?? thread; threadOrigin = nil }.frame(minHeight: 44)
                 }
                 timeline
                 if !ready && roomError == nil { ProgressView("正在连接房间…").padding() }
@@ -129,7 +130,11 @@ struct ChatView: View {
     }
 
     private var roomContext: some View {
-        NavigationStack {
+        let agents = Set(store.allAssistants.compactMap(\.matrixUserID))
+        let rows = room?.conversation(agents:agents) ?? []
+        let files = rows.filter { $0.message.attachment != nil }
+        let tasks = store.tasks.filter { $0.roomID == destination.id }
+        return NavigationStack {
             List {
                 if store.assistantRooms.contains(where: { $0.id == destination.id }) {
                     ReminderSettings(store: store, destination: destination)
@@ -137,25 +142,43 @@ struct ChatView: View {
                 Section("成员") {
                     ForEach(room?.members.keys.sorted() ?? [], id: \.self) { id in
                         let agent = store.allAssistants.first { $0.matrixUserID == id }
+                        let role = agent?.role == "team_leader" ? "团队负责人" : agent?.role ?? (agent == nil ? "成员" : "Manager")
                         HStack {
                             Avatar(store: store, roomID: destination.id, userID: id, side: 26)
-                            LabeledContent(room?.members[id] ?? id, value: agent?.role ?? (agent == nil ? "成员" : "Manager"))
+                            LabeledContent(room?.members[id] ?? id, value: role)
                         }
                     }
                 }
-                Section("关联任务") {
-                    ForEach(store.tasks.filter { $0.roomID == destination.id }) { task in
-                        Button(task.title) { context = false; store.path.append(.task(task.id)) }
+                if !tasks.isEmpty {
+                    Section("关联任务") {
+                        ForEach(tasks) { task in
+                            Button(task.title) { context = false; store.path.append(.task(task.id)) }
+                        }
                     }
                 }
-                Section("会话文件") {
-                    ForEach((room?.messages ?? []).filter { $0.attachment != nil }) { item in
-                        if let file = item.attachment { FileRow(store: store, file: file) }
+                if !files.isEmpty {
+                    Section("会话文件") {
+                        ForEach(files) { row in
+                            if let file = row.message.attachment { FileRow(store:store,file:file) }
+                        }
                     }
                 }
                 Section("活动") {
-                    ForEach((room?.messages ?? []).suffix(5)) { message in
-                        Button(message.body) { context = false; scrollTarget = message.id }.lineLimit(2)
+                    ForEach(rows.suffix(5).reversed()) { row in
+                        Button {
+                            context = false
+                            thread = nil
+                            scrollTarget = row.id
+                        } label: {
+                            VStack(alignment:.leading,spacing:3) {
+                                HStack {
+                                    Text(room?.members[row.message.sender] ?? row.message.sender).lineLimit(1)
+                                    Spacer()
+                                    Text(Date(timeIntervalSince1970:row.message.timestamp / 1000),style:.time)
+                                }.font(.meta).foregroundStyle(Color.muted)
+                                Text(row.activityTitle.isEmpty ? "查看消息" : row.activityTitle).lineLimit(2)
+                            }.frame(minHeight:44)
+                        }
                     }
                 }
             }.detailBar("会话上下文").toolbar { Button("返回会话") { context = false } }
@@ -266,7 +289,7 @@ struct ChatView: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
-            .defaultScrollAnchor(destination.event == nil ? .bottom : .top)
+            .defaultScrollAnchor(destination.event == nil && thread == nil ? .bottom : .top)
             .modifier(ChatScroll(following: $following) { newMessages = false; acknowledge() })
             .onChange(of: last) { _, _ in
                 guard ready, !loadingHistory else { return }
@@ -333,7 +356,13 @@ struct ChatView: View {
             if !store.readOnly.contains(destination.id) {
                 Button("引用回复") { draft.reply = message.id; draft.edit = nil }
             }
-            Button("打开话题") { thread = message.threadID ?? message.id; scrollTarget = thread }
+            if thread == nil {
+                Button("打开话题") {
+                    threadOrigin = message.id
+                    thread = message.threadID ?? message.id
+                    scrollTarget = thread
+                }
+            }
             if message.sender == store.session?.userID && !store.readOnly.contains(destination.id) {
                 if message.content["msgtype"]?.string == "m.text" && message.content["com.agentteams.answer"] == nil && message.content[TeamFile.contentKey] == nil {
                     Button("编辑") { draft.text = message.body; draft.edit = message.id; draft.reply = nil }
@@ -383,7 +412,7 @@ struct ChatView: View {
             } else if draft.failed { Text("发送失败，草稿已保留").foregroundStyle(.red) }
             if let id = draft.edit ?? draft.reply {
                 HStack {
-                    Text(draft.edit != nil ? "编辑消息" : room?.messages.first { $0.id == id }?.body ?? "原消息已撤回或尚未加载").lineLimit(1)
+                    Text(draft.edit != nil ? "编辑消息" : room?.excerpt(id) ?? "原消息已撤回或尚未加载").lineLimit(1)
                     Spacer()
                     Button("取消") { draft.edit = nil; draft.reply = nil }.frame(minHeight: 44)
                 }
@@ -679,7 +708,7 @@ private struct MessageBubble: View {
                 }
                 if process == nil, let id = message.replyID {
                     Button { locate(id) } label: {
-                        Text(room?.messages.first { $0.id == id }?.body ?? "原消息已撤回或尚未加载").lineLimit(2)
+                        Text(room?.excerpt(id) ?? "原消息已撤回或尚未加载").lineLimit(2)
                             .font(.meta).foregroundStyle(Color.muted).padding(.leading, 8)
                             .overlay(alignment: .leading) { Color.line.frame(width: 2) }
                     }

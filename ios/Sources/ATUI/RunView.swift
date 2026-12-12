@@ -79,15 +79,44 @@ private func toolAction(_ data: [String: JSONValue]) -> (String, String) {
     return (name,"wrench.and.screwdriver")
 }
 
+private extension RunProcess {
+    var actionTitle: String { current["type"] == .string("thinking") ? "思考摘要" : toolAction(current).0 }
+    var active: Bool { status == "running" || (status == nil && steps.contains(where: \.running)) }
+    var statusTitle: String { status.flatMap { runStatus[$0] } ?? (active ? "执行中" : "执行过程") }
+}
+
+extension ATCore.ConversationRow {
+    var activityTitle: String {
+        if let process { return process.statusTitle + " · " + process.actionTitle }
+        return message.excerpt
+    }
+}
+
+extension ChatRoom {
+    func excerpt(_ event: String) -> String? {
+        guard let id = canonicalID(event) else { return nil }
+        return messages.first { $0.id == id }?.excerpt
+    }
+}
+
+private extension ChatMessage {
+    var excerpt: String {
+        if let status = execution?["status"]?.string { return runStatus[status] ?? "执行状态" }
+        if let file = attachment { return file.name }
+        let text = blocks.first(where: { $0["type"] == .string("text") })?["text"]?.string ?? body
+        if let link = TaskLink(text) { return link.text.isEmpty ? "查看任务" : link.text }
+        return text
+    }
+}
+
 struct ProcessView: View {
     let process: RunProcess
     @State private var expanded = false
 
     var body: some View {
-        let current = process.current
-        let title = current["type"] == .string("thinking") ? "思考摘要" : toolAction(current).0
-        let active = process.status == "running" || (process.status == nil && process.steps.contains(where: \.running))
-        let status = process.status.flatMap { runStatus[$0] } ?? (active ? "执行中" : "执行过程")
+        let title = process.actionTitle
+        let active = process.active
+        let status = process.statusTitle
         VStack(alignment: .leading, spacing: 3) {
             Button { expanded.toggle() } label: {
                 HStack(spacing: 6) {
