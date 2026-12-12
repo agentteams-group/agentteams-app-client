@@ -53,7 +53,7 @@
 | F47 | 永久删除 | 缺永久删除 | 已验收 · 两个临时任务房间分别删除后，meta 和文件均不可访问，原有 20 条记录保留 |
 | F48 | 连接恢复与失败 | 有前台同步，需补重连和会话隔离 | 已验收 · 断网保留原内容与草稿，补齐 52 次编辑，普通消息和队列重试只发一次。Matrix 401 重登恢复原任务。Dashboard 401 在文件页和账号页分别实测重连，保持 Matrix 登录 |
 | F49 | 系统交互与无障碍 | 需重做主题及无障碍适配 | 待验证 · 320dp、1.3 倍字、深色、关闭动画、输入法、返回、键盘和焦点恢复通过。系统无障碍服务通过焦点、点击和滚动到达节点产物。缺实际 TalkBack 语音 |
-| F50 | 跨端走查 | 待真实账号跨端联调 | 待验证 · Android 两种角色已验，临时账号已清理。同账号三端核对了消息、21 条任务及文件，已附界面对照。Mac 看板默认包含子任务。其余两端在同一部署的双角色全流程未齐 |
+| F50 | 跨端走查 | 待真实账号跨端联调 | 待验证 · 同部署、双角色、三端核心库核对通过。管理员 21 条任务、普通成员 6 条，文件一致。已清理账号和房间权限。尚缺 iOS 与 macOS 同部署六组界面走查 |
 
 ## 阶段 1
 
@@ -508,3 +508,10 @@
 - 从 Android 聊天页发送要求确认格式的消息。Codex Bridge.run、App Server、qwen3.6-plus 实际调用 request_user_input。按 bridge.py 第 1459–1490、1512–1515、1585–1605 行，选项 label 直接作 ID。第一次设备探针子串匹配到了原提问文本，未提交。改为精确匹配后两次分别选择「PDF (推荐)」与「PDF」。核对 com.agentteams.answer 的 confirmation_id、actor、agent_id、原提问 event_id、题号和选项。未传 recommended 时按原标签展示，不仅凭文字默认选择。用独立设备会话复核同一答复和 answered，随后原运行完成。
 - 截图 codex-input-before 发现进度预告在等待答复时仍标为正在输出。现在只对等待决策的当前运行隐藏该标识，不影响其他发送者。第一轮设备断言可提前命中思考内容，最终输出另用 Matrix 核实。第二轮等 completed 后核对最终正文和卡片，见 codex-input-sent 至 codex-input-done。两轮的 Matrix 终稿均包含 FORMAT_OK 和 PDF，回执先于终稿。此前的多选、超时、并发、失败重试验证继续适用。tests/codex-input 提供校验脚本、摘要、日志和临时探针，不分发原始思考事件。此项验收仅代表客户端能力，不能据此断言 main-dev 已启用原生提问。
 - 临时服务、容器及设备凭据清理后，移除联调入口。codexFinal 构建、142 项 JVM 和 44 项设备测试通过，lint 0 错误 9 警告。实测与安装包 SHA-256 均为 e99156290b65f72afffba1176ff22ec82b176b6e105f6396b5cc5f291a39f79d。已恢复 main-dev 成员头像画面。
+
+## F50 同部署双角色交叉验证
+
+- 12 月 13 日 07:07–07:09。main-dev 未切换部署，Android 642f8d2 在 API 35 模拟器运行。Mac 5fa75dc 与 iOS 两端的核心库以 Swift 6.4.2 命令行独立运行。初看 iOS 为 9e5d3d5，07:06:51 更新至 0b9f1cd，07:07 编译产物含该提交增加的 searchSupplements。没有启动其他客户端窗口，编译和验收输出都在 Android 工作区。
+- 两端 Swift 程序通过各自的登录和退出方法独立获取临时会话。Android 管理员使用已有会话，L2 通过 ApiClient.login 和 dashboardLogin 单独登录并注销。对每个身份比较完整 Matrix ID 的摘要、按团队与任务 ID 排序的状态摘要、团队与管理身份、Manager 和 Worker 列表、个人区及团队文件。客户端按权限处理 Manager 的 403。记录的是资源数，不代表主页的助手卡数量。
+- 同一管理员三份结果逐字节一致。两支团队均为管理员，Manager 1、Worker 8，21 条任务。授权的专用普通成员仅 dev-team，管理员身份数 0、Manager 0、Worker 4，6 条任务。个人目录可列出。三份结果逐字节一致。两种身份从团队区读到的 Paste-avatar.png 哈希均与之前的个人副本相同，29,553 字节。删除临时 Human 后，核对原 Human 名单、群内 5 人集合、整份 m.room.power_levels 与测试前完全相同。
+- 见 cross.html、tests/roles。以上补齐双角色数据范围，Swift 核心库联调和其他会话的截图没有覆盖 feature-scope 要求的全部六组界面操作。复查其他端交付记录后维持 F50 待验证。移除临时 VerifyCross 后 roleFinal 构建、142 项 JVM、44 项设备测试通过，lint 0 错误 9 警告。APK 哈希同 codexFinal。
