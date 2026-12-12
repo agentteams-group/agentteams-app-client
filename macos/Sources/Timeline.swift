@@ -9,6 +9,10 @@ struct Timeline: View {
     let row: Conversation
     @State private var search = ""
     @State private var searching = false
+    @FocusState private var searchFocused:Bool
+    @FocusState private var composerFocused:Bool
+    @State private var appendOnFocus = false
+    @State private var searchOrigin:String?
     @State private var matches: [MatrixEvent] = []
     @State private var hint = ""
     @State private var anchor: String?
@@ -67,14 +71,32 @@ struct Timeline: View {
                     }.help("提及和主动提醒").accessibilityLabel("提及和主动提醒，\(unread.count) 条未读")
                         .popover(isPresented:$inbox) { noticeList(notices,unread:Set(unread.map(\.id))) }
                 }
-                Button { searching.toggle(); search = "" } label: { Image(systemName:"magnifyingglass") }
-                    .keyboardShortcut("f").help("搜索当前房间")
+                if !room.encrypted {
+                    Button {
+                        if searching { searchFocused = true }
+                        else { searchOrigin = bottom ? "end" : topID; searching = true }
+                    } label: { Image(systemName:"magnifyingglass") }
+                        .keyboardShortcut("f").help("搜索当前房间").accessibilityLabel("搜索当前房间")
+                }
                 Button { members.toggle() } label: { Image(systemName:"ellipsis.circle") }
-                    .help("会话详情").popover(isPresented:$members) { context }
+                    .help("会话详情").accessibilityLabel("会话详情").popover(isPresented:$members) { context }
             }.buttonStyle(.plain).padding(.horizontal,20).frame(height:62)
             if searching {
-                TextField("搜索当前房间",text:$search).textFieldStyle(.roundedBorder).padding(.horizontal).padding(.bottom,8)
-                    .task(id:search) { await findMessages() }
+                HStack {
+                    TextField("搜索当前房间",text:$search).textFieldStyle(.roundedBorder)
+                        .focused($searchFocused)
+                        .task {
+                            // Wait until AppKit has installed the new field in its key view loop.
+                            await Task.yield()
+                            if !Task.isCancelled { searchFocused = true }
+                        }
+                        .task(id:search) { await findMessages() }
+                    Button("取消") {
+                        search = ""
+                        searching = false
+                        if writable { focusDraft() }
+                    }.keyboardShortcut(.cancelAction)
+                }.padding(.horizontal).padding(.bottom,8)
             }
             if draft.thread != nil {
                 HStack {
@@ -154,6 +176,13 @@ struct Timeline: View {
                     .onChange(of:bottom) { _,visible in if visible { newContent = false } }
                     .scrollPosition(id:$topID,anchor:.top)
                     .defaultScrollAnchor(.bottom)
+                    .onChange(of:searching) { _,open in
+                        guard !open,let saved = searchOrigin else { return }
+                        searchOrigin = nil
+                        if saved == "end" {
+                            if let last = visible.last { proxy.scrollTo(last.id,anchor:.bottom) }
+                        } else { proxy.scrollTo(saved,anchor:.top) }
+                    }
                     .onAppear {
                         if room.unread > 0 { boundary = store.markers[room.id] }
                         if draft.thread == nil,let saved = store.reading[room.id],visible.contains(where:{ $0.id == saved }) {
@@ -193,10 +222,18 @@ struct Timeline: View {
                     Text("已归档 · 恢复后可继续协作").foregroundStyle(.secondary).padding(12)
                 } else if !writable {
                     Text("只读会话 · 当前账号没有发送权限").foregroundStyle(.secondary).padding(12)
-                } else { Composer(store:store,room:room) }
+                } else { Composer(store:store,room:room,focused:$composerFocused) }
             }
         }
         .task(id:room.id) { await store.loadState(room.id) }
+        .onChange(of:composerFocused) { _,focused in
+            guard focused,appendOnFocus else { return }
+            appendOnFocus = false
+            // AppKit selects the entire draft when focus returns from search.
+            guard let editor = NSApp.keyWindow?.firstResponder as? NSTextView,!editor.hasMarkedText(),
+                  editor.string == draft.text,editor.selectedRange().length == draft.text.utf16.count else { return }
+            editor.setSelectedRange(NSRange(location:draft.text.utf16.count,length:0))
+        }
         .task(id:bottom && phase == .active && search.isEmpty && draft.thread == nil && !room.encrypted && !store.missingHistory(room.id) ? receipt : nil) {
             if let receipt, bottom, phase == .active, search.isEmpty, draft.thread == nil, !room.encrypted,!store.missingHistory(room.id) {
                 try? await Task.sleep(for:.milliseconds(300))
@@ -255,6 +292,7 @@ struct Timeline: View {
             let located = await store.locate(room.id,event:id)
             guard store.selected == room.id,let current = store.room else { return }
             guard located,let target = store.feeds[room.id]?.root(for:id,in:current) else { retry = id; return }
+            searchOrigin = nil
             search = ""; searching = false
             store.drafts[room.id]?.thread = nil
             anchor = target
@@ -357,7 +395,7 @@ struct Timeline: View {
         }.contextMenu {
             Button("复制") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(entry.text,forType:.string) }
             if searching { Button("定位原消息") { jump(item.id,proxy:proxy) } }
-            if canWrite { Button("引用回复") { changeDraft { $0.edit = nil; $0.quote = item } } }
+            if canWrite { Button("引用回复") { changeDraft { $0.edit = nil; $0.quote = item }; focusDraft() } }
             if draft.thread == nil {
                 Button("查看话题") {
                     returnID = bottom ? nil : topID
@@ -371,10 +409,19 @@ struct Timeline: View {
             if mine && canWrite {
                 if item.content.text("msgtype") == "m.text",draft.file == nil,room.events[item.id]?.type == "m.room.message",
                    item.content["com.agentteams.control"] == nil,item.content["com.agentteams.answer"] == nil {
-                    Button("编辑") { changeDraft { $0.edit = item; $0.quote = nil; $0.text = item.body } }
+                    Button("编辑") { changeDraft { $0.edit = item; $0.quote = nil; $0.text = item.body }; focusDraft() }
                 }
                 if canRedact { Button("撤回",role:.destructive) { retract = item } }
             }
+        }
+    }
+
+    private func focusDraft() {
+        Task { @MainActor in
+            await Task.yield()
+            guard store.selected == room.id,!composerFocused else { return }
+            appendOnFocus = !draft.text.isEmpty
+            composerFocused = true
         }
     }
 
@@ -400,6 +447,7 @@ private struct UploadStyle: ProgressViewStyle {
 struct Composer: View {
     @Bindable var store: Workspace
     let room: ChatRoom
+    @FocusState.Binding var focused:Bool
     @State private var voice = VoiceInput()
     @State private var selecting = false
     @State private var choosingPhoto = false
@@ -498,7 +546,7 @@ struct Composer: View {
                     Button("照片图库") { choosingPhoto = true }
                     Button("本机文件或图片") { pick() }
                     Button("我的文件") { selecting = true }
-                } label: { Image(systemName:"plus") }.menuStyle(.borderlessButton).fixedSize().help("添加附件")
+                } label: { Label("添加附件",systemImage:"plus").labelStyle(.iconOnly) }.menuStyle(.borderlessButton).fixedSize().help("添加附件")
                     .disabled(busy || draft.edit != nil || draft.file != nil)
                 Menu {
                     Button("取消指定") { store.drafts[room.id]?.target = ""; store.drafts[room.id]?.transaction = UUID().uuidString }
@@ -508,13 +556,13 @@ struct Composer: View {
                             store.drafts[room.id]?.transaction = UUID().uuidString
                         }
                     }
-                } label: { Image(systemName:"at") }.menuStyle(.borderlessButton).fixedSize().help("提及成员")
+                } label: { Label("提及成员",systemImage:"at").labelStyle(.iconOnly) }.menuStyle(.borderlessButton).fixedSize().help("提及成员")
                 if !draft.target.isEmpty { Text(room.members[draft.target] ?? draft.target).lineLimit(1).font(.caption) }
                 TextField(run?.steer == true ? "补充当前任务…" : "写消息…",text:Binding(get:{draft.text},set:{ value in
                     store.drafts[room.id,default:Draft()].text = value
                     store.drafts[room.id]?.transaction = UUID().uuidString
                 }),axis:.vertical)
-                    .lineLimit(1...6).textFieldStyle(.plain)
+                    .lineLimit(1...6).textFieldStyle(.plain).focused($focused)
                     .onPasteCommand(of:[.image]) { providers in
                         guard let item = providers.first else { return }
                         Task { await readAttachment { _ in try await Attachment.pasted(item) } }
@@ -524,7 +572,7 @@ struct Composer: View {
                         submit(); return .handled
                     }
                 Button { Task { await voice.start() } } label: { Image(systemName:"mic") }
-                    .buttonStyle(.plain).help("语音输入").disabled(voice.session.holdsSend || busy)
+                    .buttonStyle(.plain).help("语音输入").accessibilityLabel("语音输入").disabled(voice.session.holdsSend || busy)
                 Button(store.failed[room.id] == draft.transaction ? "重试" : draft.edit != nil ? "更新" : run?.steer == true ? "发送补充" : "发送") { submit() }
                     .buttonStyle(Primary()).disabled(!canSend)
             }.padding(8).background(Color.canvas,in:RoundedRectangle(cornerRadius:12))
