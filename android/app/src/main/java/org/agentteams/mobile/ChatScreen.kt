@@ -71,6 +71,8 @@ import java.util.UUID
     var filesOpen by rememberSaveable { mutableStateOf(false) }
     var attachmentsOpen by remember { mutableStateOf(false) }
     var sendingFile by remember { mutableStateOf(false) }
+    var draftPreview by remember { mutableStateOf<PreviewFile?>(null) }
+    draftPreview?.let { FilePreviewDialog(it) { draftPreview = null } }
     val attachment = state.attachments[destination.id]
     val execution = state.execution(destination.id, target)
     val queue = state.queues[destination.id].orEmpty()
@@ -169,7 +171,7 @@ import java.util.UUID
     Scaffold(modifier = Modifier.imePadding(), topBar = {
         Row(Modifier.statusBarsPadding().fillMaxWidth().heightIn(min = 51.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = ::back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
-            Avatar(destination.name)
+            Avatar(destination.name, account = state.avatarKey(destination.target))
             Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                 Text(destination.name, style = MaterialTheme.typography.titleSmall, maxLines = 1)
                 Text(if (thread != null) "话题" else if (destination.target != null) "助手" else "协作房间 · ${members.size + 1} 位成员",
@@ -202,7 +204,7 @@ import java.util.UUID
             }
             attachment?.let {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("${it.name} · ${it.file.mime} · ${it.file.bytes.size} B", Modifier.weight(1f), maxLines = 2)
+                    Text("${it.name} · ${it.file.mime} · ${it.file.bytes.size} B", Modifier.weight(1f).clickable { draftPreview = PreviewFile(it.name, it.file) }, maxLines = 2)
                     Action("移除", !state.sending) { model.attach(destination.id, null); transaction = UUID.randomUUID().toString() }
                 }
             }
@@ -371,8 +373,8 @@ import java.util.UUID
         }
     }
     if (filesOpen) ModalBottomSheet(onDismissRequest = { filesOpen = false }) {
-        WorkspaceFilesScreen(model) { path ->
-            model.attach(destination.id, AttachmentDraft(path.last(), model.workspaceFile(path)))
+        WorkspaceFilesScreen(model) { path, team ->
+            model.attach(destination.id, AttachmentDraft(path.last(), model.workspaceFile(path, team)))
             transaction = UUID.randomUUID().toString()
             filesOpen = false
         }
@@ -400,7 +402,7 @@ import java.util.UUID
     val clipboard = LocalClipboardManager.current
     val read = mine && room?.readBy(message, state.assistants.map { it.matrixUserID }.toSet()) == true
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (!mine) Avatar(name, true)
+        if (!mine) Avatar(name, true, state.avatarKey(message.sender))
         Column(Modifier.weight(1f), horizontalAlignment = if (mine) Alignment.End else Alignment.Start, verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (!mine) Text(name, style = MaterialTheme.typography.labelMedium)
@@ -454,6 +456,22 @@ import java.util.UUID
                         Text(if (saved) "已保存" else "保存到我的文件")
                     }
                 }
+                val teams = state.teams.filter { team -> team.isAdmin(state.profile, state.session?.userId) ||
+                    team.humanMembers.any { it.name == state.profile?.name } }
+                var teamMenu by remember { mutableStateOf(false) }
+                var savedTeam by remember { mutableStateOf<String?>(null) }
+                if (teams.isNotEmpty()) Box {
+                    TextButton(onClick = { teamMenu = true }, enabled = !working) { Text(savedTeam ?: "保存到团队文件区") }
+                    DropdownMenu(expanded = teamMenu, onDismissRequest = { teamMenu = false }) {
+                        teams.forEach { team ->
+                            DropdownMenuItem(text = { Text(team.title) }, onClick = {
+                                teamMenu = false
+                                attachmentAction { model.saveAttachment(message, team.name); savedTeam = "已保存到 ${team.title}" }
+                            })
+                        }
+                    }
+                }
+                if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
                 error?.let { ErrorBanner(it) }
             }
             if (approval != null && !state.archivedRooms.any { it.room_id == approval.roomId }) ApprovalCard(approval, state.sending, model)
@@ -463,7 +481,7 @@ import java.util.UUID
             if (approval == null && message.content.obj("org.agentteams.approval")?.text("status") == "pending" &&
                 Approval.parse(message, state.selectedRoom?.id.orEmpty())?.id in state.submitted) Text("已提交，等待运行时确认", style = MaterialTheme.typography.labelSmall)
         }
-        if (mine) Avatar("我", true)
+        if (mine) Avatar("我", true, state.avatarKey(message.sender))
     }
     file?.let { FilePreviewDialog(it) { file = null } }
 }
@@ -523,7 +541,13 @@ import java.util.UUID
 
 @Composable fun MarkdownText(body: String, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val markwon = remember(context) { Markwon.create(context) }
+    val markwon = remember(context) {
+        Markwon.builder(context).usePlugin(object : io.noties.markwon.AbstractMarkwonPlugin() {
+            override fun configureTheme(builder: io.noties.markwon.core.MarkwonTheme.Builder) {
+                builder.headingTextSizeMultipliers(floatArrayOf(1.2f, 1.15f, 1.1f, 1f, 1f, 1f))
+            }
+        }).build()
+    }
     val color = MaterialTheme.colorScheme.onSurface.toArgb()
     AndroidView(modifier = modifier, factory = { TextView(it).apply {
         textSize = 12f; includeFontPadding = false

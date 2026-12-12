@@ -20,7 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import org.agentteams.mobile.core.ChatRoom
+import org.agentteams.mobile.core.AvatarKey
 import org.agentteams.mobile.core.Team
 
 @Composable internal fun TeamRoomsScreen(state: AppState, model: AppViewModel) {
@@ -53,7 +53,7 @@ import org.agentteams.mobile.core.Team
                     val role = if (team.isAdmin(state.profile, state.session?.userId)) "管理员" else "成员"
                     item(key = team.name) {
                         SummaryRow(team.title, "$role · " + (recent.messages.lastOrNull()?.body ?: "暂无消息"),
-                            "${visible.size} 个房间", visible.sumOf { it.unread }) { selected = team.name; query = "" }
+                            "${visible.size} 个房间", visible.sumOf { it.unread }, team.leaderName.takeIf { it.isNotBlank() }?.let { AvatarKey("agent", it) }) { selected = team.name; query = "" }
                     }
                 } else {
                     item {

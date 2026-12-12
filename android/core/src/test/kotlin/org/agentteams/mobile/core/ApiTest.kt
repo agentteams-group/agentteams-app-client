@@ -18,6 +18,38 @@ class ApiTest {
     private val api = ApiClient()
     private fun session() = AccountSession(server.url("/matrix/").toString(), server.url("/controller/").toString(), "test-token", "@alice:s")
     private fun enqueue(body: String, code: Int = 200) { server.enqueue(MockResponse().setResponseCode(code).setBody(body).addHeader("Content-Type", "application/json")) }
+    @Test fun dashboardCookieOnlyForMatchingAccountAndScopedFiles() = runBlocking {
+        server.enqueue(MockResponse().addHeader("Set-Cookie", "at_dash_sess=sample; HttpOnly; Path=/")
+            .setBody("""{"success":true,"matrix":{"userId":"@alice:s","accessToken":"dashboard-device"}}"""))
+        val view = api.dashboardLogin(session(), "secret")
+        assertEquals("/controller/dashboard/api/auth/login/", server.takeRequest().path)
+        enqueue("""{"objects":[{"key":"docs/readme.md","size":9},{"key":"other/test"}]}""")
+        assertEquals("readme.md", api.teamFiles(session(), view, "blue", listOf("docs")).single().name)
+        val request = server.takeRequest()
+        assertEquals("at_dash_sess=sample", request.getHeader("Cookie"))
+        assertNull(request.getHeader("Authorization"))
+        assertEquals("docs/", request.requestUrl?.queryParameter("prefix"))
+        assertEquals("blue", request.requestUrl?.queryParameter("team"))
+        assertFailsWith<IllegalArgumentException> { api.teamFiles(session(), view, "blue", listOf("..")) }
+        Unit
+    }
+
+    @Test fun avatarUsesDashboardIdentityAndPublicPresetFallback() = runBlocking {
+        val s = session()
+        val view = DashboardSession(s.userId, s.controller, "at_dash_sess=test", "device")
+        enqueue("image")
+        api.avatar(s.copy(dashboard = view), AvatarKey("human", "alice"))
+        val request = server.takeRequest()
+        assertEquals("/controller/dashboard/api/agentteams/avatars/human/alice/", request.path)
+        assertEquals("at_dash_sess=test", request.getHeader("Cookie"))
+        enqueue("icon")
+        api.avatar(s, AvatarKey("agent", "default"))
+        val fallback = server.takeRequest()
+        assertEquals("/controller/dashboard/avatars/agentteams.png", fallback.path)
+        assertNull(fallback.getHeader("Cookie"))
+        assertNull(fallback.getHeader("Authorization"))
+    }
+
     @After fun close() { server.shutdown() }
 
     @Test fun loginCarriesHumanTokenToControllerAndDoesNotStorePassword() = runBlocking {

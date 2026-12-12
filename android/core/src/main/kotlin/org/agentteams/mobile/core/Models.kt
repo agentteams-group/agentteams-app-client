@@ -35,6 +35,7 @@ class ServerAddress(raw: String) {
     val accessToken: String,
     val userId: String,
     val id: String = UUID.randomUUID().toString(),
+    val dashboard: DashboardSession? = null,
 )
 @Serializable data class LoginResponse(val access_token: String, val user_id: String)
 @Serializable data class Profile(val name: String, val permissionLevel: Int) {
@@ -80,6 +81,7 @@ data class BoardTask(
     val assignee: String, val roomId: String?, val summary: String?,
     val executionRoomId: String? = null, val sourceRoomId: String? = null,
     val parentTaskId: String? = null, val dependencies: List<String> = emptyList(), val kind: String? = null,
+    val created: String = "", val runId: String = "",
 ) {
     val stage: TaskStage get() = TaskStage.from(status)
     val scope: Map<String, String> get() = if (teamId.isEmpty()) emptyMap() else mapOf("team" to teamId)

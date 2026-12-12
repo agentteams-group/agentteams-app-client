@@ -36,18 +36,18 @@
 | F30 | 文本和附件草稿 | 缺附件草稿与配文 | 开发中 · 附件及配文同行提交，待上传进度和粘贴 |
 | F31 | 交付与审查卡 | 缺交付和审查卡 | 开发中 · 支持附件打开与审查信息，问题选择待补 |
 | F32 | 助手提醒 | 缺主动提醒配置 | 开发中 · 模拟器读取到真实助手配置 180 分钟，待冲突与跳转 |
-| F33 | 状态看板 | 有基础看板，缺搜索与完整状态 | 未开始 |
-| F34 | 项目视图 | 缺项目视图和排序 | 未开始 |
-| F35 | 任务概要 | 有基础详情，缺节点与完整字段 | 未开始 |
-| F36 | 依赖拓扑 | 缺依赖图 | 未开始 |
-| F37 | 事件和 Trace | 缺时间线与 Trace | 未开始 |
-| F38 | 跨入口跳转 | 仅能跳房间 | 未开始 |
-| F39 | 全局产物 | 缺全局产物 | 未开始 |
-| F40 | 我的文件导航 | 缺个人和团队浏览 | 未开始 |
-| F41 | 预览格式 | 缺文件格式预览 | 未开始 |
-| F42 | 文件预览状态 | 缺预览状态 | 未开始 |
-| F43 | 保存到文件区 | 缺保存到文件区 | 未开始 |
-| F44 | 文件选入会话 | 缺工作区选取 | 未开始 |
+| F33 | 状态看板 | 有基础看板，缺搜索与完整状态 | 待验证 · 真机型模拟器显示 20 条任务和状态分组，搜索与实时刷新待回归 |
+| F34 | 项目视图 | 缺项目视图和排序 | 待验证 · 按项目切换及排序已接，跨团队同名和选择恢复待验证 |
+| F35 | 任务概要 | 有基础详情，缺节点与完整字段 | 待验证 · 打开 5/5 完成任务，待验收及异常状态待联调 |
+| F36 | 依赖拓扑 | 缺依赖图 | 开发中 · 已查看依赖图、节点列表，复杂交叉连线待优化 |
+| F37 | 事件和 Trace | 缺时间线与 Trace | 阻塞 · 事件时间线可见，Trace 接口返回 503 未配置可观测服务 |
+| F38 | 跨入口跳转 | 仅能跳房间 | 待验证 · 任务进入产物预览和返回通过，跨层入口滚动恢复待验 |
+| F39 | 全局产物 | 缺全局产物 | 开发中 · 项目任务与节点文件列表可打开，时间排序与全量权限待验证 |
+| F40 | 我的文件导航 | 缺个人和团队浏览 | 开发中 · 个人和团队目录实测可访问，当前目录搜索，递归搜索待补 |
+| F41 | 预览格式 | 缺文件格式预览 | 待验证 · 真实 Markdown、本地 PDF 和 PPTX 翻页通过，HTML 和旧 PPT 待验 |
+| F42 | 文件预览状态 | 缺预览状态 | 开发中 · 已有元信息、源文件下载和失败提示，超限直下载待补 |
+| F43 | 保存到文件区 | 缺保存到文件区 | 待验证 · 实际保存历史附件到个人文件并重新打开，团队写权限和跨端待测 |
+| F44 | 文件选入会话 | 缺工作区选取 | 待验证 · 文件选择与草稿预览已接，工作区选取后带配文实发待测 |
 | F45 | 取消任务 | 缺取消 | 未开始 |
 | F46 | 归档与恢复 | 缺归档和恢复 | 未开始 |
 | F47 | 永久删除 | 缺永久删除 | 未开始 |
@@ -66,3 +66,9 @@
 - Dashboard 89eda674 对照 direct-execution.ts、group-execution.ts、message-read-status.ts、a2ui/protocol.ts 和 assistant-reminder-settings.tsx。Codex Harness tool_progress.py 的 answer_preview 与最终文本是独立事件，使用 sender 和 run_id 限定预览收敛范围。历史记录保留原始事件。
 - API 35 模拟器已验证 Manager 回执、折叠和展开思考、运行控制栏与正在输出、助手提醒读取、拒绝录音权限。截图 stage2-chat、stage2-expanded、stage2-run1、stage2-run2、stage2-reminder、stage2-denied。与原型相比当前工具按事件折叠，多步跨事件还需合并。设备没有识别服务，未验证转写结果。
 - 团队文件协议差异影响 F40、F43、F44。Controller GET /api/v1/teams/{name}/files 在 main-dev 实测 404。Dashboard 的 src/app/api/agentteams/teams/[name]/files/route.ts 通过服务端 RBAC 后访问 MinIO，Controller internal/server/http.go 仅注册 Human 文件路径。需核对可用的团队文件服务入口及写权限。
+
+## 阶段 3
+
+- 对照 Dashboard collaboration-files 路由，使用同部署 /dashboard/api/auth/login/ 的独立会话，校验完整 Matrix ID，访问 /dashboard/api/agentteams/collaboration-files/。已实测读取团队目录，解决阶段 2 的 404。头像采用 Dashboard avatars.ts 规则和账号接口，见 avatar-assistants、avatar-teams、avatar-both。
+- 看板 s3-board、详情 s3-task、拓扑 s3-topology、时间线 s3-events、s3-trace、节点产物 s3-deliverables、预览 s3-preview、团队文件 s3-team-files 和 s3-reports。对比原型，看板采用紧凑分组，拓扑仍需改善长标题及连线。Controller internal/server/observability_config.go 中 Trace 依赖的可观测配置在此部署缺失，保留真实错误。
+- API 35 系统选择器读取本地测试文档，未发送。修复离线 WebView 无法加载独立解析 worker，PPTX 第 2/23 页 s3-slides2，PDF 第 2/14 页 s3-pdf2。历史 Markdown 附件保存到个人文件并回看，见 s3-saved、s3-open-saved、s3-render-saved。Gradle test、lintDebug、assembleDebug 与设备测试包编译通过。

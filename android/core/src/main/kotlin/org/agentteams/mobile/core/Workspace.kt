@@ -32,6 +32,7 @@ import java.security.MessageDigest
         val project_id: String = "", val team_id: String = "", val main_task_id: String? = null,
         val parent_task_id: String? = null, val task_kind: String? = null, val depends_on: List<String>? = null,
         val room_id: String? = null, val source_room_id: String? = null, val spec: String? = null,
+        val created_at: String = "", val run_id: String = "",
     ) {
         fun boardTask(project: Project?, previous: BoardTask?): BoardTask {
             val room = matrixRoomId(room_id) ?: previous?.executionRoomId
@@ -41,7 +42,7 @@ import java.security.MessageDigest
                 project?.title ?: project_id.ifEmpty { "独立任务" }, if (task_kind == null) previous?.status ?: status else status,
                 assigned_to.ifEmpty { previous?.assignee ?: "未分配" },
                 room ?: source, previous?.summary ?: spec, room, source, parent ?: previous?.parentTaskId,
-                depends_on ?: previous?.dependencies.orEmpty(), task_kind)
+                depends_on ?: previous?.dependencies.orEmpty(), task_kind, created_at, run_id)
         }
     }
 }
@@ -50,7 +51,7 @@ import java.security.MessageDigest
     val status: String? = null, val spec: String? = null, val summary: String? = null,
     val result_summary: String? = null, val history: List<Transition> = emptyList(), val room_id: String? = null,
 ) {
-    @Serializable data class Transition(val ts: String? = null, val action: String? = null, val to: String? = null, val note: String? = null)
+    @Serializable data class Transition(val ts: String? = null, val actor: String? = null, val action: String? = null, val to: String? = null, val note: String? = null)
     val executionRoomId: String? get() = matrixRoomId(room_id)
 }
 

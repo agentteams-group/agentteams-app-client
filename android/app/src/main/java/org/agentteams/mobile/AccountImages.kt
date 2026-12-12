@@ -1,0 +1,49 @@
+package org.agentteams.mobile
+
+import android.graphics.BitmapFactory
+import android.os.SystemClock
+import android.util.LruCache
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.agentteams.mobile.core.*
+
+internal val LocalImages = compositionLocalOf<AccountImages?> { null }
+
+internal class AccountImages(val session: AccountSession, private val api: ApiClient) {
+    private data class Cached(val loaded: Long, val bitmap: ImageBitmap?)
+    private val images = LruCache<AvatarKey, Cached>(64)
+    private val locks = Array(8) { Mutex() }
+
+    suspend fun get(key: AvatarKey): ImageBitmap? = locks[key.hashCode().and(7)].withLock {
+        val cached = images[key]
+        if (cached != null && SystemClock.elapsedRealtime() - cached.loaded < 60_000) return@withLock cached.bitmap
+        val bitmap = try {
+            val bytes = api.avatar(session, key)
+            withContext(Dispatchers.Default) {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                if (bounds.outWidth in 1..1024 && bounds.outHeight in 1..1024)
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() else null
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            cached?.bitmap
+        }
+        images.put(key, Cached(SystemClock.elapsedRealtime(), bitmap))
+        bitmap
+    }
+}
+
+internal fun AppState.avatarKey(user: String?): AvatarKey? {
+    val account = session ?: return null
+    if (user == null) return null
+    val agent = assistants.find { it.matrixUserID == user }
+    if (agent != null) return AvatarKey("agent", agent.name)
+    if (user.substringAfter(':') != account.userId.substringAfter(':')) return null
+    val name = if (user == account.userId && profile != null) profile.name else user.removePrefix("@").substringBefore(':')
+    return if (name.isBlank() || name == "." || name == "..") null else AvatarKey("human", name)
+}

@@ -7,7 +7,16 @@ import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.*
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -35,52 +44,89 @@ import java.util.UUID
 
 internal data class PreviewFile(val name: String, val payload: FilePayload)
 
-@Composable internal fun WorkspaceFilesScreen(model: AppViewModel, select: (suspend (List<String>) -> Unit)? = null) {
-    var directory by remember { mutableStateOf(emptyList<String>()) }
+@Composable internal fun WorkspaceFilesScreen(model: AppViewModel, select: (suspend (List<String>, String?) -> Unit)? = null) {
+    val state by model.state.collectAsStateWithLifecycle()
+    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    val team = state.teams.find { it.name == selected }
+    val holder = rememberSaveableStateHolder()
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        Tabs(listOf("个人文件") + state.teams.map { it.title }, state.teams.indexOf(team) + 1) {
+            selected = state.teams.getOrNull(it - 1)?.name
+        }
+        if (team != null && state.session?.dashboard == null) {
+            var password by remember { mutableStateOf("") }
+            Text("使用当前账号连接团队文件区", Modifier.padding(vertical = 12.dp))
+            Text("${state.session?.controller}dashboard/ · ${state.session?.userId}", style = MaterialTheme.typography.bodySmall)
+            OutlinedTextField(password, { password = it }, label = { Text("Dashboard 密码") },
+                singleLine = true, visualTransformation = PasswordVisualTransformation())
+            Action("连接", password.isNotEmpty() && !state.busy, primary = true) { model.loginStorage(password); password = "" }
+        } else holder.SaveableStateProvider(team?.name ?: "") {
+            Directory(model, team?.name, select)
+        }
+    }
+}
+
+@Composable private fun Directory(model: AppViewModel, team: String?, select: (suspend (List<String>, String?) -> Unit)?) {
+    var directory by rememberSaveable { mutableStateOf(listOf<String>()) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var mode by rememberSaveable { mutableIntStateOf(0) }
     var entries by remember { mutableStateOf<List<WorkspaceFile>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf<PreviewFile?>(null) }
     var generation by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
+    BackHandler(directory.isNotEmpty() && preview == null) { directory = directory.dropLast(1) }
     LaunchedEffect(directory, generation) {
         entries = null
         error = null
-        try { entries = model.workspaceFiles(directory) }
+        try { entries = model.workspaceFiles(directory, team) }
         catch (failure: Exception) { if (failure is CancellationException) throw failure; error = failure.localizedMessage }
     }
-    LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(12.dp)) {
-        item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(if (directory.isEmpty()) "我的文件" else directory.joinToString(" / "), modifier = Modifier.weight(1f).padding(12.dp))
-                TextButton(onClick = { generation++ }, enabled = pending == null) { Text("刷新") }
+    fun open(entry: WorkspaceFile) {
+        if (pending != null || entry.name in listOf("", ".", "..") || '/' in entry.name) return
+        val path = directory + entry.name
+        if (entry.isDirectory) { directory = path; query = ""; return }
+        pending = entry.name
+        error = null
+        scope.launch {
+            try {
+                if (select == null) preview = PreviewFile(entry.name, model.workspaceFile(path, team))
+                else select(path, team)
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                error = failure.localizedMessage
+            } finally { pending = null }
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+            TextButton(onClick = { directory = emptyList() }) { Text("根目录") }
+            directory.forEachIndexed { index, part ->
+                TextButton(onClick = { directory = directory.take(index + 1) }) { Text("/ $part") }
             }
         }
-        if (directory.isNotEmpty()) item { TextButton(onClick = { directory = directory.dropLast(1) }, enabled = pending == null) { Text("上一级") } }
-        if (entries == null && error == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-        if (entries?.isEmpty() == true) item { Text("文件夹为空", modifier = Modifier.padding(12.dp)) }
-        error?.let { item { ErrorBanner(it) } }
-        items(entries.orEmpty(), key = { it.name }) { entry ->
-            ListItem(headlineContent = { Text(entry.name) }, leadingContent = {
+        Action("刷新", pending == null) { generation++ }
+    }
+    OutlinedTextField(query, { query = it }, label = { Text("搜索当前目录名称或路径") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    Tabs(listOf("列表", "目录树", "网格"), mode) { mode = it }
+    if ((entries == null && error == null) || pending != null) LinearProgressIndicator(Modifier.fillMaxWidth())
+    error?.let { ErrorBanner(it) }
+    val matches = entries.orEmpty().filter { (directory + it.name).joinToString("/").contains(query, true) }
+    if (entries != null && matches.isEmpty()) Text(if (query.isEmpty()) "文件夹为空" else "没有匹配文件", Modifier.padding(12.dp))
+    if (mode == 1) directory.forEachIndexed { index, part ->
+        TextButton(onClick = { directory = directory.take(index + 1) }, modifier = Modifier.padding(start = (index * 10).coerceAtMost(80).dp)) { Text("└ $part") }
+    }
+    LazyVerticalGrid(columns = GridCells.Fixed(if (mode == 2) 2 else 1), modifier = Modifier.fillMaxWidth()) {
+        items(matches, key = { it.name }) { entry ->
+            val meta = if (entry.isDirectory) "文件夹" else entry.size?.let { "$it B" } ?: "文件"
+            if (mode == 2) Column(Modifier.clickable { open(entry) }.padding(12.dp)) {
                 Icon(if (entry.isDirectory) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile, null)
-            }, trailingContent = { if (pending == entry.name) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) },
-                modifier = Modifier.clickable(enabled = pending == null) {
-                    if (entry.name == "." || entry.name == ".." || '/' in entry.name) return@clickable
-                    val path = directory + entry.name
-                    if (entry.isDirectory) directory = path
-                    else {
-                        pending = entry.name; error = null
-                        scope.launch {
-                            try {
-                                if (select == null) preview = PreviewFile(entry.name, model.workspaceFile(path))
-                                else select(path)
-                            } catch (failure: Exception) {
-                                if (failure is CancellationException) throw failure
-                                error = failure.localizedMessage
-                            } finally { pending = null }
-                        }
-                    }
-                })
+                Text(entry.name)
+                Text(meta, style = MaterialTheme.typography.bodySmall)
+            } else Box(Modifier.padding(start = if (mode == 1) (directory.size * 10).coerceAtMost(80).dp else 0.dp)) {
+                SummaryRow(entry.name, meta) { open(entry) }
+            }
         }
     }
     preview?.let { FilePreviewDialog(it) { preview = null } }
@@ -94,9 +140,11 @@ internal data class PreviewFile(val name: String, val payload: FilePayload)
     val safe = safeFilename(file.name)
     val mime = file.payload.mime.substringBefore(';')
     val isPdf = mime == "application/pdf" || safe.endsWith(".pdf", ignoreCase = true)
-    val isImage = mime.startsWith("image/")
+    val ext = safe.substringAfterLast('.').lowercase()
+    val isImage = mime.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "gif")
+    var source by remember { mutableStateOf(false) }
     val text = remember(file) {
-        if (file.payload.mime.startsWith("text/") || safe.substringAfterLast('.').lowercase() in setOf("md", "txt", "json", "csv", "log")) {
+        if (file.payload.mime.startsWith("text/") || safe.substringAfterLast('.').lowercase() in setOf("md", "txt", "json", "csv", "log", "html", "htm", "kt", "js", "py", "go", "ts", "css", "yml", "yaml", "sh", "xml", "java", "rs", "sql", "tsx")) {
             val bytes = file.payload.bytes
             bytes.decodeToString(endIndex = minOf(bytes.size, 128 * 1024)) + if (bytes.size > 128 * 1024) "\n… 可导出查看全文" else ""
         } else null
@@ -116,10 +164,27 @@ internal data class PreviewFile(val name: String, val payload: FilePayload)
             } finally { busy = false }
         }
     }
-    AlertDialog(onDismissRequest = { if (!busy) close() }, title = { Text(safe) },
-        text = {
-            Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (text != null) Text(text, fontFamily = FontFamily.Monospace)
+    Dialog(onDismissRequest = { if (!busy) close() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Action("返回", !busy) { close() }
+                    Text("文件预览", style = MaterialTheme.typography.titleSmall)
+                }
+                HorizontalDivider()
+                Text(safe, Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleLarge)
+                Text("$mime · ${file.payload.bytes.size} B", style = MaterialTheme.typography.bodySmall)
+                if (ext in setOf("md", "json", "html", "htm")) Tabs(listOf("预览", "源码"), if (source) 1 else 0) { source = it == 1 }
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (ext in listOf("pptx", "ppt")) DocumentView(file, true)
+                else if (text != null) when {
+                    source -> Text(text, fontFamily = FontFamily.Monospace)
+                    ext == "md" -> MarkdownText(text)
+                    ext == "html" || ext == "htm" -> DocumentView(file, false)
+                    ext == "json" -> Text(runCatching { org.json.JSONObject(text).toString(2) }.getOrDefault(text), fontFamily = FontFamily.Monospace)
+                    else -> Text(text, fontFamily = FontFamily.Monospace)
+                }
                 else if (isPdf || isImage) InlinePreview(file, isPdf)
                 else Button(enabled = !busy, onClick = {
                     scope.launch {
@@ -138,13 +203,16 @@ internal data class PreviewFile(val name: String, val payload: FilePayload)
                         } finally { busy = false }
                     }
                 }) { Text("用系统应用预览") }
+                }
                 status?.let { Text(it) }
+                Action("下载原文件", !busy) { save.launch(safe) }
             }
-        }, confirmButton = { TextButton(onClick = { save.launch(safe) }, enabled = !busy) { Text("导出文件") } },
-        dismissButton = { TextButton(onClick = close, enabled = !busy) { Text("完成") } })
+        }
+    }
 }
 
 @Composable private fun InlinePreview(file: PreviewFile, pdf: Boolean) {
+    var zoom by remember { mutableFloatStateOf(1f) }
     val cache = LocalContext.current.cacheDir
     var page by remember(file) { mutableIntStateOf(0) }
     val preview by produceState<Result<Pair<Bitmap, Int>>?>(initialValue = null, file, page) {
@@ -185,7 +253,17 @@ internal data class PreviewFile(val name: String, val payload: FilePayload)
     when (val current = preview) {
         null -> LinearProgressIndicator(Modifier.fillMaxWidth())
         else -> current.fold(onSuccess = { (bitmap, pages) ->
-            Image(bitmap.asImageBitmap(), contentDescription = file.name, modifier = Modifier.fillMaxWidth())
+            Row {
+                Action("缩小", zoom > 1f) { zoom -= .5f }
+                Action("放大", zoom < 3f) { zoom += .5f }
+            }
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val width = maxWidth * zoom
+                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    Image(bitmap.asImageBitmap(), contentDescription = file.name, modifier = Modifier.width(width)
+                        .aspectRatio(bitmap.width.toFloat() / bitmap.height))
+                }
+            }
             if (pages > 1) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TextButton(enabled = page > 0, onClick = { page-- }) { Text("上一页") }

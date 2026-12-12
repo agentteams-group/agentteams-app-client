@@ -58,6 +58,7 @@ data class AppState(
 }
 
 class AppViewModel(private val vault: SessionVault, private val api: ApiClient = ApiClient()) : ViewModel() {
+    internal fun images(session: AccountSession) = AccountImages(session, api)
     private val mutable = MutableStateFlow(AppState())
     val state: StateFlow<AppState> = mutable.asStateFlow()
     private val refreshLock = Mutex()
@@ -127,7 +128,9 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
             try {
                 vault.clear()
                 mutable.value = AppState(loadingSession = false)
-                try { api.logout(s) }
+                try {
+                    try { s.dashboard?.let { api.dashboardLogout(s, it) } } finally { api.logout(s) }
+                }
                 catch (error: Exception) {
                     if (error is CancellationException) throw error
                     if (mutable.value.session == null && !mutable.value.busy) mutable.update { it.copy(error = "本地登录已清除，服务器注销未完成：${error.localizedMessage}") }
@@ -257,17 +260,39 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
         }
         if (current(s)) loadArchived()
     }
-    suspend fun workspaceFiles(directory: List<String>): List<WorkspaceFile> {
+    fun loginStorage(password: String) = operation { s ->
+        val view = api.dashboardLogin(s, password)
+        val updated = s.copy(dashboard = view)
+        try {
+            check(current(s))
+            vault.save(updated)
+            updateFor(s) { it.copy(session = updated) }
+        } catch (error: Exception) {
+            withContext(NonCancellable) { runCatching { api.dashboardLogout(s, view) } }
+            throw error
+        }
+    }
+
+    private fun storage(s: AccountSession) = requireNotNull(s.dashboard) { "请在我的文件中连接团队文件区" }
+
+    suspend fun workspaceFiles(directory: List<String>, team: String? = null): List<WorkspaceFile> {
         val s = activeSession()
+        if (team != null) return api.teamFiles(s, storage(s), team, directory)
         return api.workspaceFiles(s, humanName(s), directory)
     }
-    suspend fun workspaceFile(path: List<String>): FilePayload {
+    suspend fun workspaceFile(path: List<String>, team: String? = null): FilePayload {
         val s = activeSession()
+        if (team != null) return api.teamFile(s, storage(s), team, path)
         return api.workspaceFile(s, humanName(s), path)
     }
-    suspend fun saveAttachment(message: ChatMessage) {
+    suspend fun saveAttachment(message: ChatMessage, team: String? = null) {
         val s = activeSession()
-        api.saveAttachment(s, humanName(s), message)
+        if (team == null) api.saveAttachment(s, humanName(s), message)
+        else {
+            val file = api.attachment(s, requireNotNull(message.attachment))
+            val name = message.content.text("filename") ?: message.body
+            api.saveTeamFile(s, storage(s), team, AttachmentDraftFile(name, file))
+        }
     }
     suspend fun attachment(url: String) = api.attachment(activeSession(), url)
     fun attach(room: String, file: AttachmentDraft?) {

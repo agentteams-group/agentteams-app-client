@@ -41,3 +41,35 @@ dependencies {
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
+
+// The same offline slide renderer used by Dashboard. npm writes only under build/.
+val slideWork = layout.buildDirectory.dir("slides")
+val slideAssets = layout.buildDirectory.dir("generated/slideAssets")
+val installSlides by tasks.registering(Exec::class) {
+    val manifests = fileTree("slides") { include("package*.json") }
+    inputs.files(manifests)
+    outputs.dir(slideWork.map { it.dir("node_modules") })
+    workingDir(slideWork)
+    doFirst { copy { from(manifests); into(slideWork) } }
+    commandLine("npm", "ci", "--no-audit", "--no-fund", "--ignore-scripts", "--prefer-offline")
+}
+val buildSlides by tasks.registering(Exec::class) {
+    dependsOn(installSlides)
+    inputs.files("slides/viewer.jsx", "slides/package-lock.json")
+    outputs.dir(slideAssets)
+    workingDir(slideWork)
+    doFirst { copy { from("slides/viewer.jsx"); into(slideWork) } }
+    commandLine("node", "node_modules/esbuild/bin/esbuild", "viewer.jsx", "--bundle", "--minify",
+        "--format=esm", "--outdir=" + slideAssets.get().asFile)
+    doLast {
+        copy {
+            from(slideWork.map { it.dir("node_modules/@extend-ai/react-pptx") }) {
+                include("THIRD_PARTY_NOTICES.md", "THIRD_PARTY_LICENSES/**")
+            }
+            from(slideWork.map { it.file("node_modules/@extend-ai/react-pptx/dist/pptx_wasm_bg.wasm") })
+            into(slideAssets)
+        }
+    }
+}
+android.sourceSets["main"].assets.srcDir(slideAssets)
+tasks.named("preBuild") { dependsOn(buildSlides) }

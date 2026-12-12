@@ -46,6 +46,8 @@ import org.agentteams.mobile.core.*
                         taskId != null -> "task:$taskId"
                         else -> "home"
                     }
+                    val images = remember(state.session) { model.images(requireNotNull(state.session)) }
+                    CompositionLocalProvider(LocalImages provides images) {
                     holder.SaveableStateProvider(route) {
                         when {
                             room != null -> ChatScreen(state, model, room)
@@ -53,6 +55,7 @@ import org.agentteams.mobile.core.*
                             else -> Dashboard(state, model)
                         }
                     }
+                }
                 }
             }
             state.error?.let { error ->
@@ -128,11 +131,7 @@ import org.agentteams.mobile.core.*
                     0 -> AssistantsScreen(state, model)
                     1 -> TeamRoomsScreen(state, model)
                     2 -> TaskBoardScreen(state, model)
-                    3 -> LazyColumn(contentPadding = PaddingValues(16.dp)) {
-                        items(state.tasks, key = { it.id }) { task ->
-                            SummaryRow(task.title, task.projectTitle, "查看产物") { model.openTask(task.id) }
-                        }
-                    }
+                    3 -> Artifacts(state, model)
                     4 -> WorkspaceFilesScreen(model)
                 }
             }
@@ -235,16 +234,16 @@ import org.agentteams.mobile.core.*
             .forEach { (section, conversations) ->
                 item { SectionTitle(section) }
                 items(conversations, key = { it.id }) { destination ->
-                    ConversationRow(destination.name, state.matrix.rooms.getValue(destination.id)) { model.openConversation(destination) }
+                    ConversationRow(destination.name, state.matrix.rooms.getValue(destination.id), state.avatarKey(destination.target)) { model.openConversation(destination) }
                 }
             }
     }
 }
 
-@Composable internal fun ConversationRow(name: String, room: ChatRoom, open: () -> Unit) {
+@Composable internal fun ConversationRow(name: String, room: ChatRoom, account: AvatarKey? = null, open: () -> Unit) {
     val latest = room.messages.lastOrNull { it.body.isNotBlank() && it.content.obj("com.agentteams.execution") == null }
     val time = latest?.let { java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(it.timestamp)) }
-    SummaryRow(name, if (room.encrypted) "加密房间" else latest?.body ?: "还没有消息", time.orEmpty(), room.unread, open)
+    SummaryRow(name, if (room.encrypted) "加密房间" else latest?.body ?: "还没有消息", time.orEmpty(), room.unread, account, open)
 }
 
 @Composable fun SectionTitle(title: String) { Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp)) }

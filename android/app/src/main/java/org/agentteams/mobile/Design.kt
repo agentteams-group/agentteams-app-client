@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import org.agentteams.mobile.core.AvatarKey
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -92,17 +94,24 @@ private val type = Typography(
     HorizontalDivider()
 }
 
-@Composable internal fun Avatar(name: String, small: Boolean = false) {
+@Composable internal fun Avatar(name: String, small: Boolean = false, account: AvatarKey? = null) {
+    val images = LocalImages.current
+    val picture by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, images, account) {
+        value = null
+        if (images != null && account != null) value = images.get(account)
+    }
     Box(Modifier.size(if (small) 28.dp else 34.dp).clip(RoundedCornerShape(8.dp))
         .background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
-        Text(if (name.startsWith("AgentTeams")) "AT" else name.removePrefix("@").take(1), style = label)
+        val bitmap = picture
+        if (bitmap != null) Image(bitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        else Text(if (name.startsWith("AgentTeams")) "AT" else name.removePrefix("@").take(1), style = label)
     }
 }
 
-@Composable internal fun SummaryRow(name: String, summary: String, meta: String = "", unread: Int = 0, open: () -> Unit) {
+@Composable internal fun SummaryRow(name: String, summary: String, meta: String = "", unread: Int = 0, account: AvatarKey? = null, open: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = open).heightIn(min = 54.dp).padding(vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(11.dp), verticalAlignment = Alignment.CenterVertically) {
-        Avatar(name)
+        Avatar(name, account = account)
         Column(Modifier.weight(1f)) {
             Text(name, style = label, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(summary, style = caption, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)

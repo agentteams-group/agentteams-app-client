@@ -18,7 +18,17 @@ import org.agentteams.mobile.core.*
 import java.time.Instant
 
 @Composable internal fun TaskGraph(rows: List<List<BoardTask>>, current: String, open: (String) -> Unit) {
-    val width = 142.dp
+    var zoom by remember { mutableFloatStateOf(1f) }
+    val columns = rows.maxOfOrNull { it.size } ?: 1
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val fit = (maxWidth / (142.dp * columns)).coerceIn(.6f, 1.5f)
+        Row {
+            Action("缩小", zoom > .6f) { zoom = (zoom - .2f).coerceAtLeast(.6f) }
+            Action("适配") { zoom = fit }
+            Action("放大", zoom < 2f) { zoom = (zoom + .2f).coerceAtMost(2f) }
+        }
+    }
+    val width = 142.dp * zoom
     val height = 90.dp
     val positions = rows.flatMapIndexed { y, row -> row.mapIndexed { x, task -> task.taskId to (x to y) } }.toMap()
     val line = MaterialTheme.colorScheme.outline
