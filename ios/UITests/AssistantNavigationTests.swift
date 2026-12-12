@@ -91,6 +91,65 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(app.buttons["收起工具参数"].waitForExistence(timeout:5))
         XCTAssertFalse(app.buttons["拒绝"].exists)
         capture("approvalDetails")
+        if let tool = env["AT_IOS_HISTORY_TOOL"], !tool.isEmpty {
+            app.buttons["收起工具参数"].tap()
+            let process = app.buttons.matching(NSPredicate(format:"label CONTAINS %@ AND label CONTAINS '次调用'",tool)).firstMatch
+            XCTAssertTrue(process.waitForExistence(timeout:5))
+            process.tap()
+            let step = app.buttons.matching(NSPredicate(format:"label CONTAINS %@ AND NOT (label CONTAINS '次调用')",tool)).firstMatch
+            XCTAssertTrue(step.waitForExistence(timeout:5))
+            step.tap()
+            XCTAssertTrue(app.buttons["复制参数"].waitForExistence(timeout:5))
+            let copy = app.buttons["复制结果"].exists ? app.buttons["复制结果"] : app.buttons["复制预览"]
+            let latest = app.buttons["↓ 回到最新"]
+            XCTAssertTrue(latest.waitForExistence(timeout:5))
+            XCTAssertLessThanOrEqual(app.scrollViews.firstMatch.frame.maxY,latest.frame.minY + 1)
+            let from = app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.62))
+            let to = app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.39))
+            from.press(forDuration:0.05,thenDragTo:to)
+            XCTAssertTrue(copy.wait(for:\.isHittable,toEqual:true,timeout:5))
+            XCTAssertFalse(copy.frame.intersects(latest.frame))
+            capture("externalTool")
+            let expand = app.buttons["展开全文"].firstMatch
+            if expand.exists && expand.isHittable {
+                expand.tap()
+                XCTAssertTrue(app.buttons["收起"].waitForExistence(timeout:5))
+                capture("expandedTool")
+            }
+            latest.tap()
+            XCTAssertTrue(latest.waitForNonExistence(timeout:5))
+        }
+    }
+
+    @MainActor
+    func testWorkspaceImageEdgeBack() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_PERSONAL_IMAGE"] != nil,
+                          "Requires a previously saved image in personal files.")
+        continueAfterFailure = false
+        let file = try XCTUnwrap(env["AT_IOS_PERSONAL_IMAGE"])
+        XCTAssertFalse(file.isEmpty)
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.buttons["工作台"].waitForExistence(timeout:10))
+        app.buttons["工作台"].tap()
+        app.buttons["我的文件"].tap()
+        let search = app.textFields["搜索文件名或路径"]
+        XCTAssertTrue(search.waitForExistence(timeout:5))
+        search.tap()
+        search.typeText(file)
+        let result = app.buttons.matching(NSPredicate(format:"label CONTAINS %@",file)).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout:10))
+        let title = result.label
+        result.tap()
+        XCTAssertTrue(app.buttons["下载或分享"].waitForExistence(timeout:10))
+        capture("workImage")
+        edgeBack(app)
+        XCTAssertTrue(result.waitForExistence(timeout:5))
+        XCTAssertTrue(result.isHittable)
+        XCTAssertEqual(result.label,title)
+        XCTAssertEqual(search.value as? String,file)
+        capture("workBack")
     }
 
     private func edgeBack(_ app: XCUIApplication) {

@@ -17,7 +17,7 @@ public struct RunProcess: Sendable {
                 .compactMap { $0?.string }.first { !$0.isEmpty }
         }
 
-        private var taskReceipt: [String: JSONValue]? {
+        package var taskReceipt: [String: JSONValue]? {
             guard let name = data["tool_name"]?.string?.lowercased(),
                   ["teamharness.task", "mcp__teamharness__task"].contains(name) else { return nil }
             func record(_ value: JSONValue?) -> [String: JSONValue]? {

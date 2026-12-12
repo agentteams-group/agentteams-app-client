@@ -154,3 +154,8 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 
 - Dashboard 89eda67 的 intervention-card.tsx 第 56–67、124–145、258–286 行及 src/lib/intervention-timeout.ts 提供推荐、选择管理员例外、默认 30 分钟等待窗口的依据。Codex Harness d8e658f 的 bridge.py 第 1006–1041、1119–1159 行给出逐题校验、description、expires_at 毫秒和审批正文结构。Controller 仓库 e5b4cc001 的 plugins/teamharness/mcp/room/notify.py 第 566–573 行与 hitl_answer.py 第 7–47、84–88 行说明 request_attention 的提问和正式回执。Human 答复不代表业务批准或执行恢复。
 - ATCore 的 Approval、QuestionRequest、HumanQuestion 和 Option 新增 Equatable，包内保留源消息版本、块序号、选项说明、推荐与截止时间。公开方法、Matrix 消息和审批指令不变。ATUI 提交前复核当前消息快照，同一原始事件被改写时旧决策不再有效。仅在 Codex 正文前后格式和请求编号严格匹配时精简可见命令提示。搜索、复制和传输保留原文。无 UIKit 和服务端改动。
+
+## F17、F18 工具类别和有限长度的结果
+
+- Dashboard 89eda67 的 src/components/dashboard/sections/chat/views/toolcalls/ 下 index.tsx 第 31–65 行、tool-call-card.tsx 第 24–36、214–253 行和 task-tool.ts 第 32–75 行区分工具操作、结果和任务业务状态。Codex Harness d8e658f 的 src/agentteams_codex/tool_progress.py 第 52–99 行提供 execute_command、apply_patch、server.tool 及起止事件参数、结果。AgentTeams e5b4cc001 的 shared/lib/run_progress.py 第 7–14 行将超过 4096 UTF-8 字节的值限制为 preview 字符串并置 truncated 为 true。
+- ATCore 仅将 RunProcess.Step.taskReceipt 从私有改为包内只读，复用原有回执解析。ATUI 兼容 args 和 arguments 的对象或 JSON 字符串。仅同时存在预览字符串和截断标志才按预览展示。无公开接口、线上字段或服务端改动，剪贴板操作留在 UI 层。

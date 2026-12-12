@@ -68,6 +68,14 @@ struct ChatView: View {
                     Button("返回完整会话") { self.thread = nil; scrollTarget = threadOrigin ?? thread; threadOrigin = nil }.frame(minHeight: 44)
                 }
                 timeline
+                if newMessages || (highlighted != nil && !following && thread == nil) {
+                    Button(newMessages ? "↓ 新消息" : "↓ 回到最新") {
+                        thread = nil
+                        scrollTarget = "bottom"
+                        newMessages = false
+                    }.buttonStyle(ActionStyle(primary:false))
+                        .frame(maxWidth:.infinity,alignment:.trailing).padding(.trailing,12)
+                }
                 if !ready && roomError == nil { ProgressView("正在连接房间…").padding() }
             }
         }
@@ -321,12 +329,6 @@ struct ChatView: View {
                 if locating { following = false; locating = false; newMessages = false }
                 scrollTarget = nil
                 if following { acknowledge() }
-            }
-            .overlay(alignment: .bottomTrailing) {
-                if newMessages || (highlighted != nil && !following && thread == nil) {
-                    Button(newMessages ? "↓ 新消息" : "↓ 回到最新") { thread = nil; scrollTarget = "bottom"; newMessages = false }
-                        .buttonStyle(ActionStyle(primary: false)).padding(.trailing, 12)
-                }
             }
         }
     }

@@ -64,25 +64,75 @@ struct MessageText: View {
 private let runStatus = ["completed":"执行完成", "running":"执行中", "stopping":"停止中",
                          "stopped":"已停止", "failed":"执行失败", "unavailable":"执行不可用"]
 
-private func toolAction(_ data: [String: JSONValue]) -> (String, String) {
+private func toolArguments(_ data: [String:JSONValue]) -> [String:JSONValue] {
+    let raw = data["arguments"] ?? data["args"]
+    if let value = raw?.object { return value }
+    guard let text = raw?.string else { return [:] }
+    return (try? JSONDecoder().decode([String:JSONValue].self,from:Data(text.utf8))) ?? ["value":.string(text)]
+}
+
+func toolAction(_ data: [String: JSONValue]) -> (String, String) {
     let name = data["tool_name"]?.string ?? "工具调用"
-    if ["teamharness.task", "mcp__teamharness__task"].contains(name.lowercased()),
-       let action = data["arguments"]?.object?["action"]?.string {
+    let value = name.lowercased().replacingOccurrences(of:"-",with:"_").replacingOccurrences(of:" ",with:"_")
+    if ["teamharness.task","mcp__teamharness__task"].contains(value) {
+        let action = toolArguments(data)["action"]?.string ?? ""
         let title = ["get":"获取任务上下文", "create":"创建任务", "plan":"制定执行计划", "amend":"更新执行要求",
                      "begin":"开始执行任务", "submit":"提交任务结果", "accept":"验收任务结果", "reject":"退回任务结果",
                      "complete":"完结主任务", "cancel":"取消任务", "files_list":"查看产物列表", "files_read":"读取产物内容",
                      "files_get":"下载产物", "files_put":"发布任务产物"][action]
         return (title ?? "调用任务工具", "arrow.triangle.branch")
     }
-    let value = name.lowercased()
-    for (key,title,icon) in [("read","读取文件","doc"), ("write","写入文件","square.and.pencil"),
-                             ("edit","修改文件","pencil"), ("patch","修改文件","pencil"),
-                             ("search","搜索","magnifyingglass"), ("bash","运行命令","terminal"),
-                             ("shell","运行命令","terminal"), ("exec","运行命令","terminal"),
-                             ("task","派发任务","arrow.triangle.branch"), ("mcp","外部工具","network")] where value.contains(key) {
-        return (title,icon)
+    if value.contains(".") || value.hasPrefix("mcp__") || value == "mcp" {
+        return (name,"network")
     }
-    return (name,"wrench.and.screwdriver")
+    switch value {
+    case "read", "read_file", "readfile": return ("读取文件","doc")
+    case "write", "write_file", "writefile": return ("写入文件","square.and.pencil")
+    case "edit", "edit_file", "editfile": return ("修改文件","pencil")
+    case "apply_patch", "applypatch", "patch": return ("应用补丁","pencil")
+    case "list_directory", "listdirectory": return ("列出目录","folder")
+    case "web_search", "websearch": return ("网页搜索","magnifyingglass")
+    case "search", "search_files", "grep": return ("搜索","magnifyingglass")
+    case "execute_command", "executecommand", "execute_shell_command", "bash", "shell", "exec", "exec_command":
+        return ("运行命令","terminal")
+    case "task", "spawn_agent": return ("派发任务","arrow.triangle.branch")
+    default: return (name,"wrench.and.screwdriver")
+    }
+}
+
+extension RunProcess.Step {
+    var detailSummary: String? {
+        if let reason = failureReason { return reason }
+        let args = toolArguments(data)
+        if ["success","succeeded","completed"].contains(data["status"]?.string ?? ""),
+           !failed, let receipt = taskReceipt {
+            let task = receipt["task"]?.object
+            let accepted = (receipt["review"] ?? task?["review"])?.object?["accepted"]
+            switch args["action"]?.string {
+            case "submit" where task?["status"] == .string("submitted"): return "已提交，待验收"
+            case "submit" where task?["status"] == .string("completed") && task?["handoff"]?.object != nil: return "已提交并交接"
+            case "accept" where accepted == .bool(true): return "验收通过"
+            case "reject" where accepted == .bool(false):
+                return receipt["mainProjection"] == .string("applied") && receipt["replacementTaskId"]?.string?.isEmpty == false ? "待返工" : "已退回提交"
+            case "complete" where task?["status"] == .string("completed"): return "主任务已完结"
+            case "cancel" where task?["status"] == .string("cancelled"): return "任务已取消"
+            default: break
+            }
+        }
+        let result = data["result"]
+        var summary = result?.string ?? result?.object?["output"]?.string
+        if case .array(let blocks) = result?.object?["content"] {
+            summary = blocks.compactMap(\.object).first { $0["type"] == .string("text") }?["text"]?.string ?? summary
+        }
+        if let line = summary?.prefix(512).split(whereSeparator:\.isNewline).first { return String(line) }
+        return ["title","path","filePath","file_path","file","command","query","q","url","task_id","value"]
+            .compactMap { args[$0]?.string }.first { !$0.isEmpty }
+    }
+}
+
+extension JSONValue {
+    var isToolPreview: Bool { object?["truncated"] == .bool(true) && object?["preview"]?.string != nil }
+    var toolText: String { isToolPreview ? object?["preview"]?.string ?? display : display }
 }
 
 private extension RunProcess {
@@ -170,21 +220,28 @@ private struct ToolView: View {
         let raw = data["status"]?.string ?? ""
         let canonical = ["in_progress":"running","success":"succeeded","completed":"succeeded","error":"failed"][raw] ?? raw
         let status = step.failed ? "failed" : ended && canonical == "running" ? "" : canonical
-        let args = data["arguments"]?.object
-        let target = ["title","path","file_path","command","query","q","url"].compactMap { args?[$0]?.string }.first
         DisclosureGroup {
             VStack(alignment: .leading, spacing: 6) {
-                Text(name).font(.meta.monospaced())
+                if action.0 != name { Text(name).font(.meta.monospaced()).textSelection(.enabled) }
                 if let reason = step.failureReason {
                     Text("失败原因 · " + reason).foregroundStyle(Color.waiting).textSelection(.enabled)
                 }
                 ForEach(["arguments","result","error"], id: \.self) { key in
-                    if let value = data[key] ?? (key == "error" ? data["result"]?.object?["error"] : nil), value != .null {
-                        Text(["arguments":"参数","result":"结果","error":"失败原因"][key] ?? key).fontWeight(.medium)
-                        ToolValue(text: value.display)
-                        #if os(iOS)
-                        Button("复制") { UIPasteboard.general.string = value.display }.buttonStyle(ActionStyle(primary: false))
-                        #endif
+                    let fallback = key == "arguments" ? data["args"] : key == "error" ? data["result"]?.object?["error"] : nil
+                    if let value = data[key] ?? fallback, value != .null {
+                        let title = ["arguments":"参数","result":"结果","error":"失败原因"][key] ?? key
+                        let text = value.toolText
+                        HStack {
+                            Text(title).fontWeight(.medium)
+                            if value.isToolPreview { Text("服务端仅提供预览").font(.meta).foregroundStyle(Color.waiting) }
+                            Spacer()
+                            #if os(iOS)
+                            Button(value.isToolPreview ? "复制预览" : "复制" + title) {
+                                UIPasteboard.general.string = text
+                            }.buttonStyle(ActionStyle(primary:false))
+                            #endif
+                        }
+                        ToolValue(text:text,preview:value.isToolPreview)
                     }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
@@ -200,7 +257,7 @@ private struct ToolView: View {
                         else { Text("\((end-start)/1000, specifier: "%.1f") s") }
                     }
                 }
-                if let detail = step.failureReason ?? data["result"]?.string ?? data["result"]?.object?["output"]?.string ?? target {
+                if let detail = step.detailSummary {
                     Text(detail).lineLimit(1).font(.meta).foregroundStyle(Color.muted)
                 }
             }.frame(minHeight: 44)
@@ -211,13 +268,14 @@ private struct ToolView: View {
 struct ToolValue: View {
     let text: String
     var code = true
+    var preview = false
     @State private var all = false
     var body: some View {
-        let long = text.utf8.count > 600 || text.prefix(600).filter { $0.isNewline }.count > 8
+        let long = text.prefix(601).count > 600 || text.prefix(600).filter { $0.isNewline }.count >= 8
         Text(long && !all ? String(text.prefix(600)) : text)
             .lineLimit(long && !all ? 8 : nil).font(code ? .meta.monospaced() : .meta).textSelection(.enabled)
         if long {
-            Button(all ? "收起" : "展开全文") { all.toggle() }.frame(minHeight: 44)
+            Button(all ? "收起" : preview ? "展开预览" : "展开全文") { all.toggle() }.frame(minHeight: 44)
         }
     }
 }
