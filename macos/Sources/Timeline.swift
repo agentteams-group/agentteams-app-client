@@ -7,6 +7,8 @@ struct Timeline: View {
     @Bindable var store: Workspace
     let room: ChatRoom
     let row: Conversation
+    var compact = false
+    @State private var roomsOpen = false
     @State private var search = ""
     @State private var searching = false
     @FocusState private var searchFocused:Bool
@@ -17,7 +19,6 @@ struct Timeline: View {
     @State private var hint = ""
     @State private var anchor: String?
     @State private var members = false
-    @State private var inbox = false
     @State private var destination: String?
     @State private var retry: String?
     @State private var boundary: String?
@@ -43,14 +44,21 @@ struct Timeline: View {
             return search.isEmpty || bubble.text.localizedCaseInsensitiveContains(search)
         }
         let receipt = feed.receipt
-        let notices = feed.notices(for:store.user)
-        let unread = feed.unreadNotices(for:store.user,after:store.markers[room.id],in:room)
         VStack(spacing:0) {
             HStack {
                 ReturnButton(store:store)
+                if compact {
+                    Button { roomsOpen.toggle() } label: { Image(systemName:"sidebar.left") }
+                        .help("选择会话").accessibilityLabel("选择会话")
+                        .popover(isPresented:$roomsOpen) {
+                            RoomList(store:store,rooms:store.conversations.filter { $0.assistant == row.assistant }) {
+                                roomsOpen = false
+                            }.frame(width:285,height:395)
+                        }
+                }
                 Avatar(store:store,name:title,pictures:store.pictures(room))
                 VStack(alignment:.leading,spacing:3) {
-                    Text(title).font(.system(size:16,weight:.medium)).lineLimit(1)
+                    Text(title).font(.system(size:15,weight:.medium)).lineLimit(1).help(title)
                     Text(row.subtitle).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -64,12 +72,9 @@ struct Timeline: View {
                     if !bottom && search.isEmpty && draft.thread == nil {
                         Button(newContent ? "新消息" : "回到最新",systemImage:"arrow.down.to.line") {
                             destination = "end"
-                        }.buttonStyle(Primary()).fixedSize()
+                        }.buttonStyle(Primary()).controlSize(.small).fixedSize()
                     }
-                    Button { inbox.toggle() } label: {
-                        Image(systemName:unread.isEmpty ? "bell" : "bell.badge.fill")
-                    }.help("提及和主动提醒").accessibilityLabel("提及和主动提醒，\(unread.count) 条未读")
-                        .popover(isPresented:$inbox) { noticeList(notices,unread:Set(unread.map(\.id))) }
+                    InboxButton(store:store,rooms:[row],aggregate:false)
                 }
                 if !room.encrypted {
                     Button {
@@ -194,6 +199,11 @@ struct Timeline: View {
                             store.reading[room.id] = bottom ? nil : topID
                         }
                     }
+                    .onChange(of:store.inboxJump,initial:true) { _,jump in
+                        guard let jump,jump.room == room.id else { return }
+                        store.inboxJump = nil
+                        destination = jump.event
+                    }
                     .onChange(of:destination) { _,target in
                         guard let target else { return }
                         destination = nil
@@ -299,40 +309,6 @@ struct Timeline: View {
             await Task.yield()
             proxy.scrollTo(target,anchor:.center)
         }
-    }
-
-    func noticeList(_ notices: [RoomNotice],unread: Set<String>) -> some View {
-        VStack(alignment:.leading,spacing:9) {
-            Text("提及和主动提醒").fontWeight(.medium)
-            if notices.isEmpty { Text("已加载的消息中暂无提醒").foregroundStyle(.secondary) }
-            else {
-                ScrollView {
-                    LazyVStack(spacing:10) {
-                        ForEach(notices) { notice in
-                            Button {
-                                inbox = false
-                                destination = notice.id
-                            } label: {
-                                HStack(alignment:.top) {
-                                    let from = notice.message.sender
-                                    Avatar(store:store,name:room.members[from] ?? from,pictures:[store.portrait(from,in:room)],size:28)
-                                    VStack(alignment:.leading,spacing:4) {
-                                        HStack {
-                                            Text(notice.title).lineLimit(1)
-                                            Spacer()
-                                            if unread.contains(notice.id) { Text("未读").font(.caption) }
-                                            Text(Date(timeIntervalSince1970:notice.message.timestamp/1000),style:.date)
-                                                .font(.caption).foregroundStyle(.secondary)
-                                        }
-                                        Text(notice.message.body).lineLimit(2).font(.callout).foregroundStyle(.secondary)
-                                    }
-                                }.contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                        }
-                    }
-                }.frame(maxHeight:290)
-            }
-        }.frame(width:310).padding(14)
     }
 
     var context: some View {

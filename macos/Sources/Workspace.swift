@@ -122,6 +122,7 @@ struct QueuedDraft: Identifiable {
     var receipts: [String:ReadPositions] = [:]
     var markers: [String:String] = [:]
     var reading: [String:String] = [:]
+    var inboxJump: InboxJump?
     var humans: [Object] = []
     var inviters: [String:String] = [:]
     var managers: [Object] = []
@@ -349,6 +350,7 @@ struct QueuedDraft: Identifiable {
         matrix = MatrixState()
         feeds = [:]; gaps = [:]
         receipts = [:]; markers = [:]; reading = [:]; inviters = [:]; humans = []
+        inboxJump = nil
         profile = nil
         selections = [:]; drafts = [:]; managers = []; workers = []; teams = []; tasks = []; taskIndexComplete = false
         submitted = []; hydrated = []; hydrating = []; sending = []; uploads = [:]
@@ -765,6 +767,7 @@ extension Workspace {
     }
 
     private func clearRoom(_ id:String) {
+        if inboxJump?.room == id { inboxJump = nil }
         matrix.rooms[id] = nil; matrix.invites[id] = nil
         feeds[id] = nil; gaps[id] = nil
         drafts[id] = nil; uploads[id] = nil; hydrated.remove(id)

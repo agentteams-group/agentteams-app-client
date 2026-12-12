@@ -131,6 +131,7 @@ struct DecisionCard: View {
     @Bindable var store: Workspace
     let decision: Decision
     let message: ChatMessage
+    @State var expanded = false
 
     var body: some View {
         if let deadline = decision.deadline, deadline > Date() {
@@ -158,19 +159,19 @@ struct DecisionCard: View {
                 ForEach(["severity","risk_details","external_files"],id:\.self) { key in
                     if !details.text(key).isEmpty { Text(details.text(key)).textSelection(.enabled) }
                 }
-                HStack(alignment:.top) {
-                    DisclosureGroup("请求详情") {
+                HStack {
+                    DisclosureGroup("查看工具参数",isExpanded:$expanded) {
                         VStack(alignment:.leading,spacing:5) {
                             Text(a.sender + " · " + a.runtime)
                             Text("请求 " + a.requestID)
                             if !a.contextID.isEmpty { Text("上下文 " + a.contextID) }
-                            if let value = details["parameters"] { Text(verbatim:value.formatted) }
-                        }.textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
-                    }.font(.system(size:12)).padding(.top,6)
-                    if status.actionable {
-                        Button("拒绝") { answer(a,false) }.controlSize(.small)
-                        Button("允许本次") { answer(a,true) }.buttonStyle(Primary())
-                    }
+                            if let value = details["parameters"] { Text(verbatim:value.formatted).monospaced() }
+                        }.textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading).fixedSize(horizontal:false,vertical:true)
+                    }.font(.system(size:12))
+                    if status.actionable && !expanded { actions(a) }
+                }
+                if status.actionable && expanded {
+                    actions(a).frame(maxWidth:.infinity,alignment:.trailing)
                 }
             case .question(let q):
                 if let target = decision.recipient(message) {
@@ -191,6 +192,17 @@ struct DecisionCard: View {
                 Text("截止 \(deadline.formatted())").font(.caption).foregroundStyle(.secondary)
             }
         }.padding(10).background(Color.orange.opacity(0.06),in:RoundedRectangle(cornerRadius:10))
+    }
+
+    func actions(_ a:Approval) -> some View {
+        HStack(spacing:10) {
+            Button { answer(a,false) } label: {
+                Text("拒绝").font(.system(size:13)).padding(.horizontal,10).frame(height:26)
+                    .background(Color.surface,in:RoundedRectangle(cornerRadius:6))
+                    .overlay(RoundedRectangle(cornerRadius:6).stroke(Color.secondary.opacity(0.25)))
+            }.buttonStyle(.plain)
+            Button("允许本次") { answer(a,true) }.buttonStyle(Primary()).controlSize(.small)
+        }.fixedSize()
     }
 
     func answer(_ a: Approval,_ allow: Bool) {

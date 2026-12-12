@@ -26,7 +26,7 @@ import ATCore
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:1160,height:780),styleMask:[.borderless],backing:.buffered,defer:false)
         window.contentView = view
         window.orderBack(nil)
-        for file in ["chat.png","chat-dark.png","decisions.png","chat-compact.png","attachment.png","report.png","assignment.png","board.png","graph.png","output.png","tree.png","file.png","images.png"] {
+        for file in ["chat.png","chat-dark.png","decisions.png","chat-compact.png","attachment.png","report.png","assignment.png","board.png","graph.png","output.png","tree.png","file.png","images.png","inbox-jump.png","inbox.png"] {
             let dark = file == "chat-dark.png"
             if file == "attachment.png" {
                 store.drafts["!chat:s"] = Draft(file:Attachment(name:"知识库首页.png",bytes:Data(count:286400)),text:"请核对配图。")
@@ -131,6 +131,19 @@ import ATCore
                 view.rootView = AnyView(RootView(store:store))
                 window.setContentSize(NSSize(width:1160,height:780))
             }
+            if file == "inbox-jump.png" {
+                window.setContentSize(NSSize(width:800,height:540))
+                let target = store.inbox("!chat:s").first { $0.message.id == "$c" }!
+                store.openInbox(target)
+            }
+            if file == "inbox.png" {
+                precondition(store.inboxJump == nil)
+                let entries = store.inbox("!chat:s")
+                precondition(entries.filter(\.pending).count == 2)
+                view.rootView = AnyView(InboxList(store:store,rooms:store.conversations,entries:entries) { _ in }
+                    .frame(width:370,height:350).background(Color.surface))
+                window.setContentSize(NSSize(width:370,height:350))
+            }
             window.appearance = NSAppearance(named:dark ? .darkAqua : .aqua)
             try await Task.sleep(for:.milliseconds(450))
             view.layoutSubtreeIfNeeded()
@@ -138,6 +151,16 @@ import ATCore
             view.cacheDisplay(in:view.bounds,to:bitmap)
             try bitmap.representation(using:.png,properties:[:])!.write(to:URL(filePath:CommandLine.arguments[1]).appending(path:file))
         }
+        let original = store.feeds["!chat:s"]!.messages.first { $0.id == "$c" }!
+        let approval = Approval(message:original,roomID:"!chat:s")!
+        let expanded = NSHostingView(rootView:DecisionCard(store:store,decision:.approval(approval),message:original,expanded:true)
+            .padding(12).frame(width:320).background(Color.surface))
+        window.contentView = expanded
+        window.setContentSize(expanded.fittingSize)
+        expanded.layoutSubtreeIfNeeded()
+        let result = expanded.bitmapImageRepForCachingDisplay(in:expanded.bounds)!
+        expanded.cacheDisplay(in:expanded.bounds,to:result)
+        try result.representation(using:.png,properties:[:])!.write(to:URL(filePath:CommandLine.arguments[1]).appending(path:"approval.png"))
         let samples = #"""
         [
           {"type":"thinking","content":"先核对发布范围，再检查知识库的访问权限。"},

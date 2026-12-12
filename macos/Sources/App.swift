@@ -61,10 +61,11 @@ extension Color {
 
 struct Primary: ButtonStyle {
     @Environment(\.isEnabled) var enabled
+    @Environment(\.controlSize) var size
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.system(size:13,weight:.medium))
             .foregroundStyle(enabled ? Color.ink : Color.secondary)
-            .padding(.horizontal,13).frame(minHeight:32)
+            .padding(.horizontal,size == .small ? 10 : 13).frame(minHeight:size == .small ? 26 : 32)
             .background(enabled ? (configuration.isPressed ? Color(rgb:0xcee36e) : .lime) : .chosen,
                         in:RoundedRectangle(cornerRadius:8))
     }
@@ -83,6 +84,7 @@ struct Brand: View {
 
 struct RootView: View {
     @Bindable var store: Workspace
+    @State private var compact = false
     var body: some View {
         Group {
             if let s = store.session {
@@ -93,10 +95,13 @@ struct RootView: View {
                         Workbench(store:store)
                     } else {
                         let conversations = store.conversations.filter { $0.assistant == (store.section == .assistant) }
-                        RoomList(store:store, rooms:conversations).frame(width:242)
-                        Divider()
-                        if let room = store.room, let row = conversations.first(where:{$0.id == room.id}) {
-                            Timeline(store:store, room:room, row:row).id(room.id)
+                        let row = conversations.first { $0.id == store.selected }
+                        if !compact || row == nil {
+                            RoomList(store:store, rooms:conversations).frame(width:242)
+                            Divider()
+                        }
+                        if let room = store.room,let row {
+                            Timeline(store:store,room:room,row:row,compact:compact).id(room.id)
                         } else {
                             ContentUnavailableView("选择会话",systemImage:"bubble.left.and.bubble.right",
                                 description:Text(store.matrix.nextBatch == nil ? "正在同步…" : "从左侧打开一个已加入的会话"))
@@ -106,6 +111,7 @@ struct RootView: View {
             } else { Login(store:store) }
         }
         .font(.system(size:14)).frame(maxWidth:.infinity,maxHeight:.infinity)
+        .onGeometryChange(for:Bool.self) { $0.size.width < 920 } action: { compact = $0 }
         .background(Color.surface)
         .sheet(item:$store.preview) { file in FilePreview(store:store,file:file) }
         .alert("操作未完成",isPresented:Binding(get:{store.error != nil},set:{if !$0 { store.error = nil }})) {
@@ -153,7 +159,7 @@ struct RootView: View {
                     Text(store.profile?.name ?? "账号与连接").lineLimit(1)
                 }.menuStyle(.borderlessButton)
             }.padding(7)
-        }.padding(12).frame(width:175).background(Color.canvas.opacity(0.55))
+        }.padding(12).frame(width:176).background(Color.canvas.opacity(0.55))
     }
 }
 
@@ -206,9 +212,14 @@ struct ReturnButton: View {
 struct RoomList: View {
     @Bindable var store: Workspace
     let rooms: [Conversation]
+    var onSelect: (() -> Void)?
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
-            Text(store.section.rawValue).font(.system(size:18,weight:.medium)).padding(.top,20).padding(.horizontal,16)
+            HStack {
+                Text(store.section.rawValue).font(.system(size:18,weight:.medium))
+                Spacer()
+                InboxButton(store:store,rooms:rooms,aggregate:true,onSelect:onSelect)
+            }.padding(.top,20).padding(.horizontal,16)
             TextField("搜索会话",text:$store.search).textFieldStyle(.roundedBorder).padding(.horizontal,12)
             ScrollView {
                 LazyVStack(alignment:.leading,spacing:3) {
@@ -235,7 +246,7 @@ struct RoomList: View {
             let recent = store.feeds[item.id]?.bubbles.filter { !$0.message.processOnly && $0.message.content["com.agentteams.execution"] == nil }
                 .max { $0.message.timestamp < $1.message.timestamp }
             let unread = store.feeds[item.id]?.unreadNotices(for:store.user,after:store.markers[item.id],in:room) ?? []
-            Button { store.selected = item.id } label: {
+            Button { store.selected = item.id; onSelect?() } label: {
                 HStack(spacing:9) {
                     Avatar(store:store,name:item.title,pictures:store.pictures(room))
                     VStack(alignment:.leading,spacing:4) {

@@ -179,7 +179,7 @@ struct QuestionView: View {
             let response = request.response(selected:draft.selected,custom:draft.custom,actor:actor)
             Button("提交答复") {
                 if let response,!request.expired { submit(response.0,response.1) }
-            }.buttonStyle(Primary()).disabled(response == nil).frame(maxWidth:.infinity,alignment:.trailing)
+            }.buttonStyle(Primary()).controlSize(.small).disabled(response == nil).frame(maxWidth:.infinity,alignment:.trailing)
         }
     }
 }

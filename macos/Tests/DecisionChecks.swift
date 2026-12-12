@@ -3,6 +3,12 @@ import Foundation
 
 // Replay the original Matrix events without publishing a decision or changing the live workspace.
 @MainActor func checkDecisionHistory(_ store: Workspace,history:MatrixState) {
+    let replay = Workspace(restore:false)
+    replay.signed = store.signed
+    replay.profile = store.profile
+    replay.workers = store.workers
+    replay.managers = store.managers
+    replay.teams = store.teams
     var requests = 0, submitted = 0, confirmed = 0
     for room in history.rooms.values where store.canAccessRoom(room.id) && !room.encrypted {
         let feed = RoomFeed(room,agents:store.agentIDs)
@@ -15,7 +21,17 @@ import Foundation
                     $0.timestamp >= source.timestamp && item.ownReply($0,user:store.user)
                 }) else { continue }
                 submitted += 1
-                if feed.messages.contains(where:{ $0.timestamp >= reply.timestamp && item.receipt($0) != nil }) {
+                var events = room
+                events.events = room.events.filter { $0.value.timestamp < reply.timestamp || $0.key == reply.id || $0.key == source.id }
+                replay.matrix.rooms[room.id] = events
+                replay.rebuild(room.id)
+                precondition(replay.status(item,source:source) == .submitted)
+                precondition(!replay.inbox(room.id).contains { $0.id == item.key })
+                if let receipt = feed.messages.first(where:{ $0.timestamp >= reply.timestamp && item.receipt($0) != nil }) {
+                    replay.matrix.rooms[room.id] = room
+                    replay.rebuild(room.id)
+                    precondition(replay.status(item,source:source) == item.receipt(receipt))
+                    precondition(!replay.inbox(room.id).contains { $0.id == item.key })
                     confirmed += 1
                 }
             }
@@ -47,6 +63,8 @@ import Foundation
     let item = Approval(message:original,roomID:roomID)!
     let decision = Decision.approval(item)
     let reply = item.answerContent(approve:true,actor:store.user)
+    let pending = store.inbox(roomID)
+    precondition(pending.count == 1 && pending[0].pending && pending[0].message.id == original.id)
     func dashboardReply(_ payload:Object,target:String,relation:String = "m.reference") throws -> ChatMessage {
         var copy = payload, temp = ChatRoom(id:roomID)
         copy["m.relates_to"] = .object(["rel_type":.string(relation),"event_id":.string(target)])
@@ -67,6 +85,7 @@ import Foundation
     store.matrix.rooms[roomID]?.ingest([own])
     store.rebuild(roomID)
     precondition(store.status(decision,source:original) == .submitted)
+    precondition(store.inbox(roomID).isEmpty)
     let ack = try sampleEvent("$ack",15,approval("approved"),from:bot)
     store.matrix.rooms[roomID]?.ingest([ack])
     store.rebuild(roomID)
@@ -106,11 +125,13 @@ import Foundation
         precondition(store.status(directedDecision,source:target).actionable == (level == 1))
     }
     store.profile = profile
+    precondition(store.inbox(roomID).map(\.message.id) == ["$question"])
     print("PASS · Dashboard references, unrelated threads and full-ID question recipient with controller admin override")
     precondition(store.status(decisionQ,source:message) == .pending)
     let power = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"{"event_id":"$power","type":"m.room.power_levels","state_key":"","content":{"events_default":20}}"#.utf8))
     store.matrix.rooms[roomID]?.ingestMac([power])
     precondition(!store.status(decisionQ,source:message).actionable)
+    precondition(store.inbox(roomID).isEmpty)
     store.matrix.rooms[roomID]?.events["$power"] = nil
     precondition(store.status(decisionQ,source:message) == .pending)
     let receipt: Object = ["org.agentteams.run":.object(["version":.string("1"),"blocks":.array([.object([
@@ -131,6 +152,7 @@ import Foundation
     let expired = store.feeds[roomID]!.messages.last!
     let expiredDecision = Decision.approval(Approval(message:expired,roomID:roomID)!)
     precondition(store.status(expiredDecision,source:expired) == .expired)
+    precondition(store.inbox(roomID).isEmpty)
     let retryEvent = try sampleEvent("$retry",19,approval("pending",context:"retry"),from:bot)
     store.matrix.rooms[roomID]?.ingest([retryEvent])
     store.rebuild(roomID)
@@ -143,11 +165,33 @@ import Foundation
     }
     await reject()
     precondition(store.status(retry,source:retrySource) == .retry)
+    precondition(store.inbox(roomID).map(\.message.id) == ["$retry"])
     await reject()
     precondition(store.status(retry,source:retrySource) == .submitted)
     await reject()
     store.matrix.rooms[roomID]?.ingest([try sampleEvent("$denied",20,approval("rejected",context:"retry"),from:bot)])
     store.rebuild(roomID)
     precondition(store.status(retry,source:retrySource) == .rejected)
+    let mention:Object = ["m.mentions":.object(["user_ids":.array([.string(store.user)])])]
+    let tagged = approval("pending",context:"new").merging(mention) { first,_ in first }
+    store.markers[roomID] = "$denied"
+    store.matrix.rooms[roomID]?.ingest([try sampleEvent("$ask",21,tagged,from:bot),
+        try sampleEvent("$ping",22,mention,from:"@other:s"),
+        try sampleEvent("$unknown",23,approval("pending",context:"untrusted"),from:"@other:s")])
+    store.rebuild(roomID)
+    let entries = store.inbox(roomID)
+    precondition(entries.map(\.message.id) == ["$ask","$ping"] && entries.allSatisfy(\.unread))
+    precondition(entries.filter(\.pending).count == 1)
+    store.markers[roomID] = "$ping"
+    precondition(store.inbox(roomID).allSatisfy { !$0.unread } && store.inbox(roomID).first?.pending == true)
+    store.openInbox(entries[0])
+    precondition(store.section == .teams && store.selected == roomID && store.inboxJump?.event == "$ask")
+    store.inboxJump = nil
+    store.teams = [["leaderDMRoomID":.string(roomID),"admin":.object(["matrixUserId":.string("@other:s")])]]
+    store.openInbox(entries[1])
+    precondition(store.inbox(roomID).isEmpty && store.inboxJump == nil)
+    store.teams = []
+    store.goBack()
+    print("PASS · pending and unread are independent, one row for a mentioned request, room jump and access revoked")
     print("PASS · scoped owner receipts, other device, duplicate response guard, expiry, multi-question and cancellation")
 }
