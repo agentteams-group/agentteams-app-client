@@ -33,7 +33,7 @@
 |F27|工具审批|已有审批，缺参数折叠、提交态|两组真实 Codex 审批回执原卡核对，模拟器实测历史参数及已批准状态。旧版拦截与失败重试通过测试，真实新审批、过期待验|
 |F28|等待用户与恢复|跨端回执|原位回执、超时、取消、重复提交与消息版本已测。待多端同时处理与恢复执行验证|
 |F29|语音输入|录音和转写|首次提示和取消保留草稿已实测，转写状态单测通过，录音权限和收音待真机验证|
-|F30|文本和附件草稿|附件发送与预览|系统文件选择、PNG 与配文同发、话题文件、下载原件和预览已实测。相册、慢速上传与断网重试待验|
+|F30|文本和附件草稿|附件发送与预览|系统文件选择、PNG 与配文同发、话题文件、下载原件和预览已实测。相册选图、取消、恢复和移除已实测。粘贴与拖入通过数据提供器测试，跨 App 手势、慢速上传与断网重试待验|
 |F31|交付与审查卡|交付及审查|真实交付卡→文件预览→所属任务通过。报告选择、分级与修复文字契约通过，缺真实 review.report|
 |F32|助手提醒|助手提醒配置|平台和团队提醒读取、重新读取通过。保存失败、版本冲突重读和权限拒绝契约通过，真实跨端保存冲突待验|
 |F33|状态看板|仅项目工作流，缺主任务接口|实测 1 进行中和 4 已完成，5 项节点数与详情一致，折叠分组与搜索恢复通过。项目筛选待验|
@@ -285,3 +285,10 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - iPhone 17 Pro 的真实 #1854 主任务。第一次双指缩小时打开了节点详情，导致无法点按适配，证据见 ios/build/pinch1.xcresult。图内缩放手势优先于节点的单指点击后，testPinchTaskGraph 在 pinch2.xcresult 和 pinch3.xcresult 连续通过，分别 14.047 秒和 14.905 秒。用例启用 TEST_RUNNER_AT_IOS_LIVE_UI=1 并设置 TEST_RUNNER_AT_IOS_GRAPH_TASK 为任务标题中的唯一片段。
 - 对照手机稿，五节点保持纵向分层，开发和测试并列，状态图例和缩放比例保留。首轮复测中 100% → 200% → 132%，双指缩放无详情弹出。适配恢复初始比例，单指点击打开含节点产物的详情。截图见 ios/build/current/live-graphFit.png、live-graphPinch.png、live-graphShrink.png、live-graphTap.png。16 个并行节点的汇合与排布顺序有单测，尚无同等宽度的真实图走查。
 - Xcode 26.3、Swift 6.2.4、Simulator SDK 26.2、iOS 26.3.1。scripts/check.sh 和签名构建通过，123 项常规测试通过，10 项按需联调默认跳过。模拟器包已解压验签、比对二进制、安装并启动，见 avatars-graph-final.png。SHA-256 为 08867e406b0c7641f9a76d1b44dcbc959caab7d8b1d88dcec3f89ec56e2fa7d5。
+
+### F30、F49 系统相册和附件导入
+
+- 原先把 PhotosPicker 放入菜单，点“选择照片”后仍停留在聊天页。改由菜单外层呈现系统选择器。实际图片类型用 ImageIO 读取，保留原始字节。对照 Dashboard 89eda67 的 chat-composer.tsx 第 318–323 行和 hooks/useFileDropZone.ts 第 65–77 行，增加主动粘贴图片和输入栏拖入文件。iOS 沿用原型单附件草稿，已有附件时粘贴禁用，拖入提示先移除，多文件不静默取第一份。无上传 API 或共享协议变更。
+- iPhone 17 Pro、iOS 26.3.1、系统样例照片。TEST_RUNNER_AT_IOS_PHOTO_DRAFT=1 启用 testPhotoDraft，photo4.xcresult 与 photo5.xcresult 分别 31.847 和 33.582 秒通过。选择 2.8 MB HEIC 后输入配文，再次打开相册取消，左侧滑回助手列表，再进入同一会话，文件名和配文保持一致。移除后文字仍可发送。未点发送或读取系统剪贴板。Xcode 事后采集诊断日志时报告其子进程找不到 simctl，测试结果和截图均已导出，指定 Xcode 路径安装启动成功。
+- 对照手机稿，输入区上方紧凑显示缩略图、名称、类型、大小和移除按钮，键盘展开时配文与附件仍可见，选图后发送按钮恢复黄绿色。见 ios/build/current/live-attachmentMenu.png、live-photoPicker.png、live-photoCaption.png、live-photoRestored.png。使用系统 NSItemProvider 验证图像原始数据、文件形式的 PDF、文字文件、损坏图片、多项拒绝、URL 拒绝及编辑状态保护。跨应用粘贴和拖入仍需系统交互验证。
+- Xcode 26.3、Swift 6.2.4、Simulator SDK 26.2。scripts/check.sh 和签名构建通过，127 项常规测试通过，10 项按需联调默认跳过。模拟器包解压验签、比对二进制和安装启动通过，SHA-256 为 554d64ede967e119e6ea4411cd23ceed64c14f1cda8ec1ffbee9d744a70987f3。

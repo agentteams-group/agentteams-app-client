@@ -167,6 +167,31 @@ struct QueueTests {
         #expect(store.questions.count == 1)
     }
 
+    @Test func droppedFileNeverReplacesExistingDraftOrEdits() async throws {
+        let store = try setup()
+        let key = room + "|"
+        let bytes = Data("a".utf8)
+        let file = Attachment(name:"original.txt",mime:"text/plain",data:bytes)
+        let offer = NSItemProvider()
+        offer.suggestedName = "other.txt"
+        offer.registerDataRepresentation(forTypeIdentifier:"public.plain-text",visibility:.all) { done in
+            done(bytes,nil)
+            return nil
+        }
+        store.drafts[key] = Draft(attachment:file,text:"caption")
+        let transaction = store.drafts[key]?.transaction
+        await store.receiveAttachment([offer],for:key,imagesOnly:false)
+        #expect(store.drafts[key]?.attachment?.id == file.id)
+        #expect(store.drafts[key]?.transaction == transaction && store.error != nil)
+        store.drafts[key] = Draft(text:"edit",edit:"$message")
+        await store.receiveAttachment([offer],for:key,imagesOnly:false)
+        #expect(store.drafts[key]?.attachment == nil)
+        store.drafts[key] = Draft(text:"caption")
+        await store.receiveAttachment([offer],for:key,imagesOnly:false)
+        #expect(store.drafts[key]?.attachment?.name == "other.txt")
+        #expect(store.drafts[key]?.text == "caption")
+    }
+
     @Test func attachmentReadsRespectThreadAndChangedCaption() async throws {
         let store = try setup()
         let key = room + "|$thread"

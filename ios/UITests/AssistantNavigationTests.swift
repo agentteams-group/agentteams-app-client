@@ -122,6 +122,64 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testPhotoDraft() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["AT_IOS_PHOTO_DRAFT"] == "1",
+                          "Requires a signed-in simulator with sample photos. Opens the assistant without sending.")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let assistant = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "AgentTeams 助手")).firstMatch
+        XCTAssertTrue(assistant.waitForExistence(timeout:15))
+        assistant.tap()
+        let caption = app.textFields["chat.composer"]
+        XCTAssertTrue(caption.waitForExistence(timeout:8))
+        let attach = app.buttons["添加附件"]
+        let send = app.buttons["发送"]
+        XCTAssertTrue(send.waitForExistence(timeout:8))
+        XCTAssertFalse(send.isEnabled)
+        func photos(replacing: Bool) {
+            attach.tap()
+            let picker = app.buttons["选择照片"]
+            XCTAssertTrue(picker.waitForExistence(timeout:5))
+            XCTAssertEqual(app.buttons["粘贴图片"].isEnabled,!replacing)
+            if !replacing { capture("attachmentMenu") }
+            picker.tap()
+        }
+        photos(replacing:false)
+        let grid = app.images.matching(NSPredicate(format:"label BEGINSWITH %@", "照片, ")).firstMatch
+        XCTAssertTrue(grid.waitForExistence(timeout:8))
+        capture("photoPicker")
+        let cell = grid.frame
+        XCTAssertTrue(app.frame.contains(cell))
+        app.coordinate(withNormalizedOffset:.zero).withOffset(CGVector(dx:cell.midX,dy:cell.midY)).tap()
+        let remove = app.buttons["移除"]
+        XCTAssertTrue(remove.waitForExistence(timeout:8))
+        XCTAssertTrue(send.isEnabled)
+        let image = app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH %@", "照片.")).firstMatch
+        XCTAssertTrue(image.waitForExistence(timeout:4))
+        let filename = image.label
+        caption.tap()
+        caption.typeText("Photo draft")
+        capture("photoCaption")
+        photos(replacing:true)
+        XCTAssertTrue(grid.waitForExistence(timeout:8))
+        app.buttons["取消"].tap()
+        XCTAssertTrue(remove.waitForExistence(timeout:5))
+        XCTAssertEqual(caption.value as? String,"Photo draft")
+        edgeBack(app)
+        XCTAssertTrue(assistant.waitForExistence(timeout:5))
+        assistant.tap()
+        XCTAssertTrue(remove.waitForExistence(timeout:8))
+        XCTAssertEqual(caption.value as? String,"Photo draft")
+        XCTAssertEqual(image.label,filename)
+        capture("photoRestored")
+        remove.tap()
+        XCTAssertTrue(remove.waitForNonExistence(timeout:5))
+        XCTAssertEqual(caption.value as? String,"Photo draft")
+        XCTAssertTrue(send.isEnabled)
+    }
+
+    @MainActor
     func testPinchTaskGraph() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_GRAPH_TASK"] != nil,

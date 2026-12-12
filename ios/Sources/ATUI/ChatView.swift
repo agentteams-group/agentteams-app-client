@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import ATCore
 
 struct ChatView: View {
@@ -457,6 +458,12 @@ struct ChatView: View {
             }.padding(.trailing, 6).background(Color.canvas, in: RoundedRectangle(cornerRadius: 13))
                 .padding(.vertical, 6)
         }.padding(.horizontal, 12).background(Color.surface)
+        .onDrop(of:[UTType.data],isTargeted:nil) { providers in
+            guard ready, draft.edit == nil, !draft.busy, !sending else { return false }
+            let originalKey = key
+            Task { await store.receiveAttachment(providers,for:originalKey,imagesOnly:false) }
+            return true
+        }
     }
 
     @ViewBuilder private var controls: some View {
