@@ -44,13 +44,14 @@ import org.agentteams.mobile.core.*
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val room = state.selectedRoom?.id
         val chatRoom = state.matrix.rooms[room]
-        val execution = remember(room, chatRoom?.events, chatRoom?.members, state.session?.userId, state.assistants, message.sender) {
-            room?.let { state.execution(it, message.sender) }
-        }
-        val active = message.streaming || (execution?.status == "running" && execution.appliesTo(message))
         val pending = mutableListOf<JsonObject>()
         val blocks = message.blocks
-        val lastStep = blocks.indexOfLast { it.text("type") in setOf("thinking", "tool_call") }
+        val lastStep = blocks.indexOfLast { it.text("type") == "thinking" || it.text("type") == "tool_call" }
+        val active = lastStep >= 0 && (message.streaming ||
+            remember(room, chatRoom?.events, chatRoom?.members, state.session?.userId, state.assistants, message) {
+                val execution = room?.let { state.execution(it, message.sender) }
+                execution?.status == "running" && execution.appliesTo(message)
+            })
         for ((index, block) in blocks.withIndex()) {
             val type = block.text("type")
             val data = block.obj("payload") ?: block

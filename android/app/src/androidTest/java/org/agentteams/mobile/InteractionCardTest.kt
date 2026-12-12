@@ -99,6 +99,26 @@ class InteractionCardTest {
         }
     }
 
+    @Test fun changingTextKeepsOnlyTheLatestBodyAndAction() {
+        var selected = ""
+        val body = mutableStateOf("收到")
+        compose.setContent {
+            val snapshot = body.value
+            AppTheme { MessageText(snapshot, mine = false) { selected = snapshot } }
+        }
+        compose.onNodeWithText("收到").assertIsDisplayed()
+        compose.runOnIdle { body.value = "收到补充" }
+        compose.onNodeWithText("收到").assertDoesNotExist()
+        compose.onNodeWithText("收到补充").performClick()
+        compose.runOnIdle {
+            assertEquals("收到补充", selected)
+            body.value = "已完成核对"
+        }
+        compose.onNodeWithText("收到补充").assertDoesNotExist()
+        compose.onNodeWithText("已完成核对").performTouchInput { longClick() }
+        compose.runOnIdle { assertEquals("已完成核对", selected) }
+    }
+
     @Test fun longPressOnRenderedMarkdownOpensMessageActionsOnce() {
         var opened = 0
         compose.setContent {

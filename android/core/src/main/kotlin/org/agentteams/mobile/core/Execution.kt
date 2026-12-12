@@ -115,8 +115,6 @@ fun ChatRoom.groupExecution(user: String, agents: Set<String>, target: String, q
         ?: recovered?.takeIf { ended[it.runId] == "completed" }
 }
 
-val ChatMessage.runId: String? get() = content.obj("org.agentteams.run")?.text("run_id") ?: content.text("org.agentteams.run_id")
-
 private fun collapseSteps(group: List<ChatMessage>): ChatMessage {
     val first = group.first()
     val steps = mutableListOf<JsonObject>()
@@ -147,10 +145,11 @@ private fun collapseSteps(group: List<ChatMessage>): ChatMessage {
 fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet()): List<ChatMessage> {
     data class AnswerKey(val sender: String, val run: String?, val thread: String?, val supplement: String?)
     fun ChatMessage.answerKey() = AnswerKey(sender, runId, threadId, content.obj("org.agentteams.run")?.text("supplement_event_id"))
+    val flag = JsonPrimitive(true)
     val finals = messages.filter { !it.runId.isNullOrBlank() &&
-        it.content.obj("org.agentteams.run")?.get("supplement_ack") != JsonPrimitive(true) &&
-        (it.content["org.agentteams.progress_only"] != JsonPrimitive(true) || it.blocks.any { block -> block.text("type") == "text" }) &&
-        it.content["org.agentteams.answer_preview"] != JsonPrimitive(true) && it.body.isNotBlank() &&
+        it.content.obj("org.agentteams.run")?.get("supplement_ack") != flag &&
+        (it.content["org.agentteams.progress_only"] != flag || it.blocks.any { block -> block.text("type") == "text" }) &&
+        it.content["org.agentteams.answer_preview"] != flag && it.body.isNotBlank() &&
         it.blocks.none { block -> block.text("type") != "text" } }.associateBy { it.answerKey() }
     val folded = mutableMapOf<String, MutableSet<String>>()
     val display = mutableListOf<ChatMessage>()
@@ -164,10 +163,10 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
     val terminalMessages = mutableMapOf<String, MutableSet<String>>()
     for (message in messages) {
         val execution = message.content.obj("com.agentteams.execution")
-        val preview = message.content["org.agentteams.answer_preview"] == JsonPrimitive(true)
+        val preview = message.content["org.agentteams.answer_preview"] == flag
         val ending = message.blocks.singleOrNull()?.takeIf { it.text("type") == "error" }?.let { (it.obj("payload") ?: it).text("kind") }
         if (message.sender in agents) {
-            if (ending in setOf("quiet", "cancelled", "failed")) message.runId?.let { ended += message.sender to it }
+            if (ending == "quiet" || ending == "cancelled" || ending == "failed") message.runId?.let { ended += message.sender to it }
             if (execution != null && execution.text("status") in setOf("completed", "stopped", "failed", "unavailable")) {
                 val run = execution.text("message_run_id")?.takeIf(String::isNotBlank)
                 if (run != null) ended += message.sender to run
@@ -194,7 +193,7 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
         }
         val previous = steps.lastOrNull()
         val progress = message.runId != null && message.attachment == null && message.blocks.isNotEmpty() &&
-            message.blocks.all { it.text("type") in setOf("tool_call", "thinking") }
+            message.blocks.all { it.text("type") == "tool_call" || it.text("type") == "thinking" }
         if (!progress || previous?.sender != message.sender || previous.runId != message.runId ||
             previous.threadId != message.threadId ||
             previous.content.obj("org.agentteams.run")?.text("supplement_event_id") !=
@@ -233,18 +232,20 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
 }
 
 private fun groupAttachments(messages: List<ChatMessage>): List<ChatMessage> {
-    val byTarget = mutableMapOf<Pair<String, String>, MutableList<ChatMessage>>()
+    val byTarget = mutableMapOf<String, MutableList<ChatMessage>>()
     for (file in messages) {
         val target = file.attachmentTarget ?: continue
         if (file.attachment == null) continue
-        byTarget.getOrPut(file.sender to target) { mutableListOf() }.add(file)
+        byTarget.getOrPut(target) { mutableListOf() }.add(file)
     }
     if (byTarget.isEmpty()) return messages
     val order = messages.withIndex().associate { it.value.id to it.index }
     val grouped = mutableSetOf<String>()
     val rows = messages.map { report ->
         if (report.attachment != null || (report.body.isBlank() && report.blocks.isEmpty())) return@map report
-        val files = (report.sourceIds + report.id + report.revisionId).flatMap { byTarget[report.sender to it].orEmpty() }
+        if (report.id !in byTarget && report.revisionId !in byTarget && report.sourceIds.none { it in byTarget }) return@map report
+        val files = (report.sourceIds + report.id + report.revisionId).flatMap { byTarget[it].orEmpty() }
+            .filter { it.sender == report.sender }
         if (files.isEmpty()) return@map report
         val ids = files.flatMap { it.sourceIds + it.id + it.revisionId }
         grouped.addAll(ids)

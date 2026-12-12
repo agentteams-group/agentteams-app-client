@@ -697,6 +697,17 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
     }
 }
 
+@Composable internal fun MessageText(body: String, mine: Boolean, openMenu: () -> Unit) {
+    val shape = if (mine) RoundedCornerShape(11.dp, 0.dp, 11.dp, 11.dp) else RoundedCornerShape(0.dp, 11.dp, 11.dp, 11.dp)
+    val bg = if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer
+    Box(Modifier.widthIn(max = 310.dp).background(bg, shape)
+        .combinedClickable(onClickLabel = "打开消息菜单", onLongClick = openMenu, onClick = openMenu)
+        .padding(horizontal = 9.dp, vertical = 6.dp)) {
+        if (body.contains(markdownToken) || hasTable(body)) MarkdownText(body, onMessage = openMenu)
+        else Text(body)
+    }
+}
+
 @Composable private fun MessageBubble(message: ChatMessage, state: AppState, model: AppViewModel, runLabel: String?, focusedCall: String?, locate: (String) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
     val mine = message.sender == state.session?.userId
     val room = state.matrix.rooms[state.selectedRoom?.id]
@@ -761,15 +772,9 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
             val link = remember(message.body) { taskLink(message.body) }
             val linkedTask = if (room != null) link?.resolve(room.id, state.tasks) else null
             Box {
-                val shape = if (mine) RoundedCornerShape(11.dp, 0.dp, 11.dp, 11.dp) else RoundedCornerShape(0.dp, 11.dp, 11.dp, 11.dp)
-                val bg = if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer
                 if (message.blocks.isNotEmpty()) RunContent(message, state, model, link, linkedTask != null, runLabel, focusedCall, review) { menu = true }
-                else if (request?.prompt == null && message.body.isNotBlank()) Box(Modifier.widthIn(max = 310.dp).background(bg, shape)
-                    .combinedClickable(onClickLabel = "打开消息菜单", onLongClick = { menu = true }, onClick = { menu = true }).padding(horizontal = 9.dp, vertical = 6.dp)) {
-                    if (message.body.contains(markdownToken) || hasTable(message.body)) MarkdownText(message.body, onMessage = { menu = true })
-                    else Text(message.body)
-                }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                else if (request?.prompt == null && message.body.isNotBlank()) MessageText(message.body, mine) { menu = true }
+                if (menu) DropdownMenu(expanded = true, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("复制") }, onClick = { clipboard.setText(AnnotatedString(message.body)); menu = false })
                     if (tracked) DropdownMenuItem(text = { Text("阅读状态") }, onClick = { menu = false; showReaders = true })
                     val actions = mutableListOf("话题")

@@ -92,6 +92,35 @@ class TimelineTest {
         assertEquals(1, final.messages.size)
     }
 
+    @Test fun consecutiveEditBatchesReuseUnchangedMessagesAndMatchFullReplay() {
+        val other = root.copy(event_id = "other", origin_server_ts = 15)
+        val initial = listOf(root, other, edit(20, true))
+        var chat = ChatRoom("r").ingest(initial)
+        val untouched = chat.messages.last()
+        val events = initial.toMutableList()
+        val agentIds = setOf(root.sender)
+        val batches = listOf(
+            listOf(edit(40, true), edit(30, true), edit(20, true)),
+            listOf(edit(50, true).copy(sender = "@bot:b")),
+            listOf(edit(60, false), edit(55, true)),
+            listOf(edit(70, true).copy(unsigned = buildJsonObject { putJsonObject("redacted_because") {} })),
+        )
+        for (batch in batches) {
+            chat = chat.ingest(batch)
+            events.addAll(batch)
+            val replay = ChatRoom("r").ingest(events)
+            assertEquals(replay.messages, chat.messages)
+            assertEquals(replay.latestRevision, chat.latestRevision)
+            assertEquals(replay.timeline.visibleMessages(agentIds), chat.timeline.visibleMessages(agentIds))
+            assertSame(untouched, chat.messages.last())
+        }
+        assertEquals("回答60", chat.messages.first().body)
+        assertEquals(setOf("edit20", "edit30", "edit40", "edit55", "edit60"), chat.messages.first().sourceIds)
+        val removed = chat.ingest(listOf(MatrixEvent("m.room.redaction", event_id = "red", redacts = "edit60")))
+        assertEquals("回答55", removed.messages.first().body)
+        assertEquals("回答60", chat.messages.first().body)
+    }
+
     @Test fun visibleMessageCacheIsScopedToAgentIdentityAndEventSnapshot() {
         val stop = root.copy(event_id = "stop", origin_server_ts = 22, content = buildJsonObject {
             putJsonObject("com.agentteams.execution") {

@@ -69,6 +69,7 @@ data class ChatMessage(val id: String, val sender: String, val timestamp: Long, 
     val revisionId: String = id, val relation: JsonObject? = content.obj("m.relates_to"), val ended: Boolean = false,
     val relatedFiles: List<ChatMessage> = emptyList(),
 ) {
+    val runId: String? = content.obj("org.agentteams.run")?.text("run_id") ?: content.text("org.agentteams.run_id")
     val blocks: List<JsonObject> = content.obj("org.agentteams.run")?.takeIf {
         val version = it.text("version")
         version == null || version == "0" || version == "1"
@@ -110,16 +111,33 @@ data class RoomTimeline(val events: Map<String, MatrixEvent> = emptyMap(), priva
             .groupBy { requireNotNull(it.replacementId) }
     }
     val missingRoots by lazy { edits.keys - events.keys - redacted }
-    val messages: List<ChatMessage> by lazy {
-        events.values.filter { (it.type == "m.room.message" || it.groupSteer) && it.replacementId == null && it.event_id !in redacted }
-            .map { event ->
-                val revisions = if (event.groupSteer) emptyList() else edits[event.event_id].orEmpty().filter { it.sender == event.sender }
-                val edited = revisions.maxWithOrNull(compareBy<MatrixEvent> { it.origin_server_ts }.thenBy { it.event_id })
-                val content = edited?.content?.obj("m.new_content") ?: event.content
-                ChatMessage(event.event_id, event.sender, event.origin_server_ts, content.text("body") ?: "", content,
-                    sourceIds = revisions.map { it.event_id }.toSet(), revisionId = edited?.event_id ?: event.event_id, relation = event.content.obj("m.relates_to"))
-            }.sortedWith(compareBy<ChatMessage> { it.timestamp }.thenBy { it.id })
+    private fun project(event: MatrixEvent): ChatMessage {
+        val revisions = if (event.groupSteer) emptyList() else edits[event.event_id].orEmpty().filter { it.sender == event.sender }
+        val edited = revisions.maxWithOrNull(compareBy<MatrixEvent> { it.origin_server_ts }.thenBy { it.event_id })
+        val content = edited?.content?.obj("m.new_content") ?: event.content
+        return ChatMessage(event.event_id, event.sender, event.origin_server_ts, content.text("body") ?: "", content,
+            sourceIds = revisions.map { it.event_id }.toSet(), revisionId = edited?.event_id ?: event.event_id, relation = event.content.obj("m.relates_to"))
     }
+    private var projected = lazy {
+        events.values.filter { (it.type == "m.room.message" || it.groupSteer) && it.replacementId == null && it.event_id !in redacted }
+            .map(::project).sortedWith(compareBy<ChatMessage> { it.timestamp }.thenBy { it.id })
+    }
+    val messages get() = projected.value
+
+    internal fun updated(merged: Map<String, MatrixEvent>, incoming: List<MatrixEvent>): RoomTimeline {
+        val next = copy(events = merged)
+        if (!projected.isInitialized()) return next
+        // Fresh replacements never change bubble order. Recompute their roots from all valid edits.
+        val roots = mutableSetOf<String>()
+        for (event in incoming) {
+            if (event.event_id.isEmpty() || events[event.event_id] == event) continue
+            if (event.type != "m.room.message" || event.event_id in events) return next
+            roots += event.replacementId ?: return next
+        }
+        next.projected = lazyOf(messages.map { if (it.id in roots) next.project(merged.getValue(it.id)) else it })
+        return next
+    }
+
     val latestRevision: String? by lazy {
         messages.maxWithOrNull(compareBy<ChatMessage> { events[it.revisionId]?.origin_server_ts ?: it.timestamp }
             .thenBy { it.revisionId })?.revisionId
@@ -208,7 +226,7 @@ data class ChatRoom(
             }
         }
         return copy(powerLevels = levels, receipts = readers, threadReceipts = threads, fullyRead = marker, name = title, encrypted = encryption, members = people,
-            timeline = changed?.let { timeline.copy(events = it) } ?: timeline)
+            timeline = changed?.let { timeline.updated(it, incoming) } ?: timeline)
     }
     private val redacted get() = timeline.redacted
     val missingRoots get() = timeline.missingRoots
