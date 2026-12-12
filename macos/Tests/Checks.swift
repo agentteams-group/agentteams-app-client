@@ -84,6 +84,7 @@ import ATCore
         try checkReads()
         try checkProjects()
         try checkFiles()
+        try checkPortraits()
         try await checkLifecycle()
         let task = WorkItemRecord(["task_id":.string("a"),"team_id":.string("x"),"status":.string("submitted")])
         let other = WorkItemRecord(["task_id":.string("a"),"team_id":.string("y")])

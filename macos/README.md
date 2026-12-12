@@ -12,7 +12,7 @@
 
 见 [F01–F50 阶段验收](ACCEPTANCE.md)。⌘F 搜索当前房间，服务端检索不可用时展示本地已加载范围。可以将单个文件拖到输入区域。
 
-同址部署会探测 Dashboard 会话接口。服务可用时使用统一登录，保留 Matrix 会话和 Dashboard 的会话 Cookie。头像按完整 Matrix ID 匹配账号，使用 Dashboard 的账号头像、Matrix 媒体、Dashboard 默认图及首字逐级回退。头像仅在内存中缓存，退出清空。管道启动为临时登录，跳过钥匙串读写。
+同址部署会探测 Dashboard 会话接口。服务可用时使用统一登录，保留 Matrix 会话和 Dashboard 的会话 Cookie。头像按完整 Matrix ID 匹配账号，使用 Dashboard 的账号头像、Matrix 媒体、Dashboard 默认图及首字逐级回退。头像仅在内存中缓存，退出清空。WebP 和 GIF 动图在窗口活跃时播放。启用系统「减少动态效果」后显示首帧。Matrix 缩略图返回 404 时，尝试读取同一媒体的原图，最多解码 4 MB。管道启动为临时登录，跳过钥匙串读写。
 
 - 设置 `AT_TEST_AVATARS=1` 与本机登录测试变量会验证 Dashboard 会话、账号一致性和图片解码。本机验证本人、平台助手与 8 个 Worker 共 10 张图片成功。截图测试可指定 `AT_SNAPSHOT_ASSETS` 指向 Dashboard 的 `public/avatars` 目录。
 

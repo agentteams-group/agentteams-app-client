@@ -75,6 +75,20 @@ enum Dashboard {
     }
 }
 
+struct PortraitImage {
+    let frames: [CGImage]
+    let ends: [TimeInterval]
+    let loops: Int
+    let start = Date()
+
+    func index(at elapsed:TimeInterval) -> Int {
+        guard frames.count > 1,let duration = ends.last else { return 0 }
+        if loops > 0 && elapsed >= duration * Double(loops) { return frames.count - 1 }
+        let offset = elapsed.truncatingRemainder(dividingBy:duration)
+        return ends.firstIndex { $0 > offset } ?? 0
+    }
+}
+
 struct Portrait: Hashable {
     let kind: String?
     let name: String
@@ -109,24 +123,54 @@ struct Portrait: Hashable {
         return parts
     }
 
-    static func thumbnail(_ data: Data) -> CGImage? {
-        guard data.count <= 4 * 1024 * 1024, let source = CGImageSourceCreateWithData(data as CFData,nil) else { return nil }
-        return CGImageSourceCreateThumbnailAtIndex(source,0,[
+    static func thumbnail(_ data: Data) -> PortraitImage? {
+        guard data.count <= 4 * 1024 * 1024,let source = CGImageSourceCreateWithData(data as CFData,nil) else { return nil }
+        let options: CFDictionary = [
             kCGImageSourceCreateThumbnailFromImageAlways:true,
             kCGImageSourceCreateThumbnailWithTransform:true,
             kCGImageSourceThumbnailMaxPixelSize:96
-        ] as CFDictionary)
+        ] as CFDictionary
+        guard let first = CGImageSourceCreateThumbnailAtIndex(source,0,options) else { return nil }
+        let still = PortraitImage(frames:[first],ends:[],loops:0)
+        let count = CGImageSourceGetCount(source)
+        guard (2...120).contains(count),let props = CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int,let height = props[kCGImagePropertyPixelHeight] as? Int,
+              width > 0,height > 0,width <= 16_000_000 / count / height else { return still }
+        let webp = props[kCGImagePropertyWebPDictionary] != nil
+        let key = webp ? kCGImagePropertyWebPDictionary : kCGImagePropertyGIFDictionary
+        let delay = webp ? kCGImagePropertyWebPUnclampedDelayTime : kCGImagePropertyGIFUnclampedDelayTime
+        let container = CGImageSourceCopyProperties(source,nil) as? [CFString:Any]
+        let settings = container?[key] as? [CFString:Any]
+        let loops = settings?[webp ? kCGImagePropertyWebPLoopCount : kCGImagePropertyGIFLoopCount] as? Int ?? 0
+        var frames = [first],ends:[TimeInterval] = []
+        for i in 0..<count {
+            guard let metadata = CGImageSourceCopyPropertiesAtIndex(source,i,nil) as? [CFString:Any],
+                  let info = metadata[key] as? [CFString:Any] else { return still }
+            if i > 0 {
+                guard let image = CGImageSourceCreateThumbnailAtIndex(source,i,options) else { return still }
+                frames.append(image)
+            }
+            ends.append((ends.last ?? 0) + max(0.02,info[delay] as? Double ?? 0.1))
+        }
+        return PortraitImage(frames:frames,ends:ends,loops:loops)
     }
 
-    func load(_ login: LoginSession) async -> CGImage? {
+    func load(_ login: LoginSession) async -> PortraitImage? {
         let s = login.account
         if let data = try? await Dashboard.avatar(self,session:s,cookie:login.cookie),let image = Self.thumbnail(data) {
             return image
         }
-        if let parts = Self.media(mxc) {
+        if let mxc,let parts = Self.media(mxc) {
             let url = s.matrix.url(["_matrix","client","v1","media","thumbnail"] + parts,
                                    query:["width":"96","height":"96","method":"crop"])
-            if let data = try? await Dashboard.fetch(url,token:s.accessToken).0, let image = Self.thumbnail(data) { return image }
+            do {
+                let (data,_) = try await Dashboard.fetch(url,token:s.accessToken)
+                if let image = Self.thumbnail(data) { return image }
+            } catch APIError.http(404,_) {
+                // A homeserver may have the media but no thumbnail for this size.
+                let original = WorkFile(source:.media(mxc),path:"avatar",size:0)
+                if let data = try? await original.read(login,limit:4*1024*1024),let image = Self.thumbnail(data) { return image }
+            } catch {}
         }
         guard kind != nil, !name.isEmpty else { return nil }
         let url = s.controller.url(["dashboard","avatars",preset + ".png"])

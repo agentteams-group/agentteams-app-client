@@ -2,8 +2,8 @@ import SwiftUI
 import ATCore
 
 @MainActor final class PortraitCache {
-    private var pending: [Portrait:Task<CGImage?,Never>] = [:]
-    private var images: [Portrait:(Date,CGImage?)] = [:]
+    private var pending: [Portrait:Task<PortraitImage?,Never>] = [:]
+    private var images: [Portrait:(Date,PortraitImage?)] = [:]
     private var account: UUID?
 
     func clear() {
@@ -13,7 +13,7 @@ import ATCore
         account = nil
     }
 
-    func image(_ key: Portrait,login: LoginSession) async -> CGImage? {
+    func image(_ key: Portrait,login: LoginSession) async -> PortraitImage? {
         #if SNAPSHOT
         guard let dir = ProcessInfo.processInfo.environment["AT_SNAPSHOT_ASSETS"],
               let data = try? Data(contentsOf:URL(filePath:dir).appending(path:key.preset + ".png")) else { return nil }
@@ -27,8 +27,14 @@ import ATCore
         let result = await task.value
         guard account == login.account.id else { return nil }
         pending[key] = nil
-        if images.count >= 256 { images = images.filter { Date().timeIntervalSince($0.value.0) < 60 } }
+        // Budget decoded frames, so animated avatars cannot fill memory with cached frames.
         images[key] = (Date(),result)
+        var cost = images.values.reduce(0) { $0 + ($1.1?.frames.count ?? 0) }
+        while images.count > 256 || cost > 512 {
+            guard let oldest = images.min(by:{ $0.value.0 < $1.value.0 }) else { break }
+            cost -= oldest.value.1?.frames.count ?? 0
+            images[oldest.key] = nil
+        }
         return result
         #endif
     }
@@ -95,12 +101,20 @@ private struct Face: View {
     let store: Workspace
     let key: Portrait
     let label: String
-    @State private var image: CGImage?
+    @State private var image: PortraitImage?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         Group {
-            if let image { Image(decorative:image,scale:2).resizable().scaledToFill() }
-            else { Text(String(label.prefix(1)).uppercased()).font(.system(size:12,weight:.medium)) }
+            if let image {
+                if image.frames.count > 1 && !reduceMotion && phase == .active {
+                    TimelineView(.animation(minimumInterval:1.0/24)) { context in
+                        let index = image.index(at:context.date.timeIntervalSince(image.start))
+                        Image(decorative:image.frames[index],scale:2).resizable().scaledToFill()
+                    }
+                } else { Image(decorative:image.frames[0],scale:2).resizable().scaledToFill() }
+            } else { Text(String(label.prefix(1)).uppercased()).font(.system(size:12,weight:.medium)) }
         }
         .task(id:store.session?.id) {
             image = nil
