@@ -563,7 +563,8 @@ import java.util.UUID
                             ?.let { (it.obj("payload") ?: it).text("tool_call_id") }
                         val bg = if (hit != null && focusedCall == null) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent
                         Box(Modifier.background(bg).semantics { isTraversalGroup = true }) {
-                            MessageBubble(message, state, model, runLabel.takeIf { message.id == summaryId }, focusedCall, ::locate, review = { text ->
+                            val waitingForDecision = waiting != null && execution?.appliesTo(message) == true
+                            MessageBubble(message, state, model, waitingForDecision, runLabel.takeIf { message.id == summaryId }, focusedCall, ::locate, review = { text ->
                                 if (draft.isNotBlank() || attachment != null || editing != null || reply != null) {
                                     roomError = "请先处理当前草稿或引用，再选择审查问题"
                                 } else {
@@ -750,7 +751,7 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
     }
 }
 
-@Composable private fun MessageBubble(message: ChatMessage, state: AppState, model: AppViewModel, runLabel: String?, focusedCall: String?, locate: (String) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
+@Composable private fun MessageBubble(message: ChatMessage, state: AppState, model: AppViewModel, waitingForDecision: Boolean, runLabel: String?, focusedCall: String?, locate: (String) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
     val mine = message.sender == state.session?.userId
     val room = state.matrix.rooms[state.selectedRoom?.id]
     val name = if (mine) "你" else room?.members?.get(message.sender)?.removePrefix("@")?.substringBefore(':') ?: message.sender
@@ -781,7 +782,7 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
                 val time = remember(message.timestamp) { DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(message.timestamp)) }
                 val status = when {
                     message.stopped -> "已停止"
-                    message.streaming -> "正在输出…"
+                    message.streaming && !waitingForDecision -> "正在输出…"
                     readers.isNotEmpty() -> "$time ${readers.readSummary()}"
                     read -> "$time 已读"
                     mine -> "$time 已发送"

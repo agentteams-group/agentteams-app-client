@@ -113,6 +113,25 @@ class HITLTest {
         assertFalse(approval.sentBy("@me:elsewhere", listOf(answer)))
     }
 
+    @Test fun codexAnswerPreservesTheFullOptionLabelAndDoesNotTreatItsTextAsADefault() {
+        val input = message("""{"org.agentteams.run":{"version":"1","blocks":[{"type":"confirmation",
+            "tool_name":"ask_human","confirmation_id":"codex-input-1","status":"pending","requested_of":"@me:s",
+            "questions":[{"id":"format","question":"交付格式","options":[
+              {"id":"PDF (推荐)","label":"PDF (推荐)","description":"以 PDF 格式交付"}]}]}]}}""")
+        val request = QuestionRequest.parse(input, "!room:s").single()
+        assertTrue(request.initialChoices().isEmpty())
+        assertNull(request.response(mapOf("format" to setOf("PDF")), emptyMap(), "@me:s"))
+        val (_, payload) = request.response(mapOf("format" to setOf("PDF (推荐)")), emptyMap(), "@me:s")!!
+        val reply = payload.getValue("com.agentteams.answer").jsonObject
+        val field = reply.getValue("responses").jsonArray.single().jsonObject
+        assertEquals("format", field.text("id"))
+        assertEquals("PDF (推荐)", field.getValue("selected").jsonArray.single().jsonPrimitive.content)
+        val receipt = message("""{"org.agentteams.run":{"version":"1","blocks":[{"type":"confirmation",
+            "tool_name":"ask_human","confirmation_id":"codex-input-1","status":"answered"}]}}""")
+        assertEquals("answered", request.receipt(listOf(input, receipt)))
+        assertTrue(QuestionRequest.parse(receipt, "!room:s").isEmpty())
+    }
+
     @Test fun questionResponsesRequireExactlyOneInputModeAndRespectExpiry() {
         val request = QuestionRequest.parse(message("""{"org.agentteams.run":{"version":"1","blocks":[
           {"type":"confirmation","confirmation_id":"a","questions":[{"id":"q","question":"One?", "options":[{"id":"a","label":"Yes"},{"id":"b","label":"No"}]}]},
