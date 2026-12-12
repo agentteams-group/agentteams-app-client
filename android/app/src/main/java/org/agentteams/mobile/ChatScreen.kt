@@ -2,6 +2,10 @@
 
 package org.agentteams.mobile
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.provider.OpenableColumns
 import android.widget.TextView
 import androidx.activity.compose.BackHandler
@@ -44,6 +48,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import io.noties.markwon.Markwon
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -51,8 +56,58 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.agentteams.mobile.core.*
 import java.text.DateFormat
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Date
+import java.util.Locale
 import java.util.UUID
+
+private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
+
+@Composable private fun rememberChatDay(): Pair<LocalDate, ZoneId> {
+    val context = LocalContext.current
+    fun current() = ZoneId.systemDefault().let { LocalDate.now(it) to it }
+    var day by remember { mutableStateOf(current()) }
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) { day = current() }
+        }
+        val filter = IntentFilter(Intent.ACTION_DATE_CHANGED).apply {
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose { context.unregisterReceiver(receiver) }
+    }
+    return day
+}
+
+// Keep the separator in the same lazy item so event lookup and history anchors still count messages.
+@Composable private fun TimelineEntry(
+    timestamp: Long, previous: Long?, today: LocalDate, zone: ZoneId, modifier: Modifier, content: @Composable (String) -> Unit,
+) {
+    val local = remember(timestamp, zone) { Instant.ofEpochMilli(timestamp).atZone(zone) }
+    val date = local.toLocalDate()
+    val prior = remember(previous, zone) { previous?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() } }
+    Column {
+        if (prior != date) {
+            val label = when (date) {
+                today -> "今天"
+                today.minusDays(1) -> "昨天"
+                else -> "${date.monthValue}月${date.dayOfMonth}日"
+            }
+            Row(Modifier.padding(bottom = 6.dp).semantics { heading() },
+                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                HorizontalDivider(Modifier.weight(1f))
+                Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                HorizontalDivider(Modifier.weight(1f))
+            }
+        }
+        Box(modifier) { content(remember(local) { local.format(messageClock) }) }
+    }
+}
 
 @Composable internal fun Modifier.historyAnchor(list: LazyListState, follow: Boolean): Modifier {
     var height by remember(list) { mutableIntStateOf(0) }
@@ -559,16 +614,18 @@ import java.util.UUID
                 }
             } else {
                 if (!ready && roomError == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                val (today, zone) = rememberChatDay()
                 LazyColumn(Modifier.fillMaxSize().historyAnchor(list, follow), state = list, reverseLayout = true, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                    items(messages.asReversed(), key = { it.id }) { message ->
+                    itemsIndexed(messages.asReversed(), key = { _, message -> message.id }) { index, message ->
                         val hit = highlight?.takeIf(message::containsEvent)
                         val focusedCall = hit?.let { id -> timeline.firstOrNull { it.containsEvent(id) } }
                             ?.blocks?.firstOrNull { it.text("type") == "tool_call" }
                             ?.let { (it.obj("payload") ?: it).text("tool_call_id") }
                         val bg = if (hit != null && focusedCall == null) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent
-                        Box(Modifier.background(bg).semantics { isTraversalGroup = true }) {
+                        val previous = messages.getOrNull(messages.lastIndex - index - 1)?.timestamp
+                        TimelineEntry(message.timestamp, previous, today, zone, Modifier.background(bg).semantics { isTraversalGroup = true }) { time ->
                             val waitingForDecision = waiting != null && execution?.appliesTo(message) == true
-                            MessageBubble(message, state, model, waitingForDecision, runLabel.takeIf { message.id == summaryId }, focusedCall, ::locate, review = { text ->
+                            MessageBubble(message, time, state, model, waitingForDecision, runLabel.takeIf { message.id == summaryId }, focusedCall, ::locate, review = { text ->
                                 if (!canReplaceDraft()) {
                                     inputError = "请先处理当前草稿或引用，再选择审查问题"
                                 } else {
@@ -764,7 +821,7 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
     }
 }
 
-@Composable private fun MessageBubble(message: ChatMessage, state: AppState, model: AppViewModel, waitingForDecision: Boolean, runLabel: String?, focusedCall: String?, locate: (String) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
+@Composable private fun MessageBubble(message: ChatMessage, time: String, state: AppState, model: AppViewModel, waitingForDecision: Boolean, runLabel: String?, focusedCall: String?, locate: (String) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
     val mine = message.sender == state.session?.userId
     val room = state.matrix.rooms[state.selectedRoom?.id]
     val name = if (mine) "你" else room?.members?.get(message.sender)?.removePrefix("@")?.substringBefore(':') ?: message.sender
@@ -782,8 +839,13 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
     if (showReaders && room != null) {
         ReadingDetails(readers, state, { model.loadReceipts(room.id, message.revisionId) }) { showReaders = false }
     }
-    val rejected = remember(room?.events, room?.members, state.assistants, mine, message.id) {
-        if (mine && room?.events?.get(message.id)?.groupSteer == true)
+    val steer = mine && room?.events?.get(message.id)?.groupSteer == true
+    val accepted = steer && remember(room?.events, state.agentIds, message.id) {
+        (message.content["targets"] as? JsonArray)?.size == 1 &&
+            room?.groupAck(message.id, state.agentIds)?.content?.text("status") == "accepted"
+    }
+    val rejected = remember(room?.events, room?.members, state.agentIds, steer, message.id) {
+        if (steer && !accepted && room != null)
             room.rejectedSupplement(message.id, message.sender, state.agentIds)
         else null
     }
@@ -792,10 +854,10 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
         Column(Modifier.weight(1f), horizontalAlignment = if (mine) Alignment.End else Alignment.Start, verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(Modifier.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (!mine) Text(name, style = MaterialTheme.typography.labelMedium)
-                val time = remember(message.timestamp) { DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(message.timestamp)) }
                 val status = when {
                     message.stopped -> "已停止"
                     message.streaming && !waitingForDecision -> "正在输出…"
+                    accepted -> "$time 已补充至当前轮"
                     readers.isNotEmpty() -> "$time ${readers.readSummary()}"
                     read -> "$time 已读"
                     mine -> "$time 已发送"

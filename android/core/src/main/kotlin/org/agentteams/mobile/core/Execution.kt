@@ -55,7 +55,8 @@ fun ChatRoom.rejectedSupplement(id: String, user: String, agents: Set<String>): 
     // The execution control ID can differ from the Harness message run ID.
     val reply = messages.lastOrNull { message ->
         message.sender == ack.sender && message.replyId == id &&
-            message.content.obj("org.agentteams.run")?.text("supplement_event_id") == id && message.body.isNotBlank()
+            message.content.obj("org.agentteams.run")?.text("supplement_event_id") == id &&
+            !message.streaming && message.isAnswerText
     }
     val target = ack.sender.takeIf { (request["targets"] as? JsonArray)?.size == 1 && it in members }
     val mentioned = (request.obj("m.mentions")?.get("user_ids") as? JsonArray)?.singleOrNull()
@@ -162,15 +163,20 @@ private val ChatMessage.processMarker: Boolean
         blocks.isEmpty() && attachment == null && (placeholderBody.matches(body.trim()) ||
             (editedAt != null && runId?.startsWith("qwenpaw:") == true && body == "已完成"))
 
+private val ChatMessage.isAnswerText: Boolean
+    get() {
+        val flag = JsonPrimitive(true)
+        return content.obj("org.agentteams.run")?.get("supplement_ack") != flag &&
+            (content["org.agentteams.progress_only"] != flag || blocks.any { it.text("type") == "text" }) &&
+            content["org.agentteams.answer_preview"] != flag && body.isNotBlank() &&
+            blocks.none { it.text("type") != "text" }
+    }
+
 fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet()): List<ChatMessage> {
     data class AnswerKey(val sender: String, val run: String?, val thread: String?, val supplement: String?)
     fun ChatMessage.answerKey() = AnswerKey(sender, runId, threadId, content.obj("org.agentteams.run")?.text("supplement_event_id"))
     val flag = JsonPrimitive(true)
-    val finals = messages.filter { !it.runId.isNullOrBlank() &&
-        it.content.obj("org.agentteams.run")?.get("supplement_ack") != flag &&
-        (it.content["org.agentteams.progress_only"] != flag || it.blocks.any { block -> block.text("type") == "text" }) &&
-        it.content["org.agentteams.answer_preview"] != flag && it.body.isNotBlank() &&
-        it.blocks.none { block -> block.text("type") != "text" } }.associateBy { it.answerKey() }
+    val finals = messages.filter { !it.runId.isNullOrBlank() && it.isAnswerText }.associateBy { it.answerKey() }
     val folded = mutableMapOf<String, MutableSet<String>>()
     val display = mutableListOf<ChatMessage>()
     val steps = mutableListOf<ChatMessage>()

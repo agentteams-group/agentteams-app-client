@@ -450,6 +450,13 @@ class RunTest {
         assertNull(rejected(room, "@other:a"))
         assertNull(rejected(room.copy(members = emptyMap()))?.target)
         assertNull(rejected(room.ingest(listOf(reply.copy(sender = "@tester:b"))))?.replyId)
+        val receipt = reply.copy(content = JsonObject(reply.content + ("org.agentteams.run" to JsonObject(
+            reply.content.obj("org.agentteams.run")!! + ("supplement_ack" to JsonPrimitive(true))))))
+        assertNull(rejected(room.ingest(listOf(receipt)))?.replyId)
+        for (flag in listOf("org.agentteams.progress_only", "org.agentteams.answer_preview", "m.streaming")) {
+            val progress = reply.copy(content = JsonObject(reply.content + (flag to JsonPrimitive(true))))
+            assertNull(rejected(room.ingest(listOf(progress)))?.replyId, flag)
+        }
         val result = assertNotNull(rejected(room.ingest(listOf(reply))))
         assertEquals("answer", result.replyId)
         assertEquals("Reply only PHOTO_OK", result.text)

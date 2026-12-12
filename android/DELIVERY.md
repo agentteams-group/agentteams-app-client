@@ -47,7 +47,7 @@
 | F41 | 预览格式 | 缺文件格式预览 | 已验收 · 图片、文本、Markdown、HTML、JSON 及源码、Python、Shell、PDF、PPTX、旧版 PPT 已走查。旧版 PPT 字号与列表符号存在差异，详见下文 |
 | F42 | 文件预览状态 | 缺预览状态 | 已验收 · 真实大文件下载、断网重试与清理、未知格式、404、加载与返回保留选中已走查。403 通过设备和契约测试，未改真实文件权限 |
 | F43 | 保存到文件区 | 缺保存到文件区 | 已验收 · 历史和当前附件保存后从聊天与「我的文件」重新打开，与原图、系统导出一致。三端协议实现列出并读取同一路径的个人、dev-team 副本，SHA-256 一致 |
-| F44 | 文件选入会话 | 缺工作区选取 | 已验收 · 从个人文件选择后携带配文实发，收到 FILE_OK |
+| F44 | 文件选入会话 | 缺工作区选取 | 已验收 · 从个人文件选择后携带配文实发，收到 FILE_OK。从团队文件选图，预览后返回同一房间，原图、配文和收件人均保留 |
 | F45 | 取消任务 | 缺取消 | 已验收 · 用独立主任务填写原因取消，Controller 复查主任务和节点均 cancelled |
 | F46 | 归档与恢复 | 缺归档和恢复 | 已验收 · 归档只读、看板隐藏、范围过滤、恢复输入通过，另验证已完成任务归档后主任务和节点产物保留可下载 |
 | F47 | 永久删除 | 缺永久删除 | 已验收 · 两个临时任务房间分别删除后，meta 和文件均不可访问，原有 20 条记录保留 |
@@ -540,3 +540,11 @@
 - 07:34–07:36，同一 main-dev 管理员，Android 使用上述修复包，iOS dcefd06 与 macOS 5fa75dc 核心库各自独立登录、同步、读取和退出，Swift 编译在 Android 临时目录完成。两份 Swift 初始同步最新 50 条均无此文件，向前翻一页后找到。仅按补充 ID 和文件标记会匹配 3 条关联内容，按原消息引用再筛选，得到唯一对应回复。
 - 核对账号、请求（房间、事件 ID、配文与 mxc）、附件 15 字节、回复（事件 ID、发送人、正文）和 accepted 回执 ID 共 5 份摘要，三端逐项一致。见 tests/file-steer/cross。该项是客户端数据对照。尚未取得同部署六组跨端界面操作的完整证据。
 - steerFinal 构建、144 项 JVM、46 项设备测试通过，lintDebug 0 错误 9 警告。移除临时历史探针后 steerClean 复构通过。两个模拟器安装同一 Debug APK，SHA-256 为 8ad692423f6713c6faf8308c9f648cd901eee0feb7154f0eb2c43fb624db746d。
+
+## F07、F11、F23、F44、F49 跨日历史和补充回执
+
+- 12 月 13 日 07:42–07:47，Android 15、API 35，main-dev 的 dev-team，Team Admin。对照 01d3ab8 的 streaming-reply.png、原型和 Dashboard 96881f2 的 chat/format.ts。按原事件本地日期分组，日期标题留在首条消息的列表项内。历史加载六页后共 762 个事件、70 行可见消息，picker-day 显示昨天 15:11 到今天 00:39。跨午夜编辑、同日向前分页、单目标和多目标确认有设备回归。
+- F23 对照 shared/lib/runtime_feedback.py 和 Codex 的 tool_progress.py。收悉通知、纯进度、预览和未完流式正文不作为拒绝后的答复。picker-accepted 显示 07:28 的普通文件补充，只有单目标且 Agent、请求和运行匹配的 accepted 才显示「已补充至当前轮」。picker-photo 显示 00:43 图片的 run_ended 及关联回复，仍需 Harness 修复后重测。
+- F44 从附件菜单进入 dev-team 的「聊天附件」，选择 Paste-avatar.png，类型 image/png，29,553 字节，SHA-256 为 8a086201e7bb454d462ef90bc8e063728c00a5772c1453db549f9e6749665fc7。picker-file、picker-draft、picker-preview 和 picker-return 记录选择、预览和返回。离开再进入群聊后，配文、定向成员和文件仍在，测试通过界面移除图片并清空配文，未发送。测试源码及日志见 tests/team-picker。
+- F49 在 AgentTeams_TalkBack_API35 的真实群聊用方向键聚焦，回听普通话「07:28 已补充至当前轮」，按回车打开阅读状态，目标 dev-team-tester 为已读。见 day-status、day-receipt、tests/talkback/tb-status.webm 和 tb-status-listen.wav。未授予电话权限，验收后还原常驻读屏关闭状态。重启验证时的安装摘要另存为 installed-at-reboot.txt。
+- dayFinal 构建、144 项核心测试与 47 项设备测试通过，lint 0 错误 9 警告。两台模拟器和 Debug APK SHA-256 一致，前缀 91ea79de0938。仅开发并验证 Android，F31 和 F50 的外部验收条件未改变。

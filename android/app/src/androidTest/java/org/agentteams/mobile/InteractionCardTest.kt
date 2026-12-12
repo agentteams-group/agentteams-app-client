@@ -21,12 +21,57 @@ import org.junit.Test
 class InteractionCardTest {
     @get:Rule val compose = createComposeRule()
 
-    @Test fun editingAnEarlierMessageKeepsUnsentTextAndFiles() {
+    private fun offlineModel(): AppViewModel {
         val context = object : android.content.ContextWrapper(InstrumentationRegistry.getInstrumentation().targetContext) {
             override fun getApplicationContext() = this
             override fun getNoBackupFilesDir() = cacheDir.resolve("empty-test-session")
         }
-        val model = AppViewModel(SessionVault(context))
+        return AppViewModel(SessionVault(context))
+    }
+
+    @Test fun timelineGroupsByLocalOriginDayAndOnlyConfirmsAnAcceptedSingleTarget() {
+        val model = offlineModel()
+        val user = AccountSession("matrix", "controller", "", "@me:s")
+        val destination = RoomDestination("r", "房间")
+        val agent = Assistant("bot", matrixUserID = "@bot:s")
+        val midnight = java.time.LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val previous = MatrixEvent("m.room.message", buildJsonObject {
+            put("msgtype", "m.text"); put("body", "原文")
+        }, "old", user.userId, midnight - 1)
+        val edit = MatrixEvent("m.room.message", buildJsonObject {
+            putJsonObject("m.relates_to") { put("rel_type", "m.replace"); put("event_id", "old") }
+            putJsonObject("m.new_content") { put("msgtype", "m.text"); put("body", "改后") }
+        }, "edit", user.userId, midnight + 1)
+        val target = buildJsonObject { put("agent_id", agent.matrixUserID); put("run_id", "turn") }
+        val steer = MatrixEvent(GROUP_CONTROL_EVENT, buildJsonObject {
+            put("version", 1); put("action", "steer"); put("body", "补充")
+            put("targets", JsonArray(listOf(target)))
+        }, "request", user.userId, midnight)
+        val ack = MatrixEvent("com.agentteams.group_control_ack", buildJsonObject {
+            put("version", 1); put("request_event_id", "request"); put("run_id", "turn"); put("status", "accepted")
+        }, "ack", agent.matrixUserID, midnight + 2)
+        var room by mutableStateOf(ChatRoom("r").ingest(listOf(previous, steer, edit)))
+        compose.setContent {
+            val state = AppState(session = user, selectedRoom = destination, workers = listOf(agent),
+                matrix = MatrixState(rooms = mapOf("r" to room)))
+            AppTheme { ChatScreen(state, model, destination) }
+        }
+        compose.onNodeWithText("改后").assertIsDisplayed()
+        compose.onNodeWithText("昨天").assertIsDisplayed()
+        compose.onNodeWithText("23:59", substring = true).assertIsDisplayed()
+        val accepted = compose.onNodeWithText("已补充至当前轮", substring = true)
+        accepted.assertDoesNotExist()
+        compose.runOnIdle { room = room.ingest(listOf(ack, previous.copy(event_id = "older", origin_server_ts = midnight - 1000))) }
+        compose.onAllNodesWithText("昨天").assertCountEquals(1)
+        compose.onAllNodesWithText("今天").assertCountEquals(1)
+        accepted.assertIsDisplayed()
+        val multi = steer.copy(content = JsonObject(steer.content + ("targets" to JsonArray(listOf(target, target)))))
+        compose.runOnIdle { room = ChatRoom("r").ingest(listOf(multi, ack)) }
+        accepted.assertDoesNotExist()
+    }
+
+    @Test fun editingAnEarlierMessageKeepsUnsentTextAndFiles() {
+        val model = offlineModel()
         val user = AccountSession("matrix", "controller", "", "@me:s")
         val destination = RoomDestination("r", "房间")
         val message = MatrixEvent("m.room.message", buildJsonObject {
