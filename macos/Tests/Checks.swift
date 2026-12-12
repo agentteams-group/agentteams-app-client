@@ -178,11 +178,41 @@ import ATCore
             let workers = try await api.list(s,"workers")
             let agents = Set((assistants + workers).compactMap { $0["matrixUserID"]?.string })
             var history = MatrixState()
-            if env["AT_TEST_ASSIGNMENTS"] == "1" || env["AT_TEST_CONTROLS"] == "1" {
+            if env["AT_TEST_ASSIGNMENTS"] == "1" || env["AT_TEST_CONTROLS"] == "1" || env["AT_TEST_DELIVERIES"] == "1" {
                 let filter = #"{"room":{"timeline":{"limit":100},"state":{"lazy_load_members":true}},"presence":{"types":[]}}"#
                 let batch = try await api.request(SyncResponse.self,server:s.matrix,path:["_matrix","client","v3","sync"],
                     token:s.accessToken,query:["timeout":"0","filter":filter])
                 history.apply(batch)
+            }
+            if env["AT_TEST_DELIVERIES"] == "1" {
+                access.workers = workers
+                access.tasks = board.map(\.raw)
+                let login = LoginSession(account:s,cookie:nil)
+                var linked = 0, fallback = 0, compared = 0
+                for room in history.rooms.values {
+                    for entry in RoomFeed(room,agents:agents).bubbles {
+                        let message = entry.message
+                        guard message.taskArtifact != nil,let media = message.media,
+                              let file = access.chatFile(message,in:room.id) else { continue }
+                        guard let task = file.task else {
+                            precondition(file.id == media.id)
+                            if fallback == 0, file.size > 0, file.size < 2_000_000 {
+                                let bytes = try await file.read(login,limit:2_000_000)
+                                precondition(bytes.count == file.size)
+                            }
+                            fallback += 1
+                            continue
+                        }
+                        precondition(task.room == room.id || task.sourceRoom == room.id)
+                        linked += 1
+                        if compared < 3, file.size > 0, file.size < 2_000_000 {
+                            let bytes = try await file.read(login,limit:2_000_000)
+                            guard try await media.read(login,limit:2_000_000) == bytes else { throw APIError.invalidResponse }
+                            compared += 1
+                        }
+                    }
+                }
+                print("Local deliveries · \(linked) linked, \(fallback) Matrix fallback, \(compared) matched byte for byte")
             }
             if env["AT_TEST_CONTROLS"] == "1" {
                 var direct = 0,group = 0,stops = 0

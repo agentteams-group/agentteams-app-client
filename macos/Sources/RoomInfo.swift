@@ -86,12 +86,7 @@ struct RoomInfo: View {
     var messages: [ChatMessage] { room.encrypted ? [] : store.feeds[room.id]?.bubbles.map(\.message) ?? [] }
 
     @ViewBuilder var files: some View {
-        let entries = messages.reversed().compactMap { item -> WorkFile? in
-            if let media = item.media { return media }
-            guard store.agentIDs.contains(item.sender),let data = item.content["org.agentteams.task_artifact"]?.object,
-                  let task = store.linkedTask(item,in:room.id) else { return nil }
-            return WorkFile(source:.task(task,data),path:data.text("name"),size:data["size"]?.bytes ?? 0)
-        }
+        let entries = messages.reversed().compactMap { store.chatFile($0,in:room.id) }
         Text("已加载的会话附件和产物 · \(entries.count)").font(.caption).foregroundStyle(.secondary)
         ForEach(Array(entries.enumerated()),id:\.offset) { _,file in
             FileRow(file:file) { open = false; store.preview = file }

@@ -11,12 +11,8 @@ struct AgentCards: View {
             ToolProcess(steps:tools.enumerated().map { ToolActivity($0.element,index:$0.offset) },
                         phase:store.feeds[room.id]?.phases[message.id])
         }
-        if let task = store.linkedTask(message,in:room.id) {
+        if message.taskArtifact == nil,let task = store.linkedTask(message,in:room.id) {
             AssignmentCard(store:store,task:task,room:room,message:message)
-            if let file = message.content["org.agentteams.task_artifact"]?.object {
-                let entry = WorkFile(source:.task(task,file),path:file.text("name"),size:file["size"]?.bytes ?? 0)
-                FileRow(file:entry) { store.preview = entry }
-            }
         } else if message.assignment != nil {
             HStack {
                 Label("任务已派发，详情待同步",systemImage:"briefcase")
@@ -109,6 +105,21 @@ extension Workspace {
         return matches.count == 1 ? matches.first : nil
     }
 
+    func chatFile(_ message:ChatMessage,in room:String) -> WorkFile? {
+        guard let data = message.taskArtifact,agentIDs.contains(message.sender),
+              let task = linkedTask(message,in:room),!task.workflowNode,
+              WorkFile.safePath(data.text("name")) != nil,
+              data.text("artifactId").wholeMatch(of:#/[0-9a-f]{64}/#) != nil,
+              data.text("version").wholeMatch(of:#/[0-9a-f]{64}/#) != nil else { return message.media }
+        if data["sensitive"] == .bool(true) {
+            guard !data.text("team").isEmpty else { return nil }
+        } else {
+            guard data.text("kind") == "output",message.content.text("msgtype") == "m.file",
+                  message.media?.name == (data.text("name") as NSString).lastPathComponent else { return message.media }
+        }
+        return WorkFile(source:.task(task,data),path:data.text("name"),size:data["size"]?.bytes ?? message.media?.size ?? 0)
+    }
+
     func linkedTask(_ message: ChatMessage,in room: String) -> WorkItemRecord? {
         if let notice = message.assignment {
             let key = notice.text("task_id"),root = notice.text("main_task_id"),project = notice.text("project_id")
@@ -124,6 +135,11 @@ extension Workspace {
         guard let id = message.mentionedTask else { return nil }
         let matches = records.filter { $0.key == id }
         let scoped = matches.filter { $0.room == room || $0.sourceRoom == room }
+        if let artifact = message.taskArtifact {
+            let team = artifact.text("team")
+            let owners = scoped.filter { team.isEmpty || $0.team == team }
+            return owners.count == 1 ? owners.first : nil
+        }
         return scoped.count == 1 ? scoped.first : matches.count == 1 ? matches.first : nil
     }
 }

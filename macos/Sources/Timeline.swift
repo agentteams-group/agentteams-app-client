@@ -341,6 +341,7 @@ struct Timeline: View {
 
     func bubble(_ entry: ChatBubble, feed: RoomFeed, proxy: ScrollViewProxy,canWrite:Bool,canRedact:Bool) -> some View {
         let item = entry.message
+        let file = store.chatFile(item,in:room.id)
         let all = feed.messages
         let mine = item.sender == store.user
         let name = mine ? "你" : (row.assistant && store.agentIDs.contains(item.sender) ? title : room.members[item.sender] ?? item.sender)
@@ -369,14 +370,19 @@ struct Timeline: View {
                         jump(ref,proxy:proxy)
                     }.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
-                if let media = item.media {
+                if let media = file {
                     if media.imageMessage {
                         ChatImage(store:store,file:media,mine:mine).id(media.id)
                     } else {
                         FileRow(file:media) { store.preview = media }
+                        if let task = media.task {
+                            Button { store.openTask(task) } label: {
+                                Label(task.title,systemImage:"briefcase").lineLimit(1)
+                            }.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary).help("查看所属任务")
+                        }
                     }
                 }
-                if !entry.text.isEmpty && item.media?.name != entry.text && !(item.processOnly && feed.process[item.id] != nil)
+                if !entry.text.isEmpty && file?.name != entry.text && file?.path != entry.text && !(item.processOnly && feed.process[item.id] != nil)
                     && item.content["com.agentteams.execution"] == nil {
                     Text((try? AttributedString(markdown:entry.text,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(entry.text)).textSelection(.enabled).lineSpacing(4)
                         .fixedSize(horizontal:false,vertical:true).padding(.horizontal,12).padding(.vertical,9)

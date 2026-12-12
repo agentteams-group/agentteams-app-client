@@ -74,6 +74,10 @@ struct WorkFile: Identifiable {
     var date = ""
     var directory = false
     var imageMessage = false
+    var sensitive:Bool {
+        if case .task(_,let data) = source { return data["sensitive"] == .bool(true) }
+        return false
+    }
     var name: String { String(path.split(separator:"/").last ?? "") }
     var parentDirectory:String { String(path.dropLast(name.count)) }
     var displayName:String {

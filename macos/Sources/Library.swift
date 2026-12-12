@@ -10,7 +10,7 @@ struct FileRow: View {
     var body: some View {
         Button(action:action) {
             HStack(spacing:11) {
-                Image(systemName:file.icon).frame(width:31,height:32)
+                Image(systemName:file.sensitive ? "exclamationmark.shield" : file.icon).frame(width:31,height:32)
                     .background(Color.canvas,in:RoundedRectangle(cornerRadius:7))
                 VStack(alignment:.leading,spacing:3) {
                     Text(file.displayName).lineLimit(1).truncationMode(.middle)
@@ -302,11 +302,14 @@ struct FilePreview: View {
                         .lineLimit(1).truncationMode(.middle).help(file.origin)
                 }
                 Spacer()
-                Button("下载原文件") { Task { await download() } }.disabled(loading || saving)
+                Button(file.sensitive ? "确认下载" : "下载原文件") { Task { await download() } }.disabled(loading || saving)
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)
             }
             Divider()
-            if let data { content(data) }
+            if file.sensitive {
+                ContentUnavailableView("文件可能含有敏感信息",systemImage:"exclamationmark.shield",
+                    description:Text("请核对所属任务和文件名，再确认下载。"))
+            } else if let data { content(data) }
             else if !loading { ContentUnavailableView("无法预览",systemImage:"doc.questionmark") }
             if let upload {
                 ProgressView(upload).progressViewStyle(.linear)
@@ -336,7 +339,10 @@ struct FilePreview: View {
             }
         }.padding(20).frame(minWidth:570,idealWidth:760,minHeight:460,idealHeight:620)
         .interactiveDismissDisabled(saving)
-        .task { await load() }
+        .task {
+            if file.sensitive { loading = false }
+            else { await load() }
+        }
         .onDisappear { if let local { try? FileManager.default.removeItem(at:local.deletingLastPathComponent()) } }
     }
     @ViewBuilder func content(_ data: Data) -> some View {

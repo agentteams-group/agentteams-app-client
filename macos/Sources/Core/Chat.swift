@@ -73,7 +73,9 @@ extension ChatMessage {
         guard let match = body.firstMatch(of:#/\]\((#workbench/tasks/[^)\s]+)\)/#) else { return nil }
         return CollaborationLink(String(match.1))
     }
+    var taskArtifact:Object? { content["org.agentteams.task_artifact"]?.object }
     var media: WorkFile? {
+        guard taskArtifact?["sensitive"] != .bool(true) else { return nil }
         let uri = content.text("url")
         guard Portrait.media(uri) != nil else { return nil }
         let name = content["filename"]?.string ?? body

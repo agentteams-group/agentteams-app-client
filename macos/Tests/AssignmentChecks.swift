@@ -13,6 +13,27 @@ import ATCore
     another["room_id"] = .string("!other:s")
     another["source_room_id"] = .string("!other-source:s")
     store.tasks = [another,task.raw]
+    store.workers = [["matrixUserID":.string(sender)]]
+    let ref = String(repeating:"a",count:64)
+    func delivery(_ warning:Bool = false,team:String = "team",version:String? = nil) throws -> ChatMessage {
+        let file:Object = ["name":.string("报告/摘要.md"),"kind":.string("output"),"taskId":.string("node"),
+            "version":.string(version ?? ref),"artifactId":.string(ref),"team":.string(team),"sensitive":.bool(warning)]
+        var channel = ChatRoom(id:room)
+        channel.ingest([try sampleEvent("$file",1,["org.agentteams.task_artifact":.object(file),
+            "body":.string("报告/摘要.md"),"filename":.string("摘要.md"),"url":.string("mxc://s/file"),
+            "msgtype":.string(warning ? "m.notice" : "m.file")],from:sender)])
+        return channel.messages[0]
+    }
+    let normal = try delivery(), warning = try delivery(true)
+    let delivered = store.chatFile(normal,in:room)!
+    precondition(delivered.task?.id == task.id && delivered.path == "报告/摘要.md" && delivered.copyDirectory == "任务文件/")
+    precondition(store.chatFile(normal,in:source)?.task?.id == task.id)
+    precondition(store.chatFile(normal,in:"!unrelated:s")?.id == "mxc://s/file")
+    precondition(warning.media == nil && store.chatFile(warning,in:room)?.sensitive == true)
+    let unpinned = try delivery(true,version:"wrong"),foreignFile = try delivery(true,team:"sibling")
+    precondition(store.chatFile(unpinned,in:room) == nil && store.chatFile(foreignFile,in:room) == nil)
+    precondition(store.chatFile(warning,in:"!unrelated:s") == nil)
+    print("PASS · one task file for dual projection, pinned warning, wrong-team rejection and preserved Matrix fallback")
     func notice(from:String = "@coordinator:s",root:String = "parent",project:String = "p") throws -> ChatMessage {
         let control:Object = ["kind":.string("task_assigned"),"task_id":.string("node"),"main_task_id":.string(root),
                               "project_id":.string(project),"dispatch_mode":.string("automatic")]
