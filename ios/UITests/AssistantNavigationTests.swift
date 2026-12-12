@@ -122,6 +122,49 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testPinchTaskGraph() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_GRAPH_TASK"] != nil,
+                          "Requires a task with a dependency graph in the signed-in account.")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.buttons["工作台"].waitForExistence(timeout:12))
+        app.buttons["工作台"].tap()
+        let title = try XCTUnwrap(env["AT_IOS_GRAPH_TASK"])
+        let task = app.buttons.matching(NSPredicate(format:"label CONTAINS %@",title)).firstMatch
+        XCTAssertTrue(task.waitForExistence(timeout:10))
+        task.tap()
+        let tab = app.buttons["拓扑"]
+        XCTAssertTrue(tab.waitForExistence(timeout:8))
+        tab.tap()
+        let graph = app.scrollViews["task.topology"]
+        XCTAssertTrue(graph.waitForExistence(timeout:10))
+        let label = app.staticTexts["拓扑缩放比例"]
+        func percent() throws -> Int {
+            let value = try XCTUnwrap(label.value as? String)
+            return try XCTUnwrap(Int(value.replacingOccurrences(of:"%",with:"")))
+        }
+        let start = try percent()
+        capture("graphFit")
+        graph.pinch(withScale:1.6,velocity:1.2)
+        let enlarged = try percent()
+        XCTAssertGreaterThan(enlarged,start)
+        capture("graphPinch")
+        XCTAssertFalse(app.staticTexts["节点详情"].exists)
+        graph.pinch(withScale:0.65,velocity:-1.2)
+        XCTAssertLessThan(try percent(),enlarged)
+        capture("graphShrink")
+        XCTAssertFalse(app.staticTexts["节点详情"].exists)
+        app.buttons["适配"].tap()
+        XCTAssertEqual(try percent(),start)
+        XCTAssertTrue(app.staticTexts["节点列表"].exists)
+        graph.buttons.firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["节点详情"].waitForExistence(timeout:5))
+        capture("graphTap")
+    }
+
+    @MainActor
     func testInboxAcrossTabs() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_TEAM"] != nil,

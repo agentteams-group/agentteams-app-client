@@ -39,7 +39,7 @@
 |F33|状态看板|仅项目工作流，缺主任务接口|实测 1 进行中和 4 已完成，5 项节点数与详情一致，折叠分组与搜索恢复通过。项目筛选待验|
 |F34|项目视图|项目排序及恢复|已实现项目选择、反转顺序和筛选恢复，跨团队待验|
 |F35|任务概要|基础详情缺依赖、进度、交付|实测待验收更新为阻塞、缺少输入的执行说明及空产物，返工、失败场景待验|
-|F36|依赖拓扑|拓扑|实测五节点连线、放大、适配、选中、上游跳转和双文件。宽图与双指缩放待验|
+|F36|依赖拓扑|拓扑|实测五节点连线、放大、适配、选中、上游跳转和双文件。五节点双指缩放连续通过两次。16 个平行节点分层单测通过，真实宽图待验|
 |F37|事件和 Trace|事件与 Trace|主任务与五节点合并 29 条已核对。Trace 步骤及详情已接，实测 503 重试，成功响应阻塞|
 |F38|跨入口跳转|双向跳转|看板到节点、文件及来源原消息高亮通过，回到最新通过|
 |F39|全局产物|全局产物|任务归属及 HTML 格式筛选通过，按任务时间与名称排序、项目筛选已接，文件独立时间缺失|
@@ -279,3 +279,9 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - 本机团队助手收到一条真实摘要。iPhone 17 Pro 上在三个入口分别看到一条，团队行只有来源团队显示待处理。第一轮只显示助手名，补充正文摘要后重测。对照手机稿，账号和个人助手头像独立，团队为组合头像，摘要最多两行，原会话高亮定位。见 ios/build/current/live-inboxAssistants.png、live-inboxTeams.png、live-inboxTeamRooms.png、live-inboxBoard.png、live-digestTarget.png。
 - digestlive.xcresult 已定位提醒、回到最新并侧滑返回，末步按整段摘要查找按钮超过 XCTest 的 128 字符限制，整条用例失败。改用谓词后没有第二条新提醒，带 AT_IOS_DIGEST 的分支仍待复跑。另启用 AT_IOS_READ_DIGEST 跑 localDigestReceipt，以独立登录的初次同步确认同一助手最新提醒已被 m.fully_read 覆盖，未读数 0。再次运行 testInboxAcrossTabs 通过，耗时 14.085 秒，见 ios/build/inboxread.xcresult 和 read-inboxAssistants.png、read-inboxTeams.png、read-inboxBoard.png，三个入口均隐藏。未发送消息、审批或更改提醒配置。
 - Xcode 26.3、Swift 6.2.4、SDK 26.2，iOS 26.3.1 模拟器。scripts/check.sh 和签名构建通过，122 项常规测试通过，10 项按需联调默认跳过。双架构模拟器包已解压验签、比对二进制、安装启动，截图 avatars-inbox-final.png。SHA-256 为 c63aae97b8fbcf9f7a3f5a6e9800d4178a0acc6f82ffdc877f7d5a460adcfb77。
+
+### F36、F49 双指缩放和节点点击
+
+- iPhone 17 Pro 的真实 #1854 主任务。第一次双指缩小时打开了节点详情，导致无法点按适配，证据见 ios/build/pinch1.xcresult。图内缩放手势优先于节点的单指点击后，testPinchTaskGraph 在 pinch2.xcresult 和 pinch3.xcresult 连续通过，分别 14.047 秒和 14.905 秒。用例启用 TEST_RUNNER_AT_IOS_LIVE_UI=1 并设置 TEST_RUNNER_AT_IOS_GRAPH_TASK 为任务标题中的唯一片段。
+- 对照手机稿，五节点保持纵向分层，开发和测试并列，状态图例和缩放比例保留。首轮复测中 100% → 200% → 132%，双指缩放无详情弹出。适配恢复初始比例，单指点击打开含节点产物的详情。截图见 ios/build/current/live-graphFit.png、live-graphPinch.png、live-graphShrink.png、live-graphTap.png。16 个并行节点的汇合与排布顺序有单测，尚无同等宽度的真实图走查。
+- Xcode 26.3、Swift 6.2.4、Simulator SDK 26.2、iOS 26.3.1。scripts/check.sh 和签名构建通过，123 项常规测试通过，10 项按需联调默认跳过。模拟器包已解压验签、比对二进制、安装并启动，见 avatars-graph-final.png。SHA-256 为 08867e406b0c7641f9a76d1b44dcbc959caab7d8b1d88dcec3f89ec56e2fa7d5。

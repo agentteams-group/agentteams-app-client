@@ -57,6 +57,16 @@ struct WorkspaceTests {
         #expect(page.nextKey == "more")
     }
 
+    @Test func wideGraphKeepsParallelNodesInOrderAndJoinsAllBranches() {
+        func node(_ id: String, _ parents: [String]) -> TaskNode {
+            TaskNode(id:id,taskId:"exec-" + id,title:nil,assignedTo:nil,status:nil,spec:nil,dependsOn:parents)
+        }
+        let parallel = (0..<16).map { node("worker-\($0)",["exec-start"]) }
+        let nodes = [node("finish",parallel.map(\.taskId))] + parallel + [node("start",[])]
+        let layers = TaskNode.layers(nodes).map { $0.map(\.id) }
+        #expect(layers == [["start"],parallel.map(\.id),["finish"]])
+    }
+
     @Test func graphUsesExecutionIDAndHandlesUnavailableDependency() throws {
         let nodes = try JSONDecoder().decode([TaskNode].self, from: Data(#"[{"id":"dev","taskId":"e2","dependsOn":["e1"]},{"id":"plan","taskId":"e1"},{"id":"test","taskId":"e3","dependsOn":["e2","outside"]}]"#.utf8))
         #expect(TaskNode.layers(nodes).map { $0.map(\.taskId) } == [["e1"],["e2"],["e3"]])

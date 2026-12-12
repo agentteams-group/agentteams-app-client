@@ -286,7 +286,8 @@ struct TaskDetailView: View {
                        height:diagramSize.height > 0 ? diagramSize.height * zoom : nil,alignment:.topLeading)
                 .frame(minWidth:viewport)
             }.onGeometryChange(for:CGFloat.self) { $0.size.width } action: { viewport = $0 }
-            .simultaneousGesture(MagnifyGesture()
+            .accessibilityIdentifier("task.topology")
+            .highPriorityGesture(MagnifyGesture()
                 .updating($pinch) { value, state, _ in state = value.magnification }
                 .onEnded { value in scale = min(2,max(min(0.6,fit),(scale ?? fit) * value.magnification)) })
             Text("节点列表").font(.bar)
