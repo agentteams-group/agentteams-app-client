@@ -36,12 +36,16 @@ class TaskGraphTest {
     @Test fun projectSelectionSurvivesSearchAndRestoreUntilTheProjectDisappears() {
         val red = BoardTask("red/p/id", "id", "p", "red", "任务乙", "交付", "completed", "qa", "!a:s", null)
         val blue = red.copy(id = "blue/p/id", teamId = "blue", title = "任务甲", roomId = "!b:s", runId = "run-blue-01234")
-        var state by mutableStateOf(AppState(tasks = listOf(red, blue), taskIndexComplete = true))
+        var state by mutableStateOf(AppState(tasks = listOf(red.copy(created = "2026-12-13T01:00:00Z"), blue), taskIndexComplete = true))
         var opened = ""
         val restore = StateRestorationTester(compose)
         restore.setContent { AppTheme { TaskBoardScreen(state) { opened = it } } }
         compose.onNodeWithText(blue.runId, substring = true).assertDoesNotExist()
         compose.onNodeWithText("按项目").performClick()
+        fun top(title: String) = compose.onNodeWithText(title).fetchSemanticsNode().boundsInRoot.top
+        check(top("任务乙") < top("任务甲"))
+        compose.onNodeWithText("最近活动").performClick()
+        check(top("任务甲") < top("任务乙"))
         compose.onNodeWithText("全部项目").performClick()
         compose.onAllNodesWithText("red · 交付").onLast().performClick()
         compose.onNodeWithText("任务甲").assertDoesNotExist()
@@ -49,6 +53,7 @@ class TaskGraphTest {
         compose.onNodeWithText("无筛选结果").assertIsDisplayed()
         compose.onNode(hasSetTextAction()).performTextClearance()
         restore.emulateSavedInstanceStateRestore()
+        compose.onNodeWithText("按名称").assertIsDisplayed()
         compose.onNodeWithText("任务甲").assertDoesNotExist()
         compose.onNodeWithText("任务乙").performClick()
         compose.runOnIdle {

@@ -37,7 +37,7 @@
 | F31 | 交付与审查卡 | 缺交付和审查卡 | 待验证 · #1853 最终报告与附件、两节点定位和返回已验。审查卡折叠、权限、勾选引用及版本更新有设备测试，缺真实 review.report |
 | F32 | 助手提醒 | 缺主动提醒配置 | 已验收 · 平台助手真实提醒跳转和清除。dev-team 同值保存后回读 180 分钟，过期 revision 返回 409。共享实例保持原开关和周期，未切换实际投递策略 |
 | F33 | 状态看板 | 有基础看板，缺搜索与完整状态 | 已验收 · 21 条任务归为 4 个主任务，含进度和负责人头像。Run ID d2bc264e、节点负责人及标题均能匹配主任务，项目 ID、跨团队同名和缺失父项有测试 |
-| F34 | 项目视图 | 缺项目视图和排序 | 待验证 · 可切换项目、排序、搜索和恢复选择。已用两团队的独立任务验证各自协作房间。跨团队同标识有契约与设备测试，本地暂无旧项目数据 |
+| F34 | 项目视图 | 缺项目视图和排序 | 已验收 · 真实项目同名同编号、任务同编号，按活动和名称排序、筛选、搜索、返回与选择恢复，分别进入对应团队的 Matrix 房间 |
 | F35 | 任务概要 | 有基础详情，缺节点与完整字段 | 已验收 · #185 成功、5/5、0:28:45，说明、依赖、下一步、交付和节点已验。实测待验收、阻塞、需修订、取消与成功附说明。通用失败分支尚无独立真实样本 |
 | F36 | 依赖拓扑 | 缺依赖图 | 已验收 · 实测适配、双指缩放、平移、图例、节点列表及上下游切换。#1853 汇合节点与五项依赖一一匹配，能打开节点下多个产物 |
 | F37 | 事件和 Trace | 缺时间线与 Trace | 已验收 · main-dev 时间线、节点及未配置提示通过。隔离 Controller 读取真实 QwenPaw、Collector 和 Langfuse 的 2 轮 40 步，失败与恢复、长输出和刷新通过。main-dev 的采集和查询配置仍有故障 |
@@ -487,3 +487,10 @@
 - trace-old-summary 复现两个同名条目无法区分。对照 Dashboard src/lib/task-tracing.ts 和 task-trace-panel.tsx 第 87–112 行，按起始时间排序，同一条链路内按步骤 ID 去重。摘要增加时间、步骤数、耗时、错误数和短 ID。展开显示完整 ID、步骤及参数。原生结果优先展示正文，保留原始输出与元数据，未采集时明示。测试先复现屏幕底部展开时错误原因不可见，再自动滚动显示详情。
 - trace-live-summary 至 trace-live-back 记录两轮实测。第一轮 711d12dc、失败步骤 c089bc74bc9b654c 读不到 result.txt，随后写入并读回。第二轮 63231902 读回 TEAM_TRACE_OK 与 SECOND_TURN_OK 两行。查看模型完整输出及原始数据到末尾、刷新保持展开、收起并返回看板。交付目录 tests/trace 含设备探针、采集摘要、查询摘要、测试日志和清理记录。临时 Controller、Matrix、模型代理、采集与存储容器、卷、网络已清理。已恢复 main-dev 成员头像画面。
 - traceFinal 的主包与隔离实测主包 SHA-256 均为 023e0776735def23b892b008675d7222c38670e879f0f28dca83779da6ad88d7。移除临时探针后构建、140 项 JVM、44 项设备测试通过，lint 0 错误 9 警告。
+
+## F34 跨团队同名项目和任务
+
+- 12 月 13 日 06:43–06:48，Android 15 API 35。共享 main-dev 没有可用于重名测试的旧式项目。在本地临时 Tuwunel 和 RustFS 1.0.4 上，通过 ea92bf80d 的 Controller 正式 HTTP 路由与 Matrix 鉴权创建数据。Kubernetes 资源使用内存测试客户端，未启动独立集群。使用 POST /api/v1/projects 和 /projects/shared-check/replan?team=… 分别创建 alpha、beta 两个名为「交付验收」的项目。通过 PUT /tasks/{id}/meta?team=… 携带 If-None-Match * 绑定三个独立 Matrix 房间，两个团队均有 same-id。无外部参与者。
+- 初次手动 GET workflow 未传 includeTasks，只有 pending 节点。按 project_handler.go 第 953、1224、1353–1365 行和 Android ApiClient.workflow 使用 team 及 includeTasks=true 后，tasks_detail 返回各自的 room_id 和 assigned。增加契约检查，请求必须区分 team 并按详情映射执行房间和状态。对照 Dashboard tasks-section.tsx 第 658–668 行，扩展设备回归，覆盖最近活动、名称排序和选择恢复。
+- 首轮两个详情页的归档查询同时报 503。task_room_archive.go 第 165–168 行需要 Matrix 管理会话，给临时 Controller 配置本轮首次注册账号后，重建数据重跑通过。L2 成员从工作台按项目、排序、切换、分别打开任务并核对房间 ID 和消息，返回时保留选择和排序。搜索「校验」仅剩一行。project-live-board 至 project-live-search 共 11 张。交付目录 tests/projects 含实测探针、两份工作流返回、房间对照、日志及清理记录。临时会话、容器和存储已清理。
+- projectFinal 移除探针后构建通过，140 项 JVM、44 项设备测试通过，lint 0 错误 9 警告。主包仍为 023e0776735def23b892b008675d7222c38670e879f0f28dca83779da6ad88d7。已切回 main-dev，复核助手、聊天和成员头像。
