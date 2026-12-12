@@ -1,0 +1,158 @@
+package org.agentteams.mobile
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.*
+import org.agentteams.mobile.core.*
+import java.time.Instant
+
+@Composable internal fun TaskGraph(rows: List<List<BoardTask>>, current: String, open: (String) -> Unit) {
+    val width = 142.dp
+    val height = 90.dp
+    val positions = rows.flatMapIndexed { y, row -> row.mapIndexed { x, task -> task.taskId to (x to y) } }.toMap()
+    val line = MaterialTheme.colorScheme.outline
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+        Box(Modifier.requiredSize(width * (rows.maxOfOrNull { it.size } ?: 1), height * rows.size)) {
+            Canvas(Modifier.matchParentSize()) {
+                val nodeWidth = width.toPx()
+                val lane = height.toPx()
+                val inset = 27.dp.toPx()
+                rows.flatten().forEach { task ->
+                    val (x, y) = positions.getValue(task.taskId)
+                    val end = Offset((x + .5f) * nodeWidth, (y + .5f) * lane - inset)
+                    (task.dependencies + listOfNotNull(task.parentTaskId)).distinct().forEach dependency@{ id ->
+                        val (fromX, fromY) = positions[id] ?: return@dependency
+                        if (fromY >= y) return@dependency
+                        val start = Offset((fromX + .5f) * nodeWidth, (fromY + .5f) * lane + inset)
+                        val mid = (start.y + end.y) / 2
+                        drawLine(line, start, Offset(start.x, mid), 1.dp.toPx())
+                        drawLine(line, Offset(start.x, mid), Offset(end.x, mid), 1.dp.toPx())
+                        drawLine(line, Offset(end.x, mid), end, 1.dp.toPx())
+                        val arrow = 4.dp.toPx()
+                        drawLine(line, end - Offset(arrow, arrow), end, 1.dp.toPx())
+                        drawLine(line, end + Offset(arrow, -arrow), end, 1.dp.toPx())
+                    }
+                }
+            }
+            rows.forEachIndexed { y, row ->
+                row.forEachIndexed { x, task ->
+                    val color = task.stage.color()
+                    OutlinedCard(onClick = { open(task.id) }, enabled = task.id != current,
+                        colors = CardDefaults.outlinedCardColors(containerColor = color.copy(alpha = .12f)),
+                        modifier = Modifier.offset(x = width * x + 6.dp, y = height * y + 18.dp).size(width - 12.dp, 54.dp)) {
+                        Column(Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
+                            Text(task.title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(task.stage.label, color = color, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable internal fun TaskTracePanel(task: BoardTask, model: AppViewModel) {
+    var data by remember(task.id) { mutableStateOf<TaskTraceBundle?>(null) }
+    var error by remember(task.id) { mutableStateOf<String?>(null) }
+    var generation by remember(task.id) { mutableIntStateOf(0) }
+    var loading by remember(task.id) { mutableStateOf(true) }
+    LaunchedEffect(task.id, generation) {
+        loading = true; error = null
+        try { data = model.taskTraces(task) }
+        catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            error = if (failure is ApiException && failure.status == 503 &&
+                failure.message.orEmpty().contains("configure observability")) "当前部署尚未配置 Trace 采集。" else failure.localizedMessage
+        }
+        finally { loading = false }
+    }
+    data?.let { bundle ->
+        if (bundle.traces.isEmpty()) Text("暂无已采集的执行链路")
+        else {
+            val spans = bundle.traces.flatMap { it.observations }
+            val models = spans.filter { it.text("type") == "GENERATION" }
+            val tools = spans.count { it.text("type") == "TOOL" || it.obj("metadata")?.text("gen_ai.operation.name") == "execute_tool" }
+            val tokens = models.mapNotNull(::tokenCount)
+            Text("${bundle.traces.size} 条 Trace · ${models.size} 次模型 · $tools 次工具")
+            Text(if (tokens.isEmpty()) "Token 未上报" else "${tokens.sum()} Token", style = MaterialTheme.typography.bodySmall)
+            bundle.traces.forEach { trace ->
+                key(trace.trace.text("id") ?: trace.trace) {
+                    var expanded by remember { mutableStateOf(false) }
+                    TextButton(onClick = { expanded = !expanded }) {
+                        Text((if (expanded) "▾ " else "▸ ") + (trace.trace.text("name") ?: trace.task_id ?: "执行链路"))
+                    }
+                    if (expanded) {
+                        val observations = trace.observations.sortedBy { time(it.text("startTime")) }
+                        val start = observations.minOfOrNull { time(it.text("startTime")) } ?: 0
+                        val end = observations.maxOfOrNull { maxOf(time(it.text("startTime")), time(it.text("endTime"))) } ?: start
+                        observations.forEach { observation ->
+                            key(observation.text("id") ?: observation) { TraceSpan(observation, start, maxOf(1, end - start)) }
+                        }
+                    }
+                }
+            }
+        }
+        if (!bundle.retrieval_complete) Text("部分链路尚未采集完整")
+        bundle.gaps.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+    }
+    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+    error?.let { ErrorBanner(it) }
+    TextButton(onClick = { generation++ }, enabled = !loading) { Text(if (error == null) "刷新 Trace" else "重试") }
+}
+
+@Composable private fun TraceSpan(span: JsonObject, start: Long, duration: Long) {
+    var expanded by remember { mutableStateOf(false) }
+    val type = span.text("type") ?: "SPAN"
+    val failed = span.text("level") == "ERROR" || span.obj("metadata")?.text("agentteams.outcome") == "error"
+    val color = when {
+        failed -> MaterialTheme.colorScheme.error
+        type == "GENERATION" -> Color(0xFF2979C0)
+        type == "TOOL" -> Color(0xFF16806E)
+        else -> MaterialTheme.colorScheme.outline
+    }
+    val startAt = time(span.text("startTime"))
+    val elapsed = span.text("endTime")?.let { maxOf(0, time(it) - startAt) }
+    val label = listOfNotNull(span.text("model") ?: type, elapsed?.let { "${it} ms" } ?: "未结束",
+        tokenCount(span)?.let { "$it Token" }, "失败".takeIf { failed }).joinToString(" · ")
+    OutlinedCard(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(span.text("name") ?: type, style = MaterialTheme.typography.labelLarge)
+            Text(label, color = color, style = MaterialTheme.typography.bodySmall)
+            Canvas(Modifier.fillMaxWidth().height(5.dp)) {
+                val left = ((startAt - start).toFloat() / duration).coerceIn(0f, 1f) * size.width
+                val length = ((elapsed ?: 0).toFloat() / duration * size.width).coerceAtLeast(2.dp.toPx())
+                drawLine(color.copy(alpha = .16f), Offset(0f, center.y), Offset(size.width, center.y), size.height)
+                drawLine(color, Offset(left, center.y), Offset(minOf(size.width, left + length), center.y), size.height)
+            }
+            if (expanded) {
+                span.text("statusMessage")?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                listOf("input", "output", "metadata").forEach { key ->
+                    span[key]?.takeUnless { it == JsonNull }?.let { value ->
+                        Text(key, style = MaterialTheme.typography.labelLarge)
+                        Text((span.text(key) ?: value.toString()).take(32768), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun time(value: String?): Long = value?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() } ?: 0
+private fun tokenCount(span: JsonObject): Long? {
+    val usage = span.obj("usageDetails") ?: span.obj("usage") ?: return null
+    fun count(key: String) = (usage[key] as? JsonPrimitive)?.longOrNull
+    val input = count("input")
+    val output = count("output")
+    return count("total") ?: if (input == null && output == null) null else (input ?: 0) + (output ?: 0)
+}

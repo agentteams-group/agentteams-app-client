@@ -1,0 +1,50 @@
+package org.agentteams.mobile.core
+
+import kotlinx.serialization.json.*
+import org.junit.Test
+import kotlin.test.*
+
+class TimelineTest {
+    private val root = MatrixEvent("m.room.message", buildJsonObject {
+        put("body", "收到")
+        putJsonObject("m.relates_to") { putJsonObject("m.in_reply_to") { put("event_id", "parent") } }
+    }, "root", "@bot:a", 10)
+
+    private fun edit(time: Long, live: Boolean) = root.copy(event_id = "edit$time", origin_server_ts = time, content = buildJsonObject {
+        put("body", "* fallback")
+        putJsonObject("m.relates_to") { put("rel_type", "m.replace"); put("event_id", root.event_id) }
+        putJsonObject("m.new_content") {
+            put("body", "回答$time")
+            if (live) put("m.streaming", true)
+        }
+    })
+
+    @Test fun lateEditsKeepOriginalIdentityAndLatestReceipt() {
+        val live = edit(20, true)
+        val final = edit(30, false)
+        val room = ChatRoom("r").ingest(listOf(live, root))
+        assertTrue(room.messages.single().streaming)
+        val updated = room.ingest(listOf(final, live, edit(40, true).copy(sender = "@bot:b")))
+        with(updated.messages.single()) {
+            assertEquals("root", id)
+            assertEquals("parent", replyId)
+            assertEquals("edit30", revisionId)
+            assertEquals("回答30", body)
+            assertFalse(streaming)
+        }
+        val redaction = MatrixEvent("m.room.redaction", event_id = "red", redacts = "edit30")
+        assertEquals("回答20", updated.ingest(listOf(redaction)).messages.single().body)
+    }
+
+    @Test fun receiptAndHistoryDoNotOverwriteCurrentMembership() {
+        val receipt = MatrixEvent("m.receipt", buildJsonObject {
+            putJsonObject("root") { putJsonObject("m.read") { putJsonObject("@me:b") {} } }
+        })
+        val room = ChatRoom("r", members = mapOf("@me:a" to "Alice"), previousBatch = "a")
+        val page = MessagePage(listOf(root, MatrixEvent("m.room.member", state_key = "@me:a")), "b")
+        val loaded = room.withHistory("a", page).ingest(listOf(receipt))
+        assertEquals(room.members, loaded.members)
+        assertEquals("root", loaded.receipts["@me:b"])
+        assertEquals(loaded, loaded.withHistory("a", MessagePage(emptyList())))
+    }
+}

@@ -27,9 +27,15 @@ class ApiClient {
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).callTimeout(60, TimeUnit.SECONDS).build()
 
     suspend fun request(server: ServerAddress, path: List<String>, token: String? = null,
-                        method: String = "GET", query: Map<String, String> = emptyMap(), body: JsonObject? = null): String = withContext(Dispatchers.IO) {
+                        method: String = "GET", query: Map<String, String> = emptyMap(), body: JsonObject? = null): String {
         val content = body?.toString()?.toRequestBody("application/json; charset=utf-8".toMediaType())
-        val request = Request.Builder().url(server.url(path, query)).header("Accept", "application/json")
+        val response = transfer(server, path, token, method, query, content)
+        return if (response.bytes.isEmpty()) "{}" else response.bytes.toString(Charsets.UTF_8)
+    }
+
+    internal suspend fun transfer(server: ServerAddress, path: List<String>, token: String?, method: String = "GET",
+        query: Map<String, String> = emptyMap(), content: RequestBody? = null, file: Boolean = false): FilePayload = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url(server.url(path, query)).header("Accept", if (file) "*/*" else "application/json")
             .apply { if (token != null) header("Authorization", "Bearer $token") }.method(method, content).build()
         val response = suspendCancellableCoroutine { continuation ->
             val call = client.newCall(request)
@@ -44,12 +50,14 @@ class ApiClient {
             })
         }
         response.use {
-            val raw = it.body?.string() ?: "{}"
             if (!it.isSuccessful) {
+                val raw = it.peekBody(8192).string()
                 val error = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
                 throw ApiException(it.code, error?.text("error") ?: error?.text("message") ?: it.message)
             }
-            raw
+            val source = it.body?.source()
+            if (file && source?.request(64L * 1024 * 1024 + 1) == true) throw ApiException(413, "文件超过 64 MB")
+            FilePayload(source?.readByteArray() ?: ByteArray(0), it.body?.contentType()?.toString() ?: "application/octet-stream")
         }
     }
 
@@ -71,8 +79,9 @@ class ApiClient {
         return session
     }
 
-    private suspend fun controller(s: AccountSession, path: List<String>, query: Map<String, String> = emptyMap()): String =
-        request(ServerAddress(s.controller), listOf("api", "v1") + path, s.accessToken, query = query)
+    internal suspend fun controller(s: AccountSession, path: List<String>, query: Map<String, String> = emptyMap(),
+        method: String = "GET", body: JsonObject? = null): String =
+        request(ServerAddress(s.controller), listOf("api", "v1") + path, s.accessToken, method, query, body)
     private suspend fun matrix(s: AccountSession, path: List<String>, method: String = "GET",
                                query: Map<String, String> = emptyMap(), body: JsonObject? = null): String =
         request(ServerAddress(s.matrix), listOf("_matrix", "client", "v3") + path, s.accessToken, method, query, body)
@@ -108,14 +117,18 @@ class ApiClient {
         })
     }
     suspend fun send(s: AccountSession, room: String, text: String, transactionId: String,
-                     mention: String? = null, extra: JsonObject = buildJsonObject {}): String {
+                     mention: String? = null, extra: JsonObject = buildJsonObject {}, messageType: String = "m.text"): String {
         val response = matrix(s, listOf("rooms", room, "send", "m.room.message", transactionId), "PUT", body = buildJsonObject {
             extra.forEach { (key, value) -> put(key, value) }
-            put("msgtype", "m.text"); put("body", text)
+            put("msgtype", messageType); put("body", text)
             mention?.let { putJsonObject("m.mentions") { putJsonArray("user_ids") { add(it) } } }
         })
         return (json.parseToJsonElement(response) as JsonObject).text("event_id") ?: throw IOException("服务响应缺少消息编号。")
     }
+    suspend fun redact(s: AccountSession, room: String, event: String, transactionId: String) {
+        matrix(s, listOf("rooms", room, "redact", event, transactionId), "PUT", body = buildJsonObject {})
+    }
+
     suspend fun markRead(s: AccountSession, room: String, event: String) {
         matrix(s, listOf("rooms", room, "read_markers"), "POST", body = buildJsonObject { put("m.fully_read", event); put("m.read", event) })
     }

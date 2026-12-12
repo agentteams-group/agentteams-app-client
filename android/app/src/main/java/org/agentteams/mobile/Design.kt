@@ -1,0 +1,116 @@
+package org.agentteams.mobile
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+private val lime = Color(0xffdaee7b)
+private val ink = Color(0xff22252a)
+private val compact = TextStyle(fontSize = 12.sp, lineHeight = 18.sp)
+private val caption = TextStyle(fontSize = 11.sp, lineHeight = 16.sp)
+private val label = compact.copy(fontWeight = FontWeight.Medium)
+private val title = TextStyle(fontSize = 19.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold)
+private val type = Typography(
+    headlineLarge = title, headlineMedium = title, headlineSmall = title, titleLarge = title,
+    titleMedium = label.copy(fontSize = 14.sp, lineHeight = 20.sp), titleSmall = label.copy(fontSize = 13.sp),
+    bodyLarge = compact, bodyMedium = compact, bodySmall = caption,
+    labelLarge = label, labelMedium = label, labelSmall = caption,
+)
+
+@Composable internal fun AppTheme(content: @Composable () -> Unit) {
+    val dark = isSystemInDarkTheme()
+    val canvas = if (dark) Color(0xff1b1d22) else Color(0xfff1f2f4)
+    val surface = if (dark) Color(0xff22252b) else Color.White
+    val text = if (dark) Color(0xffeeeff3) else ink
+    val selected = if (dark) Color(0xff2d3037) else Color(0xffeceef1)
+    val colors = (if (dark) darkColorScheme() else lightColorScheme()).copy(
+        background = surface, surface = surface, onSurface = text, onBackground = text,
+        primary = text, onPrimary = surface, primaryContainer = selected, onPrimaryContainer = text,
+        secondaryContainer = selected, onSecondaryContainer = text, surfaceContainer = canvas,
+        surfaceContainerLow = surface, surfaceContainerHigh = canvas, surfaceVariant = canvas,
+        outlineVariant = if (dark) Color(0xff34373e) else Color(0xffe5e7eb),
+        onSurfaceVariant = if (dark) Color(0xffa5aab4) else Color(0xff5e646d),
+        tertiary = if (dark) Color(0xff62e89a) else Color(0xff007833),
+    )
+    MaterialTheme(colorScheme = colors, typography = type, content = content)
+}
+
+@Composable internal fun Action(text: String, enabled: Boolean = true, primary: Boolean = false, danger: Boolean = false, click: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val bg = when {
+        !enabled -> colors.primaryContainer
+        primary -> if (pressed) Color(0xffcee36e) else lime
+        pressed -> colors.surfaceContainer
+        else -> colors.surface
+    }
+    val fg = when {
+        !enabled -> colors.onSurfaceVariant
+        danger -> colors.error
+        primary -> ink
+        else -> colors.onSurface
+    }
+    val shape = RoundedCornerShape(6.dp)
+    Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+        .clickable(interaction, null, enabled, role = Role.Button, onClick = click), contentAlignment = Alignment.Center) {
+        Box(Modifier.heightIn(min = 28.dp).background(bg, shape)
+            .then(if (!primary && !danger) Modifier.border(1.dp, colors.outlineVariant, shape) else Modifier)
+            .padding(horizontal = 8.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
+            Text(text, color = fg, style = if (primary) label else compact)
+        }
+    }
+}
+
+@Composable internal fun Tabs(names: List<String>, selected: Int, select: (Int) -> Unit) {
+    Row(Modifier.horizontalScroll(rememberScrollState())) {
+        names.forEachIndexed { index, name ->
+            Column(Modifier.clickable(role = Role.Tab) { select(index) }.widthIn(min = 48.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(Modifier.heightIn(min = 46.dp).padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
+                    Text(name, style = if (index == selected) label else compact,
+                        color = if (index == selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Spacer(Modifier.width(40.dp).height(2.dp).background(if (index == selected) lime else Color.Transparent))
+            }
+        }
+    }
+    HorizontalDivider()
+}
+
+@Composable internal fun Avatar(name: String, small: Boolean = false) {
+    Box(Modifier.size(if (small) 28.dp else 34.dp).clip(RoundedCornerShape(8.dp))
+        .background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
+        Text(if (name.startsWith("AgentTeams")) "AT" else name.removePrefix("@").take(1), style = label)
+    }
+}
+
+@Composable internal fun SummaryRow(name: String, summary: String, meta: String = "", unread: Int = 0, open: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = open).heightIn(min = 54.dp).padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(11.dp), verticalAlignment = Alignment.CenterVertically) {
+        Avatar(name)
+        Column(Modifier.weight(1f)) {
+            Text(name, style = label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(summary, style = caption, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Column(horizontalAlignment = Alignment.End) {
+            if (meta.isNotEmpty()) Text(meta, style = caption, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (unread > 0) Badge(containerColor = MaterialTheme.colorScheme.onSurface, contentColor = MaterialTheme.colorScheme.surface) { Text("$unread") }
+        }
+    }
+    HorizontalDivider()
+}

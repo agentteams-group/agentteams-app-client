@@ -1,0 +1,122 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
+package org.agentteams.mobile
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import org.agentteams.mobile.core.ChatRoom
+import org.agentteams.mobile.core.Team
+
+@Composable internal fun TeamRoomsScreen(state: AppState, model: AppViewModel) {
+    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    androidx.activity.compose.BackHandler(selected != null) { selected = null }
+    var query by rememberSaveable { mutableStateOf("") }
+    var archiveOpen by rememberSaveable { mutableStateOf(false) }
+    var archiveError by remember { mutableStateOf<String?>(null) }
+    var archiveBusy by remember { mutableStateOf(false) }
+    var topology by remember { mutableStateOf<Team?>(null) }
+    val scope = rememberCoroutineScope()
+    val archiveIds = state.archivedRooms.map { it.room_id }.toSet()
+    val assistantIds = (state.teams.map { it.leaderDMRoomID } + state.managers.map { it.roomID }).toSet()
+    val rooms = state.rooms.filter { it.id !in archiveIds && it.id !in assistantIds }
+    val byTeam = state.teams.associateWith { team ->
+        (state.tasks.filter { team.matches(it.teamId) }.flatMap { listOfNotNull(it.roomId, it.sourceRoomId) } + team.teamRoomID).toSet()
+    }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(query, { query = it }, label = { Text("搜索团队或房间") }, modifier = Modifier.weight(1f), singleLine = true)
+            IconButton(onClick = { archiveOpen = true }) { Icon(Icons.Default.Archive, "已归档房间") }
+        }
+        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 16.dp)) {
+            if (rooms.isEmpty() && state.loading) item { LinearProgressIndicator() }
+            byTeam.forEach { (team, ids) ->
+                val visible = rooms.filter { it.id in ids && (team.title.contains(query, true) || it.name.contains(query, true)) }
+                if (visible.isEmpty() || (selected != null && selected != team.name)) return@forEach
+                if (selected == null) {
+                    val recent = visible.first()
+                    val role = if (team.isAdmin(state.profile, state.session?.userId)) "管理员" else "成员"
+                    item(key = team.name) {
+                        SummaryRow(team.title, "$role · " + (recent.messages.lastOrNull()?.body ?: "暂无消息"),
+                            "${visible.size} 个房间", visible.sumOf { it.unread }) { selected = team.name; query = "" }
+                    }
+                } else {
+                    item {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            TextButton(onClick = { selected = null }) { Text("返回团队列表") }
+                            SectionTitle(team.title)
+                            TextButton(onClick = { topology = team }) { Text("成员与角色") }
+                        }
+                    }
+                    visible.groupBy { if (it.id == team.teamRoomID) "团队群聊" else "任务协作房间" }.forEach { (label, group) ->
+                        item { SectionTitle(label) }
+                        items(group, key = { it.id }) { room ->
+                            val title = state.tasks.firstOrNull { it.executionRoomId == room.id && team.matches(it.teamId) }?.title ?: room.name
+                            ConversationRow(title, room) { model.openRoom(room.id, title) }
+                        }
+                    }
+                }
+            }
+            if (selected == null && byTeam.isEmpty() && !state.loading) item { Text("暂无已加入的团队") }
+            if (state.matrix.invites.isNotEmpty()) item { SectionTitle("房间邀请") }
+            items(state.matrix.invites.entries.sortedBy { it.key }, key = { "invite:${it.key}" }) { (id, name) ->
+                ListItem(headlineContent = { Text(name) }, supportingContent = {
+                    Row {
+                        TextButton(onClick = { model.join(id) }, enabled = !state.busy) { Text("加入") }
+                        TextButton(onClick = { model.rejectInvite(id) }, enabled = !state.busy) { Text("拒绝") }
+                    }
+                })
+            }
+        }
+    }
+    topology?.let { team ->
+        AlertDialog(onDismissRequest = { topology = null }, title = { Text(team.title) }, text = {
+            Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                SectionTitle("团队拓扑")
+                team.admin?.let { Text("${it.name} · 管理员") }
+                if (team.leaderName.isNotEmpty()) Text("↳ ${team.leaderName} · Leader", Modifier.padding(start = 16.dp))
+                team.members.ifEmpty { team.workerMembers }.filter { it.name != team.leaderName }.forEach {
+                    Text("↳ ${it.name}", Modifier.padding(start = 32.dp))
+                }
+                SectionTitle("成员")
+                team.humanMembers.forEach { Text(it.name) }
+            }
+        }, confirmButton = { TextButton(onClick = { topology = null }) { Text("完成") } })
+    }
+    if (archiveOpen) ModalBottomSheet(onDismissRequest = { if (!archiveBusy) archiveOpen = false }) {
+        LazyColumn(contentPadding = PaddingValues(16.dp)) {
+            item { SectionTitle("已归档房间") }
+            if (state.archivedRooms.isEmpty() && archiveError == null) item { Text("暂无已归档房间") }
+            archiveError?.let { item { ErrorBanner(it) } }
+            items(state.archivedRooms, key = { it.room_id }) { room ->
+                ListItem(headlineContent = { Text(room.name ?: room.room_id) },
+                    modifier = Modifier.clickable(enabled = !archiveBusy) { archiveOpen = false; model.openRoom(room.room_id, room.name) },
+                    trailingContent = {
+                        if (room.can_archive) TextButton(enabled = !archiveBusy, onClick = {
+                            archiveBusy = true; archiveError = null
+                            scope.launch {
+                                try { model.setArchived(listOf(room.room_id), archived = false) }
+                                catch (failure: Exception) { if (failure is CancellationException) throw failure; archiveError = failure.localizedMessage }
+                                finally { archiveBusy = false }
+                            }
+                        }) { Text("恢复") }
+                    })
+            }
+        }
+    }
+}

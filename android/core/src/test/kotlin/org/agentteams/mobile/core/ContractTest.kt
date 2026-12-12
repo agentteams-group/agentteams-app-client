@@ -5,6 +5,28 @@ import org.junit.Test
 import kotlin.test.*
 
 class ContractTest {
+    @Test fun onlyControllerLevelOneCanManagePlatform() {
+        assertTrue(Profile("admin", 1).isPlatformAdmin)
+        assertFalse(Profile("team-member", 2).isPlatformAdmin)
+        assertFalse(Profile("worker-viewer", 3).isPlatformAdmin)
+    }
+
+    @Test fun taskTopologyPreservesParentDependenciesAndExecutionRoom() {
+        val workflow = json.decodeFromString<Workflow>("""{"project_id":"p","title":"项目","status":"active","team_id":"blue","nodes":[{"id":"child","name":"报告","status":"pending","parent_task_id":"main"}],"edges":[{"source":"review","target":"child"}],"tasks_detail":[{"task_id":"child","room_id":"room:!child:s","source_room_id":"!origin:s"}]}""")
+        val task = workflow.boardTasks.single()
+        assertEquals("main", task.parentTaskId)
+        assertEquals(listOf("review"), task.dependencies)
+        assertEquals("!child:s", task.executionRoomId)
+        assertEquals("!child:s", task.roomId)
+    }
+
+    @Test fun executionIgnoresOtherSendersAndOlderTerminalRuns() {
+        val room = sync("""{"next_batch":"1","rooms":{"join":{"!r:s":{"state":{"events":[{"type":"m.room.member","state_key":"@me:s","content":{"membership":"join"}},{"type":"m.room.member","state_key":"@bot:s","content":{"membership":"join"}}]},"timeline":{"events":[{"event_id":"a","sender":"@bot:s","type":"m.room.message","origin_server_ts":2,"content":{"com.agentteams.execution":{"run_id":"new","status":"running","capabilities":["stop","steer"]}}},{"event_id":"b","sender":"@bot:s","type":"m.room.message","origin_server_ts":3,"content":{"com.agentteams.execution":{"run_id":"old","status":"stopped","capabilities":["stop","steer"]}}},{"event_id":"c","sender":"@me:s","type":"m.room.message","origin_server_ts":4,"content":{"com.agentteams.execution":{"run_id":"new","status":"stopped","capabilities":["stop","steer"]}}}]}}}}}""").rooms.getValue("!r:s")
+        val execution = room.execution("@me:s", setOf("@bot:s"))
+        assertEquals("running", execution?.status)
+        assertEquals("new", execution?.control("steer")?.obj("com.agentteams.control")?.text("run_id"))
+    }
+
     @Test fun addressValidationAndEncoding() {
         listOf("file:///tmp/server", "https://user:secret@example.com", "https://example.com?token=secret", "https://example.com/#secret").forEach {
             assertFailsWith<IllegalArgumentException> { ServerAddress(it) }

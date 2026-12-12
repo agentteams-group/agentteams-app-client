@@ -1,0 +1,167 @@
+package org.agentteams.mobile.core
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.*
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.security.MessageDigest
+
+@Serializable data class Team(
+    val name: String, val teamName: String? = null, val admin: Member? = null,
+    val humanMembers: List<Member> = emptyList(), val members: List<Member> = emptyList(),
+    val workerMembers: List<Member> = emptyList(), val leaderName: String = "",
+    val teamRoomID: String = "", val leaderDMRoomID: String = "",
+) {
+    @Serializable data class Member(val name: String, val role: String? = null, val matrixUserID: String? = null, val matrixUserId: String? = null)
+    val title: String get() = teamName?.takeIf(String::isNotEmpty) ?: name
+    fun matches(teamId: String?) = teamId != null && (name == teamId || teamName == teamId)
+    fun isAdmin(profile: Profile?, userId: String?): Boolean {
+        val owner = admin ?: return false
+        val matrix = (owner.matrixUserId ?: owner.matrixUserID)?.takeIf(String::isNotEmpty)
+        return if (matrix != null && userId != null) matrix == userId else owner.name == profile?.name
+    }
+}
+
+@Serializable data class TeamList(val teams: List<Team> = emptyList())
+
+@Serializable data class TaskList(val tasks: List<Record> = emptyList(), val complete: Boolean = true) {
+    @Serializable data class Record(
+        val task_id: String, val title: String, val status: String, val assigned_to: String = "",
+        val project_id: String = "", val team_id: String = "", val main_task_id: String? = null,
+        val parent_task_id: String? = null, val task_kind: String? = null, val depends_on: List<String>? = null,
+        val room_id: String? = null, val source_room_id: String? = null, val spec: String? = null,
+    ) {
+        fun boardTask(project: Project?, previous: BoardTask?): BoardTask {
+            val room = matrixRoomId(room_id) ?: previous?.executionRoomId
+            val source = matrixRoomId(source_room_id) ?: previous?.sourceRoomId
+            val parent = listOfNotNull(main_task_id, parent_task_id).firstOrNull { it.isNotEmpty() && it != task_id }
+            return BoardTask("$team_id/$project_id/$task_id", task_id, project_id, team_id, title,
+                project?.title ?: project_id.ifEmpty { "独立任务" }, if (task_kind == null) previous?.status ?: status else status,
+                assigned_to.ifEmpty { previous?.assignee ?: "未分配" },
+                room ?: source, previous?.summary ?: spec, room, source, parent ?: previous?.parentTaskId,
+                depends_on ?: previous?.dependencies.orEmpty(), task_kind)
+        }
+    }
+}
+
+@Serializable data class TaskMetadata(
+    val status: String? = null, val spec: String? = null, val summary: String? = null,
+    val result_summary: String? = null, val history: List<Transition> = emptyList(), val room_id: String? = null,
+) {
+    @Serializable data class Transition(val ts: String? = null, val action: String? = null, val to: String? = null, val note: String? = null)
+    val executionRoomId: String? get() = matrixRoomId(room_id)
+}
+
+@Serializable data class TaskTraceBundle(
+    val traces: List<Trace> = emptyList(), val gaps: List<String> = emptyList(), val retrieval_complete: Boolean = true,
+) {
+    @Serializable data class Trace(val task_id: String? = null, val trace: JsonObject, val observations: List<JsonObject> = emptyList())
+}
+
+@Serializable data class ArchiveStatus(val archived: Boolean = false, val is_task_room: Boolean = false, val can_archive: Boolean = false)
+@Serializable data class ArchivedRoom(val room_id: String, val name: String? = null, val can_archive: Boolean = false, val room_meta: JsonObject? = null)
+@Serializable data class ArchivedRooms(val rooms: List<ArchivedRoom> = emptyList())
+@Serializable data class WorkspaceFile(val name: String, val type: String = "file", val size: Long? = null) {
+    val isDirectory: Boolean get() = type == "directory"
+}
+@Serializable data class WorkspaceFiles(val entries: List<WorkspaceFile> = emptyList())
+@Serializable data class TaskFile(val name: String, val artifactId: String? = null, val version: String? = null, val size: Long? = null)
+@Serializable data class TaskFiles(val files: List<TaskFile> = emptyList())
+data class FilePayload(val bytes: ByteArray, val mime: String)
+
+fun taskTopology(task: BoardTask, tasks: List<BoardTask>): List<List<BoardTask>> {
+    val scope = tasks.filter { it.teamId == task.teamId && it.projectId == task.projectId }
+    val parent = scope.firstOrNull { it.taskId == task.parentTaskId } ?: task
+    val included = mutableSetOf(parent.taskId)
+    do {
+        val size = included.size
+        scope.filter { it.parentTaskId in included }.forEach { included += it.taskId }
+    } while (included.size != size)
+    if (included.size == 1 && task.projectId.isNotEmpty() && task.kind != "main") {
+        included += scope.map { it.taskId }
+    }
+    val remaining = scope.filter { it.taskId in included }.toMutableList()
+    val placed = mutableSetOf<String>()
+    val rows = mutableListOf<List<BoardTask>>()
+    while (remaining.isNotEmpty()) {
+        val row = remaining.filter { item ->
+            (item.dependencies + listOfNotNull(item.parentTaskId)).all { it !in included || it in placed }
+        }.ifEmpty { remaining.toList() }
+        rows += row
+        placed += row.map { it.taskId }
+        remaining.removeAll(row)
+    }
+    return rows
+}
+
+fun safeFilename(filename: String): String {
+    val name = filename.replace('\\', '/').substringAfterLast('/').filterNot(Char::isISOControl)
+    return name.takeUnless { it.isEmpty() || it == "." || it == ".." }?.take(150) ?: "附件"
+}
+
+val ChatMessage.attachment: String? get() = content.text("url")?.takeIf {
+    it.startsWith("mxc://") && content.text("msgtype") in setOf("m.file", "m.image", "m.audio", "m.video")
+}
+
+suspend fun ApiClient.teams(s: AccountSession): List<Team> =
+    json.decodeFromString<TeamList>(controller(s, listOf("teams"))).teams
+suspend fun ApiClient.tasks(s: AccountSession): TaskList = json.decodeFromString(controller(s, listOf("tasks")))
+suspend fun ApiClient.taskMeta(s: AccountSession, task: BoardTask): TaskMetadata =
+    json.decodeFromString(controller(s, listOf("tasks", task.taskId, "meta"), task.scope))
+suspend fun ApiClient.taskTraces(s: AccountSession, task: BoardTask): TaskTraceBundle {
+    val main = task.kind == "main" || task.kind == "execution" || task.projectId.isEmpty()
+    val path = if (main) listOf("tasks", task.traceTaskId, "traces")
+        else listOf("projects", task.projectId, "tasks", task.taskId, "traces")
+    return json.decodeFromString(controller(s, path, if (main) task.scope else task.scope + ("related" to "true")))
+}
+suspend fun ApiClient.cancelTask(s: AccountSession, task: BoardTask, reason: String) {
+    val path = if (task.kind == "main") listOf("tasks", task.taskId, "cancel") else listOf("projects", task.projectId, "tasks", task.taskId, "cancel")
+    controller(s, path, task.scope, "POST", buildJsonObject { put("reason", reason) })
+}
+suspend fun ApiClient.archiveStatus(s: AccountSession, room: String): ArchiveStatus =
+    json.decodeFromString(controller(s, listOf("task-rooms", room, "archive")))
+suspend fun ApiClient.archivedRooms(s: AccountSession): List<ArchivedRoom> =
+    json.decodeFromString<ArchivedRooms>(controller(s, listOf("task-rooms", "archived"))).rooms
+suspend fun ApiClient.setArchived(s: AccountSession, room: String, archived: Boolean) {
+    controller(s, listOf("task-rooms", room, if (archived) "archive" else "unarchive"), method = "POST", body = buildJsonObject {})
+}
+suspend fun ApiClient.taskFiles(s: AccountSession, task: BoardTask): List<TaskFile> =
+    json.decodeFromString<TaskFiles>(controller(s, listOf("tasks", task.taskId, "files"), task.scope)).files
+suspend fun ApiClient.taskFile(s: AccountSession, task: BoardTask, file: TaskFile): FilePayload =
+    transfer(ServerAddress(s.controller), listOf("api", "v1", "tasks", task.taskId, "files"), s.accessToken,
+        query = task.scope + buildMap {
+            put("name", file.name)
+            file.artifactId?.let { put("artifactId", it) }
+            file.version?.let { put("version", it) }
+        }, file = true)
+suspend fun ApiClient.workspaceFiles(s: AccountSession, human: String, directory: List<String>): List<WorkspaceFile> =
+    json.decodeFromString<WorkspaceFiles>(controller(s, listOf("humans", human, "files") + directory,
+        if (directory.isEmpty()) emptyMap() else mapOf("list" to "1"))).entries
+suspend fun ApiClient.workspaceFile(s: AccountSession, human: String, path: List<String>): FilePayload =
+    transfer(ServerAddress(s.controller), listOf("api", "v1", "humans", human, "files") + path, s.accessToken, file = true)
+suspend fun ApiClient.attachment(s: AccountSession, mxc: String): FilePayload {
+    val parts = mxc.removePrefix("mxc://").split('/')
+    require(mxc.startsWith("mxc://") && parts.size == 2 && parts.none { it.isEmpty() || it == "." || it == ".." }) { "附件地址无效" }
+    return transfer(ServerAddress(s.matrix), listOf("_matrix", "client", "v1", "media", "download") + parts, s.accessToken, file = true)
+}
+suspend fun ApiClient.saveAttachment(s: AccountSession, human: String, message: ChatMessage) {
+    val file = attachment(s, message.attachment ?: throw IOException("附件地址无效"))
+    val id = MessageDigest.getInstance("SHA-256").digest(message.id.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
+    val path = listOf("api", "v1", "humans", human, "files", "聊天附件", "$id-${safeFilename(message.body)}")
+    transfer(ServerAddress(s.controller), path, s.accessToken, "PUT", content = file.bytes.toRequestBody(file.mime.toMediaTypeOrNull()))
+}
+suspend fun ApiClient.sendFile(s: AccountSession, room: String, filename: String, file: FilePayload, transactionId: String, mention: String?) {
+    require(file.bytes.size <= 64 * 1024 * 1024) { "文件超过 64 MB" }
+    val name = safeFilename(filename)
+    val response = transfer(ServerAddress(s.matrix), listOf("_matrix", "media", "v3", "upload"), s.accessToken,
+        "POST", mapOf("filename" to name), file.bytes.toRequestBody(file.mime.toMediaTypeOrNull()))
+    val uri = (json.parseToJsonElement(response.bytes.toString(Charsets.UTF_8)) as? JsonObject)?.text("content_uri")
+        ?.takeIf { it.startsWith("mxc://") } ?: throw IOException("上传响应缺少附件地址")
+    val extra = buildJsonObject {
+        put("url", uri); put("filename", name)
+        putJsonObject("info") { put("size", file.bytes.size); put("mimetype", file.mime) }
+    }
+    send(s, room, name, transactionId, mention, extra, if (file.mime.startsWith("image/")) "m.image" else "m.file")
+}

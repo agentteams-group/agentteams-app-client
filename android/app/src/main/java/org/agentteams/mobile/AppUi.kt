@@ -8,13 +8,16 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -24,22 +27,33 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import org.agentteams.mobile.core.*
 
-private val green = Color(0xFF298C57)
 
 @Composable fun AppRoot(model: AppViewModel) {
     val state by model.state.collectAsStateWithLifecycle()
     val owner = LocalLifecycleOwner.current
     LaunchedEffect(model, owner) { owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { model.runForeground() } }
-    val colors = if (isSystemInDarkTheme()) darkColorScheme(primary = Color(0xFF8DD7AB), primaryContainer = Color(0xFF164B2F), secondaryContainer = Color(0xFF164B2F))
-        else lightColorScheme(primary = green, primaryContainer = Color(0xFFDFF3E7), secondaryContainer = Color(0xFFDFF3E7))
-    MaterialTheme(colorScheme = colors) {
+    AppTheme {
         Surface(Modifier.fillMaxSize()) {
             when {
                 state.loadingSession -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 state.session == null -> LoginScreen(state.busy, model::login)
-                state.selectedRoom != null -> ChatScreen(state, model, state.selectedRoom!!)
-                state.selectedTask != null -> TaskDetailScreen(state.tasks.firstOrNull { it.id == state.selectedTask }, model)
-                else -> Dashboard(state, model)
+                else -> key(state.session?.id) {
+                    val holder = rememberSaveableStateHolder()
+                    val room = state.selectedRoom
+                    val taskId = state.selectedTask
+                    val route = when {
+                        room != null -> "room:${room.id}"
+                        taskId != null -> "task:$taskId"
+                        else -> "home"
+                    }
+                    holder.SaveableStateProvider(route) {
+                        when {
+                            room != null -> ChatScreen(state, model, room)
+                            taskId != null -> TaskDetailScreen(state.tasks.firstOrNull { it.id == taskId }, state, model)
+                            else -> Dashboard(state, model)
+                        }
+                    }
+                }
             }
             state.error?.let { error ->
                 AlertDialog(onDismissRequest = model::dismissError, title = { Text("操作未完成") }, text = { Text(error) },
@@ -59,21 +73,22 @@ private val green = Color(0xFF298C57)
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Spacer(Modifier.height(16.dp))
-        Icon(Icons.Default.Forum, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(46.dp))
-        Text("AgentTeams Mobile", style = MaterialTheme.typography.titleLarge)
-        Text("和你的 Agent 团队\n一起推进工作", style = MaterialTheme.typography.headlineLarge)
-        Text("登录 AT，继续对话、跟进任务、参与协作。", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        OutlinedTextField(matrix, { matrix = it }, label = { Text("Matrix 地址") }, placeholder = { Text("https://matrix.example.com") },
+        Text("AgentTeams", style = MaterialTheme.typography.titleLarge)
+        Text("连接已有工作区", style = MaterialTheme.typography.titleMedium)
+        val matrixInvalid = matrix.isNotEmpty() && runCatching { ServerAddress(matrix) }.isFailure
+        val controllerInvalid = controller.isNotEmpty() && runCatching { ServerAddress(controller) }.isFailure
+        OutlinedTextField(matrix, isError = matrixInvalid, onValueChange = { matrix = it }, label = { Text("Matrix 地址") }, placeholder = { Text("https://matrix.example.com") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(controller, { controller = it }, label = { Text("Controller 地址") }, placeholder = { Text("https://at.example.com") },
+        if (matrixInvalid) ErrorBanner("请填写有效的 Matrix 服务地址")
+        OutlinedTextField(controller, isError = controllerInvalid, onValueChange = { controller = it }, label = { Text("Controller 地址") }, placeholder = { Text("https://at.example.com") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
+        if (controllerInvalid) ErrorBanner("请填写有效的 Controller 服务地址")
         OutlinedTextField(username, { username = it }, label = { Text("用户名或 Matrix ID") },
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(password, { password = it }, label = { Text("密码") }, visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), singleLine = true, modifier = Modifier.fillMaxWidth())
-        Button(onClick = { login(matrix, controller, username, password) { password = "" } }, enabled = valid && !busy,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
-            if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text("登录")
+        Action(if (busy) "连接中…" else "登录", valid && !busy && !matrixInvalid && !controllerInvalid, primary = true) {
+            login(matrix, controller, username, password) { password = "" }
         }
         Text("填写设备能访问的服务地址，沿用现有 AT 账号。真机的 localhost 指向手机自身；Android 模拟器可用 10.0.2.2 访问开发电脑。",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -81,30 +96,57 @@ private val green = Color(0xFF298C57)
 }
 
 @Composable private fun Dashboard(state: AppState, model: AppViewModel) {
-    var tab by rememberSaveable(state.session?.id) { mutableIntStateOf(0) }
+    val tab = state.selectedTab
     var account by remember { mutableStateOf(false) }
-    val titles = listOf("工作台", "我的助手", "任务看板", "协作房间")
-    val icons = listOf(Icons.Default.Dashboard, Icons.Default.AutoAwesome, Icons.Default.ViewKanban, Icons.Default.Forum)
-    Scaffold(topBar = {
-        TopAppBar(title = { Text(titles[tab]) }, actions = {
+    var work by rememberSaveable { mutableIntStateOf(0) }
+    var pending by rememberSaveable { mutableStateOf(false) }
+    val pages = rememberSaveableStateHolder()
+    val titles = listOf("助手", "我的团队", "工作台")
+    val icons = listOf(Icons.Outlined.ChatBubbleOutline, Icons.Outlined.People, Icons.Outlined.WorkOutline)
+    BackHandler(pending) { pending = false }
+    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (pending) IconButton(onClick = { pending = false }) { Icon(Icons.Default.Close, "返回") }
+            Text(if (pending) "待我处理" else titles[tab], Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            if (!pending && tab != 2) {
+                val count = state.questions.size + state.approvals.size + state.attention.size + state.matrix.invites.size + state.rooms.sumOf { it.highlights }
+                IconButton(onClick = { pending = true }) {
+                    BadgedBox(badge = { if (count > 0) Badge { Text("$count") } }) { Icon(Icons.Outlined.Notifications, "待我处理") }
+                }
+            }
             IconButton(onClick = model::refresh, enabled = !state.loading) { Icon(Icons.Default.Refresh, "刷新") }
-            IconButton(onClick = { account = true }) { Icon(Icons.Default.AccountCircle, "账号与连接") }
-        })
-    }, bottomBar = {
-        NavigationBar { titles.forEachIndexed { index, title ->
-            NavigationBarItem(selected = tab == index, onClick = { tab = index }, icon = { Icon(icons[index], null) }, label = { Text(title) })
-        } }
-    }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            state.syncError?.let { ErrorBanner("会话同步：$it") }
-            ResourceErrors(state.resourceErrors)
-            if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-            Box(Modifier.weight(1f)) {
-                when (tab) {
-                    0 -> WorkbenchScreen(state, model)
-                    1 -> AssistantsScreen(state, model)
+            IconButton(onClick = { account = true }) { Icon(Icons.Outlined.AccountCircle, "账号与连接") }
+        }
+        state.syncError?.let { ErrorBanner("会话同步：$it") }
+        ResourceErrors(state.resourceErrors)
+        if (!pending && tab == 2) Tabs(listOf("任务看板", "产物", "我的文件"), work) { work = it }
+        Box(Modifier.weight(1f)) {
+            val page = if (pending) -1 else if (tab == 2) tab + work else tab
+            pages.SaveableStateProvider(page) {
+                when (page) {
+                    -1 -> WorkbenchScreen(state, model)
+                    0 -> AssistantsScreen(state, model)
+                    1 -> TeamRoomsScreen(state, model)
                     2 -> TaskBoardScreen(state, model)
-                    3 -> RoomsScreen(state, model)
+                    3 -> LazyColumn(contentPadding = PaddingValues(16.dp)) {
+                        items(state.tasks, key = { it.id }) { task ->
+                            SummaryRow(task.title, task.projectTitle, "查看产物") { model.openTask(task.id) }
+                        }
+                    }
+                    4 -> WorkspaceFilesScreen(model)
+                }
+            }
+        }
+        if (!pending) {
+            HorizontalDivider()
+            Row(Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
+                titles.forEachIndexed { index, title ->
+                    Column(Modifier.weight(1f).background(if (tab == index) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+                        .clickable { model.selectTab(index) }.heightIn(min = 51.dp).padding(5.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        Icon(icons[index], null, Modifier.size(20.dp))
+                        Text(title, style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
         }
@@ -138,15 +180,17 @@ private val green = Color(0xFF298C57)
     val mentions = state.rooms.filter { it.highlights > 0 }
     val approvals = state.approvals
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item {
-            Text("你好，${state.profile?.name.orEmpty()}", style = MaterialTheme.typography.headlineSmall)
-            Text("需要你参与的工作，都在这里。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        item { SectionTitle("待处理干预 · ${state.questions.size}") }
+        if (state.questions.isEmpty()) item { EmptyRow("没有等待你答复的提问") }
+        items(state.questions, key = { "question:${it.id}" }) { question ->
+            ListItem(headlineContent = { Text(question.questions.joinToString("\n") { it.text }) },
+                leadingContent = { Icon(Icons.AutoMirrored.Filled.HelpOutline, null) },
+                modifier = Modifier.clickable { model.openRoom(question.roomId, eventId = question.eventId) })
         }
-        state.managers.firstOrNull()?.let { manager -> item { Button(onClick = { model.openAssistant(manager) }, enabled = !state.busy) { Icon(Icons.Default.AutoAwesome, null); Spacer(Modifier.width(8.dp)); Text("与 Manager 对话") } } }
         item { SectionTitle("待处理事项 · ${state.attention.size}") }
         if (state.attention.isEmpty()) item { EmptyRow("没有等待你答复的任务") }
         items(state.attention, key = { it.id }) { work ->
-            OutlinedCard(onClick = { model.openRoom(work.item.room_id, work.item.task_title) }, enabled = work.item.room_id.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
+            OutlinedCard(onClick = { model.openRoom(work.item.room_id, work.item.task_title, work.item.event_id.ifEmpty { null }) }, enabled = work.item.room_id.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(work.item.question)
                     Text("${work.project.title} · ${work.item.task_title}", style = MaterialTheme.typography.bodySmall)
@@ -157,7 +201,7 @@ private val green = Color(0xFF298C57)
         item { SectionTitle("待审批 · ${approvals.size}") }
         if (approvals.isEmpty()) item { EmptyRow("没有待处理的工具审批") }
         items(approvals, key = { it.id }) { approval ->
-            OutlinedCard(onClick = { model.openRoom(approval.roomId) }, modifier = Modifier.fillMaxWidth()) {
+            OutlinedCard(onClick = { model.openRoom(approval.roomId, eventId = approval.eventId) }, modifier = Modifier.fillMaxWidth()) {
                 ListItem(headlineContent = { Text(approval.tool) }, leadingContent = { Icon(Icons.Default.PanTool, null) }, supportingContent = { Text("进入房间查看并处理") })
             }
         }
@@ -184,37 +228,23 @@ private val green = Color(0xFF298C57)
 }
 
 @Composable private fun AssistantsScreen(state: AppState, model: AppViewModel) {
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { SectionTitle("Manager") }
-        if (state.managers.isEmpty()) item { EmptyRow("没有可访问的 Manager") }
-        items(state.managers, key = { it.id }) { AssistantCard(it, state.busy) { model.openAssistant(it) } }
-        item { SectionTitle("我的助手") }
-        if (state.workers.isEmpty()) item { EmptyRow("还没有可用助手，可通过 Manager 创建。") }
-        items(state.workers, key = { it.id }) { AssistantCard(it, state.busy) { model.openAssistant(it) } }
-    }
-}
-
-@Composable private fun AssistantCard(assistant: Assistant, busy: Boolean, open: () -> Unit) {
-    OutlinedCard(onClick = open, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-        ListItem(headlineContent = { Text(assistant.name) }, leadingContent = { Icon(Icons.Default.AutoAwesome, null, tint = MaterialTheme.colorScheme.primary) },
-            supportingContent = { Text(listOf(assistant.runtime, assistant.phase).filter { it.isNotEmpty() }.joinToString(" · ")) }, trailingContent = { Icon(Icons.Default.ChevronRight, null) })
-    }
-}
-
-@Composable private fun RoomsScreen(state: AppState, model: AppViewModel) {
-    var query by rememberSaveable { mutableStateOf("") }
-    Column(Modifier.fillMaxSize()) {
-        OutlinedTextField(query, { query = it }, label = { Text("搜索房间") }, leadingIcon = { Icon(Icons.Default.Search, null) }, modifier = Modifier.fillMaxWidth().padding(16.dp), singleLine = true)
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 16.dp)) {
-            if (state.rooms.isEmpty()) item { EmptyRow("还没有协作房间。从助手开始对话，或在工作台接受邀请。") }
-            items(state.rooms.filter { query.isEmpty() || it.name.contains(query, ignoreCase = true) }, key = { it.id }) { room ->
-                ListItem(headlineContent = { Text(room.name, maxLines = 1) },
-                    supportingContent = { Text(if (room.encrypted) "加密房间" else room.messages.lastOrNull()?.body ?: "还没有消息", maxLines = 2) },
-                    leadingContent = { Icon(if (room.encrypted) Icons.Default.Lock else Icons.Default.Forum, null) },
-                    trailingContent = { if (room.unread > 0) Badge { Text("${room.unread}") } }, modifier = Modifier.clickable { model.openRoom(room.id) })
+    val rooms = state.assistantRooms
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp)) {
+        if (rooms.isEmpty()) item { EmptyRow(if (state.loading || state.matrix.nextBatch == null) "正在同步会话…" else "暂无可访问的助手。团队群聊可从我的团队进入。") }
+        rooms.groupBy { dest -> if (state.teams.any { it.leaderDMRoomID == dest.id }) "团队助手" else "平台助手" }
+            .forEach { (section, conversations) ->
+                item { SectionTitle(section) }
+                items(conversations, key = { it.id }) { destination ->
+                    ConversationRow(destination.name, state.matrix.rooms.getValue(destination.id)) { model.openConversation(destination) }
+                }
             }
-        }
     }
+}
+
+@Composable internal fun ConversationRow(name: String, room: ChatRoom, open: () -> Unit) {
+    val latest = room.messages.lastOrNull { it.body.isNotBlank() && it.content.obj("com.agentteams.execution") == null }
+    val time = latest?.let { java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(it.timestamp)) }
+    SummaryRow(name, if (room.encrypted) "加密房间" else latest?.body ?: "还没有消息", time.orEmpty(), room.unread, open)
 }
 
 @Composable fun SectionTitle(title: String) { Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp)) }

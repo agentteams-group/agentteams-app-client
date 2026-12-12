@@ -37,7 +37,9 @@ class ServerAddress(raw: String) {
     val id: String = UUID.randomUUID().toString(),
 )
 @Serializable data class LoginResponse(val access_token: String, val user_id: String)
-@Serializable data class Profile(val name: String, val permissionLevel: Int)
+@Serializable data class Profile(val name: String, val permissionLevel: Int) {
+    val isPlatformAdmin: Boolean get() = permissionLevel == 1
+}
 @Serializable data class Assistant(
     val name: String,
     val phase: String = "",
@@ -55,14 +57,18 @@ class ServerAddress(raw: String) {
 }
 
 enum class TaskStage(val label: String) {
-    PENDING("待开始"), ACTIVE("进行中"), REVIEW("待验收"), COMPLETED("已完成"), BLOCKED("受阻"), CANCELLED("已取消"), UNKNOWN("未知状态");
+    PENDING("待办"), ASSIGNED("已派发"), ACTIVE("进行中"), REVIEW("待验收"), REVISION("需修订"),
+    COMPLETED("已完成"), BLOCKED("阻塞"), FAILED("失败"), CANCELLED("已取消"), UNKNOWN("未知状态");
     companion object {
         fun from(status: String): TaskStage = when (status) {
-            "pending", "planned", "planning" -> PENDING
-            "assigned", "delegated", "acknowledged", "in_progress", "in-progress", "revision" -> ACTIVE
+            "pending", "planned", "planning", "prepared", "waiting" -> PENDING
+            "assigned", "delegated" -> ASSIGNED
+            "acknowledged", "in_progress", "in-progress", "running", "active" -> ACTIVE
             "submitted" -> REVIEW
-            "completed" -> COMPLETED
-            "blocked", "failed" -> BLOCKED
+            "revision" -> REVISION
+            "completed", "success", "done" -> COMPLETED
+            "blocked" -> BLOCKED
+            "failed", "error" -> FAILED
             "cancelled", "canceled" -> CANCELLED
             else -> UNKNOWN
         }
@@ -72,28 +78,42 @@ data class BoardTask(
     val id: String, val taskId: String, val projectId: String, val teamId: String,
     val title: String, val projectTitle: String, val status: String,
     val assignee: String, val roomId: String?, val summary: String?,
-) { val stage: TaskStage get() = TaskStage.from(status) }
+    val executionRoomId: String? = null, val sourceRoomId: String? = null,
+    val parentTaskId: String? = null, val dependencies: List<String> = emptyList(), val kind: String? = null,
+) {
+    val stage: TaskStage get() = TaskStage.from(status)
+    val scope: Map<String, String> get() = if (teamId.isEmpty()) emptyMap() else mapOf("team" to teamId)
+    val canCancel: Boolean get() = stage in setOf(TaskStage.PENDING, TaskStage.ASSIGNED, TaskStage.ACTIVE, TaskStage.REVIEW) &&
+        (kind == "main" || projectId.isNotEmpty())
+    val traceTaskId: String get() = parentTaskId ?: taskId
+}
 
 @Serializable data class Workflow(
     val project_id: String, val title: String, val status: String,
     val team_id: String = "", val source_room_id: String = "",
     val reply_route: JsonObject = JsonObject(emptyMap()),
-    val nodes: List<Node> = emptyList(), val tasks_detail: List<Detail> = emptyList(),
+    val nodes: List<Node> = emptyList(), val tasks_detail: List<Detail> = emptyList(), val edges: List<Edge> = emptyList(),
 ) {
-    @Serializable data class Node(val id: String, val name: String, val status: String, val assignee: String = "")
+    @Serializable data class Edge(val source: String, val target: String)
+    @Serializable data class Node(val id: String, val name: String, val status: String, val assignee: String = "", val parent_task_id: String? = null)
     @Serializable data class Detail(
         val task_id: String, val status: String = "", val assigned_to: String = "",
         val room_id: String = "", val source_room_id: String = "", val summary: String? = null,
+        val parent_task_id: String? = null, val depends_on: List<String>? = null, val task_kind: String? = null,
     )
     val boardTasks: List<BoardTask> get() = nodes.map { node ->
         val detail = tasks_detail.firstOrNull { it.task_id == node.id }
+        val execution = matrixRoomId(detail?.room_id)
+        val origin = listOf(detail?.source_room_id, source_room_id, reply_route.text("room_id")).firstNotNullOfOrNull(::matrixRoomId)
         BoardTask("$team_id/$project_id/${node.id}", node.id, project_id, team_id, node.name, title,
             detail?.status?.takeIf { it.isNotEmpty() } ?: node.status,
             listOf(detail?.assigned_to, node.assignee).firstOrNull { !it.isNullOrEmpty() } ?: "未分配",
-            listOf(detail?.room_id, detail?.source_room_id, source_room_id, reply_route.text("room_id")).firstOrNull { !it.isNullOrEmpty() },
-            detail?.summary)
+            execution ?: origin, detail?.summary, execution, origin, detail?.parent_task_id ?: node.parent_task_id,
+            detail?.depends_on ?: edges.filter { it.target == node.id }.map { it.source }, detail?.task_kind)
     }
 }
+
+internal fun matrixRoomId(raw: String?): String? = raw?.removePrefix("room:")?.takeIf { it.startsWith("!") }
 
 @Serializable data class AttentionResponse(val items: List<AttentionItem> = emptyList())
 @Serializable data class AttentionItem(

@@ -77,6 +77,51 @@ class ApiTest {
         assertEquals("30000", request.requestUrl?.queryParameter("timeout"))
     }
 
+    @Test fun taskActionsAndTraceUseTheSameTeamScope() = runBlocking {
+        enqueue("""{"projection":"applied"}""")
+        enqueue("""{"traces":[{"trace":{"id":"trace"},"observations":[]}],"retrieval_complete":true}""")
+        val task = BoardTask("blue//same", "same", "", "blue", "独立任务", "独立任务", "in_progress", "leader", null, null, kind = "main")
+        api.cancelTask(session(), task, "不再执行")
+        assertEquals("trace", api.taskTraces(session(), task).traces.single().trace.text("id"))
+        val action = server.takeRequest()
+        assertEquals("/controller/api/v1/tasks/same/cancel?team=blue", action.path)
+        assertEquals("POST", action.method)
+        assertEquals("Bearer test-token", action.getHeader("Authorization"))
+        assertEquals("不再执行", (json.parseToJsonElement(action.body.readUtf8()) as JsonObject).text("reason"))
+        assertEquals("/controller/api/v1/tasks/same/traces?team=blue", server.takeRequest().path)
+    }
+
+    @Test fun attachmentCanRoundTripThroughPersonalWorkspace() = runBlocking {
+        val file = "报告".encodeToByteArray()
+        server.enqueue(MockResponse().setBody("报告").addHeader("Content-Type", "text/plain"))
+        enqueue("{}")
+        val message = ChatMessage("event", "@worker:s", 0, "报告.txt", buildJsonObject {
+            put("msgtype", "m.file"); put("url", "mxc://example.com/media-id")
+        })
+        api.saveAttachment(session(), "alice", message)
+        val media = server.takeRequest()
+        assertEquals("/matrix/_matrix/client/v1/media/download/example.com/media-id", media.path)
+        assertEquals("Bearer test-token", media.getHeader("Authorization"))
+        val save = server.takeRequest()
+        assertEquals("PUT", save.method)
+        assertTrue(save.requestUrl!!.pathSegments.last().endsWith("-报告.txt"))
+        assertEquals(listOf("alice", "files", "聊天附件"), save.requestUrl!!.pathSegments.dropLast(1).takeLast(3))
+        assertContentEquals(file, save.body.readByteArray())
+
+        enqueue("""{"content_uri":"mxc://example.com/uploaded"}""")
+        enqueue("""{"event_id":"sent"}""")
+        api.sendFile(session(), "!r:s", "报告.txt", FilePayload(file, "text/plain"), "send-report", null)
+        val upload = server.takeRequest()
+        assertEquals("/matrix/_matrix/media/v3/upload", upload.requestUrl!!.encodedPath)
+        assertEquals("报告.txt", upload.requestUrl!!.queryParameter("filename"))
+        assertContentEquals(file, upload.body.readByteArray())
+        val send = server.takeRequest()
+        assertTrue(send.path!!.endsWith("/send/m.room.message/send-report"))
+        val content = json.parseToJsonElement(send.body.readUtf8()) as JsonObject
+        assertEquals("m.file", content.text("msgtype"))
+        assertEquals("mxc://example.com/uploaded", content.text("url"))
+    }
+
     @Test fun serverFailuresDoNotTurnIntoEmptyTaskLists() = runBlocking {
         enqueue("""{"error":"storage unavailable"}""", 503)
         val error = assertFailsWith<ApiException> { api.projects(session()) }
