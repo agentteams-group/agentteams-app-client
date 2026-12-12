@@ -63,22 +63,48 @@ body[data-palette="dashboard"] .avatar.team{background:var(--selected);color:var
 .mac .bar .back{display:inline-flex}
 .collection .row strong{white-space:normal;line-height:1.25}
 .step>summary{min-height:44px}
-.app:not(.mac) .bar{min-height:55px}
-.app:not(.mac) .content{padding:18px 16px}
-.app:not(.mac) .row{min-height:59px;padding-block:8px}
-.app:not(.mac) .chat{padding-block:10px 14px}
-.app:not(.mac) .day{margin:0 0 9px}
-.app:not(.mac) .message{margin-bottom:11px;grid-template-columns:30px minmax(0,1fr)}
-.app:not(.mac) .message .avatar{width:30px;height:30px;border-radius:9px}
-.app:not(.mac) .message .bubble{padding:7px 10px}
-.app:not(.mac) .card:not(.run){padding:9px 11px}
-.app:not(.mac) .card .actions,.app:not(.mac) .approval .params{margin-top:4px}
-.app:not(.mac) .progress-row,.app:not(.mac) .meter{margin-top:5px}
-.app:not(.mac) .btn:is(.primary,.outline){min-height:44px}
-.app:not(.mac) .composer-row .btn{min-height:36px}
+.app:not(.mac){font-size:13px;line-height:1.5}
+.app:not(.mac) h1{font-size:20px;line-height:27px}
+.app:not(.mac) h2{font-size:15px;line-height:21px}
+.app:not(.mac) h3,.app:not(.mac) .step>summary{font-size:13px}
+.app:not(.mac) .bar{min-height:51px;padding-block:3px}
+.app:not(.mac) .bar .heading strong{font-size:14px}
+.app:not(.mac) .sender{margin-bottom:2px}
+.app:not(.mac) .sender b,.app:not(.mac) .tabs button{font-size:12px}
+.app:not(.mac) .content{padding:15px 16px}
+.app:not(.mac) .row{min-height:54px;padding-block:6px}
+.app:not(.mac) .row .avatar{width:34px;height:34px;border-radius:10px}
+.app:not(.mac) .chat{padding-block:7px 12px}
+.app:not(.mac) .day{margin:0 0 6px}
+.app:not(.mac) .message{margin-bottom:9px;grid-template-columns:28px minmax(0,1fr)}
+.app:not(.mac) .message .avatar{width:28px;height:28px;border-radius:8px;font-size:12px}
+.app:not(.mac) .message .bubble{padding:6px 9px}
+.app:not(.mac) .card:not(.run){padding:7px 10px}
+.app:not(.mac) .card-title svg{width:15px;height:15px}
+.app:not(.mac) .badge{padding:1px 6px;gap:4px}
+.app:not(.mac) .progress-row,.app:not(.mac) .meter{margin-top:3px}
+.app:not(.mac) .meter{height:4px}
+.app:not(.mac) .btn{font-size:12px}
+.app:not(.mac) .btn:is(.primary,.outline,.danger){
+  position:relative;min-width:44px;min-height:28px;padding:4px 8px;line-height:18px;border-radius:6px
+}
+/* Keep the visual control small and extend the hit area into the surrounding space. */
+.app:not(.mac) .btn:is(.primary,.outline,.danger)::after{content:"";position:absolute;inset:calc(50% - 22px) 0}
+.app:not(.mac) .approval{display:flex;align-items:center;flex-wrap:wrap;column-gap:8px}
+.app:not(.mac) .approval>:is(.card-title,p,.params[open]){flex-basis:100%}
+.app:not(.mac) .approval .params{margin:0}
+.app:not(.mac) .approval .actions{margin:0 0 0 auto;gap:10px;min-height:44px}
+.app:not(.mac) .approval .params summary{min-height:44px;padding-block:13px}
+.app:not(.mac) .card:is(.approval,.question){padding-bottom:2px}
+.app:not(.mac) .answer-controls{margin-top:0;min-height:44px;row-gap:0}
+.app:not(.mac) .answer-controls .pill-radio{min-height:44px;align-items:center;row-gap:16px}
+.app:not(.mac) .answer-controls>.btn{margin-block:8px}
+.app:not(.mac) .composer-wrap{padding-block:0 7px}
+.app:not(.mac) .composer-row{min-height:44px;margin:0}
+.app:not(.mac) .composer{align-items:center;padding-block:1px}
+.app:not(.mac) .composer textarea{padding-block:11px}
 .app:not(.mac) .history-steps>summary{min-height:44px}
-.app:not(.mac) .params summary{min-height:36px}
-.app:not(.mac) .chat-flow{gap:7px}
+.app:not(.mac) .chat-flow{gap:6px;margin-top:6px}
 .question .answer-controls{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:7px}
 .answer-controls .pill-radio{margin:0;flex-wrap:wrap}
 .answer-controls .btn.primary{margin-left:auto}
