@@ -272,7 +272,8 @@ struct ChatView: View {
     }
 
     private func bubble(_ message: ChatMessage, process: RunProcess?) -> some View {
-        MessageBubble(store: store, message: message, process: process, roomID: destination.id) { id in
+        MessageBubble(store: store, message: message, process: process, roomID: destination.id,
+                      draft: Binding(get: { draft }, set: { draft = $0 })) { id in
             Task { await locate(id) }
         }
         .contextMenu {
@@ -538,6 +539,7 @@ private struct MessageBubble: View {
     let message: ChatMessage
     let process: RunProcess?
     let roomID: String
+    @Binding var draft: Draft
     let locate: (String) -> Void
     private var mine: Bool { message.sender == store.session?.userID }
     private var room: ChatRoom? { store.matrix.rooms[roomID] }
@@ -572,7 +574,7 @@ private struct MessageBubble: View {
                 if let process {
                     ProcessView(process: process)
                 } else if agent && (message.execution != nil || !message.blocks.isEmpty) {
-                    RunView(store: store, roomID: roomID, message: message)
+                    RunView(store: store, roomID: roomID, message: message, draft:$draft)
                 } else if agent, let id = message.assignment, let task = store.tasks.first(where: { $0.taskID == id && $0.roomID == roomID }) {
                     TaskCard(store: store, task: task, sender: name)
                 } else if agent && !displayText.isEmpty {
@@ -581,7 +583,29 @@ private struct MessageBubble: View {
                     MessageText(text: displayText, mine: mine)
                 }
                 ForEach(Array(references.enumerated()),id:\.offset) { _, file in FileRow(store:store,item:.team(file)) }
-                if let file = message.attachment { FileRow(store:store,file:file,imageURI:message.imageURI) }
+                if let file = message.attachment {
+                    VStack(alignment:.leading,spacing:0) {
+                        FileRow(store:store,file:file,imageURI:message.imageURI)
+                        if agent, let delivery = message.delivery {
+                            if let source = delivery.resolve(room:roomID,index:store.taskIndex,tasks:store.tasks) {
+                                Button { store.path.append(.task(source.task.id)) } label: {
+                                    HStack(spacing:6) {
+                                        Image(systemName:"checklist")
+                                        VStack(alignment:.leading,spacing:2) {
+                                            Text(source.task.title).lineLimit(1)
+                                            if let node = source.node { Text(node).foregroundStyle(Color.muted).lineLimit(1) }
+                                        }
+                                        Spacer()
+                                        Image(systemName:"chevron.right")
+                                    }.font(.meta).frame(minHeight:44).contentShape(Rectangle())
+                                }.buttonStyle(.plain).accessibilityHint("打开所属任务")
+                            } else {
+                                Text("来源任务 " + delivery.taskID).font(.meta).foregroundStyle(Color.muted)
+                                    .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                            }
+                        }
+                    }
+                }
                 if agent, let approval = Approval(message: message, roomID: roomID) {
                     TimelineView(.explicit(decisionDates(approval.expiresAt))) { _ in
                         ApprovalActions(store: store, approval: approval, status: store.status(approval))

@@ -5,6 +5,7 @@ struct RunView: View {
     let store: AppStore
     let roomID: String
     let message: ChatMessage
+    @Binding var draft: Draft
     var body: some View {
         if let execution = message.execution {
             let status = execution["status"]?.string ?? ""
@@ -21,7 +22,12 @@ struct RunView: View {
                         AgentText(store: store, text: block["text"]?.string ?? message.body,
                                   sender: store.matrix.rooms[roomID]?.members[message.sender] ?? message.sender)
                     case "review.report":
-                        ReviewCard(store: store, roomID: roomID, message: message, report: block["payload"]?.object ?? block)
+                        if let report = ReviewReport(block["payload"]?.object ?? block) {
+                            ReviewCard(store:store,roomID:roomID,message:message,report:report,draft:$draft)
+                                .id(message.latestID)
+                        } else {
+                            MessageText(text:message.body,mine:false)
+                        }
                     case "error":
                         DisclosureGroup(block["message"]?.string ?? "执行异常") {
                             Text(block["payload"]?.display ?? message.body).textSelection(.enabled)
@@ -222,32 +228,68 @@ private struct ReviewCard: View {
     let store: AppStore
     let roomID: String
     let message: ChatMessage
-    let report: [String: JSONValue]
+    let report: ReviewReport
+    @Binding var draft: Draft
     @State private var picked = Set<String>()
+    @State private var expanded = false
+
+    private var writable: Bool {
+        guard let user = store.session?.userID, !store.readOnly.contains(roomID),
+              let room = store.matrix.rooms[roomID], room.members[message.sender] != nil else { return false }
+        return room.canPostMessage(user:user)
+    }
+
     var body: some View {
-        if case .array(let values) = report["issues"], !values.isEmpty,
-           case .number(let round) = report["round"], let verdict = report["verdict"]?.string {
-            VStack(alignment: .leading, spacing: 5) {
-                Text("第 \(Int(round)) 轮 · " + (["pass":"通过","revision_needed":"需修订","blocked":"阻塞"][verdict] ?? verdict)).font(.bar)
-                if let summary = report["summary"]?.string { Text(summary) }
-                ForEach(Array(values.enumerated()), id: \.offset) { _, issue in
-                    if let data = issue.object, let id = data["id"]?.string {
-                        Toggle(isOn: Binding(get: { picked.contains(id) }, set: {
-                            if $0 { picked.insert(id) } else { picked.remove(id) }
-                        })) {
-                            Text([data["severity"] == .string("blocker") ? "阻断" : "建议", data["anchor"]?.string,
-                                  data["repro"]?.string ?? id].compactMap { $0 }.joined(separator: " · "))
-                        }
-                    }
+        VStack(alignment:.leading,spacing:4) {
+            DisclosureGroup(isExpanded:$expanded) {
+                ForEach(report.issues) { issue in
+                    let selected = picked.contains(issue.id)
+                    Button {
+                        if selected { picked.remove(issue.id) } else { picked.insert(issue.id) }
+                    } label: {
+                        HStack(alignment:.top,spacing:6) {
+                            if writable { Image(systemName:selected ? "checkmark.square.fill" : "square") }
+                            VStack(alignment:.leading,spacing:3) {
+                                Text(issue.severity + " · " + issue.anchor)
+                                if let repro = issue.repro { Text("复现  " + repro).font(.meta) }
+                                if let owner = issue.owner { Text("责任节点  " + owner).font(.meta).foregroundStyle(Color.muted) }
+                            }
+                            Spacer()
+                        }.multilineTextAlignment(.leading).frame(minHeight:44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).disabled(!writable)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                 }
-                Button("加入修复草稿") {
-                    let details = values.filter { picked.contains($0.object?["id"]?.string ?? "") }.map(\.display).joined(separator: "\n")
-                    var draft = store.drafts[roomID + "|"] ?? Draft()
-                    draft.text += "【修复派单 · 第 \(Int(round)) 轮】\n请处理以下审查问题（原报告事件 \(message.id)）\n" + details
-                    draft.transaction = UUID().uuidString
-                    store.drafts[roomID + "|"] = draft
-                }.buttonStyle(ActionStyle()).disabled(picked.isEmpty || store.matrix.rooms[roomID]?.encrypted != false)
-            }.padding(9).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
-        } else { Text(message.body) }
+                if writable {
+                    Button("加入修复草稿（\(picked.count)）") {
+                        guard writable, let text = report.repairText(selected:picked,event:message.id) else { return }
+                        var updated = draft
+                        if !updated.text.contains(text) {
+                            updated.text += (updated.text.isEmpty ? "" : "\n\n") + text
+                        }
+                        updated.mention = message.sender
+                        updated.reply = message.id
+                        draft = updated
+                        picked.removeAll()
+                    }.buttonStyle(ActionStyle()).disabled(picked.isEmpty || draft.edit != nil || store.sending ||
+                        (draft.reply != nil && draft.reply != message.id) || (draft.mention != nil && draft.mention != message.sender))
+                }
+            } label: {
+                VStack(alignment:.leading,spacing:3) {
+                    Text(report.title).font(.bar)
+                    Text(report.roundLabel + " · " + report.verdict)
+                    Text("\(report.blockers) 阻断 · \(report.issues.count - report.blockers) 建议")
+                        .font(.meta).foregroundStyle(Color.muted)
+                }.frame(minHeight:44)
+            }
+            if let summary = report.summary { Text(summary) }
+            if let project = report.projectID {
+                let tasks = store.tasks.filter { $0.roomID == roomID && $0.projectID == project }
+                if tasks.count == 1, let task = tasks.first {
+                    Button { store.path.append(.task(task.id)) } label: {
+                        Label(task.title,systemImage:"checklist").lineLimit(2).frame(minHeight:44)
+                    }.buttonStyle(.plain)
+                }
+            }
+        }.padding(9).background(Color.canvas,in:RoundedRectangle(cornerRadius:9))
     }
 }

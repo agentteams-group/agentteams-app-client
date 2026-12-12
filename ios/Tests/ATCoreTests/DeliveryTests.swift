@@ -1,0 +1,71 @@
+import Foundation
+import Testing
+@testable import ATCore
+
+struct DeliveryTests {
+    @Test func reviewMatchesDashboardFieldsAndFormatsOnlySelectedIssues() throws {
+        let input = try JSONDecoder().decode([String:JSONValue].self,from:Data(#"""
+        {"round":2,"title":"网页审查","summary":"需修改","project_id":"p","verdict":"revision_needed","issues":[
+         {"id":"i1","severity":"blocker","anchor":"index.html:12","repro":"白屏","owner_node":"t3"},
+         {"id":"skip"},{"id":"i2","severity":"suggestion"},{"id":"bad","severity":"unknown"}]}
+        """#.utf8))
+        let report = try #require(ReviewReport(input))
+        #expect(report.issues.map(\.id) == ["i1","i2"])
+        #expect(report.blockers == 1)
+        #expect(report.title == "网页审查")
+        #expect(report.projectID == "p")
+        #expect(report.repairText(selected:["missing"],event:"$r") == nil)
+        #expect(report.repairText(selected:["i1"],event:"$r") ==
+            "【修复派单 · 第 2 轮】\n请处理以下 1 个审查问题（原报告事件 $r）：\n\n1. [阻断] index.html:12\n   复现：白屏\n   责任节点：t3")
+        #expect(report.repairText(selected:["i2"],event:"$r")?.hasSuffix("1. [建议] i2") == true)
+        for patch: [String:JSONValue] in [["round":.number(0)], ["round":.string("1")], ["round":.number(.infinity)],
+                                          ["verdict":.string("maybe")], ["issues":.array([])]] {
+            #expect(ReviewReport(input.merging(patch) { _,b in b }) == nil)
+        }
+    }
+
+    @Test func reviewRespectsRoomMembershipAndMessagePowerLevels() throws {
+        var room = ChatRoom(id:"!r:s")
+        let actor = "@alice:s"
+        #expect(!room.canPostMessage(user:actor))
+        room.members[actor] = "Alice"
+        #expect(room.canPostMessage(user:actor))
+        func levels(_ content: String) throws -> MatrixEvent {
+            try JSONDecoder().decode(MatrixEvent.self,from:Data("""
+            {"type":"m.room.power_levels","state_key":"","content":\(content)}
+            """.utf8))
+        }
+        room.ingest([try levels(#"{"events_default":10}"#)])
+        #expect(!room.canPostMessage(user:actor))
+        room.ingest([try levels(#"{"events":{"m.room.message":5},"users_default":5,"events_default":10}"#)])
+        #expect(room.canPostMessage(user:actor))
+        room.ingest([try levels(#"{"events":{"m.room.message":10},"users_default":20,"users":{"@alice:s":2}}"#)])
+        #expect(!room.canPostMessage(user:actor))
+        room.encrypted = true
+        #expect(!room.canPostMessage(user:actor))
+    }
+
+    @Test func projectionResolvesExecutionInExactRoomAndTeamOnly() throws {
+        let raw = #"{"type":"m.room.message","sender":"@agent:s","event_id":"$file","content":{"msgtype":"m.file","url":"mxc://s/blob","filename":"report.md","body":"out/report.md","org.agentteams.task_artifact":{"taskId":"exec","kind":"output","name":"out/report.md"},"m.relates_to":{"rel_type":"com.agentteams.attachment","event_id":"$parent"}}}"#
+        var room = ChatRoom(id:"!blue:s")
+        room.ingest([try JSONDecoder().decode(MatrixEvent.self,from:Data(raw.utf8))])
+        let message = try #require(room.messages.first)
+        let records = try JSONDecoder().decode([TaskRecord].self,from:Data(#"""
+        [
+         {"task_id":"main","main_task_id":"main","team_id":"blue","room_id":"!blue:s","title":"Blue"},
+         {"task_id":"exec","main_task_id":"main","task_kind":"execution","team_id":"blue","room_id":"room:!blue:s","title":"Review"},
+         {"task_id":"main","main_task_id":"main","team_id":"green","room_id":"!green:s","title":"Green"},
+         {"task_id":"exec","main_task_id":"main","task_kind":"execution","team_id":"green","room_id":"!green:s"}
+        ]
+        """#.utf8))
+        let tasks = TaskRecord.merge(records,workflow:[])
+        let delivery = try #require(message.delivery)
+        let resolved = try #require(delivery.resolve(room:room.id,index:records,tasks:tasks))
+        #expect(resolved.task.title == "Blue")
+        #expect(resolved.node == "Review")
+        #expect(delivery.resolve(room:"!other:s",index:records,tasks:tasks) == nil)
+        #expect(delivery.resolve(room:room.id,index:records,tasks:tasks+tasks) == nil)
+        #expect(message.attachment?.name == "report.md")
+        #expect(message.captionOrText.isEmpty)
+    }
+}

@@ -78,6 +78,20 @@ public struct ChatRoom: Identifiable, Sendable {
     public var memberAvatars: [String: String] = [:]
     public var members: [String: String] = [:]
     public var encrypted = false
+    private var powerLevels: [String:JSONValue] = [:]
+
+    public func canPostMessage(user: String) -> Bool {
+        guard !encrypted, members[user] != nil else { return false }
+        func level(_ value: JSONValue?) -> Int? {
+            guard let value else { return 0 }
+            if case .number(let number) = value { return Int(exactly:number) }
+            return value.string.flatMap(Int.init)
+        }
+        guard let userLevel = level(powerLevels["users"]?.object?[user] ?? powerLevels["users_default"]),
+              let required = level(powerLevels["events"]?.object?["m.room.message"] ?? powerLevels["events_default"]) else { return false }
+        return userLevel >= required
+    }
+
     public var unread = 0
     public var highlights = 0
     public var previousBatch: String?
@@ -91,6 +105,7 @@ public struct ChatRoom: Identifiable, Sendable {
 
     public mutating func ingest(_ incoming: [MatrixEvent]) {
         for event in incoming {
+            if event.type == "m.room.power_levels", event.state_key == "" { powerLevels = event.content }
             if event.type == "m.room.avatar" { avatarURL = event.content["url"]?.string }
             if event.type == "m.room.name", let value = event.content["name"]?.string { name = value }
             if event.type == "m.room.encryption" { encrypted = true }

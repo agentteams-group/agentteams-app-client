@@ -116,7 +116,7 @@ extension APIClient {
 extension ChatMessage {
     public var captionOrText: String {
         guard let file = attachment else { return body }
-        return file.name == body ? "" : body
+        return file.name == body || delivery?.path == body ? "" : body
     }
 
     public var imageURI: String? {
