@@ -191,15 +191,27 @@ public struct ChatRoom: Identifiable, Sendable {
         if let cachedMessages { return cachedMessages }
         let redacted = removedIDs
         var stops: [String: Double] = [:]
+        var stoppedEvents: [String: Double] = [:]
         for event in events.values where !redacted.contains(event.event_id ?? "") {
-            guard let execution = event.content["com.agentteams.execution"]?.object,
+            guard event.type == "m.room.message", let execution = event.content["com.agentteams.execution"]?.object,
                   event.replacementID == nil, execution["status"] == .string("stopped"),
-                  let run = execution["run_id"]?.string, let sender = event.sender else { continue }
+                  let run = execution["run_id"]?.string, !run.isEmpty, let sender = event.sender else { continue }
+            // A receipt may identify the answer or one of its edits, even without run metadata on the text.
+            if let target = (execution["message_id"] ?? execution["message_run_id"])?.string,
+               let source = events[target], source.type == "m.room.message", source.sender == sender,
+               !redacted.contains(target) {
+                let root = source.replacementID ?? target
+                if events[root]?.sender == sender {
+                    stoppedEvents[root] = min(stoppedEvents[root] ?? event.timestamp, event.timestamp)
+                }
+            }
             for key in [run, execution["message_run_id"]?.string, "codex:message:\(id):\(run)"].compactMap({ $0 }) {
                 stops[sender + "/" + key] = min(stops[sender + "/" + key] ?? event.timestamp, event.timestamp)
             }
         }
         func stopTime(_ event: MatrixEvent) -> Double? {
+            if let root = event.replacementID ?? event.event_id, let stop = stoppedEvents[root] { return stop }
+            if stops.isEmpty { return nil }
             let content = event.content["m.new_content"]?.object ?? event.content
             guard let run = content["org.agentteams.run"]?.object?["run_id"]?.string ?? content["org.agentteams.run_id"]?.string else { return nil }
             return stops[(event.sender ?? "") + "/" + run]
@@ -220,10 +232,16 @@ public struct ChatRoom: Identifiable, Sendable {
             let edit = edits[id]
             var content = edit?.content["m.new_content"]?.object ?? event.content
             content["m.relates_to"] = event.content["m.relates_to"]
-            return ChatMessage(id: id, sender: event.sender ?? "", timestamp: event.timestamp,
-                               body: content["body"]?.string ?? "", latestID: edit?.event_id ?? id,
-                               updatedAt: edit?.timestamp ?? event.timestamp,
-                               stopped: stopTime(edit ?? event) != nil || stopTime(event) != nil, content: content)
+            var message = ChatMessage(id:id, sender:event.sender ?? "", timestamp:event.timestamp,
+                                      body:content["body"]?.string ?? "", latestID:edit?.event_id ?? id,
+                                      updatedAt:edit?.timestamp ?? event.timestamp, content:content)
+            if let stop = stopTime(edit ?? event) ?? stopTime(event) {
+                if event.timestamp > stop, message.streaming || content["org.agentteams.answer_preview"] == .bool(true) {
+                    return nil
+                }
+                message.stopped = true
+            }
+            return message
         }.sorted { ($0.timestamp, $0.id) < ($1.timestamp, $1.id) }
     }
 

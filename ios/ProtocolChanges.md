@@ -134,3 +134,8 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 
 - 对照 Dashboard 89eda67 的 src/components/dashboard/sections/chat/hooks/useFileUpload.ts 第 61–117 行、src/app/api/matrix/rooms/[roomId]/upload/route.ts 和 AgentTeams e5b4cc001 的 plugins/teamharness/mcp/artifact/publish.py 第 367、490 行。继续使用 POST /_matrix/media/v3/upload?filename= 和二进制请求体。读取 content_uri，沿用 m.image 或 m.file 的 url、info.mimetype 和 info.size。图片和文件均以 filename 存文件名，body 存配文或回退文件名，本机 Matrix 已回读。未更改共享消息格式。
 - ATCore 公开 upload 和 bytes 签名不变，包内增加带进度回调的上传重载，使用 Foundation URLSessionTaskDelegate 统计已发送字节，继续禁止重定向。上传响应与下载共用 mxc 路径校验，拒绝空段、点路径或多余路径段。HTTP 413 显示大小限制。ATUI 将进度绑定至房间与话题草稿，不把字节发送完毕视为消息提交成功。未添加 UIKit 或更改公共模型。
+
+## F14、F15、F22、F25 停止回执与消息版本
+
+- Dashboard 89eda67 的 src/lib/direct-execution.ts 第 26–74 行按阶段选择执行状态，停止回执支持 message_id、message_run_id 及来源事件 ID。Codex Harness d8e658f 的 src/agentteams_codex/bridge.py 第 675–681、1353–1355 行发送回复事件 ID。本机现有两次停止均有 message_run_id。
+- ATCore 在当前房间按完整发送者匹配原消息或其编辑 ID，保留 run_id 和 Codex 消息运行编号兼容路径。已撤回回执不生效。停止之后的流式新根与编辑不覆盖原文，仍保留运行时取消说明。摘要与可操作运行使用相同的阶段优先级，迟到的 running 不覆盖停止中和终态。没有增加请求或更改公开签名。

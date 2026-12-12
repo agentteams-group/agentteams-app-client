@@ -132,6 +132,8 @@ struct ExecutionTests {
         room.ingest(try [event("1","running","one",1),event("2",status,"one",2),event("3","running","one",3)])
         let latest = room.latestExecutions(user:"@u:s", agents:["@a:s"]).first
         #expect(latest?.status == status)
+        #expect(room.timeline.compactMap { $0.execution?["status"]?.string } == [status])
+        #expect(room.conversation(agents:["@a:s"]).first?.message.execution?["status"] == .string(status))
         let released = release.consume(latest, for:"@a:s")
         #expect(!released)
         #expect(room.executions(user:"@u:s", agents:["@a:s"]).isEmpty)

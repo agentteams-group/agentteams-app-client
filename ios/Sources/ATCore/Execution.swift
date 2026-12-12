@@ -1,6 +1,7 @@
 import Foundation
 
 public struct Execution: Equatable, Sendable, Identifiable {
+    fileprivate static let phases = ["running":0, "stopping":1, "stopped":2, "completed":2, "failed":2, "unavailable":2]
     public let agent, run, status: String
     public let group, steer, stop, media: Bool
     fileprivate var messageRunID: String?
@@ -101,10 +102,9 @@ extension ChatRoom {
         var starts = [String: String]()
         var last = [String: String]()
         var byRun = [String: Execution]()
-        let phases = ["running":0, "stopping":1, "stopped":2, "completed":2, "failed":2, "unavailable":2]
         for m in messages where agents.contains(m.sender) && m.sender != user && members[m.sender] != nil {
             guard let data = m.execution, let run = data["run_id"]?.string, !run.isEmpty,
-                  let status = data["status"]?.string, let phase = phases[status], let caps = data["capabilities"]?.strings else { continue }
+                  let status = data["status"]?.string, let phase = Execution.phases[status], let caps = data["capabilities"]?.strings else { continue }
             let group = (caps.contains("group_stop") || caps.contains("group_steer")) && data["message_run_id"]?.string?.isEmpty == false && data["controllers"]?.strings.contains(user) == true
             let prefix = group ? "group_" : ""
             let steer = caps.contains(prefix + "steer"), stop = caps.contains(prefix + "stop")
@@ -115,7 +115,7 @@ extension ChatRoom {
                                  startedAt: status == "running" ? m.timestamp : byRun[m.sender + "/" + run]?.startedAt)
             if status == "running" && byRun[item.id] == nil { starts[m.sender] = item.id }
             last[m.sender] = item.id
-            if let prior = byRun[item.id], let previous = phases[prior.status], phase <= previous { continue }
+            if let prior = byRun[item.id], let previous = Execution.phases[prior.status], phase <= previous { continue }
             byRun[item.id] = item
         }
         return last.keys.sorted().compactMap { agent in
@@ -159,10 +159,18 @@ extension ChatRoom {
     func visibleMessages(mergeTools: Bool) -> [ChatMessage] {
         let all = messages
         var wakes: [String: String] = [:]
-        for m in all where m.assistantWake { wakes["codex:message:\(id):\(m.id)"] = m.sender }
+        var notices = [String:(phase:Int, id:String)]()
+        for m in all {
+            if m.assistantWake { wakes["codex:message:\(id):\(m.id)"] = m.sender }
+            guard let data = m.execution, let run = data["run_id"]?.string else { continue }
+            let key = m.sender + "/" + run
+            let phase = Execution.phases[data["status"]?.string ?? ""] ?? -1
+            if let prior = notices[key], prior.phase >= phase { continue }
+            notices[key] = (phase,m.id)
+        }
         var tools = Set<String>()
         let finals = Set(all.compactMap { m in m.runID.flatMap { m.finalAnswer ? m.sender + "/" + $0 : nil } })
-        var previews = Set<String>(), notices = Set<String>()
+        var previews = Set<String>()
         let visible = all.reversed().filter { m in
             if m.assistantWake { return false }
             if let run = m.runID, wakes[run] == m.sender, m.content["org.agentteams.progress_only"] == .bool(true),
@@ -170,7 +178,7 @@ extension ChatRoom {
             if m.body.isEmpty && m.blocks.isEmpty && m.execution == nil && m.attachment == nil &&
                 m.content["org.agentteams.approval"] == nil && m.content["org.agentteams.answer_preview"] == nil { return false }
             if m.content["com.agentteams.control"]?.object?["action"] == .string("stop") { return false }
-            if let run = m.execution?["run_id"]?.string { return notices.insert(m.sender + "/" + run).inserted }
+            if let run = m.execution?["run_id"]?.string { return notices[m.sender + "/" + run]?.id == m.id }
             guard let run = m.runID else { return true }
             let key = m.sender + "/" + run
             if m.blocks.count == 1, let block = m.blocks.first {

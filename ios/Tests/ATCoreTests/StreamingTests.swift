@@ -44,6 +44,50 @@ struct StreamingTests {
         #expect(room.timeline.first?.streaming == false)
     }
 
+    @Test(arguments: ["$0","$1"])
+    func explicitStopMatchesOriginalOrEditWithoutRunOnAnswer(_ target: String) throws {
+        let events = try JSONDecoder().decode([MatrixEvent].self,from:Data("""
+        [
+          {"event_id":"$0","sender":"@a:s","type":"m.room.message","origin_server_ts":1,
+           "content":{"body":"start","org.agentteams.streaming":true}},
+          {"event_id":"$1","sender":"@a:s","type":"m.room.message","origin_server_ts":2,
+           "content":{"m.relates_to":{"rel_type":"m.replace","event_id":"$0"},"m.new_content":{"body":"partial","org.agentteams.streaming":true}}},
+          {"event_id":"$stop","sender":"@a:s","type":"m.room.message","origin_server_ts":3,
+           "content":{"com.agentteams.execution":{"run_id":"trigger","message_id":"\(target)","status":"stopped"}}},
+          {"event_id":"$late","sender":"@a:s","type":"m.room.message","origin_server_ts":4,
+           "content":{"m.relates_to":{"rel_type":"m.replace","event_id":"$0"},"m.new_content":{"body":"late","org.agentteams.streaming":true}}},
+          {"event_id":"$other","sender":"@a:else","type":"m.room.message","origin_server_ts":5,
+           "content":{"body":"other","org.agentteams.streaming":true,"org.agentteams.run_id":"trigger"}}
+        ]
+        """.utf8))
+        var room = ChatRoom(id:"!r:s")
+        room.ingest(Array(events.dropFirst().reversed()))
+        room.restoreOriginals([events[0]])
+        let original = try #require(room.messages.first { $0.id == "$0" })
+        #expect(original.stopped && !original.streaming)
+        #expect(original.latestID == "$1" && original.body == "partial")
+        #expect(room.messages.last?.streaming == true)
+    }
+
+    @Test func stoppedPreviewIsNotReplacedByANewStreamingRoot() throws {
+        var room = ChatRoom(id:"!r:s")
+        let events = try JSONDecoder().decode([MatrixEvent].self,from:Data(#"""
+        [
+          {"event_id":"$p","sender":"@a:s","type":"m.room.message","origin_server_ts":1,
+           "content":{"body":"before","org.agentteams.run_id":"r","org.agentteams.answer_preview":true,"org.agentteams.streaming":true}},
+          {"event_id":"$stop","sender":"@a:s","type":"m.room.message","origin_server_ts":2,
+           "content":{"com.agentteams.execution":{"run_id":"t","message_run_id":"r","status":"stopped"}}},
+          {"event_id":"$late","sender":"@a:s","type":"m.room.message","origin_server_ts":3,
+           "content":{"body":"after","org.agentteams.run_id":"r","org.agentteams.answer_preview":true,"org.agentteams.streaming":true}},
+          {"event_id":"$cancel","sender":"@a:s","type":"m.room.message","origin_server_ts":4,
+           "content":{"body":"cancelled","msgtype":"m.notice","org.agentteams.progress_only":true,"org.agentteams.run_id":"r"}}
+        ]
+        """#.utf8))
+        room.ingest(events)
+        #expect(room.timeline.map(\.id) == ["$p","$stop","$cancel"])
+        #expect(room.timeline.first?.stopped == true)
+    }
+
     @Test func assistantWakeRequiresBothMatchingIDs() {
         var room = ChatRoom(id:"!r:s")
         for id in ["@a:s", "@a:x"] {

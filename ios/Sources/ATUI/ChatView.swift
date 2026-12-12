@@ -701,6 +701,10 @@ private struct MessageBubble: View {
                 HStack(spacing: 7) {
                     if !mine { Text(name).fontWeight(.medium) }
                     if process == nil && message.streaming { Text("正在输出…").font(.meta).foregroundStyle(Color.running) }
+                    if process == nil, message.stopped, message.execution == nil,
+                       message.content["org.agentteams.answer_preview"] == .bool(true) || message.content["msgtype"] == .string("m.text") {
+                        Text("已停止").font(.meta).foregroundStyle(Color.muted)
+                    }
                     Text(Date(timeIntervalSince1970: message.timestamp / 1000), style: .time).font(.meta).foregroundStyle(Color.muted)
                     if mine {
                         Text(read ? "已读" : "已发送").font(.meta).foregroundStyle(Color.muted)

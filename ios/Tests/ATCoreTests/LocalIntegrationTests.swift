@@ -264,3 +264,45 @@ func localRoomMembership() async throws {
     }
     try await api.logout(session)
 }
+
+// Read-only. Require an existing Agent stop receipt and its visible answer, never send a stop.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["AT_IOS_STOP_HISTORY"] == "1"))
+func localStoppedReplies() async throws {
+    let env = ProcessInfo.processInfo.environment
+    let server = try ServerAddress("http://127.0.0.1:18080")
+    let api = APIClient()
+    let session = try await api.login(matrix:server,controller:server,username:#require(env["AT_IOS_USER"]),
+                                      password:#require(env["AT_IOS_PASSWORD"]))
+    do {
+        let managers = try await api.managers(session).managers ?? []
+        let workers = try await api.workers(session).workers ?? []
+        let agents = Set((managers + workers).compactMap(\.matrixUserID))
+        var state = MatrixState()
+        state.apply(try await api.sync(session,since:nil))
+        var verified = 0
+        for var room in state.rooms.values where !room.encrypted {
+            if let cursor = room.previousBatch {
+                room.prepend(try await api.messages(session,room:room.id,from:cursor),from:cursor)
+            }
+            for notice in room.messages where agents.contains(notice.sender) && notice.execution?["status"] == .string("stopped") {
+                guard let run = notice.execution?["message_run_id"]?.string,
+                      let preview = room.messages.last(where:{
+                          $0.sender == notice.sender && $0.runID == run && $0.updatedAt <= notice.timestamp &&
+                          $0.content["org.agentteams.answer_preview"] == .bool(true)
+                      }) else { continue }
+                let rows = room.conversation(agents:agents)
+                let output = try #require(rows.first { $0.id == preview.id }?.message)
+                #expect(output.stopped && !output.streaming && output.body == preview.body)
+                let receipt = try #require(rows.first { $0.eventIDs.contains(notice.id) })
+                #expect(receipt.process?.status == "stopped" || receipt.message.execution?["status"] == .string("stopped"))
+                verified += 1
+            }
+        }
+        print("Verified \(verified) stopped previews and matching execution receipts")
+        try #require(verified > 0)
+    } catch {
+        try? await api.logout(session)
+        throw error
+    }
+    try await api.logout(session)
+}
