@@ -337,6 +337,27 @@ class InteractionCardTest {
         compose.onNodeWithText("仅开发和测试").assertIsDisplayed()
     }
 
+    @Test fun revisedToolParametersRequireFreshConfirmation() {
+        var request by mutableStateOf(Approval("room", "event", "@bot:s", "qwenpaw", "r", "context", "read", "a.md", null, true, severity = "INFO", riskDetails = "只读访问"))
+        var writable by mutableStateOf(true)
+        compose.setContent {
+            AppTheme {
+                ApprovalCard(request, false, if (writable) null else "只读") { _, _ -> error("Stale decision") }
+            }
+        }
+        compose.onNodeWithText("INFO").assertIsDisplayed()
+        compose.onNodeWithText("只读访问").assertIsDisplayed()
+        compose.onNodeWithText("允许本次").performClick()
+        compose.onNodeWithText("批准本次").assertIsDisplayed()
+        compose.runOnIdle { request = request.copy(parameters = "b.md") }
+        compose.onNodeWithText("批准本次").assertDoesNotExist()
+        compose.onNodeWithText("拒绝").performClick()
+        compose.runOnIdle { writable = false }
+        compose.onNodeWithText("只读").assertIsDisplayed()
+        compose.runOnIdle { writable = true }
+        compose.onNodeWithText("拒绝本次").assertDoesNotExist()
+    }
+
     @Test fun approvalExpiresEvenWithTheDialogOpenAndReceiptTakesPrecedence() {
         val approval = Approval("room", "event", "@bot:s", "codex", "r", "context", "read", "file.md",
             System.currentTimeMillis() + 30_000, true)

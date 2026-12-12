@@ -30,7 +30,7 @@
 | F24 | 排队 | 缺独立队列 | 已验收 · 普通、引用和话题排队均按不同的 completed 回执实发，离开会话继续处理。断网失败、重试只发一次、移除和房间隔离已验。保留原收件人、话题和引用。截断同步后核对成员及原运行。 |
 | F25 | 停止 | 缺停止确认 | 已验收 · 私聊和定向群聊已实测。停止中退出再进入仍显示等待，回执和运行终态对应同一 Agent 与运行号。离线点击未投递，重连保留草稿。 |
 | F26 | Ask User | 已有问答协议，需补卡片状态 | 待验证 · 推荐、多选、自填、重试、截止时间及题目变更已测。隔离 Matrix 上用 TeamHarness 发出请求，Android 提交并收到回执。main-dev 的 Codex 原生提问仍待触发 |
-| F27 | 工具审批 | 已有审批协议，需补回执状态 | 待验证 · 实测历史 MCP 审批动作、仓库范围、参数和回执。超时与拒绝有设备测试，新请求原轮恢复待验 |
+| F27 | 工具审批 | 已有审批协议，需补回执状态 | 已验收 · main-dev 历史 MCP 请求、仓库范围与参数，隔离 QwenPaw 两份并发审批的允许、拒绝、回执及等待任务唤醒已验。超时、取消与参数变更有设备测试，模型原轮继续单列 F28 |
 | F28 | 等待用户与恢复 | 缺跨端后续处理状态 | 待验证 · 兼容 Dashboard m.reference，同账号 4 组历史提交和回执。隔离 Matrix 下双设备会话提交不同答案，明确提示无法从回执确认采用哪份。待真实 Worker 原轮恢复 |
 | F29 | 语音输入 | 缺录音和转写 | 已验收 · API 35 模拟器通过系统麦克风输入测试语音，设备上真实模型转写中文。权限拒绝、静音重试、录音计时、取消、追加草稿、手动编辑和断网复测通过，未向聊天发送语音 |
 | F30 | 文本和附件草稿 | 缺附件草稿与配文 | 已验收 · 系统文件、照片、我的文件、粘贴、预览、移除、类型和大小显示、上传进度及重试通过。飞行模式重试后服务端只有一条图片配文消息。历史保存和下载通过 |
@@ -446,3 +446,11 @@
 - 在仅本机可访问的临时 Tuwunel 上，Android 与 QwenPaw 实际收发。Controller ea92bf80d 的真实 HTTP 路由与 Matrix 鉴权使用临时 Kubernetes 测试对象。旧版取自 AgentTeams 998f71109（引入私聊控制的 #1621 之前）的完整 agentteams_matrix 模块，用同一镜像的 Python 依赖运行。Android 发出普通消息，旧适配器收到并回发原生文本，无状态事件、无控制事件，见 qwire-legacy。新版使用 main-dev 镜像 fc702f31e669。用适配器对原始用户事件发布运行状态，刻意不启动模型，使停止进入实际的过期处理路径。每次均只有一个控制事件，状态依次为 running、unavailable。临时房间及账号随实例清理。该测试覆盖适配器与 Android 的交互，实际模型执行与停止见前述 main-dev 验收。
 - 使用 Compose 测试宿主在快速发送时两次遇到 layout state is not idle before measure starts，栈位于消息列测量，未证明唯一根因。将发送和跟随消息的立即滚动改为下一次布局定位。新适配器连续 5 轮和旧适配器 1 轮均通过。临时测试入口、日志及复现代码在本地 captures/20261213/tests/qwen，移除测试入口后 APK 的 SHA-256 与联调时一致。
 - capFinal 构建、签名与安装通过。135 项 JVM、39 项设备测试，lint 0 错误、9 警告。回到 main-dev 冷启动后检查助手、dev-team 会话、成员头像和历史停止状态，见 caps-main、caps-dev、caps-members。
+
+## F27 同房间的两份工具审批
+
+- 12 月 13 日 05:50–05:55。按 integration.md 第 8–13、56 行，Dashboard 96881f2 src/lib/runtime-approval.ts、approval-severity.ts 和 confirmation-card.tsx，以及 QwenPaw 11fffca channel.py 第 3297–3307、4845–4893 行核对。请求和回执校验数字版本 1，结构化答案只认 approved 或 rejected，拒绝空运行时。显示已知风险等级与说明，WARN、WARNING 转成 MEDIUM，未知不推断。正文已含相同风险提示时不重复。确认框补充 Agent 和工具名。
+- 设备测试先复现同一请求变更工具参数后，旧确认框仍可点击。现按完整审批和可操作状态重置确认，参数变化或暂时只读后重新选择。原请求及同一选择的重试交易标识不变。HITLTest 先复现把字符串版本当作合法数字，新增无效回执和未知决策测试。
+- 使用与 F22 相同的隔离 Tuwunel、Controller 测试路由和 QwenPaw 镜像。通过 QwenPaw ApprovalService.create_pending_summary 创建两个仅限同一请求人的临时审批，以真实 send_approval_notification 投递。设备第一次按列表顺序选错测试卡，收到拒绝的是读取请求。改为按反向列表选择并在提交前核对完整请求 ID，确认弹窗同时展示工具名。连续两轮分别拒绝写入、允许读取。由 _on_room_event 解析 Matrix 回复，测试代码将出队指令交给 ApprovalCommandHandler，wait_for_approval 两个等待者分别收到 denied 和 approved，允许后测试协程读取容器内临时文件。Matrix 核对每个 m.in_reply_to、request_id、context_id 和决策回执，只有两份答案。未调用模型、未向 main-dev 提交审批或更改策略。真实模型原轮继续由 F28 跟踪。
+- 对照 lime-mobile.png 和设计规范第 85、124 行，见 apwire-pending、apwire-reject、apwire-allow、apwire-settled。两张原卡在同屏分别更新，工具参数入口保留，操作消失。保留双方历史消息。隔离测试源码和日志在本地 captures/20261213/tests/qwen-approval，复用 tests/qwen 下的 Controller 测试。测试脚本未打入应用。
+- apFinal 移除独立联调测试后重新构建，APK 哈希一致。136 项 JVM、40 项设备测试通过，lint 0 错误 9 警告。main-dev 走查见 ap-main、ap-dev、ap-members。

@@ -20,6 +20,19 @@ class HITLTest {
         assertNull(approval.copy(parameters = "plain").scopeLabel)
     }
 
+    @Test fun approvalUsesOnlyAdvertisedRiskAndDoesNotRepeatTheQwenPawSummary() {
+        fun parse(level: String, body: String = "其他说明") = Approval.parse(message("""{"org.agentteams.approval":{
+            "version":1,"runtime":"qwenpaw","request_id":"r","context_id":"ctx","reply_format":"com.agentteams.answer",
+            "tool_name":"read","status":"pending","severity":"$level","risk_details":"只读访问"}}""").copy(body = body), "room")!!
+        assertEquals("MEDIUM", parse(" warning ").severity)
+        assertEquals("MEDIUM", parse("WARN").severity)
+        for (level in listOf("LOW", "HIGH", "MEDIUM", "CRITICAL", "INFO")) assertEquals(level, parse(level.lowercase()).severity)
+        assertNull(parse("unknown").severity)
+        assertEquals("只读访问", parse("info").riskDetails)
+        assertNull(parse("info", "只读访问\n\nRequest ID: `r`").riskDetails)
+        assertNotNull(parse("info", "只读访问\n\nRequest ID: `other`").riskDetails)
+    }
+
     @Test fun pendingDecisionRequiresCurrentRunAndResolvesOnlyOnMatchingReceipts() {
         val run = ChatExecution("input", "@worker:s", "running", startedAt = 10)
         val ask = message("""{"org.agentteams.run":{"version":"1","blocks":[{"type":"confirmation",
@@ -55,12 +68,18 @@ class HITLTest {
         val approval = assertNotNull(Approval.parse(message(raw), "!r:s"))
         assertFalse(approval.expired(99))
         assertTrue(approval.expired(100))
+        val wrongVersion = raw.replace("\"version\":1", "\"version\":\"1\"")
+        assertNull(Approval.parse(message(wrongVersion), "!r:s"))
+        assertNull(Approval.parse(message(raw.replace("codex", "")), "!r:s"))
+        assertNull(approval.receipt(listOf(message(wrongVersion.replace("pending", "approved")))))
         val accepted = message(raw.replace("pending", "approved"))
         assertNull(approval.receipt(listOf(accepted.copy(sender = "@other:s"))))
         assertNull(approval.receipt(listOf(message(raw.replace("pending", "approved").replace("ctx:turn", "ctx:other")))))
         assertEquals("approved", approval.receipt(listOf(accepted)))
         val answer = ChatMessage("answered", "@me:s", 2, "", approval.answerContent(false, "@me:s"))
         assertTrue(approval.sentBy("@me:s", listOf(answer)))
+        val malformed = answer.copy(content = json.parseToJsonElement(answer.content.toString().replace("rejected", "unknown")).jsonObject)
+        assertFalse(approval.sentBy("@me:s", listOf(malformed)))
         fun relation(type: String) = buildJsonObject { put("rel_type", type); put("event_id", approval.eventId) }
         val reference = answer.copy(relation = relation("m.reference"))
         assertTrue(approval.sentBy("@me:s", listOf(reference)))

@@ -8,6 +8,8 @@ data class Approval(
     val tool: String, val parameters: String, val expiresAt: Long?,
     val structuredReply: Boolean = false,
     val prompt: String? = null,
+    val severity: String? = null,
+    val riskDetails: String? = null,
 ) {
     val scopeLabel: String? get() {
         val params = runCatching { json.parseToJsonElement(parameters) as? JsonObject }.getOrNull() ?: return null
@@ -22,7 +24,7 @@ data class Approval(
     fun receipt(messages: List<ChatMessage>) = messages.asReversed().firstNotNullOfOrNull { other ->
         val data = other.content.obj("org.agentteams.approval")
         data?.text("status")?.takeIf {
-            other.sender == sender && data.text("request_id") == requestId &&
+            other.sender == sender && data["version"] == JsonPrimitive(1) && data.text("request_id") == requestId &&
                 data.text("runtime") == runtime && data.text("context_id").orEmpty() == contextId &&
                 it in setOf("approved", "rejected", "cancelled", "expired")
         }
@@ -30,7 +32,7 @@ data class Approval(
     fun sentBy(user: String, messages: List<ChatMessage>) = messages.any { other ->
         val answer = other.content.obj("com.agentteams.answer")
         other.sender == user && other.decisionTarget == eventId && answer?.text("confirmation_id") == requestId &&
-            (!structuredReply || (answer.text("kind") == "tool_approval" &&
+            (!structuredReply || (answer.text("kind") == "tool_approval" && answer.text("answer") in setOf("approved", "rejected") &&
                 answer.text("agent_id") == sender && answer.text("context_id") == contextId))
     }
     val id: String get() = "$roomId/$sender/$runtime/$contextId/$requestId"
@@ -54,8 +56,8 @@ data class Approval(
     companion object {
         fun parse(message: ChatMessage, roomId: String): Approval? {
             val data = message.content.obj("org.agentteams.approval") ?: return null
-            if ((data["version"] as? JsonPrimitive)?.intOrNull != 1 || data.text("status") != "pending") return null
-            val runtime = data.text("runtime") ?: return null
+            if (data["version"] != JsonPrimitive(1) || data.text("status") != "pending") return null
+            val runtime = data.text("runtime")?.takeIf(String::isNotBlank) ?: return null
             val structured = data.text("reply_format") == "com.agentteams.answer"
             if (!structured && runtime !in listOf("openclaw", "qwenpaw", "hermes", "deepseek-harness", "openhuman", "codex")) return null
             val request = data.text("request_id")?.takeIf { it.matches(Regex("[A-Za-z0-9_.:-]+")) } ?: return null
@@ -69,9 +71,16 @@ data class Approval(
                 val suffix = "\nUse /approve $request, /reject $request, or /answer $request text."
                 message.body.removeSurrounding(prefix, suffix).takeIf { it != message.body && it.isNotBlank() }
             } else null
+            val severity = when (val value = data.text("severity")?.trim()?.uppercase()) {
+                "WARNING", "WARN" -> "MEDIUM"
+                "CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO" -> value
+                else -> null
+            }
+            val risk = data.text("risk_details")?.takeIf { it.isNotBlank() && it != prompt && it != message.body &&
+                !(runtime == "qwenpaw" && message.body == "$it\n\nRequest ID: `$request`") }
             return Approval(roomId, message.id, message.sender, runtime, request, context, tool,
                 data.text("parameters") ?: "", (data["expires_at"] as? JsonPrimitive)?.longOrNull,
-                structured, prompt)
+                structured, prompt, severity, risk)
         }
     }
 }

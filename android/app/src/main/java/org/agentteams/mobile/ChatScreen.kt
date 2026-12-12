@@ -1076,7 +1076,7 @@ internal fun List<ReadMember>.readSummary(): String {
 @Composable internal fun ApprovalCard(approval: Approval, sending: Boolean, status: String?, send: suspend (Boolean, String) -> Boolean) {
     var failed by rememberSaveable(approval.id) { mutableStateOf(false) }
     var submitting by remember(approval.id) { mutableStateOf(false) }
-    var choice by remember(approval.id) { mutableStateOf<Boolean?>(null) }
+    var choice by remember(approval, status) { mutableStateOf<Boolean?>(null) }
     val approveId = rememberSaveable(approval.id) { UUID.randomUUID().toString() }
     val rejectId = rememberSaveable(approval.id) { UUID.randomUUID().toString() }
     val scope = rememberCoroutineScope()
@@ -1088,7 +1088,17 @@ internal fun List<ReadMember>.readSummary(): String {
                 if (submitting) Text("正在提交…")
                 else if (status != null) Text(status, style = MaterialTheme.typography.labelSmall)
             }
-            Text("${approval.sender} · ${approval.runtime}", style = MaterialTheme.typography.bodySmall)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("${approval.sender} · ${approval.runtime}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                approval.severity?.let { level ->
+                    Text(level, style = MaterialTheme.typography.labelSmall, color = when (level) {
+                        "HIGH", "CRITICAL" -> MaterialTheme.colorScheme.error
+                        "LOW" -> MaterialTheme.colorScheme.tertiary
+                        else -> MaterialTheme.colorScheme.onSurface
+                    })
+                }
+            }
+            approval.riskDetails?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             approval.prompt?.let { Text(it) }
             remember(approval.parameters) { approval.scopeLabel }?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1112,7 +1122,7 @@ internal fun List<ReadMember>.readSummary(): String {
     }
     if (status == null) choice?.let { approve ->
         AlertDialog(onDismissRequest = { choice = null }, title = { Text(if (approve) "批准这次工具调用？" else "拒绝这次工具调用？") },
-            text = { Text("仅处理请求 ${approval.requestId}，结果将发送到当前协作房间。") },
+            text = { Text("${approval.sender} · ${approval.tool}\n仅处理请求 ${approval.requestId}，结果将发送到当前协作房间。") },
             confirmButton = { TextButton(enabled = !sending && !submitting, onClick = {
                 choice = null
                 submitting = true
