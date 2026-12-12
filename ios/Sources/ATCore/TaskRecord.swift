@@ -27,3 +27,25 @@ public struct TaskRecord: Decodable, Sendable {
         return result
     }
 }
+
+public struct TaskLink: Sendable {
+    public let text: String
+    private let taskID, roomID: String
+
+    // TeamHarness task_native.terminal_display emits a URL-encoded relative fragment.
+    public init?(_ message: String) {
+        guard let marker = message.range(of: "[查看任务](#workbench/tasks/"),
+              let end = message[marker.upperBound...].firstIndex(of: ")") else { return nil }
+        let parts = message[marker.upperBound..<end].components(separatedBy: "/collaboration?room=")
+        guard parts.count == 2, let task = parts[0].removingPercentEncoding, !task.isEmpty,
+              let room = parts[1].removingPercentEncoding, room.hasPrefix("!") else { return nil }
+        taskID = task
+        roomID = room
+        text = message.replacingCharacters(in: marker.lowerBound...end, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public func resolve(in tasks: [BoardTask]) -> BoardTask? {
+        let matches = tasks.filter { $0.taskID == taskID && $0.roomID == roomID }
+        return matches.count == 1 ? matches.first : nil
+    }
+}

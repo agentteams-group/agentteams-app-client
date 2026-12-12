@@ -104,6 +104,16 @@ extension ChatRoom {
         }
     }
 
+    public var lastDisplayMessage: ChatMessage? {
+        timeline.last { message in
+            guard !message.body.isEmpty, message.execution == nil else { return false }
+            if message.content["org.agentteams.progress_only"] != .bool(true) || message.attachment != nil ||
+                message.content["org.agentteams.assistant_reminder"] != nil { return true }
+            if message.blocks.isEmpty { return message.content["msgtype"] == .string("m.text") }
+            return message.blocks.contains { $0["type"] == .string("text") || $0["type"] == .string("confirmation") }
+        }
+    }
+
     public var timeline: [ChatMessage] { visibleMessages(mergeTools: true) }
 
     func visibleMessages(mergeTools: Bool) -> [ChatMessage] {

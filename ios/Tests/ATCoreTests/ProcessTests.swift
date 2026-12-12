@@ -80,4 +80,14 @@ struct ProcessTests {
         #expect(process.failures == 1)
         #expect(process.steps.first?.failureReason == "缺少团队")
     }
+
+    @Test func roomSummarySkipsInternalThinkingAndShowsLatestVisibleText() {
+        var room = ChatRoom(id:"!room:s")
+        room.ingest([event(1,[],extra:["body":.string("提问")]),
+                     event(2,[thinking],extra:["body":.string("摘要"),"org.agentteams.streaming":.bool(true)])])
+        #expect(room.lastDisplayMessage?.id == "$1")
+        room.ingest([event(3,[],extra:["msgtype":.string("m.text"), "body":.string("任务已完成"),
+                                       "org.agentteams.progress_only":.bool(true)])])
+        #expect(room.lastDisplayMessage?.body == "任务已完成")
+    }
 }

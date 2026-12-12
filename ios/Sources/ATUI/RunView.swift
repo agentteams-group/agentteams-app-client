@@ -17,7 +17,9 @@ struct RunView: View {
                     ProcessView(process: process)
                 } else {
                     switch block["type"]?.string {
-                    case "text": MessageText(text: block["text"]?.string ?? message.body, mine: false)
+                    case "text":
+                        AgentText(store: store, text: block["text"]?.string ?? message.body,
+                                  sender: store.matrix.rooms[roomID]?.members[message.sender] ?? message.sender)
                     case "review.report":
                         ReviewCard(store: store, roomID: roomID, message: message, report: block["payload"]?.object ?? block)
                     case "error":
@@ -172,19 +174,40 @@ private struct ToolValue: View {
     }
 }
 
+struct AgentText: View {
+    let store: AppStore
+    let text: String
+    let sender: String
+
+    var body: some View {
+        if let link = TaskLink(text) {
+            if !link.text.isEmpty { MessageText(text: link.text, mine: false) }
+            if let task = link.resolve(in: store.tasks) {
+                TaskCard(store: store, task: task, sender: sender)
+            } else {
+                Label("当前任务列表中未找到此任务", systemImage: "doc.text.magnifyingglass")
+                    .font(.meta).foregroundStyle(Color.muted)
+            }
+        } else { MessageText(text: text, mine: false) }
+    }
+}
+
 struct TaskCard: View {
     let store: AppStore
     let task: BoardTask
     let sender: String
     var body: some View {
-        let nodes = store.taskIndex.filter { $0.main_task_id == task.taskID && $0.task_kind == "execution" }
+        let nodes = store.taskIndex.filter { $0.team_id == task.teamID && $0.main_task_id == task.taskID && $0.task_kind == "execution" }
         let completed = nodes.filter { $0.status == "completed" }.count
         VStack(alignment: .leading, spacing: 6) {
-            Text(task.title).font(.bar)
-            Text("\(sender) 派发 · \(task.assignee)").font(.meta).foregroundStyle(Color.muted)
-            if !nodes.isEmpty {
+            let assignee = store.allAssistants.first { $0.matrixUserID == task.assignee }?.name ?? task.assignee
+            Text(task.title).font(.bar).fixedSize(horizontal: false, vertical: true)
+            Text("\(sender) 派发 · 负责人 \(assignee)").font(.meta).foregroundStyle(Color.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            if store.taskIndexComplete && !nodes.isEmpty {
                 ProgressView(value: Double(completed), total: Double(nodes.count))
-                Text("\(completed) / \(nodes.count) · \(nodes.first { $0.status == "in_progress" }?.title ?? task.stage.rawValue)")
+                let running = nodes.first { $0.status == "in_progress" }?.title
+                Text("\(completed) / \(nodes.count) 个节点完成" + (running.map { " · " + $0 } ?? ""))
             }
             HStack {
                 Text(task.status == "revision" ? "需修订" : task.stage.rawValue)

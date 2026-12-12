@@ -169,10 +169,7 @@ private struct ConversationRow: View {
     var team: Team?
     var body: some View {
         let room = store.matrix.rooms[id]
-        let last = room?.messages.last {
-            !$0.body.isEmpty && !$0.assistantWake && $0.execution == nil && $0.content["com.agentteams.control"] == nil &&
-            ($0.content["org.agentteams.progress_only"] != .bool(true) || $0.attachment != nil || $0.streaming || $0.content["org.agentteams.assistant_reminder"] != nil)
-        }
+        let last = room?.lastDisplayMessage
         Button {
             if let team { store.path.append(.team(team.id)) }
             else { store.openRoom(id, name: title) }
@@ -181,7 +178,7 @@ private struct ConversationRow: View {
                 Avatar(store: store, roomID: id)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title).fontWeight(.medium)
-                    Text(last?.body ?? "暂无消息").font(.meta).foregroundStyle(Color.muted).lineLimit(1)
+                    Text(last.flatMap { TaskLink($0.body)?.text ?? $0.body } ?? "暂无消息").font(.meta).foregroundStyle(Color.muted).lineLimit(1)
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 VStack(alignment: .trailing, spacing: 3) {
                     if let last { Text(Date(timeIntervalSince1970: last.updatedAt / 1000), style: .time).foregroundStyle(Color.muted) }

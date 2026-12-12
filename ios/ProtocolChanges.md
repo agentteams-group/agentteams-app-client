@@ -50,3 +50,7 @@ Dashboard docs/chat-message-queue.md、src/lib/direct-execution.ts、src/lib/cha
 ## 本机 Matrix 编辑回归
 
 抽取 ChatMessage.editContent 供聊天页与实测共用。m.replace 指向原始事件，m.new_content 为带 msgtype 和 body 的新正文。未改变请求格式。测试房间由 Matrix v3 createRoom 创建，preset 沿用 TeamHarness mcp/message_tool.py 使用的 private_chat，未邀请其他成员，仅撤回测试生成的消息。
+
+## F05、F20、F21 任务链接和消息摘要
+
+TeamHarness plugins/teamharness/mcp/common/task_native.py 的 terminal_display 在助手受理回复中生成 #workbench/tasks/{id}/collaboration?room={roomId}。新增 TaskLink 仅解码一次，要求任务 ID 和完整房间 ID 在有权访问的 BoardTask 中唯一匹配。按团队与主任务筛选 execution，索引 complete 为 true 才展示节点总数。lastDisplayMessage 过滤唤醒、控制、思考和工具副本，保留带 progress_only 的实际文本通知。未修改服务端协议。

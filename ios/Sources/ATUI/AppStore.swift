@@ -12,6 +12,7 @@ public final class AppStore {
     var archived: [ArchivedRoomList.Room] = []
     var readOnly = Set<String>()
     var taskIndex: [TaskRecord] = []
+    var taskIndexComplete = false
     var tasks: [BoardTask] = []
     var attention: [WorkItem] = []
     var resourceErrors: [String] = []
@@ -158,6 +159,7 @@ public final class AppStore {
         workers = []
         archived = []; readOnly = []
         taskIndex = []
+        taskIndexComplete = false
         tasks = []
         attention = []
         queues = [:]; pendingStops = [:]; releases = [:]
@@ -269,6 +271,7 @@ public final class AppStore {
             let index = try await api.tasks(s)
             guard session?.id == s.id, !Task.isCancelled else { return }
             taskIndex = index.tasks ?? []
+            taskIndexComplete = index.complete == true
             tasks = TaskRecord.merge(taskIndex, workflow: tasks.filter { !$0.projectID.isEmpty })
             if index.complete == false { failures.append("部分项目的任务尚未加载") }
         } catch { failures.append("任务列表：\(error.localizedDescription)") }

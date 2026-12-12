@@ -23,4 +23,16 @@ struct WorkspaceTests {
         #expect(WorkspaceFile.safeName("..") == false)
         #expect(WorkspaceFile.safeName("报告 1.pdf"))
     }
+
+    @Test func nativeTaskLinkRequiresExactRoomAndUnambiguousActiveIndex() throws {
+        let reply = "已受理「需求」，接下来在任务房间规划和执行。[查看任务](#workbench/tasks/t%231/collaboration?room=%21room%3Amatrix%3A18080)"
+        let link = try #require(TaskLink(reply))
+        let index = try JSONDecoder().decode(TaskIndex.self, from: Data(#"{"tasks":[{"task_id":"t#1","team_id":"blue","room_id":"room:!room:matrix:18080"},{"task_id":"t#1","team_id":"red","room_id":"!room:other"}]}"#.utf8))
+        let tasks = TaskRecord.merge(index.tasks ?? [], workflow: [])
+        #expect(link.resolve(in: tasks)?.teamID == "blue")
+        #expect(link.resolve(in: Array(tasks.suffix(1))) == nil)
+        #expect(link.resolve(in: tasks + tasks) == nil)
+        #expect(TaskLink(reply.replacingOccurrences(of:"#workbench",with:"https://example.com/#workbench")) == nil)
+        #expect(TaskLink(reply.replacingOccurrences(of:"%21room",with:"%2521room")) == nil)
+    }
 }

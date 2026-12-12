@@ -86,7 +86,7 @@ struct ChatView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .sheet(isPresented: $context) { roomContext }
-        .task { await prepare() }
+        .task { if !ready { await prepare() } }
         .onChange(of: room?.id) { _, id in
             if id == nil { ready = false; roomError = "你已离开这个房间。" }
         }
@@ -140,7 +140,14 @@ struct ChatView: View {
             TextField("搜索本会话消息", text: Binding(get: { search ?? "" }, set: { search = $0 }))
                 .textFieldStyle(.roundedBorder)
             let matches = (room?.timeline ?? []).filter { $0.body.localizedCaseInsensitiveContains(search ?? "") }
-            Text("已搜索加载的历史 · \(matches.count) 条").font(.meta).foregroundStyle(Color.muted)
+            HStack {
+                Text("已搜索加载的历史 · \(matches.count) 条").font(.meta).foregroundStyle(Color.muted)
+                Spacer()
+                if room?.previousBatch != nil {
+                    Button(loadingHistory ? "加载中…" : "搜索更早消息") { Task { await older() } }
+                        .buttonStyle(ActionStyle(primary: false)).disabled(loadingHistory)
+                }
+            }
             if !matches.isEmpty {
                 ScrollView {
                     LazyVStack {
@@ -217,7 +224,7 @@ struct ChatView: View {
             }
             .onChange(of: scrollTarget) { _, target in
                 guard let target else { return }
-                if target == "bottom" { following = true }
+                following = target == "bottom"
                 withAnimation(reduced || target == "bottom" ? nil : .easeOut(duration: 0.2)) {
                     let anchor = messages.first { $0.eventIDs.contains(target) }?.id ?? target
                     proxy.scrollTo(anchor, anchor: target == "bottom" ? .bottom : .center)
@@ -509,6 +516,8 @@ private struct MessageBubble: View {
                     RunView(store: store, roomID: roomID, message: message)
                 } else if agent, let id = message.assignment, let task = store.tasks.first(where: { $0.taskID == id && $0.roomID == roomID }) {
                     TaskCard(store: store, task: task, sender: name)
+                } else if agent && !message.body.isEmpty {
+                    AgentText(store: store, text: message.body, sender: name)
                 } else if !message.body.isEmpty {
                     MessageText(text: message.body, mine: mine)
                 }
