@@ -232,7 +232,7 @@ struct Timeline: View {
                     Text("已归档 · 恢复后可继续协作").foregroundStyle(.secondary).padding(12)
                 } else if !writable {
                     Text("只读会话 · 当前账号没有发送权限").foregroundStyle(.secondary).padding(12)
-                } else { Composer(store:store,room:room,focused:$composerFocused) }
+                } else { Composer(store:store,room:room,focused:$composerFocused,focusDraft:focusDraft) }
             }
         }
         .task(id:room.id) { await store.loadState(room.id) }
@@ -434,6 +434,7 @@ struct Composer: View {
     @Bindable var store: Workspace
     let room: ChatRoom
     @FocusState.Binding var focused:Bool
+    let focusDraft: () -> Void
     @State private var voice = VoiceInput()
     @State private var selecting = false
     @State private var choosingPhoto = false
@@ -481,7 +482,10 @@ struct Composer: View {
                     }.frame(maxHeight:110)
                 }
             }
-            voicePanel
+            VoicePanel(state:voice.session,cancel:voice.cancel,stop:voice.stop) {
+                voice.insert(into:&store.drafts[room.id,default:Draft()])
+                focusDraft()
+            }
             if let progress = store.uploads[room.id] {
                 HStack {
                     Label(progress.localizedDescription,systemImage:"arrow.up.circle").lineLimit(1).truncationMode(.middle)
@@ -589,32 +593,6 @@ struct Composer: View {
                     } }
                 }
             }.frame(width:620,height:460)
-        }
-    }
-    @ViewBuilder var voicePanel: some View {
-        let state = voice.session
-        if state.phase != .idle {
-            HStack(spacing:9) {
-                switch state.phase {
-                case .idle: EmptyView()
-                case .authorizing: ProgressView("等待授权…").controlSize(.small)
-                case .recording(let start):
-                    Image(systemName:"waveform").foregroundStyle(.red).accessibilityLabel("正在录音")
-                    Text(start,style:.timer).monospacedDigit().fixedSize()
-                case .transcribing: ProgressView("正在本地转写…").controlSize(.small)
-                case .ready: Text("转写完成").foregroundStyle(.secondary)
-                case .failed(let message): Text(message).foregroundStyle(.orange)
-                }
-                if !state.text.isEmpty { Text(state.text).lineLimit(3).textSelection(.enabled) }
-                Spacer(minLength:0)
-                Button(state.holdsSend ? "取消" : "关闭") { voice.cancel() }
-                if case .recording = state.phase { Button("结束录音") { voice.stop() } }
-                if state.canInsert {
-                    Button(state.phase == .ready ? "插入草稿" : "保留部分文字") {
-                        voice.insert(into:&store.drafts[room.id,default:Draft()])
-                    }
-                }
-            }.font(.caption).controlSize(.small)
         }
     }
     func attach(_ file: Attachment?) {

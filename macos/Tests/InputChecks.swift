@@ -49,6 +49,21 @@ func checkVoiceDrafts() {
     voice.insert(into:&draft)
     precondition(draft.text == "已有草稿\n正在整理清单")
     print("PASS · denied and silent dictation, interrupted transcription, draft preservation")
+    for interrupted in [false,true] {
+        let key = voice.begin()
+        voice.record(key,at:start)
+        voice.result(key,text:"  已识别的半句话  ",final:false,failed:false)
+        voice.stop()
+        voice.result(key,text:" \n",final:true,failed:interrupted)
+        guard case .failed = voice.phase else { preconditionFailure("empty final must not certify an interim transcript") }
+        precondition(voice.canInsert && voice.holdsSend && voice.text == "已识别的半句话")
+        voice.result(key,text:"迟到的结果",final:true,failed:false)
+        var copy = draft
+        voice.insert(into:&copy)
+        precondition(copy.text == draft.text + "\n已识别的半句话")
+        precondition(copy.target == draft.target && copy.thread == draft.thread && copy.file?.name == draft.file?.name)
+    }
+    print("PASS · blank final or interrupted speech keeps the last nonempty partial for explicit insertion")
 }
 
 // Two simple colour frames, no user files are touched by media tests.

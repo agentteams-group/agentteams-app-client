@@ -151,6 +151,29 @@ import ATCore
             view.cacheDisplay(in:view.bounds,to:bitmap)
             try bitmap.representation(using:.png,properties:[:])!.write(to:URL(filePath:CommandLine.arguments[1]).appending(path:file))
         }
+        var voice = VoiceSession()
+        let token = voice.begin()
+        voice.record(token,at:Date().addingTimeInterval(-12))
+        voice.result(token,text:"请核对首批开放范围",final:false,failed:false)
+        let recording = voice
+        voice.stop()
+        let waiting = voice
+        voice.result(token,text:"",final:true,failed:true)
+        var ready = waiting
+        ready.result(token,text:"请核对首批开放范围，整理一份验收报告。",final:true,failed:false)
+        let states = [recording,waiting,voice,ready]
+        let panel = NSHostingView(rootView:VStack(spacing:14) {
+            ForEach(states.indices,id:\.self) { index in
+                VoicePanel(state:states[index],cancel:{},stop:{},insert:{})
+                if index < states.count - 1 { Divider() }
+            }
+        }.padding(14).frame(width:420).background(Color.surface))
+        window.contentView = panel
+        window.setContentSize(panel.fittingSize)
+        panel.layoutSubtreeIfNeeded()
+        let voiceImage = panel.bitmapImageRepForCachingDisplay(in:panel.bounds)!
+        panel.cacheDisplay(in:panel.bounds,to:voiceImage)
+        try voiceImage.representation(using:.png,properties:[:])!.write(to:URL(filePath:CommandLine.arguments[1]).appending(path:"voice.png"))
         let original = store.feeds["!chat:s"]!.messages.first { $0.id == "$c" }!
         let approval = Approval(message:original,roomID:"!chat:s")!
         let expanded = NSHostingView(rootView:DecisionCard(store:store,decision:.approval(approval),message:original,expanded:true)

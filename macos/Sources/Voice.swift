@@ -42,14 +42,13 @@ struct VoiceSession {
         case .recording,.transcribing: break
         default: return
         }
-        if let text {
-            let cleaned = text.trimmingCharacters(in:.whitespacesAndNewlines)
-            if !cleaned.isEmpty || final { self.text = cleaned }
-        }
+        let cleaned = text?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
+        if !cleaned.isEmpty { self.text = cleaned }
         if failed {
             fail(key,message:"转写中断")
         } else if final {
-            phase = self.text.isEmpty ? .failed("未识别到语音，请重试。") : .ready
+            if !cleaned.isEmpty { phase = .ready }
+            else { phase = .failed(self.text.isEmpty ? "未识别到语音，请重试。" : "未收到完整转写") }
         }
     }
     mutating func fail(_ key:UUID,message:String) {
@@ -146,6 +145,44 @@ struct VoiceSession {
     }
     func insert(into draft:inout Draft) {
         session.insert(into:&draft)
+    }
+}
+
+struct VoicePanel: View {
+    let state: VoiceSession
+    let cancel: () -> Void
+    let stop: () -> Void
+    let insert: () -> Void
+
+    var body: some View {
+        if state.phase != .idle {
+            VStack(alignment:.leading,spacing:4) {
+                HStack(spacing:8) {
+                    switch state.phase {
+                    case .idle: EmptyView()
+                    case .authorizing:
+                        ProgressView()
+                        Text("等待授权…")
+                    case .recording(let start):
+                        Label("正在录音",systemImage:"waveform").foregroundStyle(.red)
+                        Text(start,style:.timer).monospacedDigit().fixedSize()
+                    case .transcribing:
+                        ProgressView()
+                        Text("正在本地转写…")
+                    case .ready: Text("转写完成").foregroundStyle(.secondary)
+                    case .failed(let message): Text(message).foregroundStyle(.orange)
+                    }
+                    Spacer(minLength:0)
+                    Button(state.holdsSend ? "取消" : "关闭",action:cancel)
+                    if case .recording = state.phase { Button("结束录音",action:stop) }
+                    if state.canInsert {
+                        Button(state.phase == .ready ? "插入草稿" : "保留部分文字",action:insert)
+                            .buttonStyle(Primary()).fixedSize()
+                    }
+                }
+                if !state.text.isEmpty { Text(state.text).lineLimit(3).textSelection(.enabled) }
+            }.font(.system(size:13)).controlSize(.small)
+        }
     }
 }
 
