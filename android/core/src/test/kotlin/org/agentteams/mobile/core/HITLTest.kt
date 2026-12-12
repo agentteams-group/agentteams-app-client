@@ -6,6 +6,36 @@ import kotlin.test.*
 
 class HITLTest {
     private fun message(content: String, sender: String = "@worker:s") = ChatMessage("request", sender, 1, "Human input", json.parseToJsonElement(content).jsonObject)
+    @Test fun pendingDecisionRequiresCurrentRunAndResolvesOnlyOnMatchingReceipts() {
+        val run = ChatExecution("input", "@worker:s", "running", startedAt = 10)
+        val ask = message("""{"org.agentteams.run":{"version":"1","blocks":[{"type":"confirmation",
+            "confirmation_id":"q","question":"继续吗","expires_at":100,"requested_of":"@me:s"}]}}""").copy(timestamp = 12)
+        val approval = message("""{"org.agentteams.approval":{"version":1,"runtime":"codex","request_id":"7","context_id":"ctx:turn",
+            "reply_format":"com.agentteams.answer","status":"pending","tool_name":"commandExecution","expires_at":200},
+            "m.relates_to":{"m.in_reply_to":{"event_id":"input"}}}""").copy(id = "tool", timestamp = 11)
+        val response = QuestionRequest.parse(ask, "!r:s").single().responseForTest()
+        val answered = message("""{"org.agentteams.run":{"version":"1","blocks":[
+            {"type":"confirmation","confirmation_id":"q","status":"answered"}]}}""").copy(id = "answered", timestamp = 14)
+        fun pending(vararg messages: ChatMessage) =
+            run.pendingDecisions("!r:s", messages.toList(), "@me:s", emptySet())
+        assertTrue(pending(ask.copy(timestamp = 5), ask.copy(sender = "@worker:other")).isEmpty())
+        assertTrue(pending(approval.copy(relation = null, timestamp = 1)).isEmpty())
+        assertTrue(pending(approval.copy(relation = buildJsonObject { putJsonObject("m.in_reply_to") { put("event_id", "old") } })).isEmpty())
+        assertEquals("等待答复", pending(ask).single().label)
+        assertEquals("等待回执", pending(ask, response).single().label)
+        assertEquals("等待审批", pending(approval, ask, response, answered).single().label)
+        assertTrue(pending(ask, response, answered).isEmpty())
+        val submitted = setOf(Approval.parse(approval, "!r:s")!!.id)
+        assertEquals("等待回执", run.pendingDecisions("!r:s", listOf(approval), "@me:s", submitted).single().label)
+        assertTrue(run.copy(status = "stopped").pendingDecisions("!r:s", listOf(ask), "@me:s", emptySet()).isEmpty())
+        assertTrue(run.copy(group = true, messageRunId = "group").pendingDecisions("!r:s", listOf(ask), "@me:s", emptySet()).isEmpty())
+    }
+
+    private fun QuestionRequest.responseForTest(): ChatMessage {
+        val answer = copy(expiresAt = null).response(emptyMap(), mapOf("0" to "继续"), "@me:s")!!.second
+        return ChatMessage("sent", "@me:s", 13, "继续", answer)
+    }
+
     @Test fun approvalNeedsOriginalOwnerAndTurnForReceiptAndOtherDeviceDecision() {
         val raw = """{"org.agentteams.approval":{"version":1,"runtime":"codex","request_id":"7","context_id":"ctx:turn","reply_format":"com.agentteams.answer","status":"pending","tool_name":"commandExecution","expires_at":100}}"""
         val approval = assertNotNull(Approval.parse(message(raw), "!r:s"))

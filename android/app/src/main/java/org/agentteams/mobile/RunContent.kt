@@ -21,13 +21,27 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.agentteams.mobile.core.*
 
-@Composable internal fun RunContent(message: ChatMessage, state: AppState, model: AppViewModel, link: TaskLink?, linked: Boolean, review: (String) -> Unit) {
+@Composable internal fun pendingLabel(requests: List<PendingDecision>): String? {
+    if (requests.isEmpty()) return null
+    var now by remember(requests) { mutableLongStateOf(System.currentTimeMillis()) }
+    val pending = requests.filter { (it.expiresAt ?: Long.MAX_VALUE) > now }
+    val deadline = pending.mapNotNull { it.expiresAt }.minOrNull()
+    if (deadline != null) LaunchedEffect(deadline) {
+        kotlinx.coroutines.delay((deadline - System.currentTimeMillis()).coerceAtLeast(0))
+        now = System.currentTimeMillis()
+    }
+    return (pending.firstOrNull { it.label != "等待回执" } ?: pending.firstOrNull())?.label
+}
+
+@Composable internal fun RunContent(message: ChatMessage, state: AppState, model: AppViewModel, link: TaskLink?, linked: Boolean, runLabel: String?, review: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val room = state.selectedRoom?.id
         val execution = room?.let { state.execution(it, message.sender) }
         val active = message.streaming || (execution?.status == "running" && execution.appliesTo(message))
         val pending = mutableListOf<JsonObject>()
-        for (block in message.blocks) {
+        val blocks = message.blocks
+        val lastStep = blocks.indexOfLast { it.text("type") in setOf("thinking", "tool_call") }
+        for ((index, block) in blocks.withIndex()) {
             val type = block.text("type")
             val data = block.obj("payload") ?: block
             if (type == "thinking" || type == "tool_call") {
@@ -35,7 +49,7 @@ import org.agentteams.mobile.core.*
                 continue
             }
             if (pending.isNotEmpty()) {
-                RunSteps(pending.toList(), active)
+                RunSteps(pending.toList(), active, runLabel.takeIf { index > lastStep })
                 pending.clear()
             }
             when (type) {
@@ -102,11 +116,11 @@ import org.agentteams.mobile.core.*
                 else -> Text(message.body)
             }
         }
-        if (pending.isNotEmpty()) RunSteps(pending, active)
+        if (pending.isNotEmpty()) RunSteps(pending, active, runLabel)
     }
 }
 
-@Composable internal fun RunSteps(blocks: List<JsonObject>, streaming: Boolean) {
+@Composable internal fun RunSteps(blocks: List<JsonObject>, streaming: Boolean, runLabel: String? = null) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val calls = remember(blocks) {
         blocks.map { if (it.text("type") == "tool_call") ToolStep(it.obj("payload") ?: it) else null }
@@ -116,7 +130,7 @@ import org.agentteams.mobile.core.*
     val current = tools.lastOrNull { streaming && it.running } ?: tools.lastOrNull()
     val title = if (current == null) "思考摘要" else listOfNotNull(current.action,
         current.target ?: current.name.takeIf { it.isNotBlank() }).joinToString(" · ")
-    val status = current?.statusLabel(streaming) ?: if (streaming) "正在输出…" else "查看"
+    val status = runLabel ?: current?.statusLabel(streaming) ?: if (streaming) "正在输出…" else "查看"
     OutlinedCard(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -127,7 +141,7 @@ import org.agentteams.mobile.core.*
                     color = if (failed > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Text(status, style = MaterialTheme.typography.bodySmall,
-                color = if (current?.failed == true) MaterialTheme.colorScheme.error else LocalContentColor.current)
+                color = if (runLabel == null && current?.failed == true) MaterialTheme.colorScheme.error else LocalContentColor.current)
             Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                 if (expanded) "收起" else "展开", Modifier.size(16.dp))
         }

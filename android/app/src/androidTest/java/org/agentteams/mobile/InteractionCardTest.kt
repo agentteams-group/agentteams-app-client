@@ -12,6 +12,23 @@ import org.junit.Test
 class InteractionCardTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun pendingDecisionExpiresWithoutFakingCompletionOrLosingStepExpansion() {
+        val pending = mutableStateOf(listOf(PendingDecision("等待答复", null)))
+        val call = buildJsonObject { put("type", "tool_call"); put("tool_name", "bash"); put("status", "succeeded") }
+        compose.setContent {
+            AppTheme { RunSteps(listOf(call), true, pendingLabel(pending.value) ?: "进行中") }
+        }
+        compose.onNodeWithText("等待答复").performClick()
+        compose.onAllNodesWithText("终端 · bash").assertCountEquals(2)
+        compose.runOnIdle { pending.value = listOf(PendingDecision("等待回执", System.currentTimeMillis() + 1200)) }
+        compose.onNodeWithText("等待回执").assertExists()
+        compose.waitUntil(4000) { compose.onAllNodesWithText("等待回执").fetchSemanticsNodes().isEmpty() }
+        compose.onAllNodesWithText("终端 · bash").assertCountEquals(2)
+        compose.onNodeWithText("进行中").assertExists()
+        compose.onNodeWithText("已完成").assertExists()
+        compose.onNodeWithText("已结束").assertDoesNotExist()
+    }
+
     @Test fun toolDetailsRetainExpansionWhenResultArrivesAndCopyUnabridgedOutput() {
         val output = "line\n".repeat(90) + "last"
         var running by mutableStateOf(true)

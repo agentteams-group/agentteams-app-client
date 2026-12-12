@@ -218,7 +218,8 @@ data class ChatRoom(
         val starts = updates.filter { it.first.status == "running" }
         val latest = starts.ifEmpty { updates }.maxByOrNull { it.second }?.first ?: return null
         return updates.filter { it.first.runId == latest.runId }
-            .maxWithOrNull(compareBy<Pair<ChatExecution, Long>> { phases.getValue(it.first.status) }.thenBy { it.second })?.first
+            .maxWithOrNull(compareBy<Pair<ChatExecution, Long>> { phases.getValue(it.first.status) }.thenBy { it.second })
+            ?.first?.copy(startedAt = latest.startedAt)
     }
 }
 data class MatrixState(

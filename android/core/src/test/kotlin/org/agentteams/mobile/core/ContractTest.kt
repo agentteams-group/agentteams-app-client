@@ -57,6 +57,21 @@ class ContractTest {
         assertEquals("!child:s", task.roomId)
     }
 
+    @Test fun stoppingKeepsOriginalExecutionStartForProgressAttribution() {
+        val room = sync("""{"next_batch":"one","rooms":{"join":{"!r:s":{"state":{"events":[
+            {"type":"m.room.member","state_key":"@me:s","content":{"membership":"join"}},
+            {"type":"m.room.member","state_key":"@bot:s","content":{"membership":"join"}}]},"timeline":{"events":[
+            {"event_id":"start","sender":"@bot:s","type":"m.room.message","origin_server_ts":1,
+                "content":{"com.agentteams.execution":{"run_id":"turn","status":"running","capabilities":["stop","steer"]}}},
+            {"event_id":"end","sender":"@bot:s","type":"m.room.message","origin_server_ts":3,
+                "content":{"com.agentteams.execution":{"run_id":"turn","status":"stopping","capabilities":["stop","steer"]}}}
+        ]}}}}}""").rooms.getValue("!r:s")
+        val execution = assertNotNull(room.execution("@me:s", setOf("@bot:s")))
+        assertEquals("stopping", execution.status)
+        assertEquals(1L, execution.startedAt)
+        assertTrue(execution.appliesTo(ChatMessage("step", "@bot:s", 2, "", kotlinx.serialization.json.buildJsonObject {})))
+    }
+
     @Test fun executionIgnoresOtherSendersAndOlderTerminalRuns() {
         val room = sync("""{"next_batch":"1","rooms":{"join":{"!r:s":{"state":{"events":[{"type":"m.room.member","state_key":"@me:s","content":{"membership":"join"}},{"type":"m.room.member","state_key":"@bot:s","content":{"membership":"join"}}]},"timeline":{"events":[{"event_id":"a","sender":"@bot:s","type":"m.room.message","origin_server_ts":2,"content":{"com.agentteams.execution":{"run_id":"new","status":"running","capabilities":["stop","steer"]}}},{"event_id":"b","sender":"@bot:s","type":"m.room.message","origin_server_ts":3,"content":{"com.agentteams.execution":{"run_id":"old","status":"stopped","capabilities":["stop","steer"]}}},{"event_id":"c","sender":"@me:s","type":"m.room.message","origin_server_ts":4,"content":{"com.agentteams.execution":{"run_id":"new","status":"stopped","capabilities":["stop","steer"]}}}]}}}}}""").rooms.getValue("!r:s")
         val execution = room.execution("@me:s", setOf("@bot:s"))

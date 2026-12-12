@@ -32,6 +32,28 @@ data class ChatExecution(
     }
 }
 
+data class PendingDecision(val label: String, val expiresAt: Long?)
+
+fun ChatExecution.pendingDecisions(roomId: String, messages: List<ChatMessage>, user: String, submitted: Set<String>): List<PendingDecision> {
+    if (status != "running") return emptyList()
+    val pending = mutableListOf<PendingDecision>()
+    for (message in messages) {
+        if (!appliesTo(message)) continue
+        Approval.parse(message, roomId)?.let { request ->
+            if (request.receipt(messages) == null) {
+                val sent = request.id in submitted || request.sentBy(user, messages)
+                pending += PendingDecision(if (sent) "等待回执" else "等待审批", request.expiresAt)
+            }
+        }
+        for (request in QuestionRequest.parse(message, roomId)) {
+            if (request.resolved(messages)) continue
+            val sent = request.id in submitted || request.sentBy(user, messages)
+            pending += PendingDecision(if (sent) "等待回执" else "等待答复", request.expiresAt)
+        }
+    }
+    return pending
+}
+
 fun ChatRoom.groupExecution(user: String, agents: Set<String>, target: String): ChatExecution? {
     if (user !in members || target !in agents || target !in members) return null
     val ended = mutableMapOf<String, String>()

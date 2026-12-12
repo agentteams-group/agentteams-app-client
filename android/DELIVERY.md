@@ -19,11 +19,11 @@
 | F13 | 房间上下文 | 缺上下文视图 | 已验收 · dev-team 管理员、Leader 和 Worker 头像及角色在浅深色均可见，关联任务与最近活动能回到原消息。私聊文件保存和回看通过 |
 | F14 | 消息块合并 | 有基础替换，缺结构块合并 | 待验证 · 原位合并编辑和连续过程，按 Agent、运行、线程和补充隔离。#1853 报告两文件同位置冷启实测。迟到、重复投递有测试，审批交错仍缺实际样本 |
 | F15 | 首段与流式 | 缺流式标记、阅读锚点及回执 | 待验证 · 连续 4 版、后台 105 版与飞行模式 52 版均合并到终稿，锚点和草稿稳定。模拟器帧耗时波动较大，待低负载真机复测 |
-| F16 | 执行摘要 | 缺执行摘要 | 待验证 · 真实多步折叠和展开、独立工具详情、运行时更新保留展开状态，群聊按 message_run_id 匹配。等待用户与运行状态联动待实测 |
+| F16 | 执行摘要 | 缺执行摘要 | 待验证 · 已区分等待审批、等待答复、等待回执和停止中，实测多步折叠与展开、历史终态、指定 Agent 控制。待真实人工交互联调 |
 | F17 | 工具列表和详情 | 缺工具明细 | 已验收 · API 35 模拟器。实际失败 470 ms、成功 2269 ms、参数与错误原因和结果均可展开，中断后显示结果未确认。设备测试核对长输出复制 |
 | F18 | 工具类别 | 缺工具分类 | 待验证 · 终端和任务动作实测，文件、搜索、目录、外部工具、未知类别及嵌套错误有单测，其他类型待真实样本 |
-| F19 | 可见思考摘要 | 缺可见摘要 | 待验证 · 仅展示运行时投递的 thinking 块，折叠实测通过 |
-| F20 | 任务派发卡 | 缺任务派发卡 | 待验证 · 真实 Leader 任务派发卡进入对应任务，按任务、执行和来源房间匹配，失效链接有提示 |
+| F19 | 可见思考摘要 | 缺可见摘要 | 已验收 · 在真实 Manager 历史中展开 7 次调用，三段可见摘要与 Matrix thinking.content 哈希吻合，前后顺序与原事件一致 |
+| F20 | 任务派发卡 | 缺任务派发卡 | 已验收 · dev-team 群中的 Leader 派发卡含标题、来源、负责人和 5/5。点进 #185 正确详情并打开协作房间，返回保持原位置。已删除任务链接显示不可访问 |
 | F21 | 任务与子任务进度 | 缺任务进度卡 | 待验证 · 看板、聊天卡和任务概要按同一团队与项目统计全部后代。索引不完整时隐藏分母及进度条。当前步骤、依赖和待验收、阻塞、返工有测试，本地任务都是已完成 |
 | F22 | 运行时能力 | 缺运行能力检查 | 待验证 · 实测五人群选择执行中的 tester 有控制，切换 reviewer 后无控制，切回恢复。controller、能力与身份单测，旧版无能力部署待验 |
 | F23 | 当前轮补充 | 缺补充发送 | 待验证 · Manager 私聊、Leader 及团队群定向补充分别收到 STEER_OK、STEER2_OK 和 GROUP_OK。图片实发后出现回复与拒绝回执冲突，见下文 |
@@ -207,3 +207,10 @@
 - 对照 Dashboard src/components/dashboard/sections/chat/attachment-preview.tsx 和 markdown-message.tsx 的 remark-gfm，新增与 Markwon core 同版本的 ext-tables。保留正文和表格顺序，遇到单行超过八个竖线的宽表不启用网格。表格绘制使用替换字符，提供含原始单元格的读屏描述，切换为纯文本时清除。
 - main-dev 的 testing.md 与 analysis.md 原先在 delivery-test、delivery-analysis 中显示为连在一起的文字。table-testing、table-source、table-analysis、table-night、table-dark-analysis、table-dark-testing 对照修正后的浅色、源码与深色模式。owner-avatars-dark 为相同任务负责人在深色列表的表现，检查后恢复系统浅色。
 - markdown-files 在线 Gradle 构建成功。83 项 JVM、14 项设备测试通过，设备测试新增两行表格、读屏文本更新和宽表退化。lintDebug 0 错误、9 警告，含 6 项联网检查产生的依赖更新提示、Debug 明文连接、allowBackup 与 createBitmap 建议，未抑制警告。
+
+## F16、F19、F20、F28 执行状态和消息顺序
+
+- Dashboard src/lib/direct-execution.ts 与 group-execution.ts 校验成员、身份、能力及运行 ID。main-dev 的 codex-harness/src/agentteams_codex/bridge.py 701–726、851–860、1515–1526、1586–1627 行显示私聊控制、审批、问题和回执的不同结构。运行期间未决卡片区分等待答复、等待审批和等待回执，用户提交不会推断任务完成。按发送人、运行和请求身份核实回执，保留起始时间，过期后重新计算。群聊缺少明确消息运行关联时不推断等待状态。API 35 设备测试覆盖同一卡片中已完成工具与整轮状态独立、超时不丢展开。真实运行时仍未触发人工审批。
+- F19 对照 tool_progress.py 146、312 行及 GET /_matrix/client/v3/rooms/{room}/messages?dir=b&limit=450。选取 00:10:37 至 00:13:43 的真实私聊，消解 m.replace 后将 Matrix 可见摘要的 SHA-256 前 12 位与 uiautomator 展开后逐项对照。顺序为 6c6d2ea54583、229 ms、10bb76f54971、连续四次 1 ms、1661 ms、8c13ac46028b、4 ms、最终正文。折叠计数 7 次调用、0 次失败。截图 run-history-earlier，展开内容及终端命令仅作本地核对，记录只保留哈希及耗时。
+- F20 点击 #185 来源会话的派发卡进入对应任务，验证 dev-team-leader、状态及进度，打开协作房间后两级返回到同一条原消息。另有已删除任务显示任务已删除或暂不可访问。见 dispatch-search、dispatch-origin、dispatch-linked、dispatch-room 和 dispatch-return。
+- run-status 通过构建、85 项 JVM 和 15 项设备测试，lintDebug 0 错误、9 警告。修正一次测试选择器重名，确保展开时同时检查工具行与摘要行。

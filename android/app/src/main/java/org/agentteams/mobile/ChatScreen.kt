@@ -104,6 +104,20 @@ import java.util.UUID
     }
     var stopping by rememberSaveable(execution?.runId, stopRejected) { mutableStateOf(false) }
     val running = execution?.status == "running" && !stopping
+    val decisions = remember(execution, room?.events, state.submitted, state.session?.userId) {
+        execution?.pendingDecisions(destination.id, timeline, state.session?.userId.orEmpty(), state.submitted).orEmpty()
+    }
+    val waiting = pendingLabel(decisions)
+    val runLabel = when {
+        execution?.status == "stopping" || stopping -> "停止中"
+        execution?.status == "running" -> waiting ?: "进行中"
+        else -> null
+    }
+    val summaryId = remember(runLabel, messages, execution) {
+        if (runLabel == null || execution == null) null else messages.lastOrNull { message ->
+            execution.appliesTo(message) && message.blocks.any { it.text("type") in setOf("thinking", "tool_call") }
+        }?.id
+    }
     val canSteer = running && execution?.steer == true && editing == null && !draft.trimStart().startsWith("/") &&
         (attachment == null || execution.media)
     val valid = ready && (target.isEmpty() || target in members) && !state.sending && !sendingFile && (draft.isNotBlank() || attachment != null)
@@ -316,7 +330,7 @@ import java.util.UUID
                         execution.status == "stopped" -> "已停止"
                         !running -> "停止中"
                         stopRejected != null -> "停止请求被拒绝"
-                        else -> "正在执行"
+                        else -> waiting ?: "正在执行"
                     }
                     Text("${members[execution.agentId] ?: destination.name} · $status", Modifier.weight(1f),
                         color = if (stopRejected != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
@@ -442,7 +456,7 @@ import java.util.UUID
                     items(messages.asReversed(), key = { it.id }) { message ->
                         val bg = if (message.id == highlight) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent
                         Box(Modifier.background(bg)) {
-                            MessageBubble(message, state, model, ::locate, review = { text ->
+                            MessageBubble(message, state, model, runLabel.takeIf { message.id == summaryId }, ::locate, review = { text ->
                                 if (draft.isNotBlank() || attachment != null || editing != null || reply != null) {
                                     roomError = "请先处理当前草稿或引用，再选择审查问题"
                                 } else {
@@ -581,7 +595,7 @@ import java.util.UUID
 
 private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
 
-@Composable private fun MessageBubble(message: ChatMessage, state: AppState, model: AppViewModel, locate: (String) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
+@Composable private fun MessageBubble(message: ChatMessage, state: AppState, model: AppViewModel, runLabel: String?, locate: (String) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
     val mine = message.sender == state.session?.userId
     val room = state.matrix.rooms[state.selectedRoom?.id]
     val name = if (mine) "你" else room?.members?.get(message.sender)?.removePrefix("@")?.substringBefore(':') ?: message.sender
@@ -622,7 +636,7 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
             Box {
                 val shape = if (mine) RoundedCornerShape(11.dp, 0.dp, 11.dp, 11.dp) else RoundedCornerShape(0.dp, 11.dp, 11.dp, 11.dp)
                 val bg = if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer
-                if (message.blocks.isNotEmpty()) RunContent(message, state, model, link, linkedTask != null, review)
+                if (message.blocks.isNotEmpty()) RunContent(message, state, model, link, linkedTask != null, runLabel, review)
                 else if (message.body.isNotBlank()) Box(Modifier.widthIn(max = 310.dp).background(bg, shape)
                     .combinedClickable(onLongClick = { menu = true }, onClick = { menu = true }).padding(horizontal = 9.dp, vertical = 6.dp)) {
                     if (message.body.contains(markdownToken) || hasTable(message.body)) MarkdownText(message.body, onMessage = { menu = true })
