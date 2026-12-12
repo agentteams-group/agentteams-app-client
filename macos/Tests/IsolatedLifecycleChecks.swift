@@ -230,4 +230,22 @@ private struct CheckFailure: LocalizedError {
               !store.inbox(room).contains(where:\.pending) else { throw CheckFailure("TeamHarness receipt") }
     }
     print("PASS · real TeamHarness notification, Mac answer, in-memory task resolution, Matrix receipt and runtime rejection parser")
+    let root = try await emit("Thread root",[:])
+    let replyID = try await emit("Thread reply",["com.agentteams.read_audience":.object([
+        "version":.number(1),"members":.array([.object(["kind":.string("human"),"user_id":.string(a.userID)])])]),
+        "m.relates_to":.object([
+        "rel_type":.string("m.thread"),"event_id":.string(root),"is_falling_back":.bool(true),
+        "m.in_reply_to":.object(["event_id":.string(root)])])])
+    try await sync(first,a)
+    guard let feed = first.feeds[room],feed.receipt == replyID else { throw CheckFailure("thread feed") }
+    try await api.markRead(a,room:room,event:replyID)
+    second.apply(try await api.macSync(b,since:second.matrix.nextBatch))
+    let sender = Workspace(restore:false,api:api)
+    sender.signed = LoginSession(account:fixture,cookie:nil)
+    sender.apply(try await api.macSync(fixture,since:nil))
+    guard second.markers[room] == replyID,let chat = sender.matrix.rooms[room],
+          let timeline = sender.feeds[room],let reply = timeline.messages.first(where:{ $0.id == replyID }),
+          let positions = sender.receipts[room],timeline.readers(reply,in:chat,positions:positions,
+              agents:[],humans:[]).first?.read == true else { throw CheckFailure("thread read marker or public receipt") }
+    print("PASS · thread marker on another device and receipt seen by the original sender")
 }

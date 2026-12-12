@@ -416,6 +416,14 @@ struct QueuedDraft: Identifiable {
         for id in sync.rooms?.leave?.keys.map({$0}) ?? [] { clearRoom(id) }
     }
 
+    func apply(_ packet:MacSync) {
+        apply(packet.sync)
+        markers.merge(packet.markers) { _,new in new }
+        for (id,readers) in packet.receipts {
+            receipts[id,default:[:]].merge(readers,uniquingKeysWith:ReadPosition.latest)
+        }
+    }
+
     func connect(_ s: AccountSession) async {
         checkingRoomAccess = !resourcesReady
         async let resources: Void = refreshLoop(s)
@@ -424,11 +432,7 @@ struct QueuedDraft: Identifiable {
                 let packet = try await api.macSync(s,since:matrix.nextBatch)
                 let sync = packet.sync
                 guard !Task.isCancelled, s.id == session?.id else { break }
-                apply(sync)
-                markers.merge(packet.markers) { _,new in new }
-                for (id,readers) in packet.receipts {
-                    receipts[id,default:[:]].merge(readers,uniquingKeysWith:ReadPosition.latest)
-                }
+                apply(packet)
                 syncError = nil
                 selectInitial()
                 if let id = selected,let page = sync.rooms?.join?[id]?.timeline,

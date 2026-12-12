@@ -84,9 +84,12 @@ extension RoomFeed {
             else {
                 guard member.text("kind") != "agent",!agents.contains(id),
                       member.text("kind") == "human" || humans.contains(id) else { return nil }
-                let position = positions[ReaderKey(user:id,thread:thread)] ?? positions[ReaderKey(user:id,thread:nil)]
-                let stamp = position.flatMap { room.events[$0.event]?.timestamp }
-                read = position?.event == target || (target == item.id && (stamp ?? 0) > item.timestamp)
+                // A user may have a thread receipt on one device and a room-wide receipt on another.
+                read = [thread,nil].contains { scope in
+                    guard let position = positions[ReaderKey(user:id,thread:scope)] else { return false }
+                    return position.event == target ||
+                        (target == item.id && (room.events[position.event]?.timestamp ?? 0) > item.timestamp)
+                }
             }
             let label = member.text("display_name")
             return MessageReader(id:id,name:label.isEmpty ? id : label,read:read)
