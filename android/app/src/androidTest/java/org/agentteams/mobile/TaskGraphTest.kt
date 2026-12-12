@@ -6,7 +6,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.MaterialTheme
@@ -63,12 +65,14 @@ class TaskGraphTest {
     @Test fun rapidKeyboardNavigationKeepsLastFocusedFileInView() {
         compose.setContent {
             AppTheme {
+                val input = LocalInputModeManager.current
+                LaunchedEffect(input) { input.requestInputMode(InputMode.Keyboard) }
                 Column(Modifier.height(120.dp).verticalScroll(rememberScrollState())) {
                     repeat(12) { ArtifactRow(TaskFile("report-$it.md"), "开发", false) {} }
                 }
             }
         }
-        compose.onNodeWithText("report-0.md").performSemanticsAction(SemanticsActions.RequestFocus)
+        compose.onNodeWithText("report-0.md").performSemanticsAction(SemanticsActions.RequestFocus).assertIsFocused()
         compose.onRoot().performKeyInput { repeat(10) { pressKey(Key.Tab) } }
         compose.onNodeWithText("report-10.md").assertIsFocused().assertIsDisplayed()
     }

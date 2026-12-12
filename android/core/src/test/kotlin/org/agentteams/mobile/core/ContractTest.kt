@@ -46,6 +46,36 @@ class ContractTest {
         assertNull(taskLink(body.replace("%21", "%X")))
     }
 
+    @Test fun onlyANewAgentDispatchTriggersTaskRefresh() {
+        fun dispatch(sender: String, body: String) = SyncResponse("next", SyncResponse.Rooms(join = mapOf(
+            "!source:s" to SyncResponse.JoinedRoom(timeline = SyncResponse.Timeline(listOf(
+                MatrixEvent("m.room.message", kotlinx.serialization.json.buildJsonObject {
+                    put("body", kotlinx.serialization.json.JsonPrimitive(body))
+                }, "event", sender)
+            )))
+        )))
+        val agents = setOf("@lead:s")
+        val body = "[查看任务](#workbench/tasks/qa/collaboration?room=%21exec%3As)"
+        assertTrue(dispatch("@lead:s", body).hasTaskDispatch(agents))
+        assertFalse(dispatch("@me:s", body).hasTaskDispatch(agents))
+        assertFalse(dispatch("@lead:s", "普通消息").hasTaskDispatch(agents))
+        assertFalse(dispatch("@lead:s", body.replace("%21", "%X")).hasTaskDispatch(agents))
+    }
+
+    @Test fun knownAgentTaskEventsRefreshTheBoardWithoutMarkdownLinks() {
+        fun event(kind: String, id: String = "task") = json.decodeFromString<SyncResponse>("""{
+          "next_batch":"next","rooms":{"join":{"!r:s":{"timeline":{"events":[{
+            "type":"m.room.message","sender":"@worker:s","content":{"org.agentteams.coordination":{
+              "channel_meta":{"teamharness_coordination":{"kind":"$kind","task_id":"$id"}}}}
+          }]}}}}}""")
+        val agents = setOf("@worker:s")
+        assertTrue(event("task_submitted").hasTaskDispatch(agents))
+        assertTrue(event("task_assigned").hasTaskDispatch(agents))
+        assertFalse(event("task_submitted").hasTaskDispatch(setOf("@worker:other")))
+        assertFalse(event("task_submitted", "").hasTaskDispatch(agents))
+        assertFalse(event("unknown").hasTaskDispatch(agents))
+    }
+
     @Test fun onlyControllerLevelOneCanManagePlatform() {
         assertTrue(Profile("admin", 1).isPlatformAdmin)
         assertFalse(Profile("team-member", 2).isPlatformAdmin)

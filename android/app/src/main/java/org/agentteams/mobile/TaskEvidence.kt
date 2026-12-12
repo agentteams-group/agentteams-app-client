@@ -37,14 +37,20 @@ import java.time.format.DateTimeFormatter
         loading = true
         failed = false
         val loaded = mutableMapOf<BoardTask, TaskMetadata>()
-        for (child in children) {
+        val previous = children.mapNotNull { it.previousAttempt() }.distinctBy { it.id }
+            .filterNot { old -> children.any { it.id == old.id } }
+        for (child in children + previous) {
             if (child.stage == TaskStage.PENDING && child.executionRoomId == null && child.created.isEmpty()) continue
-            try { loaded[child] = model.taskMeta(child) }
+            try {
+                val detail = model.taskMeta(child)
+                val node = if (child in previous) child.withAttemptDetails(detail) ?: continue else child
+                loaded[node] = detail
+            }
             catch (e: Exception) {
                 if (e is CancellationException) throw e
                 if ((e as? ApiException)?.status != 404) {
                     failed = true
-                    nodes[child]?.let { loaded[child] = it }
+                    nodes.entries.find { it.key.id == child.id }?.let { loaded[it.key] = it.value }
                 }
             }
         }
@@ -70,7 +76,7 @@ import java.time.format.DateTimeFormatter
                 Text(event.label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
                 Text(clock.format(event.time), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            val actor = event.actor?.removePrefix("@")?.substringBefore(':')
+            val actor = event.actorLabel
             Text(listOfNotNull(if (open) node.title else "当前任务", actor).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             event.note?.takeIf { it.isNotBlank() }?.let { Text(it) }

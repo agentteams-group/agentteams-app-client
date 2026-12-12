@@ -66,6 +66,69 @@ class TaskTimelineTest {
         assertNull(main.originEvent("!other:s"))
     }
 
+    @Test fun reworkAddsHistoryWithoutIncreasingTheStepCount() {
+        val replacement = json.decodeFromString<TaskList.Record>("""{"task_id":"new","team_id":"team","project_id":"project",
+          "revision_of":"node","title":"修正","task_kind":"execution","main_task_id":"root","status":"completed"}""").boardTask(null, null)
+        val previous = replacement.previousAttempt()!!
+        assertEquals(child.id, previous.id)
+        assertNull(previous.previousAttempt())
+        val tasks = listOf(root, replacement)
+        assertEquals(listOf(replacement), boardRows(tasks, emptySet(), "")[root])
+        assertEquals(previous, tasks.previousAttemptById(child.id))
+        assertNull(tasks.previousAttemptById("another/project/node"))
+        assertNull(replacement.copy(revisionOf = "new").previousAttempt())
+        assertNull(replacement.copy(revisionOf = "../other").previousAttempt())
+        val detail = json.decodeFromString<TaskMetadata>("""{"task_id":"node","team_id":"team","project_id":"project",
+          "title":"原始比对","status":"revision","main_task_id":"root","assigned_to":"tester"}""")
+        assertEquals("原始比对", previous.withAttemptDetails(detail)?.title)
+        assertNull(previous.withAttemptDetails(detail.copy(main_task_id = "different")))
+        assertNull(previous.withAttemptDetails(detail.copy(status = "in_progress")))
+    }
+
+    @Test fun blockedReviewUsesTheMatchingSubmissionAndPreservesTheLeaderName() {
+        val node = json.decodeFromString<TaskMetadata>("""{
+          "status":"blocked","result_status":"BLOCKED","submission_id":"s1",
+          "submitted_at":"2026-12-12T19:25:38.204110615Z","reviewed_at":"2026-12-12T19:25:59Z",
+          "task_review":{"actor":"leader:dev-team-leader","submissionId":"s1","note":"缺少指定输入","status":"blocked"},
+          "history":[{"action":"ack_task","to":"in_progress","ts":"2026-12-12T19:25:18Z"},
+            {"action":"submit_task","to":"submitted","ts":"2026-12-12T19:25:38Z"},
+            {"action":"review_task","actor":"leader:dev-team-leader","to":"blocked","ts":"2026-12-12T19:25:59Z"}]}""")
+        assertEquals("0:00:20", node.executionTime)
+        assertEquals("缺少指定输入", node.reviewNote)
+        val event = taskEvents(root, null, mapOf(child to node)).first()
+        assertEquals("leader:dev-team-leader", event.actorLabel)
+        assertEquals("tester", event.copy(actor = "@tester:matrix.local:18080").actorLabel)
+        assertEquals(node.reviewNote, event.note)
+        assertNull(node.copy(submission_id = "different").reviewNote)
+        assertNull(node.copy(status = "submitted").reviewNote)
+        assertNull(taskEvents(root, null, mapOf(child to node.copy(reviewed_at = "2026-12-12T19:26:00Z"))).first().note)
+        assertNull(node.copy(submitted_at = null).executionTime)
+        assertNull(node.copy(submitted_at = "2026-12-12T19:20:00Z").executionTime)
+    }
+
+    @Test fun liveElapsedStopsWhenTaskIsWaitingForReviewOrBlocked() {
+        val started = java.time.Instant.parse("2026-12-12T19:25:03Z")
+        val active = TaskMetadata(created_at = started.toString(), status = "in_progress")
+        assertEquals("0:01:01", active.activeElapsed(started.plusSeconds(61)))
+        assertNull(active.activeElapsed(started.minusSeconds(1)))
+        for (state in listOf("blocked", "revision", "submitted", "completed", "cancelled", "unknown")) {
+            assertNull(active.copy(status = state).activeElapsed(started.plusSeconds(60)))
+        }
+        assertNull(active.copy(completed_at = started.toString()).activeElapsed(started.plusSeconds(60)))
+    }
+
+    @Test fun cancellationTimeAndReasonBelongOnlyToTheActualCancellation() {
+        val meta = json.decodeFromString<TaskMetadata>("""{
+            "status":"cancelled","cancel_reason":"验收结束","cancelled_at":"2026-12-12T19:30:21Z",
+            "created_at":"2026-12-12T19:25:03Z","history":[
+              {"action":"assign_task","to":"assigned","ts":"2026-12-12T19:25:17Z"},
+              {"action":"cancel_task","to":"cancelled","actor":"admin","ts":"2026-12-12T19:30:21Z"}]}""")
+        assertEquals("0:05:18", meta.elapsed)
+        assertEquals(listOf("验收结束", null, null), taskEvents(root, meta, emptyMap()).map { it.note })
+        assertNull(meta.copy(status = "in_progress").elapsed)
+        assertNull(meta.copy(cancel_reason = " ").cancellationReason)
+    }
+
     @Test fun recordedHistoryWinsOverSyntheticBoundaryEvents() {
         val meta = json.decodeFromString<TaskMetadata>("""{
             "created_at":"2026-01-01T01:00:00Z", "completed_at":"2026-01-01T00:00:00Z",

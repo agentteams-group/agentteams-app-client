@@ -23,6 +23,8 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import java.time.Instant
 import org.agentteams.mobile.core.*
 
 @Composable fun TaskBoardScreen(state: AppState, model: AppViewModel) {
@@ -68,7 +70,9 @@ import org.agentteams.mobile.core.*
                     val progress = if (children.isEmpty() || !state.taskIndexComplete) "" else " · ${children.count { it.stage == TaskStage.COMPLETED }}/${children.size}"
                     val owner = task.assignee.removePrefix("@").substringBefore(':')
                     val identifier = task.runId.ifBlank { task.taskId }
-                    SummaryRow(task.title, "$owner$progress · $identifier", task.stage.label, account = state.taskAvatar(task)) {
+                    val step = task.currentStep(children)
+                    val subtitle = step?.let { "$owner$progress · ${it.stage.label} · ${it.title}" } ?: "$owner$progress · $identifier"
+                    SummaryRow(task.title, subtitle, task.stage.label, account = state.taskAvatar(task)) {
                         model.openTask(task.id)
                     }
                 }
@@ -128,14 +132,78 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
             }
         }
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(scroll).padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            if (task == null) Text("任务已更新，返回看板查看最新任务。")
-            else TaskDetails(task, state, model)
+            if (task != null) TaskDetails(task, state, model)
+            else {
+                val attempt = state.tasks.previousAttemptById(state.selectedTask)
+                if (attempt == null) Text("任务已更新，返回看板查看最新任务。")
+                else AttemptDetails(attempt, model)
+            }
         }
     }
 }
 
-@Composable private fun TaskDetails(task: BoardTask, state: AppState, model: AppViewModel) {
-    var meta by remember { mutableStateOf<TaskMetadata?>(null) }
+@Composable private fun TaskResult(stage: TaskStage, meta: TaskMetadata?) {
+    if (meta == null) return
+    val result = when (val code = meta.result_status) {
+        "SUCCESS" -> "成功"
+        "SUCCESS_WITH_NOTES" -> "成功，附说明"
+        "REVISION_NEEDED" -> "需修订"
+        "BLOCKED" -> "阻塞"
+        "INTERRUPTED" -> "已中断"
+        "FAILED", "FAILURE" -> "失败"
+        else -> code
+    }
+    val duration = when {
+        meta.elapsed != null -> "耗时 ${meta.elapsed}"
+        stage == TaskStage.ACTIVE -> {
+            val running by produceState(meta.activeElapsed(Instant.now()), meta) {
+                while (value != null) {
+                    delay(1000)
+                    value = meta.activeElapsed(Instant.now())
+                }
+            }
+            running?.let { "已用时 $it" }
+        }
+        else -> meta.executionTime?.let { "执行耗时 $it" }
+    }
+    val outcome = result?.takeIf { it != stage.label }?.let { if (stage == TaskStage.REVIEW) "提交结果 · $it" else it }
+    val details = listOfNotNull(outcome, duration)
+    if (details.isNotEmpty()) Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+}
+
+@Composable private fun AttemptDetails(attempt: BoardTask, model: AppViewModel) {
+    var detail by remember(attempt.id) { mutableStateOf<TaskMetadata?>(null) }
+    var failed by remember(attempt.id) { mutableStateOf(false) }
+    var retry by remember { mutableIntStateOf(0) }
+    LaunchedEffect(attempt.id, retry) {
+        failed = false
+        try { detail = model.taskMeta(attempt) }
+        catch (e: Exception) { if (e is CancellationException) throw e; failed = true }
+    }
+    val previous = detail?.let(attempt::withAttemptDetails)
+    when {
+        failed -> {
+            ErrorBanner("无法读取返工前记录")
+            Action("重试") { retry++ }
+        }
+        detail == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+        previous == null -> Text("返工前记录不可用")
+        else -> {
+            Text("返工前记录 · ${previous.stage.label}", color = previous.stage.color(), style = MaterialTheme.typography.bodySmall)
+            Text(previous.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+            Text("${previous.projectLabel} · ${previous.assignee}", style = MaterialTheme.typography.bodySmall)
+            TaskResult(previous.stage, detail)
+            (detail?.result_summary ?: detail?.summary)?.let { SectionTitle("执行结果"); MarkdownText(it) }
+            detail?.reviewNote?.let { SectionTitle("验收意见"); MarkdownText(it) }
+            TaskTimeline(previous, detail?.copy(task_review = null), emptyList(), model)
+        }
+    }
+}
+
+@Composable private fun TaskDetails(indexed: BoardTask, state: AppState, model: AppViewModel) {
+    var meta by remember(indexed.id, indexed.status) { mutableStateOf<TaskMetadata?>(null) }
+    val status = meta?.status?.takeIf { indexed.kind != null && TaskStage.from(it) != TaskStage.UNKNOWN }
+    val task = if (status == null || status == indexed.status) indexed else indexed.copy(status = status)
     var files by remember { mutableStateOf<List<TaskFile>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var selectedFile by rememberSaveable(task.id) { mutableStateOf<String?>(null) }
@@ -173,8 +241,12 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
             finally { working = false }
         }
     }
-    LaunchedEffect(task.id, task.status) {
-        try { meta = model.taskMeta(task) }
+    LaunchedEffect(indexed.id, indexed.status) {
+        try {
+            val detail = model.taskMeta(indexed)
+            meta = detail
+            if (indexed.kind != null && detail.status != null && indexed.status != detail.status) model.refresh()
+        }
         catch (failure: Exception) {
             if (failure is CancellationException) throw failure
             if ((failure as? ApiException)?.status != 404) error = failure.localizedMessage
@@ -194,17 +266,7 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
     Text(task.stage.label, color = task.stage.color(), style = MaterialTheme.typography.bodySmall)
     Text(task.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
     Text("${task.projectLabel} · ${task.assignee.substringBefore(':').removePrefix("@")}", style = MaterialTheme.typography.bodySmall)
-    val result = when (val code = meta?.result_status) {
-        "SUCCESS" -> "成功"
-        "SUCCESS_WITH_NOTES" -> "成功，附说明"
-        "REVISION_NEEDED" -> "需修订"
-        "BLOCKED" -> "阻塞"
-        "INTERRUPTED" -> "已中断"
-        "FAILED", "FAILURE" -> "失败"
-        else -> code
-    }
-    val details = listOfNotNull(result, meta?.elapsed?.let { "耗时 $it" })
-    if (details.isNotEmpty()) Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+    TaskResult(task.stage, meta)
     if (children.isNotEmpty()) {
         Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(10.dp)).padding(12.dp)) {
             StepProgress(children, state.taskIndexComplete)
@@ -220,6 +282,8 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
                     val next = task.currentStep(children)
                     Text(next?.let { "${it.title} · ${it.stage.label}" } ?: when (task.stage) {
                         TaskStage.REVIEW -> "等待验收"
+                        TaskStage.BLOCKED -> "处理阻塞原因后继续"
+                        TaskStage.REVISION -> "按验收意见修订后重新提交"
                         TaskStage.COMPLETED -> "查看任务结果和交付文件"
                         else -> task.stage.label
                     })
@@ -234,8 +298,19 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
             task.sourceRoomId?.takeIf { it != collaboration && it in state.matrix.rooms }?.let { room ->
                 Action("查看来源会话") { model.openRoom(room, eventId = meta?.originEvent(room)) }
             }
+            task.previousAttempt()?.let { previous ->
+                Action("查看返工前记录") { model.openTask(previous.id) }
+            }
+            meta?.cancellationReason?.let { SectionTitle("取消原因"); Text(it) }
+            val resultText = (meta?.result_summary ?: meta?.summary)?.takeIf(String::isNotBlank)
+            val needsAction = task.stage in setOf(TaskStage.BLOCKED, TaskStage.REVISION, TaskStage.FAILED)
+            if (needsAction && resultText != null) {
+                SectionTitle(if (task.stage == TaskStage.BLOCKED) "阻塞原因" else "执行结果")
+                MarkdownText(resultText)
+            }
+            if (needsAction) meta?.reviewNote?.let { SectionTitle("验收意见"); MarkdownText(it) }
             (meta?.spec ?: task.summary)?.takeIf(String::isNotBlank)?.let { SectionTitle("任务说明"); MarkdownText(it) }
-            (meta?.result_summary ?: meta?.summary)?.takeIf(String::isNotBlank)?.let { SectionTitle("执行结果"); MarkdownText(it) }
+            if (!needsAction && resultText != null) { SectionTitle("执行结果"); MarkdownText(resultText) }
             if (task.dependencies.isNotEmpty()) Text("前置依赖 · " + task.dependencies.joinToString())
             Text("任务编号 · ${task.taskId}", style = MaterialTheme.typography.bodySmall)
             children.forEach { child ->

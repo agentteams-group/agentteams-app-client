@@ -24,7 +24,7 @@
 | F18 | 工具类别 | 缺工具分类 | 已验收 · 真实 Matrix 执行历史已核对目录、读取、批量写入、搜索、终端、任务与外部工具。截断、搜索不完整与失败单独标注，未知工具保留原名和通用详情 |
 | F19 | 可见思考摘要 | 缺可见摘要 | 已验收 · 在真实 Manager 历史中展开 7 次调用，三段可见摘要与 Matrix thinking.content 哈希吻合，前后顺序与原事件一致 |
 | F20 | 任务派发卡 | 缺任务派发卡 | 已验收 · dev-team 群中的 Leader 派发卡含标题、来源、负责人和 5/5。点进 #185 正确详情并打开协作房间，返回保持原位置。已删除任务链接显示不可访问 |
-| F21 | 任务与子任务进度 | 缺任务进度卡 | 待验证 · 看板、聊天卡和任务概要按同一团队与项目统计全部后代。索引不完整时隐藏分母及进度条。当前步骤、依赖和待验收、阻塞、返工有测试，本地任务都是已完成 |
+| F21 | 任务与子任务进度 | 缺任务进度卡 | 已验收 · 看板、聊天卡和任务概要显示当前步骤和进度。API 35 模拟器验证待验收、阻塞、返工及 0/1 → 0/2 → 1/2，返工历史不重复计数。索引不完整时隐藏分母及进度条 |
 | F22 | 运行时能力 | 缺运行能力检查 | 待验证 · 实测五人群选择执行中的 tester 有控制，切换 reviewer 后无控制，切回恢复。controller、能力与身份单测，旧版无能力部署待验 |
 | F23 | 当前轮补充 | 缺补充发送 | 待验证 · 三类真实文本补充、拒绝后取回目标和图片、运行结束后防止失败补充误发均已走查。Codex 图片回复与拒绝回执仍冲突 |
 | F24 | 排队 | 缺独立队列 | 已验收 · Q1_OK、Q2_OK 按两轮完成顺序发送。断网立即发送失败，停止后仍保留，点击重试只发一次。实测跨会话隔离及移除后无投递 |
@@ -38,7 +38,7 @@
 | F32 | 助手提醒 | 缺主动提醒配置 | 已验收 · 平台助手真实提醒跳转和清除。dev-team 同值保存后回读 180 分钟，过期 revision 返回 409。共享实例保持原开关和周期，未切换实际投递策略 |
 | F33 | 状态看板 | 有基础看板，缺搜索与完整状态 | 已验收 · 21 条任务归为 4 个主任务，含进度和负责人头像。Run ID d2bc264e、节点负责人及标题均能匹配主任务，项目 ID、跨团队同名和缺失父项有测试 |
 | F34 | 项目视图 | 缺项目视图和排序 | 待验证 · 实测跨入口保留按项目视图、负责人筛选、名称与时间排序。部署只有独立主任务，旧项目视图需有数据的环境 |
-| F35 | 任务概要 | 有基础详情，缺节点与完整字段 | 待验证 · #185 成功，5/5、0:28:45，说明、下一步、交付和节点已验，成功附说明状态通过。待验收与需修订等状态待真实样本 |
+| F35 | 任务概要 | 有基础详情，缺节点与完整字段 | 已验收 · #185 成功、5/5、0:28:45，说明、依赖、下一步、交付和节点已验。实测待验收、阻塞、需修订、取消与成功附说明。通用失败分支尚无独立真实样本 |
 | F36 | 依赖拓扑 | 缺依赖图 | 已验收 · 实测适配、双指缩放、平移、图例、节点列表及上下游切换。#1853 汇合节点与五项依赖一一匹配，能打开节点下多个产物 |
 | F37 | 事件和 Trace | 缺时间线与 Trace | 阻塞 · 真实 29 条时间线逐项计数及跳节点通过，Trace 仍返回 503，保留重试与时间线 |
 | F38 | 跨入口跳转 | 仅能跳房间 | 已验收 · 聊天卡、任务、节点、事件与产物能互通。#185 来源跨 433 条原始记录直接高亮，原筛选、节点和滚动位置可恢复 |
@@ -274,3 +274,17 @@
 - 键盘选中 #1853，进入拓扑、替代列表、实现修复节点、节点产物、43,155 字节的 development.md，系统返回仍选中原文件。对照 contrast-md，快速连续 10 次 Tab 后末项曾在视口下方，原坐标 y=2301–2319 且无可见文字。现在焦点稳定到下一帧后将文件行滚入视口。access-md 与 access-back 均为 y=2062–2238，文件名、归属与大小完整。简化测试在旧包也能通过，真实路径复测见 access-1853 至 access-back。
 - 按同一位置截图取色，深色下报告链接对比度 3.64 → 9.89，任务拓扑已完成状态 3.17 → 7.41。对照 a11y-preview、contrast-preview、a11y-graph 和 contrast-graph，取色记录在 contrast-samples.txt。按主题统一 Markdown 链接、任务状态和 Trace 文字颜色，Trace 仍未取得真实部署数据。原包深色待处理对比度测试为 3.43，新包测试检查各状态在纯色和 12% 着色表面上均至少 4.5。已恢复 420 dpi、1.0 倍字、浅色和原动画设置，飞行模式关闭。
 - access-final 构建与 lint 成功，96 项 JVM、25 项设备测试通过，0 错误、9 警告。深色对比度单独在 contrast 包测试，浅色在最终包全量测试。恢复后重新通过真实服务打开助手、团队和 dev-team 成员头像，见 access-home、access-teams、access-team、access-members。
+
+## F20、F21、F35–F37、F40 任务动态与返工历史
+
+- 12 月 13 日 03:24–03:45，Android 15 API 35，main-dev、dev-team、Codex。通过 Android 的 Leader 私聊创建两组临时任务。对照手机稿与原型，概要先显示负责人、用时、完成数与下一步，点击阻塞节点先看到原因，拓扑颜色与文字同时区分状态。看板当前步骤可能因长标题截断，详情可见全称。
+- 第一组 MissingInput 的执行节点 03:25:18 接单、03:25:38 提交、03:25:59 验收为阻塞。主任务仍在进行，0/1，不能把 Agent 一轮结束算为任务结束。见 mi-created、mi-review、review-active、review-timer、review-events、review-reason、review-source。任务卡在列表同步前原先误报删除，改为区分明确删除和暂不可访问。新派发卡和已知 Agent 的 task_assigned、task_submitted 增量触发刷新。依据 Dashboard assistant-task-notes.ts、Controller task_plan_dispatch.go、task_submit.go 与实际 Matrix 的 org.agentteams.coordination.channel_meta.teamharness_coordination。详情先读到新状态时同步更新标题和下一步。
+- 第二组 Revision0331 首次阻塞，补充具体值后新增一次执行。03:35:55 接单、03:37:02 提交 REVISION_NEEDED，此时是待验收。03:37:38 Leader 要求返工，03:38:07 替换节点完成。主任务仍是 1/2，有独立的阻塞节点。见 rev-check、rev-card-status、rev-corrected、rev-2-board、rev-next-review、rev-final-head 和 rev-final-graph。
+- GET /api/v1/tasks 只列当前节点，原执行在 GET /api/v1/tasks/{id}/meta?team=dev-team 仍可读。Controller task_replacement.go 第 123–156 行保留 task_attempts 并创建带 revision_of 的节点。修复 rev-latest 的空详情，沿当前索引的 revision_of 读取直接前一版。校验团队、项目、主任务、执行 ID 与状态，历史不加入进度和拓扑，验收意见只关联同一提交。实测 19 条事件，点「要求返工」看原结果、耗时 0:01:07、意见和 5 条事件，返回位置不变。另从新节点概要可打开。见 history-events、history-review、history-attempt、history-return 和 rev-final-complete。未测连续多次返工，Trace 仍受部署限制。
+- 两组均从 Android 提交取消原因，取消时间和备注进入时间线。第二组 20 条事件，耗时 0:11:22，已完成节点保留。逐组核验房间及 ID，归档、删除返回 200。两组主任务及所有执行节点含被替换节点的 meta 和 files 均返回 404，原有 21 条任务记录保留。见 review-cancel-event、review-cleared、rev-cancelled、rev-cleared。既有来源会话保留真实历史。
+
+## F26–F28、F49、F50 验收环境复核
+
+- 本地 codex-harness/src/agentteams_codex/task_protocol.py 第 146–166 行列工具时过滤 taskflow、filesync 和 projectflow，plugins/teamharness/mcp/common/task_cli.py 的 _ACTIONS 没有 request_attention。mcp/room/notify.py 和 hitl_answer.py 有提问收发实现，尚未从该部署触发原生提问。Manager 和 dev-team 的审批模式为 allow，未更改策略或伪造提问、审批事件。
+- 重新核对 member-invite、qa2-invite 的两个测试身份。Controller 已只剩原 Human，两人均已离开 dev-team，但 Matrix 的 m.room.power_levels.users 保留两个 50 级条目。按临时成员清理范围移除两项，复读其余配置逐项相同，在群 5 人不变。未修改服务端实现或共享协议。
+- 首轮设备测试 24/25。单独断言确认触摸模式下第一项未获得键盘焦点，测试显式进入 Keyboard 模式，先断言首项焦点，保留连续 10 次 Tab、末项焦点与可见性检查。task-verified 构建通过，102 项 JVM、25 项设备测试通过，lint 0 错误 9 警告。与 history-attempt 实测包的 SHA-256 一致。

@@ -34,7 +34,7 @@ import java.security.MessageDigest
         val project_id: String = "", val team_id: String = "", val main_task_id: String? = null,
         val parent_task_id: String? = null, val task_kind: String? = null, val depends_on: List<String>? = null,
         val room_id: String? = null, val source_room_id: String? = null, val spec: String? = null,
-        val created_at: String = "", val run_id: String = "",
+        val created_at: String = "", val run_id: String = "", val revision_of: String? = null,
     ) {
         fun boardTask(project: Project?, previous: BoardTask?): BoardTask {
             val room = matrixRoomId(room_id) ?: previous?.executionRoomId
@@ -44,7 +44,7 @@ import java.security.MessageDigest
                 project?.title ?: project_id.ifEmpty { "独立任务" }, if (task_kind == null) previous?.status ?: status else status,
                 assigned_to.ifEmpty { previous?.assignee ?: "未分配" },
                 room ?: source, previous?.summary ?: spec, room, source, parent ?: previous?.parentTaskId,
-                depends_on ?: previous?.dependencies.orEmpty(), task_kind, created_at, run_id, main_task_id?.takeIf { it.isNotBlank() })
+                depends_on ?: previous?.dependencies.orEmpty(), task_kind, created_at, run_id, main_task_id?.takeIf { it.isNotBlank() }, revision_of)
         }
     }
 }
@@ -54,9 +54,17 @@ import java.security.MessageDigest
     val result_summary: String? = null, val history: List<Transition> = emptyList(), val room_id: String? = null,
     val created_at: String? = null, val completed_at: String? = null, val result_status: String? = null,
     val task_origin: JsonObject? = null,
+    val task_id: String? = null, val main_task_id: String? = null, val team_id: String = "", val project_id: String = "",
+    val title: String? = null, val assigned_to: String? = null,
+    val submission_id: String? = null, val submitted_at: String? = null, val reviewed_at: String? = null,
+    val task_review: JsonObject? = null, val cancelled_at: String? = null, val cancel_reason: String? = null,
 ) {
     @Serializable data class Transition(val ts: String? = null, val actor: String? = null, val action: String? = null,
         val to: String? = null, val note: String? = null, val from: String? = null, val seq: Int? = null)
+    val cancellationReason get() = cancel_reason?.takeIf { status == "cancelled" && it.isNotBlank() }
+    val reviewNote get() = task_review?.takeIf {
+        !submission_id.isNullOrBlank() && it.text("submissionId") == submission_id && status != null && it.text("status") == status
+    }?.text("note")?.takeIf(String::isNotBlank)
     fun originEvent(room: String) = task_origin?.takeIf { matrixRoomId(it.text("room_id")) == room }
         ?.text("event_id")?.takeIf(String::isNotBlank)
     val executionRoomId: String? get() = matrixRoomId(room_id)
@@ -104,6 +112,17 @@ fun taskLink(body: String): TaskLink? {
         val room = java.net.URLDecoder.decode(match.groupValues[2], "UTF-8")
         TaskLink(id, room, match.value)
     } catch (_: IllegalArgumentException) { null }
+}
+
+fun SyncResponse.hasTaskDispatch(agents: Set<String>) = rooms.join.values.any { room ->
+    room.timeline.events.any { event ->
+        if (event.type != "m.room.message" || event.sender !in agents) false
+        else {
+            val notification = event.content.obj("org.agentteams.coordination")?.obj("channel_meta")?.obj("teamharness_coordination")
+            (!notification?.text("task_id").isNullOrBlank() && notification?.text("kind") in setOf("task_submitted", "task_assigned")) ||
+                taskLink(event.content.text("body").orEmpty()) != null
+        }
+    }
 }
 
 val ChatMessage.quotedBody: String get() {

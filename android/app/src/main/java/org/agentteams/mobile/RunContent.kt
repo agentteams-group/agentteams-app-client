@@ -64,7 +64,13 @@ import org.agentteams.mobile.core.*
             when (type) {
                 "text" -> {
                     val text = data.text("text") ?: message.body
-                    MarkdownText(if (link == null) text else text.replace(link.markdown, if (linked) "" else "（任务已删除或暂不可访问）"), onMessage = onMessage)
+                    val label = when {
+                        linked -> ""
+                        link?.room in state.deletedRooms -> "（任务已删除）"
+                        state.loading || !state.taskIndexComplete -> "（正在同步任务）"
+                        else -> "（任务暂不可访问）"
+                    }
+                    MarkdownText(if (link == null) text else text.replace(link.markdown, label), onMessage = onMessage)
                 }
                 "confirmation" -> {
                     val chat = state.matrix.rooms[room]

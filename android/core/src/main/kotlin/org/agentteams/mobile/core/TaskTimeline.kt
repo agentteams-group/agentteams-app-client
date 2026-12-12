@@ -22,6 +22,23 @@ fun BoardTask.subtasks(tasks: List<BoardTask>): List<BoardTask> {
     return descendants { children[it.taskId].orEmpty() }
 }
 
+// Replaced executions remain readable via /meta but no longer count as steps in /tasks.
+fun BoardTask.previousAttempt(): BoardTask? {
+    val old = revisionOf?.takeIf { it.isNotBlank() && '/' !in it && it != "." && it != ".." && it != taskId } ?: return null
+    if (kind != "execution" || mainTaskId.isNullOrBlank() || mainTaskId == old) return null
+    return BoardTask("$teamId/$projectId/$old", old, projectId, teamId, old, projectTitle, "", "", null, null,
+        kind = "execution", mainTaskId = mainTaskId)
+}
+
+fun List<BoardTask>.previousAttemptById(id: String?) =
+    firstNotNullOfOrNull { it.previousAttempt()?.takeIf { attempt -> attempt.id == id } }
+
+fun BoardTask.withAttemptDetails(meta: TaskMetadata): BoardTask? {
+    if (meta.task_id != taskId || meta.main_task_id != mainTaskId || meta.team_id != teamId || meta.project_id != projectId) return null
+    val status = meta.status?.takeIf { it == "revision" || it == "blocked" } ?: return null
+    return copy(status = status, title = meta.title ?: taskId, assignee = meta.assigned_to.orEmpty())
+}
+
 fun BoardTask.currentStep(steps: List<BoardTask>): BoardTask? {
     if (stage in setOf(TaskStage.COMPLETED, TaskStage.CANCELLED, TaskStage.FAILED)) return null
     for (status in listOf(TaskStage.ACTIVE, TaskStage.REVIEW, TaskStage.REVISION, TaskStage.BLOCKED, TaskStage.FAILED, TaskStage.ASSIGNED)) {
@@ -52,16 +69,28 @@ fun boardRows(tasks: List<BoardTask>, archived: Set<String>, search: String): Ma
 
 private fun instant(value: String?) = value?.let { runCatching { Instant.parse(it) }.getOrNull() }
 
-val TaskMetadata.elapsed: String? get() {
-    val start = instant(created_at) ?: return null
-    val end = instant(completed_at) ?: return null
-    if (end < start) return null
-    val seconds = end.epochSecond - start.epochSecond
+private fun elapsedBetween(start: Instant?, end: Instant?): String? {
+    if (start == null || end == null || end < start) return null
+    val seconds = java.time.Duration.between(start, end).seconds
     return String.format(Locale.ROOT, "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
 }
 
+val TaskMetadata.elapsed: String? get() =
+    elapsedBetween(instant(created_at), instant(if (status == "cancelled") cancelled_at ?: completed_at else completed_at))
+
+private val TaskMetadata.started: Instant? get() = instant(history.lastOrNull { it.action == "ack_task" }?.ts)
+
+val TaskMetadata.executionTime: String? get() = elapsedBetween(started, instant(submitted_at))
+
+fun TaskMetadata.activeElapsed(now: Instant): String? {
+    if (completed_at != null || TaskStage.from(status.orEmpty()) != TaskStage.ACTIVE) return null
+    return elapsedBetween(started ?: instant(created_at), now)
+}
+
 data class TaskEvent(val task: BoardTask, val time: Instant, val order: Int, val label: String,
-    val stage: TaskStage, val actor: String? = null, val note: String? = null)
+    val stage: TaskStage, val actor: String? = null, val note: String? = null) {
+    val actorLabel get() = actor?.let { if (it.startsWith("@")) it.removePrefix("@").substringBefore(':') else it }
+}
 
 private fun TaskMetadata.Transition.label(): String = when {
     action == "create_task" || action == "task_created" -> "任务创建"
@@ -86,6 +115,11 @@ fun taskEvents(task: BoardTask, meta: TaskMetadata?, nodes: Map<BoardTask, TaskM
             if (entry.action == "create_task" || entry.action == "task_created") creationRecorded = true
             if (entry.to == "completed") completionRecorded = true
             val note = entry.note ?: entry.action?.takeIf { it.startsWith("amend:") }?.removePrefix("amend:")?.trim()
+                ?: detail?.cancellationReason?.takeIf { entry.action == "cancel_task" && instant(detail.cancelled_at) == time }
+                ?: detail?.reviewNote?.takeIf {
+                    entry.action == "review_task" && entry.to == detail.status && instant(detail.reviewed_at) == time &&
+                        entry.actor == detail.task_review?.text("actor")
+                }
             events += TaskEvent(source, time, entry.seq ?: index + 1, entry.label(), TaskStage.from(entry.to.orEmpty()), entry.actor, note)
         }
         val created = instant(detail?.created_at) ?: instant(source.created)

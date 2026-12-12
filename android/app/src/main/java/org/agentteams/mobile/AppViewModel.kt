@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.json.*
 import org.agentteams.mobile.core.*
@@ -187,12 +188,17 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
         if (networkChanged) api.networkChanged()
         state.map { it.session }.distinctUntilChanged().collectLatest { s ->
             if (s != null) coroutineScope {
+                val dispatch = Channel<Unit>(Channel.CONFLATED)
                 launch {
                     var catchUp = true
                     while (isActive && current(s)) {
                         try {
                             withContext(Dispatchers.Default) {
-                                val response = api.sync(s, mutable.value.matrix.nextBatch, catchUp)
+                                val cursor = mutable.value.matrix.nextBatch
+                                val response = api.sync(s, cursor, catchUp)
+                                if (cursor != null && response.hasTaskDispatch(mutable.value.assistants.map { it.matrixUserID }.toSet())) {
+                                    dispatch.trySend(Unit)
+                                }
                                 mutable.update { snapshot ->
                                     if (snapshot.session?.id != s.id) snapshot
                                     else snapshot.copy(matrix = snapshot.matrix.apply(response), syncReady = true, syncError = null)
@@ -236,7 +242,12 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
                         }
                     }
                 }
-                launch { while (isActive && current(s)) { refreshNow(); delay(15_000) } }
+                launch {
+                    while (isActive && current(s)) {
+                        refreshNow()
+                        withTimeoutOrNull(15_000) { dispatch.receive() }
+                    }
+                }
             }
         }
     }
