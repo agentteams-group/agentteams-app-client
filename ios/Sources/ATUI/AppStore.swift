@@ -35,7 +35,8 @@ public final class AppStore {
     var queues: [String: [QueuedMessage]] = [:]
     private var pendingStops: [String: Set<String>] = [:]
     private var releases: [String: QueueRelease] = [:]
-    var submittedApprovals: Set<String> = []
+    private var submittedApprovals: Set<String> = []
+    private(set) var sendingDecision: String?
     @ObservationIgnored let avatarImages = NSCache<NSString, NSData>()
     @ObservationIgnored let api = APIClient()
     @ObservationIgnored private let vault = SessionVault()
@@ -75,37 +76,39 @@ public final class AppStore {
         return result
     }
 
+    func canAnswer(_ question: QuestionRequest) -> Bool {
+        guard let session, !readOnly.contains(question.roomID) else { return false }
+        let team = allAssistants.first { $0.matrixUserID == question.sender }?.team
+        let admin = teams.contains { $0.name == team && isAdmin($0) }
+        return question.canAnswer(user: session.userID, admin: admin)
+    }
+
+    func status(_ question: QuestionRequest) -> DecisionStatus {
+        question.status(in: matrix.rooms[question.roomID]?.messages ?? [], user: session?.userID ?? "",
+                        submitted: submittedApprovals.contains(question.id))
+    }
+
+    func status(_ approval: Approval) -> DecisionStatus {
+        approval.status(in: matrix.rooms[approval.roomID]?.messages ?? [], user: session?.userID ?? "",
+                        submitted: submittedApprovals.contains(approval.id))
+    }
+
     var questions: [QuestionRequest] {
         let agents = Set(allAssistants.compactMap(\.matrixUserID))
-        return rooms.flatMap { room in
-            room.messages.filter { message in
-                message.sender != session?.userID && agents.contains(message.sender)
-            }.flatMap { QuestionRequest.parse($0, roomID: room.id) }
-                .filter { !$0.expired && !$0.resolved(in: room.messages) }
+        return rooms.filter { !$0.encrypted }.flatMap { room in
+            room.messages.filter { agents.contains($0.sender) }.flatMap { QuestionRequest.parse($0, roomID: room.id) }
+                .filter { canAnswer($0) && status($0) == .pending }
         }
     }
+
     var approvals: [Approval] {
         let agents = Set(allAssistants.compactMap(\.matrixUserID))
-        return rooms.flatMap { room in
+        return rooms.filter { !$0.encrypted && !readOnly.contains($0.id) }.flatMap { room in
             room.messages.compactMap { message -> Approval? in
-                guard message.sender != session?.userID,
-                      agents.contains(message.sender),
+                guard message.sender != session?.userID, agents.contains(message.sender),
                       let approval = Approval(message: message, roomID: room.id),
-                      !approval.expired, !submittedApprovals.contains(approval.id) else { return nil }
-                // A terminal event for this exact request supersedes its pending card.
-                let resolved = room.messages.contains { other in
-                    guard other.sender == message.sender,
-                          let data = other.content["org.agentteams.approval"]?.object else { return false }
-                    return data["request_id"]?.string == approval.requestID && data["runtime"]?.string == approval.runtime
-                        && (data["context_id"]?.string ?? "") == approval.contextID
-                        && ["approved", "rejected", "cancelled", "expired"].contains(data["status"]?.string ?? "")
-                }
-                let answered = room.messages.contains { other in
-                    other.sender == session?.userID &&
-                    other.content["m.relates_to"]?.object?["m.in_reply_to"]?.object?["event_id"]?.string == message.id &&
-                    other.content["com.agentteams.answer"]?.object?["confirmation_id"]?.string == approval.requestID
-                }
-                return resolved || answered ? nil : approval
+                      status(approval) == .pending else { return nil }
+                return approval
             }
         }
     }
@@ -158,7 +161,7 @@ public final class AppStore {
         tasks = []
         attention = []
         queues = [:]; pendingStops = [:]; releases = [:]
-        submittedApprovals = []
+        submittedApprovals = []; sendingDecision = nil
         path = []
         resourceErrors = []
         syncError = nil
@@ -468,15 +471,19 @@ public final class AppStore {
     }
 
     func answer(_ question: QuestionRequest, selected: [String: Set<String>], custom: [String: String], transactionID: String) async -> Bool {
-        guard let session, questions.contains(where: { $0.id == question.id }), !submittedApprovals.contains(question.id),
+        guard let session, !sending, questions.contains(where: { $0.id == question.id && $0.eventID == question.eventID }),
               let (body, content) = question.response(selected: selected, custom: custom, actor: session.userID) else { return false }
+        sendingDecision = question.id
+        defer { sendingDecision = nil }
         let sent = await send(room: question.roomID, text: body, target: question.sender, transactionID: transactionID, extra: content)
         if sent { submittedApprovals.insert(question.id) }
         return sent
     }
 
     func answer(_ approval: Approval, approve: Bool, transactionID: String) async -> Bool {
-        guard let s = session, approvals.contains(where: { $0.id == approval.id }), !approval.expired else { return false }
+        guard let s = session, !sending, approvals.contains(where: { $0.id == approval.id && $0.eventID == approval.eventID }) else { return false }
+        sendingDecision = approval.id
+        defer { sendingDecision = nil }
         let sent = await send(room: approval.roomID, text: approval.command(approve: approve), target: approval.sender,
                               transactionID: transactionID, extra: approval.answerContent(approve: approve, actor: s.userID))
         if sent { submittedApprovals.insert(approval.id) }

@@ -40,3 +40,9 @@ ATCore 只使用 Foundation。保留旧的公开方法、模型和项目工作�
 ## F22–F25 私聊队列
 
 Dashboard docs/chat-message-queue.md、src/lib/direct-execution.ts、src/lib/chat-message-queue.ts 与 QueuedMessagesRunner.tsx 仅允许已核实双方成员的私聊，每个 Agent 的一次 completed 最多放行队首一条。先记录回执再发请求，失败在原位等待重试。stopping、stopped、failed、unavailable 以及新的执行开始后收到的旧回执都不放行。补充和停止仍使用原来的控制事件。新增 ChatRoom.latestExecutions 和 QueueRelease，原 executions 只返回可操作运行的语义保持不变。
+
+## F26–F28 决策状态
+
+- 核对 Dashboard src/lib/runtime-approval.ts、chat/intervention-card.tsx，AgentTeams shared/lib/runtime_hitl.py 及 Codex Harness bridge.py 的 question_receipt、requested_of、pending_requests。新增 DecisionStatus、Approval.status 和 QuestionRequest.status 等只读解析能力。发送格式保持不变。
+- 仅将当前账号带正确原事件和请求标识的回复视为已提交。通过同房间原 Agent 的正式回执判定终态，审批还要求版本 1、runtime 与 context_id 一致。支持 severity 和 risk_details。原卡未加载时保留独立回执。
+- Ask User 指定 requested_of 时按完整 Matrix ID 核对，另允许已确认属于该 Agent 团队的管理员代答。Dashboard intervention-card.tsx 使用 userLevel >= 3，但本地 Controller 的权限级别方向与该判断不能直接等同。依据 Codex bridge.py 校验请求者或团队管理员，未在客户端放宽到所有成员，最终由运行时授权。

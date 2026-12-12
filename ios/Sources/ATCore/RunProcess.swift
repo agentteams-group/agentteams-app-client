@@ -104,11 +104,38 @@ extension ChatRoom {
         var rows = [ConversationRow]()
         var folds = [String: Int]()
         var notices = [String: ChatMessage]()
+        var approvals = [(Int, Approval)]()
+        var questions = [(Int, QuestionRequest)]()
         for message in visible {
             let ids: Set = [message.id, message.latestID]
             let plain = ConversationRow(message: message, eventIDs: ids)
-            guard agents.contains(message.sender), message.attachment == nil,
-                  message.content["org.agentteams.approval"] == nil else {
+            guard agents.contains(message.sender) else {
+                rows.append(plain)
+                continue
+            }
+            if let approval = Approval(message: message, roomID: id) {
+                approvals.append((rows.count, approval))
+                rows.append(plain)
+                continue
+            }
+            if let status = message.content["org.agentteams.approval"]?.object?["status"]?.string,
+               ["approved","rejected","expired","cancelled"].contains(status),
+               message.attachment == nil, message.blocks.isEmpty,
+               let (index, _) = approvals.last(where: { $0.1.matches(message) }) {
+                rows[index].eventIDs.formUnion(ids)
+                continue
+            }
+            if message.blocks.contains(where: { $0["type"] == .string("confirmation") }) {
+                if message.attachment == nil, message.blocks.count == 1,
+                   let (index, _) = questions.last(where: { $0.1.resolved(in: [message]) }) {
+                    rows[index].eventIDs.formUnion(ids)
+                    continue
+                }
+                questions += QuestionRequest.parse(message, roomID: id).map { (rows.count, $0) }
+                rows.append(plain)
+                continue
+            }
+            guard message.attachment == nil, message.content["org.agentteams.approval"] == nil else {
                 rows.append(plain)
                 continue
             }

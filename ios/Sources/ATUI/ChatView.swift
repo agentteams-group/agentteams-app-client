@@ -515,17 +515,15 @@ private struct MessageBubble: View {
                 }
                 if let file = message.attachment { FileRow(store: store, file: file) }
                 if agent, let approval = Approval(message: message, roomID: roomID) {
-                    if store.approvals.contains(where: { $0.id == approval.id }) {
-                        ApprovalActions(store: store, approval: approval)
-                    } else {
-                        Text(approval.expired ? "审批已过期" : store.submittedApprovals.contains(approval.id) ? "已提交，等待确认" : "审批已处理").font(.meta)
+                    TimelineView(.explicit(decisionDates(approval.expiresAt))) { _ in
+                        ApprovalActions(store: store, approval: approval, status: store.status(approval))
                     }
                 }
                 if agent {
                     ForEach(QuestionRequest.parse(message, roomID: roomID)) { question in
-                        if question.expired || question.resolved(in: room?.messages ?? []) {
-                            Text(question.expired ? "问题已过期" : "已处理").font(.meta)
-                        } else { QuestionActions(store: store, request: question) }
+                        TimelineView(.explicit(decisionDates(question.expiresAt))) { _ in
+                            QuestionActions(store: store, request: question, status: store.status(question))
+                        }
                     }
                 }
             }
@@ -534,46 +532,72 @@ private struct MessageBubble: View {
     }
 }
 
+private func decisionDates(_ expiresAt: Double?) -> [Date] {
+    guard let expiresAt else { return [.distantPast] }
+    return [.distantPast, Date(timeIntervalSince1970: expiresAt / 1000)]
+}
+
+private extension DecisionStatus {
+    var title: String {
+        switch self {
+        case .pending: return "等待处理"
+        case .submitted: return "已提交，等待运行时确认"
+        case .approved: return "已批准"
+        case .rejected: return "已拒绝"
+        case .answered: return "已答复"
+        case .cancelled: return "已取消"
+        case .expired: return "已过期"
+        }
+    }
+}
+
 private struct QuestionActions: View {
     var store: AppStore
     let request: QuestionRequest
+    let status: DecisionStatus
     @State private var selected: [String: Set<String>] = [:]
     @State private var custom: [String: String] = [:]
     @State private var transaction = UUID().uuidString
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("等待人工 · 需要你的回答", systemImage: "questionmark.bubble")
+        let editable = status == .pending && store.canAnswer(request)
+        VStack(alignment: .leading, spacing: 7) {
+            Label("补充提问", systemImage: "questionmark.bubble").font(.bar)
+            if let user = request.requestedOf { Text("指定答复人 · " + user).font(.meta).foregroundStyle(Color.muted) }
             ForEach(request.questions) { question in
                 Text(question.text).font(.copy)
-                ForEach(question.options) { option in
-                    Button {
-                        var choices = selected[question.id] ?? []
-                        if choices.contains(option.id) { choices.remove(option.id) }
-                        else if question.multiSelect { choices.insert(option.id) }
-                        else { choices = [option.id] }
-                        selected[question.id] = choices
-                    } label: {
-                        Label(option.label, systemImage: (selected[question.id] ?? []).contains(option.id) ? "checkmark.circle.fill" : "circle")
+                if editable {
+                    ForEach(question.options) { option in
+                        Button {
+                            var choices = selected[question.id] ?? []
+                            if choices.contains(option.id) { choices.remove(option.id) }
+                            else if question.multiSelect { choices.insert(option.id) }
+                            else { choices = [option.id] }
+                            selected[question.id] = choices
+                            transaction = UUID().uuidString
+                        } label: {
+                            Label(option.label, systemImage: (selected[question.id] ?? []).contains(option.id) ? "checkmark.circle.fill" : "circle")
+                        }.frame(minHeight: 44)
                     }
+                    TextField("补充回答", text: Binding(get: { custom[question.id] ?? "" }, set: {
+                        custom[question.id] = $0
+                        transaction = UUID().uuidString
+                    }), axis: .vertical).textFieldStyle(.roundedBorder)
                 }
-                TextField("补充回答", text: Binding(get: { custom[question.id] ?? "" }, set: { custom[question.id] = $0 }))
-                    .textFieldStyle(.roundedBorder)
             }
-            if store.submittedApprovals.contains(request.id) {
-                Text("已提交，等待运行时确认").font(.caption)
-            } else {
-                Button("提交回答") { Task { _ = await store.answer(request, selected: selected, custom: custom, transactionID: transaction) } }
+            if editable {
+                Button(store.sendingDecision == request.id ? "提交中…" : "提交回答") {
+                    Task { _ = await store.answer(request, selected: selected, custom: custom, transactionID: transaction) }
+                }.buttonStyle(ActionStyle())
                     .disabled(store.sending || request.response(selected: selected, custom: custom, actor: store.session?.userID ?? "") == nil)
-            }
-        }
-        .padding(12).background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-        .disabled(store.submittedApprovals.contains(request.id))
+            } else { Text(status.title).font(.meta).foregroundStyle(Color.muted) }
+        }.panel(waiting: status == .pending).disabled(store.sendingDecision == request.id)
     }
 }
 
 private struct ApprovalActions: View {
     var store: AppStore
     let approval: Approval
+    let status: DecisionStatus
     @State private var choice: Bool?
     @State private var approveTransaction = UUID().uuidString
     @State private var rejectTransaction = UUID().uuidString
@@ -581,16 +605,20 @@ private struct ApprovalActions: View {
         VStack(alignment: .leading, spacing: 10) {
             Label("工具审批 · \(approval.tool)", systemImage: "hand.raised")
             Text(approval.sender + " · " + approval.runtime).font(.meta)
+            if let risk = approval.riskDetails { Text(risk).font(.copy) }
+            if let severity = approval.severity { Text("风险级别 · " + severity).font(.meta).foregroundStyle(Color.waiting) }
             if !approval.parameters.isEmpty {
                 DisclosureGroup("参数") { Text(approval.parameters).font(.meta.monospaced()).textSelection(.enabled) }
             }
-            HStack {
-                Button("批准本次") { choice = true }.buttonStyle(ActionStyle())
-                Button("拒绝", role: .destructive) { choice = false }.buttonStyle(ActionStyle(primary: false))
-            }.disabled(store.sending)
+            if status == .pending && !store.readOnly.contains(approval.roomID) {
+                HStack {
+                    Button("允许本次") { choice = true }.buttonStyle(ActionStyle())
+                    Button("拒绝", role: .destructive) { choice = false }.buttonStyle(ActionStyle(primary: false))
+                    if store.sendingDecision == approval.id { Text("提交中…").font(.meta) }
+                }.disabled(store.sending)
+            } else { Text(status.title).font(.meta).foregroundStyle(Color.muted) }
         }
-        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-        .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+        .panel(waiting: status == .pending)
         .confirmationDialog(choice == true ? "批准这次工具调用？" : "拒绝这次工具调用？", isPresented: Binding(get: { choice != nil }, set: { if !$0 { choice = nil } }), titleVisibility: .visible) {
             let approve = choice == true
             Button(approve ? "批准本次" : "拒绝本次", role: approve ? nil : .destructive) {

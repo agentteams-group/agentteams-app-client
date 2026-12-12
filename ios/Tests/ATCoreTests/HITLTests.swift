@@ -26,4 +26,50 @@ struct HITLTests {
         #expect(!request.resolved(in: [try message(receipt, sender: "@other:s")]))
         #expect(request.resolved(in: [try message(receipt)]))
     }
+
+    @Test func approvalWaitsForReceiptFromExactRuntimeContextAndSender() throws {
+        let raw = #"{"org.agentteams.approval":{"version":1,"runtime":"codex","request_id":"one","context_id":"ctx:1","reply_format":"com.agentteams.answer","status":"pending","tool_name":"shell","severity":"HIGH","risk_details":"写文件"}}"#
+        let pending = try #require(Approval(message: message(raw), roomID:"!room:s"))
+        #expect(pending.riskDetails == "写文件")
+        let final = raw.replacingOccurrences(of:"pending",with:"rejected")
+        let unrelated = try [message(final,sender:"@other:s"), message(final.replacingOccurrences(of:"ctx:1",with:"ctx:2")),
+                             message(final.replacingOccurrences(of:"codex",with:"hermes"))]
+        #expect(pending.status(in:unrelated,user:"@human:s") == .pending)
+        let otherDevice = ChatMessage(id:"$reply",sender:"@human:s",timestamp:2,body:"拒绝",
+                                      content:pending.answerContent(approve:false,actor:"@human:s"))
+        #expect(pending.status(in:[otherDevice],user:"@human:s") == .submitted)
+        let rejected = try message(final, id:"$receipt")
+        #expect(pending.status(in:[rejected,otherDevice],user:"@human:s", submitted:true) == .rejected)
+    }
+
+    @Test func questionChecksRecipientAndSeparatesAnswerFromReceipt() throws {
+        let raw = #"{"org.agentteams.run":{"version":"1","blocks":[{"type":"confirmation","confirmation_id":"q","requested_of":"@human:s","question":"继续？","status":"pending"}]}}"#
+        let pending = try #require(QuestionRequest.parse(message(raw),roomID:"!room:s").first)
+        #expect(!pending.canAnswer(user:"@human:x",admin:false))
+        #expect(pending.canAnswer(user:"@human:s",admin:false))
+        #expect(pending.canAnswer(user:"@admin:s",admin:true))
+        let response = try #require(pending.response(selected:[:],custom:["0":"继续"],actor:"@human:s"))
+        let sent = ChatMessage(id:"$reply",sender:"@human:s",timestamp:2,body:response.0,content:response.1)
+        #expect(pending.status(in:[sent],user:"@human:s") == .submitted)
+        let receipt = try message(raw.replacingOccurrences(of:"pending",with:"cancelled"),id:"$receipt")
+        #expect(pending.status(in:[sent,receipt],user:"@human:s") == .cancelled)
+        let invalid = try message(raw.replacingOccurrences(of:"pending",with:"answered").replacingOccurrences(of:#""confirmation""#,with:#""text""#))
+        #expect(!pending.resolved(in:[invalid]))
+    }
+
+    @Test func receiptUpdatesOriginalCardAndKeepsScrollTargets() throws {
+        let raw = #"{"org.agentteams.run":{"version":"1","blocks":[{"type":"confirmation","confirmation_id":"q","question":"继续？","status":"pending"}]}}"#
+        let pending = try message(raw)
+        let receipt = try message(raw.replacingOccurrences(of:"pending",with:"answered"),id:"$receipt")
+        var room = ChatRoom(id:"!room:s")
+        room.ingest([pending,receipt].enumerated().map { index, m in
+            MatrixEvent(event_id:m.id,sender:m.sender,type:"m.room.message",origin_server_ts:Double(index),
+                        state_key:nil,redacts:nil,content:m.content)
+        })
+        let rows = room.conversation(agents:["@worker:s"])
+        #expect(rows.map(\.id) == ["$request"])
+        #expect(rows.first?.eventIDs.contains("$receipt") == true)
+        room.events["$request"] = nil
+        #expect(room.conversation(agents:["@worker:s"]).map(\.id) == ["$receipt"])
+    }
 }
