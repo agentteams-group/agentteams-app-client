@@ -3,9 +3,14 @@ import Security
 import ATCore
 
 struct SessionVault {
+    #if SNAPSHOT
+    private static let service = "org.agentteams.mac.test." + UUID().uuidString
+    #else
+    private static let service = "org.agentteams.mac.session"
+    #endif
     private let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "org.agentteams.mac.session",
+        kSecAttrService as String: SessionVault.service,
         kSecAttrAccount as String: "current",
     ]
 

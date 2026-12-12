@@ -58,9 +58,11 @@ struct RoomInfo: View {
             if store.teams.contains(where:{ $0.text("leaderName") == agent.text("name") }) { return "团队助手" }
             return store.managers.contains(where:{ $0.text("matrixUserID") == id }) ? "平台助手" : "Worker"
         }
+        let account = id == store.user ? store.profile?.name : store.humans.first(where:{ $0.text("matrixUserID") == id })?["name"]?.string
         if store.teams.contains(where:{
             ($0.text("teamRoomID") == room.id || $0.text("leaderDMRoomID") == room.id)
-            && $0["admin"]?.object?.text("matrixUserID") == id
+            && ($0["admin"]?.object?.text("matrixUserID") == id ||
+                (account != nil && $0["admin"]?.object?["name"]?.string == account))
         }) { return "团队管理员" }
         return id == store.user ? "你" : "成员"
     }

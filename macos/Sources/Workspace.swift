@@ -36,9 +36,63 @@ struct QueuedDraft: Identifiable {
     var id: String { draft.transaction }
 }
 
+// Held in memory only during reauthentication. Never retain credentials or
+// automatically resume a submission or queue from the previous session.
+@MainActor struct ExpiredLocation {
+    private let user: String
+    private let matrix: ServerAddress
+    private let controller: ServerAddress
+    private let section: SectionID
+    private let selections: [SectionID:String]
+    private let work: WorkSelection
+    private let drafts: [String:Draft]
+    private let reading: [String:String]
+
+    init(_ store: Workspace,account: AccountSession) {
+        user = account.userID
+        matrix = account.matrix
+        controller = account.controller
+        section = store.section
+        selections = store.selections
+        work = store.work
+        drafts = store.drafts
+        reading = store.reading
+    }
+
+    func matches(_ account: AccountSession) -> Bool {
+        user == account.userID && matrix == account.matrix && controller == account.controller
+    }
+
+    func restore(_ store: Workspace) {
+        guard let s = store.session,matches(s) else { return }
+        let rooms = store.conversations
+        let archived = Set(store.archived.map { $0.text("room_id") })
+        store.drafts = drafts.filter {
+            store.matrix.rooms[$0.key]?.encrypted == false && !archived.contains($0.key)
+        }
+        store.reading = reading.filter { store.matrix.rooms[$0.key] != nil }
+        store.selections = selections.filter { area,id in
+            rooms.contains { $0.id == id && $0.assistant == (area == .assistant) }
+        }
+        store.section = section
+        if section == .work {
+            store.work.page = work.page
+            if work.page == .tasks,let task = store.records.first(where:{ $0.id == work.task }) {
+                store.work = work
+                store.work.archive = archived.contains(task.room)
+            } else if work.page == .files,work.team.isEmpty || store.teams.contains(where:{ $0.text("name") == work.team }) {
+                store.work.team = work.team
+                store.work.directories[work.team] = work.directories[work.team]
+            }
+        }
+    }
+}
+
 @MainActor @Observable final class Workspace {
     let api: APIClient
     private let vault = SessionVault()
+    private var expiredLocation: ExpiredLocation?
+    private var resourcesReady = false
     var signed: LoginSession?
     var session: AccountSession? { signed?.account }
     let portraits = PortraitCache()
@@ -193,13 +247,17 @@ struct QueuedDraft: Identifiable {
                 if result.cookie != nil { _ = try await api.me(result.account) }
                 if !temporary { try vault.save(result) }
             } catch { await Dashboard.logout(result); throw error }
+            if expiredLocation?.matches(result.account) == false { expiredLocation = nil }
             signed = result
+            error = nil
         } catch { self.error = error.localizedDescription }
     }
 
     func logout(expired: Bool = false) async {
         guard let previous = signed else { return }
         do { if !temporary { try vault.clear() } } catch { self.error = error.localizedDescription; return }
+        expiredLocation = expired ? ExpiredLocation(self,account:previous.account) : nil
+        resourcesReady = false
         signed = nil
         portraits.clear()
         matrix = MatrixState()
@@ -316,7 +374,10 @@ struct QueuedDraft: Identifiable {
                 self[keyPath:path] = value
             } catch {
                 guard session?.id == s.id else { return }
-                if case APIError.http(403,_) = error { self[keyPath:path] = [] }
+                if case APIError.http(403,_) = error {
+                    self[keyPath:path] = []
+                    if key == "managers" { continue }
+                }
                 failures.append("\(key) · \(error.localizedDescription)")
             }
         }
@@ -326,10 +387,16 @@ struct QueuedDraft: Identifiable {
         guard session?.id == s.id else { return }
         if oldAgents != agentIDs { for id in matrix.rooms.keys { rebuild(id) } }
         resourceError = failures.isEmpty ? nil : failures.joined(separator:"\n")
+        resourcesReady = true
         selectInitial()
     }
 
     func selectInitial() {
+        if let location = expiredLocation {
+            guard resourcesReady,matrix.nextBatch != nil else { return }
+            expiredLocation = nil
+            location.restore(self)
+        }
         if section != .work, selected == nil {
             selected = conversations.first { $0.assistant == (section == .assistant) }?.id
         }

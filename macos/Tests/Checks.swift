@@ -63,6 +63,22 @@ import ATCore
         precondition(Portrait.member("@bot:elsewhere",in:room,agents:[agent],user:"@me:s",account:"me").kind == nil)
         print("PASS · streaming edits, sender validation, receipts, controls, thread and prefix")
         let env = ProcessInfo.processInfo.environment
+        if env["AT_TEST_VAULT"] == "1" {
+            let vault = SessionVault()
+            let original = LoginSession(account:AccountSession(matrix:route,controller:route,accessToken:"test",userID:"@sample:s"),cookie:"test")
+            try vault.save(original)
+            do {
+                let restored = try vault.load()
+                guard restored?.account.id == original.account.id,restored?.cookie == original.cookie else { throw APIError.invalidResponse }
+            } catch {
+                try? vault.clear()
+                throw error
+            }
+            try vault.clear()
+            let cleared = try vault.load()
+            precondition(cleared == nil)
+            print("PASS · isolated test Keychain item persisted, restored and cleared")
+        }
         try await checkWorkspace()
         try checkFeed()
         try checkReads()
@@ -121,6 +137,28 @@ import ATCore
             guard feeds.allSatisfy({ f in Set(f.messages.map(\.id)).count == f.messages.count }) else { throw APIError.invalidResponse }
             print("PASS · live feed: \(feeds.reduce(0) { $0 + $1.messages.count }) unique roots, \(feeds.reduce(0) { $0 + $1.process.count }) process groups, \(feeds.reduce(0) { $0 + $1.missing.count }) missing roots")
             let client = Workspace(restore:false,api:api)
+            if env["AT_TEST_RECOVERY"] == "1" {
+                // An invalid prior token exercises the real 401 without logging out
+                // a live device or requesting a second password login.
+                let trial = AccountSession(matrix:server,controller:server,accessToken:"expired-test-session",userID:s.userID)
+                client.signed = LoginSession(account:trial,cookie:nil)
+                client.apply(initial)
+                client.managers = assistants
+                client.tasks = tasks
+                guard let room = client.conversations.first,let task = client.records.first else { throw APIError.invalidResponse }
+                client.openRoom(room.id)
+                client.drafts[room.id] = Draft(text:"过期后仍需我确认")
+                client.openTask(task)
+                client.work.tab = "事件"
+                await client.perform { invalid in _ = try await api.macSync(invalid,since:nil) }
+                precondition(client.session == nil && client.matrix.rooms.isEmpty && client.drafts.isEmpty)
+                client.signed = LoginSession(account:s,cookie:nil)
+                client.apply(initial)
+                await client.refresh(s)
+                precondition(client.work.task == task.id && client.section == .work && client.work.tab == "事件")
+                precondition(client.drafts[room.id]?.text == "过期后仍需我确认" && client.queues.isEmpty)
+                print("PASS · isolated local Matrix 401, restored task, tab and unsent draft after same-account authentication")
+            }
             client.signed = LoginSession(account:s,cookie:nil)
             client.managers = assistants
             client.workers = workers

@@ -118,4 +118,17 @@ private final class StubMatrix: URLProtocol {
     precondition(store.portrait("@bot:s",in:store.matrix.rooms[id]!).mxc == "mxc://s/bot")
     precondition(store.feeds[id]?.evidence["$start"]?.first?.event_id == "$receipt")
     print("PASS · initial sync retains avatar and session receipt metadata")
+    let location = ExpiredLocation(store,account:store.session!)
+    precondition(location.matches(store.session!))
+    let other = AccountSession(matrix:server,controller:server,accessToken:"",userID:"@me:other")
+    precondition(!location.matches(other))
+    let foreign = try ServerAddress("https://example.invalid/other")
+    let otherHost = AccountSession(matrix:server,controller:foreign,accessToken:"",userID:"@me:s")
+    precondition(!location.matches(otherHost))
+    store.matrix.rooms = [:]
+    store.drafts = [:]
+    store.selections = [:]
+    location.restore(store)
+    precondition(store.selected == nil && store.drafts.isEmpty)
+    print("PASS · expired session isolates identity, deployment and removed rooms")
 }
