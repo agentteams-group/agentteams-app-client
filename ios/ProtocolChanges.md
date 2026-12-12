@@ -124,3 +124,8 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 - Dashboard 89eda67 的 src/app/api/auth/login/route.ts 第 195–232 行将 Matrix 登录 HTTP 401、403 归为身份验证失败。Controller e5b4cc001 的 agentteams-controller/internal/server/http.go 第 136–148 行要求 GET /api/v1/me 的调用人有 Matrix 身份。ATCore 增加包内 loginHuman 和 ControllerLoginError 以区分这两步，公开 APIClient.login 仍抛出原始错误。Controller 校验失败仍尝试注销新建的 Matrix 会话。ServerAddress 额外拒绝空端口、零端口和超出 65535 的值。没有新增网络请求类型或修改共享模型字段。
 - Dashboard src/components/dashboard/sections/chat/ChatSection.tsx 第 152–153、292–298 行和 src/lib/team-access.ts 第 3–7 行在列表与跳转都限制助手访问。iOS 延续 Controller 的 permissionLevel 1 平台权限，团队助手优先比对完整 admin.matrixUserId。同步仍包含房间时，也在已知受限房间过滤提醒，拦截打开、标已读、自动出队、控制与发送。权限变化在刷新后撤回对应导航、队列和草稿。服务端仍决定最终权限。
 - 同一账号、相同 Matrix 和 Controller 根地址重新登录后，等待首次同步与资源刷新完成，再逐层恢复允许访问的路径。对不可访问的节点及其子页面放弃恢复，之后不会因普通刷新跳转。账号或部署变化清空先前上下文。访问失效后的恢复只在当前进程内进行。生产凭据仅使用系统钥匙串，登录表单只在成功后记住两项已验证地址。
+
+## F06 房间邀请
+
+- Dashboard 89eda67 的 src/hooks/use-global-matrix-sync.ts 第 326–354 行、src/lib/matrix-invite-store.ts 及 chat-room-sidebar.tsx 以 rooms.invite、join、leave 维护邀请，错误与处理中状态按房间区分。iOS 保留 MatrixState.apply 公开签名，新增包内重载按完整当前 ID 匹配 m.room.member 邀请，不把 m.room.name 的发送者误作邀请人。缺名称回退房间 ID，旧事件缺发送人时如实标明。
+- Dashboard 的 src/app/api/matrix/rooms/[roomId]/{join,leave}/route.ts 与 joined-rooms/route.ts、AgentTeams e5b4cc001 的 agentteams-controller/internal/matrix/client.go 第 1028–1031、1084 行为依据。ATCore 包内增加 GET /_matrix/client/v3/joined_rooms。加入仍为 POST /_matrix/client/v3/join/{id}，使用 ! 房间 ID 时仅采纳返回 room_id 一致的成功响应。拒绝使用 POST /_matrix/client/v3/rooms/{id}/leave。先读已加入房间并再次核对当前登录与邀请，另一端已加入时取消离开请求、触发同步。服务器没有原子化的条件拒绝，预检后到请求到达前仍有短暂并发窗口。

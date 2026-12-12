@@ -127,8 +127,14 @@ public final class APIClient: @unchecked Sendable {
     public func roomState(_ s: AccountSession, room: String) async throws -> [MatrixEvent] {
         try await matrix([MatrixEvent].self, s, ["rooms", room, "state"])
     }
+    package func joinedRooms(_ s: AccountSession) async throws -> [String] {
+        struct Membership: Decodable { let joined_rooms: [String] }
+        return try await matrix(Membership.self,s,["joined_rooms"]).joined_rooms
+    }
+
     public func join(_ s: AccountSession, room: String) async throws {
-        _ = try await matrix([String: JSONValue].self, s, ["join", room], method: "POST", body: [:])
+        let reply = try await matrix([String: JSONValue].self, s, ["join", room], method: "POST", body: [:])
+        if room.hasPrefix("!"), reply["room_id"] != .string(room) { throw APIError.invalidResponse }
     }
     public func rejectInvite(_ s: AccountSession, room: String) async throws {
         _ = try await matrix([String: JSONValue].self, s, ["rooms", room, "leave"], method: "POST", body: [:])

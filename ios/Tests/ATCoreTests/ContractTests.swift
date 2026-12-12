@@ -57,6 +57,27 @@ struct ContractTests {
         #expect(state.rooms["!dm:s"]?.highlights == 1)
     }
 
+    @Test func invitationSenderMatchesFullInviteeAndDisappearsAfterJoinOrLeave() throws {
+        let invite = try JSONDecoder().decode(SyncResponse.self,from:Data(#"""
+        {"next_batch":"i","rooms":{"invite":{"!team:s":{"invite_state":{"events":[
+          {"type":"m.room.name","sender":"@creator:s","content":{"name":" Team "}},
+          {"type":"m.room.member","state_key":"@alice:other","sender":"@wrong:s","content":{"membership":"invite"}},
+          {"type":"m.room.member","state_key":"@alice:s","sender":"@leader:s","content":{"membership":"invite"}}
+        ]}}}}}
+        """#.utf8))
+        for change in ["join","leave"] {
+            var state = MatrixState()
+            state.apply(invite,userID:"@alice:s")
+            #expect(state.invites["!team:s"] == "Team")
+            #expect(state.inviters["!team:s"] == "@leader:s")
+            try apply(#"{"next_batch":"x","rooms":{"\#(change)":{"!team:s":{}}}}"#,to:&state)
+            #expect(state.invites.isEmpty && state.inviters.isEmpty)
+        }
+        var other = MatrixState()
+        other.apply(invite,userID:"@charlie:s")
+        #expect(other.invites.isEmpty)
+    }
+
     @Test func foreignEditCannotReplaceAnotherSendersMessage() throws {
         var state = MatrixState()
         try apply(#"{"next_batch":"1","rooms":{"join":{"!r:s":{"timeline":{"events":[{"event_id":"$one","sender":"@human:s","type":"m.room.message","content":{"body":"original"}},{"event_id":"$fake","sender":"@bot:s","type":"m.room.message","content":{"m.relates_to":{"rel_type":"m.replace","event_id":"$one"},"m.new_content":{"body":"forged"}}}]}}}}}"#, to: &state)

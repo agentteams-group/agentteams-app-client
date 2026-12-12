@@ -327,22 +327,22 @@ private struct AccountView: View {
 }
 
 private struct InviteRow: View {
-    var store: AppStore
+    let store: AppStore
     let id: String
-    @State private var busy = false
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(store.matrix.invites[id] ?? id)
-            if let sender = store.matrix.inviters[id] { Text(sender).font(.meta) }
+        VStack(alignment:.leading,spacing:4) {
+            Text(store.matrix.invites[id] ?? id).font(.bar)
+            Text(store.matrix.inviters[id].map { "邀请人 " + $0 } ?? "邀请人信息不可用")
+                .font(.meta).foregroundStyle(Color.muted)
+            if let failure = store.inviteErrors[id] {
+                Text(failure).font(.meta).foregroundStyle(.red)
+            }
             HStack {
-                Button("加入房间") { perform { await store.join(id) } }.buttonStyle(ActionStyle())
-                Button("拒绝", role: .destructive) { perform { await store.rejectInvite(id) } }.buttonStyle(.bordered)
-            }.disabled(busy)
+                Button("加入房间") { Task { await store.respondToInvite(id,accept:true) } }.buttonStyle(ActionStyle())
+                Button("拒绝") { Task { await store.respondToInvite(id,accept:false) } }.buttonStyle(ActionStyle(primary:false))
+                if store.respondingToInvites.contains(id) { ProgressView().controlSize(.small) }
+            }.disabled(store.respondingToInvites.contains(id))
         }.padding(.vertical, 4)
-    }
-    private func perform(_ action: @escaping @MainActor () async -> Void) {
-        busy = true
-        Task { await action(); busy = false }
     }
 }
 

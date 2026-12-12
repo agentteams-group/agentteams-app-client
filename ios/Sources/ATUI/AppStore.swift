@@ -48,6 +48,8 @@ public final class AppStore {
     public private(set) var session: AccountSession?
     var profile: Profile?
     var matrix = MatrixState()
+    private(set) var respondingToInvites = Set<String>()
+    private(set) var inviteErrors: [String:String] = [:]
     var managers: [Assistant] = []
     var workers: [Assistant] = []
     var archived: [ArchivedRoomList.Room] = []
@@ -249,6 +251,7 @@ public final class AppStore {
         session = nil
         profile = nil
         matrix = MatrixState()
+        respondingToInvites = []; inviteErrors = [:]
         teams = []
         managers = []
         workers = []
@@ -319,7 +322,8 @@ public final class AppStore {
             do {
                 let response = try await api.sync(s, since: matrix.nextBatch, wait: syncError == nil)
                 guard !Task.isCancelled, session?.id == s.id else { return }
-                matrix.apply(response)
+                matrix.apply(response,userID:s.userID)
+                if !inviteErrors.isEmpty { inviteErrors = inviteErrors.filter { matrix.invites[$0.key] != nil } }
                 for room in response.rooms?.leave?.keys.map({ $0 }) ?? [] {
                     if readOnly.contains(room) { clearQueue(room) }
                     else { revokeRoomAccess(room) }
@@ -463,25 +467,37 @@ public final class AppStore {
         path.append(.room(destination))
     }
 
-    func join(_ id: String) async {
-        guard let s = session else { return }
+    func respondToInvite(_ id: String, accept: Bool) async {
+        guard let s = session, let name = matrix.invites[id], matrix.rooms[id] == nil,
+              respondingToInvites.insert(id).inserted else { return }
+        let sender = matrix.inviters[id]
+        inviteErrors[id] = nil
+        defer { if session?.id == s.id { respondingToInvites.remove(id) } }
         do {
-            try await api.join(s, room: id)
-            guard session?.id == s.id else { return }
-            let name = matrix.invites[id] ?? id
-            matrix.invites.removeValue(forKey: id)
-            matrix.rooms[id] = matrix.rooms[id] ?? ChatRoom(id: id, name: name)
-            openRoom(id, name: name)
-        } catch { self.error = error.localizedDescription }
-    }
-
-    func rejectInvite(_ id: String) async {
-        guard let s = session else { return }
-        do {
-            try await api.rejectInvite(s, room: id)
-            guard session?.id == s.id else { return }
-            matrix.invites.removeValue(forKey: id)
-        } catch { self.error = error.localizedDescription }
+            if accept {
+                try await api.join(s,room:id)
+                guard session?.id == s.id, matrix.rooms[id] != nil || matrix.invites[id] != nil else { return }
+                matrix.rooms[id] = matrix.rooms[id] ?? ChatRoom(id:id,name:name)
+                openRoom(id,name:name)
+            } else {
+                // Matrix rejects an invitation with /leave. Check for acceptance on another device first.
+                let joined = try await api.joinedRooms(s)
+                guard session?.id == s.id, matrix.invites[id] != nil, matrix.rooms[id] == nil,
+                      matrix.inviters[id] == sender else { return }
+                if joined.contains(id) {
+                    syncRetry = UUID()
+                } else {
+                    try await api.rejectInvite(s,room:id)
+                    guard session?.id == s.id, matrix.inviters[id] == sender else { return }
+                }
+            }
+            matrix.invites[id] = nil
+            matrix.inviters[id] = nil
+        } catch {
+            guard session?.id == s.id, matrix.invites[id] != nil, matrix.inviters[id] == sender else { return }
+            if (error as? APIError)?.isUnauthorized == true { expire(s); return }
+            inviteErrors[id] = connectionMessage(error)
+        }
     }
 
     func loadRoom(_ id: String) async throws {

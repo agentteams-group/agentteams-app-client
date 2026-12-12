@@ -240,3 +240,27 @@ func localMatrixHistoryBoundaries() async throws {
     }
     try await api.logout(s)
 }
+
+// Read invitation and membership snapshots without accepting or declining any invitation.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["AT_IOS_MEMBERSHIP"] == "1"))
+func localRoomMembership() async throws {
+    let env = ProcessInfo.processInfo.environment
+    let address = try ServerAddress("http://127.0.0.1:18080")
+    let api = APIClient()
+    let session = try await api.login(matrix:address,controller:address,
+                                      username:#require(env["AT_IOS_USER"]),password:#require(env["AT_IOS_PASSWORD"]))
+    do {
+        let before = Set(try await api.joinedRooms(session))
+        var state = MatrixState()
+        state.apply(try await api.sync(session,since:nil),userID:session.userID)
+        let after = Set(try await api.joinedRooms(session))
+        try #require(before == after, "Membership changed during this check")
+        #expect(Set(state.rooms.keys) == after)
+        #expect(after.isDisjoint(with:state.invites.keys))
+        print("Matrix membership: \(after.count) joined, \(state.invites.count) pending, \(state.inviters.count) with sender")
+    } catch {
+        try? await api.logout(session)
+        throw error
+    }
+    try await api.logout(session)
+}

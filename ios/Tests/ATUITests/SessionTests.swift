@@ -103,6 +103,35 @@ struct SessionTests {
         #expect(!sent)
     }
 
+    @Test func invitePreflightAndRetryKeepOnlyPendingRooms() async throws {
+        let (store,_) = try setup()
+        store.path = []
+        let id = "!team:s"
+        store.matrix.invites[id] = "Team"
+        store.matrix.inviters[id] = "@leader:s"
+        await store.respondToInvite(id,accept:false)
+        #expect(store.matrix.invites.isEmpty && store.matrix.inviters.isEmpty)
+        #expect(store.inviteErrors[id] == nil)
+        #expect(store.path.isEmpty)
+        store.matrix.invites["!decline:s"] = "Decline"
+        store.matrix.inviters["!decline:s"] = "@leader:s"
+        await store.respondToInvite("!decline:s",accept:false)
+        #expect(store.matrix.invites.isEmpty && store.matrix.inviters.isEmpty)
+        #expect(store.path.isEmpty && store.inviteErrors.isEmpty)
+        let other = "!pending:s"
+        store.matrix.invites[other] = "Pending"
+        store.matrix.inviters[other] = "@leader:s"
+        await store.respondToInvite(other,accept:false)
+        #expect(store.matrix.invites[other] == "Pending")
+        #expect(store.inviteErrors[other] != nil)
+        await store.respondToInvite(other,accept:true)
+        #expect(store.matrix.invites.isEmpty && store.matrix.inviters.isEmpty)
+        #expect(store.inviteErrors.isEmpty)
+        #expect(store.path == [.room(RoomDestination(id:other,name:"Pending",target:nil))])
+        await store.respondToInvite(other,accept:false)
+        #expect(store.inviteErrors.isEmpty)
+    }
+
     @Test func failuresPointAtTheRightInput() async throws {
         let (store,vault) = try setup()
         await store.refresh()
@@ -137,6 +166,18 @@ private final class LoginProtocol: URLProtocol, @unchecked Sendable {
                 let identity = user == "other" ? "@alice:other" : "@alice:s"
                 body = #"{"access_token":"fresh","user_id":"\#(identity)"}"#
             }
+        case "joined_rooms":
+            #expect(request.httpMethod == "GET")
+            #expect(url.path == "/base/_matrix/client/v3/joined_rooms")
+            body = #"{"joined_rooms":["!team:s"]}"#
+        case "leave":
+            #expect(request.httpMethod == "POST")
+            if url.path.hasSuffix("/!pending:s/leave") { status = 503 }
+            else { #expect(url.path == "/base/_matrix/client/v3/rooms/!decline:s/leave") }
+        case "!pending:s":
+            #expect(request.httpMethod == "POST")
+            #expect(url.path == "/base/_matrix/client/v3/join/!pending:s")
+            body = #"{"room_id":"!pending:s"}"#
         case "txn": body = #"{"event_id":"$unexpected"}"#
         case "me":
             if request.value(forHTTPHeaderField:"Authorization") == "Bearer expired" { status = 401 }

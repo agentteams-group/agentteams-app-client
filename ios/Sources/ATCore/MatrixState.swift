@@ -277,12 +277,21 @@ public struct MatrixState: Sendable {
     public init() {}
 
     public mutating func apply(_ response: SyncResponse) {
+        apply(response,userID:nil)
+    }
+
+    package mutating func apply(_ response: SyncResponse, userID: String?) {
         for event in response.account_data?.events ?? [] where event.type == "m.direct" {
             directRooms = event.content.mapValues(\.strings)
         }
         for (id, invite) in response.rooms?.invite ?? [:] {
-            inviters[id] = invite.invite_state?.events?.first { $0.type == "m.room.member" && $0.content["membership"]?.string == "invite" }?.sender
-            invites[id] = invite.invite_state?.events?.first { $0.type == "m.room.name" }?.content["name"]?.string ?? id
+            let events = invite.invite_state?.events ?? []
+            let members = events.filter { $0.type == "m.room.member" && $0.content["membership"] == .string("invite") }
+            let own = members.last { $0.state_key == userID }
+            if userID != nil, own == nil, members.contains(where: { $0.state_key != nil }) { continue }
+            inviters[id] = (own ?? members.first)?.sender
+            let name = events.last { $0.type == "m.room.name" }?.content["name"]?.string?.trimmingCharacters(in:.whitespacesAndNewlines)
+            invites[id] = name.flatMap { $0.isEmpty ? nil : $0 } ?? id
         }
         for (id, joined) in response.rooms?.join ?? [:] {
             var room = rooms[id] ?? ChatRoom(id: id)

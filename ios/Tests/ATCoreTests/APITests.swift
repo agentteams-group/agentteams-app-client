@@ -394,6 +394,16 @@ struct APITests {
         await #expect(throws: APIError.self) { try await api.download(session(), mxc: "https://other.example/id") }
     }
 
+    @Test func joinMustConfirmRequestedRoom() async throws {
+        let api = client { request in
+            #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
+            #expect(request.url?.path == "/_matrix/client/v3/join/!team:s")
+            return (200, #"{"room_id":"!other:s"}"#)
+        }
+        let s = try session()
+        await #expect(throws:APIError.self) { try await api.join(s,room:"!team:s") }
+    }
+
     @Test func loginUsesMatrixIdentityForControllerAndDoesNotPersistPassword() async throws {
         var paths: [String] = []
         let api = client { request in
