@@ -28,6 +28,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -43,11 +44,20 @@ import java.util.UUID
 
 @Composable fun ChatScreen(state: AppState, model: AppViewModel, destination: RoomDestination) {
     val room = state.matrix.rooms[destination.id]
+    val team = state.teams.firstOrNull { it.teamRoomID == destination.id }
+    val teamIcon = team?.leaderName?.takeIf { it.isNotBlank() }?.let { AvatarKey("agent", it) }
     val timeline = room?.messages.orEmpty()
     var thread by rememberSaveable { mutableStateOf<String?>(null) }
-    val messages = remember(timeline, thread) {
-        visibleTimeline(timeline).filter { (thread == null || it.id == thread || it.threadId == thread) &&
-            (it.body.isNotBlank() || it.attachment != null || it.content.obj("org.agentteams.run") != null || it.content.obj("org.agentteams.approval") != null) }
+    val agents = remember(state.managers, state.workers) { state.assistants.map { it.matrixUserID }.toSet() }
+    val visible = remember(timeline, agents) {
+        visibleTimeline(timeline, agents).filter {
+            it.body.isNotBlank() || it.attachment != null || it.content.obj("org.agentteams.run") != null ||
+                it.content.obj("org.agentteams.approval") != null
+        }
+    }
+    val messages = remember(visible, thread) {
+        val root = thread
+        if (root == null) visible else visible.filter { it.containsEvent(root) || it.threadId == root }
     }
     var query by rememberSaveable { mutableStateOf<String?>(null) }
     var contextOpen by remember { mutableStateOf(false) }
@@ -55,7 +65,6 @@ import java.util.UUID
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
     var redacting by remember { mutableStateOf<String?>(null) }
     var failed by rememberSaveable { mutableStateOf(false) }
-    val approvals = state.approvals.filter { it.roomId == destination.id }.associateBy { it.eventId }
     val members = room?.members.orEmpty().filterKeys { it != state.session?.userId }
     val archived = state.archivedRooms.any { it.room_id == destination.id }
     val relatedTasks = state.tasks.filter { it.roomId == destination.id || it.sourceRoomId == destination.id }
@@ -66,9 +75,13 @@ import java.util.UUID
     var draft by rememberSaveable(destination.id) { mutableStateOf("") }
     var transaction by rememberSaveable(destination.id) { mutableStateOf(UUID.randomUUID().toString()) }
     var loadingHistory by remember { mutableStateOf(false) }
-    var focusedEvent by rememberSaveable(destination.eventId) { mutableStateOf(false) }
+    var seek by remember { mutableStateOf(destination.eventId) }
+    var seekError by remember { mutableStateOf<String?>(null) }
+    var pagesLeft by remember { mutableIntStateOf(5) }
+    var highlight by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    val list = rememberLazyListState()
+    val roomList = rememberLazyListState()
+    val list = if (thread == null) roomList else key(thread) { rememberLazyListState() }
     var follow by rememberSaveable { mutableStateOf(destination.eventId == null) }
     val context = LocalContext.current
     var filesOpen by rememberSaveable { mutableStateOf(false) }
@@ -86,7 +99,7 @@ import java.util.UUID
         (attachment == null || execution.media)
     val valid = ready && !state.sending && !sendingFile && (draft.isNotBlank() || attachment != null)
     val stopTransaction = rememberSaveable(execution?.runId) { UUID.randomUUID().toString() }
-    val document = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    fun pickFile(uri: android.net.Uri?) {
         if (uri != null) {
             sendingFile = true
             scope.launch {
@@ -119,22 +132,59 @@ import java.util.UUID
             }
         }
     }
+    val document = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), ::pickFile)
     fun back() {
         when {
             query != null -> query = null
-            thread != null -> thread = null
+            seek != null -> { seek = null; seekError = null }
+            thread != null -> { thread = null; follow = !roomList.canScrollBackward }
             else -> model.back()
         }
     }
     BackHandler { back() }
     fun locate(event: String) {
-        val index = messages.indexOfFirst { it.id == event }
-        if (index < 0) roomError = "原消息已撤回或尚未加载，请加载更早消息"
-        else {
-            query = null
-            follow = false
-            scope.launch { list.scrollToItem(messages.lastIndex - index) }
+        follow = false
+        query = null
+        seekError = null
+        pagesLeft = 5
+        seek = event
+    }
+
+    LaunchedEffect(seek, ready, room?.previousBatch, seekError, thread) {
+        val event = seek ?: return@LaunchedEffect
+        if (!ready || seekError != null) return@LaunchedEffect
+        follow = false
+        val match = visible.find { it.containsEvent(event) }
+        if (match != null) {
+            if (match.threadId != null && thread != match.threadId) {
+                thread = match.threadId
+                return@LaunchedEffect
+            }
+            val index = messages.indexOf(match)
+            if (index < 0) {
+                thread = null
+                return@LaunchedEffect
+            }
+            list.scrollToItem(messages.lastIndex - index)
+            highlight = match.id
+            seek = null
+            return@LaunchedEffect
         }
+        if (room?.previousBatch == null || room.events[event]?.unsigned?.obj("redacted_because") != null) {
+            seekError = "原消息已撤回或暂时不可访问"
+        } else if (pagesLeft <= 0) {
+            seekError = "尚未找到，继续查找更早消息"
+        } else {
+            pagesLeft--
+            try { model.older(destination.id) }
+            catch (e: Exception) {
+                if (e is CancellationException) throw e
+                seekError = e.localizedMessage
+            }
+        }
+    }
+    LaunchedEffect(highlight) {
+        if (highlight != null) { kotlinx.coroutines.delay(1800); highlight = null }
     }
 
     suspend fun prepare() {
@@ -158,11 +208,8 @@ import java.util.UUID
         }
     }
     val atEnd = follow
-    LaunchedEffect(messages.lastOrNull()?.revisionId, destination.eventId, atEnd, ready) {
-        if (destination.eventId != null && !focusedEvent && ready) {
-            focusedEvent = true
-            locate(destination.eventId)
-        } else if (ready && atEnd && thread == null && query == null && messages.isNotEmpty()) {
+    LaunchedEffect(messages.lastOrNull()?.revisionId, atEnd, ready, thread, query, seek) {
+        if (ready && seek == null && atEnd && thread == null && query == null && messages.isNotEmpty()) {
             list.scrollToItem(0)
             if (!archived) model.markRead(destination.id)
         }
@@ -170,7 +217,7 @@ import java.util.UUID
     Scaffold(modifier = Modifier.imePadding(), topBar = {
         Row(Modifier.statusBarsPadding().fillMaxWidth().heightIn(min = 51.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = ::back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
-            Avatar(destination.name, account = state.avatarKey(destination.target))
+            Avatar(destination.name, account = state.avatarKey(destination.target) ?: teamIcon)
             Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                 Text(destination.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(if (thread != null) "话题" else if (destination.target != null) "助手" else "协作房间 · ${members.size + 1} 位成员",
@@ -244,7 +291,9 @@ import java.util.UUID
                     }
                 }
             }
-            if (sendingFile || (attachment != null && state.sending)) LinearProgressIndicator(Modifier.fillMaxWidth())
+            val progress = state.upload?.takeIf { it.first == destination.id }?.second
+            if (progress != null) LinearProgressIndicator({ progress / 100f }, Modifier.fillMaxWidth())
+            else if (sendingFile || (attachment != null && state.sending)) LinearProgressIndicator(Modifier.fillMaxWidth())
             Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(13.dp))
                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(13.dp)).padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box {
@@ -253,6 +302,13 @@ import java.util.UUID
                         DropdownMenuItem(text = { Text("从我的文件选择") }, onClick = { attachmentsOpen = false; filesOpen = true })
                         DropdownMenuItem(text = { Text("照片") }, onClick = { attachmentsOpen = false; document.launch(arrayOf("image/*")) })
                         DropdownMenuItem(text = { Text("上传设备文件") }, onClick = { attachmentsOpen = false; document.launch(arrayOf("*/*")) })
+                        DropdownMenuItem(text = { Text("粘贴图片") }, onClick = {
+                            attachmentsOpen = false
+                            val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                            val uri = clipboard?.primaryClip?.takeIf { it.itemCount > 0 && it.description.hasMimeType("image/*") }
+                                ?.getItemAt(0)?.uri?.takeIf { it.scheme == "content" }
+                            if (uri != null) pickFile(uri) else roomError = "剪贴板里没有可读取的图片"
+                        })
                     }
                 }
                 BasicTextField(draft, { draft = it; failed = false; transaction = UUID.randomUUID().toString() },
@@ -313,6 +369,13 @@ import java.util.UUID
                 }
             }
             state.syncError?.let { ErrorBanner("会话同步：$it") }
+            if (seek != null && ready) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(seekError ?: "正在定位原消息…", Modifier.weight(1f).padding(start = 12.dp))
+                    if (seekError != null) Action("重试") { pagesLeft = 5; seekError = null }
+                    Action("取消") { seek = null; seekError = null }
+                }
+            }
             roomError?.let { error ->
                 ErrorBanner(error)
                 Row {
@@ -329,16 +392,21 @@ import java.util.UUID
             } else {
                 if (!ready && roomError == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                 LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                    items(messages.asReversed(), key = { it.id }) { message -> MessageBubble(message, state, approvals[message.id], model, ::locate) { action ->
-                        when (action) {
-                            "引用" -> { reply = message.id; editing = null }
-                            "话题" -> thread = message.threadId ?: message.id
-                            "编辑" -> { editing = message.id; reply = null; draft = message.body }
-                            "撤回" -> redacting = message.id
+                    items(messages.asReversed(), key = { it.id }) { message ->
+                        val bg = if (message.id == highlight) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent
+                        Box(Modifier.background(bg)) {
+                            MessageBubble(message, state, model, ::locate) { action ->
+                                when (action) {
+                                    "引用" -> { reply = message.id; editing = null }
+                                    "话题" -> { thread = message.threadId ?: message.id; follow = false }
+                                    "编辑" -> { editing = message.id; reply = null; draft = message.body }
+                                    "撤回" -> redacting = message.id
+                                }
+                                transaction = UUID.randomUUID().toString()
+                            }
                         }
-                        transaction = UUID.randomUUID().toString()
-                    } }
-                    if (room?.previousBatch != null) item {
+                    }
+                    if (room?.previousBatch != null && seek == null) item {
                         TextButton(onClick = {
                             loadingHistory = true
                             scope.launch {
@@ -367,6 +435,7 @@ import java.util.UUID
             items(members.entries.toList()) { (id, displayName) ->
                 val agent = state.assistants.find { it.matrixUserID == id }
                 val role = when {
+                    (team?.admin?.matrixUserID ?: team?.admin?.matrixUserId) == id -> "管理员"
                     agent == null -> "成员"
                     agent in state.managers -> "Manager"
                     state.teams.any { it.leaderName == agent.name } -> "Leader"
@@ -391,7 +460,7 @@ import java.util.UUID
     }
 }
 
-@Composable private fun MessageBubble(message: ChatMessage, state: AppState, approval: Approval?, model: AppViewModel, locate: (String) -> Unit, action: (String) -> Unit) {
+@Composable private fun MessageBubble(message: ChatMessage, state: AppState, model: AppViewModel, locate: (String) -> Unit, action: (String) -> Unit) {
     val mine = message.sender == state.session?.userId
     var file by remember(message.id) { mutableStateOf<PreviewFile?>(null) }
     var saved by remember(message.id) { mutableStateOf(false) }
@@ -417,7 +486,7 @@ import java.util.UUID
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (!mine) Text(name, style = MaterialTheme.typography.labelMedium)
                 val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(message.timestamp))
-                Text(when { message.streaming -> "正在输出…"; mine && read -> "$time 已读"; mine -> "$time 已发送"; else -> time },
+                Text(when { message.stopped -> "已停止"; message.streaming -> "正在输出…"; mine && read -> "$time 已读"; mine -> "$time 已发送"; else -> time },
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                 if (mine) Text(name, style = MaterialTheme.typography.labelMedium)
             }
@@ -431,7 +500,7 @@ import java.util.UUID
                 if (message.blocks.isNotEmpty()) RunContent(message, state, model)
                 else if (message.body.isNotBlank()) Box(Modifier.widthIn(max = 310.dp).background(bg, shape)
                     .combinedClickable(onLongClick = { menu = true }, onClick = { menu = true }).padding(horizontal = 9.dp, vertical = 6.dp)) {
-                    if (message.body.contains(Regex("[`*_#\\[]"))) MarkdownText(message.body)
+                    if (message.body.contains(Regex("[`*#\\[]|(^|\\s)_\\S+_"))) MarkdownText(message.body, onMessage = { menu = true })
                     else Text(message.body)
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -463,8 +532,29 @@ import java.util.UUID
                 }
             }
             message.attachment?.let { url ->
+                val filename = message.content.text("filename") ?: message.body
+                val info = message.content.obj("info")
+                val size = (info?.get("size") as? JsonPrimitive)?.longOrNull
+                val image = message.content.text("msgtype") == "m.image"
+                fun open() = attachmentAction { file = PreviewFile(filename, model.attachment(url)) }
+                if (image && (size == null || size <= 4 * 1024 * 1024)) {
+                    val thumb by produceState<android.graphics.Bitmap?>(null, url) {
+                        value = try {
+                            withContext(Dispatchers.IO) { decodeImage(model.attachment(url, thumbnail = true).bytes, 600) }
+                        } catch (e: Exception) {
+                            if (e is CancellationException) throw e
+                            null
+                        }
+                    }
+                    thumb?.let {
+                        Image(it.asImageBitmap(), filename, Modifier.sizeIn(maxWidth = 196.dp, maxHeight = 160.dp)
+                            .clickable(enabled = !working) { open() })
+                    }
+                }
+                val details = listOfNotNull(filename.takeIf { it != message.body }, info?.text("mimetype"), size?.let { "$it B" })
+                if (details.isNotEmpty()) Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
                 Row {
-                    TextButton(enabled = !working, onClick = { attachmentAction { file = PreviewFile(message.content.text("filename") ?: message.body, model.attachment(url)) } }) { Text("查看文件") }
+                    Action(if (image) "查看图片" else "查看文件", !working) { open() }
                     TextButton(enabled = !working && !saved, onClick = { attachmentAction { model.saveAttachment(message); saved = true } }) {
                         Text(if (saved) "已保存" else "保存到我的文件")
                     }
@@ -487,27 +577,48 @@ import java.util.UUID
                 if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
                 error?.let { ErrorBanner(it) }
             }
-            if (approval != null && !state.archivedRooms.any { it.room_id == approval.roomId }) ApprovalCard(approval, state.sending, model)
-            state.questions.filter { it.eventId == message.id && it.roomId == state.selectedRoom?.id }.forEach {
-                QuestionCard(it, state, model)
+            if (room != null && state.assistants.any { it.matrixUserID == message.sender }) {
+                val user = state.session?.userId.orEmpty()
+                val writable = state.writable(room.id)
+                val request = Approval.parse(message, room.id)
+                if (request != null) {
+                    val status = requestStatus(request.receipt(room.messages), request.expired(),
+                        request.id in state.submitted || request.sentBy(user, room.messages), writable)
+                    ApprovalCard(request, state.sending, model, status)
+                }
+                QuestionRequest.parse(message, room.id).forEach { question ->
+                    val status = if (!question.allows(user)) "等待 ${question.requestedOf} 答复"
+                    else requestStatus(question.receipt(room.messages), question.expired(),
+                        question.id in state.submitted || question.sentBy(user, room.messages), writable)
+                    key(question.id) { QuestionCard(question, state, model, status) }
+                }
             }
-            if (approval == null && message.content.obj("org.agentteams.approval")?.text("status") == "pending" &&
-                Approval.parse(message, state.selectedRoom?.id.orEmpty())?.id in state.submitted) Text("已提交，等待运行时确认", style = MaterialTheme.typography.labelSmall)
         }
         if (mine) Avatar("我", true, state.avatarKey(message.sender))
     }
     file?.let { FilePreviewDialog(it) { file = null } }
 }
 
-@Composable private fun QuestionCard(request: QuestionRequest, state: AppState, model: AppViewModel) {
+private fun requestStatus(receipt: String?, expired: Boolean, sent: Boolean, writable: Boolean): String? = when {
+    receipt == "answered" -> "已答复"
+    receipt == "approved" -> "已允许"
+    receipt == "rejected" -> "已拒绝"
+    receipt == "cancelled" -> "已取消"
+    receipt == "expired" || expired -> "已超时"
+    sent -> "已提交，等待运行时确认"
+    !writable -> "只读"
+    else -> null
+}
+
+@Composable private fun QuestionCard(request: QuestionRequest, state: AppState, model: AppViewModel, status: String?) {
     val scope = rememberCoroutineScope()
     val transaction = rememberSaveable(request.id) { UUID.randomUUID().toString() }
     var selected by remember(request.id) { mutableStateOf<Map<String, Set<String>>>(emptyMap()) }
     var custom by remember(request.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
-    val submitted = request.id in state.submitted
+    val submitted = status != null
     OutlinedCard {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("等待人工 · 需要你的回答", style = MaterialTheme.typography.titleSmall)
+            Text("提问 · ${request.sender}", style = MaterialTheme.typography.titleSmall)
             request.questions.forEach { question ->
                 Text(question.text)
                 question.options.forEach { (id, label) ->
@@ -519,7 +630,7 @@ import java.util.UUID
                 OutlinedTextField(custom[question.id].orEmpty(), { custom = custom + (question.id to it) },
                     enabled = !submitted && !state.sending, label = { Text("补充回答") })
             }
-            if (submitted) Text("已提交，等待运行时确认", style = MaterialTheme.typography.labelSmall)
+            if (status != null) Text(status, style = MaterialTheme.typography.labelSmall)
             else Action("提交答复", !state.sending && request.response(selected, custom, state.session?.userId.orEmpty()) != null, primary = true) {
                 scope.launch { model.answer(request, selected, custom, transaction) }
             }
@@ -527,7 +638,7 @@ import java.util.UUID
     }
 }
 
-@Composable private fun ApprovalCard(approval: Approval, sending: Boolean, model: AppViewModel) {
+@Composable private fun ApprovalCard(approval: Approval, sending: Boolean, model: AppViewModel, status: String?) {
     var choice by remember { mutableStateOf<Boolean?>(null) }
     val approveId = rememberSaveable(approval.id) { UUID.randomUUID().toString() }
     val rejectId = rememberSaveable(approval.id) { UUID.randomUUID().toString() }
@@ -536,15 +647,17 @@ import java.util.UUID
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("工具审批 · ${approval.tool}", style = MaterialTheme.typography.labelMedium)
             var details by rememberSaveable { mutableStateOf(false) }
+            Text("${approval.sender} · ${approval.runtime}", style = MaterialTheme.typography.bodySmall)
+            if (approval.parameters.isNotEmpty()) Action(if (details) "收起参数" else "查看工具参数") { details = !details }
             if (details) Text(approval.parameters, style = MaterialTheme.typography.bodySmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (approval.parameters.isNotEmpty()) TextButton(onClick = { details = !details }) { Text(if (details) "收起参数" else "查看工具参数") }
+            if (status != null) Text(status, style = MaterialTheme.typography.labelSmall)
+            else Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Action("拒绝", !sending) { choice = false }
                 Action("允许本次", !sending, primary = true) { choice = true }
             }
         }
     }
-    choice?.let { approve ->
+    if (status == null) choice?.let { approve ->
         AlertDialog(onDismissRequest = { choice = null }, title = { Text(if (approve) "批准这次工具调用？" else "拒绝这次工具调用？") },
             text = { Text("仅处理请求 ${approval.requestId}，结果将发送到当前协作房间。") },
             confirmButton = { TextButton(onClick = { choice = null; scope.launch { model.answer(approval, approve, if (approve) approveId else rejectId) } }) { Text(if (approve) "批准本次" else "拒绝本次") } },
@@ -552,7 +665,7 @@ import java.util.UUID
     }
 }
 
-@Composable fun MarkdownText(body: String, modifier: Modifier = Modifier) {
+@Composable fun MarkdownText(body: String, modifier: Modifier = Modifier, onMessage: (() -> Unit)? = null) {
     val context = LocalContext.current
     val markwon = remember(context) {
         Markwon.builder(context).usePlugin(object : io.noties.markwon.AbstractMarkwonPlugin() {
@@ -564,5 +677,12 @@ import java.util.UUID
     val color = MaterialTheme.colorScheme.onSurface.toArgb()
     AndroidView(modifier = modifier, factory = { TextView(it).apply {
         textSize = 12f; includeFontPadding = false
-    } }, update = { view -> view.setTextColor(color); markwon.setMarkdown(view, body) })
+    } }, update = { view ->
+        view.setTextColor(color)
+        markwon.setMarkdown(view, body)
+        if (onMessage != null) {
+            view.setOnClickListener { onMessage() }
+            view.setOnLongClickListener { onMessage(); true }
+        }
+    })
 }

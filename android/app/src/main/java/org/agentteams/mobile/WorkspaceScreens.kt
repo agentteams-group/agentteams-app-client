@@ -211,6 +211,16 @@ internal data class PreviewFile(val name: String, val payload: FilePayload)
     }
 }
 
+internal fun decodeImage(bytes: ByteArray, size: Int): Bitmap {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    val scaled = BitmapFactory.Options().apply {
+        inSampleSize = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / inSampleSize > size) inSampleSize *= 2
+    }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, scaled) ?: error("无法预览图片")
+}
+
 @Composable private fun InlinePreview(file: PreviewFile, pdf: Boolean) {
     var zoom by remember { mutableFloatStateOf(1f) }
     val cache = LocalContext.current.cacheDir
@@ -220,15 +230,7 @@ internal data class PreviewFile(val name: String, val payload: FilePayload)
         value = withContext(Dispatchers.IO) {
             runCatching {
                 if (!pdf) {
-                    val bytes = file.payload.bytes
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                    val scaled = BitmapFactory.Options().apply {
-                        while (maxOf(bounds.outWidth, bounds.outHeight) / inSampleSize.coerceAtLeast(1) > 1600) {
-                            inSampleSize = inSampleSize.coerceAtLeast(1) * 2
-                        }
-                    }
-                    (BitmapFactory.decodeByteArray(bytes, 0, bytes.size, scaled) ?: error("无法预览图片")) to 1
+                    decodeImage(file.payload.bytes, 1600) to 1
                 } else {
                     val temporary = File.createTempFile("preview-", ".pdf", cache)
                     try {

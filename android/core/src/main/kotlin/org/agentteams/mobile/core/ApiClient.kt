@@ -35,7 +35,7 @@ class ApiClient {
 
     internal suspend fun transfer(server: ServerAddress, path: List<String>, token: String?, method: String = "GET",
         query: Map<String, String> = emptyMap(), content: RequestBody? = null, file: Boolean = false,
-                                  cookie: String? = null, onHeaders: (Headers) -> Unit = {}): FilePayload = withContext(Dispatchers.IO) {
+                                  cookie: String? = null, maxBytes: Long = 64L * 1024 * 1024, onHeaders: (Headers) -> Unit = {}): FilePayload = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(server.url(path, query)).header("Accept", if (file) "*/*" else "application/json")
             .apply {
                 if (token != null) header("Authorization", "Bearer $token")
@@ -61,7 +61,7 @@ class ApiClient {
             }
             onHeaders(it.headers)
             val source = it.body?.source()
-            if (file && source?.request(64L * 1024 * 1024 + 1) == true) throw ApiException(413, "文件超过 64 MB")
+            if (file && source?.request(maxBytes + 1) == true) throw ApiException(413, "文件超过 ${maxBytes / 1024 / 1024} MB")
             FilePayload(source?.readByteArray() ?: ByteArray(0), it.body?.contentType()?.toString() ?: "application/octet-stream")
         }
     }
@@ -92,7 +92,12 @@ class ApiClient {
         request(ServerAddress(s.matrix), listOf("_matrix", "client", "v3") + path, s.accessToken, method, query, body)
 
     suspend fun me(s: AccountSession): Profile = json.decodeFromString(controller(s, listOf("me")))
-    suspend fun managers(s: AccountSession): List<Assistant> = json.decodeFromString<ManagerList>(controller(s, listOf("managers"))).managers
+    // Scoped Humans can join their teams without permission to enumerate platform Managers.
+    suspend fun managers(s: AccountSession): List<Assistant> = try {
+        json.decodeFromString<ManagerList>(controller(s, listOf("managers"))).managers
+    } catch (error: ApiException) {
+        if (error.status == 403) emptyList() else throw error
+    }
     suspend fun workers(s: AccountSession): List<Assistant> = json.decodeFromString<WorkerList>(controller(s, listOf("workers"))).workers
     suspend fun projects(s: AccountSession): List<Project> = json.decodeFromString<ProjectList>(controller(s, listOf("projects"))).projects
     suspend fun workflow(s: AccountSession, project: Project): Workflow =

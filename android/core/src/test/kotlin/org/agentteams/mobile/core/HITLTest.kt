@@ -14,6 +14,17 @@ class HITLTest {
         assertEquals("ctx:1", answer.text("context_id"))
         assertEquals("@worker:s", answer.text("agent_id"))
     }
+    @Test fun requestedUserAndReceiptsUseCompleteMatrixIdentity() {
+        val input = message("""{"org.agentteams.run":{"version":"1","blocks":[{"type":"confirmation","payload":{"confirmation_id":"one","question":"Continue?","requested_of":"@human:s"}}]}}""")
+        val request = QuestionRequest.parse(input, "!room:s").single()
+        assertNull(request.response(emptyMap(), mapOf("0" to "yes"), "@human:elsewhere"))
+        val answer = assertNotNull(request.response(emptyMap(), mapOf("0" to "yes"), "@human:s"))
+        val own = ChatMessage("answer", "@human:s", 2, answer.first, answer.second)
+        assertTrue(request.sentBy("@human:s", listOf(own)))
+        assertFalse(request.sentBy("@human:s", listOf(own.copy(sender = "@human:other"))))
+        assertFalse(request.resolved(listOf(own)))
+    }
+
     @Test fun questionAnswersKeepIDsOptionsAndReceiptOwnership() {
         val input = message("""{"org.agentteams.run":{"version":"1","blocks":[{"type":"confirmation","confirmation_id":"question-1","questions":[{"id":"multi","question":"Choose","multi_select":true,"options":[{"id":"a","label":"A"},{"id":"b","label":"B"}]},{"id":"free","question":"Explain"}]}]}}""")
         val request = QuestionRequest.parse(input, "!room:s").single()

@@ -139,7 +139,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
             if (pending) IconButton(onClick = { pending = false }) { Icon(Icons.Default.Close, "返回") }
             Text(if (pending) "待我处理" else titles[tab], Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
             if (!pending && tab != 2) {
-                val count = state.questions.size + state.approvals.size + state.attention.size + state.matrix.invites.size + state.rooms.sumOf { it.highlights }
+                val count = state.reminders.size + state.questions.size + state.approvals.size + state.attention.size + state.matrix.invites.size + state.rooms.sumOf { it.highlights }
                 IconButton(onClick = { pending = true }) {
                     BadgedBox(badge = { if (count > 0) Badge { Text("$count") } }) { Icon(Icons.Outlined.Notifications, "待我处理") }
                 }
@@ -251,11 +251,19 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                 }
             }
         }
+        item { SectionTitle("助手提醒") }
+        if (state.reminders.isEmpty()) item { EmptyRow("没有未读的助手提醒") }
+        items(state.reminders, key = { "reminder:${it.first}:${it.second.id}" }) { (roomId, message) ->
+            val title = message.content.obj("org.agentteams.assistant_reminder")?.text("title").orEmpty()
+            SummaryRow(title, message.body, account = state.avatarKey(message.sender)) {
+                model.openRoom(roomId, eventId = message.id)
+            }
+        }
         item { SectionTitle("@我的提醒") }
         if (mentions.isEmpty()) item { EmptyRow("没有未读的 @提醒") }
         items(mentions, key = { it.id }) { room ->
             ListItem(headlineContent = { Text(room.name) }, trailingContent = { Badge { Text("${room.highlights}") } },
-                modifier = Modifier.clickable { model.openRoom(room.id) })
+                modifier = Modifier.clickable { model.openRoom(room.id, eventId = room.lastMention(state.session?.userId.orEmpty())) })
         }
     }
 }

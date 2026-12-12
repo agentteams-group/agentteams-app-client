@@ -87,7 +87,8 @@ import org.agentteams.mobile.core.Team
                         item { SectionTitle(label) }
                         items(group, key = { it.id }) { room ->
                             val title = state.tasks.firstOrNull { it.executionRoomId == room.id && team.matches(it.teamId) }?.title ?: room.name
-                            ConversationRow(title, room) { model.openRoom(room.id, title) }
+                            val icon = team.leaderName.takeIf { it.isNotBlank() && room.id == team.teamRoomID }?.let { AvatarKey("agent", it) }
+                            ConversationRow(title, room, icon) { model.openRoom(room.id, title) }
                         }
                     }
                 }

@@ -27,7 +27,10 @@ import org.agentteams.mobile.core.*
     var mode by rememberSaveable { mutableIntStateOf(0) }
     var sort by rememberSaveable { mutableStateOf(false) }
     var collapsed by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    val archived = state.archivedRooms.map { it.room_id }.toSet()
+    val childrenByParent = state.tasks.filter { it.parentTaskId != null }.groupBy { "${it.projectGroup}/${it.parentTaskId}" }
     val tasks = state.tasks.filter { task ->
+        if (task.executionRoomId in archived || childrenByParent[task.id]?.all { it.executionRoomId in archived } == true) return@filter false
         listOf(task.title, task.taskId, task.runId, task.assignee, task.teamId, task.projectId, task.projectTitle).any { it.contains(query.trim(), true) }
     }
     val sorted = if (sort) tasks.sortedBy { it.title } else tasks.sortedByDescending { it.created }
@@ -59,7 +62,7 @@ import org.agentteams.mobile.core.*
                     }
                 }
                 if (key !in collapsed) items(items, key = { it.id }) { task ->
-                    val children = state.tasks.filter { it.teamId == task.teamId && it.projectId == task.projectId && it.parentTaskId == task.taskId }
+                    val children = childrenByParent[task.id].orEmpty()
                     val progress = if (children.isEmpty()) "" else " · ${children.count { it.stage == TaskStage.COMPLETED }}/${children.size}"
                     SummaryRow(task.title, task.assignee + progress, task.stage.label) { model.openTask(task.id) }
                 }
@@ -100,6 +103,7 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
     var filesError by remember { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf<PreviewFile?>(null) }
     var working by remember { mutableStateOf(false) }
+    var cancellation by remember { mutableStateOf<String?>(null) }
     var reason by rememberSaveable { mutableStateOf("") }
     var cancel by remember { mutableStateOf(false) }
     var archive by remember { mutableStateOf(false) }
@@ -108,11 +112,10 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
     val scope = rememberCoroutineScope()
     val graph = remember(task, state.tasks) { taskTopology(task, state.tasks) }
     val children = graph.flatten().filter { it.parentTaskId == task.taskId }
-    val archiveIds = if (task.stage == TaskStage.COMPLETED && children.all { it.stage == TaskStage.COMPLETED }) {
-        val targets = children.ifEmpty { listOf(task) }
-        val rooms = targets.mapNotNull { it.executionRoomId }
-        if (rooms.size == targets.size) rooms.distinct() else emptyList()
-    } else emptyList()
+    val targets = children.ifEmpty { listOf(task) }
+    val rooms = targets.mapNotNull { it.executionRoomId }
+    val archiveIds = if (rooms.size == targets.size) rooms.distinct() else emptyList()
+    val active = (children + task).any { it.stage !in setOf(TaskStage.CANCELLED, TaskStage.COMPLETED, TaskStage.FAILED) }
     val canArchive = archiveIds.isNotEmpty() && archiveIds.all { archives[it]?.let { room -> room.is_task_room && room.can_archive } == true }
     val archived = archiveIds.isNotEmpty() && archiveIds.all { archives[it]?.archived == true }
     val canCancel = task.canCancel && (state.profile?.isPlatformAdmin == true ||
@@ -224,6 +227,7 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
             if (showTrace) TaskTracePanel(task, model)
         }
     }
+    cancellation?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     if (canCancel) OutlinedButton(onClick = { cancel = true }, enabled = !working) { Text("取消任务") }
     if (canArchive) OutlinedButton(onClick = { archive = true }, enabled = !working) { Text(if (archived) "恢复归档房间" else "归档协作房间") }
     if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -233,10 +237,15 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
         text = { OutlinedTextField(reason, { reason = it }, label = { Text("取消原因（必填）") }) },
         confirmButton = { TextButton(enabled = reason.isNotBlank(), onClick = {
             cancel = false
-            perform { model.cancelTask(task, reason.trim()); reason = "" }
+            perform {
+                val projection = model.cancelTask(task, reason.trim())
+                cancellation = if (projection == "pending") "主任务已取消，执行节点正在同步。已完成的结果会保留。"
+                    else "已提交取消请求，请以任务状态为准。已完成的结果会保留。"
+                reason = ""
+            }
         }) { Text("确认取消") } }, dismissButton = { TextButton(onClick = { cancel = false }) { Text("关闭") } })
     if (archive) AlertDialog(onDismissRequest = { archive = false }, title = { Text(if (archived) "恢复归档房间？" else "归档协作房间？") },
-        text = { Text(if (archived) "恢复后成员可以继续协作。" else "归档后所有成员停止同步这些房间，仍可查看历史和产物。") },
+        text = { Text(if (archived) "恢复后成员可以继续协作。" else (if (active) "任务仍在进行。" else "") + "归档后所有成员停止同步这些房间，仍可查看历史和产物。") },
         confirmButton = { TextButton(onClick = {
             archive = false
             perform {

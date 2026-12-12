@@ -19,6 +19,11 @@ import org.agentteams.mobile.core.*
 
 @Composable internal fun RunContent(message: ChatMessage, state: AppState, model: AppViewModel) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        val room = state.selectedRoom?.id
+        val execution = room?.let { state.execution(it, message.sender) }
+        val active = !message.stopped && (message.streaming || (execution?.agentId == message.sender &&
+            execution.status == "running" && state.matrix.rooms[room]?.events?.get(execution.runId)?.origin_server_ts
+                ?.let { message.timestamp >= it } == true))
         val pending = mutableListOf<JsonObject>()
         for (block in message.blocks) {
             val type = block.text("type")
@@ -28,12 +33,12 @@ import org.agentteams.mobile.core.*
                 continue
             }
             if (pending.isNotEmpty()) {
-                RunSteps(pending.toList(), message.streaming)
+                RunSteps(pending.toList(), active)
                 pending.clear()
             }
             when (type) {
                 "text" -> MarkdownText(data.text("text") ?: message.body)
-                "confirmation" -> if (state.questions.none { it.eventId == message.id }) {
+                "confirmation" -> if (QuestionRequest.parse(message, state.selectedRoom?.id.orEmpty()).isEmpty()) {
                     Text(when (data.text("status")) {
                         "answered" -> "已答复"
                         "cancelled" -> "已取消"
@@ -56,7 +61,7 @@ import org.agentteams.mobile.core.*
                 else -> Text(message.body)
             }
         }
-        if (pending.isNotEmpty()) RunSteps(pending, message.streaming)
+        if (pending.isNotEmpty()) RunSteps(pending, active)
     }
 }
 
@@ -79,7 +84,7 @@ private fun toolLabel(tool: String) = when {
     val status = when (current?.text("status")) {
         "succeeded" -> "已完成"
         "failed" -> "失败"
-        "running", "pending" -> "进行中"
+        "running", "pending" -> if (streaming) "进行中" else "结果未确认"
         else -> if (streaming) "正在输出…" else if (current == null) "查看" else "结果未确认"
     }
     OutlinedCard(Modifier.fillMaxWidth()) {

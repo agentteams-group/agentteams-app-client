@@ -23,6 +23,7 @@ data class AppState(
     val error: String? = null, val syncError: String? = null, val resourceErrors: List<String> = emptyList(),
     val selectedRoom: RoomDestination? = null, val selectedTask: String? = null,
     val teams: List<Team> = emptyList(), val archivedRooms: List<ArchivedRoom> = emptyList(),
+    val upload: Pair<String, Int>? = null,
     val archiveLoaded: Boolean = false, val deletedRooms: Set<String> = emptySet(),
     val attachments: Map<String, AttachmentDraft> = emptyMap(),
     val queues: Map<String, List<QueuedMessage>> = emptyMap(),
@@ -40,6 +41,9 @@ data class AppState(
     }
     val assistants: List<Assistant> get() = managers + workers
     val rooms: List<ChatRoom> get() = matrix.rooms.values.sortedByDescending { it.messages.lastOrNull()?.timestamp ?: 0 }
+    val reminders: List<Pair<String, ChatMessage>> get() = rooms.flatMap { room ->
+        room.reminders(session?.userId.orEmpty()).map { room.id to it }
+    }.sortedByDescending { it.second.timestamp }
     val approvals: List<Approval> get() = pendingApprovals(matrix, assistants, session?.userId.orEmpty(), submitted).filterNot { archived(it.roomId) }
     val assistantRooms: List<RoomDestination> get() {
         val platform = managers.mapNotNull { manager ->
@@ -54,10 +58,11 @@ data class AppState(
         }
         return (platform + leaders).distinctBy { it.id }
     }
-    val questions: List<QuestionRequest> get() = rooms.filterNot { archived(it.id) }.flatMap { room ->
+    val questions: List<QuestionRequest> get() = matrix.rooms.values.filterNot { archived(it.id) }.flatMap { room ->
         room.messages.asReversed().filter { it.sender != session?.userId && assistants.any { assistant -> assistant.matrixUserID == it.sender } }
             .flatMap { QuestionRequest.parse(it, room.id) }.distinctBy { it.id }
-            .filter { !it.expired() && it.id !in submitted && !it.resolved(room.messages) }
+            .filter { it.allows(session?.userId.orEmpty()) && !it.expired() && it.id !in submitted &&
+                !it.resolved(room.messages) && !it.sentBy(session?.userId.orEmpty(), room.messages) }
     }
 }
 
@@ -90,7 +95,10 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
     private fun updateFor(s: AccountSession, update: (AppState) -> AppState) { if (current(s)) mutable.update(update) }
     fun dismissError() { mutable.update { it.copy(error = null) } }
     fun openRoom(id: String, name: String? = null, eventId: String? = null) {
-        mutable.update { it.copy(selectedRoom = RoomDestination(id, name ?: it.matrix.rooms[id]?.name ?: "协作房间", eventId = eventId)) }
+        mutable.update { state ->
+            val destination = state.assistantRooms.find { it.id == id } ?: RoomDestination(id, name ?: state.matrix.rooms[id]?.name ?: "协作房间")
+            state.copy(selectedRoom = destination.copy(eventId = eventId))
+        }
     }
     fun openConversation(room: RoomDestination) { mutable.update { it.copy(selectedRoom = room) } }
     fun selectTab(index: Int) { mutable.update { it.copy(selectedTab = index) } }
@@ -291,10 +299,11 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
     suspend fun taskTraces(task: BoardTask) = api.taskTraces(activeSession(), task)
     suspend fun taskFiles(task: BoardTask) = api.taskFiles(activeSession(), task)
     suspend fun taskFile(task: BoardTask, file: TaskFile) = api.taskFile(activeSession(), task, file)
-    suspend fun cancelTask(task: BoardTask, reason: String) {
+    suspend fun cancelTask(task: BoardTask, reason: String): String? {
         val s = activeSession()
-        api.cancelTask(s, task, reason)
+        val projection = api.cancelTask(s, task, reason)
         if (current(s)) refreshNow()
+        return projection
     }
     suspend fun archiveStatus(room: String) = api.archiveStatus(activeSession(), room)
     suspend fun loadArchived() {
@@ -367,7 +376,7 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
             api.saveTeamFile(s, storage(s), team, AttachmentDraftFile(name, file))
         }
     }
-    suspend fun attachment(url: String) = api.attachment(activeSession(), url)
+    suspend fun attachment(url: String, thumbnail: Boolean = false) = api.attachment(activeSession(), url, thumbnail)
     fun attach(room: String, file: AttachmentDraft?) {
         mutable.update { it.copy(attachments = if (file == null) it.attachments - room else it.attachments + (room to file)) }
     }
@@ -399,7 +408,7 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
     fun join(id: String) = operation { s ->
         api.join(s, id)
         updateFor(s) { state ->
-            val name = state.matrix.invites[id] ?: id
+            val name = state.teams.find { it.teamRoomID == id }?.title ?: state.matrix.invites[id]?.substringBefore(" · @") ?: id
             state.copy(matrix = state.matrix.copy(invites = state.matrix.invites - id,
                 rooms = state.matrix.rooms + (id to (state.matrix.rooms[id] ?: ChatRoom(id, name)))), selectedRoom = RoomDestination(id, name))
         }
@@ -441,17 +450,21 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
         try {
             val body = target?.let { "@${it.removePrefix("@").substringBefore(':')} $text" } ?: text
             if (attachment == null) api.send(s, room, body, transactionId, target, extra)
-            else api.sendFile(s, room, attachment.name, attachment.file, transactionId, target, body, extra)
+            else api.sendFile(s, room, attachment.name, attachment.file, transactionId, target, body, extra) { percent ->
+                mutable.update { state ->
+                    if (state.session?.id == s.id && state.sending) state.copy(upload = room to percent) else state
+                }
+            }
             return current(s)
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             if (error !is java.io.IOException || error is ApiException) updateFor(s) { it.copy(error = error.localizedMessage) }
             return false
-        } finally { updateFor(s) { it.copy(sending = false) } }
+        } finally { updateFor(s) { it.copy(sending = false, upload = null) } }
     }
     suspend fun answer(question: QuestionRequest, selected: Map<String, Set<String>>, custom: Map<String, String>, transactionId: String): Boolean {
         val s = mutable.value.session ?: return false
-        if (mutable.value.questions.none { it.id == question.id } || question.id in mutable.value.submitted) return false
+        if (mutable.value.questions.none { it == question } || question.id in mutable.value.submitted) return false
         val response = question.response(selected, custom, s.userId) ?: return false
         val sent = send(question.roomId, response.first, question.sender, transactionId, response.second)
         if (sent) updateFor(s) { it.copy(submitted = it.submitted + question.id) }

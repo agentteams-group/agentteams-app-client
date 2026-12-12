@@ -148,7 +148,7 @@ class ApiTest {
         enqueue("""{"projection":"applied"}""")
         enqueue("""{"traces":[{"trace":{"id":"trace"},"observations":[]}],"retrieval_complete":true}""")
         val task = BoardTask("blue//same", "same", "", "blue", "独立任务", "独立任务", "in_progress", "leader", null, null, kind = "main")
-        api.cancelTask(session(), task, "不再执行")
+        assertEquals("applied", api.cancelTask(session(), task, "不再执行"))
         assertEquals("trace", api.taskTraces(session(), task).traces.single().trace.text("id"))
         val action = server.takeRequest()
         assertEquals("/controller/api/v1/tasks/same/cancel?team=blue", action.path)
@@ -187,6 +187,31 @@ class ApiTest {
         val content = json.parseToJsonElement(send.body.readUtf8()) as JsonObject
         assertEquals("m.file", content.text("msgtype"))
         assertEquals("mxc://example.com/uploaded", content.text("url"))
+    }
+
+    @Test fun photoCaptionProgressAndMentionUseSingleEvent() = runBlocking {
+        enqueue("""{"content_uri":"mxc://s/img"}""")
+        enqueue("""{"event_id":"event"}""")
+        val progress = mutableListOf<Int>()
+        val bytes = ByteArray(180_000)
+        api.sendFile(session(), "!r:s", "pic.png", FilePayload(bytes, "image/png"), "once",
+            "@bot:s", "图片测试", onProgress = { progress.add(it) })
+        assertEquals(100, progress.last())
+        assertTrue(progress.size > 1 && progress.zipWithNext().all { it.first < it.second })
+        assertEquals(bytes.size.toLong(), server.takeRequest().bodySize)
+        val content = json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertEquals("图片测试", content.text("body"))
+        assertEquals("pic.png", content.text("filename"))
+        assertEquals("m.image", content.text("msgtype"))
+        assertEquals("@bot:s", content.obj("m.mentions")?.get("user_ids")?.jsonArray?.single()?.jsonPrimitive?.content)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun restrictedManagerListDoesNotHideAuthFailures() = runBlocking {
+        enqueue("{}", 403)
+        assertTrue(api.managers(session()).isEmpty())
+        enqueue("{}", 401)
+        assertEquals(401, assertFailsWith<ApiException> { api.managers(session()) }.status)
     }
 
     @Test fun serverFailuresDoNotTurnIntoEmptyTaskLists() = runBlocking {

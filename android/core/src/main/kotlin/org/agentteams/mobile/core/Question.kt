@@ -4,18 +4,27 @@ import kotlinx.serialization.json.*
 
 data class HumanQuestion(val id: String, val text: String, val options: List<Pair<String, String>>, val multiSelect: Boolean)
 data class QuestionRequest(val requestId: String, val roomId: String, val eventId: String, val sender: String,
-                           val questions: List<HumanQuestion>, val expiresAt: Long?) {
+                           val questions: List<HumanQuestion>, val expiresAt: Long?, val requestedOf: String? = null) {
     val id: String get() = "$roomId/$sender/$requestId"
     fun expired(now: Long = System.currentTimeMillis()): Boolean = expiresAt?.let { it <= now } ?: false
-    fun resolved(messages: List<ChatMessage>): Boolean = messages.any { message ->
-        message.sender == sender && (message.content.obj("org.agentteams.run")?.get("blocks") as? JsonArray)?.any {
-            val raw = it as? JsonObject
-            val block = raw?.obj("payload") ?: raw
-            block?.text("confirmation_id") == requestId && block.text("status") in listOf("answered", "cancelled", "expired")
-        } == true
+    fun allows(user: String) = requestedOf.isNullOrBlank() || requestedOf == user
+    fun sentBy(user: String, messages: List<ChatMessage>) = messages.any { other ->
+        val answer = other.content.obj("com.agentteams.answer")
+        other.sender == user && other.replyId == eventId && answer?.text("confirmation_id") == requestId &&
+            answer.text("agent_id") == sender && answer.text("kind") == "ask_user"
     }
+    fun receipt(messages: List<ChatMessage>): String? = messages.asReversed().firstNotNullOfOrNull { message ->
+        if (message.sender != sender) null else message.blocks.firstNotNullOfOrNull { raw ->
+            val block = raw.obj("payload") ?: raw
+            block.text("status")?.takeIf {
+                raw.text("type") == "confirmation" && block.text("confirmation_id") == requestId &&
+                    it in setOf("answered", "cancelled", "expired")
+            }
+        }
+    }
+    fun resolved(messages: List<ChatMessage>) = receipt(messages) != null
     fun response(selected: Map<String, Set<String>>, custom: Map<String, String>, actor: String): Pair<String, JsonObject>? {
-        if (expired()) return null
+        if (expired() || !allows(actor)) return null
         val lines = mutableListOf<String>()
         val responses = questions.map { q ->
             val choices = selected[q.id].orEmpty()
@@ -59,7 +68,7 @@ data class QuestionRequest(val requestId: String, val roomId: String, val eventI
                     HumanQuestion(q.text("id") ?: index.toString(), text, options, (q["multi_select"] as? JsonPrimitive)?.booleanOrNull == true)
                 }
                 if (questions.isEmpty() || questions.size != source.size || questions.map { it.id }.distinct().size != questions.size) return@mapNotNull null
-                QuestionRequest(request, roomId, message.id, message.sender, questions, (block["expires_at"] as? JsonPrimitive)?.longOrNull)
+                QuestionRequest(request, roomId, message.id, message.sender, questions, (block["expires_at"] as? JsonPrimitive)?.longOrNull, block.text("requested_of"))
             }
         }
     }

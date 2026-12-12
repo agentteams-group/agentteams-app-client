@@ -47,17 +47,76 @@ val ChatMessage.blocks: List<JsonObject> get() {
     return (run["blocks"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
 }
 
-fun visibleTimeline(messages: List<ChatMessage>): List<ChatMessage> {
+private fun collapseSteps(group: List<ChatMessage>): ChatMessage {
+    val first = group.first()
+    val steps = mutableListOf<JsonObject>()
+    val calls = mutableMapOf<String, Int>()
+    for (message in group) for (block in message.blocks) {
+        val data = block.obj("payload") ?: block
+        val id = data.text("tool_call_id")?.takeIf { it.isNotBlank() && block.text("type") == "tool_call" }
+        val index = calls[id]
+        if (index == null) {
+            if (id != null) calls[id] = steps.size
+            steps += block
+        } else {
+            val prior = steps[index].obj("payload") ?: steps[index]
+            if (prior.text("status") in setOf("failed", "succeeded") && data.text("status") !in setOf("failed", "succeeded")) continue
+            steps[index] = buildJsonObject {
+                put("type", "tool_call")
+                put("payload", JsonObject(prior + data))
+            }
+        }
+    }
+    if (group.size == 1 && steps.size == first.blocks.size) return first
+    val run = first.content.obj("org.agentteams.run") ?: return first
+    val combined = JsonObject(run + ("blocks" to JsonArray(steps)))
+    return first.copy(content = JsonObject(first.content + ("org.agentteams.run" to combined)),
+        revisionId = group.last().revisionId, sourceIds = group.flatMap { listOf(it.id, it.revisionId) }.toSet())
+}
+
+fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet()): List<ChatMessage> {
     val finals = messages.filter { it.runId != null && it.content["org.agentteams.progress_only"] != JsonPrimitive(true) &&
         it.content["org.agentteams.answer_preview"] != JsonPrimitive(true) && it.body.isNotBlank() &&
         it.blocks.none { block -> block.text("type") != "text" } }.map { it.sender to it.runId }.toSet()
-    return messages.filterNot { message ->
+    val display = mutableListOf<ChatMessage>()
+    val steps = mutableListOf<ChatMessage>()
+    fun flush() {
+        if (steps.isNotEmpty()) display += collapseSteps(steps)
+        steps.clear()
+    }
+    val stops = mutableMapOf<Pair<String, String>, ChatMessage>()
+    for (message in messages) {
         val execution = message.content.obj("com.agentteams.execution")
         val preview = message.content["org.agentteams.answer_preview"] == JsonPrimitive(true)
-        val quiet = message.blocks.singleOrNull()?.let { it.text("type") == "error" && it.obj("payload")?.text("kind") == "quiet" } == true
-        (execution != null && execution.text("status") in setOf("running", "stopping", "completed")) ||
-            (preview && (message.sender to message.runId) in finals) || quiet
+        val ending = message.blocks.singleOrNull()?.takeIf { it.text("type") == "error" }?.let { (it.obj("payload") ?: it).text("kind") }
+        if (execution != null && execution.text("status") in setOf("running", "stopping", "completed")) continue
+        if (execution?.text("status") == "stopped" && message.sender in agents) {
+            val id = execution.text("run_id") ?: continue
+            stops.putIfAbsent(message.sender to id, message)
+            continue
+        }
+        if (ending == "quiet" || (preview || ending == "cancelled") && (message.sender to message.runId) in finals) continue
+        val previous = steps.lastOrNull()
+        val progress = message.runId != null && message.attachment == null && message.blocks.isNotEmpty() &&
+            message.blocks.all { it.text("type") in setOf("tool_call", "thinking") }
+        if (!progress || previous?.sender != message.sender || previous.runId != message.runId ||
+            previous.threadId != message.threadId ||
+            previous.content.obj("org.agentteams.run")?.text("supplement_event_id") !=
+            message.content.obj("org.agentteams.run")?.text("supplement_event_id")) flush()
+        if (progress) steps += message else display += message
     }
+    flush()
+    for (ack in stops.values) {
+        val data = ack.content.obj("com.agentteams.execution") ?: continue
+        val target = data.text("message_id") ?: data.text("message_run_id")
+        val index = display.indexOfLast { target != null && it.sender == ack.sender && (it.containsEvent(target) || it.runId == target) }
+        if (index >= 0) display[index] = display[index].copy(stopped = true)
+        else if (data.text("message_run_id") == null) {
+            val next = display.indexOfFirst { it.timestamp > ack.timestamp }
+            display.add(if (next < 0) display.size else next, ack.copy(body = "已停止", stopped = true))
+        }
+    }
+    return display
 }
 
 fun ChatRoom.finished(execution: ChatExecution): Boolean = messages.any { message ->

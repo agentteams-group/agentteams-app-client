@@ -32,13 +32,15 @@ import kotlinx.serialization.json.*
 }
 @Serializable data class MessagePage(val chunk: List<MatrixEvent> = emptyList(), val end: String? = null, val state: List<MatrixEvent> = emptyList())
 data class ChatMessage(val id: String, val sender: String, val timestamp: Long, val body: String, val content: JsonObject,
+    val sourceIds: Set<String> = emptySet(), val stopped: Boolean = false,
     val revisionId: String = id, val relation: JsonObject? = content.obj("m.relates_to"),
 ) {
+    fun containsEvent(event: String) = event == id || event == revisionId || event in sourceIds
     val replyId get() = relation?.obj("m.in_reply_to")?.text("event_id")
     val threadId get() = relation?.takeIf { it.text("rel_type") == "m.thread" }?.text("event_id")
-    val streaming get() = content["org.matrix.msc4357.live"]?.let { it != JsonNull } == true ||
+    val streaming get() = !stopped && (content["org.matrix.msc4357.live"]?.let { it != JsonNull } == true ||
         listOf("org.agentteams.streaming", "m.streaming", "streaming").any { content[it] == JsonPrimitive(true) } ||
-        (content.text("org.agentteams.status") ?: content.text("status")) in setOf("streaming", "in_progress")
+        (content.text("org.agentteams.status") ?: content.text("status")) in setOf("streaming", "in_progress"))
 }
 data class ChatRoom(
     val id: String, val name: String = id, val members: Map<String, String> = emptyMap(),
@@ -85,9 +87,26 @@ data class ChatRoom(
                     ?.maxWithOrNull(compareBy<MatrixEvent> { it.origin_server_ts }.thenBy { it.event_id })
                 val content = edited?.content?.obj("m.new_content") ?: event.content
                 ChatMessage(event.event_id, event.sender, event.origin_server_ts, content.text("body") ?: "", content,
-                    edited?.event_id ?: event.event_id, event.content.obj("m.relates_to"))
+                    revisionId = edited?.event_id ?: event.event_id, relation = event.content.obj("m.relates_to"))
             }.sortedWith(compareBy<ChatMessage> { it.timestamp }.thenBy { it.id })
     }
+    private fun unreadMessages(): List<ChatMessage> {
+        if (unread <= 0 && highlights <= 0) return emptyList()
+        val marker = messages.indexOfLast { it.id == fullyRead || it.revisionId == fullyRead }
+        return if (marker >= 0) messages.drop(marker + 1) else messages.takeLast(maxOf(unread, highlights))
+    }
+
+    fun reminders(user: String) = unreadMessages().filter { message ->
+        val marker = message.content.obj("org.agentteams.assistant_reminder")
+        message.sender != user && marker?.text("recipient") == user &&
+            marker.text("title") != null && message.body.isNotBlank()
+    }
+
+    fun lastMention(user: String) = unreadMessages().lastOrNull { message ->
+        message.sender != user && JsonPrimitive(user) in
+            (message.content.obj("m.mentions")?.get("user_ids") as? JsonArray).orEmpty()
+    }?.id
+
     fun readBy(message: ChatMessage, agents: Set<String>): Boolean {
         val timestamp = events[message.revisionId]?.origin_server_ts ?: message.timestamp
         if (receipts.any { (user, id) -> user != message.sender && user in members &&

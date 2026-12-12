@@ -8,6 +8,20 @@ data class Approval(
     val tool: String, val parameters: String, val expiresAt: Long?,
     val structuredReply: Boolean = false,
 ) {
+    fun receipt(messages: List<ChatMessage>) = messages.asReversed().firstNotNullOfOrNull { other ->
+        val data = other.content.obj("org.agentteams.approval")
+        data?.text("status")?.takeIf {
+            other.sender == sender && data.text("request_id") == requestId &&
+                data.text("runtime") == runtime && data.text("context_id").orEmpty() == contextId &&
+                it in setOf("approved", "rejected", "cancelled", "expired")
+        }
+    }
+    fun sentBy(user: String, messages: List<ChatMessage>) = messages.any { other ->
+        val answer = other.content.obj("com.agentteams.answer")
+        other.sender == user && other.replyId == eventId && answer?.text("confirmation_id") == requestId &&
+            (!structuredReply || (answer.text("kind") == "tool_approval" &&
+                answer.text("agent_id") == sender && answer.text("context_id") == contextId))
+    }
     val id: String get() = "$roomId/$sender/$runtime/$contextId/$requestId"
     fun expired(now: Long = System.currentTimeMillis()): Boolean = expiresAt?.let { it <= now } ?: false
     fun command(approve: Boolean): String = if (structuredReply) "${if (approve) "批准" else "拒绝"}请求 $requestId" else when (runtime) {
@@ -54,17 +68,7 @@ fun pendingApprovals(state: MatrixState, assistants: List<Assistant>, currentUse
             if (message.sender == currentUser || message.sender !in knownSenders) return@mapNotNull null
             val approval = Approval.parse(message, room.id) ?: return@mapNotNull null
             if (approval.expired() || approval.id in submitted) return@mapNotNull null
-            val resolved = messages.any { other ->
-                val data = other.content.obj("org.agentteams.approval")
-                data != null && other.sender == approval.sender && data.text("request_id") == approval.requestId &&
-                    data.text("runtime") == approval.runtime && data.text("context_id").orEmpty() == approval.contextId &&
-                    data.text("status") in listOf("approved", "rejected", "cancelled", "expired")
-            }
-            val answered = messages.any { other ->
-                other.sender == currentUser && other.content.obj("m.relates_to")?.obj("m.in_reply_to")?.text("event_id") == message.id &&
-                    other.content.obj("com.agentteams.answer")?.text("confirmation_id") == approval.requestId
-            }
-            if (resolved || answered) null else approval
+            if (approval.receipt(messages) != null || approval.sentBy(currentUser, messages)) null else approval
         }
     }.distinctBy { it.id }
 }

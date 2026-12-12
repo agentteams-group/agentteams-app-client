@@ -5,6 +5,8 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.*
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.RequestBody
+import okio.BufferedSink
 import java.io.IOException
 import java.security.MessageDigest
 
@@ -117,10 +119,11 @@ suspend fun ApiClient.taskTraces(s: AccountSession, task: BoardTask): TaskTraceB
         else listOf("projects", task.projectId, "tasks", task.taskId, "traces")
     return json.decodeFromString(controller(s, path, if (main) task.scope else task.scope + ("related" to "true")))
 }
-suspend fun ApiClient.cancelTask(s: AccountSession, task: BoardTask, reason: String) {
+suspend fun ApiClient.cancelTask(s: AccountSession, task: BoardTask, reason: String): String? {
     require(reason.isNotBlank() && task.canCancel) { "请填写取消原因并确认任务尚未结束" }
     val path = if (task.kind == "main") listOf("tasks", task.taskId, "cancel") else listOf("projects", task.projectId, "tasks", task.taskId, "cancel")
-    controller(s, path, task.scope, "POST", buildJsonObject { put("reason", reason) })
+    val response = controller(s, path, task.scope, "POST", buildJsonObject { put("reason", reason) })
+    return (json.parseToJsonElement(response) as? JsonObject)?.text("projection")
 }
 suspend fun ApiClient.archiveStatus(s: AccountSession, room: String): ArchiveStatus =
     json.decodeFromString(controller(s, listOf("task-rooms", room, "archive")))
@@ -148,10 +151,11 @@ suspend fun ApiClient.workspaceFiles(s: AccountSession, human: String, directory
         if (directory.isEmpty()) emptyMap() else mapOf("list" to "1"))).entries
 suspend fun ApiClient.workspaceFile(s: AccountSession, human: String, path: List<String>): FilePayload =
     transfer(ServerAddress(s.controller), listOf("api", "v1", "humans", human, "files") + path, s.accessToken, file = true)
-suspend fun ApiClient.attachment(s: AccountSession, mxc: String): FilePayload {
+suspend fun ApiClient.attachment(s: AccountSession, mxc: String, thumbnail: Boolean = false): FilePayload {
     val parts = mxc.removePrefix("mxc://").split('/')
     require(mxc.startsWith("mxc://") && parts.size == 2 && parts.none { it.isEmpty() || it == "." || it == ".." }) { "附件地址无效" }
-    return transfer(ServerAddress(s.matrix), listOf("_matrix", "client", "v1", "media", "download") + parts, s.accessToken, file = true)
+    return transfer(ServerAddress(s.matrix), listOf("_matrix", "client", "v1", "media", "download") + parts, s.accessToken, file = true,
+        maxBytes = (if (thumbnail) 4L else 64L) * 1024 * 1024)
 }
 suspend fun ApiClient.saveAttachment(s: AccountSession, human: String, message: ChatMessage) {
     val file = attachment(s, message.attachment ?: throw IOException("附件地址无效"))
@@ -160,11 +164,27 @@ suspend fun ApiClient.saveAttachment(s: AccountSession, human: String, message: 
     transfer(ServerAddress(s.controller), path, s.accessToken, "PUT", content = file.bytes.toRequestBody(file.mime.toMediaTypeOrNull()))
 }
 suspend fun ApiClient.sendFile(s: AccountSession, room: String, filename: String, file: FilePayload, transactionId: String, mention: String?,
-                               caption: String = "", fields: JsonObject = buildJsonObject {}) {
+                               caption: String = "", fields: JsonObject = buildJsonObject {}, onProgress: (Int) -> Unit = {}) {
     require(file.bytes.size <= 64 * 1024 * 1024) { "文件超过 64 MB" }
     val name = safeFilename(filename)
+    val upload = object : RequestBody() {
+        override fun contentType() = file.mime.toMediaTypeOrNull()
+        override fun contentLength() = file.bytes.size.toLong()
+        override fun writeTo(sink: BufferedSink) {
+            var offset = 0
+            var last = 0
+            while (offset < file.bytes.size) {
+                val count = minOf(file.bytes.size - offset, 64 * 1024)
+                sink.write(file.bytes, offset, count)
+                offset += count
+                val percent = (offset * 100L / file.bytes.size).toInt()
+                if (percent > last) onProgress(percent)
+                last = percent
+            }
+        }
+    }
     val response = transfer(ServerAddress(s.matrix), listOf("_matrix", "media", "v3", "upload"), s.accessToken,
-        "POST", mapOf("filename" to name), file.bytes.toRequestBody(file.mime.toMediaTypeOrNull()))
+        "POST", mapOf("filename" to name), upload)
     val uri = (json.parseToJsonElement(response.bytes.toString(Charsets.UTF_8)) as? JsonObject)?.text("content_uri")
         ?.takeIf { it.startsWith("mxc://") } ?: throw IOException("上传响应缺少附件地址")
     val extra = buildJsonObject {

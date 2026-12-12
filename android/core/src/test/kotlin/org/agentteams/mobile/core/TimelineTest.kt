@@ -36,6 +36,20 @@ class TimelineTest {
         assertEquals("回答20", updated.ingest(listOf(redaction)).messages.single().body)
     }
 
+    @Test fun remindersMatchFullRecipientAndRespectReadMarker() {
+        val prompt = root.copy(content = buildJsonObject {
+            put("body", "待查看")
+            putJsonObject("org.agentteams.assistant_reminder") { put("recipient", "@me:a"); put("title", "我的助手") }
+            putJsonObject("m.mentions") { putJsonArray("user_ids") { add("@me:a") } }
+        })
+        val room = ChatRoom("room", unread = 1, highlights = 1).ingest(listOf(prompt))
+        assertEquals("root", room.reminders("@me:a").single().id)
+        assertEquals("root", room.lastMention("@me:a"))
+        assertNull(room.lastMention("@me:b"))
+        assertTrue(room.reminders("@me:b").isEmpty())
+        assertTrue(room.copy(fullyRead = "root").reminders("@me:a").isEmpty())
+    }
+
     @Test fun receiptAndHistoryDoNotOverwriteCurrentMembership() {
         val receipt = MatrixEvent("m.receipt", buildJsonObject {
             putJsonObject("root") { putJsonObject("m.read") { putJsonObject("@me:b") {} } }
