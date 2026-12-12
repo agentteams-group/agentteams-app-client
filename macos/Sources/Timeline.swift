@@ -465,6 +465,15 @@ struct Composer: View {
         let current = destination
         Task { await store.send(room.id,run:current) }
     }
+    static func handleReturn(in editor:NSTextView?,modifiers:EventModifiers,submit:()->Void) -> KeyPress.Result {
+        guard let editor,!editor.hasMarkedText() else { return .ignored }
+        let keys = modifiers.subtracting([.capsLock,.numericPad])
+        if keys == .shift {
+            editor.insertText("\n",replacementRange:editor.selectedRange())
+        } else if keys.isEmpty { submit() }
+        else { return .ignored }
+        return .handled
+    }
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
             if !queue.isEmpty {
@@ -574,8 +583,7 @@ struct Composer: View {
                         Task { await readAttachment { _ in try await Attachment.pasted(item) } }
                     }
                     .onKeyPress(keys:[.return],phases:.down) { key in
-                        guard key.modifiers.isEmpty else { return .ignored }
-                        submit(); return .handled
+                        Self.handleReturn(in:NSApp.keyWindow?.firstResponder as? NSTextView,modifiers:key.modifiers,submit:submit)
                     }
                 Button { Task { await voice.start() } } label: { Image(systemName:"mic") }
                     .buttonStyle(.plain).help("语音输入").accessibilityLabel("语音输入").disabled(voice.session.holdsSend || busy)

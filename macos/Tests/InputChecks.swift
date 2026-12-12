@@ -1,6 +1,34 @@
 import Foundation
+import SwiftUI
 import UniformTypeIdentifiers
 import ATCore
+
+@MainActor func checkComposerReturn() {
+    _ = NSApplication.shared
+    let editor = NSTextView(frame:NSRect(x:0,y:0,width:350,height:90))
+    editor.isRichText = false
+    editor.isFieldEditor = true
+    var sent:[String] = []
+    func press(_ modifiers:EventModifiers) -> KeyPress.Result {
+        Composer.handleReturn(in:editor,modifiers:modifiers) { sent.append(editor.string) }
+    }
+    editor.string = "第一行 👋待替换第二行"
+    let start = "第一行 👋".utf16.count
+    editor.setSelectedRange(NSRange(location:start,length:3))
+    guard case .handled = press(.shift) else { preconditionFailure("Shift Return was passed to AppKit") }
+    precondition(sent.isEmpty && editor.string == "第一行 👋\n第二行")
+    precondition(editor.selectedRange() == NSRange(location:start+1,length:0))
+    editor.setMarkedText("ni",selectedRange:NSRange(location:2,length:0),replacementRange:editor.selectedRange())
+    precondition(editor.hasMarkedText())
+    for modifiers:EventModifiers in [[],.shift] {
+        guard case .ignored = press(modifiers) else { preconditionFailure("composition interrupted") }
+    }
+    precondition(sent.isEmpty && editor.hasMarkedText())
+    editor.insertText("你",replacementRange:editor.markedRange())
+    guard case .handled = press([]) else { preconditionFailure("Return not submitted") }
+    precondition(sent == ["第一行 👋\n你第二行"])
+    print("PASS · Shift Return replaces only the selection, marked text stays with the input method, committed text sends once")
+}
 
 func checkVoiceDrafts() {
     var voice = VoiceSession()

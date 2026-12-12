@@ -101,6 +101,7 @@ import ATCore
         try checkPortraits()
         try await checkLifecycle()
         try checkReview()
+        checkComposerReturn()
         checkVoiceDrafts()
         try await checkMediaDrafts()
         let task = WorkItemRecord(["task_id":.string("a"),"team_id":.string("x"),"status":.string("submitted")])
