@@ -2,6 +2,65 @@ import XCTest
 
 final class AssistantNavigationTests: XCTestCase {
     @MainActor
+    func testChatAccessibility() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_CHAT_AX"] == "1",
+                          "Requires a signed-in simulator with recent platform assistant messages. Opening marks them read.")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        if let size = env["AT_IOS_AX_SIZE"] { app.launchArguments += ["-UIPreferredContentSizeCategoryName",size] }
+        app.launch()
+        let assistant = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "AgentTeams 助手")).firstMatch
+        XCTAssertTrue(assistant.waitForExistence(timeout:15))
+        assistant.tap()
+        XCTAssertTrue(app.buttons["会话上下文"].waitForExistence(timeout:10))
+        let timeline = app.scrollViews.firstMatch
+        let markers = timeline.staticTexts.matching(NSPredicate(format:"identifier BEGINSWITH 'chat.time.'"))
+        XCTAssertTrue(markers.firstMatch.waitForExistence(timeout:10))
+        capture("chatAX")
+        timeline.swipeDown()
+        capture("chatMeta")
+        try app.performAccessibilityAudit(for:[.hitRegion,.sufficientElementDescription,.trait,.textClipped])
+        XCTAssertEqual(app.staticTexts["chat.heading"].label,"AgentTeams 助手、平台助手")
+        let composer = app.textFields["chat.composer"]
+        XCTAssertTrue(composer.exists)
+        XCTAssertEqual(composer.label,"写消息")
+        let fields = markers.firstMatch.label.components(separatedBy:"、")
+        XCTAssertGreaterThanOrEqual(fields.count,2)
+        XCTAssertFalse(fields[0].isEmpty)
+        XCTAssertTrue(fields[1].contains(where:\.isNumber))
+        for name in ["添加附件","提及成员","语音输入"] {
+            let button = app.buttons[name]
+            XCTAssertGreaterThanOrEqual(button.frame.width,43.99)
+            XCTAssertGreaterThanOrEqual(button.frame.height,43.99)
+        }
+        if env["AT_IOS_OWN_MESSAGE_MENU"] == "1" {
+            let own = markers.matching(NSPredicate(format:"label BEGINSWITH '你、'")).firstMatch
+            for _ in 0..<5 where !own.exists || !own.isHittable { timeline.swipeDown() }
+            XCTAssertTrue(own.isHittable)
+            XCTAssertTrue(own.label.hasSuffix("、已读") || own.label.hasSuffix("、已发送"))
+            capture("ownHeader")
+            own.press(forDuration:0.8)
+            XCTAssertTrue(app.buttons["引用回复"].waitForExistence(timeout:4))
+            XCTAssertTrue(app.buttons["打开话题"].exists)
+            XCTAssertTrue(app.buttons["撤回"].exists)
+            capture("ownActions")
+            let retract = app.buttons["撤回"]
+            if !retract.isHittable {
+                app.buttons["打开话题"].swipeUp()
+                XCTAssertTrue(retract.wait(for:\.isHittable,toEqual:true,timeout:4))
+                capture("moreActions")
+            }
+        } else {
+            tapComposer(app,offset:-21)
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout:5))
+            composer.typeText("Hi\nDraft")
+            XCTAssertEqual(composer.value as? String,"Hi\nDraft")
+            capture("chatEdit")
+        }
+    }
+
+    @MainActor
     func testNavigationAccessibility() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_TEAM"] != nil,
@@ -94,8 +153,7 @@ final class AssistantNavigationTests: XCTestCase {
         app.buttons["返回会话"].tap()
         XCTAssertTrue(context.wait(for:\.isHittable,toEqual:true,timeout:5))
         let composer = app.textFields["chat.composer"]
-        let center = composer.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
-        center.withOffset(CGVector(dx:0,dy:21)).tap()
+        tapComposer(app,offset:21)
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout:5))
         XCTAssertTrue(composer.isHittable)
@@ -736,6 +794,16 @@ final class AssistantNavigationTests: XCTestCase {
         capture("workBack")
     }
 
+    private func tapComposer(_ app: XCUIApplication, offset: CGFloat) {
+        let field = app.textFields["chat.composer"]
+        let controls = app.buttons["提及成员"].frame
+        // The native multi-line editor occupies only part of the 44 pt input row.
+        let centerY = abs(field.frame.midY - controls.midY) < 22 ? controls.midY : field.frame.midY
+        field.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
+            .withOffset(CGVector(dx:0,dy:centerY - field.frame.midY + offset)).tap()
+    }
+
+    @MainActor
     private func edgeBack(_ app: XCUIApplication) {
         let left = app.coordinate(withNormalizedOffset:CGVector(dx:0.005,dy:0.55))
         let right = app.coordinate(withNormalizedOffset:CGVector(dx:0.9,dy:0.55))

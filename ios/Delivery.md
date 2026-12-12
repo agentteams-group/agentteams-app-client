@@ -52,7 +52,7 @@
 |F46|归档与恢复|归档与恢复|归档、按团队过滤、只读消息和文件、恢复看板及输入框实测通过。其他角色待验|
 |F47|永久删除|永久删除|已实测删除确认返回和 ATCore 永久删除，房间和产物刷新通过。最终按钮与成功提示连测待验|
 |F48|连接恢复与失败|离线恢复与账号隔离|增量同步中断后手动和自动重连已验证，保留真实消息及草稿。调试注入 429 后沿用原游标重连本机服务通过。模拟器注入写失败后重试、服务端接收后丢失响应、同步先到解除发送状态均通过，账号与部署切换隔离契约通过。整机断网、真实换号待验|
-|F49|系统交互与无障碍|深色、大字、触摸、读屏|已检查浅色、深色、大字和系统返回按钮。已实测会话附件预览及聊天侧滑返回、输入框边缘点按和软键盘避让。工作台图片侧滑回到原搜索结果通过。六页热区、控件说明和特性检查通过，含 320 pt 深色大字。工具折叠和复制反馈已检查。最大辅助字号的任务完整标题、时间线和节点往返已测。完整 VoiceOver、系统减少动态效果和真机待验|
+|F49|系统交互与无障碍|深色、大字、触摸、读屏|已检查浅色、深色、大字和系统返回按钮。已实测会话附件预览及聊天侧滑返回、输入框边缘点按和软键盘避让。工作台图片侧滑回到原搜索结果通过。六页热区、控件说明和特性检查通过，含 320 pt 深色大字。工具折叠和复制反馈已检查。最大辅助字号的任务完整标题、时间线和节点往返已测。已走查系统减弱动态效果下的定位、折叠和返回，聊天默认与最大辅助字号做过自动审计。完整 VoiceOver 和真机待验|
 |F50|跨端走查|多角色和跨端验证|已联通本机服务，模拟器可见跨设备消息；多角色与三端联合验收未完成|
 
 ## 第一阶段走查
@@ -425,3 +425,13 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - 初测最大的辅助字号下，录音提示和中断原因被截断。改为简短状态，保留读屏完整标签，中断原因与操作分行。深色最大辅助字号复测 speechBufferAX2.xcresult 通过，10.906 秒。完成按钮可提前结束，第二段中断后点取消，首段和原稿均保留。见 build/current/voice-large-recording.png、voice-large-stopped.png、voice-large-interrupted.png、voice-large-discarded.png。临时应用已卸载，合成音频与临时用例不随客户端交付。
 - 正式客户端在本机服务 127.0.0.1:18080 使用 L1 账号走查。首次面板取消按钮高度曾实测仅 42.25 pt。面板内采用 48 pt 热区后，voiceInline3.xcresult 的 testVoiceDraftCancellation 通过，22.586 秒。中英文切换、宽高至少 44 pt、下缘点击、保留 Draft 29、键盘避让及长按菜单均通过。未点击开始录音。见 build/current/voice-inline-voiceLanguage.png、voice-inline-voiceEnglish.png、voice-inline-voiceCancelled.png、voice-inline-voiceMenu.png。Xcode 结束后收集模拟器诊断时提示子进程找不到 simctl，测试结果与截图已成功导出。
 - Xcode 26.3、Swift 6.2.4、Simulator SDK 26.2，iPhone 17 Pro 模拟器 iOS 26.3.1。scripts/check.sh 通过，185 项常规测试通过，另 15 项按需跳过。新增原房间与话题仅一次追加、片段需确认、空终稿保护。arm64 和 x86_64 模拟器包签名及解压后程序比对通过，安装并启动见 build/current/avatars-voice-inline-final.png。AgentTeamsMobile-simulator.zip 的 SHA-256 为 3680e83c35ca084f1dc0f808b85bf0d32022ac5fdd6b6a4cac822b19a046cd63。未连接真机。
+
+### F07、F12、F16、F49 会话读屏与减少动态效果
+
+- 对照 app-client-design.md 第 148、163 行和手机会话稿。先在平台助手用系统最大辅助字号检查。原时间标签仅有时分，04:09 曾折成两行，占 96 pt。标题现包含名称和角色，标记为标题。日期分隔和未读起点也支持标题导航。发送人、原事件的本地日期时间和发送、已读或流式状态合并为一条读屏标签，执行摘要仍独立展开，正文、回复和文件保留各自入口。辅助字号时发送人、状态和时间分行。保留原时间标签的事件标识，未更改已读判定、同步或 ATCore 协议。
+- 在此 iPhone 17 Pro 模拟器的系统设置中确认「减弱动态效果」原为关闭，临时开启后启动客户端，搜索 READQA0403，定位原消息，展开并收起真实命令执行摘要，回到最新。临时 testSimulatorMotion 用时 29.535 秒通过，结束时读回开关为关闭。见 build/current/chat-access-motionEnabled.png、chat-access-motionLocated.png、chat-access-motionExpanded.png、chat-access-motionLatest.png、chat-access-motionRestored.png。chatMotion1.xcresult 中同批标题测试发现系统查询还包含子文本，整批失败，后续单独复测。测试未操作 Mac 的辅助功能设置，也没有修改正式客户端权限。
+- 平台助手消息顶部原先只有 16 pt 高的原生多行编辑区被系统识别，外围点按可唤起键盘，系统热区审计仍报错。将原生编辑器合成一项会丢失文本框标识，已放弃该方案。用独立应用对比原生布局后，普通字号从两行起，默认内部高度约 30 pt，外围保留 44 pt，辅助字号从一行起。字号增大时三个装饰图标限制到 xxxLarge，正文和发送仍随系统缩放。引用预览保留两行并标记引用和跳转操作。输入框测试应用已卸载，未使用麦克风或授予权限。
+- chatAXLarge7.xcresult 在 UICTContentSizeCategoryAccessibilityXXXL 下用时 28.802 秒。testChatAccessibility 完成热区、控件说明、特性、文字截断四项系统审计。确认标题整句、发送人与日期标签、本人已读标签、附件/提及/话筒各至少 44 × 44 pt。长按本人历史消息，菜单里有引用回复与打开话题，上滑后可见编辑、撤回并检查撤回按钮能点按。未执行编辑、撤回或发送。见 build/current/chat-max-chatAX.png、chat-max-chatMeta.png、chat-max-ownHeader.png、chat-max-ownActions.png、chat-max-moreActions.png。
+- chatAXNormal7.xcresult 默认字号，testAssistantContextAndEdgeBack 17.726 秒，testChatAccessibility 15.984 秒。四项审计通过，键盘弹出后输入区未被覆盖，侧滑返回正常。分别按紧凑输入栏中心向上下偏移 21 pt 点击，上缘可唤起键盘并保留两行文字，下缘可唤起键盘。chatAXNormal6.xcresult 的语音语言切换与取消保留 Draft 29 复测 22.044 秒。对照会话稿核对头像、折叠工具、引用和键盘位置。见 build/current/chat-access-conversation.png、chat-access-keyboard.png、chat-access-chatEdit.png、chat-access-back.png 和 chat-access-voiceCancelled.png。
+- 标题用名称文本承载包含角色的辅助功能标签，视觉副标题显式对读屏隐藏。UI 测试核对标题标签，自动化树可能仍列出隐藏的视觉子项。系统审计、按钮命中和截图不等同于 VoiceOver 真实朗读及焦点顺序，后者仍待真机验证。chatAXNormal6 的 Xcode 诊断收集子进程曾提示找不到 simctl，两组最终走查均未再报，截图和安装启动单独核验。
+- Xcode 26.3、Swift 6.2.4、Simulator SDK 26.2、iOS 26.3.1、本机 127.0.0.1:18080。scripts/check.sh 及双架构模拟器构建成功，常规 187 项通过，按需 15 项跳过。新增两项检查覆盖原事件时间、发送人、回执、流式状态、停止与工具摘要。arm64 与 x86_64 包解压验签及二进制比对通过，重装、启动并恢复账号和既有未读，见 build/current/avatars-chat-access-final.png。AgentTeamsMobile-simulator.zip 的 SHA-256 为 eb4936b5d1a6f5dc1eede1267f737c8920037e30e49bfa76c10787490fdb5390。

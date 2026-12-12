@@ -4,6 +4,30 @@ import Testing
 @testable import ATUI
 
 struct RoomContextTests {
+    @Test @MainActor func messageHeadingReadsSenderDateAndReceiptBeforeBody() {
+        let event = ChatMessage(id:"$m",sender:"@user:s",timestamp:1_734_692_400_000,body:"正文",content:[:])
+        let date = Date(timeIntervalSince1970:event.timestamp / 1000).formatted()
+        let sent = MessageHeader(message:event,name:"你",process:false,receipt:false)
+        #expect(sent.spoken == "你、" + date + "、已发送")
+        let read = MessageHeader(message:event,name:"你",process:false,receipt:true)
+        #expect(read.spoken == "你、" + date + "、已读")
+        let incoming = MessageHeader(message:event,name:"同事",process:false,receipt:nil)
+        #expect(incoming.spoken == "同事、" + date)
+    }
+
+    @Test @MainActor func messageHeadingDistinguishesStreamStopAndToolSummary() {
+        var event = ChatMessage(id:"$s",sender:"@agent:s",timestamp:1,body:"片段",
+                                content:["msgtype":.string("m.text"),"org.agentteams.streaming":.bool(true)])
+        let live = MessageHeader(message:event,name:"助手",process:false,receipt:nil)
+        #expect(live.spoken.hasSuffix("、正在输出…"))
+        event.stopped = true
+        let stopped = MessageHeader(message:event,name:"助手",process:false,receipt:nil)
+        #expect(stopped.spoken.hasSuffix("、已停止"))
+        let tool = MessageHeader(message:event,name:"助手",process:true,receipt:nil)
+        #expect(tool.status == nil)
+        #expect(!tool.spoken.contains("已停止"))
+    }
+
     @Test func codexApprovalKeepsTheEntireActionAndOnlyRemovesKnownInstructions() throws {
         let data = #"{"org.agentteams.approval":{"version":1,"runtime":"codex","request_id":"a","context_id":"ctx:1","status":"pending","tool_name":"mcp"}}"#
         let request = ChatMessage(id:"$a",sender:"@agent:s",timestamp:1,body:"",

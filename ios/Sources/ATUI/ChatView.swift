@@ -124,12 +124,15 @@ struct ChatView: View {
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
+                let role = destination.target == nil ? "\(room?.members.count ?? 0) 位成员" : destination.team.map { "团队助手 · " + $0 } ?? "平台助手"
                 HStack(spacing: 8) {
                     Avatar(store: store, roomID: destination.id, side: 30)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(destination.name).font(.bar).lineLimit(1)
-                        Text(destination.target == nil ? "\(room?.members.count ?? 0) 位成员" : destination.team.map { "团队助手 · " + $0 } ?? "平台助手")
-                            .font(.meta).foregroundStyle(Color.muted)
+                            .accessibilityLabel(destination.name + "、" + role)
+                            .accessibilityAddTraits(.isHeader)
+                            .accessibilityIdentifier("chat.heading")
+                        Text(role).font(.meta).foregroundStyle(Color.muted).accessibilityHidden(true)
                     }
                 }
             }
@@ -265,14 +268,14 @@ struct ChatView: View {
                             if index == 0 || !Calendar.current.isDate(date, inSameDayAs: Date(timeIntervalSince1970: messages[index-1].message.timestamp / 1000)) {
                                 HStack {
                                     Color.line.frame(height: 1)
-                                    Text(date, format: .dateTime.month().day()).fixedSize().font(.meta)
+                                    Text(date, format: .dateTime.month().day()).fixedSize().font(.meta).accessibilityAddTraits(.isHeader)
                                     Color.line.frame(height: 1)
                                 }.foregroundStyle(Color.muted)
                             }
                             if thread == nil, case let .divider(firstUnread) = readPosition, row.eventIDs.contains(firstUnread) {
                                 HStack {
                                     Color.line.frame(height:1)
-                                    Text("以下为未读消息").font(.meta).foregroundStyle(Color.muted).fixedSize()
+                                    Text("以下为未读消息").font(.meta).foregroundStyle(Color.muted).fixedSize().accessibilityAddTraits(.isHeader)
                                     Color.line.frame(height:1)
                                 }
                             }
@@ -502,7 +505,7 @@ struct ChatView: View {
                 Button {
                     showMentions.toggle()
                 } label: {
-                    Image(systemName:"at").frame(width:44,height:44).contentShape(Rectangle())
+                    Image(systemName:"at").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width:44,height:44).contentShape(Rectangle())
                 }.accessibilityLabel("提及成员")
                     .disabled(room?.canPostMessage(user:store.session?.userID ?? "") != true || draft.busy || sending)
                 if size.isAccessibilitySize { Spacer(minLength:0) } else { messageField }
@@ -543,10 +546,12 @@ struct ChatView: View {
                 TextField("写消息…",text:text,axis:.vertical)
             }
         }
-            .lineLimit(1...(size.isAccessibilitySize ? 3 : 6)).textFieldStyle(.plain).autocorrectionDisabled()
+            .lineLimit(size.isAccessibilitySize ? 1...3 : 2...6).textFieldStyle(.plain).autocorrectionDisabled()
             .focused($composerFocused)
-            .frame(minHeight:44).contentShape(Rectangle())
+            .padding(.bottom,size.isAccessibilitySize ? 0 : 2)
+            .frame(minHeight:44,alignment:size.isAccessibilitySize ? .center : .bottom).contentShape(Rectangle())
             .onTapGesture { composerFocused = true }
+            .accessibilityLabel("写消息")
             .accessibilityIdentifier("chat.composer")
     }
 
@@ -849,6 +854,47 @@ private struct ChatScroll: ViewModifier {
     }
 }
 
+struct MessageHeader: View {
+    let message: ChatMessage
+    let name: String
+    let process: Bool
+    let receipt: Bool?
+    @Environment(\.dynamicTypeSize) private var size
+
+    private var date: Date { Date(timeIntervalSince1970:message.timestamp / 1000) }
+    var status: String? {
+        if let receipt { return receipt ? "已读" : "已发送" }
+        guard !process else { return nil }
+        if message.streaming { return "正在输出…" }
+        if message.stopped, message.execution == nil,
+           message.content["org.agentteams.answer_preview"] == .bool(true) || message.content["msgtype"] == .string("m.text") {
+            return "已停止"
+        }
+        return nil
+    }
+    var spoken: String { [name,date.formatted(),status].compactMap { $0 }.joined(separator:"、") }
+
+    var body: some View {
+        let mine = receipt != nil
+        let layout = size.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment:mine ? .trailing : .leading,spacing:2))
+            : AnyLayout(HStackLayout(spacing:7))
+        layout {
+            if !mine { Text(name).fontWeight(.medium) }
+            if !mine, let status { Text(status).font(.meta).foregroundStyle(message.streaming ? Color.running : .muted) }
+            Text(date,style:.time).font(.meta).foregroundStyle(Color.muted).fixedSize()
+            if mine, let status {
+                Text(status).font(.meta).foregroundStyle(Color.muted)
+                Text(name).fontWeight(.medium)
+            }
+        }
+        .accessibilityElement(children:.ignore)
+        .accessibilityAddTraits(.isStaticText)
+        .accessibilityLabel(spoken)
+        .accessibilityIdentifier((process ? "chat.process.time." : "chat.time.") + message.id)
+    }
+}
+
 private struct MessageBubble: View {
     var store: AppStore
     let message: ChatMessage
@@ -867,27 +913,16 @@ private struct MessageBubble: View {
         HStack(alignment: .top, spacing: 8) {
             if mine { Spacer(minLength: 28) } else { Avatar(store: store, roomID: roomID, userID: message.sender, side: 28) }
             VStack(alignment: mine ? .trailing : .leading, spacing: 6) {
-                HStack(spacing: 7) {
-                    if !mine { Text(name).fontWeight(.medium) }
-                    if process == nil && message.streaming { Text("正在输出…").font(.meta).foregroundStyle(Color.running) }
-                    if process == nil, message.stopped, message.execution == nil,
-                       message.content["org.agentteams.answer_preview"] == .bool(true) || message.content["msgtype"] == .string("m.text") {
-                        Text("已停止").font(.meta).foregroundStyle(Color.muted)
-                    }
-                    Text(Date(timeIntervalSince1970: message.timestamp / 1000), style: .time).font(.meta).foregroundStyle(Color.muted)
-                        .accessibilityIdentifier((process == nil ? "chat.time." : "chat.process.time.") + message.id)
-                    if mine {
-                        Text(read ? "已读" : "已发送").font(.meta).foregroundStyle(Color.muted)
-                        Text("你").fontWeight(.medium)
-                    }
-                }
+                MessageHeader(message:message,name:name,process:process != nil,receipt:mine ? read : nil)
                 if process == nil, let id = message.replyID {
+                    let quote = room?.quote(id) ?? "原消息尚未加载"
                     Button { locate(id) } label: {
-                        Text(room?.quote(id) ?? "原消息尚未加载").lineLimit(2)
+                        Text(quote).lineLimit(2).fixedSize(horizontal:false,vertical:true)
                             .font(.meta).foregroundStyle(Color.muted).padding(.leading, 8)
                             .overlay(alignment: .leading) { Color.line.frame(width: 2) }
                             .frame(minHeight:44).contentShape(Rectangle())
-                    }.disabled(room?.wasRedacted(id) == true)
+                    }.accessibilityLabel("引用，" + quote).accessibilityHint("定位原消息")
+                        .disabled(room?.wasRedacted(id) == true)
                 }
                 if process == nil, let room {
                     let missing = message.missingMentions(in:room)

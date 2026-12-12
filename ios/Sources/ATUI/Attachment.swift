@@ -137,7 +137,7 @@ struct AttachButton: View {
                 Task { await store.receiveAttachment(items,for:draftKey,imagesOnly:true) }
             }.disabled(store.drafts[draftKey]?.attachment != nil)
             #endif
-        } label: { Image(systemName: "plus").frame(width: 44, height: 44) }
+        } label: { Image(systemName: "plus").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width: 44, height: 44) }
         .accessibilityLabel("添加附件")
         .sheet(isPresented: $selecting) {
             NavigationStack {

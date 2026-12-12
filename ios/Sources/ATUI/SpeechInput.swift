@@ -306,7 +306,8 @@ struct VoiceButton: View {
                 Task { await voice.start(localOnly:true,prompt:prompt) }
             } else { voice.presented = true }
         } label: {
-            Image(systemName:recording ? "stop.circle.fill" : "mic").frame(width:44,height:44).contentShape(Rectangle())
+            Image(systemName:recording ? "stop.circle.fill" : "mic").dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .frame(width:44,height:44).contentShape(Rectangle())
         }.accessibilityLabel(recording ? "完成录音" : "语音输入")
         .accessibilityValue(voice.authorized ? "已授权" : "未授权")
         .accessibilityHint(recording ? "停止录音并转写" : "长按选择识别语言")
