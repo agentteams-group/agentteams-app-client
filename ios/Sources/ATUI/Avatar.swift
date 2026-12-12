@@ -38,19 +38,34 @@ struct Avatar: View {
     }
 }
 
+extension AppStore {
+    func avatarAccount(for userID: String) -> (name: String, agent: Bool)? {
+        if userID == session?.userID, let profile { return (profile.name, false) }
+        if let agent = allAssistants.first(where: { $0.matrixUserID == userID }) { return (agent.name, true) }
+        for team in teams {
+            if team.admin?.matrixUserId == userID, let name = team.admin?.name, !name.isEmpty {
+                return (name, false)
+            }
+            for member in team.humanMembers ?? [] {
+                guard let fields = member.object, fields["matrixUserId"]?.string == userID,
+                      let name = fields["name"]?.string, !name.isEmpty else { continue }
+                return (name, false)
+            }
+        }
+        return nil
+    }
+}
+
 private struct Portrait: View {
     let store: AppStore
     let user: String
     let mxc: String?
 
     // Same Unicode scalar FNV-1a mapping as Dashboard src/lib/avatars.ts.
-    private var preset: String {
-        let agent = store.allAssistants.first { $0.matrixUserID == user }
-        if agent?.name == "default" { return "agentteams" }
-        let own = user == store.session?.userID ? store.profile?.name : nil
-        let name = agent?.name ?? own ?? String(user.dropFirst().prefix { $0 != ":" })
+    private func preset(name: String, agent: Bool) -> String {
+        if agent && name == "default" { return "agentteams" }
         let hash = name.unicodeScalars.reduce(UInt32(2166136261)) { ($0 ^ $1.value) &* 16777619 }
-        return agent == nil ? "open-peeps-\(hash % 6 + 1)" : "animal-\(hash % 16 + 1)"
+        return !agent ? "open-peeps-\(hash % 6 + 1)" : "animal-\(hash % 16 + 1)"
     }
 
     @MainActor private static let defaults = NSCache<NSString, ImageBox>()
@@ -59,7 +74,7 @@ private struct Portrait: View {
         init(_ image: Image) { self.image = image }
     }
 
-    @MainActor private var portrait: Image {
+    @MainActor private func portrait(_ preset: String) -> Image {
         if let cached = Self.defaults.object(forKey: preset as NSString) { return cached.image }
         if let file = Bundle.module.url(forResource: preset, withExtension: "png") {
             #if os(iOS)
@@ -76,10 +91,11 @@ private struct Portrait: View {
     }
 
     var body: some View {
-        let agent = store.allAssistants.first { $0.matrixUserID == user }
-        let name = agent?.name ?? (user == store.session?.userID ? store.profile?.name : nil)
-        portrait.resizable().scaledToFill()
-            .overlay { MatrixPortrait(store: store, mxc: mxc, name: name, agent: agent != nil) }
+        let account = store.avatarAccount(for: user)
+        let name = account?.name ?? String(user.dropFirst().prefix { $0 != ":" })
+        let agent = account?.agent ?? false
+        portrait(preset(name: name, agent: agent)).resizable().scaledToFill()
+            .overlay { MatrixPortrait(store: store, mxc: mxc, name: account?.name, agent: agent) }
     }
 }
 

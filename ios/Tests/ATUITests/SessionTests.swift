@@ -31,6 +31,33 @@ struct SessionTests {
         return (store,vault)
     }
 
+    @Test func avatarAccountsRequireFullMatrixIDsAndPreferTheSignedInProfile() throws {
+        let (store,_) = try setup()
+        let decoder = JSONDecoder()
+        store.profile = try decoder.decode(Profile.self,from:Data(#"{"name":"owner","permissionLevel":1}"#.utf8))
+        store.teams = try decoder.decode([Team].self,from:Data(#"""
+        [{"name":"dev","admin":{"name":"lead","matrixUserId":"@admin:s"},"humanMembers":[
+            {"name":"designer","matrixUserId":"@d:s"},
+            {"name":"external","matrixUserId":"@d:other"},
+            {"name":"old","matrixUserId":"@alice:s"},
+            {"name":"missing"},"legacy"
+        ]}]
+        """#.utf8))
+        store.workers = try decoder.decode([Assistant].self,from:Data(#"[{"name":"tester","matrixUserID":"@bot:s"}]"#.utf8))
+        #expect(store.avatarAccount(for:"@alice:s")?.name == "owner")
+        #expect(store.avatarAccount(for:"@admin:s")?.name == "lead")
+        #expect(store.avatarAccount(for:"@d:s")?.name == "designer")
+        #expect(store.avatarAccount(for:"@d:s")?.agent == false)
+        #expect(store.avatarAccount(for:"@d:other")?.name == "external")
+        #expect(store.avatarAccount(for:"@bot:s")?.name == "tester")
+        #expect(store.avatarAccount(for:"@bot:s")?.agent == true)
+        for id in ["@d:missing","@admin:other","@missing:s","@legacy:s","@bot:other"] {
+            #expect(store.avatarAccount(for:id) == nil)
+        }
+        store.teams = []
+        #expect(store.avatarAccount(for:"@d:s") == nil)
+    }
+
     @Test func unreadDividerLoadsEarlierPagesWithoutAdvancingMarker() async throws {
         let (store,_) = try setup()
         let id = leader.id

@@ -8,7 +8,7 @@
 |F02|登录与会话恢复|失效清理与恢复定位|本机令牌失效、同账号重登恢复原会话和草稿、钥匙串重启恢复、主动退出再重启均通过|
 |F03|权限投影|平台权限、团队管理员、成员资格|管理员实测 3 位助手，同名不同域、团队管理员权限变化和普通成员群聊契约通过，其他角色真服务待验|
 |F04|三入口与上下文|四栏改三栏及返回栈|模拟器已检查三入口和任务详情返回原会话位置|
-|F05|助手与团队列表|会话摘要、团队分组、任务房间|已验证 Dashboard 头像、角色、会话恢复、可读摘要及团队待处理计数，其他真实身份待验|
+|F05|助手与团队列表|会话摘要、团队分组、任务房间|已验证本人、Agent 和群聊头像、角色、会话恢复、可读摘要及团队待处理计数。其他成员按完整 Matrix ID 映射已单测，第二个真人账号待验|
 |F06|房间邀请|邀请来源|实测 19 个已加入房间与同步一致、零邀请时隐藏入口。接收、拒绝、错误重试与另一端已加入契约通过，待真实邀请|
 |F07|消息历史与同步|分页锚点、编辑顺序与完整回执|实测四个房间恢复跨页编辑、重复历史去重及高亮气泡翻页像素位置。手动连续翻四页通过，含首条超过屏幕的长消息，默认字号最大偏差 0.12 pt|
 |F08|输入与发送|草稿隔离、失败重试及发送状态|真实发送已通过，模拟器回放验证补充失败保留原文与重试入口，恢复网络后投递待验|
@@ -331,3 +331,10 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - iPhone 17 Pro iOS 26.3.1 连接本机服务，AT_IOS_VOICE_DRAFT=1 验证首次显示本机转写、英文提示可能发送至 Apple、切回中文、取消保留原文、长按选择，未点录音或发送。浅色 large 用时 21.095 秒、深色 XXXL 用时 20.721 秒。对照手机稿和原型缩短提示面板，图见 ios/build/current 下 live- 和 dark- 开头的 voiceLanguage、voiceEnglish、voiceCancelled、voiceMenu 四组 PNG。已还原模拟器浅色 large。
 - 独立测试应用使用同一 VoiceButton，单独拒绝该应用的麦克风权限。首次截图发现提示过高，缩小后复测通过，9.780 秒。live-micDenied.png、live-micReturn.png 显示设置入口和取消后续写成功。已卸载测试应用。未改变正式客户端权限，未采集音频。真机授权、收音与计时、系统识别和实际来电中断仍待验。
 - Xcode 26.3、Swift 6.2.4、Simulator SDK 26.2，scripts/check.sh 通过，149 项常规测试通过，12 项按需跳过。Xcode 在诊断收集时报告无法定位 simctl，模拟器测试结果通过，附件可导出。签名模拟器包构建、解压验签、调试库比对、arm64 和 x86_64 架构、安装启动已核对，见 avatars-voice-final.png。该版 SHA-256 为 a21736022be31ce1003000d3a4712892509124edbc5686bca9700cc8326405e0。
+
+### F05、F13 团队成员头像
+
+- Dashboard 89eda67 的 ChatSection.tsx 第 367 行、MembersSidebar.tsx 第 39 行和 MessageBubble.tsx 第 559 行按完整 Matrix ID 查找账号，再由 AccountAvatar 加载头像。核对 AgentTeams 2676de169 的 agentteams-controller/api/v1beta1/types.go 中 TeamMemberSpec，以及 internal/server/types.go 的 humanMembers。沿用现有团队数据的 admin.matrixUserId 和 humanMembers[].matrixUserId，不增加成员管理或目录请求。优先使用 Matrix 成员头像，无 mxc 时对已确认的身份读取 Dashboard 头像，缺少 ID 时保留本地预设。ATCore、请求和模型不变。
+- 本机两个团队共两次引用同一个真人账号。本人与 Agent 的 Dashboard 头像读取通过，localDashboardFilesAndAvatars 用时 0.519 秒。第二位真人自定义头像还需不同测试账号。成员同名跨域、管理员、本人、Agent、缺少 ID 及移除团队的身份匹配已通过单测。
+- iPhone 17 Pro iOS 26.3.1 连接本机服务，testAssistantContextAndEdgeBack 和 testInboxAcrossTabs 合计 33.298 秒通过。对照手机稿检查分组、本人靠右、Agent 靠左、标题与成员列表头像，团队群聊显示四人组合。见 ios/build/current/team-avatar- 开头的 assistants、conversation、context、inboxTeams、inboxTeamRooms、inboxBoard 六张 PNG。未发送消息或保存提醒。
+- Xcode 26.3、Swift 6.2.4、Simulator SDK 26.2。scripts/check.sh 构建通过，150 项常规测试通过，12 项按需跳过，上述真实接口用例另跑。Xcode 有模拟器服务连接提示，两个界面用例均成功并导出附件。签名模拟器包已解压验签、比对调试库、核对 arm64 及 x86_64、安装并启动，见 avatars-team-final.png。AgentTeamsMobile-simulator.zip 的 SHA-256 为 d15c6b7b8cb1a7c342333128bed19dcaa2a77dcc70b273e58d017118fd0c27be。
