@@ -54,3 +54,7 @@ Dashboard docs/chat-message-queue.md、src/lib/direct-execution.ts、src/lib/cha
 ## F05、F20、F21 任务链接和消息摘要
 
 TeamHarness plugins/teamharness/mcp/common/task_native.py 的 terminal_display 在助手受理回复中生成 #workbench/tasks/{id}/collaboration?room={roomId}。新增 TaskLink 仅解码一次，要求任务 ID 和完整房间 ID 在有权访问的 BoardTask 中唯一匹配。按团队与主任务筛选 execution，索引 complete 为 true 才展示节点总数。lastDisplayMessage 过滤唤醒、控制、思考和工具副本，保留带 progress_only 的实际文本通知。未修改服务端协议。
+
+## Dashboard 头像授权复核
+
+Dashboard src/app/api/agentteams/avatars/[kind]/[name]/route.ts 的 GET 依赖 readServerIdentity。src/middleware.ts 在本机的会话模式要求 at_dash_sess，身份由中间件注入。src/lib/avatar-storage.ts 使用 Dashboard 独立存储的 PNG，不属于 Matrix 媒体。客户端继续尊重 docs/integration.md 登录范围，没有为头像额外转发密码。未验证其他部署的无状态身份模式。

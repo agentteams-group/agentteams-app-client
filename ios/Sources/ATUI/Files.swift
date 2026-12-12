@@ -431,6 +431,7 @@ private struct SafeHTML: UIViewRepresentable {
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         \(source)
+        <style>:lang(zh):not(code, pre, svg *) { font-family: "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif !important }</style>
         """, baseURL: nil)
         return view
     }

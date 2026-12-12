@@ -44,7 +44,7 @@
 |F38|跨入口跳转|双向跳转|看板到节点及文件通过，来源会话待验|
 |F39|全局产物|全局产物|任务归属及 HTML 格式筛选通过，按任务时间与名称排序、项目筛选已接，文件独立时间缺失|
 |F40|我的文件导航|文件目录|个人列表和目录树已实测，网格与路径搜索待验，团队区阻塞|
-|F41|预览格式|多格式预览|Markdown 与 HTML 正文、源码实测，网页中文字形缺失，其他格式待验|
+|F41|预览格式|多格式预览|Markdown、HTML 网页中文、正文和源码已实测，其他格式待验|
 |F42|文件预览状态|预览状态|已接加载、失败、系统预览、分享，超大文件待验|
 |F43|保存到文件区|保存附件|实测个人文件保存、重新打开和哈希一致，团队保存及三端待验|
 |F44|文件选入会话|工作区选入|可从个人区选为附件，团队区和引用待验|
@@ -81,7 +81,7 @@ Xcode 26.3、Swift 6.2.4、Simulator SDK 26.2，模拟器 iPhone 17 Pro。常规
 
 ## 补充走查
 
-ios/build/current/AgentTeamsMobile-simulator.zip 为最新模拟器包。Xcode 26.3、Swift 6.2.4、SDK 26.2 构建并安装，31 项常规测试成功，1 项本机私聊用例默认跳过。截图在同目录，含 avatars.png、tree.png、web.png、text.png。个人目录树展开聊天附件，能看到根目录与子目录文件。工作台按 html 筛选显示 dev-team 的 18 KB index.html，测试了网页、正文和源码。网页里的中文在本机 iOS 26.3.1 WebKit 仍显示方框，原生正文可读，尚未真机核验。文件中的脚本不会执行。
+ios/build/current/AgentTeamsMobile-simulator.zip 为最新模拟器包。Xcode 26.3、Swift 6.2.4、SDK 26.2 构建并安装，31 项常规测试成功，1 项本机私聊用例默认跳过。截图在同目录，含 avatars.png、tree.png、web.png、text.png。个人目录树展开聊天附件，能看到根目录与子目录文件。工作台按 html 筛选显示 dev-team 的 18 KB index.html，测试了网页、正文和源码。初版网页里的中文在本机 iOS 26.3.1 WebKit 显示方框，后续复测见 F41。文件中的脚本不会执行。
 
 ### 聊天执行摘要复核
 
@@ -102,3 +102,7 @@ Xcode 26.3、Swift 6.2.4、iOS Simulator SDK 26.2。通过 AT_IOS_LOCAL_SELF=1 �
 ### F04、F05、F10、F20、F21 私聊跳转回归
 
 Xcode 26.3、Swift 6.2.4、Simulator SDK 26.2。仓库检查脚本和模拟器签名构建均成功，42 项常规测试通过，2 项本机写入联调默认跳过。当前包和图片在 ios/build/current/。在 iPhone 17 Pro 26.3.1 上重开团队助手，使用“搜索更早消息”翻页。搜索 1854 显示 20 条匹配，点击受理消息进入任务，核对五节点拓扑，返回保留原会话阅读位置。任务长标题可换行，负责人显示可读名称。对照 lime-mobile.png，头像与姓名、消息方向、进度和紧凑操作区域可见。实图为 avatars.png、task-card.png 与 task-card-graph.png。dev-team 的两条旧受理消息没有对应的可见任务，仍保留正文并标记未找到。
+
+### F41 中文 HTML 预览
+
+在同一部 iPhone 17 Pro 模拟器上，通过工作台、产物、html 筛选打开本机 dev-team 的 18 KB index.html。对照 ios/build/current/web.png，调整中文页面内容的系统字体优先级后，web-zh.png 中的标题、姓名与摘要可读。保留原始文件、源码和隔离策略，未启用文件脚本或外部资源。Xcode 26.3 模拟器包构建成功，42 项常规测试通过，2 项真实服务用例默认跳过。真机仍待验证。
