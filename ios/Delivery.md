@@ -32,7 +32,7 @@
 |F26|Ask User|已有选项与提交，缺终态保留|已接说明、推荐项、答复确认与超时。单选、多选、文字、指定答复人、原位更新后旧答复拦截已测，真实问答待验|
 |F27|工具审批|已有审批，缺参数折叠、提交态|两组真实 Codex 审批回执原卡核对，模拟器实测历史参数及已批准状态。旧版拦截与失败重试通过测试，真实新审批、过期待验|
 |F28|等待用户与恢复|跨端回执|原位回执、超时、取消、重复提交与消息版本已测。待多端同时处理与恢复执行验证|
-|F29|语音输入|录音和转写|默认中文、语言菜单、取消保留草稿和独立应用拒绝麦克风后继续输入已实测。中断保留转写和多段追加单测通过，真机收音、计时、识别和权限流程待验|
+|F29|语音输入|录音和转写|实测语言选择、取消保留草稿及独立应用拒绝麦克风后继续输入。临时应用用合成语音实测设备端中文转写、计时、停止、中断后采用或放弃、连续追加和手动编辑。真机收音、系统中断及完整权限流程待验|
 |F30|文本和附件草稿|附件发送与预览|系统文件选择、PNG 与配文同发、话题文件、下载原件和预览已实测。相册选图、取消、恢复和移除已实测。粘贴与拖入通过数据提供器测试。写消息前注入断网后重试复用图片和事务，下载原件一致。跨 App 手势、实际弱网待验|
 |F31|交付与审查卡|交付及审查|真实交付卡→文件预览→所属任务通过。报告选择、分级与修复文字契约通过，缺真实 review.report|
 |F32|助手提醒|助手提醒配置|平台和团队提醒读取、重新读取与历史定位通过。保存失败、版本冲突重读和权限拒绝契约通过，真实跨端保存冲突待验|
@@ -416,3 +416,12 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - platformDigest1.xcresult 的 testInboxAcrossTabs 通过，27.669 秒。助手和工作台各展示同一条平台提醒，我的团队未混入平台助手私聊，dev-team 详情头像与角色正常。打开提醒定位到 07:03 原消息，高亮后点击回到最新，侧滑返回，待处理入口和角标消失。旧用例原先超过 128 字符的标签定位问题此次已回归通过。未向 Agent 发送消息或调整提醒配置。
 - 再次独立登录，指定 AT_IOS_DIGEST_TIMESTAMP 固定到刚才记录的那条提醒。确认 m.fully_read 已覆盖该事件，提醒不在未读列表内，房间未读数为 0。之后重新安装并启动上一节同一份模拟器包，角标未再出现。此项证明同账号独立会话已读同步，仍需前台即时到达和其他平台联测。
 - 对照手机稿核查助手头像、两行摘要、待处理数字、工具折叠和返回位置。见 build/current/platform-final-inboxAssistants.png、platform-final-inboxTeams.png、platform-final-inboxTeamRooms.png、platform-final-inboxBoard.png、platform-final-digestTarget.png、platform-final-digestRead.png 及 avatars-digest-final.png。scripts/check.sh 复跑通过，182 项常规测试通过，15 项默认跳过，另行执行上述两次真实提醒契约检查。
+
+### F29、F49 输入栏与设备端转写
+
+- 对照原型第 289–290、452–464 行及 Dashboard 89eda67 的 docs/voice-input.md 和 voice-input.tsx。已授权且设备支持本地识别时，点击话筒即可录音，再点完成。录音、计时、取消、转写和失败反馈位于输入栏上方。完整结果追加到当前房间和话题的原稿，光标移至末尾，可编辑后手动发送。识别期间拦截发送、编辑历史消息和排队。中断保留的片段须明确选择采用，取消、离开或迟到的回调不能写入其他草稿。保持 ATCore 和服务端协议不变。
+- 临时模拟器应用单独获得语音识别权限，无麦克风权限描述，直接编译正式 SpeechInput、VoiceStatus 和 VoiceButton。用 Tingting 本机合成 7.15 秒中文，16 kHz 单声道。仅在 zh-CN 支持设备端识别时，每 100 ms 输入 1600 帧，设置 requiresOnDeviceRecognition = true。未使用麦克风、未上传音频、未发送消息，未更改正式 App 的语音或录音权限。实际识别出“客户支持团队”和“明天下午3:00召开会议”，断句和标点与原稿有差异。
+- 临时应用走查 speechBuffer3.xcresult 用时 23.991 秒。点击 44 pt 取消按钮下缘后仅有“原有草稿”。模拟中断后原稿保持不变，点击采用片段才写入，再次输入整段后显示追加 2 次，键盘输入 OK 后提示消失。见 build/current/voice-buffer-live.png、voice-buffer-final.png、voice-buffer-cancelled.png、voice-buffer-partial.png、voice-buffer-adopted.png、voice-buffer-appended.png、voice-buffer-edited.png。中断由测试应用显式触发，真机采音、耳机断开、来电、60 秒边界及真机权限恢复仍待验。
+- 初测最大的辅助字号下，录音提示和中断原因被截断。改为简短状态，保留读屏完整标签，中断原因与操作分行。深色最大辅助字号复测 speechBufferAX2.xcresult 通过，10.906 秒。完成按钮可提前结束，第二段中断后点取消，首段和原稿均保留。见 build/current/voice-large-recording.png、voice-large-stopped.png、voice-large-interrupted.png、voice-large-discarded.png。临时应用已卸载，合成音频与临时用例不随客户端交付。
+- 正式客户端在本机服务 127.0.0.1:18080 使用 L1 账号走查。首次面板取消按钮高度曾实测仅 42.25 pt。面板内采用 48 pt 热区后，voiceInline3.xcresult 的 testVoiceDraftCancellation 通过，22.586 秒。中英文切换、宽高至少 44 pt、下缘点击、保留 Draft 29、键盘避让及长按菜单均通过。未点击开始录音。见 build/current/voice-inline-voiceLanguage.png、voice-inline-voiceEnglish.png、voice-inline-voiceCancelled.png、voice-inline-voiceMenu.png。Xcode 结束后收集模拟器诊断时提示子进程找不到 simctl，测试结果与截图已成功导出。
+- Xcode 26.3、Swift 6.2.4、Simulator SDK 26.2，iPhone 17 Pro 模拟器 iOS 26.3.1。scripts/check.sh 通过，185 项常规测试通过，另 15 项按需跳过。新增原房间与话题仅一次追加、片段需确认、空终稿保护。arm64 和 x86_64 模拟器包签名及解压后程序比对通过，安装并启动见 build/current/avatars-voice-inline-final.png。AgentTeamsMobile-simulator.zip 的 SHA-256 为 3680e83c35ca084f1dc0f808b85bf0d32022ac5fdd6b6a4cac822b19a046cd63。未连接真机。

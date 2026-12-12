@@ -3,6 +3,47 @@ import Testing
 @testable import ATUI
 
 struct SpeechDraftTests {
+    @Test func autoAppendOnlyOnceToTheOriginalRoomAndThread() {
+        var speech = SpeechDraft(scope:"!team:s|$topic")
+        #expect(!speech.busy)
+        speech.phase = .requesting
+        #expect(speech.busy)
+        speech.phase = .recording
+        let id = speech.id
+        speech.receive(id:id,text:"会",final:false)
+        #expect(speech.takeTranscript(for:"!team:s|$topic",addingTo:"原文") == nil)
+        speech.phase = .transcribing
+        #expect(speech.busy)
+        speech.receive(id:id,text:"会议",final:true)
+        #expect(speech.takeTranscript(for:"!team:s|",addingTo:"原文") == nil)
+        #expect(speech.takeTranscript(for:"!other:s|$topic",addingTo:"原文") == nil)
+        #expect(speech.takeTranscript(for:"!team:s|$topic",addingTo:"原文") == "原文 会议")
+        #expect(!speech.busy && speech.id != id)
+        speech.receive(id:id,text:"过期",final:true)
+        #expect(speech.takeTranscript(for:"!team:s|$topic",addingTo:"原文 会议") == nil)
+    }
+
+    @Test func partialTextRequiresExplicitAcceptance() {
+        var speech = SpeechDraft(scope:"a")
+        speech.phase = .recording
+        speech.receive(id:speech.id,text:"前半段",final:false)
+        speech.interrupt()
+        #expect(speech.busy)
+        #expect(speech.takeTranscript(for:"a",addingTo:"draft") == nil)
+        #expect(speech.takeTranscript(for:"a",addingTo:"draft",usePartial:true) == "draft 前半段")
+        #expect(!speech.busy && speech.failure == nil)
+    }
+
+    @Test func emptyFinalDoesNotSilentlyPromoteEarlierPartial() {
+        var speech = SpeechDraft(scope:"a")
+        speech.phase = .transcribing
+        speech.receive(id:speech.id,text:"临时文字",final:false)
+        speech.receive(id:speech.id,text:"",final:true)
+        #expect(speech.failure != nil)
+        #expect(speech.takeTranscript(for:"a",addingTo:"原文") == nil)
+        #expect(speech.accepted == "临时文字")
+    }
+
     @Test func onlyRecognizedChineseIsSimplifiedAndUserEditsStayIntact() {
         var draft = SpeechDraft()
         draft.phase = .recording

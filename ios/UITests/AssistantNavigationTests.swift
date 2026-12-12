@@ -327,7 +327,10 @@ final class AssistantNavigationTests: XCTestCase {
         capture("voiceEnglish")
         chinese.tap()
         XCTAssertTrue(chinese.isSelected)
-        app.buttons["取消"].tap()
+        let cancel = app.buttons["取消"]
+        XCTAssertGreaterThanOrEqual(cancel.frame.width,43.99)
+        XCTAssertGreaterThanOrEqual(cancel.frame.height,43.99)
+        cancel.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.91)).tap()
         XCTAssertTrue(chinese.waitForNonExistence(timeout:5))
         XCTAssertEqual(composer.value as? String,"Draft 29")
         XCTAssertTrue(app.buttons["发送"].isEnabled)

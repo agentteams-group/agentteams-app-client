@@ -15,10 +15,12 @@ enum SpeechLanguage: String, CaseIterable {
 struct SpeechDraft {
     enum Phase { case ready, requesting, recording, transcribing, editing }
     let id = UUID()
+    var scope = ""
     var language: SpeechLanguage = .chinese
     var phase: Phase = .ready
     var text = ""
     var failure: String?
+    var busy: Bool { phase != .ready }
     var accepted: String? {
         let trimmed = text.trimmingCharacters(in:.whitespacesAndNewlines)
         return phase == .editing && !trimmed.isEmpty ? trimmed : nil
@@ -27,6 +29,12 @@ struct SpeechDraft {
     func appending(to original: String) -> String? {
         guard let accepted else { return nil }
         return original + (original.last?.isWhitespace == false ? " " : "") + accepted
+    }
+
+    mutating func takeTranscript(for key: String, addingTo original: String, usePartial: Bool = false) -> String? {
+        guard scope == key, failure == nil || usePartial, let result = appending(to:original) else { return nil }
+        self = SpeechDraft()
+        return result
     }
 
     mutating func interrupt() {
@@ -43,7 +51,7 @@ struct SpeechDraft {
         }
         guard final else { return }
         phase = .editing
-        if self.text.isEmpty { fail("未识别到文字，可以重试。") }
+        if value.isEmpty { fail(self.text.isEmpty ? "未识别到文字，可以重试。" : "未收到完整转写，已保留部分文字。") }
     }
 
     mutating func fail(_ reason: String) {
@@ -60,6 +68,7 @@ import AVFoundation
 @MainActor @Observable
 final class SpeechInput {
     var draft = SpeechDraft()
+    var presented = false
     var started: Date?
     private var engine: AVAudioEngine?
     private var recognizer: SFSpeechRecognizer?
@@ -77,9 +86,10 @@ final class SpeechInput {
         draft.fail("请在系统设置中允许" + permission + "。")
     }
 
-    func prepare(_ language: SpeechLanguage) {
+    func prepare(_ language: SpeechLanguage, scope: String) {
         guard draft.phase == .ready else { return }
-        draft = SpeechDraft(language:language)
+        draft = SpeechDraft(scope:scope,language:language)
+        recognizer = nil
         showSettings = false
         if AVAudioApplication.shared.recordPermission == .denied { denied("使用麦克风"); return }
         if SFSpeechRecognizer.authorizationStatus() == .denied { denied("语音识别"); return }
@@ -88,7 +98,7 @@ final class SpeechInput {
 
     func start(localOnly: Bool, prompt: UUID) async {
         guard draft.phase == .ready, draft.id == prompt, !Task.isCancelled else { return }
-        draft = SpeechDraft(language:draft.language)
+        draft = SpeechDraft(scope:draft.scope,language:draft.language)
         guard let recognizer else { draft.fail("当前语言不支持语音识别，请切换语言。"); return }
         draft.phase = .requesting
         let id = draft.id
@@ -113,31 +123,38 @@ final class SpeechInput {
             try audio.setActive(true)
             active = true
             let engine = AVAudioEngine()
-            self.engine = engine
             let input = engine.inputNode
             let format = input.outputFormat(forBus:0)
             guard format.sampleRate > 0, format.channelCount > 0 else { throw URLError(.resourceUnavailable) }
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.requiresOnDeviceRecognition = localOnly || recognizer.supportsOnDeviceRecognition
             request.shouldReportPartialResults = true
-            self.request = request
             input.installTap(onBus:0,bufferSize:1024,format:format) { buffer, _ in request.append(buffer) }
+            self.engine = engine
             try engine.start()
-            started = Date()
-            draft.phase = .recording
-            job = recognizer.recognitionTask(with:request) { [weak self] result, error in
-                let text = result?.bestTranscription.formattedString ?? ""
-                let final = result?.isFinal == true
-                let failed = error != nil
-                Task { @MainActor in
-                    guard let self, self.draft.id == id,
-                          self.draft.phase == .recording || self.draft.phase == .transcribing else { return }
-                    self.draft.receive(id:id,text:text,final:final)
-                    if failed && !final { self.draft.fail("转写中断，请检查识别结果或重试。") }
-                    if failed || final { self.release() }
-                }
-            }
+            recognize(request,using:recognizer)
         } catch { draft.fail("无法开始录音，请检查麦克风。"); release() }
+    }
+
+    func recognize(_ request: SFSpeechAudioBufferRecognitionRequest, using recognizer: SFSpeechRecognizer) {
+        self.request = request
+        self.recognizer = recognizer
+        let id = draft.id
+        started = Date()
+        presented = false
+        draft.phase = .recording
+        job = recognizer.recognitionTask(with:request) { [weak self] result, error in
+            let text = result?.bestTranscription.formattedString ?? ""
+            let final = result?.isFinal == true
+            let failed = error != nil
+            Task { @MainActor in
+                guard let self, self.draft.id == id,
+                      self.draft.phase == .recording || self.draft.phase == .transcribing else { return }
+                self.draft.receive(id:id,text:text,final:final)
+                if failed && !final { self.draft.fail("转写中断，请检查识别结果或重试。") }
+                if failed || final { self.release() }
+            }
+        }
     }
 
     // Finishing capture must leave recognition alive to deliver the final transcript.
@@ -148,13 +165,11 @@ final class SpeechInput {
     }
 
     private func endAudio() {
-        if let request {
-            engine?.stop()
-            engine?.inputNode.removeTap(onBus:0)
-            request.endAudio()
-            self.request = nil
-        }
+        engine?.stop()
+        engine?.inputNode.removeTap(onBus:0)
         engine = nil
+        request?.endAudio()
+        request = nil
         if active {
             try? AVAudioSession.sharedInstance().setActive(false,options:.notifyOthersOnDeactivation)
             active = false
@@ -173,7 +188,7 @@ final class SpeechInput {
         release()
     }
 
-    func reset() { draft = SpeechDraft(); release(); recognizer = nil; showSettings = false }
+    func reset() { draft = SpeechDraft(); release(); recognizer = nil; showSettings = false; presented = false }
 
     func timeout() {
         guard draft.phase == .transcribing else { return }
@@ -182,11 +197,86 @@ final class SpeechInput {
     }
 }
 
+struct VoiceStatus: View {
+    let voice: SpeechInput
+    let scope, original: String
+    let apply: (String) -> Void
+    @State private var appended: String?
+    @Environment(\.dynamicTypeSize) private var size
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:2) {
+            if !voice.presented && voice.draft.scope == scope && (voice.draft.busy || voice.draft.failure != nil) {
+                if size.isAccessibilitySize, let failure = voice.draft.failure {
+                    Text(failure).font(.meta).foregroundStyle(Color.waiting).fixedSize(horizontal:false,vertical:true)
+                }
+                HStack(spacing:6) {
+                    if !size.isAccessibilitySize, let failure = voice.draft.failure {
+                        Text(failure).foregroundStyle(Color.waiting)
+                    } else if let start = voice.started {
+                        if !size.isAccessibilitySize {
+                            Image(systemName:"waveform").foregroundStyle(Color.running)
+                        }
+                        Text(voice.local && !size.isAccessibilitySize ? "本地录音中" : "录音中")
+                            .accessibilityLabel(voice.local ? "本地录音中" : "录音中")
+                        Text(start,style:.timer).monospacedDigit()
+                    } else if voice.draft.phase == .transcribing {
+                        ProgressView("正在转写…").controlSize(.small)
+                    }
+                    Spacer(minLength:0)
+                    if voice.draft.failure != nil, voice.draft.accepted != nil {
+                        Button("采用片段") { append(usePartial:true) }.buttonStyle(ActionStyle(primary:false))
+                    }
+                    Button { voice.reset() } label: {
+                        Text(voice.draft.busy ? "取消" : "关闭")
+                            .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                    }.accessibilityLabel(voice.draft.busy ? "取消语音输入" : "关闭语音提示")
+                }
+                if !voice.draft.text.isEmpty {
+                    Text(voice.draft.text).lineLimit(size.isAccessibilitySize ? 1 : 2).truncationMode(.head).foregroundStyle(Color.muted)
+                }
+            } else if appended == original {
+                Text("语音已转写，可编辑后发送").foregroundStyle(Color.running).padding(.top,6)
+            }
+        }
+        .frame(maxWidth:.infinity,alignment:.leading).font(.copy)
+        .onChange(of:original) { _, text in if text != appended { appended = nil } }
+        .onChange(of:voice.draft.phase) { _, phase in
+            if phase == .editing && voice.draft.failure == nil { append(usePartial:false) }
+            if phase == .requesting || phase == .recording { appended = nil }
+        }
+        .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.interruptionNotification)) { note in
+            if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
+                voice.interrupt()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.routeChangeNotification)) { note in
+            if note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
+                voice.interrupt()
+            }
+        }
+        .task(id:voice.draft.phase) {
+            do {
+                switch voice.draft.phase {
+                case .recording: try await Task.sleep(for:.seconds(60)); voice.stop()
+                case .transcribing: try await Task.sleep(for:.seconds(15)); voice.timeout()
+                default: break
+                }
+            } catch {}
+        }
+    }
+
+    private func append(usePartial: Bool) {
+        guard let text = voice.draft.takeTranscript(for:scope,addingTo:original,usePartial:usePartial) else { return }
+        appended = text
+        apply(text)
+    }
+}
+
 struct VoiceButton: View {
     @AppStorage("speech.language") private var language = SpeechLanguage.chinese
-    @State private var voice = SpeechInput()
-    @State private var presented = false
-    @Binding var draft: String
+    @Bindable var voice: SpeechInput
+    let scope: String
     @Environment(\.scenePhase) private var scene
     @Environment(\.dynamicTypeSize) private var textSize
     @ScaledMetric(relativeTo:.caption) private var promptHeight: CGFloat = 192
@@ -207,18 +297,29 @@ struct VoiceButton: View {
     }
 
     var body: some View {
-        Button { voice.prepare(language); presented = true } label: {
-            Image(systemName:"mic").frame(width:44,height:44)
-        }.accessibilityLabel("语音输入")
+        let recording = voice.draft.phase == .recording
+        Button {
+            if recording { voice.stop(); return }
+            voice.prepare(language,scope:scope)
+            if voice.authorized && voice.local {
+                let prompt = voice.draft.id
+                Task { await voice.start(localOnly:true,prompt:prompt) }
+            } else { voice.presented = true }
+        } label: {
+            Image(systemName:recording ? "stop.circle.fill" : "mic").frame(width:44,height:44).contentShape(Rectangle())
+        }.accessibilityLabel(recording ? "完成录音" : "语音输入")
         .accessibilityValue(voice.authorized ? "已授权" : "未授权")
-        .accessibilityHint("长按选择识别语言")
-        .contextMenu { languages }
-        .sheet(isPresented:$presented,onDismiss:voice.reset) {
+        .accessibilityHint(recording ? "停止录音并转写" : "长按选择识别语言")
+        .disabled(voice.draft.busy && !recording)
+        .contextMenu { if !voice.draft.busy { languages } }
+        .sheet(isPresented:$voice.presented) {
             VStack(alignment:.leading,spacing:10) {
                 HStack {
                     Text("语音输入").font(.bar)
                     Spacer()
-                    Button("取消") { voice.reset(); presented = false }.frame(minWidth:44,minHeight:44)
+                    Button { voice.reset() } label: {
+                        Text("取消").frame(minWidth:48,minHeight:48).contentShape(Rectangle())
+                    }
                 }
                 if let failure = voice.draft.failure {
                     ErrorBanner(text:failure)
@@ -229,7 +330,7 @@ struct VoiceButton: View {
                         Link("前往设置",destination:url).buttonStyle(ActionStyle())
                     } else {
                         languages.pickerStyle(.segmented)
-                            .onChange(of:language) { _, selected in voice.prepare(selected) }
+                            .onChange(of:language) { _, selected in voice.prepare(selected,scope:scope) }
                         let local = voice.local
                         let prompt = voice.draft.id
                         Text(local ? "在设备上转写。首次录音需允许麦克风和语音识别。" : "当前语言无法在本机转写，系统识别可能会将音频发送至 Apple。")
@@ -240,57 +341,19 @@ struct VoiceButton: View {
                     }
                 case .requesting:
                     ProgressView("正在确认录音权限…")
-                case .recording, .transcribing:
-                    if let start = voice.started {
-                        HStack {
-                            Image(systemName:"waveform").foregroundStyle(Color.running)
-                            Text(voice.local ? "本地录音中" : "录音中")
-                            Text(start,style:.timer).monospacedDigit()
-                        }
-                    } else { ProgressView("正在转写…") }
-                    ScrollView { Text(voice.draft.text).frame(maxWidth:.infinity,alignment:.leading) }
-                    if voice.draft.phase == .recording {
-                        Button("完成录音") { voice.stop() }.buttonStyle(ActionStyle())
-                    }
-                case .editing:
-                    TextField("编辑转写结果",text:$voice.draft.text,axis:.vertical)
-                        .lineLimit(2...8).textFieldStyle(.roundedBorder)
-                    Button("加入草稿") {
-                        guard let text = voice.draft.appending(to:draft) else { return }
-                        draft = text
-                        presented = false
-                    }.disabled(voice.draft.accepted == nil).buttonStyle(ActionStyle())
+                default: EmptyView()
                 }
                 Spacer(minLength:0)
             }.font(.copy).padding(.horizontal,16).presentationDetents(heights)
             .presentationBackground(Color.surface)
-            .task { if voice.authorized && voice.local { await voice.start(localOnly:true,prompt:voice.draft.id) } }
-            .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.interruptionNotification)) { note in
-                if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
-                    voice.interrupt()
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.routeChangeNotification)) { note in
-                if note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
-                    voice.interrupt()
-                }
-            }
-            .task(id:voice.draft.phase) {
-                do {
-                    switch voice.draft.phase {
-                    case .recording: try await Task.sleep(for:.seconds(60)); voice.stop()
-                    case .transcribing: try await Task.sleep(for:.seconds(15)); voice.timeout()
-                    default: break
-                    }
-                } catch {}
-            }
+            .interactiveDismissDisabled(voice.draft.phase == .requesting)
         }
         .onDisappear { voice.reset() }
         .onChange(of:scene) { _, state in
-            if state == .active && presented && voice.showSettings {
-                voice.prepare(language)
+            if state == .active && voice.presented && voice.showSettings {
+                voice.prepare(language,scope:scope)
             } else if state == .background {
-                if voice.draft.phase == .requesting { voice.reset(); presented = false }
+                if voice.draft.phase == .requesting { voice.reset() }
                 else { voice.stop() }
             }
         }

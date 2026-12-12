@@ -6,6 +6,12 @@ struct ChatView: View {
     @Bindable var store: AppStore
     let destination: RoomDestination
     @FocusState private var composerFocused: Bool
+    #if os(iOS)
+    @State private var voice = SpeechInput()
+    private var voiceBusy: Bool { voice.draft.busy }
+    #else
+    private var voiceBusy: Bool { false }
+    #endif
     @State private var showQueue = false
     @State private var showMentions = false
     @State private var selection: Range<String.Index>?
@@ -397,7 +403,7 @@ struct ChatView: View {
             if message.sender == store.session?.userID && !store.readOnly.contains(destination.id) {
                 if message.content["msgtype"]?.string == "m.text", message.attachment == nil,
                    message.content["com.agentteams.answer"] == nil, message.content[TeamFile.contentKey] == nil,
-                   draft.attachment == nil, draft.references.isEmpty, !draft.busy, !sending {
+                   draft.attachment == nil, draft.references.isEmpty, !draft.busy, !voiceBusy, !sending {
                     Button("编辑") {
                         if let room { draft.beginEditing(message,in:room,user:message.sender) }
                     }
@@ -478,6 +484,13 @@ struct ChatView: View {
                     } else { composerFocused = false }
                 }
             }
+            #if os(iOS)
+            VoiceStatus(voice:voice,scope:key,original:draft.text) { text in
+                draft.text = text
+                if #available(iOS 18, *) { selection = text.endIndex..<text.endIndex }
+                composerFocused = true
+            }.id(key)
+            #endif
             if size.isAccessibilitySize {
                 messageField.padding(.horizontal,10).background(Color.canvas,in:RoundedRectangle(cornerRadius:13))
             }
@@ -494,15 +507,15 @@ struct ChatView: View {
                     .disabled(room?.canPostMessage(user:store.session?.userID ?? "") != true || draft.busy || sending)
                 if size.isAccessibilitySize { Spacer(minLength:0) } else { messageField }
                 #if os(iOS)
-                VoiceButton(draft: Binding(get: { draft.text }, set: { draft.text = $0 }))
-                    .id("voice/" + key).disabled(!ready || draft.busy || sending || draft.edit != nil)
+                VoiceButton(voice:voice,scope:key)
+                    .id("voice/" + key).disabled(!voiceBusy && (!ready || draft.busy || sending || draft.edit != nil))
                 #endif
                 let target = route
                 let retryQueue = draft.failedQueue
                 Button(sending ? "发送中" : retryQueue != nil ? "重试排队" : draft.failed ? "重试" : target == .message ? "发送" : "发送补充") {
                     Task { await send(target,queue:retryQueue) }
                 }.buttonStyle(ActionStyle())
-                    .disabled(!ready || changedTarget || draft.busy || sending || (draft.attachment == nil && draft.references.isEmpty && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                    .disabled(!ready || changedTarget || draft.busy || voiceBusy || sending || (draft.attachment == nil && draft.references.isEmpty && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             }.padding(.trailing, 6).background(Color.canvas, in: RoundedRectangle(cornerRadius: 13))
                 .padding(.vertical, 6)
         }.padding(.horizontal, 12).background(Color.surface)
@@ -547,7 +560,7 @@ struct ChatView: View {
                     Spacer()
                     if store.canQueue(run,room:destination.id) && !store.stopping(run, room: destination.id) {
                         Button("排队") { Task { await send(route,queue:run) } }.buttonStyle(ActionStyle(primary: false))
-                            .disabled((draft.attachment == nil && draft.references.isEmpty && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || draft.edit != nil || draft.failedRoute != nil || sending || draft.busy)
+                            .disabled((draft.attachment == nil && draft.references.isEmpty && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || draft.edit != nil || draft.failedRoute != nil || sending || draft.busy || voiceBusy)
                     }
                     if run.stop && !store.stopping(run, room: destination.id) {
                         Button("停止") {
@@ -602,7 +615,7 @@ struct ChatView: View {
     }
 
     private func send(_ target: SendRoute, queue: Execution? = nil) async {
-        guard let sessionID = store.session?.id, !draft.busy, !sending, !changedTarget, target == route else { return }
+        guard let sessionID = store.session?.id, !draft.busy, !voiceBusy, !sending, !changedTarget, target == route else { return }
         let outgoing = draft
         let originalKey = key
         var text = outgoing.text.trimmingCharacters(in: .whitespacesAndNewlines)
