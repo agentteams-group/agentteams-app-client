@@ -156,6 +156,50 @@ struct SessionTests {
         #expect(store.syncLimitedUntil == nil)
     }
 
+    @Test func reminderConflictRequiresFreshReadAndUsesSaveResponse() async throws {
+        let (store,_) = try setup()
+        let form = ReminderForm()
+        func update(_ save: Bool) async {
+            await form.update(store:store, destination:leader, save:save)
+        }
+        await update(false)
+        #expect(form.ready && form.enabled && form.minutes == "180")
+        form.minutes = "0.4"
+        await update(true)
+        #expect(form.ready && form.message?.contains("0.5") == true)
+        form.minutes = "1.5"
+        await update(true)
+        #expect(form.ready && form.minutes == "1.5" && form.message != nil)
+        form.minutes = "1"
+        await update(true)
+        #expect(!form.ready && form.message?.contains("重新读取") == true)
+        form.minutes = "2"
+        await update(true)
+        #expect(!form.ready)
+        await update(false)
+        form.minutes = "2"
+        await update(true)
+        #expect(form.ready && form.message == "已保存" && form.minutes == "2")
+        form.minutes = "0.5"
+        await update(true)
+        #expect(form.ready && form.minutes == "0.5")
+        form.minutes = ""
+        form.enabled = false
+        await update(true)
+        #expect(form.ready && !form.enabled && form.minutes == "0.5")
+    }
+
+    @Test func reminderRejectsChangedRoomRecipientOrPermission() async throws {
+        let (store,_) = try setup()
+        for team in ["moved","denied","recipient"] {
+            let form = ReminderForm()
+            var room = leader
+            room.team = team
+            await form.update(store:store,destination:room,save:false)
+            #expect(!form.ready && form.message != nil)
+        }
+    }
+
     @Test func failuresPointAtTheRightInput() async throws {
         let (store,vault) = try setup()
         await store.refresh()
@@ -176,6 +220,30 @@ private final class LoginProtocol: URLProtocol, @unchecked Sendable {
         let url = request.url!
         var status = 200, body = "{}"
         switch url.lastPathComponent {
+        case "context":
+            #expect(url.path == "/base/api/v1/assistant/context")
+            let room = url.query == "team=moved" ? "!other:s" : "!private:s"
+            let user = url.query == "team=recipient" ? "@alice:other" : "@alice:s"
+            var enabled = true, seconds = 10800, revision = "r1"
+            if url.query == "team=denied" { status = 403 }
+            if request.httpMethod == "PUT" {
+                #expect(url.query == "team=dev")
+                let stream = request.httpBodyStream ?? InputStream(data:request.httpBody ?? Data())
+                stream.open()
+                defer { stream.close() }
+                let json = try? JSONSerialization.jsonObject(with:stream) as? [String:Any]
+                seconds = json?["everySeconds"] as? Int ?? 0
+                enabled = json?["enabled"] as? Bool ?? true
+                #expect(json?.count == 4 && json?["owner"] as? String == "current")
+                #expect(json?["revision"] as? String == (seconds == 30 ? "r2" : "r1"))
+                switch seconds {
+                case 60: status = 409
+                case 90: status = 503
+                case 120, 30: revision = "r2"
+                default: Issue.record("Invalid reminder interval")
+                }
+            }
+            body = #"{"roomId":"\#(room)","recipient":"\#(user)","revision":"\#(revision)","owner":"current","context":{"enabled":\#(enabled),"everySeconds":\#(seconds)}}"#
         case "sync":
             status = 429
             body = #"{"errcode":"M_LIMIT_EXCEEDED","retry_after_ms":30000}"#

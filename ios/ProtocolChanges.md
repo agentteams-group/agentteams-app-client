@@ -144,3 +144,8 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 
 - 对照 Dashboard 89eda67 的 src/lib/matrix-api.ts 第 168–215 行、src/components/dashboard/sections/chat/hooks/useOutboundMessages.ts 第 202–211 行。tuwunel-agentteams 的 src/core/error/response.rs 将 LimitExceeded 映射为 429，src/service/delayed_events/tests.rs 覆盖 retry_after_ms。
 - ATCore 在 Matrix JSON 非成功响应中识别 HTTP 429 或 M_LIMIT_EXCEEDED。优先使用 retry_after_ms，其次为 Retry-After 秒数，向上取整，默认 30 秒，最多 300 秒。公开 request 和 sync 保留原签名和 APIError.http 错误类型。新增包内 syncUpdates 将等待时间传给 ATUI，无 UIKit 依赖、公共模型或请求体变化。仅增量及初始同步自动重试，发送失败由用户决定是否重试。
+
+## F32 提醒保存与冲突
+
+- Dashboard 89eda67 的 assistant-reminder-settings.tsx 第 24–76 行按 team 或 manager 区分 GET、PUT。Controller e5b4cc001 的 assistant_handler.go 第 88–182 行确认 PUT 直接返回新视图，校验 owner、revision、30 至 31536000 秒及当前路由。assistant_route.go 将 recipient 绑定到完整 Matrix ID。
+- iOS 仅修改 ATUI。继续使用 /api/v1/assistant/context，提交 owner、revision、enabled、everySeconds。检查 roomId 与响应中存在的 recipient，兼容未传 recipient 的旧响应。403、409 后清除可提交版本，不自动重放写入。没有 ATCore 或服务端协议变化。
