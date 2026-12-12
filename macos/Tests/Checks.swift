@@ -140,11 +140,19 @@ import ATCore
                     }
                     let portraits = [Portrait(kind:"human",name:me.name),Portrait(kind:"agent",name:"default")]
                         + workers.map { Portrait(kind:"agent",name:$0.text("name")) }
+                    let avatarStore = Workspace(restore:false)
+                    avatarStore.signed = signed
+                    avatarStore.profile = me
                     for portrait in portraits {
                         let bytes = try await Dashboard.avatar(portrait,session:signed.account,cookie:signed.cookie)
-                        guard Portrait.thumbnail(bytes) != nil else { throw APIError.invalidResponse }
+                        guard let image = Portrait.thumbnail(bytes) else { throw APIError.invalidResponse }
+                        if env["AT_TEST_AVATARS"] == "1" {
+                            let key = portrait.kind == "human" ? avatarStore.accountPortrait : portrait
+                            try await checkAvatarView(avatarStore,key:key,image:image)
+                            if key.useOwnProfile { try await checkAvatarView(avatarStore,key:key,image:image,size:24) }
+                        }
                     }
-                    print("PASS · \(portraits.count) authenticated Dashboard avatars decoded")
+                    print("PASS · \(portraits.count) authenticated Dashboard avatars decoded" + (env["AT_TEST_AVATARS"] == "1" ? " and rendered" : ""))
                 } catch {
                     await Dashboard.logout(signed)
                     throw error

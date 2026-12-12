@@ -14,7 +14,7 @@ import ATCore
     }
 
     func image(_ key: Portrait,login: LoginSession) async -> PortraitImage? {
-        #if SNAPSHOT
+        #if SAMPLE_AVATARS
         guard let dir = ProcessInfo.processInfo.environment["AT_SNAPSHOT_ASSETS"],
               let data = try? Data(contentsOf:URL(filePath:dir).appending(path:key.preset + ".png")) else { return nil }
         return Portrait.thumbnail(data)

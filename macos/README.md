@@ -14,7 +14,7 @@
 
 同址部署会探测 Dashboard 会话接口。服务可用时使用统一登录，保留 Matrix 会话和 Dashboard 的会话 Cookie。团队助手私聊要求已加入且是该团队的管理员。有完整 Matrix ID 时按完整 ID 判定，旧版记录缺少 ID 时按账号名判定。头像按完整 Matrix ID 匹配账号，使用 Dashboard 的账号头像、Matrix 媒体、Dashboard 默认图及首字逐级回退。账号栏和缺少房间头像信息的本人消息在 Dashboard 头像不可用时会查询本人的 Matrix 个人头像。头像仅在内存中缓存，退出清空。WebP 和 GIF 动图在窗口活跃时播放。启用系统「减少动态效果」后显示首帧。Matrix 缩略图返回 404 时，尝试读取同一媒体的原图，最多解码 4 MB。管道启动为临时登录，跳过钥匙串读写。
 
-- 设置 `AT_TEST_AVATARS=1` 与本机登录测试变量会验证 Dashboard 会话、账号一致性和图片解码。本机验证本人、平台助手与 8 个 Worker 共 10 张图片成功。截图测试可指定 `AT_SNAPSHOT_ASSETS` 指向 Dashboard 的 `public/avatars` 目录。
+- 设置 `AT_TEST_AVATARS=1` 与本机登录测试变量会验证 Dashboard 会话、账号一致性、图片解码及 SwiftUI 头像实际绘制。测试只在内存中对照原图和头像组件，覆盖聊天 34 点与本人账号栏 24 点。示例截图由单独的构建标记隔离，可指定 `AT_SNAPSHOT_ASSETS` 指向 Dashboard 的 `public/avatars` 目录。
 
 - `./build.sh test` 覆盖同一消息的流式更新、非原作者编辑、回执、运行控制、话题及部署路径前缀。
 - 团队文件采用 Dashboard 的共享目录。个人及团队的「聊天附件」「任务文件」保留服务端路径，预览与重新选入时去掉服务生成的 UUID 前缀。`AT_TEST_SHARED_FILES=1` 与本机登录测试变量只读对照现有的图片副本。`AT_TEST_PERSONAL_COPY=1` 另外用随机文件名写入一张测试 GIF，跨登录会话确认字节完全相同后将测试图移至个人回收站。

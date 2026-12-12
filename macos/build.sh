@@ -19,7 +19,7 @@ if [[ "${1:-}" == test ]]; then
   exec "$out/Checks"
 fi
 if [[ "${1:-}" == snapshot ]]; then
-  swiftc "${flags[@]}" -D SNAPSHOT Sources/Core/*.swift Sources/*.swift Tests/Snapshot.swift -o "$out/Snapshot"
+  swiftc "${flags[@]}" -D SNAPSHOT -D SAMPLE_AVATARS Sources/Core/*.swift Sources/*.swift Tests/Snapshot.swift -o "$out/Snapshot"
   exec "$out/Snapshot" "$out"
 fi
 mkdir -p "$app/Contents/MacOS"
