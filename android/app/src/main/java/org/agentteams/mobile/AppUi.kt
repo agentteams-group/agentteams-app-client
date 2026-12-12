@@ -179,7 +179,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                     -1 -> WorkbenchScreen(state, model)
                     0 -> AssistantsScreen(state, model)
                     1 -> TeamRoomsScreen(state, model)
-                    2 -> TaskBoardScreen(state, model)
+                    2 -> TaskBoardScreen(state, model::openTask)
                     3 -> Artifacts(state, model)
                     4 -> WorkspaceFilesScreen(model)
                 }

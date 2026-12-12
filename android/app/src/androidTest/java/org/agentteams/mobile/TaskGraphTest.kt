@@ -19,6 +19,7 @@ import org.agentteams.mobile.core.TaskStage
 import org.agentteams.mobile.core.traceChunks
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import org.agentteams.mobile.core.BoardTask
 import org.agentteams.mobile.core.TaskFile
 import org.junit.Rule
@@ -26,6 +27,33 @@ import org.junit.Test
 
 class TaskGraphTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun projectSelectionSurvivesSearchAndRestoreUntilTheProjectDisappears() {
+        val red = BoardTask("red/p/id", "id", "p", "red", "任务乙", "交付", "completed", "qa", "!a:s", null)
+        val blue = red.copy(id = "blue/p/id", teamId = "blue", title = "任务甲", roomId = "!b:s", runId = "run-blue-01234")
+        var state by mutableStateOf(AppState(tasks = listOf(red, blue), taskIndexComplete = true))
+        var opened = ""
+        val restore = StateRestorationTester(compose)
+        restore.setContent { AppTheme { TaskBoardScreen(state) { opened = it } } }
+        compose.onNodeWithText(blue.runId, substring = true).assertDoesNotExist()
+        compose.onNodeWithText("按项目").performClick()
+        compose.onNodeWithText("全部项目").performClick()
+        compose.onAllNodesWithText("red · 交付").onLast().performClick()
+        compose.onNodeWithText("任务甲").assertDoesNotExist()
+        compose.onNode(hasSetTextAction()).performTextInput("甲")
+        compose.onNodeWithText("无筛选结果").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performTextClearance()
+        restore.emulateSavedInstanceStateRestore()
+        compose.onNodeWithText("任务甲").assertDoesNotExist()
+        compose.onNodeWithText("任务乙").performClick()
+        compose.runOnIdle {
+            check(opened == red.id)
+            state = state.copy(tasks = listOf(blue), taskIndexComplete = false)
+        }
+        compose.onNodeWithText("任务甲").assertDoesNotExist()
+        compose.runOnIdle { state = state.copy(taskIndexComplete = true) }
+        compose.onNodeWithText("任务甲").assertIsDisplayed()
+    }
 
     @Test fun traceOutputCanReachTextAfter32kAndReturn() {
         val output = "a".repeat(33 * 1024) + "最后一行🌿"

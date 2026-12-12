@@ -171,8 +171,14 @@ class ApiClient {
     }
     suspend fun workers(s: AccountSession): List<Assistant> = json.decodeFromString<WorkerList>(controller(s, listOf("workers"))).workers
     suspend fun projects(s: AccountSession): List<Project> = json.decodeFromString<ProjectList>(controller(s, listOf("projects"))).projects
-    suspend fun workflow(s: AccountSession, project: Project): Workflow =
-        json.decodeFromString(controller(s, listOf("projects", project.project_id, "workflow"), project.scope + ("includeTasks" to "true")))
+    suspend fun workflow(s: AccountSession, project: Project): Workflow {
+        val workflow = json.decodeFromString<Workflow>(
+            controller(s, listOf("projects", project.project_id, "workflow"), project.scope + ("includeTasks" to "true")))
+        if (workflow.project_id != project.project_id || (workflow.team_id.isNotEmpty() && workflow.team_id != project.team_id)) {
+            throw IOException("任务所属团队或项目不匹配")
+        }
+        return if (workflow.team_id.isEmpty()) workflow.copy(team_id = project.team_id) else workflow
+    }
     suspend fun attention(s: AccountSession, project: Project): List<AttentionItem> =
         json.decodeFromString<AttentionResponse>(controller(s, listOf("projects", project.project_id, "attention"), project.scope)).items
     suspend fun sync(s: AccountSession, since: String?, catchUp: Boolean = false): SyncResponse {

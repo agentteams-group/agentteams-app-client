@@ -374,6 +374,23 @@ class ApiTest {
         assertEquals("@worker:s", content.obj("m.mentions")?.get("user_ids")?.jsonArray?.single()?.jsonPrimitive?.content)
     }
 
+    @Test fun workflowNeverMergesSameIdsFromDifferentTeams() = runBlocking {
+        val red = Project("same", "项目", "active", "red")
+        val blue = red.copy(team_id = "blue")
+        fun response(room: String, team: String = "", project: String = "same") =
+            """{"project_id":"$project","title":"项目","status":"active","team_id":"$team",
+                "nodes":[{"id":"t","name":"报告","status":"completed"}],
+                "tasks_detail":[{"task_id":"t","room_id":"!$room:s"}]}"""
+        enqueue(response("a"))
+        enqueue(response("b", "blue"))
+        val rows = listOf(red, blue).flatMap { api.workflow(session(), it).boardTasks }
+        assertEquals(mapOf("red/same/t" to "!a:s", "blue/same/t" to "!b:s"), rows.associate { it.id to it.roomId })
+        for (bad in listOf(response("a", "red"), response("b", "blue", "other"))) {
+            enqueue(bad)
+            assertFailsWith<java.io.IOException> { api.workflow(session(), blue) }
+        }
+    }
+
     @Test fun workflowCarriesTeamAndRawTaskDetails() = runBlocking {
         enqueue("""{"project_id":"same","title":"项目","status":"active","nodes":[],"tasks_detail":[]}""")
         api.workflow(session(), Project("same", "项目", "active", "team/a"))

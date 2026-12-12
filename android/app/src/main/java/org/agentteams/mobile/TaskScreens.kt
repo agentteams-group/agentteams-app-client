@@ -7,8 +7,10 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.*
@@ -20,6 +22,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -27,21 +30,36 @@ import kotlinx.coroutines.delay
 import java.time.Instant
 import org.agentteams.mobile.core.*
 
-@Composable fun TaskBoardScreen(state: AppState, model: AppViewModel) {
+@Composable fun TaskBoardScreen(state: AppState, openTask: (String) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     var mode by rememberSaveable { mutableIntStateOf(0) }
     var sort by rememberSaveable { mutableStateOf(false) }
     var collapsed by rememberSaveable { mutableStateOf(emptyList<String>()) }
     val archived = state.archivedRooms.map { it.room_id }.toSet()
-    val rows = remember(state.tasks, archived, query) { boardRows(state.tasks, archived, query) }
-    val sorted = sortedTasks(rows.keys.toList(), state, sort)
-    val groups = if (mode == 0) sorted.sortedBy { it.stage.ordinal }.groupBy { it.stage.label }
-        else sorted.groupBy { it.projectGroup }
+    var selected by rememberSaveable { mutableStateOf("") }
+    val all = remember(state.tasks, archived) { boardRows(state.tasks, archived, "") }
+    val rows = remember(all, query) { if (query.isBlank()) all else boardRows(state.tasks, archived, query) }
+    val sorted = sortedTasks(all.keys.toList(), state, sort)
+    val ordered = remember(sorted, sort, mode) {
+        if (mode == 1 && sort) sorted.sortedWith(compareBy({ it.projectTitle }, { it.teamId })) else sorted
+    }
+    val projects = remember(ordered) { ordered.associate { it.projectGroup to it.projectLabel } }
+    if (selected.isNotEmpty() && selected !in projects && !state.loading && state.taskIndexComplete &&
+        state.resourceErrors.none { it.startsWith("任务") }) {
+        LaunchedEffect(selected) { selected = "" }
+    }
+    val visible = ordered.filter { it in rows }
+    val groups = if (mode == 0) visible.sortedBy { it.stage.ordinal }.groupBy { it.stage.label }
+        else visible.filter { selected.isEmpty() || it.projectGroup == selected }.groupBy { it.projectGroup }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         OutlinedTextField(query, { query = it }, label = { Text("搜索任务、Run ID、负责人或项目") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         Row {
             Box(Modifier.weight(1f)) { Column { Tabs(listOf("按状态", "按项目"), mode) { mode = it } } }
             Action(if (sort) "按名称" else "最近活动") { sort = !sort }
+        }
+        if (mode == 1 && (projects.size > 1 || selected.isNotEmpty())) {
+            val label = if (selected.isEmpty()) "全部项目" else projects[selected] ?: "正在同步项目"
+            TaskFilter(label, listOf("" to "全部项目") + projects.toList()) { selected = it }
         }
         LazyColumn {
             if (groups.isEmpty()) item {
@@ -55,7 +73,7 @@ import org.agentteams.mobile.core.*
             groups.forEach { (key, items) ->
                 val sample = items.first()
                 val title = if (mode == 0) key else sample.projectLabel
-                item {
+                if (mode == 0 || selected.isEmpty()) item {
                     Row(Modifier.fillMaxWidth().semantics {
                         heading()
                         stateDescription = if (key in collapsed) "已收起" else "已展开"
@@ -65,15 +83,18 @@ import org.agentteams.mobile.core.*
                         Text(items.size.toString(), style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                if (key !in collapsed) items(items, key = { it.id }) { task ->
+                if ((mode == 1 && selected.isNotEmpty()) || key !in collapsed) items(items, key = { it.id }) { task ->
                     val children = rows[task].orEmpty()
                     val progress = if (children.isEmpty() || !state.taskIndexComplete) "" else " · ${children.count { it.stage == TaskStage.COMPLETED }}/${children.size}"
                     val owner = task.assignee.removePrefix("@").substringBefore(':')
-                    val identifier = task.runId.ifBlank { task.taskId }
                     val step = task.currentStep(children)
-                    val subtitle = step?.let { "$owner$progress · ${it.stage.label} · ${it.title}" } ?: "$owner$progress · $identifier"
+                    val subtitle = when {
+                        step != null -> "$owner$progress · ${step.stage.label} · ${step.title}"
+                        mode == 0 -> "$owner$progress · ${task.projectLabel}"
+                        else -> "$owner$progress"
+                    }
                     SummaryRow(task.title, subtitle, task.stage.label, account = state.taskAvatar(task)) {
-                        model.openTask(task.id)
+                        openTask(task.id)
                     }
                 }
             }
@@ -98,7 +119,12 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
 @Composable internal fun TaskFilter(label: String, choices: List<Pair<String, String>>, select: (String) -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Box {
-        TextButton(onClick = { menu = true }) { Text(label, maxLines = 1) }
+        TextButton(onClick = { menu = true }, modifier = Modifier.semantics {
+            stateDescription = if (menu) "已展开" else "已收起"
+        }) {
+            Icon(Icons.Default.ArrowDropDown, null, Modifier.size(18.dp))
+            Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             choices.forEach { (id, title) -> DropdownMenuItem(text = { Text(title) }, onClick = { select(id); menu = false }) }
         }
@@ -312,7 +338,14 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
             (meta?.spec ?: task.summary)?.takeIf(String::isNotBlank)?.let { SectionTitle("任务说明"); MarkdownText(it) }
             if (!needsAction && resultText != null) { SectionTitle("执行结果"); MarkdownText(resultText) }
             if (task.dependencies.isNotEmpty()) Text("前置依赖 · " + task.dependencies.joinToString())
-            Text("任务编号 · ${task.taskId}", style = MaterialTheme.typography.bodySmall)
+            SelectionContainer {
+                Column {
+                    Text("任务编号 · ${task.taskId}", style = MaterialTheme.typography.bodySmall)
+                    if (task.runId.isNotBlank() && task.runId != task.taskId) {
+                        Text("Run ID · ${task.runId}", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
             children.forEach { child ->
                 SummaryRow(child.title, child.assignee.removePrefix("@").substringBefore(':'), child.stage.label, account = state.taskAvatar(child)) {
                     model.openTask(child.id)
