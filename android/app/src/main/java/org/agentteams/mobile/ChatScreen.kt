@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -52,6 +53,33 @@ import org.agentteams.mobile.core.*
 import java.text.DateFormat
 import java.util.Date
 import java.util.UUID
+
+@Composable internal fun Modifier.historyAnchor(list: LazyListState, follow: Boolean): Modifier {
+    var height by remember(list) { mutableIntStateOf(0) }
+    return onSizeChanged { size ->
+        // A reversed timeline is anchored to the composer. Hold the top edge while reading history.
+        if (!follow && height > 0 && height != size.height && !list.isScrollInProgress) {
+            list.requestScrollToItem(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset + height - size.height)
+        }
+        height = size.height
+    }
+}
+
+@Composable internal fun HistoryJump(
+    messages: List<ChatMessage>, events: Map<String, MatrixEvent>, unread: Int,
+    modifier: Modifier = Modifier, onClick: () -> Unit,
+) {
+    // Matrix edits can update an earlier bubble without incrementing notification_count.
+    val latest = remember(messages, events) {
+        messages.maxOfOrNull { row ->
+            val time = row.editedAt ?: row.timestamp
+            // A collapsed tool row also represents later calls and results.
+            maxOf(time, row.sourceIds.maxOfOrNull { events[it]?.origin_server_ts ?: 0L } ?: 0L)
+        } ?: 0L
+    }
+    val baseline = rememberSaveable { latest }
+    TextButton(onClick, modifier) { Text(if (unread > 0 || latest > baseline) "↓ 新消息" else "↓ 回到底部") }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable fun ChatScreen(state: AppState, model: AppViewModel, destination: RoomDestination) {
@@ -335,7 +363,12 @@ import java.util.UUID
         else if (ready && room?.encrypted != true && !writable)
             Text("只读 · 当前账号无发言权限", Modifier.navigationBarsPadding().padding(12.dp))
         else if (room?.encrypted != true) Column(Modifier.navigationBarsPadding().padding(horizontal = 11.dp, vertical = 6.dp)) {
-            if (!atEnd) TextButton(onClick = { follow = true; scope.launch { list.scrollToItem(0) } }, modifier = Modifier.align(Alignment.End)) { Text(if ((room?.unread ?: 0) > 0) "↓ 新消息" else "↓ 回到底部") }
+            if (!atEnd) key(thread) {
+                HistoryJump(messages, room?.events.orEmpty(), room?.unread ?: 0, Modifier.align(Alignment.End)) {
+                    follow = true
+                    scope.launch { list.scrollToItem(0) }
+                }
+            }
             HorizontalDivider()
             if (reply != null || editing != null) Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(if (editing != null) "正在编辑" else "引用 · " + (timeline.find { it.id == reply }?.quotedBody ?: "原消息已撤回"),
@@ -480,9 +513,11 @@ import java.util.UUID
                             }
                             editing = null
                             reply = null
-                            follow = true
-                            // Apply the new anchor with the next layout as the IME and message list resize.
-                            list.requestScrollToItem(0)
+                            if (follow || (supplement == null && editId == null)) {
+                                follow = true
+                                // Apply the new anchor with the next layout as the IME and message list resize.
+                                list.requestScrollToItem(0)
+                            }
                         }
                     }
                 }
@@ -520,7 +555,7 @@ import java.util.UUID
                 }
             } else {
                 if (!ready && roomError == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-                LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                LazyColumn(Modifier.fillMaxSize().historyAnchor(list, follow), state = list, reverseLayout = true, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                     items(messages.asReversed(), key = { it.id }) { message ->
                         val hit = highlight?.takeIf(message::containsEvent)
                         val focusedCall = hit?.let { id -> timeline.firstOrNull { it.containsEvent(id) } }

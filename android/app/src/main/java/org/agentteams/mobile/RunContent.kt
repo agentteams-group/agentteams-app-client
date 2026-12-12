@@ -52,10 +52,11 @@ import org.agentteams.mobile.core.*
                 val execution = room?.let { state.execution(it, message.sender) }
                 execution?.status == "running" && execution.appliesTo(message)
             })
-        for ((index, block) in blocks.withIndex()) {
-            val type = block.text("type")
-            val data = block.obj("payload") ?: block
-            if (type == "thinking" || type == "tool_call") {
+        // Flush the final steps at the same Compose call site, even when a later edit appends text.
+        for (index in 0..blocks.size) {
+            val block = blocks.getOrNull(index)
+            val type = block?.text("type")
+            if (block != null && (type == "thinking" || type == "tool_call")) {
                 pending.add(block)
                 continue
             }
@@ -63,6 +64,8 @@ import org.agentteams.mobile.core.*
                 RunSteps(pending.toList(), active, runLabel.takeIf { index > lastStep }, focusedCall)
                 pending.clear()
             }
+            if (block == null) break
+            val data = block.obj("payload") ?: block
             when (type) {
                 "text" -> {
                     val text = data.text("text") ?: message.body
@@ -106,7 +109,6 @@ import org.agentteams.mobile.core.*
                 else -> Text(message.body)
             }
         }
-        if (pending.isNotEmpty()) RunSteps(pending, active, runLabel, focusedCall)
     }
 }
 

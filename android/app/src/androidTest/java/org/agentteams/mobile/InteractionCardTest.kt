@@ -1,10 +1,16 @@
 package org.agentteams.mobile
 
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.dp
+import androidx.test.platform.app.InstrumentationRegistry
 import org.agentteams.mobile.core.*
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
@@ -13,6 +19,75 @@ import org.junit.Test
 
 class InteractionCardTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun toolStaysExpandedWhenAnotherAgentRepliesAndTextFollowsTheCall() {
+        val model = AppViewModel(SessionVault(InstrumentationRegistry.getInstrumentation().targetContext))
+        val call = buildJsonObject {
+            put("type", "tool_call"); put("tool_name", "bash"); put("tool_call_id", "tool")
+            put("status", "succeeded")
+        }
+        val answer = buildJsonObject { put("type", "text"); put("text", "终稿") }
+        val finished = mutableStateOf(false)
+        val other = mutableStateOf(false)
+        compose.setContent {
+            val message = ChatMessage("root", "@a:s", 10, "输出", buildJsonObject {
+                putJsonObject("org.agentteams.run") {
+                    putJsonArray("blocks") { add(call); if (finished.value) add(answer) }
+                }
+            })
+            LazyColumn(reverseLayout = true) {
+                if (other.value) item(key = "other") { Text("另一位助手") }
+                item(key = message.id) {
+                    RunContent(message, AppState(), model, null, false, null, null, {}) {}
+                }
+            }
+        }
+        compose.onNode(hasStateDescription("已收起")).performClick()
+        compose.runOnIdle { other.value = true }
+        compose.onNode(hasStateDescription("已展开")).assertIsDisplayed()
+        compose.runOnIdle { finished.value = true }
+        compose.onNode(hasStateDescription("已展开")).assertIsDisplayed()
+    }
+
+    @Test fun historyStaysInPlaceWhenExecutionControlsDisappear() {
+        val running = mutableStateOf(true)
+        compose.setContent {
+            val list = rememberLazyListState(initialFirstVisibleItemIndex = 8)
+            val height = if (running.value) 200.dp else 248.dp
+            LazyColumn(Modifier.height(height).historyAnchor(list, follow = false), state = list, reverseLayout = true) {
+                items(20) { Text("消息 $it", Modifier.height(40.dp)) }
+            }
+        }
+        fun position() = compose.onNodeWithText("消息 10").fetchSemanticsNode().boundsInRoot.top
+        val initial = position()
+        compose.runOnIdle { running.value = false }
+        assertEquals(initial, position(), 1f)
+        compose.runOnIdle { running.value = true }
+        assertEquals(initial, position(), 1f)
+    }
+
+    @Test fun historyJumpTracksEditsWhenMatrixUnreadIsZero() {
+        val message = ChatMessage("root", "@a:s", 10, "首段", buildJsonObject {})
+        val later = message.copy(id = "other", sender = "@b:s", timestamp = 20, revisionId = "other")
+        val rows = mutableStateOf(listOf(message, later))
+        val away = mutableStateOf(true)
+        val unread = mutableIntStateOf(0)
+        compose.setContent {
+            if (away.value) HistoryJump(rows.value, emptyMap(), unread.intValue) { away.value = false }
+        }
+        compose.onNodeWithText("↓ 回到底部").assertIsDisplayed()
+        compose.runOnIdle { rows.value = listOf(message.copy(id = "old", revisionId = "old", timestamp = 5)) + rows.value }
+        compose.onNodeWithText("↓ 回到底部").assertIsDisplayed()
+        compose.runOnIdle {
+            rows.value = listOf(message.copy(body = "终稿", revisionId = "edit", editedAt = 30), later)
+        }
+        compose.onNodeWithText("↓ 新消息").assertIsDisplayed().performClick()
+        compose.onNodeWithText("↓ 新消息").assertDoesNotExist()
+        compose.runOnIdle { away.value = true }
+        compose.onNodeWithText("↓ 回到底部").assertIsDisplayed()
+        compose.runOnIdle { unread.intValue = 1 }
+        compose.onNodeWithText("↓ 新消息").assertIsDisplayed()
+    }
 
     @Test fun queueShowsOriginalTargetAndContextWhenAnotherAgentIsSelected() {
         val run = ChatExecution("run", "@dev:s", "running", group = true)
