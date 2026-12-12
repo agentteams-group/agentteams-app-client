@@ -8,7 +8,10 @@ private struct RunKey: Hashable {
 }
 
 extension MatrixEvent {
-    var isTimelineEvent: Bool { ["m.room.message","m.room.redaction","com.agentteams.group_control"].contains(type) }
+    var isTimelineEvent: Bool {
+        ["m.room.message","m.room.redaction","com.agentteams.group_control",
+         "com.agentteams.group_control_ack","com.agentteams.session_receipt"].contains(type)
+    }
     // A group supplement has its own Matrix event type. Preserve the original event
     // for control checks, but also let the message renderer display the supplement.
     var displayEvent: MatrixEvent? {
@@ -44,14 +47,19 @@ struct RoomFeed {
     private(set) var process: [String:[Object]] = [:]
     private(set) var owner: [String:String] = [:]
     private(set) var receipt: String?
+    private(set) var latestID: [String:String] = [:]
+    private(set) var evidence: [String:[MatrixEvent]] = [:]
     private(set) var lastActivity: Double = 0
     private(set) var missing: Set<String> = []
 
     init(_ room: ChatRoom,agents: Set<String>) {
         let hidden = Set(room.events.values.filter { $0.type == "m.room.redaction" }
             .compactMap { $0.redacts ?? $0.content["redacts"]?.string })
-        let ordered = room.events.values.filter { !hidden.contains($0.event_id ?? "") }
-            .compactMap(\.displayEvent).sorted(by:MatrixEvent.earlier)
+        let events = room.events.values.filter { !hidden.contains($0.event_id ?? "") }
+        for event in events {
+            if let target = event.readTarget { evidence[target,default:[]].append(event) }
+        }
+        let ordered = events.compactMap(\.displayEvent).sorted(by:MatrixEvent.earlier)
         var edits: [String:[MatrixEvent]] = [:]
         var stopTimes: [String:[String:Double]] = [:]
         var stopEvents: [String:String] = [:]
@@ -84,6 +92,7 @@ struct RoomFeed {
             }
             let edit = edits[id]?.last { $0.timestamp <= (cutoff ?? .infinity) }
             let effective = edit ?? event
+            latestID[id] = effective.event_id
             if latest.map({ MatrixEvent.earlier($0,effective) }) ?? true { latest = effective }
             if event.content["com.agentteams.execution"] != nil {
                 guard stopEvents[id] != nil else { continue }

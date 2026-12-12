@@ -214,12 +214,9 @@ struct Timeline: View {
                     if item.content["org.agentteams.assistant_reminder"] != nil { Label("主动提醒",systemImage:"bell") }
                     if item.content["m.mentions"]?.object?["user_ids"]?.strings.contains(store.user) == true { Text("@你") }
                     if mine {
-                        let read = store.receipts[room.id]?.contains { user,id in
-                            user != store.user && room.members[user] != nil && (room.events[id]?.timestamp ?? 0) >= item.timestamp
-                        } == true
-                        Text(read ? "已读" : "已发送").font(.caption).foregroundStyle(.secondary)
+                        ReadStatus(store:store,room:room,feed:feed,item:item)
+                        Text("你")
                     }
-                    if mine { Text("你") }
                 }.font(.system(size:13))
                 if let ref = item.reply {
                     Button("↪ " + (all.first { $0.id == ref }?.body ?? "原消息暂不可用")) {

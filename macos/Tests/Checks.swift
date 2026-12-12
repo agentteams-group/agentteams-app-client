@@ -40,7 +40,7 @@ import ATCore
         state.apply(packet.sync)
         let notice = state.rooms["!r:s"]!.messages[0]
         precondition(notice.mentionedTask == "T-1" && notice.blocks.count == 1 && notice.blocks[0].text("status") == "succeeded")
-        precondition(packet.receipts["!r:s"]?["@other:s"] == "$b")
+        precondition(packet.receipts["!r:s"]?[ReaderKey(user:"@other:s",thread:nil)]?.event == "$b")
         precondition(Execution.active(room, user: "@me:s", agents: []).isEmpty)
         room.members["@other:s"] = "他人"
         precondition(Execution.active(room, user: "@me:s", agents: ["@bot:s"]).isEmpty)
@@ -65,6 +65,7 @@ import ATCore
         let env = ProcessInfo.processInfo.environment
         try await checkWorkspace()
         try checkFeed()
+        try checkReads()
         let task = WorkItemRecord(["task_id":.string("a"),"team_id":.string("x"),"status":.string("submitted")])
         let other = WorkItemRecord(["task_id":.string("a"),"team_id":.string("y")])
         precondition(task.stage == "待验收" && task.id != other.id && !task.related(other))
@@ -100,7 +101,8 @@ import ATCore
                 }
                 await Dashboard.logout(signed)
             }
-            let initial = try await api.macSync(s, since:nil).sync
+            let batch = try await api.macSync(s, since:nil)
+            let initial = batch.sync
             var state = MatrixState()
             state.apply(initial)
             let teams = try await api.list(s, "teams")
@@ -116,6 +118,24 @@ import ATCore
             client.managers = assistants
             client.workers = workers
             client.apply(initial)
+            client.receipts = batch.receipts
+            client.markers = batch.markers
+            if try await api.me(s).permissionLevel >= 3 { client.humans = try await api.list(s,"humans") }
+            var messagesWithAudience = 0, readers = 0, relations = 0
+            for (id,feed) in client.feeds {
+                guard var room = client.matrix.rooms[id] else { continue }
+                for item in feed.messages where item.sender == s.userID && room.events[item.id]?.content["com.agentteams.read_audience"] != nil {
+                    messagesWithAudience += 1
+                    let events = try await api.sessionReceipts(s,room:id,target:feed.latestID[item.id] ?? item.id)
+                    relations += events.count
+                    room.ingest(events)
+                    let list = RoomFeed(room,agents:agents).readers(item,in:room,positions:batch.receipts[id] ?? [:],
+                                                                  agents:agents,humans:client.humanIDs)
+                    precondition(Set(list.map(\.id)).count == list.count && !list.contains { $0.id == s.userID })
+                    readers += list.count
+                }
+            }
+            print("PASS · \(batch.markers.count) room markers, \(messagesWithAudience) audience snapshots, \(relations) session receipts, \(readers) reader entries")
             let isolatedEdits = client.feeds.filter { !$0.value.missing.isEmpty }
             for id in isolatedEdits.keys { await client.loadState(id) }
             let unrecovered = client.feeds.values.reduce(0) { $0 + $1.missing.count }

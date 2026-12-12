@@ -6,10 +6,14 @@ typealias Object = [String: JSONValue]
 
 struct MacSync: Decodable {
     let sync: SyncResponse
-    var receipts: [String:[String:String]] = [:]
+    var receipts: [String:ReadPositions] = [:]
+    var markers: [String:String] = [:]
     private struct Envelope: Decodable {
         struct Rooms: Decodable {
-            struct Joined: Decodable { let ephemeral: EventBatch? }
+            struct Joined: Decodable {
+                let ephemeral: EventBatch?
+                let account_data: EventBatch?
+            }
             let join: [String:Joined]?
         }
         let rooms: Rooms?
@@ -18,12 +22,18 @@ struct MacSync: Decodable {
         sync = try SyncResponse(from:decoder)
         let extra = try Envelope(from:decoder)
         for (id,room) in extra.rooms?.join ?? [:] {
+            for event in room.account_data?.events ?? [] where event.type == "m.fully_read" {
+                if let marker = event.content["event_id"]?.string { markers[id] = marker }
+            }
             for event in room.ephemeral?.events ?? [] where event.type == "m.receipt" {
                 for (key,value) in event.content {
                     guard let readers = value.object?["m.read"]?.object else { continue }
                     for (reader,meta) in readers {
-                        let thread = meta.object?.text("thread_id") ?? ""
-                        if thread.isEmpty || thread == "main" { receipts[id,default:[:]][reader] = key }
+                        let scope = ReaderKey(user:reader,thread:meta.object?["thread_id"]?.string)
+                        let ts: Double
+                        if case .number(let value) = meta.object?["ts"] { ts = value } else { ts = 0 }
+                        let position = ReadPosition(event:key,ts:ts)
+                        receipts[id,default:[:]].merge([scope:position],uniquingKeysWith:ReadPosition.latest)
                     }
                 }
             }

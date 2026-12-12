@@ -47,7 +47,9 @@ struct QueuedDraft: Identifiable {
     var matrix = MatrixState()
     var feeds: [String:RoomFeed] = [:]
     private var gapCursors: [String:String] = [:]
-    var receipts: [String:[String:String]] = [:]
+    var receipts: [String:ReadPositions] = [:]
+    var markers: [String:String] = [:]
+    var humans: [Object] = []
     var inviters: [String:String] = [:]
     var managers: [Object] = []
     var workers: [Object] = []
@@ -97,6 +99,7 @@ struct QueuedDraft: Identifiable {
     }
 
     var user: String { session?.userID ?? "" }
+    var humanIDs: Set<String> { Set(humans.compactMap { $0["matrixUserID"]?.string }).union([user]) }
     var agentIDs: Set<String> { Set((managers + workers).compactMap { $0["matrixUserID"]?.string }) }
     var selected: String? {
         get { selections[section] }
@@ -170,7 +173,7 @@ struct QueuedDraft: Identifiable {
         portraits.clear()
         matrix = MatrixState()
         feeds = [:]; gapCursors = [:]
-        receipts = [:]; inviters = [:]
+        receipts = [:]; markers = [:]; inviters = [:]; humans = []
         profile = nil
         selections = [:]; drafts = [:]; managers = []; workers = []; teams = []; tasks = []
         submitted = []; hydrated = []; hydrating = []; sending = []
@@ -212,8 +215,9 @@ struct QueuedDraft: Identifiable {
                 let sync = packet.sync
                 guard !Task.isCancelled, s.id == session?.id else { break }
                 apply(sync)
+                markers.merge(packet.markers) { _,new in new }
                 for (id,readers) in packet.receipts {
-                    receipts[id,default:[:]].merge(readers) { _,new in new }
+                    receipts[id,default:[:]].merge(readers,uniquingKeysWith:ReadPosition.latest)
                 }
                 for (id,invite) in sync.rooms?.invite ?? [:] {
                     inviters[id] = invite.invite_state?.events?.first { $0.state_key == user && $0.type == "m.room.member" }?.sender
@@ -222,7 +226,7 @@ struct QueuedDraft: Identifiable {
                 for id in sync.rooms?.leave?.keys.map({$0}) ?? [] {
                     drafts[id] = nil; hydrated.remove(id)
                     queues[id] = nil; stopping[id] = nil; failed[id] = nil
-                    receipts[id] = nil; inviters[id] = nil
+                    receipts[id] = nil; markers[id] = nil; inviters[id] = nil
                     questionDrafts = questionDrafts.filter { !$0.key.hasPrefix("question/" + id + "/") }
                     selections = selections.filter { $0.value != id }
                 }
@@ -265,6 +269,11 @@ struct QueuedDraft: Identifiable {
             if (error as? APIError)?.isUnauthorized == true { await logout(expired:true); return }
             failures.append(error.localizedDescription)
         }
+        if (profile?.permissionLevel ?? 0) >= 3 {
+            let directory = try? await api.list(s,"humans")
+            guard s.id == session?.id else { return }
+            humans = directory ?? []
+        } else { humans = [] }
         let oldAgents = agentIDs
         for (key,path) in [("managers",\Workspace.managers),("teams",\Workspace.teams),
                            ("workers",\Workspace.workers),("tasks",\Workspace.tasks)] {
@@ -352,6 +361,7 @@ struct QueuedDraft: Identifiable {
         do {
             try await api.markRead(s,room:id,event:event)
             guard session?.id == s.id,feeds[id]?.receipt == event else { return }
+            markers[id] = event
             matrix.rooms[id]?.unread = 0; matrix.rooms[id]?.highlights = 0
         } catch { /* Preserve unread state until a successful receipt. */ }
     }
@@ -423,8 +433,10 @@ struct QueuedDraft: Identifiable {
             let target = stop ? nil : (draft.target.isEmpty ? nil : draft.target)
             if !stop && draft.edit == nil && hydrated.contains(id) {
                 let agents = agentIDs
+                let people = humanIDs
                 let audience = room.members.map { id,name in
-                    JSONValue.object(["user_id":.string(id),"display_name":.string(name),"kind":.string(agents.contains(id) ? "agent" : "member")])
+                    JSONValue.object(["user_id":.string(id),"display_name":.string(name),
+                                      "kind":.string(agents.contains(id) ? "agent" : people.contains(id) ? "human" : "member")])
                 }
                 extra["com.agentteams.read_audience"] = .object(["version":.number(1),"members":.array(audience)])
             }
