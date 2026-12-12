@@ -194,3 +194,10 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 - AgentTeams ea92bf80d 的 agentteams-controller/internal/server/human_files_handler.go 第 400–418 行对无匹配团队或路径权限的请求可返回 404，部分操作显式返回 403。第 802–814 行通过 ServeContent 处理 Range、206、416 和 Content-Range。Dashboard 96881f2 的 src/lib/human-files-api.ts 第 155–161 行将 404 显示为不存在或不可见，第 339、499–501 行提供续传。团队文件的 src/app/api/agentteams/collaboration-files/route.ts 第 36、95–122 行也使用 404 隐藏受限团队和敏感对象。
 - ATCore 的 APIClient.localFile 发起完整 GET，未发送 Range。仅 HTTP 200 进入原件临时目录，206 片段和 204 无内容响应按原有 APIError.http 返回，避免将片段当成原件分享或保存。重试重新下载整个文件，未实现断点续传。源文件可以是零字节，判断依据是 HTTP 状态而非文件大小。无新增请求参数、公开类型、UIKit 依赖或服务端改动。Matrix 仍然只在 404 时回退旧媒体路径。
 - iOS 将 403 与 404 区分，403 可返回上一页，404 不推断对象是否存在。团队文件 401 提示重新验证 Dashboard。读取操作验证成功后重试，写入需要再次选择团队并确认，避免重复共享。
+
+## F37 节点事件及 Trace 范围
+
+- 核对 AgentTeams ea92bf80d 的 agentteams-controller/internal/server/http.go 第 383、588 行，task_tracing.go 第 255–308、311–369、404–435、470–531 行。独立主任务和项目内的 main 任务使用 GET /api/v1/tasks/{id}/traces。项目工作流中的非主任务使用 GET /api/v1/projects/{project}/tasks/{task}/traces。两者携带已有团队参数，不跨项目或团队重试。任务、团队、项目和步骤所属 Trace 在展示前检查。
+- Controller 对查询后端设置 90 秒超时。Dashboard 89eda67 的 src/app/api/agentteams/traces/tasks/[taskId]/route.ts 也采用 90000 ms。包内 APIClient.taskTraces 为该次查询单独使用 90 秒请求、95 秒资源上限，保留拒绝重定向策略，完成后关闭该会话。其他请求仍为 45 秒和 60 秒。observability_config.go 第 327–344 行表明配置记录缺失时返回 configure observability using the Controller API，由 writeTaskTraces 映射到 503。
+- task_meta_commit.go 第 292–315 行按任务和团队读取元信息。新增包内 taskMetadata 和 nodeHistory，校验返回的任务、团队、项目和节点 main_task_id，兼容旧版缺省字段。节点 ID 去重后最多并发 4 个请求。Dashboard 的 task-event-timeline.tsx 并发读取节点，404 不计为网络错误。iOS 在事件页提示未读到记录的节点数，不据此推断未授权或文件不存在，只重新查询尚无结果的节点。
+- Dashboard 的 src/lib/task-tracing.ts 与 tracing-types.ts 对同一 Trace 内的 observation 去重，仅 GENERATION 计入模型用量，usageDetails 分字段优先于 usage，total 优先于输入输出合计。iOS 保留真实 0 与部分上报的区别，工具调用不累加 Token。Controller 标记的 HTTP 失败、嵌套元数据、内容截断均在详情中区分。以上改动不增加公开模型，不更改服务器，ATCore 仅用 Foundation。

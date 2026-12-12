@@ -72,3 +72,35 @@ public struct TaskEvent: Identifiable, Sendable {
         return result
     }
 }
+
+extension APIClient {
+    package func taskMetadata(_ s: AccountSession, task: BoardTask, node: String? = nil) async throws -> [String:JSONValue] {
+        let fields = try await detail([String:JSONValue].self,s,task:task,part:"meta",node:node)
+        func matches(_ key: String, _ expected: String?) -> Bool {
+            guard let value = fields[key]?.string, !value.isEmpty else { return true }
+            return value == expected
+        }
+        guard matches("task_id",node ?? task.taskID), matches("team_id",task.teamID),
+              matches("project_id",task.projectID), node == nil || matches("main_task_id",task.taskID)
+        else { throw APIError.invalidResponse }
+        return fields
+    }
+
+    // Keep independent node failures out of the successful history, so only missing nodes need retrying.
+    package func nodeHistory(_ s: AccountSession, task: BoardTask, ids: [String]) async -> [String:[String:JSONValue]] {
+        await withTaskGroup(of:(String,[String:JSONValue]?).self) { group in
+            var result = [String:[String:JSONValue]]()
+            var pending = Set(ids).makeIterator()
+            func enqueue() {
+                guard !Task.isCancelled, let id = pending.next() else { return }
+                group.addTask { (id,try? await self.taskMetadata(s,task:task,node:id)) }
+            }
+            for _ in 0..<4 { enqueue() }
+            for await (id, fields) in group {
+                result[id] = fields
+                enqueue()
+            }
+            return result
+        }
+    }
+}

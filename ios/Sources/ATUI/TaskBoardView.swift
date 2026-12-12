@@ -130,6 +130,7 @@ struct Status: View {
 }
 
 struct TaskDetailView: View {
+    @Environment(\.dynamicTypeSize) private var size
     var store: AppStore
     let task: BoardTask
     @State private var tab = 0
@@ -147,6 +148,7 @@ struct TaskDetailView: View {
     @State private var trace: TaskTraceReport?
     @State private var traceError: String?
     @State private var tracing = false
+    @State private var traceRequest = 0
     @State private var loading = true
     private var revision: [String] {
         let records = store.taskIndex.filter { task.belongsToSameProject(as:$0) && $0.main_task_id == task.taskID }
@@ -155,16 +157,23 @@ struct TaskDetailView: View {
     private var nodes: [TaskNode] { snapshot?.nodes ?? [] }
     private var record: TaskRecord? { store.taskIndex.first { task.belongsToSameProject(as:$0) && $0.task_id == task.taskID } }
 
+    private var title: some View {
+        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:4)) : AnyLayout(HStackLayout())
+        return layout {
+            Text(snapshot?.title ?? task.title).font(.bar).lineLimit(size.isAccessibilitySize ? nil : 2)
+                .accessibilityAddTraits(.isHeader)
+            if !size.isAccessibilitySize { Spacer() }
+            Status(value:snapshot?.status ?? task.status)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(snapshot?.title ?? task.title).font(.bar).lineLimit(2)
-                Spacer()
-                Status(value: snapshot?.status ?? task.status)
-            }.padding(.horizontal, 14).padding(.top, 6)
+            if !size.isAccessibilitySize { title.padding(.horizontal,14).padding(.top,6) }
             Tabs(labels: ["概要","拓扑","事件"], selected: $tab).padding(.horizontal, 14)
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    if size.isAccessibilitySize { title }
                     if loading { ProgressView() }
                     if !failures.isEmpty {
                         ForEach(failures, id: \.self) { ErrorBanner(text: $0) }
@@ -179,6 +188,7 @@ struct TaskDetailView: View {
             }.id(tab).refreshable { refresh += 1 }
         }.background(Color.surface).detailBar("任务详情")
         .task(id:revision) { await load() }
+        .task(id:traceRequest) { if traceRequest != 0 { await loadTrace() } }
         .onChange(of:selected?.taskId) { _, id in if let id { focusedNode = id } }
         .sheet(item: $selected) { node in
             NodePage(store: store, task: task, node: node, nodes: nodes)
@@ -196,7 +206,10 @@ struct TaskDetailView: View {
                 }
             }
             Text(task.taskID).font(.meta.monospaced()).textSelection(.enabled)
-            LabeledContent("负责人", value: snapshot?.assignedTo ?? task.assignee)
+            if size.isAccessibilitySize {
+                Text("负责人").font(.meta).foregroundStyle(Color.muted)
+                Text(snapshot?.assignedTo ?? task.assignee)
+            } else { LabeledContent("负责人", value:snapshot?.assignedTo ?? task.assignee) }
             if !task.projectID.isEmpty { LabeledContent("所属项目", value: task.projectTitle) }
             else if let team = task.teamID, !team.isEmpty { LabeledContent("所属团队",value:team) }
             if let dependencies = record?.depends_on, !dependencies.isEmpty {
@@ -330,7 +343,7 @@ struct TaskDetailView: View {
 
     @ViewBuilder private var events: some View {
         Button(tracing ? "正在读取…" : traceError == nil ? "查看 Trace" : "重试 Trace") {
-            Task { await loadTrace() }
+            traceRequest += 1
         }.buttonStyle(ActionStyle(primary: false)).disabled(tracing)
         if let traceError { ErrorBanner(text: traceError) }
         if let trace { TaskTracePanel(report:trace) }
@@ -345,9 +358,15 @@ struct TaskDetailView: View {
         tracing = true; traceError = nil; trace = nil
         defer { tracing = false }
         do {
-            let data = try await store.api.detail(JSONValue.self, s, task: task, part: "traces")
-            guard s.id == store.session?.id else { return }
-            trace = try TaskTraceReport(data,taskID:task.taskID,teamID:task.teamID)
+            let main = (meta["task_kind"]?.string ?? record?.task_kind) == "main"
+            let data = try await store.api.taskTraces(s,task:task,main:main)
+            guard !Task.isCancelled, s.id == store.session?.id else { return }
+            trace = try TaskTraceReport(data,taskID:task.taskID,teamID:task.teamID,projectID:task.projectID)
+        } catch where Task.isCancelled || s.id != store.session?.id { return }
+        catch APIError.http(403, _) {
+            traceError = "当前账号无权查看此任务的 Trace。"
+        } catch APIError.http(404, _) {
+            traceError = "未找到此任务的 Trace 或当前账号不可见。"
         } catch APIError.http(503, let detail) {
             traceError = detail == "configure observability using the Controller API"
                 ? "Trace 暂不可用（503）· 请管理员在 Controller 配置可观测性。"
@@ -362,7 +381,7 @@ struct TaskDetailView: View {
         do { snapshot = try await store.api.detail(TaskSnapshot.self, s, task: task).task }
         catch { if !Task.isCancelled { failures.append("概要 · " + error.localizedDescription) } }
         guard !Task.isCancelled else { return }
-        do { meta = try await store.api.detail([String: JSONValue].self, s, task: task, part: "meta") }
+        do { meta = try await store.api.taskMetadata(s,task:task) }
         catch { if !Task.isCancelled { failures.append("事件 · " + error.localizedDescription) } }
         guard !Task.isCancelled else { return }
         var artifacts = snapshot?.artifacts ?? []
@@ -458,7 +477,7 @@ private struct NodeDetails: View {
             } catch { if !Task.isCancelled { failure = error.localizedDescription } }
             guard !Task.isCancelled, s.id == store.session?.id else { return }
             do {
-                let meta = try await store.api.detail([String:JSONValue].self,s,task:task,part:"meta",node:node.taskId)
+                let meta = try await store.api.taskMetadata(s,task:task,node:node.taskId)
                 guard !Task.isCancelled, s.id == store.session?.id else { return }
                 summary = meta["summary"]?.string
             } catch { if !Task.isCancelled { summaryError = connectionMessage(error) } }

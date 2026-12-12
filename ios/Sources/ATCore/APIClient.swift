@@ -94,6 +94,20 @@ public final class APIClient: @unchecked Sendable {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
+    package func taskTraces(_ s: AccountSession, task: BoardTask, main: Bool) async throws -> JSONValue {
+        let project = main || task.projectID.isEmpty ? [] : ["projects",task.projectID]
+        let path = ["api","v1"] + project + ["tasks",task.taskID,"traces"]
+        let team = task.teamID ?? ""
+        // Controller may spend up to 90 seconds querying Langfuse. Keep other requests on their normal timeout.
+        let config = transport.configuration
+        config.timeoutIntervalForRequest = 90
+        config.timeoutIntervalForResource = 95
+        let session = URLSession(configuration:config,delegate:NoRedirect(),delegateQueue:nil)
+        defer { session.finishTasksAndInvalidate() }
+        return try await APIClient(transport:session).request(JSONValue.self,server:s.controller,path:path,
+            token:s.accessToken,query:team.isEmpty ? [:] : ["team":team])
+    }
+
     public func login(matrix: ServerAddress, controller: ServerAddress, username: String, password: String) async throws -> AccountSession {
         do { return try await loginHuman(matrix:matrix,controller:controller,username:username,password:password) }
         catch let failure as ControllerLoginError { throw failure.cause }

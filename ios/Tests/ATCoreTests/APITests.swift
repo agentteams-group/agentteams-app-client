@@ -83,6 +83,44 @@ struct APITests {
         #expect(uri == "mxc://host/a")
     }
 
+    @Test func traceRoutesMatchProjectAndMainTaskScopes() async throws {
+        let task = BoardTask(id:"blue/p/build",taskID:"build",projectID:"p",teamID:"blue",title:"Build",
+                             projectTitle:"P",status:"completed",assignee:"",roomID:nil,summary:nil)
+        let api = client { request in
+            #expect(request.httpMethod == "GET")
+            #expect(request.url?.query == "team=blue")
+            #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
+            if request.url?.path == "/prefix/api/v1/projects/p/tasks/build/traces" { return (200,#"{"route":"project"}"#) }
+            #expect(request.url?.path == "/prefix/api/v1/tasks/build/traces")
+            return (200,#"{"route":"main"}"#)
+        }
+        let main = try await api.taskTraces(session(),task:task,main:true)
+        let project = try await api.taskTraces(session(),task:task,main:false)
+        #expect(main.object?["route"] == .string("main"))
+        #expect(project.object?["route"] == .string("project"))
+    }
+
+    @Test func nodeHistoryExcludesMissingAndMismatchedResponsesAndKeepsLaterNodes() async throws {
+        let task = BoardTask(id:"blue/p/root",taskID:"root",projectID:"p",teamID:"blue",title:"Test",
+                             projectTitle:"P",status:"completed",assignee:"",roomID:nil,summary:nil)
+        let api = client { request in
+            #expect(request.url?.query == "team=blue")
+            let id = try #require(request.url?.deletingLastPathComponent().lastPathComponent)
+            switch id {
+            case "missing": return (404,"{}")
+            case "other": return (200,#"{"main_task_id":"unrelated"}"#)
+            case "team": return (200,#"{"team_id":"green"}"#)
+            case "project": return (200,#"{"project_id":"p2"}"#)
+            case "wrong": return (200,#"{"task_id":"different"}"#)
+            case "late": return (200,#"{"task_id":"late","team_id":"blue","project_id":"p","main_task_id":"root"}"#)
+            default: return (200,#"{"history":[]}"#)
+            }
+        }
+        let ids = ["missing","other","team","legacy","project","wrong","late","late"]
+        let result = try await api.nodeHistory(session(),task:task,ids:ids)
+        #expect(Set(result.keys) == ["legacy","late"])
+    }
+
     @Test func traceRespectsControllerPrefixTeamAndServiceFailure() async throws {
         let task = BoardTask(id:"blue//main",taskID:"main",projectID:"",teamID:"blue",title:"Test",
                              projectTitle:"",status:"completed",assignee:"",roomID:nil,summary:nil)
@@ -93,7 +131,7 @@ struct APITests {
             return (503,#"{"message":"configure observability using the Controller API"}"#)
         }
         do {
-            _ = try await api.detail(JSONValue.self,session(),task:task,part:"traces")
+            _ = try await api.taskTraces(session(),task:task,main:true)
             Issue.record("Failed Trace query was treated as an empty result")
         } catch APIError.http(503,let detail) {
             #expect(detail == "configure observability using the Controller API")

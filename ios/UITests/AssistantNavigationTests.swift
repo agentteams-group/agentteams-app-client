@@ -331,6 +331,53 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testTaskEventsWithUnavailableTrace() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_EVENT_COUNT"] != nil,
+                          "Requires a multi-node task on a Controller without observability configured.")
+        continueAfterFailure = false
+        let title = try XCTUnwrap(env["AT_IOS_EVENT_TASK"])
+        let count = try XCTUnwrap(env["AT_IOS_EVENT_COUNT"])
+        let app = XCUIApplication()
+        if let size = env["AT_IOS_AX_SIZE"] {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName",size]
+        }
+        app.launch()
+        XCTAssertTrue(app.buttons["工作台"].waitForExistence(timeout:12))
+        app.buttons["工作台"].tap()
+        let task = app.buttons.matching(NSPredicate(format:"label CONTAINS %@",title)).firstMatch
+        XCTAssertTrue(task.waitForExistence(timeout:10))
+        task.tap()
+        let tab = app.buttons["事件"]
+        XCTAssertTrue(tab.waitForExistence(timeout:8))
+        tab.tap()
+        let events = app.staticTexts["任务事件 · " + count]
+        XCTAssertTrue(events.waitForExistence(timeout:15))
+        XCTAssertFalse(app.buttons["重试节点事件"].exists)
+        capture("timeline")
+        let failure = app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "配置可观测性")).firstMatch
+        for label in ["查看 Trace","重试 Trace"] {
+            let button = app.buttons[label]
+            XCTAssertTrue(button.wait(for:\.isHittable,toEqual:true,timeout:6))
+            XCTAssertGreaterThanOrEqual(button.frame.height + 0.001,44)
+            button.tap()
+            XCTAssertTrue(failure.waitForExistence(timeout:10))
+            XCTAssertTrue(app.buttons["重试 Trace"].waitForExistence(timeout:5))
+            XCTAssertTrue(events.exists)
+        }
+        capture("traceRetry")
+        let node = app.buttons.matching(identifier:"event.node").firstMatch
+        for _ in 0..<3 where !node.isHittable { app.swipeUp(velocity:.slow) }
+        XCTAssertTrue(node.wait(for:\.isHittable,toEqual:true,timeout:5))
+        capture("eventLink")
+        node.tap()
+        XCTAssertTrue(app.staticTexts["节点详情"].waitForExistence(timeout:6))
+        capture("eventNode")
+        app.buttons["完成"].tap()
+        XCTAssertTrue(events.waitForExistence(timeout:6))
+    }
+
+    @MainActor
     func testPinchTaskGraph() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_GRAPH_TASK"] != nil,

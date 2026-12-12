@@ -15,6 +15,29 @@ struct TaskTraceTests {
         #expect(throws:APIError.self) { try TaskTraceReport(.object([:]),taskID:"root",teamID:nil) }
     }
 
+    @Test func projectScopeAndTraceDetailsKeepPartialUsageAndFailureEvidence() throws {
+        let data = try JSONDecoder().decode(JSONValue.self,from:Data(#"""
+        {"team_id":"dev","project_id":"p","task_id":"root","retrieval_complete":true,
+         "traces":[{"trace":{"id":"t","userId":"","metadata":{"attributes":{"agentteams.worker.name":"developer"}}},
+          "observations":[
+           {"id":"a","type":"GENERATION","usageDetails":{"input":5},"usage":{"output":3}},
+           {"id":"a","type":"GENERATION","usageDetails":{"total":300}},
+           {"id":"b","type":"TOOL","usageDetails":{"total":999},"endTime":2000,
+            "metadata":{"attributes":{"http.response.status_code":"503"}}},
+           {"id":"c","type":"GENERATION","usage":{"output":4}},
+           {"id":"d","type":"GENERATION","usageDetails":{"total":0}}]}]}
+        """#.utf8))
+        #expect(throws:APIError.self) { try TaskTraceReport(data,taskID:"root",teamID:"dev",projectID:"q") }
+        let report = try TaskTraceReport(data,taskID:"root",teamID:"dev",projectID:"p")
+        let entry = try #require(report.entries.first)
+        #expect(entry.agent == "developer")
+        #expect(entry.steps.map(\.tokens) == [8,nil,4,0])
+        #expect(entry.steps[1].status == "失败")
+        #expect(entry.steps[1].detail == "HTTP 503")
+        #expect(report.tokens == 12)
+        #expect(!report.usageComplete)
+    }
+
     @Test func rejectsObservationFromAnotherTrace() throws {
         let data = try JSONDecoder().decode(JSONValue.self,from:Data(#"""
         {"task_id":"root","traces":[{"trace":{"id":"a"},"observations":[{"id":"1","traceId":"b"}]}]}

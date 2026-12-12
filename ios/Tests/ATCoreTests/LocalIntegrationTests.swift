@@ -441,3 +441,42 @@ func localArtifactCatalog() async throws {
     }
     try await api.logout(session)
 }
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["AT_IOS_EVENT_TASK"] != nil))
+func localTaskEventHistory() async throws {
+    let env = ProcessInfo.processInfo.environment
+    let title = try #require(env["AT_IOS_EVENT_TASK"])
+    let address = try ServerAddress("http://127.0.0.1:18080")
+    let api = APIClient()
+    let session = try await api.login(matrix:address,controller:address,username:#require(env["AT_IOS_USER"]),
+                                      password:#require(env["AT_IOS_PASSWORD"]))
+    do {
+        let records = try await api.tasks(session).tasks ?? []
+        let matches = TaskRecord.merge(records,workflow:[]).filter { $0.title.contains(title) }
+        try #require(matches.count == 1)
+        let task = try #require(matches.first)
+        let snapshot = try await api.detail(TaskSnapshot.self,session,task:task).task
+        let ids = try #require(snapshot.nodes?.map(\.taskId))
+        try #require(!ids.isEmpty)
+        let root = try await api.taskMetadata(session,task:task)
+        let start = ContinuousClock.now
+        let history = await api.nodeHistory(session,task:task,ids:ids)
+        print("Node histories \(history.count)/\(ids.count), elapsed \(start.duration(to:.now))")
+        #expect(Set(history.keys) == Set(ids))
+        let timeline = TaskEvent.timeline(root:root,nodes:history)
+        var expected = TaskEvent.timeline(root:root,nodes:[:]).count
+        for id in ids {
+            let single = try await api.detail([String:JSONValue].self,session,task:task,part:"meta",node:id)
+            #expect(history[id] == single)
+            expected += TaskEvent.timeline(root:single,nodes:[:]).count
+        }
+        #expect(timeline.count == expected)
+        #expect(Set(timeline.map(\.id)).count == expected)
+        #expect(zip(timeline,timeline.dropFirst()).allSatisfy { $0.date >= $1.date })
+        print("Events \(timeline.count), verified against individual requests")
+    } catch {
+        try? await api.logout(session)
+        throw error
+    }
+    try await api.logout(session)
+}
