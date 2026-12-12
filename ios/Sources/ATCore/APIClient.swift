@@ -135,8 +135,11 @@ public final class APIClient: @unchecked Sendable {
         return id
     }
     public func groupControl(_ s: AccountSession, room: String, transactionID: String, content: [String: JSONValue]) async throws {
-        let result = try await matrix([String: JSONValue].self, s, ["rooms", room, "send", "com.agentteams.group_control", transactionID],
-                                      method: "PUT", body: content)
+        var payload = content
+        let id = payload.removeValue(forKey: "transaction_id")?.string ?? transactionID.replacingOccurrences(of: "-", with: "").lowercased()
+        if payload["msgtype"] == nil { payload["msgtype"] = .string("m.text") }
+        let result = try await matrix([String: JSONValue].self, s, ["rooms", room, "send", "com.agentteams.group_control", "agentteams_group_" + id],
+                                      method: "PUT", body: payload)
         guard result["event_id"]?.string != nil else { throw APIError.invalidResponse }
     }
 

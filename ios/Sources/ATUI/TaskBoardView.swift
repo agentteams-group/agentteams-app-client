@@ -2,18 +2,14 @@ import SwiftUI
 import ATCore
 
 struct TaskBoardView: View {
-    var store: AppStore
-    @State private var search = ""
+    @Bindable var store: AppStore
     @State private var archives = false
-    @State private var byProject = false
-    @State private var reversed = false
-    @State private var project = ""
     private func scope(_ task: BoardTask) -> String { (task.teamID ?? "") + "/" + task.projectID }
     private var filtered: [BoardTask] {
         store.tasks.filter { task in
-            !store.readOnly.contains(task.roomID ?? "") && (!byProject || project.isEmpty || scope(task) == project) &&
-            (search.isEmpty || [task.title,task.taskID,task.projectID,task.projectTitle,task.assignee,task.teamID ?? ""]
-                .contains { $0.localizedCaseInsensitiveContains(search) })
+            !store.readOnly.contains(task.roomID ?? "") && (!store.byProject || store.project.isEmpty || scope(task) == store.project) &&
+            (store.boardSearch.isEmpty || [task.title,task.taskID,task.projectID,task.projectTitle,task.assignee,task.teamID ?? ""]
+                .contains { $0.localizedCaseInsensitiveContains(store.boardSearch) })
         }
     }
 
@@ -21,15 +17,15 @@ struct TaskBoardView: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
-                TextField("搜索任务、Run ID、项目、负责人", text: $search).textFieldStyle(.plain)
+                TextField("搜索任务、Run ID、项目、负责人", text: $store.boardSearch).textFieldStyle(.plain)
                 Menu {
-                    Button("按状态") { byProject = false }
-                    Button("全部项目") { byProject = true; project = "" }
+                    Button("按状态") { store.byProject = false }
+                    Button("全部项目") { store.byProject = true; store.project = "" }
                     ForEach(Set(store.tasks.map(scope)).sorted(), id: \.self) { key in
-                        Button(key) { byProject = true; project = key }
+                        Button(key) { store.byProject = true; store.project = key }
                     }
-                    Button("反转顺序") { reversed.toggle() }
-                } label: { Label(byProject ? "项目" : "状态", systemImage: "line.3.horizontal.decrease").frame(minHeight: 44) }
+                    Button("反转顺序") { store.reversed.toggle() }
+                } label: { Label(store.byProject ? "项目" : "状态", systemImage: "line.3.horizontal.decrease").frame(minHeight: 44) }
                 Button { archives = true } label: {
                     Image(systemName: "archivebox").frame(width: 44,height: 44)
                 }.accessibilityLabel("已归档任务房间")
@@ -41,13 +37,13 @@ struct TaskBoardView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     let rows = filtered
-                    let groups = byProject ? Set(rows.map(scope)).sorted() : TaskStage.allCases.map(\.rawValue)
+                    let groups = store.byProject ? Set(rows.map(scope)).sorted() : TaskStage.allCases.map(\.rawValue)
                     if rows.isEmpty { Text(store.loading ? "加载中…" : "暂无匹配任务").foregroundStyle(Color.muted).padding() }
                     ForEach(groups, id: \.self) { key in
-                        let items = rows.filter { (byProject ? scope($0) : $0.stage.rawValue) == key }
+                        let items = rows.filter { (store.byProject ? scope($0) : $0.stage.rawValue) == key }
                         if !items.isEmpty {
                             Text("\(key)   \(items.count)").font(.bar).padding(.top, 5)
-                            ForEach(reversed ? Array(items.reversed()) : items) { task in
+                            ForEach(store.reversed ? Array(items.reversed()) : items) { task in
                                 Button { store.path.append(.task(task.id)) } label: {
                                     VStack(alignment: .leading, spacing: 6) {
                                         HStack(alignment: .top) {

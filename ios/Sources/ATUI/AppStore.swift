@@ -23,6 +23,11 @@ public final class AppStore {
     var teams: [Team] = []
     var path: [Route] = []
     var workspace = 0
+    var fileFolder: [String] = []
+    var boardSearch = ""
+    var project = ""
+    var byProject = false
+    var reversed = false
     var drafts: [String: Draft] = [:]
     private var expiredSession: (userID: String, matrix: ServerAddress, controller: ServerAddress)?
     private var restorePath: [Route] = []
@@ -139,6 +144,7 @@ public final class AppStore {
     }
 
     private func reset() {
+        fileFolder = []; boardSearch = ""; project = ""; byProject = false; reversed = false
         avatarImages.removeAllObjects()
         session = nil
         profile = nil
@@ -406,7 +412,8 @@ public final class AppStore {
     }
 
     func send(room: String, text: String, target: String?, transactionID: String, extra: [String: JSONValue] = [:]) async -> Bool {
-        guard let s = session, !sending, !readOnly.contains(room), matrix.rooms[room]?.encrypted == false else { return false }
+        guard let s = session, !sending, !readOnly.contains(room), let current = matrix.rooms[room], !current.encrypted else { return false }
+        if let target, current.members[target] == nil { error = "提及的成员已不在房间。"; return false }
         sending = true
         defer { sending = false }
         let body = target.map { "@\($0.dropFirst().split(separator: ":").first.map(String.init) ?? $0) \(text)" } ?? text

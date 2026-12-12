@@ -40,6 +40,21 @@ public struct Artifact: Decodable, Sendable {
 }
 
 public struct ArtifactList: Decodable, Sendable { public let files: [Artifact]? }
+public struct FilePage: Decodable, Sendable {
+    public struct Item: Decodable, Sendable {
+        public let path: String
+        public let size: Int64?
+        public func file(owner: String) -> WorkspaceFile? {
+            let parts = path.components(separatedBy: "/")
+            guard parts.count > 1, parts.first == "files", parts.allSatisfy(WorkspaceFile.safeName),
+                  let name = parts.last else { return nil }
+            return WorkspaceFile(name: name, source: .personal(owner: owner, folder: Array(parts.dropFirst().dropLast())), size: size)
+        }
+    }
+    public let entries: [Item]
+    public let nextKey: String?
+}
+
 public struct Directory: Decodable, Sendable {
     public struct Entry: Decodable, Sendable, Identifiable {
         public let name, type: String

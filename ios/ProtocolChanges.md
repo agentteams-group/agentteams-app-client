@@ -25,3 +25,8 @@ ATCore 只使用 Foundation。保留旧的公开方法、模型和项目工作�
 - 依据 AgentTeams task_cancel.go、task_room_archive.go、auth/authorizer.go 及 Dashboard agentteams-projects-api.ts、matrix-api.ts、workflow-config.ts。取消按主任务 /api/v1/tasks/{id}/cancel 或项目 /api/v1/projects/{id}/tasks/{taskId}/cancel 发送 reason 和团队查询参数。projection 为 pending 时继续等服务端刷新，不报告工具已经停止。
 - GET /api/v1/task-rooms/archived，GET /api/v1/task-rooms/{roomId}/archive 返回 is_task_room、archived、can_archive、can_delete。变更前重新读取，POST 同一房间的 archive、unarchive、delete。仅允许已归档且服务端允许的房间出现删除；删除涉及消息和关联任务文件。未向现有房间提交变更。
 - 增加可选 Profile.accessibleTeams 和只读状态。Matrix limited 同步不跨空档拼接，保留验证本批编辑所需的原消息。Dashboard assistant-control.ts 的 assistant_digest 必须核对两个完整 ID 才隐藏。未修改其他客户端及公共协议定义。
+
+## 发送与文件检索复核
+
+- Dashboard src/app/api/matrix/rooms/[roomId]/send/route.ts 第 46–51、84 行确认群聊 transaction_id 仅用于 Matrix 路径中的 agentteams_group_ 前缀事务，事件体使用 version、action、targets、msgtype、body 等。已加请求级断言。ChatRoom.tsx 第 544–550 行确认 Leader 会话未自行选择提及且没有引用时显式提及目标。
+- 个人文件名／路径检索使用 human_files_handler.go 的 recursive=1 和 cursor，返回 nextKey。仅接受 files/ 下的相对路径，拒绝越级。排序使用主任务元数据 completed_at 或 created_at；/tasks/{id}/files 未返回单个产物独立时间。

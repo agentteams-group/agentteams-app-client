@@ -37,6 +37,19 @@ struct APITests {
         #expect(reply["projection"]?.string == "pending")
     }
 
+    @Test func groupTransactionBelongsInURLNotEventContent() async throws {
+        let api = client { request in
+            #expect(request.url?.path.hasSuffix("/send/com.agentteams.group_control/agentteams_group_aabb") == true)
+            let body = try JSONDecoder().decode([String:JSONValue].self, from: request.bodyData)
+            #expect(body["transaction_id"] == nil)
+            #expect(body["msgtype"] == .string("m.text"))
+            #expect(body["action"] == .string("steer"))
+            return (200, #"{"event_id":"$g"}"#)
+        }
+        try await api.groupControl(session(), room:"!r:s", transactionID:"AA-BB",
+                                   content:["transaction_id":.string("aabb"),"action":.string("steer"),"body":.string("继续")])
+    }
+
     @Test func imageWithCaptionAndProtectedDownload() async throws {
         let api = client { request in
             if request.httpMethod == "GET" {

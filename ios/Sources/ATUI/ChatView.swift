@@ -25,6 +25,10 @@ struct ChatView: View {
         if let user = draft.mention { return runs.first { $0.agent == user } }
         return runs.count == 1 && (runs.first?.group == false || store.tasks.contains { $0.roomID == destination.id }) ? runs.first : nil
     }
+    private var supplement: Bool {
+        guard let run = selectedRun, run.steer, draft.edit == nil else { return false }
+        return (draft.attachment == nil || run.media) && !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/")
+    }
     private var key: String { destination.id + "|" + (thread ?? "") }
     private var draft: Draft {
         get { store.drafts[key] ?? Draft() }
@@ -280,7 +284,7 @@ struct ChatView: View {
                 #if os(iOS)
                 VoiceButton(draft: Binding(get: { draft.text }, set: { draft.text = $0 }))
                 #endif
-                Button(draft.failed ? "重试" : store.sending ? "发送中" : selectedRun?.steer == true && draft.edit == nil ? "补充" : "发送") {
+                Button(draft.failed ? "重试" : store.sending ? "发送中" : supplement ? "补充" : "发送") {
                     Task { await send() }
                 }.buttonStyle(ActionStyle())
                     .disabled(!ready || uploading || store.sending || (draft.attachment == nil && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
@@ -324,7 +328,7 @@ struct ChatView: View {
                             Button(item.failed ? "重试" : "提前发送") {
                                 Task {
                                     let ok: Bool
-                                    if let run = runs.first(where: { $0.agent == item.agent && $0.steer }) {
+                                    if let run = runs.first(where: { $0.agent == item.agent && $0.steer && (item.extra["url"] == nil || $0.media) }) {
                                         ok = await store.control(run, room: destination.id, stop: false, text: item.text,
                                                                  transaction: item.id, extra: item.extra)
                                     } else {
@@ -348,6 +352,7 @@ struct ChatView: View {
         var text = outgoing.text.trimmingCharacters(in: .whitespacesAndNewlines)
         var extra: [String: JSONValue] = [:]
         let execution = selectedRun
+        let mention = outgoing.mention ?? (destination.team != nil && outgoing.reply == nil ? destination.target : nil)
         if var file = outgoing.attachment, let session = store.session {
             guard outgoing.edit == nil else { roomError = "编辑消息时请先移除附件。"; return }
             uploading = true
@@ -356,12 +361,13 @@ struct ChatView: View {
                 if file.mxc == nil {
                     file.mxc = try await store.api.upload(session, name: file.name, data: file.data, mime: file.mime)
                 }
-                guard session.id == store.session?.id, store.drafts[originalKey]?.transaction == outgoing.transaction,
-                      execution == selectedRun else { return }
+                guard session.id == store.session?.id, store.drafts[originalKey]?.transaction == outgoing.transaction else { return }
                 store.drafts[originalKey]?.attachment = file
+                guard execution == selectedRun else { store.error = "执行目标已变化，请确认后重新发送。"; return }
                 extra = file.content
                 if text.isEmpty { text = file.name }
             } catch {
+                guard session.id == store.session?.id, store.drafts[originalKey]?.transaction == outgoing.transaction else { return }
                 store.error = error.localizedDescription
                 store.drafts[originalKey]?.failed = true
                 return
@@ -379,12 +385,12 @@ struct ChatView: View {
         let success: Bool
         if queue, let run = selectedRun {
             store.queues[destination.id, default: []].append(QueuedMessage(id: outgoing.transaction, agent: run.agent, run: run.run,
-                text: text, mention: outgoing.mention, extra: extra))
+                text: text, mention: mention, extra: extra))
             success = true
-        } else if let run = execution, run.steer, (outgoing.attachment == nil || run.media), outgoing.edit == nil, !text.hasPrefix("/") {
+        } else if let run = execution, supplement {
             success = await store.control(run, room: destination.id, stop: false, text: text, transaction: outgoing.transaction, extra: extra)
         } else {
-            success = await store.send(room: destination.id, text: text, target: outgoing.edit == nil ? outgoing.mention : nil,
+            success = await store.send(room: destination.id, text: text, target: outgoing.edit == nil ? mention : nil,
                                        transactionID: outgoing.transaction, extra: extra)
         }
         guard store.drafts[originalKey]?.transaction == outgoing.transaction else { return }
