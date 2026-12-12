@@ -429,6 +429,16 @@ class ApiTest {
         assertEquals("blue", request.queryParameter("team"))
     }
 
+    @Test fun projectTraceIncludesRelatedTasksButExecutionUsesMainTrace() = runBlocking {
+        val task = BoardTask("blue/p/step", "step", "p", "blue", "验证", "项目", "completed", "a", null, null)
+        enqueue("""{"traces":[],"gaps":["no_trace_for_task:step"],"retrieval_complete":true}""")
+        assertEquals("no_trace_for_task:step", api.taskTraces(session(), task).gaps.single())
+        assertEquals("/controller/api/v1/projects/p/tasks/step/traces?team=blue&includeRelated=true", server.takeRequest().path)
+        enqueue("""{"traces":[],"retrieval_complete":true}""")
+        api.taskTraces(session(), task.copy(kind = "execution", mainTaskId = "root"))
+        assertEquals("/controller/api/v1/tasks/root/traces?team=blue", server.takeRequest().path)
+    }
+
     @Test fun taskActionsAndTraceUseTheSameTeamScope() = runBlocking {
         enqueue("""{"projection":"applied"}""")
         enqueue("""{"traces":[{"trace":{"id":"trace"},"observations":[]}],"retrieval_complete":true}""")

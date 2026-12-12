@@ -40,7 +40,7 @@
 | F34 | 项目视图 | 缺项目视图和排序 | 待验证 · 实测跨入口保留按项目视图、负责人筛选、名称与时间排序。部署只有独立主任务，旧项目视图需有数据的环境 |
 | F35 | 任务概要 | 有基础详情，缺节点与完整字段 | 已验收 · #185 成功、5/5、0:28:45，说明、依赖、下一步、交付和节点已验。实测待验收、阻塞、需修订、取消与成功附说明。通用失败分支尚无独立真实样本 |
 | F36 | 依赖拓扑 | 缺依赖图 | 已验收 · 实测适配、双指缩放、平移、图例、节点列表及上下游切换。#1853 汇合节点与五项依赖一一匹配，能打开节点下多个产物 |
-| F37 | 事件和 Trace | 缺时间线与 Trace | 阻塞 · 真实 29 条时间线逐项计数及跳节点通过，Trace 仍返回 503，保留重试与时间线 |
+| F37 | 事件和 Trace | 缺时间线与 Trace | 阻塞 · 时间线 29 条及节点跳转已验。修复项目 includeRelated、部分用量、元数据嵌套与长输出。Controller 未配置查询，Collector 存储卷权限错误，尚未得到真实 Trace |
 | F38 | 跨入口跳转 | 仅能跳房间 | 已验收 · 聊天卡、任务、节点、事件与产物能互通。#185 来源跨 433 条原始记录直接高亮，原筛选、节点和滚动位置可恢复 |
 | F39 | 全局产物 | 缺全局产物 | 已验收 · 两团队独立任务分组，按最近活动或名称排序，点击面包屑返回。#1853 实测 result.md 和 36 份子产物，文档、代码和数据可筛选，同名文件按目录区分，预览返回保持选中。单文件无时间字段，保留服务端顺序或按文件名排序 |
 | F40 | 我的文件导航 | 缺个人和团队浏览 | 已验收 · 个人与团队按文件名和路径搜索，列表、目录树、网格、预览和下载已实测。切换到另一团队后回到 dev-team 原目录，搜索结果返回保留。大目录继续加载见下文 |
@@ -332,3 +332,10 @@
 
 - 12 月 13 日 04:18–04:20，markers-teams 和 markers-teams-now 复现刷新颠倒列表。main-dev 连续读取 12 次 GET /api/v1/teams，其中第 8 次 dev-team 排第一，其他 11 次为 agentteams-team。刷新周期 15 秒且可手动触发，原地点击可能进入另一团队。Dashboard 96881f2 的 src/components/dashboard/sections/chat/agent-conversations.ts 第 44–54 行按团队显示名称本地化排序。
 - Android 使用当前语言环境比较团队显示名，同名时用内部名称确定次序。保持同一个团队对象、Leader 和房间的关联，不影响房间活动时间顺序。先用相同显示名、不同 Leader 的正序和逆序响应复现失败。修复后 order-teams、order-reload0 至 5、order-members、order-chat、order-read 在模拟器连接本地服务手动刷新 6 次，第二行一直为 dev-team，打开后看到了对应的 5 名成员和 tester 的定向已读。order 构建通过，116 项 JVM、27 项设备测试，lint 0 错误 9 警告。
+
+## F37 任务链路
+
+- 12 月 13 日 04:21–04:26，main-dev，Codex，Android 15 API 35。GET /api/v1/observability/config 返回 backend=langfuse、configured=false、enabled=false。GET /api/v1/tasks/task-d2bc264e2947e6e624cd29efb54426bc/traces?team=dev-team 返回 503。对应 Controller ea92bf80d 的 internal/server/observability_config.go:327–344 和 task_tracing.go:353–361。采集侧另有独立故障，main-dev-tracing-collector-1 日志为 open /var/lib/otelcol/exporter_otlphttp_langfuse_traces: permission denied，Langfuse 3.227.1 健康检查正常。未修改共享部署。
+- Controller task_tracing.go:255–310 与 task_tracing_test.go:121 读取 includeRelated，旧 Android 项目请求发送 related=true 导致服务忽略关联节点。先由契约测试复现，再改为 includeRelated=true。主任务及其执行节点仍查主任务。Controller 查询预算 90 秒，Android 原先 45 秒读超时、60 秒整次超时，仅对 Trace 放宽到 100 秒、120 秒，解析移到后台。
+- 对照 Dashboard 96881f2 的 src/lib/tracing-types.ts:52–100 与服务端 task_tracing.go:198–209、467–530。逐字段取 usageDetails 及 usage，只有部分计数时注明下限。处理嵌套 attributes、HTTP 错误、已取消与未结束，缺失原因合并展示，采集详情保留原始记录。权限失效不保留旧链路。移除输出 32,768 字符截断，长内容在卡片内打开分段滚动的详情，不丢末尾或拆开代理对。
+- trace-detail 构建通过，120 项 JVM、28 项设备测试，lint 0 错误 9 警告。设备测试读取 33 KiB 后的最后一行并返回原卡，属于组件测试。真实主任务时间线刷新失败后仍可跳到执行节点，见 trace-new-board、trace-new-main、trace-new-events、trace-new-state、trace-new-retry、trace-new-node。不以组件数据代替线上链路。

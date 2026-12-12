@@ -56,6 +56,19 @@ class ApiClient {
     // A document picker may outlive a pooled connection. Only retry idempotent downloads before headers.
     private val downloads = client.newBuilder().retryOnConnectionFailure(true).build()
 
+    // The Controller can spend up to 90 seconds collecting all authorized Trace pages.
+    private val traces = client.newBuilder().readTimeout(100, TimeUnit.SECONDS).callTimeout(120, TimeUnit.SECONDS).build()
+
+    suspend fun taskTraces(s: AccountSession, task: BoardTask): TaskTraceBundle = withContext(Dispatchers.Default) {
+        val main = task.kind == "main" || task.kind == "execution" || task.projectId.isEmpty()
+        val path = if (main) listOf("tasks", task.traceTaskId, "traces")
+            else listOf("projects", task.projectId, "tasks", task.taskId, "traces")
+        val query = if (main) task.scope else task.scope + ("includeRelated" to "true")
+        val response = transfer(ServerAddress(s.controller), listOf("api", "v1") + path, s.accessToken,
+            query = query, transport = traces)
+        json.decodeFromString<TaskTraceBundle>(response.bytes.decodeToString())
+    }
+
     suspend fun networkChanged() = withContext(Dispatchers.IO) {
         client.connectionPool.evictAll()
     }
@@ -70,14 +83,14 @@ class ApiClient {
     internal suspend fun transfer(server: ServerAddress, path: List<String>, token: String?, method: String = "GET",
         query: Map<String, String> = emptyMap(), content: RequestBody? = null, file: Boolean = false,
         cookie: String? = null, maxBytes: Long = 64L * 1024 * 1024, output: OutputStream? = null,
-        onHeaders: (Headers) -> Unit = {}): FilePayload = withContext(Dispatchers.IO) {
+        transport: OkHttpClient = client, onHeaders: (Headers) -> Unit = {}): FilePayload = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(server.url(path, query)).header("Accept", if (file) "*/*" else "application/json")
             .apply {
                 if (token != null) header("Authorization", "Bearer $token")
                 if (cookie != null) header("Cookie", cookie)
             }.method(method, content).build()
         val response = suspendCancellableCoroutine { continuation ->
-            val call = (if (output != null && method == "GET") downloads else client).newCall(request)
+            val call = (if (output != null && method == "GET") downloads else transport).newCall(request)
             if (output != null) call.timeout().clearTimeout()
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {

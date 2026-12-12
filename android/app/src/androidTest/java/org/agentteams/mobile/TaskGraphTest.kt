@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.ColorUtils
 import org.agentteams.mobile.core.TaskStage
+import org.agentteams.mobile.core.traceChunks
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import org.agentteams.mobile.core.BoardTask
@@ -25,6 +26,16 @@ import org.junit.Test
 
 class TaskGraphTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun traceOutputCanReachTextAfter32kAndReturn() {
+        val output = "a".repeat(33 * 1024) + "最后一行🌿"
+        compose.setContent { AppTheme { Column { TraceValue("输出", output) } } }
+        compose.onNodeWithText("查看完整输出").performClick()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(traceChunks(output).lastIndex)
+        compose.onNodeWithText("最后一行🌿").assertIsDisplayed()
+        compose.onNodeWithText("关闭").performClick()
+        compose.onNodeWithText("查看完整输出").assertIsDisplayed()
+    }
 
     @Test fun statusTextMeetsContrastOnBothPlainAndTintedSurfaces() {
         compose.setContent {

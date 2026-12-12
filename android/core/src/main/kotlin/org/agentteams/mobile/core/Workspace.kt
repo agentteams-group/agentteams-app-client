@@ -170,12 +170,6 @@ suspend fun ApiClient.teams(s: AccountSession): List<Team> =
 suspend fun ApiClient.tasks(s: AccountSession): TaskList = json.decodeFromString(controller(s, listOf("tasks")))
 suspend fun ApiClient.taskMeta(s: AccountSession, task: BoardTask): TaskMetadata =
     json.decodeFromString(controller(s, listOf("tasks", task.taskId, "meta"), task.scope))
-suspend fun ApiClient.taskTraces(s: AccountSession, task: BoardTask): TaskTraceBundle {
-    val main = task.kind == "main" || task.kind == "execution" || task.projectId.isEmpty()
-    val path = if (main) listOf("tasks", task.traceTaskId, "traces")
-        else listOf("projects", task.projectId, "tasks", task.taskId, "traces")
-    return json.decodeFromString(controller(s, path, if (main) task.scope else task.scope + ("related" to "true")))
-}
 suspend fun ApiClient.cancelTask(s: AccountSession, task: BoardTask, reason: String): String? {
     require(reason.isNotBlank() && task.canCancel) { "请填写取消原因并确认任务尚未结束" }
     val path = if (task.kind == "main") listOf("tasks", task.taskId, "cancel") else listOf("projects", task.projectId, "tasks", task.taskId, "cancel")

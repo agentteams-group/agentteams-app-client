@@ -14,6 +14,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.window.Dialog
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -172,6 +175,7 @@ import java.time.format.DateTimeFormatter
         try { data = model.taskTraces(task) }
         catch (failure: Exception) {
             if (failure is CancellationException) throw failure
+            if (failure is ApiException && failure.status in setOf(401, 403, 404)) data = null
             error = if (failure is ApiException && failure.status == 503 &&
                 failure.message.orEmpty().contains("configure observability")) "当前部署尚未配置 Trace 采集。" else failure.localizedMessage
         }
@@ -180,12 +184,14 @@ import java.time.format.DateTimeFormatter
     data?.let { bundle ->
         if (bundle.traces.isEmpty()) Text("暂无已采集的执行链路")
         else {
-            val spans = bundle.traces.flatMap { it.observations }
-            val models = spans.filter { it.text("type") == "GENERATION" }
-            val tools = spans.count { it.text("type") == "TOOL" || it.obj("metadata")?.text("gen_ai.operation.name") == "execute_tool" }
-            val tokens = models.mapNotNull(::tokenCount)
-            Text("${bundle.traces.size} 条 Trace · ${models.size} 次模型 · $tools 次工具")
-            Text(if (tokens.isEmpty()) "Token 未上报" else "${tokens.sum()} Token", style = MaterialTheme.typography.bodySmall)
+            val summary = remember(bundle) {
+                val spans = bundle.traces.flatMap { it.observations }
+                val models = spans.filter { it.text("type") == "GENERATION" }
+                val tools = spans.count { it.text("type") == "TOOL" || it.traceField("gen_ai.operation.name") == "execute_tool" }
+                "${bundle.traces.size} 条 Trace · ${models.size} 次模型 · $tools 次工具" to traceTokens(models)
+            }
+            Text(summary.first)
+            Text(summary.second, style = MaterialTheme.typography.bodySmall)
             bundle.traces.forEach { trace ->
                 key(trace.trace.text("id") ?: trace.trace) {
                     var expanded by remember { mutableStateOf(false) }
@@ -193,7 +199,8 @@ import java.time.format.DateTimeFormatter
                         Text((if (expanded) "▾ " else "▸ ") + (trace.trace.text("name") ?: trace.task_id ?: "执行链路"))
                     }
                     if (expanded) {
-                        val observations = trace.observations.sortedBy { time(it.text("startTime")) }
+                        val observations = remember(trace) { trace.observations.sortedBy { time(it.text("startTime")) } }
+                        if (observations.isEmpty()) Text("未采集到执行步骤")
                         val start = observations.minOfOrNull { time(it.text("startTime")) } ?: 0
                         val end = observations.maxOfOrNull { maxOf(time(it.text("startTime")), time(it.text("endTime"))) } ?: start
                         observations.forEach { observation ->
@@ -203,8 +210,12 @@ import java.time.format.DateTimeFormatter
                 }
             }
         }
-        if (!bundle.retrieval_complete) Text("部分链路尚未采集完整")
-        bundle.gaps.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+        if (!bundle.retrieval_complete) Text("查询未完成，当前只展示部分链路")
+        if (bundle.gaps.isNotEmpty()) {
+            val notes = remember(bundle) { bundle.gaps.map { it.substringBefore(':') }.distinct().joinToString(" · ") { gapLabel(it) } }
+            Text(notes, style = MaterialTheme.typography.bodySmall)
+            TraceDetails("采集详情（${bundle.gaps.size}）") { bundle.gaps.joinToString("\n") }
+        }
     }
     if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
     error?.let { ErrorBanner(it) }
@@ -214,9 +225,9 @@ import java.time.format.DateTimeFormatter
 @Composable private fun TraceSpan(span: JsonObject, start: Long, duration: Long) {
     var expanded by remember { mutableStateOf(false) }
     val type = span.text("type") ?: "SPAN"
-    val failed = span.text("level") == "ERROR" || span.obj("metadata")?.text("agentteams.outcome") == "error"
+    val failure = span.traceFailure()
     val color = when {
-        failed -> MaterialTheme.colorScheme.error
+        failure != null -> MaterialTheme.colorScheme.error
         type == "GENERATION" -> TaskStage.ACTIVE.color()
         type == "TOOL" -> MaterialTheme.colorScheme.tertiary
         else -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -224,7 +235,7 @@ import java.time.format.DateTimeFormatter
     val startAt = time(span.text("startTime"))
     val elapsed = span.text("endTime")?.let { maxOf(0, time(it) - startAt) }
     val label = listOfNotNull(span.text("model") ?: type, elapsed?.let { "${it} ms" } ?: "未结束",
-        tokenCount(span)?.let { "$it Token" }, "失败".takeIf { failed }).joinToString(" · ")
+        if (type == "GENERATION") traceTokens(listOf(span)) else null, failure).joinToString(" · ")
     OutlinedCard(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(span.text("name") ?: type, style = MaterialTheme.typography.labelLarge)
@@ -237,10 +248,9 @@ import java.time.format.DateTimeFormatter
             }
             if (expanded) {
                 span.text("statusMessage")?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                listOf("input", "output", "metadata").forEach { key ->
-                    span[key]?.takeUnless { it == JsonNull }?.let { value ->
-                        Text(key, style = MaterialTheme.typography.labelLarge)
-                        Text((span.text(key) ?: value.toString()).take(32768), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                listOf("input" to "输入", "output" to "输出", "metadata" to "元数据").forEach { (field, title) ->
+                    span[field]?.takeUnless { it == JsonNull }?.let { value ->
+                        TraceValue(title, remember(value) { span.text(field) ?: value.toString() })
                     }
                 }
             }
@@ -249,10 +259,54 @@ import java.time.format.DateTimeFormatter
 }
 
 private fun time(value: String?): Long = value?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() } ?: 0
-private fun tokenCount(span: JsonObject): Long? {
-    val usage = span.obj("usageDetails") ?: span.obj("usage") ?: return null
-    fun count(key: String) = (usage[key] as? JsonPrimitive)?.longOrNull
-    val input = count("input")
-    val output = count("output")
-    return count("total") ?: if (input == null && output == null) null else (input ?: 0) + (output ?: 0)
+
+@Composable internal fun TraceValue(title: String, value: String) {
+    Text(title, style = MaterialTheme.typography.labelLarge)
+    var clipped by remember(value) { mutableStateOf(false) }
+    val preview = if (value.length <= 400) value else value.take(if (value[399].isHighSurrogate()) 399 else 400) + "…"
+    Text(preview, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall,
+        maxLines = 8, overflow = TextOverflow.Ellipsis, onTextLayout = { clipped = it.hasVisualOverflow })
+    if (value.length > 400 || clipped) {
+        TraceDetails("查看完整$title") { value }
+    }
+}
+
+@Composable private fun TraceDetails(title: String, content: () -> String) {
+    var open by remember { mutableStateOf(false) }
+    Action(title) { open = true }
+    if (open) Dialog(onDismissRequest = { open = false }) {
+        Surface(shape = MaterialTheme.shapes.medium) {
+            Column(Modifier.fillMaxWidth().fillMaxHeight(.8f).padding(horizontal = 14.dp, vertical = 8.dp)) {
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                    Action("关闭") { open = false }
+                }
+                val value = content()
+                val chunks = remember(value) { traceChunks(value) }
+                LazyColumn(Modifier.weight(1f)) {
+                    items(chunks.size) { index ->
+                        SelectionContainer {
+                            Text(chunks[index], fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun gapLabel(kind: String) = when (kind) {
+    "collection_completeness_not_proven" -> "仅为本次查询快照"
+    "no_trace_for_task" -> "部分任务没有链路"
+    "unfinished_span" -> "部分步骤无结束时间"
+    "content_capture_disabled" -> "未启用正文采集"
+    "input_capture_failed" -> "输入采集失败"
+    "output_capture_failed" -> "输出采集失败"
+    "input_truncated" -> "服务端已截断输入"
+    "output_truncated" -> "服务端已截断输出"
+    "no_observations" -> "缺少执行步骤"
+    "task_identity_missing" -> "缺少任务标识"
+    "uncorrelated_trace" -> "存在未关联的链路"
+    "upstream_trace_unavailable_or_not_requested" -> "未获取上游链路"
+    else -> kind
 }
