@@ -59,6 +59,18 @@ class ApiTest {
         assertEquals("m.image", body.text("msgtype"))
     }
 
+    @Test fun textEditNeverUploadsAnUnrelatedAttachment() = runBlocking {
+        val draft = AttachmentDraft("draft.txt", FilePayload(byteArrayOf(1), "text/plain"))
+        val edit = buildJsonObject {
+            putJsonObject("m.new_content") { put("msgtype", "m.text"); put("body", "edited") }
+            putJsonObject("m.relates_to") { put("rel_type", "m.replace"); put("event_id", "old") }
+        }
+        enqueue("""{"content_uri":"mxc://s/file"}""")
+        enqueue("""{"event_id":"sent"}""")
+        assertFailsWith<IllegalArgumentException> { api.sendFile(session(), "!r:s", draft, "edit", null, "* edited", edit) }
+        assertEquals(0, server.requestCount)
+    }
+
     @Test fun finishedRunDuringUploadDoesNotReceiveStaleControlOrImplicitNewMessage() = runBlocking {
         val s = session()
         val old = ChatExecution("turn", "@agent:s", "running", group = true, media = true)

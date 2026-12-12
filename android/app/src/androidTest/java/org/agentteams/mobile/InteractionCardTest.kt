@@ -8,6 +8,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
@@ -19,6 +20,41 @@ import org.junit.Test
 
 class InteractionCardTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun editingAnEarlierMessageKeepsUnsentTextAndFiles() {
+        val context = object : android.content.ContextWrapper(InstrumentationRegistry.getInstrumentation().targetContext) {
+            override fun getApplicationContext() = this
+            override fun getNoBackupFilesDir() = cacheDir.resolve("empty-test-session")
+        }
+        val model = AppViewModel(SessionVault(context))
+        val user = AccountSession("matrix", "controller", "", "@me:s")
+        val destination = RoomDestination("r", "房间")
+        val message = MatrixEvent("m.room.message", buildJsonObject {
+            put("msgtype", "m.text"); put("body", "旧消息")
+        }, "old", user.userId, 12)
+        val chat = ChatRoom("r").ingest(listOf(message))
+        val state = AppState(session = user, selectedRoom = destination, matrix = MatrixState(rooms = mapOf("r" to chat)))
+        val attachment = mutableStateOf<Map<String, AttachmentDraft>>(emptyMap())
+        compose.setContent { AppTheme { ChatScreen(state.copy(attachments = attachment.value), model, destination) } }
+        fun edit() {
+            compose.onNodeWithText("旧消息").performClick()
+            compose.onNodeWithText("编辑").performClick()
+        }
+        val field = compose.onNodeWithContentDescription("消息输入框")
+        field.performTextInput("待发送")
+        edit()
+        field.assertTextContains("待发送")
+        compose.onNodeWithText("正在编辑").assertDoesNotExist()
+        field.performTextClearance()
+        compose.runOnIdle { attachment.value = mapOf("r" to AttachmentDraft("note.txt", FilePayload(byteArrayOf(1), "text/plain"))) }
+        edit()
+        compose.onNodeWithText("正在编辑").assertDoesNotExist()
+        compose.onNodeWithText("移除").assertIsDisplayed()
+        compose.runOnIdle { attachment.value = emptyMap() }
+        edit()
+        field.assertTextContains("旧消息")
+        compose.onNodeWithText("正在编辑").assertIsDisplayed()
+    }
 
     @Test fun toolStaysExpandedWhenAnotherAgentRepliesAndTextFollowsTheCall() {
         val model = AppViewModel(SessionVault(InstrumentationRegistry.getInstrumentation().targetContext))
@@ -145,6 +181,24 @@ class InteractionCardTest {
         compose.onAllNodes(isToggleable()).assertCountEquals(0)
         compose.onNodeWithText("复现：打开白屏").assertIsDisplayed()
         compose.onNodeWithText("责任节点：qa").assertIsDisplayed()
+    }
+
+    @Test fun restoredReviewSelectionBelongsOnlyToTheRevisionThatWasRead() {
+        val data = Json.parseToJsonElement("""{"round":1,"verdict":"revision_needed","issues":[
+            {"id":"a","severity":"blocker","anchor":"index.html"}
+        ]}""").jsonObject
+        var revision = "original"
+        val restore = StateRestorationTester(compose)
+        restore.setContent { AppTheme { ReviewCard(data, "original", revision, true) {} } }
+        compose.onNodeWithText("第 1 轮 · 需修订 · 1 阻断 · 0 建议").performClick()
+        val issue = compose.onNodeWithText("阻断 · index.html")
+        issue.performClick().assertIsOn()
+        restore.emulateSavedInstanceStateRestore()
+        issue.assertIsOn()
+        revision = "edited"
+        restore.emulateSavedInstanceStateRestore()
+        issue.assertIsOff()
+        compose.onNodeWithText("引用所选问题到输入框").assertIsNotEnabled()
     }
 
     @Test fun readDetailsSeparateIdenticalNamesAndKeepEvidenceWhenRefreshFails() {

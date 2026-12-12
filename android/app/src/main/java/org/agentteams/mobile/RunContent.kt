@@ -138,7 +138,7 @@ import org.agentteams.mobile.core.*
         else -> "阻塞"
     }
     var expanded by rememberSaveable { mutableStateOf(false) }
-    var selected by rememberSaveable(revision) { mutableStateOf(listOf<String>()) }
+    var selected by key(event, revision) { rememberSaveable { mutableStateOf(listOf<String>()) } }
     OutlinedCard(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().semantics { stateDescription = if (expanded) "已展开" else "已收起" }
             .clickable(role = Role.Button, onClickLabel = if (expanded) "收起问题" else "展开问题") { expanded = !expanded }

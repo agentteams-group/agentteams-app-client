@@ -261,6 +261,9 @@ private suspend fun ApiClient.uploadFile(s: AccountSession, name: String, file: 
 suspend fun ApiClient.sendFile(s: AccountSession, room: String, draft: AttachmentDraft, transactionId: String, mention: String?,
                                caption: String = "", fields: JsonObject = buildJsonObject {},
                                canSend: () -> Boolean = { true }, onProgress: (Int) -> Unit = {}): Boolean {
+    require("m.new_content" !in fields && fields.obj("m.relates_to")?.text("rel_type") != "m.replace") {
+        "编辑文字消息时不能附带文件"
+    }
     val name = safeFilename(draft.name)
     val file = draft.file
     val uri = draft.uploaded?.takeIf { it.sessionId == s.id && it.room == room }?.uri

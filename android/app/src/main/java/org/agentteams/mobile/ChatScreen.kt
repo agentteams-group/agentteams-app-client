@@ -201,12 +201,15 @@ import java.util.UUID
         }
     }
     val document = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), ::pickFile)
+    fun canReplaceDraft() = draft.isEmpty() && attachment == null && editing == null && reply == null &&
+        !sendingFile && !state.sending
+
     fun recover(message: ChatMessage) {
         val id = destination.id
         val user = state.session?.userId ?: return
         val rejected = room?.rejectedSupplement(message.id, user, agents) ?: return
         val recipient = rejected.target ?: return
-        if (draft.isNotEmpty() || attachment != null || editing != null || reply != null || sendingFile || state.sending) {
+        if (!canReplaceDraft()) {
             inputError = "请先处理当前草稿或引用，再取回补充"
             return
         }
@@ -375,6 +378,7 @@ import java.util.UUID
                     Modifier.weight(1f), maxLines = 2)
                 Action("取消", !state.sending) {
                     reply = null
+                    inputError = null
                     if (editing != null) draft = ""
                     editing = null
                     transaction = UUID.randomUUID().toString()
@@ -565,9 +569,10 @@ import java.util.UUID
                         Box(Modifier.background(bg).semantics { isTraversalGroup = true }) {
                             val waitingForDecision = waiting != null && execution?.appliesTo(message) == true
                             MessageBubble(message, state, model, waitingForDecision, runLabel.takeIf { message.id == summaryId }, focusedCall, ::locate, review = { text ->
-                                if (draft.isNotBlank() || attachment != null || editing != null || reply != null) {
-                                    roomError = "请先处理当前草稿或引用，再选择审查问题"
+                                if (!canReplaceDraft()) {
+                                    inputError = "请先处理当前草稿或引用，再选择审查问题"
                                 } else {
+                                    inputError = null
                                     draft = text
                                     reply = message.id
                                     target = message.sender
@@ -578,7 +583,15 @@ import java.util.UUID
                                     "取回草稿" -> return@MessageBubble recover(message)
                                     "引用" -> { reply = message.id; editing = null }
                                     "话题" -> { topicAnchor = message.id; follow = false }
-                                    "编辑" -> { editing = message.id; reply = null; draft = message.body }
+                                    "编辑" -> {
+                                        if (!canReplaceDraft()) {
+                                            inputError = "请先处理当前草稿或引用，再编辑消息"
+                                            return@MessageBubble
+                                        }
+                                        inputError = null
+                                        editing = message.id
+                                        draft = message.body
+                                    }
                                     "撤回" -> redacting = message.id
                                 }
                                 transaction = UUID.randomUUID().toString()

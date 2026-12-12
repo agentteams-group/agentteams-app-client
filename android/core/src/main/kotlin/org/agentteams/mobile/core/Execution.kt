@@ -309,9 +309,9 @@ fun JsonObject.reviewDraft(event: String, selected: Set<String>): String? {
         append("【修复派单 · 第 $round 轮】\n请处理以下 ${picked.size} 个审查问题（原报告事件 $event）：\n")
         picked.forEachIndexed { index, issue ->
             val severity = if (issue.text("severity") == "blocker") "阻断" else "建议"
-            append("\n${index + 1}. [$severity] ${issue.text("anchor") ?: issue.text("id")}")
-            issue.text("repro")?.let { append("\n   复现：$it") }
-            issue.text("owner_node")?.let { append("\n   责任节点：$it") }
+            append("\n${index + 1}. [$severity] ${issue.text("anchor")?.ifBlank { null } ?: issue.text("id")}")
+            issue.text("repro")?.takeIf { it.isNotBlank() }?.let { append("\n   复现：$it") }
+            issue.text("owner_node")?.takeIf { it.isNotBlank() }?.let { append("\n   责任节点：$it") }
         }
     }
 }

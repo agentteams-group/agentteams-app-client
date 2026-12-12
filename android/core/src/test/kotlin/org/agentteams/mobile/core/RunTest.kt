@@ -148,6 +148,13 @@ class RunTest {
             report.reviewDraft("event", setOf("b")))
     }
 
+    @Test fun reviewDraftUsesTheSameFallbackIdAsTheCardForAnEmptyAnchor() {
+        val report = Json.parseToJsonElement("""{"round":1,"verdict":"pass","issues":[
+            {"id":"first","severity":"suggestion","anchor":"","repro":"","owner_node":""}
+        ]}""").jsonObject
+        assertEquals("1. [建议] first", report.reviewDraft("event", setOf("first"))?.substringAfter("\n\n"))
+    }
+
     @Test fun invalidReviewBlocksFallBackToBodyWithoutHidingOtherBlocks() {
         val issue = """{"id":"i","severity":"suggestion"}"""
         val valid = """{"type":"review.report","round":2,"verdict":"pass","issues":[$issue,{}]}"""
