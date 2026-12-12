@@ -110,3 +110,42 @@ func localMatrixEditsAndReceipts() async throws {
         throw error
     }
 }
+
+// No file writes. Passwords are supplied only to the loopback login endpoints.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["AT_IOS_DASHBOARD"] == "1"))
+func localDashboardFilesAndAvatars() async throws {
+    let env = ProcessInfo.processInfo.environment
+    let address = try ServerAddress("http://127.0.0.1:18080")
+    let api = APIClient()
+    let password = try #require(env["AT_IOS_PASSWORD"])
+    var session = try await api.login(matrix:address, controller:address, username:#require(env["AT_IOS_USER"]), password:password)
+    do {
+        session = try await api.connectDashboard(session, password:password)
+        let profile = try await api.me(session)
+        let human = try await api.dashboardAvatar(session, name:profile.name, agent:false)
+        let agent = try await api.dashboardAvatar(session, name:"default", agent:true)
+        #expect(!human.isEmpty && !agent.isEmpty)
+        let teams = try await api.teams(session).teams ?? []
+        try #require(!teams.isEmpty)
+        var verifiedDownload = false
+        for team in teams {
+            let root = try await api.teamFiles(session, team:team, folder:[])
+            var files = root
+            for directory in root where directory.directory {
+                let children = try await api.teamFiles(session, team:team, folder:directory.components)
+                #expect(children.allSatisfy { $0.components.dropLast() == directory.components[...] })
+                files += children
+            }
+            if let small = files.first(where: { !$0.directory && ($0.size ?? 0) > 0 && ($0.size ?? 0) < 100_000 }) {
+                let data = try await api.teamData(session, file:small)
+                #expect(Int64(data.count) == small.size)
+                verifiedDownload = true
+            }
+        }
+        #expect(verifiedDownload)
+    } catch {
+        try? await api.logout(session)
+        throw error
+    }
+    try await api.logout(session)
+}

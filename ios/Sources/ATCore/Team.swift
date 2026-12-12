@@ -16,6 +16,15 @@ public struct Team: Decodable, Identifiable, Sendable {
     public let teamRoomID: String?
     public let leaderDMRoomID: String?
     public let workerNames: [String]?
+    public let humanMembers: [JSONValue]?
+
+    public func includes(human: String) -> Bool {
+        guard !human.isEmpty else { return false }
+        return admin?.name == human || humanMembers?.contains {
+            $0.string == human || $0.object?["name"]?.string == human
+        } == true
+    }
+
     public var id: String { name }
     public var title: String { teamName?.isEmpty == false ? teamName! : name }
 

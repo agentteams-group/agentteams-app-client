@@ -76,28 +76,43 @@ private struct Portrait: View {
     }
 
     var body: some View {
+        let agent = store.allAssistants.first { $0.matrixUserID == user }
+        let name = agent?.name ?? (user == store.session?.userID ? store.profile?.name : nil)
         portrait.resizable().scaledToFill()
-            .overlay { MatrixPortrait(store: store, mxc: mxc) }
+            .overlay { MatrixPortrait(store: store, mxc: mxc, name: name, agent: agent != nil) }
     }
 }
 
 private struct MatrixPortrait: View {
     let store: AppStore
     let mxc: String?
+    var name: String?
+    var agent = false
     @State private var image: Image?
+
+    private var source: String? {
+        if let mxc, mxc.hasPrefix("mxc://") { return mxc }
+        guard let id = store.session?.dashboardID, let name else { return nil }
+        return id.uuidString + (agent ? "/agent/" : "/human/") + name
+    }
 
     var body: some View {
         Color.clear.overlay { image?.resizable().scaledToFill() }
-            .task(id: mxc) {
+            .task(id: source) {
                 image = nil
-                guard let mxc, let session = store.session, mxc.hasPrefix("mxc://") else { return }
+                guard let key = source, let session = store.session else { return }
                 let data: Data
-                if let cached = store.avatarImages.object(forKey: mxc as NSString) { data = cached as Data }
+                if let cached = store.avatarImages.object(forKey: key as NSString) { data = cached as Data }
                 else {
-                    guard let result = try? await store.api.download(session, mxc: mxc),
-                          session.id == store.session?.id, !Task.isCancelled else { return }
-                    data = result
-                    store.avatarImages.setObject(data as NSData, forKey: mxc as NSString, cost: data.count)
+                    do {
+                        if let mxc, mxc.hasPrefix("mxc://") {
+                            data = try await store.api.download(session, mxc: mxc)
+                        } else if let name {
+                            data = try await store.api.dashboardAvatar(session, name: name, agent: agent)
+                        } else { return }
+                    } catch { return }
+                    guard session.id == store.session?.id, !Task.isCancelled, source == key else { return }
+                    store.avatarImages.setObject(data as NSData, forKey: key as NSString, cost: data.count)
                 }
                 #if os(iOS)
                 if let value = UIImage(data: data) { image = Image(uiImage: value) }

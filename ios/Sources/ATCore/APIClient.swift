@@ -26,7 +26,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sen
 }
 
 public final class APIClient: @unchecked Sendable {
-    private let transport: URLSession
+    let transport: URLSession
     public init(transport: URLSession? = nil) {
         if let transport { self.transport = transport }
         else {
@@ -187,6 +187,7 @@ public final class APIClient: @unchecked Sendable {
     }
 
     public func logout(_ s: AccountSession) async throws {
+        await logoutDashboard(s)
         _ = try await matrix([String: JSONValue].self, s, ["logout"], method: "POST", body: [:])
     }
 }

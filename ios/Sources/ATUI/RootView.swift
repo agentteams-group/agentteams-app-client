@@ -279,6 +279,9 @@ private struct AccountView: View {
                     LabeledContent("名称", value: store.profile?.name ?? "同步中")
                     Text(store.session?.userID ?? "").textSelection(.enabled)
                 }
+                Section("团队文件与头像") {
+                    DashboardConnection(store: store)
+                }
                 Section("服务地址") {
                     LabeledContent("Matrix") { Text(store.session?.matrix.base.absoluteString ?? "").textSelection(.enabled) }
                     LabeledContent("Controller") { Text(store.session?.controller.base.absoluteString ?? "").textSelection(.enabled) }
@@ -319,4 +322,39 @@ private struct InviteRow: View {
 struct ErrorBanner: View {
     let text: String
     var body: some View { Text(text).font(.footnote).frame(maxWidth: .infinity, alignment: .leading).padding(12).background(.orange.opacity(0.1)) }
+}
+
+struct DashboardConnection: View {
+    let store: AppStore
+    @State private var password = ""
+    @State private var loading = false
+    @State private var failure: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            let linked = store.session?.dashboardID != nil
+            Text(linked ? "已连接 Dashboard" : "连接 Dashboard").font(.bar)
+            Text("使用当前 Matrix 账号验证团队文件和头像权限。密码不会保存。")
+                .font(.meta).foregroundStyle(Color.muted)
+            if let session = store.session {
+                Text(session.controller.url(["dashboard",""]).absoluteString)
+                    .font(.meta).textSelection(.enabled)
+            }
+            HStack {
+                SecureField("当前账号密码", text: $password)
+                    .textContentType(.password).textFieldStyle(.roundedBorder)
+                Button(loading ? "验证中…" : linked ? "重新验证" : "连接") {
+                    Task {
+                        loading = true
+                        failure = nil
+                        defer { loading = false; password = "" }
+                        do { try await store.connectDashboard(password: password) }
+                        catch APIError.http(401, _) { failure = "验证失败，请核对当前账号密码。" }
+                        catch { failure = error.localizedDescription }
+                    }
+                }.buttonStyle(ActionStyle()).disabled(password.isEmpty || loading)
+            }
+            if let failure { ErrorBanner(text: failure) }
+        }.font(.copy)
+    }
 }

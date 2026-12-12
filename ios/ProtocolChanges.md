@@ -58,3 +58,9 @@ TeamHarness plugins/teamharness/mcp/common/task_native.py 的 terminal_display �
 ## Dashboard 头像授权复核
 
 Dashboard src/app/api/agentteams/avatars/[kind]/[name]/route.ts 的 GET 依赖 readServerIdentity。src/middleware.ts 在本机的会话模式要求 at_dash_sess，身份由中间件注入。src/lib/avatar-storage.ts 使用 Dashboard 独立存储的 PNG，不属于 Matrix 媒体。客户端继续尊重 docs/integration.md 登录范围，没有为头像额外转发密码。未验证其他部署的无状态身份模式。
+
+## F02、F05、F40 可选 Dashboard 会话接入
+
+- 补充前面的授权复核。Dashboard 89eda67 的 src/app/api/auth/login/route.ts 提供 Matrix 登录模式。使用账号页单独提交的密码和当前完整 Matrix ID，POST Controller 根路径下的 /dashboard/api/auth/login/。本机缺末尾斜线会返回 308，客户端直接请求带斜线的路由，继续拒绝跳转。只接受 mode=matrix，校验 matrix.userId 及 /api/v1/me 的 Human 名称，不使用 Console、共享管理员或 Controller 令牌登录。
+- AccountSession 增加可选 DashboardAccess，旧钥匙串记录仍可解码。密码不保存。独立 Cookie 只发往同一 Controller 前缀下的 Dashboard，Matrix 和 Controller 原凭据不变。登出时请求 /dashboard/api/auth/logout/ 并注销该登录创建的 Matrix 设备。头像优先用成员 mxc，已连接时可读 /dashboard/api/agentteams/avatars/{agent|human}/{name}/，失败再用内置图。
+- 实际共享区来自 src/lib/collaboration-files.ts、src/app/api/agentteams/collaboration-files/route.ts，GET /dashboard/api/agentteams/collaboration-files/?team=…&prefix=… 列目录，key 为团队根下相对路径时下载。验证 root、父目录及每段路径，过滤 .agentteams-keep 目录标记。团队 API 按当前身份检查范围，与直接访问存储的接口分开。Team 增加可选 humanMembers，兼容名称与对象。ATCore 仍只用 Foundation。

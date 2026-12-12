@@ -16,6 +16,61 @@ struct APITests {
                        accessToken: "test-token", userID: "@alice:example.com")
     }
 
+    @Test func dashboardKeepsCookieSeparateAndVerifiesMatrixIdentity() async throws {
+        let api = client { request in
+            let path = request.url?.path ?? ""
+            if path.contains("/dashboard/") {
+                #expect(request.url?.host == "controller.example.com")
+                #expect(path.hasPrefix("/prefix/dashboard/api/"))
+                #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+                if path.contains("/auth/login") {
+                    let body = try JSONDecoder().decode([String:String].self, from: request.bodyData)
+                    #expect(body["username"] == "@alice:example.com")
+                    #expect(request.value(forHTTPHeaderField:"Cookie") == nil)
+                    return (200, #"{"success":true,"mode":"matrix","user":{"username":"alice"},"matrix":{"userId":"@alice:example.com","accessToken":"second"}}"#)
+                }
+                #expect(request.value(forHTTPHeaderField:"Cookie") == "at_dash_sess=sample")
+                if path.contains("/avatars/agent/default") { return (200, "image") }
+                if path.contains("/collaboration-files") {
+                    #expect(request.url?.query?.contains("team=blue") == true)
+                    return (200, #"{"root":"teams/blue/shared/","objects":[{"key":"docs/","isPrefix":true,"size":0},{"key":"../x","isPrefix":false,"size":1},{"key":"other/z","isPrefix":false,"size":1}]}"#)
+                }
+                #expect(path.contains("/auth/logout"))
+                return (200,"{}")
+            }
+            #expect(request.value(forHTTPHeaderField: "Cookie") == nil)
+            if path.hasSuffix("/me") { return (200, #"{"name":"alice","permissionLevel":2}"#) }
+            #expect(path.hasSuffix("/logout"))
+            return (200,"{}")
+        }
+        let original = try session()
+        let linked = try await api.connectDashboard(original, password:"test")
+        #expect(linked.id == original.id)
+        #expect(linked.accessToken == original.accessToken)
+        let restored = try JSONDecoder().decode(AccountSession.self, from: JSONEncoder().encode(linked))
+        let avatar = try await api.dashboardAvatar(restored, name:"default", agent:true)
+        #expect(avatar == Data("image".utf8))
+        let team = try JSONDecoder().decode(Team.self,from:Data(#"{"name":"blue","humanMembers":["alice",{"name":"bob"}]}"#.utf8))
+        #expect(team.includes(human:"alice") && team.includes(human:"bob") && !team.includes(human:"other"))
+        let entries = try await api.teamFiles(restored, team:team, folder:[])
+        #expect(entries.map(\.name) == ["docs"])
+        #expect(entries.first?.directory == true)
+        try await api.logout(restored)
+    }
+
+    @Test func dashboardFailsClosedOnOtherAccountOrMissingLogin() async throws {
+        let api = client { request in
+            if request.url?.path.contains("/auth/login") == true {
+                return (200, #"{"success":true,"mode":"matrix","user":{"username":"alice"},"matrix":{"userId":"@alice:other","accessToken":"wrong"}}"#)
+            }
+            #expect(request.url?.path.contains("/logout") == true)
+            return (200,"{}")
+        }
+        let original = try session()
+        await #expect(throws: APIError.self) { try await api.connectDashboard(original, password:"test") }
+        await #expect(throws: APIError.self) { try await api.dashboardAvatar(original, name:"default", agent:true) }
+    }
+
     @Test func lifecycleChecksRightsAndKeepsReasonAndTeam() async throws {
         let api = client { request in
             if request.httpMethod == "GET" {
@@ -182,7 +237,11 @@ private final class StubProtocol: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         do {
             let (status, body) = try Self.handler!(request)
-            let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+            var headers = ["Content-Type":"application/json"]
+            if request.url?.path.contains("/dashboard/api/auth/login") == true {
+                headers["Set-Cookie"] = "at_dash_sess=sample; Path=/; HttpOnly; SameSite=Lax"
+            }
+            let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: Data(body.utf8))
             client?.urlProtocolDidFinishLoading(self)

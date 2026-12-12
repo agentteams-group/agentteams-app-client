@@ -135,6 +135,20 @@ public final class AppStore {
         } catch { self.error = error.localizedDescription; return false }
     }
 
+    func connectDashboard(password: String) async throws {
+        guard let original = session else { throw APIError.invalidResponse }
+        let linked = try await api.connectDashboard(original, password: password)
+        guard session?.id == original.id, session?.dashboardID == original.dashboardID, !Task.isCancelled else {
+            await api.logoutDashboard(linked)
+            throw CancellationError()
+        }
+        do { try vault.save(linked) }
+        catch { await api.logoutDashboard(linked); throw error }
+        session = linked
+        avatarImages.removeAllObjects()
+        await api.logoutDashboard(original)
+    }
+
     func logout() async {
         guard let s = session else { return }
         do { try vault.clear() }
@@ -172,6 +186,7 @@ public final class AppStore {
 
     private func expire(_ s: AccountSession) {
         guard session?.id == s.id else { return }
+        if let current = session { Task { await api.logoutDashboard(current) } }
         try? vault.clear()
         expiredSession = (s.userID, s.matrix, s.controller)
         restorePath = path
