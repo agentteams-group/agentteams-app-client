@@ -108,16 +108,7 @@ import org.agentteams.mobile.core.Team
     }
     topology?.let { team ->
         AlertDialog(onDismissRequest = { topology = null }, title = { Text(team.title) }, text = {
-            Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                SectionTitle("团队拓扑")
-                team.admin?.let { Text("${it.name} · 管理员") }
-                if (team.leaderName.isNotEmpty()) Text("↳ ${team.leaderName} · Leader", Modifier.padding(start = 16.dp))
-                team.members.ifEmpty { team.workerMembers }.filter { it.name != team.leaderName }.forEach {
-                    Text("↳ ${it.name}", Modifier.padding(start = 32.dp))
-                }
-                SectionTitle("成员")
-                team.humanMembers.forEach { Text(it.name) }
-            }
+            TeamRoles(team)
         }, confirmButton = { TextButton(onClick = { topology = null }) { Text("完成") } })
     }
     if (archiveOpen) ModalBottomSheet(onDismissRequest = { if (!archiveBusy) archiveOpen = false }) {
@@ -160,5 +151,32 @@ import org.agentteams.mobile.core.Team
                     runArchive { model.deleteArchived(room.room_id); "已永久删除房间和关联任务文件" }
                 }
             }, dismissButton = { Action("取消") { deletion = null } })
+    }
+}
+
+@Composable internal fun TeamRoles(team: Team) {
+    val members = team.members.ifEmpty { team.workerMembers }
+    val humans = (team.humanMembers + members.filter { it.role == "human" })
+        .distinctBy { it.name }.filter { it.name != team.admin?.name }
+    Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        team.admin?.let { RoleRow(it.name, "管理员", "human") }
+        if (team.leaderName.isNotBlank()) RoleRow(team.leaderName, "Leader", "agent", 12)
+        members.filter { it.name != team.leaderName && it.role != "human" }.forEach {
+            RoleRow(it.name, "Worker", "agent", 24)
+        }
+        if (humans.isNotEmpty()) {
+            HorizontalDivider()
+            humans.forEach { RoleRow(it.name, "成员", "human") }
+        }
+    }
+}
+
+@Composable private fun RoleRow(name: String, role: String, kind: String, indent: Int = 0) {
+    if (name.isBlank() || name == "." || name == "..") return
+    Row(Modifier.fillMaxWidth().padding(start = indent.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Avatar(name, small = true, account = AvatarKey(kind, name))
+        Text(name, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface)
+        Text(role, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
