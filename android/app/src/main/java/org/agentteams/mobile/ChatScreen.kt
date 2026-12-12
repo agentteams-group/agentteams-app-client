@@ -88,6 +88,7 @@ import java.util.UUID
     val context = LocalContext.current
     var filesOpen by rememberSaveable { mutableStateOf(false) }
     var attachmentsOpen by remember { mutableStateOf(false) }
+    var inputError by remember { mutableStateOf<String?>(null) }
     var sendingFile by remember { mutableStateOf(false) }
     var draftPreview by remember { mutableStateOf<PreviewFile?>(null) }
     draftPreview?.let { FilePreviewDialog(it) { draftPreview = null } }
@@ -106,6 +107,7 @@ import java.util.UUID
     val stopTransaction = rememberSaveable(execution?.runId, stopRejected) { UUID.randomUUID().toString() }
     fun pickFile(uri: android.net.Uri?) {
         if (uri != null) {
+            inputError = null
             sendingFile = true
             scope.launch {
                 try {
@@ -132,7 +134,7 @@ import java.util.UUID
                     transaction = UUID.randomUUID().toString()
                 } catch (failure: Exception) {
                     if (failure is CancellationException) throw failure
-                    roomError = failure.localizedMessage
+                    inputError = failure.localizedMessage
                 } finally { sendingFile = false }
             }
         }
@@ -252,6 +254,7 @@ import java.util.UUID
                 Action("取消") { reply = null; if (editing != null) draft = ""; editing = null }
             }
             if (failed) ErrorBanner("发送失败，草稿已保留")
+            inputError?.let { ErrorBanner(it) }
             if (members.isNotEmpty() && (members.size > 1 || destination.target == null)) {
                 var menu by remember { mutableStateOf(false) }
                 Box {
@@ -327,11 +330,11 @@ import java.util.UUID
                             val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
                             val uri = clipboard?.primaryClip?.takeIf { it.itemCount > 0 && it.description.hasMimeType("image/*") }
                                 ?.getItemAt(0)?.uri?.takeIf { it.scheme == "content" }
-                            if (uri != null) pickFile(uri) else roomError = "剪贴板里没有可读取的图片"
+                            if (uri != null) pickFile(uri) else inputError = "剪贴板里没有可读取的图片"
                         })
                     }
                 }
-                BasicTextField(draft, { draft = it; failed = false; transaction = UUID.randomUUID().toString() },
+                BasicTextField(draft, { draft = it; inputError = null; failed = false; transaction = UUID.randomUUID().toString() },
                     Modifier.weight(1f).heightIn(min = 48.dp).semantics { contentDescription = "消息输入框" }, maxLines = 6,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                     decorationBox = { input ->
@@ -340,10 +343,11 @@ import java.util.UUID
                             input()
                         }
                     })
-                SpeechInput(ready && !state.sending, append = { text ->
+                SpeechInput(ready && !state.sending, model, append = { text ->
+                    failed = false
                     draft = listOf(draft, text).filter { it.isNotBlank() }.joinToString(" ")
                     transaction = UUID.randomUUID().toString()
-                }, error = { roomError = it })
+                }, error = { inputError = it })
                 Action(if (state.sending) "发送中" else if (failed) "重试" else if (canSteer) "发送补充" else "发送", valid, primary = true) {
                     val text = draft.trim()
                     val submittedId = transaction

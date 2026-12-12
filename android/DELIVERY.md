@@ -32,7 +32,7 @@
 | F26 | Ask User | 已有问答协议，需补卡片状态 | 待验证 · 按块位置显示，必答与自填互斥、多选、部分填写、发送中禁用和同事务重试均有测试。当前 Codex 返回 NO_TOOL，未触发真实提问 |
 | F27 | 工具审批 | 已有审批协议，需补回执状态 | 待验证 · 审批卡拒绝后等待回执，确认窗打开时超时失效已在设备上测试，待真实授权运行 |
 | F28 | 等待用户与恢复 | 缺跨端后续处理状态 | 待验证 · 已区分发出、本人另一设备答复和运行时回执，按 Agent、runtime、context_id 和请求 ID 关联。待真实多端同时提交 |
-| F29 | 语音输入 | 缺录音和转写 | 阻塞 · 权限弹窗和拒绝提示实测通过，API 35 AVD 无 RecognitionService |
+| F29 | 语音输入 | 缺录音和转写 | 已验收 · API 35 模拟器通过系统麦克风输入测试语音，设备上真实模型转写中文。权限拒绝、静音重试、录音计时、取消、追加草稿、手动编辑和断网复测通过，未向聊天发送语音 |
 | F30 | 文本和附件草稿 | 缺附件草稿与配文 | 待验证 · 原生选图、我的文件、本地文档、大小、移除和配文同事件实测，历史图片预览及保存通过。粘贴和附件失败重试待查 |
 | F31 | 交付与审查卡 | 缺交付和审查卡 | 待验证 · 附件预览、保存通过，审查报告支持折叠与选择问题引用到草稿，真实报告待联调 |
 | F32 | 助手提醒 | 缺主动提醒配置 | 已验收 · 平台助手真实提醒跳转和清除。dev-team 同值保存后回读 180 分钟，过期 revision 返回 409。共享实例保持原开关和周期，未切换实际投递策略 |
@@ -173,3 +173,10 @@
 - F40，对照 Dashboard src/lib/files-search.ts、src/app/api/agentteams/collaboration-files/route.ts:83–123，Controller human_files_handler.go:973–1032。个人递归搜索首批限 1000 条，按服务端 nextKey 继续，目录由各文件的相对路径推导。团队接口只返回直接子项，按 prefix 逐层遍历，每批请求最多 8 个目录，用户点击后继续。搜索同时保留全路径，展示最多 200 条，尚未读完时显示继续搜索。单测验证重复前缀、非法路径、游标停滞和拒绝访问。
 - fs-my-search、fs-my-grid 从个人根目录按 avatar 找到两个不同路径条目。fs-auth-results、fs-dev-image、fs-dev-return 从团队根目录找到「聊天附件」中的 29,553 字节 PNG 并原位返回。fs-folder1、fs-folder2、fs-restored 在 dev-team 与 agentteams-team 之间切换并恢复单独路径。服务返回的团队顺序曾随刷新变化，文件页按团队名固定排序。
 - account-final 通过 Gradle Debug、AndroidTest 构建及 71 项 JVM 测试、11 项设备测试。lintDebug 为 0 错误、3 警告。账号弹窗保持展开，避免收起键盘后重连按钮处于屏幕外。auth-latest-home、auth-latest-account、auth-roles-final 为最终安装包在模拟器冷启动后截图。重新连接已通过前一构建实际验证，最终构建对密码清除及重连按钮有设备测试。
+
+## F29 设备端中文转写
+
+- 复查 Android 15 API 35 没有系统 RecognitionService。参考 Dashboard 89eda67 docs/voice-input.md、scripts/prepare-speech-assets.mjs、src/components/dashboard/sections/chat/speech.worker.ts、Transformers.js WhisperFeatureExtractor 及本地 main-dev Dashboard 实际模型输入输出。沿用其 ff41770 量化模型和 16 kHz 单声道输入。Android 优先系统端侧识别，后备使用 AudioRecord、JTransforms 和 ONNX Runtime Android，首次缺缓存时仅从对应 Dashboard GET 约 43 MB 只读模型资源。核对模拟器缓存四个 SHA-256 均与源码内固定值一致。通用 Debug APK 同时带多种 ABI 的原生库，本次大小约 109 MiB。
+- 旧实例以 -no-audio 启动只能录到静音。只读启动包含虚拟音频的第二台模拟器并确认宿主机真实麦克风关闭。使用 macOS Tingting 合成「你好，请帮我查看今天的任务」，通过模拟器官方 EmulatorController.injectAudio 送入虚拟麦克风。真实 App 录音和设备推理，未注入识别文本，未使用付费服务。voice-new-perm、voice-mic2、voice-proc2、voice-proc3、voice-real 记录首次授权、计时、下载、本地转写及在 QA 后追加正确中文。原有拒绝权限截图见阶段 2。
+- voice-edit、voice-repeat、voice-kept 验证编辑后再次录制并取消，草稿保留。voice-offline-draft 记录一次静音失败和输入器提示。再次进入飞行模式重试，voice-offline-rec、voice-offline-result 显示离线转写再次追加；v-cancel-late 记录联网后取消，草稿未再变化。已恢复网络。真人拾音、方言和嘈杂环境识别质量、系统自带端侧引擎待真机补测。
+- whisper-v2 通过 Gradle Debug、AndroidTest 构建，74 项 JVM 和 11 项设备测试通过。lintDebug 0 错误、3 警告。新单测对照 Dashboard 440 Hz 特征值、60 秒分段无丢失和错误模型校验拒绝。

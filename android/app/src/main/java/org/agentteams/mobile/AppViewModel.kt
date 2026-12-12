@@ -302,6 +302,7 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
     private fun activeSession(): AccountSession = mutable.value.session ?: throw ApiException(401, "")
     private suspend fun humanName(s: AccountSession): String = mutable.value.profile?.name ?: api.me(s).name
 
+    suspend fun prepareSpeech(dir: java.io.File, progress: (Int) -> Unit) = api.speechModel(activeSession(), dir, progress)
     suspend fun reminder(scope: Map<String, String>, room: String) = api.reminder(activeSession(), scope, room)
     suspend fun saveReminder(scope: Map<String, String>, view: ReminderSettings, enabled: Boolean, seconds: Int) =
         api.saveReminder(activeSession(), scope, view, enabled, seconds)

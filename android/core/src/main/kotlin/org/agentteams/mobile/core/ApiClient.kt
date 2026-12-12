@@ -91,12 +91,15 @@ class ApiClient {
             val body = it.body ?: return@use FilePayload(ByteArray(0), "application/octet-stream")
             val mime = body.contentType()?.toString() ?: "application/octet-stream"
             if (output != null) {
+                var remaining = maxBytes
                 val input = body.byteStream()
                 val buffer = ByteArray(32 * 1024)
                 while (true) {
                     coroutineContext.ensureActive()
                     val count = input.read(buffer)
                     if (count < 0) break
+                    remaining -= count
+                    if (remaining < 0) throw IOException("下载超过文件大小限制")
                     output.write(buffer, 0, count)
                 }
                 return@use FilePayload(ByteArray(0), mime)
@@ -104,7 +107,7 @@ class ApiClient {
             val size = body.contentLength()
             if (file && (size > maxBytes || body.source().request(maxBytes + 1))) {
                 throw PreviewLimit(mime, size) { stream ->
-                    transfer(server, path, token, query = query, file = true, cookie = cookie, output = stream)
+                    transfer(server, path, token, query = query, file = true, cookie = cookie, maxBytes = Long.MAX_VALUE, output = stream)
                 }
             }
             FilePayload(body.bytes(), mime)

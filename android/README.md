@@ -36,7 +36,15 @@ Windows 对应使用 `gradlew.bat`。Debug APK 自动采用本机调试签名，
 - Debug 允许 HTTP 用于可信局域网测试；Release 只允许 HTTPS。两个构建都保持系统证书校验，不接受自签名证书绕过。
 - token 使用 Android Keystore AES-GCM 加密，密文放在 `noBackupFilesDir`；密码不保存到磁盘或实例状态。退出时删除密文和对应密钥。
 
-本地 main-dev 模拟器验证时，Matrix 和 Controller 均填 `http://10.0.2.2:18080`。团队文件需从「我的文件」连接同一部署的 Dashboard，使用当前账号密码换取独立会话。该入口要求 Controller 根地址下有 /dashboard/ 反向代理。头像优先使用已连接 Dashboard 的上传头像，缺少会话时使用部署内置头像。
+本地 main-dev 模拟器验证时，Matrix 和 Controller 均填 `http://10.0.2.2:18080`。团队文件可从「我的文件」或「账号与连接」连接同一部署的 Dashboard，使用当前账号密码换取独立会话。该入口要求 Controller 根地址下有 /dashboard/ 反向代理。头像优先使用已连接 Dashboard 的上传头像，缺少会话时使用部署内置头像。
+
+## 本地语音输入
+
+允许麦克风权限后可录音，点「完成」转写，最长 60 秒。结果追加到当前草稿，需要手动发送。取消、切换房间或离开前台会丢弃未完成的录音和转写。
+
+优先使用 Android 12 以上可用的端侧识别服务。缺少该服务时使用 Android AudioRecord 和 ONNX Runtime 1.22.0 在设备上转写中文。首次完成录音时从 Controller 同根地址的 `dashboard/speech/ff41770/models/onnx-community/whisper-tiny/` 获取 Dashboard 随附的量化模型、分词表和生成配置，合计约 43 MB。文件校验 SHA-256 后缓存，系统清除缓存后需要重新下载。缺失该版本资源时保留文本草稿并提示重试。
+
+模型请求不携带用户凭据。音频仅保留在本次操作的内存中，不上传至服务端。模型许可随 APK 存放于 `assets/whisper-LICENSE.txt`。语音输入不会自动使用付费服务。
 
 ## 测试
 
@@ -57,4 +65,4 @@ Compose 设备测试验证登录表单的空值保护和输入传递，不连接
 
 ## 首期边界
 
-不包含团队和 Admin 管理界面、第三方插件、SSO、推送、后台常驻、离线消息数据库、E2EE。语音转写依赖设备识别服务。检测到加密房间会禁用发送；旧版纯文本审批可在原房间手动答复。
+不包含团队和 Admin 管理界面、第三方插件、SSO、推送、后台常驻、离线消息数据库、E2EE。检测到加密房间会禁用发送；旧版纯文本审批可在原房间手动答复。
