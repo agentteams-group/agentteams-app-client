@@ -76,6 +76,46 @@ class InteractionCardTest {
         }
     }
 
+    @Test fun toolGroupAnnouncesExpansionAndKeepsTheCurrentOperationVisible() {
+        val tools = listOf("bash", "github-dev-team.search_code").mapIndexed { i, name ->
+            buildJsonObject {
+                put("type", "tool_call"); put("tool_name", name)
+                put("status", if (i == 0) "failed" else "running")
+                if (i == 1) putJsonObject("arguments") { put("query", "public API") }
+            }
+        }
+        compose.setContent { AppTheme { RunSteps(tools, true) } }
+        compose.onNodeWithText("搜索代码 · public API").assertExists()
+        compose.onNode(hasStateDescription("已收起")).performClick()
+        compose.onNodeWithText("2 次调用 · 1 次失败").assertExists()
+        compose.onNodeWithText("搜索代码 · github-dev-team.search_code").assertExists()
+        compose.onNodeWithText("失败", substring = false).assertExists()
+        compose.onAllNodesWithText("进行中").assertCountEquals(2)
+        compose.onNode(hasStateDescription("已展开")).performClick()
+        compose.onNodeWithText("终端 · bash").assertDoesNotExist()
+    }
+
+    @Test fun locatedCallIsVisibleInALongReversedTimelineAndRemainsExpanded() {
+        val steps = List(24) { index -> buildJsonObject {
+            put("type", "tool_call"); put("tool_call_id", "t$index"); put("tool_name", "tool$index")
+            put("status", "succeeded")
+        } }
+        var selected by mutableStateOf<String?>(null)
+        compose.setContent {
+            AppTheme {
+                androidx.compose.foundation.lazy.LazyColumn(reverseLayout = true) {
+                    item { RunSteps(steps, false, focusedCall = selected) }
+                }
+            }
+        }
+        compose.onNode(hasStateDescription("已收起")).performClick()
+        compose.onNode(hasStateDescription("已展开")).assertIsDisplayed().performClick()
+        compose.runOnIdle { selected = "t6" }
+        compose.onNodeWithText("工具调用 · tool6").assertIsDisplayed()
+        compose.runOnIdle { selected = null }
+        compose.onNodeWithText("工具调用 · tool6").assertIsDisplayed()
+    }
+
     @Test fun questionRetryKeepsTheTransactionAndOnlySendsCompleteResponses() {
         val request = QuestionRequest("question", "room", "event", "@bot:s", listOf(
             HumanQuestion("framework", "选择平台", listOf("a" to "Android", "b" to "iOS"), true),

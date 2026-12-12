@@ -93,6 +93,50 @@ class RunTest {
         }
     }
 
+    @Test fun mcpSummariesUseExplicitOperationsAndDistinguishPartialResults() {
+        fun step(name: String, text: String, path: String? = null) = ToolStep(buildJsonObject {
+            put("tool_name", name); put("status", "succeeded")
+            if (path != null) putJsonObject("arguments") { put("path", path) }
+            putJsonObject("result") {
+                putJsonArray("content") { addJsonObject { put("type", "text"); put("text", text) } }
+            }
+        })
+        val partial = step("github-dev-team.search_code", """{"total_count":0,"items":[],"incomplete_results":true}""")
+        assertEquals("搜索代码", partial.action)
+        assertEquals("找到 0 项，结果不完整", partial.summary)
+        assertEquals("搜索拉取请求", step("github-agentteams-team.search_pull_requests", "{}").action)
+        assertEquals("外部工具", step("other.search_code", "{}").action)
+        assertEquals("读取文件", step("github-dev-team.get_file_contents", "ok", "a.kt").action)
+        assertEquals("列出目录", step("github-dev-team.get_file_contents", "[]", ".").action)
+        assertEquals("写入文件", step("github-dev-team.create_or_update_file", "ok").action)
+        val written = step("github-dev-team.push_files", """{"ref":"refs/heads/feature"}""")
+        assertEquals("批量写入文件", written.action)
+        assertEquals("分支 · feature", written.summary)
+        val cut = ToolStep(buildJsonObject {
+            put("tool_name", "github-dev-team.get_file_contents")
+            putJsonObject("result") { put("truncated", true); put("preview", """{"_meta":null,"content":[""") }
+        })
+        assertEquals("结果已截断，展开查看片段", cut.summary)
+        assertEquals("结果未确认", cut.statusLabel(false))
+    }
+
+    @Test fun taskActionReceiptDoesNotConflateSubmissionAndAcceptance() {
+        fun step(action: String, result: String) = ToolStep(buildJsonObject {
+            put("tool_name", "teamharness.task"); put("status", "succeeded")
+            putJsonObject("arguments") { put("action", action); put("taskId", "task-1") }
+            putJsonObject("result") { put("structuredContent", json.parseToJsonElement(result)) }
+        })
+        val submitted = step("submit", """{"task":{"status":"submitted"}}""")
+        assertEquals("task-1", submitted.target)
+        assertEquals("已提交，待验收", submitted.summary)
+        assertEquals("验收通过", step("accept", """{"review":{"accepted":true}}""").summary)
+        assertEquals("待返工", step("reject", """{"review":{"accepted":false},"mainProjection":"applied","replacementTaskId":"new"}""").summary)
+        assertEquals("主任务已完结", step("complete", """{"task":{"status":"completed"}}""").summary)
+        assertEquals("收到 2 份产物", step("files_list", """{"files":[{},{}]}""").summary)
+        assertEquals("bad", step("accept", """{"ok":false,"message":"bad","review":{"accepted":true}}""").summary)
+        assertNull(step("accept", """{}""").summary)
+    }
+
     @Test fun reviewDraftKeepsSelectedIssueOrderAndOriginalEvent() {
         val report = Json.parseToJsonElement("""{"round":2,"issues":[
             {"id":"a","severity":"suggestion","anchor":"test.kt"},

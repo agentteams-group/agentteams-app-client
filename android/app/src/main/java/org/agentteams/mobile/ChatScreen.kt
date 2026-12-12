@@ -230,7 +230,7 @@ import java.util.UUID
             }
             list.scrollToItem(messages.lastIndex - index)
             follow = !list.canScrollBackward
-            highlight = match.id
+            highlight = event
             seek = null
             return@LaunchedEffect
         }
@@ -498,9 +498,13 @@ import java.util.UUID
                 if (!ready && roomError == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                 LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                     items(messages.asReversed(), key = { it.id }) { message ->
-                        val bg = if (message.id == highlight) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent
+                        val hit = highlight?.takeIf(message::containsEvent)
+                        val focusedCall = hit?.let { id -> timeline.firstOrNull { it.containsEvent(id) } }
+                            ?.blocks?.firstOrNull { it.text("type") == "tool_call" }
+                            ?.let { (it.obj("payload") ?: it).text("tool_call_id") }
+                        val bg = if (hit != null && focusedCall == null) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent
                         Box(Modifier.background(bg)) {
-                            MessageBubble(message, state, model, runLabel.takeIf { message.id == summaryId }, ::locate, review = { text ->
+                            MessageBubble(message, state, model, runLabel.takeIf { message.id == summaryId }, focusedCall, ::locate, review = { text ->
                                 if (draft.isNotBlank() || attachment != null || editing != null || reply != null) {
                                     roomError = "请先处理当前草稿或引用，再选择审查问题"
                                 } else {
@@ -647,7 +651,7 @@ import java.util.UUID
 
 private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
 
-@Composable private fun MessageBubble(message: ChatMessage, state: AppState, model: AppViewModel, runLabel: String?, locate: (String) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
+@Composable private fun MessageBubble(message: ChatMessage, state: AppState, model: AppViewModel, runLabel: String?, focusedCall: String?, locate: (String) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
     val mine = message.sender == state.session?.userId
     val room = state.matrix.rooms[state.selectedRoom?.id]
     val name = if (mine) "你" else room?.members?.get(message.sender)?.removePrefix("@")?.substringBefore(':') ?: message.sender
@@ -696,7 +700,7 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
             Box {
                 val shape = if (mine) RoundedCornerShape(11.dp, 0.dp, 11.dp, 11.dp) else RoundedCornerShape(0.dp, 11.dp, 11.dp, 11.dp)
                 val bg = if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer
-                if (message.blocks.isNotEmpty()) RunContent(message, state, model, link, linkedTask != null, runLabel, review) { menu = true }
+                if (message.blocks.isNotEmpty()) RunContent(message, state, model, link, linkedTask != null, runLabel, focusedCall, review) { menu = true }
                 else if (request?.prompt == null && message.body.isNotBlank()) Box(Modifier.widthIn(max = 310.dp).background(bg, shape)
                     .combinedClickable(onLongClick = { menu = true }, onClick = { menu = true }).padding(horizontal = 9.dp, vertical = 6.dp)) {
                     if (message.body.contains(markdownToken) || hasTable(message.body)) MarkdownText(message.body, onMessage = { menu = true })

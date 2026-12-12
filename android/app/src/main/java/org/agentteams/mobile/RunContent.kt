@@ -1,6 +1,9 @@
 package org.agentteams.mobile
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -11,6 +14,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
@@ -33,10 +39,13 @@ import org.agentteams.mobile.core.*
     return (pending.firstOrNull { it.label != "等待回执" } ?: pending.firstOrNull())?.label
 }
 
-@Composable internal fun RunContent(message: ChatMessage, state: AppState, model: AppViewModel, link: TaskLink?, linked: Boolean, runLabel: String?, review: (String) -> Unit, onMessage: () -> Unit) {
+@Composable internal fun RunContent(message: ChatMessage, state: AppState, model: AppViewModel, link: TaskLink?, linked: Boolean, runLabel: String?, focusedCall: String?, review: (String) -> Unit, onMessage: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val room = state.selectedRoom?.id
-        val execution = room?.let { state.execution(it, message.sender) }
+        val chatRoom = state.matrix.rooms[room]
+        val execution = remember(room, chatRoom?.events, chatRoom?.members, state.session?.userId, state.assistants, message.sender) {
+            room?.let { state.execution(it, message.sender) }
+        }
         val active = message.streaming || (execution?.status == "running" && execution.appliesTo(message))
         val pending = mutableListOf<JsonObject>()
         val blocks = message.blocks
@@ -49,7 +58,7 @@ import org.agentteams.mobile.core.*
                 continue
             }
             if (pending.isNotEmpty()) {
-                RunSteps(pending.toList(), active, runLabel.takeIf { index > lastStep })
+                RunSteps(pending.toList(), active, runLabel.takeIf { index > lastStep }, focusedCall)
                 pending.clear()
             }
             when (type) {
@@ -116,14 +125,20 @@ import org.agentteams.mobile.core.*
                 else -> Text(message.body)
             }
         }
-        if (pending.isNotEmpty()) RunSteps(pending, active, runLabel)
+        if (pending.isNotEmpty()) RunSteps(pending, active, runLabel, focusedCall)
     }
 }
 
-@Composable internal fun RunSteps(blocks: List<JsonObject>, streaming: Boolean, runLabel: String? = null) {
+@Composable internal fun RunSteps(blocks: List<JsonObject>, streaming: Boolean, runLabel: String? = null, focusedCall: String? = null) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val calls = remember(blocks) {
         blocks.map { if (it.text("type") == "tool_call") ToolStep(it.obj("payload") ?: it) else null }
+    }
+    val focusedIndex = if (focusedCall == null) -1 else calls.indexOfFirst { it?.data?.text("tool_call_id") == focusedCall }
+    val header = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(focusedIndex) {
+        if (focusedIndex >= 0) expanded = true
     }
     val tools = calls.filterNotNull()
     val failed = tools.count { it.failed }
@@ -132,7 +147,15 @@ import org.agentteams.mobile.core.*
         current.target ?: current.name.takeIf { it.isNotBlank() }).joinToString(" · ")
     val status = runLabel ?: current?.statusLabel(streaming) ?: if (streaming) "正在输出…" else "查看"
     OutlinedCard(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 4.dp),
+        Row(Modifier.fillMaxWidth().bringIntoViewRequester(header).semantics { stateDescription = if (expanded) "已展开" else "已收起" }
+            .clickable(role = Role.Button, onClickLabel = if (expanded) "收起执行过程" else "展开执行过程") {
+                expanded = !expanded
+                if (expanded) scope.launch {
+                    withFrameNanos { }
+                    header.bringIntoView()
+                }
+            }
+            .heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             Icon(Icons.Outlined.Build, null, Modifier.size(15.dp))
             Column(Modifier.weight(1f)) {
@@ -143,7 +166,7 @@ import org.agentteams.mobile.core.*
             Text(status, style = MaterialTheme.typography.bodySmall,
                 color = if (runLabel == null && current?.failed == true) MaterialTheme.colorScheme.error else LocalContentColor.current)
             Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                if (expanded) "收起" else "展开", Modifier.size(16.dp))
+                null, Modifier.size(16.dp))
         }
         if (expanded) blocks.forEachIndexed { index, block ->
             HorizontalDivider()
@@ -152,13 +175,17 @@ import org.agentteams.mobile.core.*
                 val text = (block.obj("payload") ?: block).text("content").orEmpty()
                 SelectionContainer { Text(text, Modifier.padding(9.dp)) }
             } else key(step.data.text("tool_call_id") ?: index) {
-                ToolDetails(step, streaming)
+                ToolDetails(step, streaming, index == focusedIndex)
             }
         }
     }
 }
 
-@Composable private fun ToolDetails(step: ToolStep, active: Boolean) {
+@Composable private fun ToolDetails(step: ToolStep, active: Boolean, focused: Boolean) {
+    val row = remember { BringIntoViewRequester() }
+    LaunchedEffect(focused) {
+        if (focused) row.bringIntoView()
+    }
     var details by rememberSaveable { mutableStateOf(false) }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val tint = when {
@@ -166,11 +193,21 @@ import org.agentteams.mobile.core.*
         active && step.running -> MaterialTheme.colorScheme.tertiary
         else -> muted
     }
-    Column(Modifier.fillMaxWidth().clickable(onClickLabel = if (details) "收起详情" else "展开详情") { details = !details }
+    val scope = rememberCoroutineScope()
+    Column(Modifier.fillMaxWidth().bringIntoViewRequester(row)
+        .then(if (focused) Modifier.background(MaterialTheme.colorScheme.primaryContainer) else Modifier)
+        .clickable(role = Role.Button, onClickLabel = if (details) "收起详情" else "展开详情") {
+            details = !details
+            if (details) scope.launch {
+                withFrameNanos { }
+                row.bringIntoView()
+            }
+        }
         .heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(listOfNotNull(step.action, step.name.takeIf { it.isNotBlank() }).joinToString(" · "),
-                Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                color = if (active && step.running) tint else LocalContentColor.current)
             Text(step.statusLabel(active) + (step.durationMs?.let { " · $it ms" } ?: ""),
                 style = MaterialTheme.typography.bodySmall, color = tint)
         }

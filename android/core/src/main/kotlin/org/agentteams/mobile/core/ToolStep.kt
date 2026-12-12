@@ -26,6 +26,8 @@ class ToolStep(val data: JsonObject) {
     private val task = tool == "teamharness.task" || tool == "mcp__teamharness__task"
     val arguments = data["arguments"] ?: data["args"]
     private val args = arguments.record()
+    private val taskAction = if (task) args?.text("action") else null
+    private val github = if (tool.startsWith("github_")) tool.substringAfter('.', "") else ""
     val action = when (tool) {
         "read", "read_file" -> "读取文件"
         "write", "write_file", "edit" -> "写入文件"
@@ -36,13 +38,19 @@ class ToolStep(val data: JsonObject) {
         "list_directory", "listdirectory" -> "列出目录"
         "task", "delegate" -> "派发任务"
         else -> when {
-            task -> taskActions[args?.text("action")] ?: "任务操作"
+            task -> taskActions[taskAction] ?: "任务操作"
+            github == "get_file_contents" -> if (args?.text("path") in setOf(".", "/")) "列出目录" else "读取文件"
+            github == "push_files" -> "批量写入文件"
+            github == "create_or_update_file" -> "写入文件"
+            github == "search_code" -> "搜索代码"
+            github == "search_pull_requests" -> "搜索拉取请求"
             tool.startsWith("mcp__") || '.' in tool -> "外部工具"
             else -> "工具调用"
         }
     }
     val target = listOf("title", "filePath", "path", "file", "query", "command", "value")
         .firstNotNullOfOrNull { args?.text(it)?.trim()?.takeIf(String::isNotBlank) }?.substringBefore('\n')
+        ?: if (task) args?.text("taskId") else null
 
     private val result = data["result"].record()
     private val envelope = if (result?.get("truncated") == JsonPrimitive(false)) result["preview"].record() ?: result else result
@@ -64,7 +72,42 @@ class ToolStep(val data: JsonObject) {
         val end = (data["finished_at"] as? JsonPrimitive)?.longOrNull ?: return null
         return (end - start).takeIf { it >= 0 }
     }
+    private fun resultLabel(): String? {
+        if (failed) return null
+        if (result?.get("truncated") == JsonPrimitive(true)) return "结果已截断，展开查看片段"
+        if (github == "push_files" || github == "create_branch") {
+            val ref = text?.let { JsonPrimitive(it).record() }?.text("ref")
+            if (ref != null && ref.startsWith("refs/heads/")) return "分支 · " + ref.removePrefix("refs/heads/")
+        }
+        if (github == "search_code" || github == "search_pull_requests") {
+            val response = text?.let { JsonPrimitive(it).record() } ?: return null
+            val count = (response["total_count"] as? JsonPrimitive)?.longOrNull ?: return null
+            return "找到 $count 项" + if (response["incomplete_results"] == JsonPrimitive(true)) "，结果不完整" else ""
+        }
+        if (receipt == null || status !in successes) return null
+        val item = receipt.obj("task")
+        val review = receipt.obj("review") ?: item?.obj("review")
+        return when (taskAction) {
+            "files_list" -> (receipt["files"] as? JsonArray)?.let { "收到 ${it.size} 份产物" }
+            "submit" -> when {
+                item?.text("status") == "submitted" -> "已提交，待验收"
+                item?.text("status") == "completed" && item.obj("handoff") != null -> "已提交并交接"
+                else -> null
+            }
+            "accept" -> if (review?.get("accepted") == JsonPrimitive(true)) "验收通过" else null
+            "reject" -> when {
+                review?.get("accepted") != JsonPrimitive(false) -> null
+                receipt.text("mainProjection") == "applied" && !receipt.text("replacementTaskId").isNullOrBlank() -> "待返工"
+                else -> "已退回提交"
+            }
+            "complete" -> if (item?.text("status") == "completed") "主任务已完结" else null
+            "cancel" -> if (item?.text("status") == "cancelled") "任务已取消" else null
+            else -> null
+        }
+    }
+
     val summary: String? by lazy {
+        resultLabel()?.let { return@lazy it }
         val value = receipt ?: envelope
         sequenceOf(value?.text("message"), value?.obj("error")?.text("message"), value?.text("error"),
             value?.text("reason"), value?.obj("error")?.text("code"), data.text("error"), value?.text("output"),
