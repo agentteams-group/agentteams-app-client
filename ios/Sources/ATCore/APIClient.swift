@@ -172,6 +172,47 @@ public final class APIClient: @unchecked Sendable {
     public func messages(_ s: AccountSession, room: String, from: String) async throws -> MessagePage {
         try await matrix(MessagePage.self, s, ["rooms", room, "messages"], query: ["dir": "b", "limit": "50", "from": from])
     }
+    package func searchMessages(_ s: AccountSession, room: String, term: String, next: String? = nil,
+                                limit: Int = 50) async throws -> (events:[MatrixEvent],next:String?) {
+        struct Results: Decodable {
+            struct Categories: Decodable {
+                struct RoomEvents: Decodable {
+                    struct Hit: Decodable { let result: MatrixEvent? }
+                    let results: [Hit]?
+                    let next_batch: String?
+                }
+                let room_events: RoomEvents?
+            }
+            let search_categories: Categories
+        }
+        guard room.hasPrefix("!"), !term.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+              (1...100).contains(limit) else { throw APIError.invalidAddress }
+        let filter: JSONValue = .object(["rooms":.array([.string(room)]),"types":.array([.string("m.room.message")]),
+                                         "limit":.number(Double(limit))])
+        let criteria: JSONValue = .object(["search_term":.string(term),"order_by":.string("recent"),"filter":filter])
+        let response = try await matrix(Results.self,s,["search"],method:"POST",
+            query:next.map { ["next_batch":$0] } ?? [:],body:["search_categories":.object(["room_events":criteria])])
+        let page = response.search_categories.room_events
+        let events = (page?.results ?? []).compactMap(\.result).filter {
+            $0.room_id == room && $0.type == "m.room.message" && $0.state_key == nil &&
+            $0.event_id?.hasPrefix("$") == true && $0.sender?.hasPrefix("@") == true && !$0.content.isEmpty
+        }
+        let cursor = page?.next_batch
+        return (events,cursor == next || cursor == "" ? nil : cursor)
+    }
+
+    // Group steering has a body but is not indexed as m.room.message.
+    package func searchSupplements(_ s: AccountSession, room: String, from: String) async throws
+        -> (events:[MatrixEvent],next:String?) {
+        let page = try await matrix(MessagePage.self,s,["rooms",room,"messages"],
+            query:["dir":"b","limit":"50","from":from,"filter":#"{"types":["com.agentteams.group_control"]}"#])
+        let events = (page.chunk ?? []).filter {
+            $0.room_id == room && $0.type == "com.agentteams.group_control" && $0.state_key == nil &&
+            $0.event_id?.hasPrefix("$") == true && $0.sender?.hasPrefix("@") == true && $0.content["action"] == .string("steer")
+        }
+        return (events,page.end == from || page.end == "" ? nil : page.end)
+    }
+
     public func originalMessage(_ s: AccountSession, room: String, event: String) async throws -> MatrixEvent {
         guard room.hasPrefix("!"), event.hasPrefix("$") else { throw APIError.invalidAddress }
         let result = try await matrix(MatrixEvent.self,s,["rooms",room,"event",event])

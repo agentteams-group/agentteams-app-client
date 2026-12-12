@@ -171,6 +171,65 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testRoomSearchAcrossPages() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_SEARCH_ROOM"] != nil,
+                          "Requires a previously read assistant room with indexed history.")
+        let name = try XCTUnwrap(env["AT_IOS_SEARCH_ROOM"])
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        if let size = env["AT_IOS_AX_SIZE"] { app.launchArguments += ["-UIPreferredContentSizeCategoryName",size] }
+        app.launch()
+        let room = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",name + "、")).firstMatch
+        XCTAssertTrue(room.waitForExistence(timeout:15))
+        room.tap()
+        let open = app.buttons["搜索会话"]
+        XCTAssertTrue(open.wait(for:\.isEnabled,toEqual:true,timeout:10))
+        open.tap()
+        let field = app.textFields["搜索本会话消息"]
+        XCTAssertTrue(field.waitForExistence(timeout:4))
+        field.tap()
+        field.typeText("0")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS '已加载'")).firstMatch.waitForExistence(timeout:4))
+        field.typeText(XCUIKeyboardKey.delete.rawValue + "1853")
+        let more = app.buttons["更多结果"]
+        XCTAssertTrue(more.wait(for:\.isEnabled,toEqual:true,timeout:12))
+        let scope = app.staticTexts["search.scope"]
+        XCTAssertTrue(scope.label.contains("本会话"))
+        capture("searchPage")
+        let prior = scope.label
+        more.tap()
+        let changed = XCTNSPredicateExpectation(predicate:NSPredicate(format:"label != %@",prior),object:scope)
+        wait(for:[changed],timeout:12)
+        XCTAssertTrue(app.buttons["搜索更早消息"].waitForExistence(timeout:10))
+        let completeScope = scope.label
+        capture("searchComplete")
+        let list = app.scrollViews["search.results"]
+        let remote = list.buttons.matching(NSPredicate(format:"identifier BEGINSWITH 'search.remote.'"))
+        var visible: XCUIElement?
+        for _ in 0..<6 {
+            let bounds = list.frame
+            visible = remote.allElementsBoundByIndex.first { bounds.contains(CGPoint(x:$0.frame.midX,y:$0.frame.midY)) && $0.isHittable }
+            if visible != nil { break }
+            list.swipeUp(velocity:.slow)
+        }
+        let earlier = try XCTUnwrap(visible)
+        XCTAssertTrue(earlier.label.contains("1853"))
+        XCTAssertGreaterThanOrEqual(earlier.frame.height + 0.001,44)
+        XCTAssertEqual(scope.label,completeScope)
+        capture("searchEarlier")
+        earlier.tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout:4))
+        let latest = app.buttons["↓ 回到最新"]
+        XCTAssertTrue(latest.waitForExistence(timeout:20))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS '1853'")).firstMatch.waitForExistence(timeout:5))
+        capture("searchJump")
+        latest.tap()
+        XCTAssertTrue(latest.waitForNonExistence(timeout:6))
+        capture("searchBack")
+    }
+
+    @MainActor
     func testResolvedCodexApproval() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_APPROVAL_ROOM"] != nil,

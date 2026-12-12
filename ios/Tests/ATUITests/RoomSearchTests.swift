@@ -1,0 +1,130 @@
+import Foundation
+import Testing
+@testable import ATCore
+@testable import ATUI
+
+struct RoomSearchTests {
+    private func message(_ id: String, _ body: String, time: Double, edit: String? = nil, sender: String = "@bot:s") -> MatrixEvent {
+        var content: [String:JSONValue] = ["body":.string(body)]
+        if let edit { content.merge(ChatMessage.editContent(event:edit,text:body)) { _,new in new } }
+        return MatrixEvent(event_id:id,sender:sender,type:"m.room.message",origin_server_ts:time,state_key:nil,
+                           redacts:nil,content:content,room_id:"!r:s")
+    }
+
+    @Test func resultsPreferLatestVersionAndNeverReplaceTheLiveTimeline() throws {
+        var chat = ChatRoom(id:"!r:s")
+        let root = message("$root","1853",time:1)
+        let old = message("$edit","1853 older",time:2,edit:"$root")
+        let hit = message("$hit","1853 current",time:3,edit:"$root")
+        let current = message("$loaded","1853 local",time:4)
+        let other = message("$other","wrong",time:1)
+        let spoof = message("$spoof","1853 spoof",time:4,edit:"$other",sender:"@bot:elsewhere")
+        chat.ingest([current])
+        let remote = [hit,root,old,hit,other,spoof]
+        let result = chat.searchMatches("1853",remote:remote)
+        #expect(result.map(\.id) == ["$loaded","$root"])
+        #expect(result.last?.body == "1853 current")
+        #expect(chat.events.count == 1)
+        chat.ingest([root,message("$new","edited away",time:5,edit:"$root")])
+        #expect(chat.searchMatches("1853",remote:remote).map(\.id) == ["$loaded"])
+        chat.ingest([MatrixEvent(event_id:"$remove",sender:"@bot:s",type:"m.room.redaction",origin_server_ts:6,
+                                 state_key:nil,redacts:"$loaded",content:[:])])
+        #expect(chat.searchMatches("1853",remote:remote + [current]).isEmpty)
+    }
+
+    @Test func ignoresMissingRootsAndWrongRoomAndRejectsBlankSearch() {
+        let chat = ChatRoom(id:"!r:s")
+        var other = message("$wrong","1853",time:4)
+        other.room_id = "!elsewhere:s"
+        let orphan = message("$edit","1853",time:5,edit:"$root")
+        #expect(chat.searchMatches("1853",remote:[other,orphan]).isEmpty)
+        #expect(chat.searchMatches("  ",remote:[message("$valid","1853",time:1)]).isEmpty)
+    }
+
+    @Test func snippetCentersMatchAndPreservesComposedCharacters() {
+        let long = String(repeating:"👨‍👩‍👧‍👦",count:80)
+        let snippet = RoomSearchSnippet(body:long + "中文AbC\n结果" + long,term:"abc")
+        #expect(snippet.before.hasPrefix("…") && snippet.before.hasSuffix("中文"))
+        #expect(snippet.match == "AbC")
+        #expect(snippet.after.hasPrefix(" 结果") && snippet.after.hasSuffix("…"))
+    }
+}
+
+@Test(.enabled(if:ProcessInfo.processInfo.environment["AT_IOS_ROOM_SEARCH"] == "1"))
+@MainActor func localRoomSearch() async throws {
+    let env = ProcessInfo.processInfo.environment
+    let address = try ServerAddress("http://127.0.0.1:18080")
+    let api = APIClient()
+    let s = try await api.login(matrix:address,controller:address,username:#require(env["AT_IOS_USER"]),
+                                password:#require(env["AT_IOS_PASSWORD"]))
+    do {
+        let teams = try await api.teams(s).teams ?? []
+        let profile = try await api.me(s)
+        var state = MatrixState()
+        state.apply(try await api.sync(s,since:nil),userID:s.userID)
+        let team = try #require(teams.first { $0.title == "agentteams-team" })
+        let id = try #require(team.leaderRoom(name:profile.name,userID:s.userID,joined:Set(state.rooms.keys)))
+        var room = try #require(state.rooms[id])
+        let first = try await api.searchMessages(s,room:id,term:"1853",limit:2)
+        print("Room search first page \(first.events.count), cursor \(first.next != nil)")
+        let cursor = try #require(first.next)
+        let second = try await api.searchMessages(s,room:id,term:"1853",next:cursor,limit:2)
+        let events = first.events + second.events
+        try #require(first.events.count == 2 && !second.events.isEmpty)
+        #expect(events.allSatisfy { $0.room_id == id && $0.content["body"]?.string?.contains("1853") == true })
+        #expect(Set(events.compactMap(\.event_id)).count == events.count)
+        let all = try await api.searchMessages(s,room:id,term:"1853")
+        let store = AppStore(session:s,api:api)
+        store.teams = teams
+        store.profile = profile
+        store.matrix = state
+        let page = try await store.searchMessages(id,term:"1853",next:nil,previous:[])
+        let next = try #require(page.next)
+        let more = try await store.searchMessages(id,term:"1853",next:next,previous:page.events)
+        let firstMatches = room.searchMatches("1853",remote:page.events)
+        let from = try #require(room.previousBatch)
+        let supplements = try await store.searchSupplements(id,from:from)
+        let combined = more.events + supplements.events
+        let matches = room.searchMatches("1853",remote:combined)
+        print("Supplement page \(supplements.events.count), next \(supplements.next != nil)")
+        print("Search UI initial \(room.searchMatches("1853",remote:[]).count), first \(firstMatches.count), next \(matches.count), more \(more.next != nil)")
+        #expect(matches.count == Set(matches.map(\.id)).count)
+        #expect(store.matrix.rooms[id]?.events.count == room.events.count)
+        #expect(store.matrix.rooms[id]?.previousBatch == room.previousBatch)
+        let hitIDs = Set(all.events.compactMap(\.event_id))
+        let outside = hitIDs.subtracting(room.events.keys)
+        var pages = 0
+        for _ in 0..<50 {
+            guard let cursor = room.previousBatch, !outside.isSubset(of:room.events.keys) else { break }
+            pages += 1
+            room.prepend(try await api.messages(s,room:id,from:cursor),from:cursor)
+        }
+        print("Room search raw \(hitIDs.count), outside initial sync \(outside.count), verified \(outside.intersection(room.events.keys).count)")
+        print("History pages \(pages), ended \(room.previousBatch == nil), matching body \(all.events.filter { $0.content["body"]?.string?.contains("1853") == true }.count), edits \(all.events.filter { $0.replacementID != nil }.count), current \(room.timeline.filter { $0.body.contains("1853") }.count)")
+        let collapsed = all.events.filter { room.events[$0.event_id ?? ""] == nil }
+        try #require(!outside.isEmpty)
+        for hit in all.events {
+            let root = try #require(hit.replacementID ?? hit.event_id)
+            try #require(room.events[root]?.sender == hit.sender)
+            if let event = hit.event_id, room.events[event] == nil {
+                try #require(hit.replacementID != nil)
+                #expect(room.messages.contains { $0.id == root && $0.latestID != root })
+            }
+        }
+        let current = Dictionary(uniqueKeysWithValues:room.timeline.map { ($0.id,$0) })
+        let consistent = matches.filter { current[$0.id]?.body == $0.body && current[$0.id]?.sender == $0.sender }
+        print("Search UI matches confirmed against loaded timeline \(consistent.count)/\(matches.count)")
+        #expect(consistent.count == matches.count)
+        let extra = room.searchMatches("1853",remote:[]).filter { message in !matches.contains { $0.id == message.id } }
+        for message in extra {
+            print("Other match from history: \(room.events[message.id]?.type ?? ""), edited \(message.latestID != message.id), indexed root \(more.events.contains { $0.event_id == message.id }), indexed version \(more.events.contains { $0.event_id == message.latestID })")
+        }
+        #expect(extra.isEmpty)
+        #expect(matches.contains { room.events[$0.id]?.type == "com.agentteams.group_control" })
+        print("Verified \(all.events.count) search hits by original and sender, including \(collapsed.count) folded revisions")
+    } catch {
+        try? await api.logout(s)
+        throw error
+    }
+    try await api.logout(s)
+}

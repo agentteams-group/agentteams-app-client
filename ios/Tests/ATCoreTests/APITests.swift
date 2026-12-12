@@ -154,6 +154,75 @@ struct APITests {
         #expect(calls == 2)
     }
 
+    @Test func searchUsesRoomFilterAndOpaqueCursorAndDropsUnscopedHits() async throws {
+        let api = client { request in
+            let url = try #require(request.url)
+            #expect(request.httpMethod == "POST")
+            #expect(url.path == "/_matrix/client/v3/search")
+            #expect(url.host == "matrix.example.com")
+            #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
+            #expect(url.query == "next_batch=a%2Bb%26c")
+            let body = try JSONDecoder().decode([String:JSONValue].self,from:request.bodyData)
+            let search = try #require(body["search_categories"]?.object?["room_events"]?.object)
+            #expect(search["search_term"] == .string("中文 + query"))
+            #expect(search["order_by"] == .string("recent"))
+            #expect(search["filter"]?.object?["rooms"]?.strings == ["!r:s"])
+            #expect(search["filter"]?.object?["types"]?.strings == ["m.room.message"])
+            #expect(search["filter"]?.object?["limit"] == .number(50))
+            return (200,#"""
+            {"search_categories":{"room_events":{"next_batch":"next","results":[
+                {"result":{"room_id":"!r:s","event_id":"$ok","sender":"@a:s","type":"m.room.message","content":{"body":"中文 + query"}}},
+                {"result":{"room_id":"!other:s","event_id":"$x","sender":"@a:s","type":"m.room.message","content":{"body":"other"}}},
+                {"result":{"event_id":"$missing","sender":"@a:s","type":"m.room.message","content":{"body":"missing"}}},
+                {"result":{"room_id":"!r:s","event_id":"$state","sender":"@a:s","type":"m.room.member","content":{"body":"member"}}},
+                {"result":null}
+            ]}}}
+            """#)
+        }
+        let page = try await api.searchMessages(session(),room:"!r:s",term:"中文 + query",next:"a+b&c")
+        #expect(page.events.compactMap(\.event_id) == ["$ok"])
+        #expect(page.next == "next")
+    }
+
+    @Test func searchSupplementPageOnlyIncludesGroupSteeringInTheSameRoom() async throws {
+        let api = client { request in
+            #expect(request.httpMethod == "GET")
+            let url = try #require(request.url)
+            #expect(url.path == "/_matrix/client/v3/rooms/!r:s/messages")
+            let params = try #require(URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems)
+            #expect(params.first { $0.name == "filter" }?.value == #"{"types":["com.agentteams.group_control"]}"#)
+            #expect(params.first { $0.name == "from" }?.value == "older+token")
+            #expect(params.first { $0.name == "dir" }?.value == "b")
+            return (200,#"""
+            {"end":"older+token","chunk":[
+              {"room_id":"!r:s","event_id":"$ok","sender":"@a:s","type":"com.agentteams.group_control","content":{"action":"steer","body":"continue"}},
+              {"room_id":"!r:s","event_id":"$stop","sender":"@a:s","type":"com.agentteams.group_control","content":{"action":"stop","body":"stop"}},
+              {"room_id":"!x:s","event_id":"$wrong","sender":"@a:s","type":"com.agentteams.group_control","content":{"action":"steer","body":"wrong"}},
+              {"room_id":"!r:s","event_id":"$other","sender":"@a:s","type":"m.room.message","content":{"body":"other"}}
+            ]}
+            """#)
+        }
+        let page = try await api.searchSupplements(session(),room:"!r:s",from:"older+token")
+        #expect(page.events.compactMap(\.event_id) == ["$ok"])
+        #expect(page.next == nil)
+    }
+
+    @Test func emptySearchAndRepeatedCursorStopWithoutTreatingErrorsAsEmpty() async throws {
+        let s = try session()
+        for body in [#"{"search_categories":{}}"#,#"{"search_categories":{"room_events":{"count":0,"next_batch":"same"}}}"#] {
+            let api = client { _ in (200,body) }
+            let page = try await api.searchMessages(s,room:"!r:s",term:"test",next:"same")
+            #expect(page.events.isEmpty && page.next == nil)
+        }
+        for status in [401,403,404,405,503] {
+            let api = client { _ in (status,"{}") }
+            do {
+                _ = try await api.searchMessages(s,room:"!r:s",term:"test")
+                Issue.record("HTTP error lost")
+            } catch APIError.http(let code,_) { #expect(status == code) }
+        }
+    }
+
     @Test func matrixOriginalMustMatchRoomAndRequestedEvent() async throws {
         let api = client { request in
             #expect(request.httpMethod == "GET")

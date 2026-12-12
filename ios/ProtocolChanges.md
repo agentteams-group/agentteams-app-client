@@ -208,3 +208,9 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 - AgentTeams ea92bf80d 的 plugins/agentteams-matrix/core/mentions.py 32–50、plugins/teamharness/mcp/room/mention.py 27–30、249 以及 Codex Harness d8e658f 的 src/agentteams_codex/managed_matrix.py 395、bridge.py 1350 均涉及完整 Matrix 身份。iOS 直连 Matrix，正文采用 @短名，冲突时用全 ID，通知使用完整 ID，不生成 Dashboard 的 matrix.to 富文本链接。编辑的 m.new_content 保留当前收件人，外层只列新增账号。请求前检查两层成员资格。
 - Dashboard src/lib/group-execution.ts 57–65、75–96 及 src/app/api/matrix/rooms/[roomId]/send/route.ts 84、125。只有全部选中对象各自具备运行中的 group_steer 权限，且附件匹配媒体能力时才提交多目标 com.agentteams.group_control。targets 逐项携带 agent_id 和 run_id。停止始终仅指定一个目标。混合能力下走普通消息。多目标请求通过拦截 URLRequest 验证，未向真实执行发送控制指令。
 - ATCore 仅增加包内 ChatRoom.wasRedacted，用已收到的撤回和空消息内容区分撤回与未加载。未变更公开模型、接口路径、服务端或其他平台依赖。
+
+## F10 房间检索与编辑定位
+
+- Dashboard 89eda67 的 src/components/dashboard/sections/chat/room-search-bar.tsx 与 src/lib/matrix-search.ts 展示关键词片段，服务端不可用时搜索已加载消息。src/app/api/matrix/search/route.ts 使用代理 GET 并拼接 filter。iOS 直连本机 Matrix，采用 Tuwunel f60e115 的 src/api/client/search.rs 第 50–93、144–196 行和 src/main/tests/search_pagination.rs 第 70–117 行对应的 POST /_matrix/client/v3/search。Ruma 0.22.1 的 src/search/search_events.rs 第 25–41 行也明确了 v3 路径和 next_batch 查询参数。两套响应结构不同，不修改 Dashboard 或任何共享协议。
+- ATCore 包内 APIClient.searchMessages 请求体使用 search_categories.room_events 的 search_term、order_by 和 filter，限定一个房间及 m.room.message。分页令牌原样编码，拒绝跨房间、无房间、无身份、状态事件和无效事件。搜索命中与本地消息在副本合并，缺原件时按房间和事件取回并校验完整发送者。历史中的 m.replace 可能已折叠，参见 src/api/client/message.rs 第 564–629 行。跳转采用原事件 ID，不能把搜索命中的旧编辑当作新气泡插到实时会话。
+- Tuwunel src/service/rooms/timeline/append.rs 第 432–439、581–600 行索引普通消息正文，未覆盖群聊补充。本机 1853 搜索在完整翻页后少一条 com.agentteams.group_control。包内 searchSupplements 复用 GET /_matrix/client/v3/rooms/{roomId}/messages 的 dir=b、from、limit 和 filter.types，依据 src/api/client/message.rs 第 214–268、645–655 行。按 Dashboard src/lib/group-execution.ts 仅展示本房间 action=steer 的正文。分开维护两个游标，补查结果仅在打开的搜索界面内复用，不提交控制事件。两个包内方法不改变公开接口或模型，不引入 UIKit。

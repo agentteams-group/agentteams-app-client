@@ -636,6 +636,37 @@ public final class AppStore {
         throw CancellationError()
     }
 
+    private func searchSession(_ id: String) throws -> AccountSession {
+        guard let session, allowsRoom(id), matrix.rooms[id]?.encrypted == false,
+              !readOnly.contains(id) else { throw APIError.http(403,"无法检索此会话。") }
+        return session
+    }
+
+    func searchSupplements(_ id: String, from: String) async throws -> (events:[MatrixEvent],next:String?) {
+        let s = try searchSession(id)
+        let page = try await api.searchSupplements(s,room:id,from:from)
+        guard try searchSession(id).id == s.id else { throw CancellationError() }
+        return page
+    }
+
+    func searchMessages(_ id: String, term: String, next: String?, previous: [MatrixEvent]) async throws
+        -> (events:[MatrixEvent],next:String?) {
+        let s = try searchSession(id)
+        guard let room = matrix.rooms[id] else { throw CancellationError() }
+        let page = try await api.searchMessages(s,room:id,term:term,next:next)
+        var combined = previous + page.events
+        var hits = ChatRoom(id:id)
+        hits.ingest(combined)
+        for root in hits.missingEditRoots where room.events[root] == nil && !room.wasRedacted(root) {
+            try Task.checkCancellation()
+            guard try searchSession(id).id == s.id else { throw CancellationError() }
+            do { combined.append(try await api.originalMessage(s,room:id,event:root)) }
+            catch APIError.http(403,_), APIError.http(404,_), APIError.invalidResponse { continue }
+        }
+        guard try searchSession(id).id == s.id else { throw CancellationError() }
+        return (combined,page.next)
+    }
+
     func olderMessages(_ id: String) async throws {
         guard let s = session, let from = matrix.rooms[id]?.previousBatch else { return }
         let page = try await api.messages(s, room: id, from: from)

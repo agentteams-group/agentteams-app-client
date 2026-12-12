@@ -31,6 +31,33 @@ struct SessionTests {
         return (store,vault)
     }
 
+    @Test func searchCannotLeaveJoinedUnencryptedRoomScope() async throws {
+        let (store,_) = try setup()
+        let id = leader.id
+        func denied() async {
+            do {
+                _ = try await store.searchMessages(id,term:"1853",next:nil,previous:[])
+                Issue.record("Unexpected remote search")
+            } catch APIError.http(403,_) {} catch { Issue.record("Search was not stopped locally") }
+            do {
+                _ = try await store.searchSupplements(id,from:"opaque")
+                Issue.record("Unexpected history read")
+            } catch APIError.http(403,_) {} catch { Issue.record("Supplement history was not stopped locally") }
+        }
+        store.matrix.rooms[id]?.encrypted = true
+        await denied()
+        store.matrix.rooms[id]?.encrypted = false
+        store.readOnly.insert(id)
+        await denied()
+        store.readOnly.remove(id)
+        store.managers = [try JSONDecoder().decode(Assistant.self,from:Data(#"{"name":"default","roomID":"!private:s"}"#.utf8))]
+        await denied()
+        store.managers = []
+        store.matrix.rooms[id] = nil
+        await denied()
+        #expect(store.drafts[id + "|"]?.text == "private")
+    }
+
     @Test func avatarAccountsRequireFullMatrixIDsAndPreferTheSignedInProfile() throws {
         let (store,_) = try setup()
         let decoder = JSONDecoder()

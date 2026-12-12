@@ -19,7 +19,9 @@ struct ChatView: View {
     @State private var loadingHistory = false
     @State private var frames = HistoryFrames()
     @State private var restoreAnchor: HistoryFrames.Anchor?
-    @State private var search: String?
+    @State private var searching = false
+    @State private var searchTarget: String?
+    @State private var failedSearchTarget: String?
     @State private var thread: String?
     @State private var threadOrigin: String?
     @State private var context = false
@@ -79,12 +81,20 @@ struct ChatView: View {
             if let error = roomError {
                 HStack {
                     ErrorBanner(text: error)
-                    Button("重试") { Task { await prepare() } }.buttonStyle(ActionStyle(primary: false))
+                    Button("重试") {
+                        if let failedSearchTarget { searchTarget = failedSearchTarget }
+                        else { Task { await prepare() } }
+                    }.buttonStyle(ActionStyle(primary: false))
                 }
             }
             if room?.encrypted == true { Text("加密房间请使用支持端到端加密的客户端。") }
             else {
-                if search != nil { results }
+                if searching, let room {
+                    RoomSearchView(store:store,room:room,loadingHistory:loadingHistory,older:older) { id in
+                        searching = false
+                        searchTarget = id
+                    }.id(store.session?.id)
+                }
                 if let thread {
                     Button("返回完整会话") { self.thread = nil; scrollTarget = threadOrigin ?? thread; threadOrigin = nil }.frame(minHeight: 44)
                 }
@@ -93,6 +103,7 @@ struct ChatView: View {
                     if newMessages && !showsReturn { latestButton }
                 }
                 if showsReturn { latestButton }
+                if searchTarget != nil && loadingHistory { ProgressView("正在定位历史消息…").font(.meta) }
                 if !ready && roomError == nil { ProgressView("正在连接房间…").padding() }
             }
         }
@@ -103,7 +114,7 @@ struct ChatView: View {
                     .frame(maxWidth:.infinity,minHeight:44).background(Color.surface)
                     .overlay(alignment:.top) { Divider() }
             }
-            else if room?.encrypted != true { composer }
+            else if room?.encrypted != true && !searching { composer }
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -117,7 +128,10 @@ struct ChatView: View {
                 }
             }
             ToolbarItem {
-                Button { search = search == nil ? "" : nil } label: { Image(systemName: "magnifyingglass") }.accessibilityLabel("搜索会话")
+                Button { searching.toggle() } label: {
+                    Image(systemName:searching ? "xmark" : "magnifyingglass")
+                }.accessibilityLabel(searching ? "关闭搜索" : "搜索会话")
+                    .disabled(!ready || room?.encrypted == true || locating || searchTarget != nil)
             }
             ToolbarItem {
                 Button { context = true } label: { Image(systemName: "ellipsis") }.accessibilityLabel("会话上下文")
@@ -134,6 +148,17 @@ struct ChatView: View {
         .onChange(of:key) { showMentions = false; selection = nil }
         .onChange(of:phase) { _, active in if active == .active { acknowledge() } }
         .task { if !ready { await prepare() } }
+        .onChange(of:searching) { _, active in
+            if !active && searchTarget == nil { acknowledge() }
+        }
+        .task(id:searchTarget) {
+            guard let id = searchTarget else { return }
+            roomError = nil
+            await locate(id)
+            guard !Task.isCancelled else { return }
+            failedSearchTarget = roomError == nil ? nil : id
+            if roomError != nil { searchTarget = nil }
+        }
         .task(id:room?.missingEditRoots) {
             guard ready, !locating, room?.missingEditRoots.isEmpty == false else { return }
             do { try await store.recoverEdits(destination.id) }
@@ -205,40 +230,6 @@ struct ChatView: View {
                 }
             }.detailBar("会话上下文").toolbar { Button("返回会话") { context = false } }
         }
-    }
-
-    private var results: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            TextField("搜索本会话消息", text: Binding(get: { search ?? "" }, set: { search = $0 }))
-                .textFieldStyle(.roundedBorder)
-            let matches = (room?.timeline ?? []).filter { $0.body.localizedCaseInsensitiveContains(search ?? "") }
-            HStack {
-                Text("已搜索加载的历史 · \(matches.count) 条").font(.meta).foregroundStyle(Color.muted)
-                Spacer()
-                if room?.previousBatch != nil {
-                    Button(loadingHistory ? "加载中…" : "搜索更早消息") { Task { await older() } }
-                        .buttonStyle(ActionStyle(primary: false)).disabled(loadingHistory)
-                }
-            }
-            if !matches.isEmpty {
-                ScrollView {
-                    LazyVStack {
-                        ForEach(matches) { message in
-                            Button {
-                                search = nil
-                                Task { await locate(message.id) }
-                            } label: {
-                                HStack {
-                                    Text(message.body).lineLimit(1)
-                                    Spacer()
-                                    Text(Date(timeIntervalSince1970: message.timestamp / 1000), style: .time).font(.meta)
-                                }.frame(minHeight: 44)
-                            }
-                        }
-                    }
-                }.frame(maxHeight: 150)
-            }
-        }.padding(12)
     }
 
     private var timeline: some View {
@@ -361,17 +352,19 @@ struct ChatView: View {
                 await Task.yield()
                 guard !Task.isCancelled, target == scrollTarget else { return }
                 withAnimation(reduced || following || locating ? nil : .easeOut(duration:0.2)) {
-                    proxy.scrollTo(anchor, anchor:following ? .bottom : .center)
+                    let startAtTop = searchTarget != nil && size.isAccessibilitySize
+                    proxy.scrollTo(anchor,anchor:following ? .bottom : (startAtTop ? .top : .center))
                 }
                 if locating { following = false; locating = false; newMessages = false }
                 scrollTarget = nil
+                searchTarget = nil
                 if following { acknowledge() }
             }
         }
     }
 
     private func acknowledge() {
-        guard visible, ready, following, !locating, readPosition != .unavailable, phase == .active, !context, thread == nil,
+        guard visible, ready, following, !searching, searchTarget == nil, !locating, readPosition != .unavailable, phase == .active, !context, thread == nil,
               store.path.last == .room(destination), !store.readOnly.contains(destination.id),
               let event = room?.latestEventID, room?.fullyRead != event, marking == nil else { return }
         marking = event
