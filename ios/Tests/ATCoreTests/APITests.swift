@@ -16,6 +16,42 @@ struct APITests {
                        accessToken: "test-token", userID: "@alice:example.com")
     }
 
+    @Test func threadReceiptAndPrivateReadMarkerUseSeparateTargets() async throws {
+        var calls = 0
+        let api = client { request in
+            calls += 1
+            #expect(request.httpMethod == "POST")
+            #expect(request.url?.path == "/_matrix/client/v3/rooms/!r:s/read_markers")
+            let body = try JSONDecoder().decode([String:JSONValue].self,from:request.bodyData)
+            #expect(body["m.fully_read"] == .string("$reply"))
+            #expect(body["m.read"] == .string(calls == 1 ? "$edit" : "$reply"))
+            return (200,"{}")
+        }
+        try await api.markRead(session(),room:"!r:s",event:"$reply",receipt:"$edit")
+        try await api.markRead(session(),room:"!r:s",event:"$reply")
+        #expect(calls == 2)
+    }
+
+    @Test func matrixOriginalMustMatchRoomAndRequestedEvent() async throws {
+        let api = client { request in
+            #expect(request.httpMethod == "GET")
+            #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
+            let url = try #require(request.url)
+            #expect(url.host == "matrix.example.com")
+            #expect(url.path.hasPrefix("/_matrix/client/v3/rooms/!r:s/event/"))
+            if url.lastPathComponent == "$wrongRoom" {
+                return (200,#"{"room_id":"!other:s","event_id":"$wrongRoom","type":"m.room.message","sender":"@w:s","content":{"body":"other"}}"#)
+            }
+            return (200,#"{"room_id":"!r:s","event_id":"$root","type":"m.room.message","sender":"@w:s","content":{"body":"original"}}"#)
+        }
+        let s = try session()
+        let root = try await api.originalMessage(s,room:"!r:s",event:"$root")
+        #expect(root.content["body"] == .string("original"))
+        for bad in ["$wrongRoom","$wrongID",".."] {
+            await #expect(throws:APIError.self) { try await api.originalMessage(s,room:"!r:s",event:bad) }
+        }
+    }
+
     @Test func diskDownloadsKeepCredentialsAndArtifactVersionScoped() async throws {
         let api = client { request in
             let url = try #require(request.url)

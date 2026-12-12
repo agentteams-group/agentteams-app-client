@@ -10,6 +10,8 @@ struct ChatView: View {
     @State private var ready = false
     @State private var roomError: String?
     @State private var loadingHistory = false
+    @State private var frames = HistoryFrames()
+    @State private var restoreAnchor: HistoryFrames.Anchor?
     @State private var search: String?
     @State private var thread: String?
     @State private var context = false
@@ -19,7 +21,10 @@ struct ChatView: View {
     @State private var highlighted: String?
     @State private var locating = false
     @State private var retract: ChatMessage?
-    @State private var initialRead: String?
+    @State private var firstUnread: String?
+    @State private var marking: String?
+    @State private var visible = false
+    @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var room: ChatRoom? { store.matrix.rooms[destination.id] }
@@ -95,7 +100,15 @@ struct ChatView: View {
         .toolbarBackground(.visible, for: .navigationBar)
         #endif
         .sheet(isPresented: $context) { roomContext }
+        .onAppear { visible = true; acknowledge() }
+        .onDisappear { visible = false }
+        .onChange(of:phase) { _, active in if active == .active { acknowledge() } }
         .task { if !ready { await prepare() } }
+        .task(id:room?.missingEditRoots) {
+            guard ready, !locating, room?.missingEditRoots.isEmpty == false else { return }
+            do { try await store.recoverEdits(destination.id) }
+            catch { if !Task.isCancelled { roomError = connectionMessage(error) } }
+        }
         .onChange(of: room?.id) { _, id in
             if id == nil { ready = false; roomError = "你已离开这个房间。" }
         }
@@ -189,9 +202,10 @@ struct ChatView: View {
                     if room?.previousBatch != nil {
                         Button(loadingHistory ? "加载中…" : "加载更早消息") {
                             Task {
-                                let anchor = messages.first?.id
+                                let cursor = room?.previousBatch
+                                let anchor = frames.anchor(messages.prefix(3).map(\.id),highlighted:highlighted)
                                 await older()
-                                if let anchor { proxy.scrollTo(anchor, anchor: .top) }
+                                if cursor != room?.previousBatch { restoreAnchor = anchor }
                             }
                         }.frame(minHeight: 44).disabled(loadingHistory)
                     }
@@ -206,7 +220,24 @@ struct ChatView: View {
                                     Color.line.frame(height: 1)
                                 }.foregroundStyle(Color.muted)
                             }
+                            if thread == nil, let firstUnread, row.eventIDs.contains(firstUnread) {
+                                HStack {
+                                    Color.line.frame(height:1)
+                                    Text("以下为未读消息").font(.meta).foregroundStyle(Color.muted).fixedSize()
+                                    Color.line.frame(height:1)
+                                }
+                            }
                             bubble(message, process: row.process)
+                                .background {
+                                    if index < 3 {
+                                        GeometryReader { geometry in
+                                            let rect = geometry.frame(in:.scrollView)
+                                            Color.clear.onChange(of:rect,initial:true) { _, frame in
+                                                frames.record(row.id,frame:frame,viewport:geometry.bounds(of:.scrollView)?.height ?? 0)
+                                            }.onDisappear { frames.remove(row.id) }
+                                        }
+                                    }
+                                }
                                 .background {
                                     if highlighted == row.id {
                                         RoundedRectangle(cornerRadius:10)
@@ -215,9 +246,6 @@ struct ChatView: View {
                                             .padding(-3)
                                     }
                                 }
-                            if let initialRead, row.eventIDs.contains(initialRead) && index < messages.count - 1 {
-                                Text("以下为未读消息").font(.meta).foregroundStyle(Color.muted)
-                            }
                         }.id(row.id)
                     }
                     Color.clear.frame(height: 1).id("bottom")
@@ -236,13 +264,22 @@ struct ChatView: View {
             .defaultScrollAnchor(destination.event == nil ? .bottom : .top)
             .modifier(ChatScroll(following: $following) { newMessages = false; acknowledge() })
             .onChange(of: last) { _, _ in
-                if following && thread == nil && !locating && (ready || destination.event == nil) {
+                guard ready, !loadingHistory else { return }
+                if following && thread == nil && !locating {
                     proxy.scrollTo("bottom", anchor: .bottom)
                     acknowledge()
                 } else { newMessages = true }
             }
             .onChange(of: ready) { _, connected in
                 if connected && following && destination.event == nil { acknowledge() }
+            }
+            .task(id:restoreAnchor) {
+                guard let saved = restoreAnchor else { return }
+                defer { restoreAnchor = nil }
+                guard let row = messages.first(where:{ $0.eventIDs.contains(saved.id) }) else { return }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                proxy.scrollTo(row.id,anchor:UnitPoint(x:0.5,y:saved.alignment))
             }
             .task(id:scrollTarget) {
                 guard let target = scrollTarget else { return }
@@ -256,6 +293,7 @@ struct ChatView: View {
                 }
                 if locating { following = false; locating = false; newMessages = false }
                 scrollTarget = nil
+                if following { acknowledge() }
             }
             .overlay(alignment: .bottomTrailing) {
                 if newMessages || (highlighted != nil && !following && thread == nil) {
@@ -267,8 +305,15 @@ struct ChatView: View {
     }
 
     private func acknowledge() {
-        guard ready, !locating, room?.fullyRead != room?.latestEventID, !store.readOnly.contains(destination.id), thread == nil, store.path.last == .room(destination) else { return }
-        Task { await store.markRead(destination.id) }
+        guard visible, ready, following, !locating, phase == .active, !context, thread == nil,
+              store.path.last == .room(destination), !store.readOnly.contains(destination.id),
+              let event = room?.latestEventID, room?.fullyRead != event, marking == nil else { return }
+        marking = event
+        Task {
+            await store.markRead(destination.id,through:event)
+            marking = nil
+            if room?.latestEventID != event { acknowledge() }
+        }
     }
 
     private func bubble(_ message: ChatMessage, process: RunProcess?) -> some View {
@@ -482,14 +527,33 @@ struct ChatView: View {
         catch { roomError = error.localizedDescription }
     }
 
+    private func locateMention() async {
+        guard let user = store.session?.userID else { return }
+        var seen = Set<String>()
+        while let room, !Task.isCancelled {
+            if let id = room.latestMention(for:user) { await locate(id); return }
+            if let marker = room.fullyRead, room.events[marker] != nil { break }
+            guard let cursor = room.previousBatch, seen.insert(cursor).inserted else { break }
+            await older()
+            if roomError != nil { break }
+        }
+        locating = false
+        if !Task.isCancelled && roomError == nil { roomError = "暂未找到提及你的原消息。" }
+    }
+
     private func locate(_ id: String) async {
         locating = true; following = false; thread = nil
-        while room?.events[id] == nil, let cursor = room?.previousBatch, !Task.isCancelled {
+        var seen = Set<String>()
+        while room?.events[id] == nil, let cursor = room?.previousBatch,
+              seen.insert(cursor).inserted, !Task.isCancelled {
             await older()
-            if cursor == room?.previousBatch { break }
+            if roomError != nil { locating = false; return }
         }
-        if let message = room?.timeline.first(where: { $0.id == id || $0.latestID == id }) { scrollTarget = message.id }
-        else { locating = false; roomError = "原消息已撤回或暂不可读。" }
+        guard !Task.isCancelled else { return }
+        if let root = room?.canonicalID(id),
+           let row = room?.conversation(agents:Set(store.allAssistants.compactMap(\.matrixUserID))).first(where:{ $0.eventIDs.contains(root) }) {
+            scrollTarget = row.id
+        } else { locating = false; roomError = "原消息已撤回或暂不可读。" }
     }
 
     private func prepare() async {
@@ -498,12 +562,42 @@ struct ChatView: View {
         do {
             if !store.readOnly.contains(destination.id) { try await store.loadRoom(destination.id) }
             guard !Task.isCancelled else { return }
-            locating = destination.event != nil
+            if room?.missingEditRoots.isEmpty == false {
+                do { try await store.recoverEdits(destination.id) }
+                catch { if !Task.isCancelled { roomError = connectionMessage(error) } }
+            }
+            guard !Task.isCancelled else { return }
+            let taskRoom = store.tasks.contains { $0.roomID == destination.id }
+            firstUnread = taskRoom ? nil : room?.firstUnreadRow(agents:Set(store.allAssistants.compactMap(\.matrixUserID)))
+            locating = destination.event != nil || destination.mention || firstUnread != nil
+            following = !locating
             ready = true
-            initialRead = room?.fullyRead
             if let id = destination.event { await locate(id) }
-            else if following { scrollTarget = "bottom" }
+            else if destination.mention { await locateMention() }
+            else { scrollTarget = firstUnread ?? "bottom" }
         } catch { if !Task.isCancelled { roomError = error.localizedDescription } }
+    }
+}
+
+// Keep geometry out of observable view state while the user scrolls.
+final class HistoryFrames {
+    struct Anchor: Equatable {
+        let id: String
+        let alignment: CGFloat
+    }
+    private var visible = [String:Anchor]()
+
+    func record(_ id: String, frame: CGRect, viewport: CGFloat) {
+        guard frame.minY >= 0, frame.minY < viewport else { remove(id); return }
+        let space = viewport - frame.height
+        visible[id] = Anchor(id:id,alignment:space > 0 ? min(1,frame.minY / space) : 0)
+    }
+
+    func remove(_ id: String) { visible[id] = nil }
+
+    func anchor(_ ids: [String], highlighted: String?) -> Anchor? {
+        if let highlighted, ids.contains(highlighted), let anchor = visible[highlighted] { return anchor }
+        return ids.compactMap { visible[$0] }.first
     }
 }
 

@@ -179,3 +179,64 @@ func localDashboardFilesAndAvatars() async throws {
     }
     try await api.logout(session)
 }
+
+
+// Read-only against the developer's existing rooms, including the page immediately before sync.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["AT_IOS_HISTORY"] == "1"))
+func localMatrixHistoryBoundaries() async throws {
+    let env = ProcessInfo.processInfo.environment
+    let address = try ServerAddress("http://127.0.0.1:18080")
+    let api = APIClient()
+    let s = try await api.login(matrix:address,controller:address,username:#require(env["AT_IOS_USER"]),
+                                password:#require(env["AT_IOS_PASSWORD"]))
+    do {
+        var state = MatrixState()
+        state.apply(try await api.sync(s,since:nil))
+        var digests = 0, mentions = 0
+        for room in state.rooms.values where room.unread == 0 && room.highlights == 0 {
+            digests += room.messages.filter {
+                $0.content["org.agentteams.assistant_reminder"]?.object?["recipient"]?.string == s.userID
+            }.count
+            mentions += room.messages.filter {
+                $0.content["m.mentions"]?.object?["user_ids"]?.strings.contains(s.userID) == true
+            }.count
+            #expect(room.reminders(for:s.userID).isEmpty)
+            if room.fullyRead == room.latestEventID { #expect(room.latestMention(for:s.userID) == nil) }
+        }
+        print("Previously read assistant reminders: \(digests), direct mentions: \(mentions)")
+        var restored = 0, paged = 0
+        for var room in state.rooms.values where !room.encrypted && !room.missingEditRoots.isEmpty {
+            let roots = room.missingEditRoots
+            for root in roots {
+                let original = try await api.originalMessage(s,room:room.id,event:root)
+                room.restoreOriginals([original])
+                let message = try #require(room.messages.first { $0.id == root })
+                #expect(message.latestID != root)
+                #expect(message.sender == original.sender)
+                #expect(message.body == room.events[message.latestID]?.content["m.new_content"]?.object?["body"]?.string)
+                restored += 1
+            }
+            let agents = Set(room.messages.map(\.sender)).subtracting([s.userID])
+            let before = room.conversation(agents:agents)
+            let cursor = try #require(room.previousBatch)
+            let page = try await api.messages(s,room:room.id,from:cursor)
+            let history = (page.chunk ?? []).filter { $0.state_key == nil }
+            room.prepend(page,from:cursor)
+            room.ingest(history)
+            let after = room.conversation(agents:agents)
+            let indexes = before.prefix(3).map { row in after.firstIndex { $0.eventIDs.contains(row.id) } ?? -1 }
+            #expect(indexes.allSatisfy { $0 >= 0 })
+            print("Prepend rows \(before.count) -> \(after.count) preserved at \(indexes)")
+            for root in roots {
+                #expect(room.messages.filter { $0.id == root }.count == 1)
+                if history.contains(where:{ $0.event_id == root }) { paged += 1 }
+            }
+        }
+        print("Restored original events: \(restored), repeated on preceding page: \(paged)")
+        try #require(restored > 0, "Local timeline needs an edit crossing the sync boundary")
+    } catch {
+        try? await api.logout(s)
+        throw error
+    }
+    try await api.logout(s)
+}

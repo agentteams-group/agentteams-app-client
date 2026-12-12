@@ -107,6 +107,14 @@ public final class APIClient: @unchecked Sendable {
     public func messages(_ s: AccountSession, room: String, from: String) async throws -> MessagePage {
         try await matrix(MessagePage.self, s, ["rooms", room, "messages"], query: ["dir": "b", "limit": "50", "from": from])
     }
+    public func originalMessage(_ s: AccountSession, room: String, event: String) async throws -> MatrixEvent {
+        guard room.hasPrefix("!"), event.hasPrefix("$") else { throw APIError.invalidAddress }
+        let result = try await matrix(MatrixEvent.self,s,["rooms",room,"event",event])
+        guard result.room_id == room, result.event_id == event, result.type == "m.room.message",
+              result.replacementID == nil, result.state_key == nil else { throw APIError.invalidResponse }
+        return result
+    }
+
     public func roomState(_ s: AccountSession, room: String) async throws -> [MatrixEvent] {
         try await matrix([MatrixEvent].self, s, ["rooms", room, "state"])
     }
@@ -151,8 +159,12 @@ public final class APIClient: @unchecked Sendable {
     }
 
     public func markRead(_ s: AccountSession, room: String, event: String) async throws {
+        try await markRead(s, room:room, event:event, receipt:event)
+    }
+
+    public func markRead(_ s: AccountSession, room: String, event: String, receipt: String) async throws {
         _ = try await matrix([String: JSONValue].self, s, ["rooms", room, "read_markers"], method: "POST",
-                             body: ["m.fully_read": .string(event), "m.read": .string(event)])
+                             body: ["m.fully_read": .string(event), "m.read": .string(receipt)])
     }
     func fileRequest(_ s: AccountSession, path: [String], query: [String:String], matrix: Bool) throws -> URLRequest {
         guard path.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("/") }) else { throw APIError.invalidAddress }

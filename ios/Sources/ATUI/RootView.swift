@@ -135,26 +135,27 @@ public struct RootView: View {
     }
 
     @ViewBuilder private var reminders: some View {
-        ForEach(store.rooms.filter { $0.unread > 0 }) { room in
-            if let item = room.messages.last(where: {
-                $0.content["org.agentteams.assistant_reminder"]?.object?["recipient"]?.string == store.session?.userID
-            }) {
-                reminder(item.content["org.agentteams.assistant_reminder"]?.object?["title"]?.string ?? "助手提醒", room.id, item.id)
-            }
-        }
+        let user = store.session?.userID ?? ""
+        let digests = store.rooms.filter { !$0.reminders(for:user).isEmpty }
         let mentions = store.rooms.filter { $0.highlights > 0 }
         let questions = store.questions
         let approvals = store.approvals
-        if !store.attention.isEmpty || !approvals.isEmpty || !questions.isEmpty || !mentions.isEmpty {
+        if !store.attention.isEmpty || !approvals.isEmpty || !questions.isEmpty || !mentions.isEmpty || !digests.isEmpty {
             section("待处理与提醒")
+            ForEach(digests) { room in
+                ForEach(room.reminders(for:user)) { item in
+                    reminder(item.content["org.agentteams.assistant_reminder"]?.object?["title"]?.string ?? "助手提醒",room.id,item.id)
+                }
+            }
             ForEach(store.attention) { work in
                 if let id = work.item.room_id { reminder(work.item.question, id, work.item.event_id) }
             }
             ForEach(questions) { item in reminder(item.questions.first?.text ?? "待回答", item.roomID, item.eventID) }
             ForEach(approvals) { item in reminder("审批 · " + item.tool, item.roomID, item.eventID) }
             ForEach(mentions) { room in
-                let event = room.messages.last { $0.content["m.mentions"]?.object?["user_ids"]?.strings.contains(store.session?.userID ?? "") == true }
-                reminder("@我 · " + room.name, room.id, event?.id)
+                Button { store.openRoom(room.id,event:room.latestMention(for:user),mention:true) } label: {
+                    Label("@我 · \(room.name) · \(room.highlights) 条",systemImage:"at").frame(minHeight:44)
+                }
             }
         }
     }
@@ -186,6 +187,9 @@ private struct ConversationRow: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 VStack(alignment: .trailing, spacing: 3) {
                     if let last { Text(Date(timeIntervalSince1970: last.updatedAt / 1000), style: .time).foregroundStyle(Color.muted) }
+                    if let highlights = room?.highlights, highlights > 0 {
+                        Text("@\(highlights)").foregroundStyle(Color.running).accessibilityLabel("\(highlights) 条提及")
+                    }
                     if let count = room?.unread, count > 0 {
                         Text("\(count)").padding(.horizontal, 6).padding(.vertical, 2).foregroundStyle(Color.surface).background(Color.ink, in: Capsule())
                     }

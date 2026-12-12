@@ -8,6 +8,7 @@ public struct MatrixEvent: Codable, Sendable {
     public let state_key: String?
     public let redacts: String?
     public let content: [String: JSONValue]
+    public var room_id: String? = nil
     public var timestamp: Double { origin_server_ts ?? 0 }
     public var replacementID: String? {
         let relation = content["m.relates_to"]?.object
@@ -95,6 +96,15 @@ public struct ChatRoom: Identifiable, Sendable {
     public var unread = 0
     public var highlights = 0
     public var previousBatch: String?
+    fileprivate var historyExhausted = false
+
+    public mutating func prepend(_ page: MessagePage, from cursor: String) {
+        guard previousBatch == cursor else { return }
+        let chunk = page.chunk ?? []
+        ingest(chunk.filter { $0.state_key == nil })
+        previousBatch = page.end == cursor || chunk.isEmpty ? nil : page.end
+        historyExhausted = previousBatch == nil
+    }
     public var receipts: [String: String] = [:]
     public var receivedBy: [String: Set<String>] = [:]
     public var fullyRead: String?
@@ -135,10 +145,51 @@ public struct ChatRoom: Identifiable, Sendable {
         if cachedMessages == nil { cachedMessages = messages }
     }
 
+    private var removedIDs: Set<String> {
+        Set(events.values.filter { $0.type == "m.room.redaction" }
+            .compactMap { $0.redacts ?? $0.content["redacts"]?.string })
+    }
+
+    private var missingOriginals: [String:Set<String>] {
+        let removed = removedIDs
+        var roots = [String:Set<String>]()
+        for event in events.values where event.type == "m.room.message" {
+            guard let root = event.replacementID, root.hasPrefix("$"), events[root] == nil,
+                  let sender = event.sender, let revision = event.event_id,
+                  event.content["m.new_content"]?.object != nil,
+                  !removed.contains(root), !removed.contains(revision) else { continue }
+            roots[root,default:[]].insert(sender)
+        }
+        return roots
+    }
+
+    public var missingEditRoots: [String] { missingOriginals.keys.sorted() }
+
+    // Recheck after the network round trip. A sync gap, redaction or page may have changed the room.
+    public mutating func restoreOriginals(_ originals: [MatrixEvent]) {
+        guard !originals.isEmpty else { return }
+        let pending = missingOriginals
+        ingest(originals.filter { event in
+            guard let key = event.event_id, let sender = event.sender else { return false }
+            return (event.room_id == nil || event.room_id == id) && event.type == "m.room.message" &&
+                event.replacementID == nil && event.state_key == nil && !event.content.isEmpty &&
+                pending[key]?.contains(sender) == true
+        })
+    }
+
+    public func canonicalID(_ id: String) -> String? {
+        guard let event = events[id] else { return nil }
+        let root = event.replacementID ?? id
+        if root != id {
+            guard event.type == "m.room.message", event.sender != nil, event.sender == events[root]?.sender,
+                  event.content["m.new_content"]?.object != nil, !removedIDs.contains(id) else { return nil }
+        }
+        return messages.contains { $0.id == root } ? root : nil
+    }
+
     public var messages: [ChatMessage] {
         if let cachedMessages { return cachedMessages }
-        let redacted = Set(events.values.filter { $0.type == "m.room.redaction" }
-            .compactMap { $0.redacts ?? $0.content["redacts"]?.string })
+        let redacted = removedIDs
         var stops: [String: Double] = [:]
         for event in events.values where !redacted.contains(event.event_id ?? "") {
             guard let execution = event.content["com.agentteams.execution"]?.object,
@@ -177,6 +228,43 @@ public struct ChatRoom: Identifiable, Sendable {
     }
 
     public var latestEventID: String? { messages.max { $0.updatedAt < $1.updatedAt }?.latestID }
+    // A room receipt cannot point at an m.thread reply. The private marker can.
+    public var receiptEventID: String? {
+        messages.filter { $0.threadID == nil || $0.latestID != $0.id }
+            .max { $0.updatedAt < $1.updatedAt }?.latestID ?? latestEventID
+    }
+
+    public func firstUnreadRow(agents: Set<String>) -> String? {
+        guard let marker = fullyRead, marker != latestEventID, let read = events[marker],
+              let root = canonicalID(marker) else { return nil }
+        let rows = conversation(agents:agents)
+        guard let index = rows.firstIndex(where:{ $0.eventIDs.contains(root) }) else { return nil }
+        // An edit of an earlier bubble can postdate messages below it.
+        return rows.dropFirst(index + 1).first { $0.message.timestamp >= read.timestamp }?.id
+    }
+
+    private func isUnread(_ message: ChatMessage, for user: String) -> Bool {
+        guard !user.isEmpty, message.sender != user, !message.sender.isEmpty else { return false }
+        guard let marker = fullyRead, let read = events[marker] else { return true }
+        return message.updatedAt > read.timestamp
+    }
+
+    public func reminders(for user: String) -> [ChatMessage] {
+        guard unread > 0 else { return [] }
+        return messages.filter { item in
+            guard let reminder = item.content["org.agentteams.assistant_reminder"]?.object,
+                  reminder["recipient"]?.string == user, reminder["title"]?.string != nil,
+                  item.content["body"]?.string != nil else { return false }
+            return isUnread(item,for:user)
+        }
+    }
+
+    public func latestMention(for user: String) -> String? {
+        messages.last {
+            $0.content["m.mentions"]?.object?["user_ids"]?.strings.contains(user) == true && isUnread($0,for:user)
+        }?.id
+    }
+
     public var lastActivity: Double { messages.map(\.updatedAt).max() ?? 0 }
 }
 
@@ -202,9 +290,10 @@ public struct MatrixState: Sendable {
                 // Keep only roots needed to authenticate replacements across a sync gap.
                 let roots = Set((joined.timeline?.events ?? []).compactMap(\.replacementID))
                 room.events = room.events.filter { roots.contains($0.key) }
+                room.historyExhausted = false
                 room.previousBatch = joined.timeline?.prev_batch
             }
-            else if room.previousBatch == nil { room.previousBatch = joined.timeline?.prev_batch }
+            else if !room.historyExhausted && room.previousBatch == nil { room.previousBatch = joined.timeline?.prev_batch }
             room.ingest(joined.state?.events ?? [])
             room.ingest(joined.timeline?.events ?? [])
             room.ingest(joined.ephemeral?.events ?? [])

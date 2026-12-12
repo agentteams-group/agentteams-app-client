@@ -377,10 +377,11 @@ public final class AppStore {
         await refresh()
     }
 
-    func openRoom(_ id: String, name: String? = nil, event: String? = nil) {
+    func openRoom(_ id: String, name: String? = nil, event: String? = nil, mention: Bool = false) {
         guard let room = matrix.rooms[id] else { error = "尚未加入此房间。"; return }
         var destination = assistantRooms.first { $0.id == id } ?? RoomDestination(id: id, name: name ?? room.name, target: nil)
         destination.event = event
+        destination.mention = mention
         path.append(.room(destination))
     }
 
@@ -413,14 +414,25 @@ public final class AppStore {
         room.ingest(state); matrix.rooms[id] = room
     }
 
+    func recoverEdits(_ id: String) async throws {
+        guard let s = session, let room = matrix.rooms[id], !room.encrypted, !readOnly.contains(id) else { return }
+        var originals = [MatrixEvent]()
+        for root in room.missingEditRoots {
+            try Task.checkCancellation()
+            guard session?.id == s.id, matrix.rooms[id] != nil else { return }
+            do { originals.append(try await api.originalMessage(s,room:id,event:root)) }
+            catch APIError.http(403, _), APIError.http(404, _), APIError.invalidResponse { continue }
+        }
+        guard !Task.isCancelled, session?.id == s.id, matrix.rooms[id]?.encrypted == false,
+              !readOnly.contains(id), !originals.isEmpty else { return }
+        matrix.rooms[id]?.restoreOriginals(originals)
+    }
+
     func olderMessages(_ id: String) async throws {
         guard let s = session, let from = matrix.rooms[id]?.previousBatch else { return }
         let page = try await api.messages(s, room: id, from: from)
         guard session?.id == s.id else { return }
-        guard matrix.rooms[id]?.previousBatch == from else { return }
-        let history = (page.chunk ?? []).filter { $0.state_key == nil }
-        matrix.rooms[id]?.ingest(history)
-        matrix.rooms[id]?.previousBatch = page.end == from || (page.chunk ?? []).isEmpty ? nil : page.end
+        matrix.rooms[id]?.prepend(page,from:from)
     }
 
     private func latest(_ id: String) -> [Execution] {
@@ -532,10 +544,11 @@ public final class AppStore {
         return sent
     }
 
-    func markRead(_ id: String) async {
-        guard let s = session, let event = matrix.rooms[id]?.latestEventID else { return }
+    func markRead(_ id: String, through event: String) async {
+        guard let s = session, let room = matrix.rooms[id], room.latestEventID == event,
+              let receipt = room.receiptEventID, room.fullyRead != event else { return }
         do {
-            try await api.markRead(s, room: id, event: event)
+            try await api.markRead(s, room: id, event: event, receipt: receipt)
             guard session?.id == s.id else { return }
             guard matrix.rooms[id]?.latestEventID == event else { return }
             matrix.rooms[id]?.fullyRead = event
@@ -574,4 +587,5 @@ struct RoomDestination: Identifiable, Hashable {
     let target: String?
     var team: String?
     var event: String?
+    var mention = false
 }
