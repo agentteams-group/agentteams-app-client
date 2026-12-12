@@ -97,4 +97,25 @@ private final class StubMatrix: URLProtocol {
     precondition(store.portrait("@person:foreign",in:room).kind == nil)
     precondition(store.pictures(room).first?.name == "default")
     print("PASS · task and room return path, filter and tab restoration, exact directory portraits")
+    let link = "#workbench/tasks/A/collaboration?room=%21r%3As"
+    let reminder = try sampleEvent("$dispatch",22,["body":.string("已受理 [查看任务](\(link))")],from:"@bot:s")
+    room.ingest([reminder])
+    let dispatch = room.messages.first { $0.id == "$dispatch" }!
+    let duplicate = WorkItemRecord(["task_id":.string("A"),"room_id":.string("!else:s"),"team_id":.string("two")])
+    store.tasks.append(duplicate.raw)
+    precondition(store.linkedTask(dispatch,in:"!source:s")?.id == main.id)
+    precondition(CollaborationLink(link)?.room == id)
+    precondition(CollaborationLink("https://example.com/" + link) == nil)
+    precondition(CollaborationLink("#workbench/tasks/A/collaboration?room=") == nil)
+    print("PASS · Dashboard collaboration link uses the exact task room across teams")
+    let sync = #"""
+    {"next_batch":"avatar","rooms":{"join":{"!r:s":{
+        "state":{"events":[{"type":"m.room.member","state_key":"@bot:s","event_id":"$member","content":{"membership":"join","avatar_url":"mxc://s/bot"}}]},
+        "timeline":{"events":[{"type":"com.agentteams.session_receipt","event_id":"$receipt","sender":"@bot:s","content":{"version":1,"status":"read","m.relates_to":{"rel_type":"com.agentteams.session_receipt","event_id":"$start"}}}]}
+    }}}}
+    """#
+    store.apply(try JSONDecoder().decode(SyncResponse.self,from:Data(sync.utf8)))
+    precondition(store.portrait("@bot:s",in:store.matrix.rooms[id]!).mxc == "mxc://s/bot")
+    precondition(store.feeds[id]?.evidence["$start"]?.first?.event_id == "$receipt")
+    print("PASS · initial sync retains avatar and session receipt metadata")
 }

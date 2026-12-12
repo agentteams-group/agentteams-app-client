@@ -27,11 +27,10 @@ struct Timeline: View {
 
     var body: some View {
         let feed = store.feeds[room.id] ?? RoomFeed(room,agents:store.agentIDs)
-        let messages = feed.messages
-        let visible = messages.filter { item in
-            if feed.owner[item.id] != nil { return false }
+        let visible = feed.bubbles.filter { bubble in
+            let item = bubble.message
             if let root = draft.thread, item.id != root && (item.content.thread ?? room.events[item.id]?.content.thread) != root { return false }
-            return search.isEmpty || item.body.localizedCaseInsensitiveContains(search)
+            return search.isEmpty || bubble.text.localizedCaseInsensitiveContains(search)
         }
         let receipt = feed.receipt
         let notices = feed.notices(for:store.user)
@@ -270,7 +269,8 @@ struct Timeline: View {
         RoomInfo(store:store,room:room,row:row,open:$members,destination:$destination)
     }
 
-    func bubble(_ item: ChatMessage, feed: RoomFeed, proxy: ScrollViewProxy) -> some View {
+    func bubble(_ entry: ChatBubble, feed: RoomFeed, proxy: ScrollViewProxy) -> some View {
+        let item = entry.message
         let all = feed.messages
         let mine = item.sender == store.user
         let name = mine ? "你" : (row.assistant && store.agentIDs.contains(item.sender) ? title : room.members[item.sender] ?? item.sender)
@@ -283,8 +283,8 @@ struct Timeline: View {
                     if !mine { Text(name).fontWeight(.medium) }
                     Text(time,format:.dateTime.hour().minute()).foregroundStyle(.secondary)
                         .help(time.formatted())
-                    if feed.stopped.contains(item.id) { Text("已停止").foregroundStyle(.secondary) }
-                    else if item.streaming { Text("正在输出…").foregroundStyle(.secondary) }
+                    if feed.stopped.contains(item.id) || feed.stopped.contains(entry.id) { Text("已停止").foregroundStyle(.secondary) }
+                    else if entry.streaming { Text("正在输出…").foregroundStyle(.secondary) }
                     if let notice = item.notice(for:store.user) {
                         if notice.reminder != nil { Label("主动提醒",systemImage:"bell") }
                         if notice.isMention { Text("@你") }
@@ -302,11 +302,19 @@ struct Timeline: View {
                 if let media = item.media {
                     FileRow(file:media) { store.preview = media }
                 }
-                if !item.body.isEmpty && item.media?.name != item.body && !(item.processOnly && feed.process[item.id] != nil)
+                if !entry.text.isEmpty && item.media?.name != entry.text && !(item.processOnly && feed.process[item.id] != nil)
                     && item.content["com.agentteams.execution"] == nil {
-                    Text((try? AttributedString(markdown:item.body,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(item.body)).textSelection(.enabled).lineSpacing(4)
+                    Text((try? AttributedString(markdown:entry.text,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(entry.text)).textSelection(.enabled).lineSpacing(4)
                         .fixedSize(horizontal:false,vertical:true).padding(.horizontal,12).padding(.vertical,9)
                         .background(mine ? Color.chosen : Color.canvas,in:RoundedRectangle(cornerRadius:11))
+                        .environment(\.openURL,OpenURLAction { url in
+                            if let link = CollaborationLink(url.absoluteString) {
+                                if store.task(for:link) != nil { store.openRoom(link.room) }
+                                else { store.error = "暂时找不到该任务的协作房间，请刷新后重试。" }
+                                return .handled
+                            }
+                            return ["https","http","mailto"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
+                        })
                 }
                 if !mine && store.agentIDs.contains(item.sender) {
                     AgentCards(store:store,room:room,message:item,tools:feed.process[item.id] ?? [])
@@ -315,7 +323,7 @@ struct Timeline: View {
             if mine { Avatar(store:store,name:"我",pictures:[store.portrait(item.sender,in:room)]) }
             else { Spacer(minLength:0) }
         }.contextMenu {
-            Button("复制") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(item.body,forType:.string) }
+            Button("复制") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(entry.text,forType:.string) }
             if searching { Button("定位原消息") { jump(item.id,proxy:proxy) } }
             Button("引用回复") { changeDraft { $0.edit = nil; $0.quote = item } }
             if draft.thread == nil {

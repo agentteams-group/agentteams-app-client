@@ -111,6 +111,13 @@ import ATCore
             let workers = try await api.list(s,"workers")
             let agents = Set((assistants + workers).compactMap { $0["matrixUserID"]?.string })
             let feeds = state.rooms.values.map { RoomFeed($0,agents:agents) }
+            let previewCount = feeds.reduce(0) { $0 + $1.messages.filter(\.answerPreview).count }
+            let livePreviews = feeds.reduce(0) { $0 + $1.bubbles.filter { $0.message.answerPreview && $0.streaming }.count }
+            let replacements = feeds.reduce(0) { $0 + $1.bubbles.filter { $0.id != $0.message.id && !$0.message.answerPreview }.count }
+            precondition(feeds.allSatisfy { feed in
+                !feed.process.values.joined().contains { $0.text("type") == "error" && $0.text("kind") == "quiet" }
+            })
+            print("PASS · \(previewCount) preview events, \(replacements) durable replies in preview slots, \(livePreviews) live previews")
             guard feeds.allSatisfy({ f in Set(f.messages.map(\.id)).count == f.messages.count }) else { throw APIError.invalidResponse }
             print("PASS · live feed: \(feeds.reduce(0) { $0 + $1.messages.count }) unique roots, \(feeds.reduce(0) { $0 + $1.process.count }) process groups, \(feeds.reduce(0) { $0 + $1.missing.count }) missing roots")
             let client = Workspace(restore:false,api:api)
@@ -128,7 +135,7 @@ import ATCore
                     messagesWithAudience += 1
                     let events = try await api.sessionReceipts(s,room:id,target:feed.latestID[item.id] ?? item.id)
                     relations += events.count
-                    room.ingest(events)
+                    room.ingestMac(events)
                     let list = RoomFeed(room,agents:agents).readers(item,in:room,positions:batch.receipts[id] ?? [:],
                                                                   agents:agents,humans:client.humanIDs)
                     precondition(Set(list.map(\.id)).count == list.count && !list.contains { $0.id == s.userID })

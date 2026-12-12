@@ -20,7 +20,11 @@ struct AgentCards: View {
                         Text(active.text("tool_name") + " · 进行中").lineLimit(1)
                     }
                     let failures = tools.filter { $0.text("status") == "failed" || $0.text("type") == "error" }.count
-                    Text("\(tools.filter { $0.text("type") == "tool_call" }.count) 次调用").foregroundStyle(.secondary)
+                    let calls = tools.filter { $0.text("type") == "tool_call" }.count
+                    if calls > 0 { Text("\(calls) 次调用").foregroundStyle(.secondary) }
+                    else if tools.contains(where:{ $0.text("type") == "thinking" }) {
+                        Text("思考摘要").foregroundStyle(.secondary)
+                    }
                     if failures > 0 { Text("\(failures) 异常").foregroundStyle(.orange) }
                 }.font(.system(size:13))
             }.padding(.horizontal,10).padding(.vertical,7).overlay(RoundedRectangle(cornerRadius:9).stroke(Color.secondary.opacity(0.22)))
@@ -75,7 +79,15 @@ struct AgentCards: View {
 }
 
 extension Workspace {
+    func task(for link: CollaborationLink) -> WorkItemRecord? {
+        let matches = records.filter { $0.key == link.key && $0.room == link.room }
+        return matches.count == 1 ? matches.first : nil
+    }
+
     func linkedTask(_ message: ChatMessage,in room: String) -> WorkItemRecord? {
+        if message.content["org.agentteams.task_artifact"] == nil,let link = message.collaboration {
+            return task(for:link)
+        }
         guard let id = message.mentionedTask else { return nil }
         let matches = records.filter { $0.key == id }
         let scoped = matches.filter { $0.room == room || $0.raw.text("source_room_id") == room }

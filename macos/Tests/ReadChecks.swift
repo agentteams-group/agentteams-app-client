@@ -38,11 +38,11 @@ func checkReads() throws {
             "m.relates_to":.object(["rel_type":.string("com.agentteams.session_receipt"),"event_id":.string(target)])],
             type:"com.agentteams.session_receipt")
     }
-    room.ingest([try ack("$a","$r","received")])
+    room.ingestMac([try ack("$a","$r","received")])
     precondition(readers().count == 2 && readers().last?.read == false)
-    room.ingest([try ack("$b","$r","read")])
+    room.ingestMac([try ack("$b","$r","read")])
     precondition(readers().allSatisfy(\.read))
-    room.ingest([try sampleEvent("$edit",5,["m.relates_to":.object(["event_id":.string("$r"),"rel_type":.string("m.replace")]),
+    room.ingestMac([try sampleEvent("$edit",5,["m.relates_to":.object(["event_id":.string("$r"),"rel_type":.string("m.replace")]),
         "m.new_content":.object(["body":.string("@林晓 请复核")])],from:me),
         try ack("$c","$edit","read")])
     precondition(readers().count == 1 && readers().first?.read == false)
@@ -63,10 +63,10 @@ func checkReads() throws {
         try sampleEvent(id,7,["version":.number(1),"request_event_id":.string("$steer"),
             "status":.string("accepted"),"run_id":.string(run)],type:"com.agentteams.group_control_ack")
     }
-    room.ingest([try sampleEvent("$steer",6,steer,from:me,type:"com.agentteams.group_control"),
+    room.ingestMac([try sampleEvent("$steer",6,steer,from:me,type:"com.agentteams.group_control"),
                  try accepted("$wrong","other")])
     precondition(readers("$steer").isEmpty)
-    room.ingest([try accepted("$ok","run")])
+    room.ingestMac([try accepted("$ok","run")])
     precondition(readers("$steer").first?.read == true)
     room.ingest([try sampleEvent("$redact",8,["redacts":.string("$ok")],type:"m.room.redaction")])
     precondition(readers("$steer").isEmpty)

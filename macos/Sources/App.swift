@@ -232,7 +232,8 @@ struct RoomList: View {
     }
     @ViewBuilder func roomButton(_ item: Conversation) -> some View {
         if let room = store.matrix.rooms[item.id] {
-            let recent = store.feeds[item.id]?.messages.last { $0.content["com.agentteams.execution"] == nil }
+            let recent = store.feeds[item.id]?.bubbles.filter { !$0.message.processOnly && $0.message.content["com.agentteams.execution"] == nil }
+                .max { $0.message.timestamp < $1.message.timestamp }
             let unread = store.feeds[item.id]?.unreadNotices(for:store.user,after:store.markers[item.id],in:room) ?? []
             Button { store.selected = item.id } label: {
                 HStack(spacing:9) {
@@ -242,7 +243,7 @@ struct RoomList: View {
                             Text(item.title).lineLimit(1).fontWeight(.medium)
                             Spacer(minLength:0)
                             if let recent {
-                                let date = Date(timeIntervalSince1970:recent.timestamp/1000)
+                                let date = Date(timeIntervalSince1970:recent.message.timestamp/1000)
                                 Text(Calendar.current.isDateInToday(date) ? date.formatted(.dateTime.hour().minute()) : date.formatted(.dateTime.month(.twoDigits).day()))
                                     .font(.system(size:11)).foregroundStyle(.secondary).fixedSize()
                             }
@@ -253,7 +254,7 @@ struct RoomList: View {
                                 if unread.contains(where:\.isMention) { Text("@你") }
                                 else if room.highlights > 0 { Image(systemName:"bell.badge").accessibilityLabel("有重点通知") }
                             }
-                            Text(room.encrypted ? "加密房间" : recent?.body ?? item.subtitle).lineLimit(1)
+                            Text(room.encrypted ? "加密房间" : recent?.text ?? item.subtitle).lineLimit(1)
                         }.font(.system(size:12)).foregroundStyle(.secondary)
                     }
                     Spacer(minLength:2)

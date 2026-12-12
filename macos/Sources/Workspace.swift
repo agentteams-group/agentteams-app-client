@@ -227,6 +227,8 @@ struct QueuedDraft: Identifiable {
         let old = matrix.rooms
         matrix.apply(sync)
         for (id,change) in sync.rooms?.join ?? [:] {
+            matrix.rooms[id]?.retainRoomDetails(change.state?.events ?? [])
+            matrix.rooms[id]?.retainRoomDetails(change.timeline?.events ?? [])
             if change.timeline?.limited == true,let before = old[id] {
                 matrix.rooms[id]?.events.merge(before.events) { current,_ in current }
                 matrix.rooms[id]?.previousBatch = before.previousBatch
@@ -350,14 +352,14 @@ struct QueuedDraft: Identifiable {
             if !hydrated.contains(id) {
                 let events = try await api.roomState(s,room:id)
                 guard !Task.isCancelled,s.id == session?.id,matrix.rooms[id] != nil else { return }
-                matrix.rooms[id]?.ingest(events)
+                matrix.rooms[id]?.ingestMac(events)
             }
             while let cursor = gapCursors[id] {
                 let page = try await api.messages(s,room:id,from:cursor)
                 guard !Task.isCancelled,s.id == session?.id,gapCursors[id] == cursor else { return }
                 let batch = (page.chunk ?? []).filter { $0.isTimelineEvent }
                 let overlaps = batch.contains { matrix.rooms[id]?.events[$0.event_id ?? ""] != nil }
-                matrix.rooms[id]?.ingest(batch)
+                matrix.rooms[id]?.ingestMac(batch)
                 gapCursors[id] = overlaps || page.end == cursor ? nil : page.end
                 rebuild(id)
             }
@@ -381,7 +383,7 @@ struct QueuedDraft: Identifiable {
         await perform { s in
             let page = try await api.messages(s,room:id,from:cursor)
             guard s.id == session?.id, cursor == matrix.rooms[id]?.previousBatch else { return }
-            matrix.rooms[id]?.ingest((page.chunk ?? []).filter { $0.isTimelineEvent })
+            matrix.rooms[id]?.ingestMac((page.chunk ?? []).filter { $0.isTimelineEvent })
             rebuild(id)
             matrix.rooms[id]?.previousBatch = page.end == cursor ? nil : page.end
         }
@@ -409,7 +411,7 @@ struct QueuedDraft: Identifiable {
                 events += try await api.context(s,room:id,event:root)
                 guard s.id == session?.id else { return }
             }
-            matrix.rooms[id]?.ingest(events)
+            matrix.rooms[id]?.ingestMac(events)
             rebuild(id)
         }
         guard let room = matrix.rooms[id] else { return false }

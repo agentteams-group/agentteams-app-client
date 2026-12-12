@@ -21,7 +21,7 @@ extension ChatMessage {
 
 extension RoomFeed {
     func notices(for user: String) -> [RoomNotice] {
-        messages.reversed().compactMap { $0.notice(for:user) }
+        bubbles.reversed().compactMap { $0.message.notice(for:user) }
     }
     func unreadNotices(for user: String,after marker: String?,in room: ChatRoom) -> [RoomNotice] {
         guard let marker,let boundary = room.events[marker] else { return [] }
@@ -35,10 +35,11 @@ extension RoomFeed {
         guard let source = room.events[event] else { return nil }
         let id = source.replacementID ?? event
         guard let original = room.events[id],original.sender == source.sender else { return nil }
-        if messages.contains(where:{ $0.id == id }) { return owner[id] ?? id }
+        let target = owner[id] ?? id
+        if bubbles.contains(where:{ $0.id == target }) { return target }
         // A room marker may point to a hidden control event.
-        if source.content["com.agentteams.execution"] != nil {
-            return messages.last(where:{ $0.timestamp <= source.timestamp && owner[$0.id] == nil })?.id
+        if source.content["com.agentteams.execution"] != nil || messages.contains(where:{ $0.id == id && $0.ending == "quiet" }) {
+            return bubbles.last(where:{ $0.message.timestamp <= source.timestamp })?.id
         }
         return nil
     }

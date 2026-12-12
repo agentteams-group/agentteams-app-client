@@ -65,7 +65,7 @@ struct ReadStatus: View {
             let events = try await store.api.sessionReceipts(s,room:room.id,target:event)
             guard !Task.isCancelled,store.session?.id == s.id,store.feeds[room.id]?.latestID[item.id] == event,
                   !events.isEmpty else { return }
-            store.matrix.rooms[room.id]?.ingest(events)
+            store.matrix.rooms[room.id]?.ingestMac(events)
             store.rebuild(room.id)
         } catch { if !Task.isCancelled { unavailable = true } }
     }

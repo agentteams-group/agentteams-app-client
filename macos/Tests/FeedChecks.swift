@@ -55,4 +55,37 @@ func checkFeed() throws {
     precondition(result.process["$t2"]?.first?.text("status") == "failed")
     precondition(result.owner["$t3"] == "$t1")
     print("PASS · interleaved stream and receipts, stop, edit redaction, group steer, scoped tool updates")
+    var turns = ChatRoom(id:room.id)
+    func partial(_ id:String,_ ts:Int,_ text:String,segment:Bool = true) throws -> MatrixEvent {
+        try sampleEvent(id,ts,["body":.string(text),"msgtype":.string("m.notice"),
+            "org.agentteams.progress_only":.bool(true),"org.agentteams.streaming":.bool(true),
+            "org.agentteams.answer_segment":.bool(segment),"org.agentteams.answer_preview":.bool(true),
+            "org.agentteams.run":.object(["run_id":.string("task"),"blocks":.array([
+                .object(["type":.string("text"),"text":.string(text)])])])])
+    }
+    func ending(_ kind:String) throws -> MatrixEvent {
+        try sampleEvent("$end",9,["body":.string("结束"),"org.agentteams.progress_only":.bool(true),
+            "org.agentteams.run":.object(["run_id":.string("task"),"blocks":.array([
+                .object(["type":.string("error"),"payload":.object(["kind":.string(kind)])])])])])
+    }
+    let answer: Object = ["body":.string("正式回复"),"msgtype":.string("m.text"),"org.agentteams.run_id":.string("task")]
+    let firstPreview = try partial("$p",1,"准备执行",segment:false)
+    turns.ingest([firstPreview])
+    func conversation() -> RoomFeed { RoomFeed(turns,agents:agents) }
+    precondition(conversation().bubbles.first?.streaming == true && conversation().bubbles.first?.text == "准备执行")
+    turns.ingest([try partial("$s1",2,"第一段"),other,try partial("$s2",4,"第二段"),
+                  try sampleEvent("$foreign",5,answer,from:"@second:s")])
+    precondition(conversation().bubbles.map(\.id) == ["$p","$u","$foreign"])
+    precondition(conversation().bubbles.first?.text == "第一段\n第二段")
+    turns.ingest([try ending("quiet")])
+    precondition(conversation().bubbles.allSatisfy { !$0.streaming } && conversation().process.isEmpty)
+    turns.ingest([try sampleEvent("$final",10,answer)])
+    let finished = conversation()
+    precondition(finished.bubbles.map(\.id) == ["$p","$u","$foreign"])
+    precondition(finished.bubbles.first?.message.id == "$final" && finished.bubbles.first?.text == "正式回复")
+    precondition(finished.root(for:"$final",in:turns) == "$p" && finished.root(for:"$s2",in:turns) == "$p")
+    turns.events["$final"] = nil
+    turns.ingest([try ending("failed")])
+    precondition(!conversation().bubbles.contains { $0.id == "$p" } && conversation().process["$end"]?.count == 1)
+    print("PASS · stable answer slot, segments, quiet terminal, failed turn, sender isolation and durable reply")
 }

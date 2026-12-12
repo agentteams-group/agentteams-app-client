@@ -53,7 +53,25 @@ extension Dictionary where Key == String, Value == JSONValue {
     }
 }
 
+struct CollaborationLink {
+    let key: String
+    let room: String
+
+    init?(_ link: String) {
+        guard link.hasPrefix("#workbench/tasks/"),let parts = URLComponents(string:String(link.dropFirst())),
+              let room = parts.queryItems?.first(where:{ $0.name == "room" })?.value,room.hasPrefix("!") else { return nil }
+        let path = parts.path.components(separatedBy:"/")
+        guard path.count == 4,!path[2].isEmpty,path[3] == "collaboration" else { return nil }
+        self.key = path[2]
+        self.room = room
+    }
+}
+
 extension ChatMessage {
+    var collaboration: CollaborationLink? {
+        guard let match = body.firstMatch(of:#/\]\((#workbench/tasks/[^)\s]+)\)/#) else { return nil }
+        return CollaborationLink(String(match.1))
+    }
     var media: WorkFile? {
         let uri = content.text("url")
         guard Portrait.media(uri) != nil else { return nil }
@@ -82,6 +100,7 @@ extension ChatMessage {
     }
     var mentionedTask: String? {
         if let file = content["org.agentteams.task_artifact"]?.object { return file["taskId"]?.string }
+        if let collaboration { return collaboration.key }
         let text = body.trimmingCharacters(in:.whitespacesAndNewlines)
             .replacingOccurrences(of:#"^(?:@\S+\s+)+"#,with:"",options:.regularExpression)
         if let match = text.firstMatch(of: #/^TASK_(?:COMPLETED|ASSIGNED|REVISION_NEEDED|BLOCKED|INTERRUPTED):\s*(\S+)/#) {

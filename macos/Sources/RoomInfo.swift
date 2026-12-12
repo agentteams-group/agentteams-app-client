@@ -82,7 +82,7 @@ struct RoomInfo: View {
         }
     }
 
-    var messages: [ChatMessage] { room.encrypted ? [] : store.feeds[room.id]?.messages ?? [] }
+    var messages: [ChatMessage] { room.encrypted ? [] : store.feeds[room.id]?.bubbles.map(\.message) ?? [] }
 
     @ViewBuilder var files: some View {
         let entries = messages.reversed().compactMap { item -> WorkFile? in
@@ -98,10 +98,9 @@ struct RoomInfo: View {
     }
 
     @ViewBuilder var activity: some View {
-        let feed = store.feeds[room.id]
         let events = messages.reversed().filter { item in
-            feed?.owner[item.id] == nil && (item.notice(for:store.user) != nil || item.mentionedTask != nil ||
-                item.content["org.agentteams.approval"] != nil || !item.blocks.isEmpty || item.media != nil)
+            item.notice(for:store.user) != nil || item.mentionedTask != nil ||
+                item.content["org.agentteams.approval"] != nil || !item.blocks.isEmpty || item.media != nil
         }
         Text("已加载的会话活动 · \(events.count)").font(.caption).foregroundStyle(.secondary)
         ForEach(events) { item in

@@ -1,6 +1,26 @@
 import Foundation
 import ATCore
 
+extension ChatRoom {
+    // Some ATCore versions keep only message events. macOS also needs the
+    // original avatar URLs and the sender, target and status of each receipt.
+    mutating func retainRoomDetails(_ incoming: [MatrixEvent]) {
+        for event in incoming {
+            guard let id = event.event_id,events[id] == nil else { continue }
+            switch event.type {
+            case "m.room.avatar","m.room.member","com.agentteams.session_receipt","com.agentteams.group_control_ack":
+                events[id] = event
+            default: break
+            }
+        }
+    }
+
+    mutating func ingestMac(_ incoming: [MatrixEvent]) {
+        ingest(incoming)
+        retainRoomDetails(incoming)
+    }
+}
+
 private struct RunKey: Hashable {
     let sender: String
     let run: String
@@ -32,6 +52,10 @@ extension ChatMessage {
     var runKey: String {
         content["org.agentteams.run"]?.object?["run_id"]?.string ?? content.text("org.agentteams.run_id")
     }
+    var answerPreview: Bool { streaming && content["org.agentteams.answer_preview"] == .bool(true) }
+    var ending: String? {
+        blocks.last { $0.text("type") == "error" && ["quiet","failed","cancelled"].contains($0.text("kind")) }?["kind"]?.string
+    }
     var processOnly: Bool {
         content["org.agentteams.progress_only"] == .bool(true) &&
             !blocks.isEmpty && blocks.allSatisfy { ["tool_call","tool_result","thinking","error"].contains($0.text("type")) }
@@ -39,10 +63,18 @@ extension ChatMessage {
     }
 }
 
+struct ChatBubble: Identifiable {
+    let id: String
+    let message: ChatMessage
+    let text: String
+    let streaming: Bool
+}
+
 // Keep each original bubble at its original position. A receipt, in contrast,
 // follows the newest effective event even when that event edits an earlier row.
 struct RoomFeed {
     private(set) var messages: [ChatMessage] = []
+    private(set) var bubbles: [ChatBubble] = []
     private(set) var stopped: Set<String> = []
     private(set) var process: [String:[Object]] = [:]
     private(set) var owner: [String:String] = [:]
@@ -114,12 +146,17 @@ struct RoomFeed {
 
         var first: [RunKey:String] = [:]
         var calls: [String:[String:Int]] = [:]
+        var turns: [RunKey:[ChatMessage]] = [:]
         for item in messages where agents.contains(item.sender) {
-            let tools = item.blocks.filter { ["tool_call","tool_result","thinking","error"].contains($0.text("type")) }
+            let key = RunKey(sender:item.sender,run:item.runKey,thread:item.content.thread ?? room.events[item.id]?.content.thread)
+            if !key.run.isEmpty { turns[key,default:[]].append(item) }
+            let tools = item.blocks.filter {
+                ["tool_call","tool_result","thinking","error"].contains($0.text("type"))
+                    && !($0.text("type") == "error" && $0.text("kind") == "quiet")
+            }
             guard !tools.isEmpty else { continue }
             var parent = item.id
             if !item.runKey.isEmpty && item.processOnly {
-                let key = RunKey(sender:item.sender,run:item.runKey,thread:item.content.thread)
                 if let anchor = first[key] { parent = anchor; owner[item.id] = anchor }
                 else { first[key] = item.id }
             }
@@ -136,6 +173,47 @@ struct RoomFeed {
                 }
                 process[parent,default:[]].append(tool)
             }
+        }
+        projectAnswers(turns)
+    }
+
+    // Matrix edits update an individual segment. The final reply is often a
+    // separate event, with its own reply target, receipt and menu actions.
+    private mutating func projectAnswers(_ turns: [RunKey:[ChatMessage]]) {
+        var answers: [String:ChatBubble] = [:]
+        var hidden: Set<String> = []
+        var ended: Set<String> = []
+        for entries in turns.values {
+            let terminal = entries.last { $0.ending != nil }
+            if terminal != nil { ended.formUnion(entries.map(\.id)) }
+            for entry in entries where entry.ending == "quiet" && entry.processOnly && process[entry.id] == nil {
+                hidden.insert(entry.id)
+            }
+            let previews = entries.filter(\.answerPreview)
+            guard let first = previews.first,let last = previews.last else { continue }
+            let final = entries.last {
+                $0.timestamp >= first.timestamp && !$0.streaming && $0.content.text("msgtype") == "m.text"
+                    && $0.content["org.agentteams.progress_only"] != .bool(true) && !$0.body.isEmpty
+                    && $0.content["org.agentteams.approval"] == nil && $0.media == nil
+            }
+            if final == nil,let terminal,terminal.ending != "quiet" {
+                for row in previews { owner[row.id] = owner[terminal.id] ?? terminal.id }
+                continue
+            }
+            for row in previews.dropFirst() { owner[row.id] = first.id }
+            let text: String
+            if let final {
+                text = final.body
+                owner[final.id] = first.id
+            } else if last.content["org.agentteams.answer_segment"] == .bool(true) {
+                text = previews.filter { $0.content["org.agentteams.answer_segment"] == .bool(true) }
+                    .map(\.body).joined(separator:"\n").trimmingCharacters(in:.whitespacesAndNewlines)
+            } else { text = last.body }
+            answers[first.id] = ChatBubble(id:first.id,message:final ?? last,text:text,streaming:final == nil && terminal == nil)
+        }
+        for item in messages where owner[item.id] == nil && !hidden.contains(item.id) {
+            let row = answers[item.id] ?? ChatBubble(id:item.id,message:item,text:item.body,streaming:item.streaming && !ended.contains(item.id))
+            bubbles.append(row)
         }
     }
 }
