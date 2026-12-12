@@ -146,6 +146,8 @@ data class RoomTimeline(val events: Map<String, MatrixEvent> = emptyMap(), priva
     }
 }
 
+data class StopRequest(val id: String, val rejection: String?)
+
 data class ChatRoom(
     val id: String, val name: String = id, val members: Map<String, String> = emptyMap(),
     val encrypted: Boolean = false, val unread: Int = 0, val highlights: Int = 0,
@@ -277,13 +279,22 @@ data class ChatRoom(
         }.maxByOrNull { it.origin_server_ts }
     }
 
-    fun rejectedStop(user: String?, execution: ChatExecution): String? {
+    fun latestStop(user: String?, execution: ChatExecution): StopRequest? {
+        if (user == null || execution.status != "running") return null
         val request = events.values.asSequence().filter { event ->
-            if (event.type != GROUP_CONTROL_EVENT || event.sender != user || event.content.text("action") != "stop") return@filter false
-            val target = (event.content["targets"] as? JsonArray)?.singleOrNull() as? JsonObject
+            if (event.sender != user || event.event_id in redacted || event.isRedacted || event.replacementId != null) return@filter false
+            val target = if (execution.group) {
+                if (event.type != GROUP_CONTROL_EVENT || event.content["version"] != JsonPrimitive(1) ||
+                    event.content.text("action") != "stop") return@filter false
+                (event.content["targets"] as? JsonArray)?.singleOrNull() as? JsonObject
+            } else {
+                if (event.type != "m.room.message") return@filter false
+                event.content.obj("com.agentteams.control")?.takeIf { it.text("action") == "stop" }
+            }
             target?.text("agent_id") == execution.agentId && target.text("run_id") == execution.runId
         }.maxByOrNull { it.origin_server_ts } ?: return null
-        return groupAck(request.event_id, setOf(execution.agentId))?.takeIf { it.content.text("status") == "rejected" }?.event_id
+        val ack = if (execution.group) groupAck(request.event_id, setOf(execution.agentId)) else null
+        return StopRequest(request.event_id, ack?.takeIf { it.content.text("status") == "rejected" }?.event_id)
     }
 
     fun readBy(message: ChatMessage, agents: Set<String>): Boolean {

@@ -28,7 +28,7 @@
 | F22 | 运行时能力 | 缺运行能力检查 | 待验证 · 五人群选择执行中的 tester 有控制，切换 reviewer 后无控制，切回恢复。已验证停止回执、冷启动重放，旧版无能力部署及 unavailable 待实测 |
 | F23 | 当前轮补充 | 缺补充发送 | 待验证 · 三类文本补充、附件与草稿恢复已验。已定位 Codex 图片被处理后仍收到拒绝回执的原因，待 Harness 修复后复测 |
 | F24 | 排队 | 缺独立队列 | 已验收 · 普通、引用和话题排队均按不同的 completed 回执实发，离开会话继续处理。断网失败、重试只发一次、移除和房间隔离已验。保留原收件人、话题和引用。 |
-| F25 | 停止 | 缺停止确认 | 已验收 · Manager 私聊和 dev-team 五人群实测。选 tester、切到无运行的 reviewer、切回 tester，点击后停止中，匹配的 stopped 回执后才显示已停止 |
+| F25 | 停止 | 缺停止确认 | 已验收 · 私聊和定向群聊已实测。停止中退出再进入仍显示等待，回执和运行终态对应同一 Agent 与运行号。离线点击未投递，重连保留草稿。 |
 | F26 | Ask User | 已有问答协议，需补卡片状态 | 待验证 · 已保留推荐项、说明和原卡答复，区分提交和回执。多选、自填、失败重试、另一设备答复覆盖草稿均有测试。当前 Codex 返回 NO_TOOL，未触发真实提问 |
 | F27 | 工具审批 | 已有审批协议，需补回执状态 | 待验证 · 实测历史 MCP 审批动作、仓库范围、参数和回执。超时与拒绝有设备测试，新请求原轮恢复待验 |
 | F28 | 等待用户与恢复 | 缺跨端后续处理状态 | 待验证 · 兼容 Dashboard m.reference，同账号 4 组历史答复先提交再接收回执，重复回放无新增。待真实多端同时提交及 Ask User 原轮恢复 |
@@ -397,3 +397,8 @@
 - 从 App 启动 WAIT0501 对话，引用正在输出的预览排入 QUOTE0502，再从本人原消息话题排入 THREAD0502，离开会话。查 Matrix 历史，两条投递均只有一条 m.room.message，均带完整 Leader 提及，无运行控制。前者的 m.in_reply_to 指向 answer_preview，后者 m.thread 和 m.in_reply_to 均指向原消息。服务端时间戳分别比对应 completed 晚 13 和 15 ms，均收到正文完全匹配且引用各自投递的终稿。
 - qrel-locate 实测预览被终稿隐藏后跳转误报不可访问。对照 Dashboard chat-ir/assemble.ts:248–262、840–853 及 Codex tool_progress.py:22–29、141–155。按发送人、run、话题与 supplement_event_id 保留预览及其编辑的定位关系，补充确认不当作终稿。qrel-highlight、topic-quote 确认回点可定位 WAIT0501_OK，不改 Matrix 引用。
 - qrel-thread-old 只展示了两条消息，Agent 用普通引用回复时遗漏上下文。按 Dashboard room-replies.ts 和 ChatRoom.tsx:929–935 合并普通引用链与原生话题。topic-active、topic-peer-open 从两端不同消息进入同一话题，均显示父消息、两条排队消息及三条回复，topic-return 回到原位置。缺失父事件、循环和跨话题隔离有测试。topic 构建、132 个 JVM 与 33 个设备测试通过，lintDebug 0 错误、9 警告。
+
+## F22、F23、F25 断线与停止请求
+
+- API 35，main-dev，05:10–05:11。参考共享 group_matrix.py:123–145、runtime_control.py:12–48，按本人、房间、Agent 和运行号从 Matrix 历史恢复停止请求。排除其他人的同名运行、已撤回、未知版本和替换事件。最新拒绝允许重试，运行结束清除等待。同一投递前和附件上传后检查同步、完整成员名单、运行标识、能力与停止状态。
+- STOP0511 在只有管理员和 dev-team-leader 的两人会话实测，运行时使用 group_stop。stoprev-ready、stoprev-off、stoprev-blocked、stoprev-online 记录打开飞行模式、分别点击停止和发送补充、恢复网络。两项控件先禁用后恢复，PRESERVE0511 未投递。联网点停止后立刻退出再进入，stoprev-wait、stoprev-back 同为「停止中」。同一目标和运行只有 1 条停止请求，对照请求事件 ID，1,432 ms 后收到 stopped 群控回执，2,083 ms 后收到 stopped 执行事件。stoprev-confirm 显示已停止，工具结果未确认。stoprev-clean 清除测试草稿。恢复飞行模式为关闭。stoprev 构建成功，133 项 JVM、34 项设备测试通过，lintDebug 0 错误、9 警告。

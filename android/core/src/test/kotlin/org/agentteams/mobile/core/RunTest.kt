@@ -423,10 +423,28 @@ class RunTest {
             put("version", 1); put("status", "rejected"); put("run_id", "run"); put("request_event_id", "stop")
         }, "ack", "@agent:a", 11)
         val room = ChatRoom("r").ingest(listOf(stop, ack))
-        assertEquals("ack", room.rejectedStop("@me:a", run))
-        assertNull(room.rejectedStop("@other:a", run))
-        assertNull(room.rejectedStop("@me:a", run.copy(runId = "other")))
-        assertNull(room.ingest(listOf(stop.copy(event_id = "next", origin_server_ts = 12))).rejectedStop("@me:a", run))
+        assertEquals("ack", room.latestStop("@me:a", run)?.rejection)
+        assertNull(room.latestStop("@other:a", run))
+        assertNull(room.latestStop("@me:a", run.copy(runId = "other")))
+        val next = stop.copy(event_id = "next", origin_server_ts = 12)
+        val replay = room.ingest(listOf(next))
+        assertEquals(StopRequest("next", null), replay.latestStop("@me:a", run))
+        assertNull(replay.latestStop("@me:a", run.copy(agentId = "@other:a")))
+        val redaction = MatrixEvent("m.room.redaction", event_id = "delete", redacts = "next")
+        assertEquals(StopRequest("stop", "ack"), replay.ingest(listOf(redaction)).latestStop("@me:a", run))
+        val unknown = next.copy(content = JsonObject(next.content + ("version" to JsonPrimitive(2))))
+        assertNull(ChatRoom("r").ingest(listOf(unknown)).latestStop("@me:a", run))
+    }
+
+    @Test fun directStopIsPendingOnlyForOriginalAgentAndActiveRun() {
+        val run = ChatExecution("same", "@bot:a", "running")
+        val stop = MatrixEvent("m.room.message", run.control("stop"), "stop", "@me:a", 12)
+        val chat = ChatRoom("r").ingest(listOf(stop, stop.copy(event_id = "later", sender = "@other:a", origin_server_ts = 13)))
+        assertEquals(StopRequest("stop", null), chat.latestStop("@me:a", run))
+        assertNull(chat.latestStop("@me:a", run.copy(status = "completed")))
+        assertNull(chat.latestStop("@me:a", run.copy(group = true)))
+        assertNull(chat.latestStop("@me:a", run.copy(agentId = "@bot:b")))
+        assertNull(chat.latestStop("@me:a", run.copy(runId = "different")))
     }
 
     @Test fun sessionReceiptMustBeReadAndFromAddressedMember() {

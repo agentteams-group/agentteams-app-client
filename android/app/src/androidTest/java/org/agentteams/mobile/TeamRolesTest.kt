@@ -26,6 +26,29 @@ class TeamRolesTest {
         check(team.copy(leaderName = "..").icon == null)
     }
 
+    @Test fun controlRequiresFreshMembershipAndCurrentRunEvenAfterUpload() {
+        val me = AccountSession("matrix", "controller", "", "@me:s")
+        val agent = Assistant("bot", matrixUserID = "@bot:s")
+        val running = MatrixEvent("m.room.message", buildJsonObject {
+            putJsonObject("com.agentteams.execution") {
+                put("run_id", "active"); put("status", "running")
+                put("capabilities", json.parseToJsonElement("""["stop","steer"]"""))
+            }
+        }, "start", agent.matrixUserID, 10)
+        val chat = ChatRoom("r", fullMembership = true, members = listOf(me.userId, agent.matrixUserID).associateWith { it })
+            .ingest(listOf(running))
+        fun state(room: ChatRoom) = AppState(session = me, workers = listOf(agent), syncReady = true,
+            matrix = MatrixState(rooms = mapOf("r" to room)))
+        val ready = state(chat)
+        val run = checkNotNull(ready.execution("r", agent.matrixUserID))
+        check(ready.controlReady("r", run))
+        check(!ready.copy(syncReady = false).controlReady("r", run))
+        check(!state(chat.copy(fullMembership = false)).controlReady("r", run))
+        check(!ready.controlReady("r", run.copy(runId = "old")))
+        val stopping = chat.ingest(listOf(MatrixEvent("m.room.message", run.control("stop"), "stop", me.userId, 15)))
+        check(!state(stopping).controlReady("r", run))
+    }
+
     @Test fun roomWriteAccessIsCheckedSeparatelyForControlsAndMessages() {
         val chat = ChatRoom("room", powerLevels = buildJsonObject {
             putJsonObject("events") { put(GROUP_CONTROL_EVENT, 50) }

@@ -102,10 +102,13 @@ import java.util.UUID
     val attachment = state.attachments[destination.id]
     val execution = remember(room?.events, room?.members, agents, target) { state.execution(destination.id, target) }
     val queue = state.queues[destination.id].orEmpty()
-    val stopRejected = remember(room?.events, execution) {
-        if (execution?.group == true && execution.status == "running") room?.rejectedStop(state.session?.userId, execution) else null
+    val stopRequest = remember(room?.events, execution, state.session?.userId) {
+        execution?.let { room?.latestStop(state.session?.userId, it) }
     }
-    var stopping by rememberSaveable(execution?.runId, stopRejected) { mutableStateOf(false) }
+    var stopSent by remember(execution?.agentId, execution?.runId, stopRequest) { mutableStateOf(false) }
+    val stopping = execution?.status == "running" && (stopSent || (stopRequest != null && stopRequest.rejection == null))
+    val stopRejected = stopRequest?.rejection.takeUnless { stopping }
+    val synced = state.syncReady && room?.fullMembership == true
     val running = execution?.status == "running" && !stopping
     val decisions = remember(execution, room?.events, state.submitted, state.session?.userId) {
         execution?.pendingDecisions(destination.id, timeline, state.session?.userId.orEmpty(), state.submitted).orEmpty()
@@ -130,7 +133,7 @@ import java.util.UUID
     val changedRoute = failed && failedRoute != route
     val valid = ready && writable && (target.isEmpty() || target in members) && !state.sending && !sendingFile &&
         (draft.isNotBlank() || attachment != null) && !changedRoute && (!failed || state.syncReady)
-    val stopTransaction = rememberSaveable(execution?.runId, stopRejected) { UUID.randomUUID().toString() }
+    val stopTransaction = rememberSaveable(execution?.agentId, execution?.runId, stopRequest?.rejection) { UUID.randomUUID().toString() }
     fun pickFile(uri: android.net.Uri?) {
         if (uri != null) {
             inputError = null
@@ -392,10 +395,12 @@ import java.util.UUID
                             draft = ""; reply = null; transaction = UUID.randomUUID().toString()
                             model.attach(destination.id, null)
                         }
-                        if (execution.stop && controlAllowed) Action("停止", ready && !state.sending, danger = true) {
+                        if (execution.stop && controlAllowed) Action("停止", ready && synced && !state.sending, danger = true) {
                             scope.launch {
                                 if (model.state.value.execution(destination.id, target) == execution) {
-                                    stopping = model.send(destination.id, "停止当前执行", null, stopTransaction, execution.control("stop", stopTransaction))
+                                    stopSent = model.send(destination.id, "停止当前执行", null, stopTransaction,
+                                        execution.control("stop", stopTransaction), controlRun = execution)
+                                    if (!stopSent) inputError = "停止请求未确认，请核对运行状态"
                                 }
                             }
                         }
@@ -441,7 +446,7 @@ import java.util.UUID
                     draft = listOf(draft, text).filter { it.isNotBlank() }.joinToString(" ")
                     transaction = UUID.randomUUID().toString()
                 }, error = { inputError = it })
-                Action(if (state.sending) "发送中" else if (failed) "重试" else if (canSteer) "发送补充" else "发送", valid && (!canSteer || controlAllowed), primary = true) {
+                Action(if (state.sending) "发送中" else if (failed) "重试" else if (canSteer) "发送补充" else "发送", valid && (!canSteer || (synced && controlAllowed)), primary = true) {
                     inputError = null
                     val text = draft.trim()
                     val submittedId = transaction
@@ -459,7 +464,7 @@ import java.util.UUID
                             return@launch
                         }
                         val sent = model.send(destination.id, if (editId == null) text else "* $text",
-                            target.takeIf { it.isNotEmpty() && editId == null }, submittedId, extra, attachment)
+                            target.takeIf { it.isNotEmpty() && editId == null }, submittedId, extra, attachment, controlRun = supplement)
                         if (!sent && transaction == submittedId) failedRoute = route
                         if (sent) {
                             model.attach(destination.id, null)

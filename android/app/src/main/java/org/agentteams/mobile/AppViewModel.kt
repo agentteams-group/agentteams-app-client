@@ -44,6 +44,13 @@ data class AppState(
         val chat = matrix.rooms[room] ?: return null
         return chat.execution(user, agents) ?: chat.groupExecution(user, agents, target)
     }
+    fun controlReady(room: String, expected: ChatExecution): Boolean {
+        val chat = matrix.rooms[room] ?: return false
+        if (!syncReady || !chat.fullMembership || expected.status != "running" ||
+            execution(room, expected.agentId) != expected) return false
+        val stop = chat.latestStop(session?.userId, expected)
+        return stop == null || stop.rejection != null
+    }
     fun queuedExecution(room: String, item: QueuedMessage): ChatExecution? {
         if (matrix.rooms[room]?.fullMembership != true) return null
         return execution(room, item.execution.agentId)?.takeIf {
@@ -551,11 +558,12 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
         }) }
     }
     suspend fun send(room: String, text: String, target: String?, transactionId: String, extra: JsonObject = buildJsonObject {},
-                     attachment: AttachmentDraft? = null): Boolean {
+                     attachment: AttachmentDraft? = null, controlRun: ChatExecution? = null): Boolean {
         val snapshot = mutable.value
         val s = snapshot.session ?: return false
         val type = if (extra.obj(GROUP_CONTROL_EVENT) != null) GROUP_CONTROL_EVENT else "m.room.message"
         if (snapshot.sending || !snapshot.writable(room, type)) return false
+        if (controlRun != null && !snapshot.controlReady(room, controlRun)) return false
         val chat = snapshot.matrix.rooms.getValue(room)
         val fields = chat.withAudience(extra, snapshot.agentIds, snapshot.humanIds)
         mutable.update { it.copy(sending = true) }
@@ -563,12 +571,10 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
             val body = target?.let { "@${it.removePrefix("@").substringBefore(':')} $text" } ?: text
             if (attachment == null) api.send(s, room, body, transactionId, target, fields)
             else {
-                val control = GROUP_CONTROL_EVENT in extra || "com.agentteams.control" in extra
-                val original = if (control) mutable.value.execution(room, target.orEmpty()) else null
                 val sent = api.sendFile(s, room, attachment, transactionId, target, body, fields, canSend = {
                     val latest = mutable.value
                     current(s) && latest.writable(room, type) &&
-                        (!control || (latest.syncReady && original != null && original == latest.execution(room, target.orEmpty())))
+                        (controlRun == null || latest.controlReady(room, controlRun))
                 }) { percent ->
                     mutable.update { state ->
                         if (state.session?.id == s.id && state.sending) state.copy(upload = room to percent) else state
