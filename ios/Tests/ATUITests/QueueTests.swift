@@ -38,6 +38,88 @@ struct QueueTests {
         return item
     }
 
+    private func echo(_ transaction: String, sender: String = "@u:s", type: String = "m.room.message") throws -> MatrixEvent {
+        try JSONDecoder().decode(MatrixEvent.self,from:Data("""
+        {"event_id":"$echo","sender":"\(sender)","type":"\(type)","unsigned":{"age":1,"transaction_id":"\(transaction)"},
+         "content":{"body":"same","transaction_id":"spoof"}}
+        """.utf8))
+    }
+
+    @Test func confirmedSendSurvivesTimelineResetBeforeHTTPReturns() async throws {
+        let store = try setup()
+        let event = try echo("tx")
+        QueueProtocol.handle = { _ in
+            store.reconcileDeliveries(in:self.room,events:[event])
+            store.matrix.rooms[self.room] = ChatRoom(id:self.room)
+            return 503
+        }
+        defer { QueueProtocol.handle = nil }
+        let sent = await store.send(room:room,text:"same",target:nil,transactionID:"tx")
+        #expect(sent && !store.sending && store.error == nil)
+    }
+
+    @Test func syncedDeliveryWinsOverLostHTTPResponse() async throws {
+        let store = try setup()
+        let draft = Draft(text:"same")
+        store.drafts[room + "|"] = draft
+        let event = try echo(draft.transaction)
+        QueueProtocol.handle = { _ in
+            store.matrix.rooms[self.room]?.ingest([event])
+            return 503
+        }
+        defer { QueueProtocol.handle = nil }
+        let delivered = await store.send(room:room,text:draft.text,target:nil,transactionID:draft.transaction)
+        #expect(delivered && store.error == nil)
+    }
+
+    @Test func lateSyncConfirmsOnlyTheFailedDraftFromThisRoomAndSender() async throws {
+        let store = try setup()
+        let key = room + "|$parent"
+        var draft = Draft(text:"same")
+        store.drafts[key] = draft
+        QueueProtocol.handle = { _ in 503 }
+        defer { QueueProtocol.handle = nil }
+        let result = await store.send(room:room,text:draft.text,target:nil,transactionID:draft.transaction)
+        #expect(!result && store.error == nil)
+        #expect(store.drafts[key]?.deliveryError != nil)
+        store.drafts[key]?.failed = true
+        store.drafts[key]?.failedRoute = .message
+        let tx = draft.transaction
+        let event = try echo(tx)
+        store.reconcileDeliveries(in:"!different:s", events:[event])
+        let missing = try JSONDecoder().decode(MatrixEvent.self,from:Data("""
+        {"event_id":"$x","type":"m.room.message","sender":"@u:s","content":{"body":"same","transaction_id":"\(tx)"}}
+        """.utf8))
+        var foreign = event
+        foreign.room_id = "!different:s"
+        store.reconcileDeliveries(in:room,events:[foreign,missing,try echo(tx,sender:"@u:other"),try echo("other"),
+                                                 try echo(tx,type:"m.room.redaction"),try echo(tx,type:"com.agentteams.group_control")])
+        #expect(store.drafts[key]?.transaction == tx)
+        draft.edited()
+        draft.text = "next"
+        store.drafts[room + "|"] = draft
+        store.reconcileDeliveries(in:room,events:[event,event])
+        #expect(store.drafts[key] == nil)
+        #expect(store.drafts[room + "|"]?.text == "next")
+        store.drafts[key] = draft
+        store.reconcileDeliveries(in:room,events:[event])
+        #expect(store.drafts[key]?.text == "next")
+    }
+
+    @Test func groupEchoOnlyRemovesItsFailedQueueEntry() async throws {
+        let store = try setup()
+        let item = try enqueue(store,"first")
+        let next = try enqueue(store,"second")
+        QueueProtocol.handle = { _ in 503 }
+        defer { QueueProtocol.handle = nil }
+        await store.sendQueued(item,room:room)
+        let txn = "agentteams_group_" + item.id.replacingOccurrences(of:"-",with:"").lowercased()
+        store.reconcileDeliveries(in:room,events:[try echo(item.id),try echo(txn),try echo(next.id)])
+        #expect(store.queues[room]?.first?.failed == true)
+        store.reconcileDeliveries(in:room,events:[try echo(txn,type:"com.agentteams.group_control")])
+        #expect(store.queues[room]?.map(\.id) == [next.id])
+    }
+
     @Test func digestUsesFirstParagraphWithoutLinkTargetsAndClearsOnRead() throws {
         let store = try setup()
         let body = " [PR #1](https://example.invalid)\r\n已完成\r\n \r\n第二段"

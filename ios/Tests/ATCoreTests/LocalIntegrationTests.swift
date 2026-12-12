@@ -89,6 +89,8 @@ func localMatrixEditsAndReceipts() async throws {
         let retried = try await api.send(session, room: room, body: "iOS 原文", transactionID: transaction)
         #expect(retried == root)
         try await waitFor { $0.timeline.map(\.id) == [root] }
+        let echo = try #require(state.rooms[room]?.events[root])
+        #expect(echo.confirmsSend(transaction, in:room, sender:session.userID, group:false))
 
         let replacement = try await api.send(session, room: room, body: "* iOS 修订", transactionID: UUID().uuidString,
                                               extra: ChatMessage.editContent(event: root, text: "iOS 修订"))

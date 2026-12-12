@@ -69,9 +69,15 @@ public final class AppStore {
     var loading = false
     var authenticating = false
     var loginIssue: LoginIssue?
-    private var sendingRooms = Set<String>()
+    private struct PendingSend {
+        let transaction: String
+        let group: Bool
+        let request: Task<Void,Error>
+        var confirmed = false
+    }
+    private var sendingRooms = [String:PendingSend]()
     var sending: Bool { !sendingRooms.isEmpty }
-    func sending(in room: String) -> Bool { sendingRooms.contains(room) }
+    func sending(in room: String) -> Bool { sendingRooms[room] != nil }
     var teams: [Team] = []
     var path: [Route] = []
     var workspace = 0
@@ -280,7 +286,8 @@ public final class AppStore {
         taskProgress = [:]
         tasks = []
         attention = []
-        queues = [:]; pendingStops = [:]; releases = [:]; sendingRooms = []
+        for pending in sendingRooms.values { pending.request.cancel() }
+        queues = [:]; pendingStops = [:]; releases = [:]; sendingRooms = [:]
         submittedApprovals = []; sendingDecisions = []
         path = []
         resourceErrors = []
@@ -351,6 +358,11 @@ public final class AppStore {
                 let response = try await api.syncUpdates(s, since: matrix.nextBatch, wait: syncError == nil)
                 guard !Task.isCancelled, session?.id == s.id else { return }
                 matrix.apply(response,userID:s.userID)
+                if sending || !drafts.isEmpty || !queues.isEmpty {
+                    for (room, joined) in response.rooms?.join ?? [:] {
+                        if let events = joined.timeline?.events { reconcileDeliveries(in:room, events:events) }
+                    }
+                }
                 if !inviteErrors.isEmpty { inviteErrors = inviteErrors.filter { matrix.invites[$0.key] != nil } }
                 for room in response.rooms?.leave?.keys.map({ $0 }) ?? [] {
                     if readOnly.contains(room) { clearQueue(room) }
@@ -705,17 +717,68 @@ public final class AppStore {
         else { queues[room]?[index].failedRoute = route }
     }
 
+    // The server may commit a PUT even if its response never reaches this device.
+    private func submit(_ s: AccountSession, room: String, transaction: String, group: Bool,
+                        operation: @escaping @MainActor () async throws -> Void) async -> Bool {
+        let request = Task { try await operation() }
+        sendingRooms[room] = PendingSend(transaction:transaction,group:group,request:request)
+        defer { if session?.id == s.id { sendingRooms[room] = nil } }
+        do {
+            try await withTaskCancellationHandler {
+                try await request.value
+            } onCancel: { request.cancel() }
+            return session?.id == s.id
+        } catch {
+            guard session?.id == s.id else { return false }
+            if sendingRooms[room]?.confirmed == true || matrix.rooms[room]?.events.values.contains(where: {
+                $0.confirmsSend(transaction,in:room,sender:s.userID,group:group)
+            }) == true { return true }
+            if let key = drafts.first(where: { $0.key.hasPrefix(room + "|") && $0.value.transaction == transaction })?.key {
+                drafts[key]?.deliveryError = connectionMessage(error)
+            } else if queues[room]?.contains(where: { $0.id == transaction }) != true {
+                self.error = connectionMessage(error)
+            }
+            return false
+        }
+    }
+
+    func reconcileDeliveries(in room: String, events: [MatrixEvent]) {
+        guard let user = session?.userID, !events.isEmpty else { return }
+        if let pending = sendingRooms[room], events.contains(where: {
+            $0.confirmsSend(pending.transaction,in:room,sender:user,group:pending.group)
+        }) {
+            sendingRooms[room]?.confirmed = true
+            pending.request.cancel()
+        }
+        func delivered(_ transaction: String, _ route: SendRoute?) -> Bool {
+            guard let route else { return false }
+            let group: Bool
+            switch route {
+            case .message: group = false
+            case .supplement(let run): group = run.group
+            }
+            return events.contains { $0.confirmsSend(transaction,in:room,sender:user,group:group) }
+        }
+        for (key, draft) in drafts where draft.failed && draft.failedQueue == nil && key.hasPrefix(room + "|") {
+            if delivered(draft.transaction,draft.failedRoute) { drafts[key] = nil }
+        }
+        for item in queues[room] ?? [] where delivered(item.id,item.failedRoute) {
+            queues[room]?.removeAll { $0.id == item.id }
+            if queues[room]?.isEmpty == true { queues[room] = nil }
+        }
+    }
+
     func control(_ run: Execution, room: String, stop: Bool, text: String, transaction: String,
                  extra: [String: JSONValue] = [:]) async -> Bool {
         guard let s = session, !sending(in:room), active(room).contains(run), !stopping(run, room: room),
               stop ? run.stop : (run.steer && (extra["url"] == nil || run.media)) else { error = "执行状态已更新，请重新确认目标。"; return false }
         var content = extra.merging(run.control(stop: stop, transaction: transaction)) { _, new in new }
         if run.group {
-            sendingRooms.insert(room)
-            defer { if session?.id == s.id { sendingRooms.remove(room) } }
             content["body"] = .string(text)
-            do { try await api.groupControl(s, room: room, transactionID: transaction, content: content) }
-            catch { if session?.id == s.id { self.error = connectionMessage(error) }; return false }
+            let sent = await submit(s,room:room,transaction:transaction,group:true) { [api, content] in
+                try await api.groupControl(s, room: room, transactionID: transaction, content: content)
+            }
+            guard sent else { return false }
         } else {
             guard await send(room: room, text: text, target: nil, transactionID: transaction, extra: content) else { return false }
         }
@@ -727,14 +790,10 @@ public final class AppStore {
     func send(room: String, text: String, target: String?, transactionID: String, extra: [String: JSONValue] = [:]) async -> Bool {
         guard let s = session, allowsRoom(room), !sending(in:room), !readOnly.contains(room), let current = matrix.rooms[room], !current.encrypted else { return false }
         if let target, current.members[target] == nil { error = "提及的成员已不在房间。"; return false }
-        sendingRooms.insert(room)
-        defer { if session?.id == s.id { sendingRooms.remove(room) } }
         let body = target.map { "@\($0.dropFirst().split(separator: ":").first.map(String.init) ?? $0) \(text)" } ?? text
-        do {
+        return await submit(s,room:room,transaction:transactionID,group:false) { [api] in
             _ = try await api.send(s, room: room, body: body, transactionID: transactionID, mention: target, extra: extra)
-            guard session?.id == s.id else { return false }
-            return true
-        } catch { if session?.id == s.id { self.error = connectionMessage(error) }; return false }
+        }
     }
 
     func answer(_ question: QuestionRequest, selected: [String: Set<String>], custom: [String: String], transactionID: String) async -> Bool {
@@ -802,6 +861,7 @@ struct Draft {
     var edit: String?
     var transaction = UUID().uuidString
     var failed = false
+    var deliveryError: String?
     var failedRoute: SendRoute?
     var failedQueue: Execution?
     var reading: UUID?
@@ -816,6 +876,7 @@ struct Draft {
     mutating func edited() {
         transaction = UUID().uuidString
         failed = false
+        deliveryError = nil
         failedRoute = nil
         failedQueue = nil
     }

@@ -452,7 +452,10 @@ struct ChatView: View {
                     Spacer()
                     Button("重新确认目标") { draft.failedRoute = nil }.frame(minHeight:44)
                 }
-            } else if draft.failed { Text(draft.failedQueue == nil ? "发送失败，草稿已保留" : "排队失败，草稿已保留").foregroundStyle(.red) }
+            } else if draft.failed && !sending {
+                Text((draft.deliveryError ?? "") + (draft.failedQueue == nil ? "发送失败，草稿已保留" : "排队失败，草稿已保留"))
+                    .font(.meta).foregroundStyle(.red)
+            }
             if let id = draft.edit ?? draft.reply {
                 HStack {
                     Text(draft.edit != nil ? "编辑消息" : room?.excerpt(id) ?? "原消息已撤回或尚未加载").lineLimit(1)

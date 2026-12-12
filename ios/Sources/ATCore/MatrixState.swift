@@ -9,6 +9,17 @@ public struct MatrixEvent: Codable, Sendable {
     public let redacts: String?
     public let content: [String: JSONValue]
     public var room_id: String? = nil
+    struct Unsigned: Codable, Sendable { let transaction_id: JSONValue? }
+    var unsigned: Unsigned? = nil
+
+    package func confirmsSend(_ transaction: String, in room: String, sender user: String, group: Bool) -> Bool {
+        guard sender == user, room_id == nil || room_id == room, state_key == nil,
+              event_id?.hasPrefix("$") == true, !transaction.isEmpty,
+              type == (group ? "com.agentteams.group_control" : "m.room.message"),
+              let id = unsigned?.transaction_id?.string else { return false }
+        return id == (group ? APIClient.groupTransactionID(transaction) : transaction)
+    }
+
     public var timestamp: Double { origin_server_ts ?? 0 }
     public var replacementID: String? {
         let relation = content["m.relates_to"]?.object
