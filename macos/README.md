@@ -8,6 +8,10 @@
 
 ## 验收记录
 
+同址部署会探测 Dashboard 会话接口。服务可用时使用统一登录，保留 Matrix 会话和 Dashboard 的会话 Cookie。头像按完整 Matrix ID 匹配账号，使用 Dashboard 的账号头像、Matrix 媒体、Dashboard 默认图及首字逐级回退。头像仅在内存中缓存，退出清空。管道启动为临时登录，跳过钥匙串读写。
+
+- 设置 `AT_TEST_AVATARS=1` 与本机登录测试变量会验证 Dashboard 会话、账号一致性和图片解码。本机验证本人、平台助手与 8 个 Worker 共 10 张图片成功。截图测试可指定 `AT_SNAPSHOT_ASSETS` 指向 Dashboard 的 `public/avatars` 目录。
+
 - `./build.sh test` 覆盖同一消息的流式更新、非原作者编辑、回执、运行控制、话题及部署路径前缀。
 - `./build.sh snapshot` 在输出目录生成浅色与深色窗口截图。测试数据独立于真实账号。
 - 设置环境变量 `AT_TEST_LOCAL`、`AT_TEST_USER`、`AT_TEST_PASSWORD` 后运行测试可登录本机服务，测试结束退出独立会话。额外开启 `AT_TEST_SELF_ROOM=1` 会创建无邀请的临时私有房间，确认仅有本人后发送、编辑两次、标记已读，最后离开并遗忘房间。

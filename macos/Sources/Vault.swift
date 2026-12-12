@@ -9,7 +9,7 @@ struct SessionVault {
         kSecAttrAccount as String: "current",
     ]
 
-    func load() throws -> AccountSession? {
+    func load() throws -> LoginSession? {
         var request = query
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -17,10 +17,11 @@ struct SessionVault {
         let status = SecItemCopyMatching(request as CFDictionary, &result)
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let data = result as? Data else { throw VaultError(status) }
-        return try JSONDecoder().decode(AccountSession.self, from: data)
+        if let saved = try? JSONDecoder().decode(LoginSession.self,from:data) { return saved }
+        return LoginSession(account:try JSONDecoder().decode(AccountSession.self,from:data),cookie:nil)
     }
 
-    func save(_ session: AccountSession) throws {
+    func save(_ session: LoginSession) throws {
         let data = try JSONEncoder().encode(session)
         let values: [String: Any] = [kSecValueData as String: data,
                                     kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]

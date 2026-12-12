@@ -26,7 +26,7 @@ struct Timeline: View {
         let receipt = messages.last.map { room.receipt(for:$0) }
         VStack(spacing:0) {
             HStack {
-                Avatar(name:title)
+                Avatar(store:store,name:title,pictures:store.pictures(room))
                 VStack(alignment:.leading,spacing:3) {
                     Text(title).font(.system(size:16,weight:.medium)).lineLimit(1)
                     Text(row.subtitle).font(.caption).foregroundStyle(.secondary)
@@ -117,7 +117,7 @@ struct Timeline: View {
             ScrollView {
                 ForEach(room.members.keys.sorted(),id:\.self) { id in
                     HStack {
-                        Avatar(name:room.members[id] ?? id)
+                        Avatar(store:store,name:room.members[id] ?? id,pictures:[store.portrait(id,in:room)])
                         VStack(alignment:.leading) {
                             Text(room.members[id] ?? id)
                             Text(id).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
@@ -135,7 +135,8 @@ struct Timeline: View {
         let name = mine ? "你" : (row.assistant && store.agentIDs.contains(item.sender) ? title : room.members[item.sender] ?? item.sender)
         let time = Date(timeIntervalSince1970:item.timestamp/1000)
         return HStack(alignment:.top,spacing:9) {
-            if mine { Spacer(minLength:32) } else { Avatar(name:name) }
+            if mine { Spacer(minLength:32) }
+            else { Avatar(store:store,name:name,pictures:[store.portrait(item.sender,in:room)]) }
             VStack(alignment:mine ? .trailing : .leading,spacing:6) {
                 HStack(spacing:9) {
                     if !mine { Text(name).fontWeight(.medium) }
@@ -158,7 +159,8 @@ struct Timeline: View {
                     AgentCards(store:store,room:room,message:item,all:all)
                 }
             }
-            if mine { Avatar(name:"我") } else { Spacer(minLength:0) }
+            if mine { Avatar(store:store,name:"我",pictures:[store.portrait(item.sender,in:room)]) }
+            else { Spacer(minLength:0) }
         }.contextMenu {
             Button("复制") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(item.body,forType:.string) }
             Button("引用回复") { changeDraft { $0.edit = nil; $0.quote = item } }

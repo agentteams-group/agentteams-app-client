@@ -31,7 +31,10 @@ struct Draft {
 @MainActor @Observable final class Workspace {
     let api = APIClient()
     private let vault = SessionVault()
-    var session: AccountSession?
+    var signed: LoginSession?
+    var session: AccountSession? { signed?.account }
+    let portraits = PortraitCache()
+    let temporary: Bool
     var profile: Profile?
     var matrix = MatrixState()
     var managers: [Object] = []
@@ -53,8 +56,9 @@ struct Draft {
     var loading = false
     var search = ""
     init(restore:Bool = true) {
+        temporary = !restore
         guard restore else { return }
-        do { session = try vault.load() }
+        do { signed = try vault.load() }
         catch { self.error = error.localizedDescription }
     }
 
@@ -105,18 +109,31 @@ struct Draft {
         loading = true
         defer { loading = false }
         do {
-            let s = try await api.macLogin(matrix:ServerAddress(matrix), controller:ServerAddress(controller),
-                                           user:user.trimmingCharacters(in:.whitespacesAndNewlines), password:password)
-            do { try vault.save(s) }
-            catch { try? await api.logout(s); throw error }
-            session = s
+            let server = try ServerAddress(matrix)
+            let controller = try ServerAddress(controller)
+            let user = user.trimmingCharacters(in:.whitespacesAndNewlines)
+            let result: LoginSession
+            if server == controller,
+               let probe = try? await api.request(Object.self,server:server,path:["dashboard","api","auth","session",""]),
+               probe["authenticated"] == .bool(false) {
+                result = try await Dashboard.login(server,user:user,password:password)
+            } else {
+                let account = try await api.macLogin(matrix:server,controller:controller,user:user,password:password)
+                result = LoginSession(account:account,cookie:nil)
+            }
+            do {
+                if result.cookie != nil { _ = try await api.me(result.account) }
+                if !temporary { try vault.save(result) }
+            } catch { await Dashboard.logout(result); throw error }
+            signed = result
         } catch { self.error = error.localizedDescription }
     }
 
     func logout(expired: Bool = false) async {
-        guard let s = session else { return }
-        do { try vault.clear() } catch { self.error = error.localizedDescription; return }
-        session = nil
+        guard let previous = signed else { return }
+        do { if !temporary { try vault.clear() } } catch { self.error = error.localizedDescription; return }
+        signed = nil
+        portraits.clear()
         matrix = MatrixState()
         profile = nil
         selections = [:]; drafts = [:]; managers = []; workers = []; teams = []; tasks = []
@@ -124,7 +141,7 @@ struct Draft {
         submitting = []; attempts = [:]
         resourceError = nil; syncError = nil; search = ""; section = .assistant
         if expired { error = "登录已失效，请重新登录。" }
-        else { try? await api.logout(s) }
+        await Dashboard.logout(previous)
     }
 
     func connect(_ s: AccountSession) async {

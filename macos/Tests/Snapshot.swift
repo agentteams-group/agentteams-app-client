@@ -6,9 +6,9 @@ import ATCore
         _ = NSApplication.shared
         let store = Workspace(restore:false)
         let server = try ServerAddress("https://example.invalid")
-        store.session = AccountSession(matrix:server,controller:server,accessToken:"",userID:"@me:s")
+        store.signed = LoginSession(account:AccountSession(matrix:server,controller:server,accessToken:"",userID:"@me:s"),cookie:nil)
         store.profile = try JSONDecoder().decode(Profile.self,from:Data(#"{"name":"林晓","permissionLevel":1}"#.utf8))
-        store.managers = [["name":.string("manager"),"roomID":.string("!chat:s"),"matrixUserID":.string("@bot:s")]]
+        store.managers = [["name":.string("default"),"roomID":.string("!chat:s"),"matrixUserID":.string("@bot:s")]]
         let fixture = #"""
         {"next_batch":"demo","rooms":{"join":{"!chat:s":{"timeline":{"events":[
           {"event_id":"$a","type":"m.room.message","sender":"@me:s","origin_server_ts":1770000000000,"content":{"body":"请检查客户支持知识库，准备发布验收报告。","msgtype":"m.text"}},

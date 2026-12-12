@@ -1,0 +1,126 @@
+import Foundation
+import ImageIO
+import ATCore
+
+struct LoginSession: Codable {
+    let account: AccountSession
+    let cookie: String?
+}
+
+private final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+}
+
+enum Dashboard {
+    private static let transport: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.urlCache = nil
+        config.timeoutIntervalForRequest = 15
+        return URLSession(configuration:config,delegate:NoRedirect(),delegateQueue:nil)
+    }()
+
+    static func fetch(_ url: URL, token: String? = nil, cookie: String? = nil, method: String = "GET",
+                      body: Data? = nil, type: String = "application/json") async throws -> (Data,HTTPURLResponse) {
+        var request = URLRequest(url:url)
+        request.httpMethod = method
+        request.httpBody = body
+        if body != nil { request.setValue(type,forHTTPHeaderField:"Content-Type") }
+        if let token { request.setValue("Bearer \(token)",forHTTPHeaderField:"Authorization") }
+        if let cookie { request.setValue(cookie,forHTTPHeaderField:"Cookie") }
+        let (data,response) = try await transport.data(for:request)
+        guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            throw APIError.http(http.statusCode,HTTPURLResponse.localizedString(forStatusCode:http.statusCode))
+        }
+        return (data,http)
+    }
+
+    static func login(_ server: ServerAddress,user: String,password: String) async throws -> LoginSession {
+        let url = server.url(["dashboard","api","auth","login",""])
+        let body = try JSONEncoder().encode(["username":user,"password":password])
+        let (data,http) = try await fetch(url,method:"POST",body:body)
+        let result = try JSONDecoder().decode(Object.self,from:data)
+        guard let auth = result["matrix"]?.object, !auth.text("accessToken").isEmpty,
+              !auth.text("userId").isEmpty else { throw APIError.invalidResponse }
+        let cookies = HTTPCookie.cookies(withResponseHeaderFields:http.allHeaderFields as? [String:String] ?? [:],for:url)
+        let cookie = cookies.first { $0.name == "at_dash_sess" && (!$0.isSecure || url.scheme == "https") }
+        let account = AccountSession(matrix:server,controller:server,accessToken:auth.text("accessToken"),userID:auth.text("userId"))
+        return LoginSession(account:account,cookie:cookie.map { "\($0.name)=\($0.value)" })
+    }
+
+    static func logout(_ signed: LoginSession) async {
+        if let cookie = signed.cookie {
+            _ = try? await fetch(signed.account.controller.url(["dashboard","api","auth","logout",""]),cookie:cookie,method:"POST")
+        }
+        try? await APIClient().logout(signed.account)
+    }
+
+    static func avatar(_ portrait: Portrait,session: AccountSession,cookie: String?) async throws -> Data {
+        guard let kind = portrait.kind,!portrait.name.isEmpty,![".",".."].contains(portrait.name) else { throw APIError.invalidResponse }
+        let url = session.controller.url(["dashboard","api","agentteams","avatars",kind,portrait.name,""])
+        return try await fetch(url,token:cookie == nil ? session.accessToken : nil,cookie:cookie).0
+    }
+}
+
+struct Portrait: Hashable {
+    let kind: String?
+    let name: String
+    var mxc: String? = nil
+
+    // Same mapping as Dashboard src/lib/avatars.ts for users without a saved image.
+    var preset: String {
+        if kind == "agent", name == "default" { return "agentteams" }
+        let hash = name.unicodeScalars.reduce(UInt32(2166136261)) { ($0 ^ $1.value) &* 16777619 }
+        return kind == "agent" ? "animal-\(hash % 16 + 1)" : "open-peeps-\(hash % 6 + 1)"
+    }
+
+    static func member(_ id: String,in room: ChatRoom,agents: [Object],user: String,account: String) -> Portrait {
+        let member = room.events.values.filter { $0.type == "m.room.member" && $0.state_key == id }
+            .max { $0.timestamp < $1.timestamp }
+        let mxc = member?.content["avatar_url"]?.string
+        if let agent = agents.first(where: { $0.text("matrixUserID") == id }) {
+            return Portrait(kind:"agent",name:agent.text("name"),mxc:mxc)
+        }
+        let parts = id.split(separator:":",maxSplits:1)
+        let local = parts.count == 2 && parts.last == user.split(separator:":",maxSplits:1).last
+        let name = id == user && !account.isEmpty ? account : String(id.dropFirst().prefix { $0 != ":" })
+        return Portrait(kind:local ? "human" : nil,name:name,mxc:mxc)
+    }
+
+    static func media(_ raw: String?) -> [String]? {
+        guard let raw,raw.hasPrefix("mxc://") else { return nil }
+        let parts = raw.dropFirst(6).split(separator:"/",omittingEmptySubsequences:false).map(String.init)
+        guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty && ![".",".."].contains($0) }),
+              parts[0].range(of:#"^[A-Za-z0-9.\-:\[\]]+$"#,options:.regularExpression) != nil,
+              parts[1].range(of:#"^[A-Za-z0-9._~-]+$"#,options:.regularExpression) != nil else { return nil }
+        return parts
+    }
+
+    static func thumbnail(_ data: Data) -> CGImage? {
+        guard data.count <= 4 * 1024 * 1024, let source = CGImageSourceCreateWithData(data as CFData,nil) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source,0,[
+            kCGImageSourceCreateThumbnailFromImageAlways:true,
+            kCGImageSourceCreateThumbnailWithTransform:true,
+            kCGImageSourceThumbnailMaxPixelSize:96
+        ] as CFDictionary)
+    }
+
+    func load(_ login: LoginSession) async -> CGImage? {
+        let s = login.account
+        if let data = try? await Dashboard.avatar(self,session:s,cookie:login.cookie),let image = Self.thumbnail(data) {
+            return image
+        }
+        if let parts = Self.media(mxc) {
+            let url = s.matrix.url(["_matrix","client","v1","media","thumbnail"] + parts,
+                                   query:["width":"96","height":"96","method":"crop"])
+            if let data = try? await Dashboard.fetch(url,token:s.accessToken).0, let image = Self.thumbnail(data) { return image }
+        }
+        guard kind != nil, !name.isEmpty else { return nil }
+        let url = s.controller.url(["dashboard","avatars",preset + ".png"])
+        guard let data = try? await Dashboard.fetch(url).0 else { return nil }
+        return Self.thumbnail(data)
+    }
+}

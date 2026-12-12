@@ -3,7 +3,7 @@ import ATCore
 
 #if !SNAPSHOT
 @main struct AgentTeamsApp: App {
-    @State private var workspace = Workspace()
+    @State private var workspace = Workspace(restore:!CommandLine.arguments.contains("--login-local-stdin"))
     var body: some Scene {
         Window("AgentTeams", id:"main") {
             RootView(store:workspace)
@@ -81,15 +81,6 @@ struct Brand: View {
     }
 }
 
-struct Avatar: View {
-    let name: String
-    var body: some View {
-        Text(name.hasPrefix("AgentTeams") ? "AT" : String(name.prefix(1)).uppercased())
-            .font(.system(size:13,weight:.medium)).frame(width:34,height:34)
-            .background(Color.chosen,in:RoundedRectangle(cornerRadius:10))
-    }
-}
-
 struct RootView: View {
     @Bindable var store: Workspace
     var body: some View {
@@ -147,15 +138,20 @@ struct RootView: View {
                 }.buttonStyle(.plain).font(.caption).foregroundStyle(.orange).help(warning)
             }
             Divider()
-            Menu {
-                Text(session.userID)
-                Text(session.matrix.base.absoluteString)
-                Text(session.controller.base.absoluteString)
-                Button("刷新数据") { Task { await store.refresh(session) } }
-                Button("退出登录",role:.destructive) { Task { await store.logout() } }
-            } label: {
-                Label(store.profile?.name ?? "账号与连接",systemImage:"person.crop.circle")
-            }.menuStyle(.borderlessButton).padding(9)
+            HStack(spacing:6) {
+                if let name = store.profile?.name {
+                    Avatar(store:store,name:name,pictures:[Portrait(kind:"human",name:name)],size:24)
+                }
+                Menu {
+                    Text(session.userID)
+                    Text(session.matrix.base.absoluteString)
+                    Text(session.controller.base.absoluteString)
+                    Button("刷新数据") { Task { await store.refresh(session) } }
+                    Button("退出登录",role:.destructive) { Task { await store.logout() } }
+                } label: {
+                    Text(store.profile?.name ?? "账号与连接").lineLimit(1)
+                }.menuStyle(.borderlessButton)
+            }.padding(7)
         }.padding(12).frame(width:175).background(Color.canvas.opacity(0.55))
     }
 }
@@ -214,7 +210,7 @@ struct RoomList: View {
                         if let room = store.matrix.rooms[item.id] {
                             Button { store.selected = item.id } label: {
                                 HStack(spacing:9) {
-                                    Avatar(name:item.title)
+                                    Avatar(store:store,name:item.title,pictures:store.pictures(room))
                                     VStack(alignment:.leading,spacing:4) {
                                         Text(item.title).lineLimit(1).fontWeight(.medium)
                                         Text(room.encrypted ? "加密房间" : room.messages.last?.body ?? item.subtitle)

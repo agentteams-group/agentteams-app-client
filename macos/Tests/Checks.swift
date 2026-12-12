@@ -29,6 +29,15 @@ import ATCore
         precondition(data.thread == "$root")
         let route = try ServerAddress("https://example.com/at")
         precondition(route.url(["rooms","!r:s"]).absoluteString.hasSuffix("/at/rooms/%21r%3As"))
+        precondition(Portrait(kind:"agent",name:"default").preset == "agentteams")
+        precondition(Portrait(kind:"human",name:"alice").preset == "open-peeps-6")
+        precondition(Portrait.media("mxc://matrix.local:8448/abc") == ["matrix.local:8448","abc"])
+        precondition(Portrait.media("https://example.com/image") == nil)
+        precondition(Portrait.media("mxc://matrix.local/..") == nil)
+        precondition(Portrait.media("mxc://matrix.local/abc/xyz") == nil)
+        let agent: Object = ["name":.string("default"),"matrixUserID":.string("@bot:s")]
+        precondition(Portrait.member("@bot:s",in:room,agents:[agent],user:"@me:s",account:"me").name == "default")
+        precondition(Portrait.member("@bot:elsewhere",in:room,agents:[agent],user:"@me:s",account:"me").kind == nil)
         print("PASS · streaming edits, sender validation, receipts, controls, thread and prefix")
         let env = ProcessInfo.processInfo.environment
         guard let base = env["AT_TEST_LOCAL"], let name = env["AT_TEST_USER"], let password = env["AT_TEST_PASSWORD"] else { return }
@@ -37,6 +46,26 @@ import ATCore
         precondition(server.base.host == "127.0.0.1")
         let s = try await api.macLogin(matrix: server, controller: server, user: name, password: password)
         do {
+            if env["AT_TEST_AVATARS"] == "1" {
+                let signed = try await Dashboard.login(server,user:name,password:password)
+                do {
+                    let me = try await api.me(signed.account)
+                    precondition(signed.cookie != nil)
+                    precondition(signed.account.userID == s.userID)
+                    let workers = try await api.list(signed.account,"workers")
+                    let portraits = [Portrait(kind:"human",name:me.name),Portrait(kind:"agent",name:"default")]
+                        + workers.map { Portrait(kind:"agent",name:$0.text("name")) }
+                    for portrait in portraits {
+                        let bytes = try await Dashboard.avatar(portrait,session:signed.account,cookie:signed.cookie)
+                        guard Portrait.thumbnail(bytes) != nil else { throw APIError.invalidResponse }
+                    }
+                    print("PASS · \(portraits.count) authenticated Dashboard avatars decoded")
+                } catch {
+                    await Dashboard.logout(signed)
+                    throw error
+                }
+                await Dashboard.logout(signed)
+            }
             var state = MatrixState()
             state.apply(try await api.sync(s, since: nil))
             let teams = try await api.list(s, "teams")
