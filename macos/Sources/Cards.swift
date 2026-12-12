@@ -7,27 +7,63 @@ struct AgentCards: View {
     let message: ChatMessage
     let all: [ChatMessage]
     var body: some View {
-        let tools = message.blocks.filter { ["tool_call","tool_result","thinking","workflow","progress","task"].contains($0.text("type")) }
+        let tools = message.blocks.filter { ["tool_call","tool_result","thinking","error"].contains($0.text("type")) }
         if !tools.isEmpty {
             DisclosureGroup {
                 ForEach(Array(tools.enumerated()),id:\.offset) { _, block in
-                    VStack(alignment:.leading,spacing:4) {
-                        HStack {
-                            Text(block["name"]?.string ?? block["tool_name"]?.string ?? block["title"]?.string ?? block.text("type"))
-                            Spacer()
-                            Text(block.text("status")).foregroundStyle(block.text("status") == "failed" ? Color.red : .secondary)
-                        }
-                        ForEach(["content","text","arguments","input","result","output","error"],id:\.self) { key in
-                            if let value = block[key] {
-                                Text(value.string ?? String(decoding:(try? JSONEncoder().encode(value)) ?? Data(),as:UTF8.self))
-                                    .font(.system(size:12,design:.monospaced)).textSelection(.enabled)
-                            }
-                        }
-                    }.padding(.vertical,4)
+                    ToolStep(block:block)
                 }
             } label: {
-                Label("执行过程 · \(tools.count) 项",systemImage:"wrench.and.screwdriver")
-            }.padding(11).overlay(RoundedRectangle(cornerRadius:10).stroke(Color.secondary.opacity(0.22)))
+                HStack {
+                    Label("执行过程",systemImage:"wrench.and.screwdriver")
+                    Spacer()
+                    if let active = tools.last(where:{$0.text("status") == "running"}) {
+                        Text(active.text("tool_name") + " · 进行中").lineLimit(1)
+                    }
+                    let failures = tools.filter { $0.text("status") == "failed" || $0.text("type") == "error" }.count
+                    Text("\(tools.filter { $0.text("type") == "tool_call" }.count) 次调用").foregroundStyle(.secondary)
+                    if failures > 0 { Text("\(failures) 异常").foregroundStyle(.orange) }
+                }.font(.system(size:13))
+            }.padding(.horizontal,10).padding(.vertical,7).overlay(RoundedRectangle(cornerRadius:9).stroke(Color.secondary.opacity(0.22)))
+        }
+        if let task = linkedTask {
+            Button { store.openTask(task) } label: {
+                VStack(alignment:.leading,spacing:6) {
+                    HStack {
+                        Label(task.title,systemImage:"briefcase")
+                        Spacer()
+                        Text(task.stage).foregroundStyle(.secondary)
+                    }
+                    Text(task.owner).font(.caption)
+                    let children = store.records.filter { $0.parent == task.key && $0.group == task.group }
+                    if !children.isEmpty {
+                        let count = children.filter { $0.stage == "已完成" }.count
+                        ProgressView("\(count) / \(children.count) 步已完成",value:Double(count),total:Double(children.count)).font(.caption)
+                    }
+                }.padding(10).background(Color.canvas,in:RoundedRectangle(cornerRadius:9))
+            }.buttonStyle(.plain)
+            if let file = message.content["org.agentteams.task_artifact"]?.object {
+                let entry = WorkFile(source:.task(task,file),path:file.text("name"),size:file["size"]?.bytes ?? 0)
+                FileRow(file:entry) { store.preview = entry }
+            }
+        }
+        ForEach(Array(message.blocks.enumerated()),id:\.offset) { _,block in
+            if block.text("type") == "review.report" {
+                ReviewCard(store:store,room:room.id,report:block)
+            } else if ["workflow","progress","task"].contains(block.text("type")) {
+                let steps = block.rows("steps") + block.rows("subagents")
+                DisclosureGroup(block["title"]?.string ?? "任务进度") {
+                    if !steps.isEmpty {
+                        ForEach(Array(steps.enumerated()),id:\.offset) { _,step in
+                            HStack {
+                                Text(step["title"]?.string ?? step.text("name"))
+                                Spacer()
+                                Text(TaskStage(status:step.text("status")).rawValue)
+                            }
+                        }
+                    } else { Text(JSONValue.object(block).formatted).textSelection(.enabled) }
+                }
+            }
         }
         if let approval = Approval(message:message,roomID:room.id) {
             VStack(alignment:.leading,spacing:9) {
@@ -65,6 +101,12 @@ struct AgentCards: View {
     func answered(_ request:String) -> Bool {
         all.contains { $0.sender == store.user && $0.reply == message.id &&
             $0.content["com.agentteams.answer"]?.object?.text("confirmation_id") == request }
+    }
+    var linkedTask: WorkItemRecord? {
+        guard let id = message.mentionedTask else { return nil }
+        let matches = store.records.filter { $0.key == id }
+        let scoped = matches.filter { $0.room == room.id || $0.raw.text("source_room_id") == room.id }
+        return scoped.count == 1 ? scoped.first : matches.count == 1 ? matches.first : nil
     }
     func terminal(_ approval:Approval) -> String? {
         let names = ["approved":"已批准","rejected":"已拒绝","expired":"已过期","cancelled":"已取消"]

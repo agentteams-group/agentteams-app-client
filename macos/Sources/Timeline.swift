@@ -19,6 +19,7 @@ struct Timeline: View {
     var body: some View {
         let messages = room.messages
         let visible = messages.filter { item in
+            if item.content.isDigest(item.sender) { return false }
             if let root = draft.thread, item.id != root && item.content.thread != root { return false }
             return (search.isEmpty || item.body.localizedCaseInsensitiveContains(search))
               && (item.content["com.agentteams.execution"] == nil || !item.body.isEmpty)
@@ -130,6 +131,7 @@ struct Timeline: View {
                 }
             }
             Text(room.id).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            if row.assistant { ReminderSettings(store:store,roomID:room.id) }
         }.frame(width:300,height:360).padding()
     }
 
@@ -146,6 +148,14 @@ struct Timeline: View {
                     Text(time,format:.dateTime.hour().minute()).foregroundStyle(.secondary)
                         .help(time.formatted())
                     if item.streaming { Text("正在输出…").foregroundStyle(.secondary) }
+                    if item.content["org.agentteams.assistant_reminder"] != nil { Label("主动提醒",systemImage:"bell") }
+                    if item.content["m.mentions"]?.object?["user_ids"]?.strings.contains(store.user) == true { Text("@你") }
+                    if mine {
+                        let read = store.receipts[room.id]?.contains { user,id in
+                            user != store.user && room.members[user] != nil && (room.events[id]?.timestamp ?? 0) >= item.timestamp
+                        } == true
+                        Text(read ? "已读" : "已发送").font(.caption).foregroundStyle(.secondary)
+                    }
                     if mine { Text("你") }
                 }.font(.system(size:13))
                 if let ref = item.reply {
@@ -153,8 +163,11 @@ struct Timeline: View {
                         proxy.scrollTo(ref,anchor:.center)
                     }.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
-                if !item.body.isEmpty {
-                    Text(.init(item.body)).textSelection(.enabled).lineSpacing(4)
+                if let media = item.media {
+                    FileRow(file:media) { store.preview = media }
+                }
+                if !item.body.isEmpty && item.media?.name != item.body {
+                    Text((try? AttributedString(markdown:item.body,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(item.body)).textSelection(.enabled).lineSpacing(4)
                         .fixedSize(horizontal:false,vertical:true).padding(.horizontal,12).padding(.vertical,9)
                         .background(mine ? Color.chosen : Color.canvas,in:RoundedRectangle(cornerRadius:11))
                 }
@@ -169,7 +182,7 @@ struct Timeline: View {
             Button("引用回复") { changeDraft { $0.edit = nil; $0.quote = item } }
             Button("查看话题") { changeDraft { $0.thread = item.content.thread ?? item.id } }
             if mine {
-                if item.content.text("msgtype") == "m.text" {
+                if item.content.text("msgtype") == "m.text" && draft.file == nil {
                     Button("编辑") { changeDraft { $0.edit = item; $0.quote = nil; $0.text = item.body } }
                 }
                 Button("撤回",role:.destructive) { retract = item }
@@ -188,6 +201,12 @@ struct Timeline: View {
 struct Composer: View {
     @Bindable var store: Workspace
     let room: ChatRoom
+    @State private var voice = VoiceInput()
+    @State private var selecting = false
+    @State private var queueOpen = false
+    @State private var reading = false
+    var queue: [QueuedDraft] { store.queues[room.id] ?? [] }
+    var busy: Bool { store.sending.contains(room.id) || reading }
     var draft: Draft { store.drafts[room.id] ?? Draft() }
     var runs: [Execution] {
         store.hydrated.contains(room.id) ? Execution.active(room,user:store.user,agents:store.agentIDs) : []
@@ -196,7 +215,7 @@ struct Composer: View {
         if draft.edit != nil { return nil }
         return runs.first { !$0.group || $0.agent == draft.target }
     }
-    var canSend: Bool { !store.sending.contains(room.id) && !draft.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
+    var canSend: Bool { !busy && voice.started == nil && (draft.file != nil || !draft.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty) }
     func submit() {
         guard canSend else { return }
         let current = run
@@ -204,6 +223,32 @@ struct Composer: View {
     }
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
+            if !queue.isEmpty {
+                DisclosureGroup("排队 · \(queue.count)",isExpanded:$queueOpen) {
+                    ScrollView {
+                        ForEach(queue) { entry in
+                            HStack {
+                                Text(entry.draft.text + " " + (entry.draft.file?.name ?? "")).textSelection(.enabled)
+                                Spacer()
+                                Button(entry.failed ? "重试" : "提前发送") {
+                                    Task { await store.send(room.id,queued:entry) }
+                                }
+                                Button("移除") { store.queues[room.id]?.removeAll { $0.id == entry.id } }
+                            }.disabled(busy)
+                        }
+                    }.frame(maxHeight:110)
+                }
+            }
+            voicePanel
+            if let file = draft.file {
+                HStack {
+                    Label(file.name,systemImage:"paperclip").lineLimit(1)
+                    Text(ByteCountFormatter.string(fromByteCount:Int64(file.bytes.count),countStyle:.file))
+                    Button("移除") { attach(nil) }.disabled(busy)
+                }.font(.caption)
+            }
+            if busy { ProgressView(reading ? "读取附件…" : draft.file == nil ? "发送中…" : "上传并发送…").controlSize(.small) }
+            if let stopping = store.stopping[room.id] { Text("\(room.members[stopping.agent] ?? stopping.agent) · 停止中…").font(.caption) }
             if let source = draft.quote ?? draft.edit {
                 HStack {
                     Text((draft.edit == nil ? "回复 · " : "编辑 · ") + source.body).lineLimit(1)
@@ -219,7 +264,10 @@ struct Composer: View {
                     Text(run.map { (room.members[$0.agent] ?? $0.agent) + " · 正在执行" } ?? "选择 @ 对象以控制运行")
                         .font(.caption).foregroundStyle(.green)
                     Spacer()
-                    if let run,run.stop {
+                    if let run {
+                        Button("排队") { store.enqueue(room.id,run:run); queueOpen = true }.disabled(!canSend)
+                    }
+                    if let run,run.stop,store.stopping[room.id] != run {
                         Button("停止",systemImage:"stop") { Task { await store.send(room.id,run:run,stop:true) } }
                             .buttonStyle(.plain).foregroundStyle(.red)
                     }
@@ -227,7 +275,12 @@ struct Composer: View {
             }
             HStack(spacing:9) {
                 Menu {
-                    Button("取消指定") { store.drafts[room.id]?.target = "" }
+                    Button("本机文件或图片") { pick() }
+                    Button("我的文件") { selecting = true }
+                } label: { Image(systemName:"plus") }.menuStyle(.borderlessButton).fixedSize().help("添加附件")
+                    .disabled(busy || draft.edit != nil)
+                Menu {
+                    Button("取消指定") { store.drafts[room.id]?.target = ""; store.drafts[room.id]?.transaction = UUID().uuidString }
                     ForEach(room.members.keys.filter { $0 != store.user }.sorted(),id:\.self) { member in
                         Button(room.members[member] ?? member) {
                             store.drafts[room.id, default:Draft()].target = member
@@ -245,9 +298,59 @@ struct Composer: View {
                         guard key.modifiers.isEmpty else { return .ignored }
                         submit(); return .handled
                     }
-                Button(draft.edit != nil ? "更新" : run?.steer == true ? "发送补充" : "发送") { submit() }
+                Button { Task { await voice.start() } } label: { Image(systemName:"mic") }
+                    .buttonStyle(.plain).help("语音输入").disabled(voice.started != nil || voice.preparing)
+                Button(store.failed[room.id] == draft.transaction ? "重试" : draft.edit != nil ? "更新" : run?.steer == true ? "发送补充" : "发送") { submit() }
                     .buttonStyle(Primary()).disabled(!canSend)
             }.padding(8).background(Color.canvas,in:RoundedRectangle(cornerRadius:12))
         }.padding(.horizontal,20).padding(.vertical,12)
+        .onDisappear { voice.cancel() }
+        .sheet(isPresented:$selecting) {
+            VStack {
+                HStack { Text("选入会话"); Spacer(); Button("取消") { selecting = false } }.padding()
+                Library(store:store,outputs:false) { file in
+                    selecting = false
+                    Task {
+                        reading = true
+                        defer { reading = false }
+                        guard let login = store.signed else { return }
+                        do {
+                            let bytes = try await file.read(login)
+                            if store.session?.id == login.account.id { attach(Attachment(name:file.name,bytes:bytes)) }
+                        } catch { store.error = error.localizedDescription }
+                    }
+                }
+            }.frame(width:620,height:460)
+        }
+    }
+    @ViewBuilder var voicePanel: some View {
+        if let failure = voice.failure { Text(failure).font(.caption).foregroundStyle(.orange) }
+        if voice.started != nil || !voice.transcript.isEmpty || voice.preparing {
+            HStack {
+                if let start = voice.started { Text(start,style:.timer).monospacedDigit() }
+                Text(voice.transcript).lineLimit(3)
+                Spacer()
+                Button("取消") { voice.cancel() }
+                if voice.started != nil { Button("结束录音") { voice.stop() } }
+                else if !voice.transcript.isEmpty {
+                    Button("插入草稿") {
+                        store.drafts[room.id,default:Draft()].text += voice.transcript
+                        store.drafts[room.id]?.transaction = UUID().uuidString
+                        voice.cancel()
+                    }
+                }
+            }.font(.caption)
+        }
+    }
+    func attach(_ file: Attachment?) {
+        store.drafts[room.id,default:Draft()].file = file
+        store.drafts[room.id]?.transaction = UUID().uuidString
+    }
+    func pick() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK,let url = panel.url else { return }
+        do { attach(Attachment(name:url.lastPathComponent,bytes:try Data(contentsOf:url,options:.mappedIfSafe))) }
+        catch { store.error = error.localizedDescription }
     }
 }

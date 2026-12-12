@@ -20,12 +20,20 @@ struct Conversation: Identifiable {
 }
 
 struct Draft {
+    var file: Attachment?
     var text = ""
     var target = ""
     var quote: ChatMessage?
     var edit: ChatMessage?
     var thread: String?
     var transaction = UUID().uuidString
+}
+
+struct QueuedDraft: Identifiable {
+    var draft: Draft
+    let run: Execution
+    var failed = false
+    var id: String { draft.transaction }
 }
 
 @MainActor @Observable final class Workspace {
@@ -37,6 +45,8 @@ struct Draft {
     let temporary: Bool
     var profile: Profile?
     var matrix = MatrixState()
+    var receipts: [String:[String:String]] = [:]
+    var inviters: [String:String] = [:]
     var managers: [Object] = []
     var workers: [Object] = []
     var teams: [Object] = []
@@ -62,6 +72,9 @@ struct Draft {
     var selections: [SectionID:String] = [:]
     var drafts: [String:Draft] = [:]
     var sending: Set<String> = []
+    var queues: [String:[QueuedDraft]] = [:]
+    var stopping: [String:Execution] = [:]
+    var failed: [String:String] = [:]
     var hydrating: Set<String> = []
     var hydrated: Set<String> = []
     var submitted: Set<String> = []
@@ -152,11 +165,13 @@ struct Draft {
         signed = nil
         portraits.clear()
         matrix = MatrixState()
+        receipts = [:]; inviters = [:]
         profile = nil
         selections = [:]; drafts = [:]; managers = []; workers = []; teams = []; tasks = []
         submitted = []; hydrated = []; hydrating = []; sending = []
         submitting = []; attempts = [:]
         archived = []; work = WorkSelection(); preview = nil
+        queues = [:]; stopping = [:]; failed = [:]
         resourceError = nil; syncError = nil; search = ""; section = .assistant
         if expired { error = "登录已失效，请重新登录。" }
         await Dashboard.logout(previous)
@@ -166,15 +181,34 @@ struct Draft {
         async let resources: Void = refreshLoop(s)
         while !Task.isCancelled && s.id == session?.id {
             do {
-                let sync = try await api.sync(s,since:matrix.nextBatch)
+                let packet = try await api.macSync(s,since:matrix.nextBatch)
+                let sync = packet.sync
                 guard !Task.isCancelled, s.id == session?.id else { break }
                 matrix.apply(sync)
+                for (id,readers) in packet.receipts {
+                    receipts[id,default:[:]].merge(readers) { _,new in new }
+                }
+                for (id,invite) in sync.rooms?.invite ?? [:] {
+                    inviters[id] = invite.invite_state?.events?.first { $0.state_key == user && $0.type == "m.room.member" }?.sender
+                }
+                for (id,change) in sync.rooms?.join ?? [:] where change.timeline?.limited == true {
+                    hydrated.remove(id)
+                    if selected == id { Task { await self.loadState(id) } }
+                }
                 syncError = nil
                 for id in sync.rooms?.leave?.keys.map({$0}) ?? [] {
                     drafts[id] = nil; hydrated.remove(id)
+                    queues[id] = nil; stopping[id] = nil; failed[id] = nil
+                    receipts[id] = nil; inviters[id] = nil
                     selections = selections.filter { $0.value != id }
                 }
                 selectInitial()
+                for (id,run) in stopping where matrix.rooms[id].map({run.ended(in:$0)}) == true {
+                    stopping[id] = nil
+                }
+                for id in queues.keys where queues[id]?.isEmpty == false {
+                    Task { await self.drain(id) }
+                }
             } catch {
                 guard !Task.isCancelled, s.id == session?.id else { break }
                 if (error as? APIError)?.isUnauthorized == true { await logout(expired:true); break }
@@ -270,18 +304,37 @@ struct Draft {
         } catch { /* Preserve unread state until a successful receipt. */ }
     }
 
-    func send(_ id: String, run: Execution? = nil, stop: Bool = false) async {
+    func enqueue(_ id: String,run: Execution) {
+        guard let draft = drafts[id],draft.edit == nil else { return }
+        queues[id,default:[]].append(QueuedDraft(draft:draft,run:run))
+        drafts[id] = nil
+    }
+
+    func drain(_ id: String) async {
+        while let entry = queues[id]?.first,!entry.failed,let room = matrix.rooms[id],!sending.contains(id),
+              entry.run.ended(in:room), !Execution.active(room,user:user,agents:agentIDs).contains(where:{ $0.agent == entry.run.agent }) {
+            await send(id,queued:entry)
+            if queues[id]?.first?.id == entry.id { break }
+        }
+    }
+
+    func send(_ id: String, run: Execution? = nil, stop: Bool = false,queued: QueuedDraft? = nil) async {
         guard let room = matrix.rooms[id], !room.encrypted, let s = session, sending.insert(id).inserted else { return }
         defer { sending.remove(id) }
-        let draft = drafts[id] ?? Draft()
+        let draft = queued?.draft ?? drafts[id] ?? Draft()
         let transaction = stop ? UUID().uuidString : draft.transaction
         var body = stop ? "停止" : draft.text
-        guard !body.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return }
+        guard draft.file != nil || !body.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return }
+        if !stop && !draft.target.isEmpty {
+            guard room.members[draft.target] != nil else { error = "提及的成员已离开。"; return }
+            body = draft.target + " " + body
+        }
         var extra: Object = [:]
         if let run {
             guard Execution.active(room,user:user,agents:agentIDs).contains(run),
                   stop ? run.stop : run.steer else { error = "运行状态已改变，请检查后重试。"; return }
-            extra = run.control(stop ? "stop" : "steer",transaction:transaction)
+            extra = run.control(stop ? "stop" : "steer")
+            if !stop && draft.file != nil && !run.media { error = "当前运行不支持补充附件，请使用排队。"; return }
         }
         if let edit = draft.edit, !stop {
             guard edit.sender == user else { return }
@@ -301,13 +354,49 @@ struct Draft {
             }
             if !relation.isEmpty { extra["m.relates_to"] = .object(relation) }
         }
+        var sent = false
         await perform { _ in
-            let target = draft.target.isEmpty ? nil : draft.target
-            _ = try await api.send(s,room:id,body:body,transactionID:transaction,mention:target,extra:extra)
-            guard session?.id == s.id, !stop, drafts[id]?.transaction == transaction else { return }
+            let target = stop ? nil : (draft.target.isEmpty ? nil : draft.target)
+            if !stop && draft.edit == nil && hydrated.contains(id) {
+                let agents = agentIDs
+                let audience = room.members.map { id,name in
+                    JSONValue.object(["user_id":.string(id),"display_name":.string(name),"kind":.string(agents.contains(id) ? "agent" : "member")])
+                }
+                extra["com.agentteams.read_audience"] = .object(["version":.number(1),"members":.array(audience)])
+            }
+            if !stop,let attachment = draft.file {
+                let uri: String
+                if let existing = attachment.uri { uri = existing }
+                else { uri = try await attachment.upload(s) }
+                guard session?.id == s.id,let current = matrix.rooms[id],!current.encrypted else { return }
+                if let index = queues[id]?.firstIndex(where:{$0.id == transaction}) {
+                    queues[id]?[index].draft.file?.uri = uri
+                } else if drafts[id]?.transaction == transaction { drafts[id]?.file?.uri = uri }
+                if let run,!Execution.active(current,user:user,agents:agentIDs).contains(run) {
+                    error = "附件已上传，运行已变化，请重新确认。"; return
+                }
+                extra.merge(attachment.content(uri:uri,caption:body)) { _,new in new }
+            } else {
+                extra["body"] = .string(body)
+                extra["msgtype"] = .string("m.text")
+            }
+            if let target { extra["m.mentions"] = .object(["user_ids":.array([.string(target)])]) }
+            let route = run?.route(transaction) ?? ["m.room.message",transaction]
+            let response = try await api.matrixJSON(s,["rooms",id,"send"] + route,method:"PUT",body:extra)
+            guard !response.text("event_id").isEmpty else { throw APIError.invalidResponse }
+            guard session?.id == s.id else { return }
+            sent = true
+            if stop { stopping[id] = run; return }
+            if queued != nil { queues[id]?.removeAll { $0.id == transaction }; return }
+            failed[id] = nil
+            guard drafts[id]?.transaction == transaction else { return }
             var next = Draft()
             next.thread = draft.thread
             drafts[id] = next
+        }
+        if !sent && session?.id == s.id && !stop {
+            if let index = queues[id]?.firstIndex(where:{$0.id == transaction}) { queues[id]?[index].failed = true }
+            else { failed[id] = transaction }
         }
     }
 }

@@ -207,24 +207,11 @@ struct RoomList: View {
                         }
                     }
                     let filtered = rooms.filter { store.search.isEmpty || $0.title.localizedCaseInsensitiveContains(store.search) }
-                    ForEach(filtered) { item in
-                        if let room = store.matrix.rooms[item.id] {
-                            Button { store.selected = item.id } label: {
-                                HStack(spacing:9) {
-                                    Avatar(store:store,name:item.title,pictures:store.pictures(room))
-                                    VStack(alignment:.leading,spacing:4) {
-                                        Text(item.title).lineLimit(1).fontWeight(.medium)
-                                        Text(room.encrypted ? "加密房间" : room.messages.last?.body ?? item.subtitle)
-                                            .lineLimit(1).font(.system(size:12)).foregroundStyle(.secondary)
-                                    }
-                                    Spacer(minLength:2)
-                                    if room.unread > 0 {
-                                        Text("\(room.unread)").font(.caption).padding(5).background(Color.chosen,in:Circle())
-                                    }
-                                }.padding(9).frame(height:60)
-                                .background(store.selected == item.id ? Color.chosen : .clear,in:RoundedRectangle(cornerRadius:10))
-                                .contentShape(Rectangle())
-                            }.buttonStyle(.plain)
+                    let groups = Dictionary(grouping:filtered) { $0.subtitle.components(separatedBy:" · ").first ?? "协作房间" }
+                    ForEach(["平台助手","团队助手","团队群聊","任务协作","协作房间"],id:\.self) { group in
+                        if let items = groups[group] {
+                            Text(group).font(.system(size:12)).foregroundStyle(.secondary).padding(.horizontal,8).padding(.top,9)
+                            ForEach(items) { item in roomButton(item) }
                         }
                     }
                     if filtered.isEmpty { Text(store.matrix.nextBatch == nil ? "同步中…" : "暂无匹配会话").foregroundStyle(.secondary).padding() }
@@ -232,9 +219,39 @@ struct RoomList: View {
             }
         }
     }
+    @ViewBuilder func roomButton(_ item: Conversation) -> some View {
+        if let room = store.matrix.rooms[item.id] {
+            let recent = room.messages.last { !$0.content.isDigest($0.sender) && $0.content["com.agentteams.execution"] == nil }
+            Button { store.selected = item.id } label: {
+                HStack(spacing:9) {
+                    Avatar(store:store,name:item.title,pictures:store.pictures(room))
+                    VStack(alignment:.leading,spacing:4) {
+                        HStack(spacing:3) {
+                            Text(item.title).lineLimit(1).fontWeight(.medium)
+                            Spacer(minLength:0)
+                            if let recent {
+                                let date = Date(timeIntervalSince1970:recent.timestamp/1000)
+                                Text(Calendar.current.isDateInToday(date) ? date.formatted(.dateTime.hour().minute()) : date.formatted(.dateTime.month(.twoDigits).day()))
+                                    .font(.system(size:11)).foregroundStyle(.secondary).fixedSize()
+                            }
+                        }
+                        Text(room.encrypted ? "加密房间" : recent?.body ?? item.subtitle)
+                            .lineLimit(1).font(.system(size:12)).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength:2)
+                    if room.unread > 0 || room.highlights > 0 {
+                        Text(room.highlights > 0 ? "@" : "\(room.unread)").font(.caption).padding(5).foregroundStyle(Color.ink).background(Color.lime,in:Circle())
+                    }
+                }.padding(9).frame(height:60)
+                .background(store.selected == item.id ? Color.chosen : .clear,in:RoundedRectangle(cornerRadius:10))
+                .contentShape(Rectangle())
+            }.buttonStyle(.plain)
+        }
+    }
     func invitation(_ id:String) -> some View {
         VStack(alignment:.leading) {
             Text(store.matrix.invites[id] ?? "房间邀请").lineLimit(2)
+            if let sender = store.inviters[id] { Text("邀请人 · " + sender).lineLimit(1).font(.caption) }
             HStack {
                 Button("接受") { Task { await store.perform { try await store.api.join($0,room:id) } } }
                 Button("拒绝") { Task { await store.perform { try await store.api.rejectInvite($0,room:id) } } }

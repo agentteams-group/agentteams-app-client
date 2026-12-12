@@ -1,7 +1,35 @@
 import Foundation
+import UniformTypeIdentifiers
 import ATCore
 
 typealias Object = [String: JSONValue]
+
+struct MacSync: Decodable {
+    let sync: SyncResponse
+    var receipts: [String:[String:String]] = [:]
+    private struct Envelope: Decodable {
+        struct Rooms: Decodable {
+            struct Joined: Decodable { let ephemeral: EventBatch? }
+            let join: [String:Joined]?
+        }
+        let rooms: Rooms?
+    }
+    init(from decoder: Decoder) throws {
+        sync = try SyncResponse(from:decoder)
+        let extra = try Envelope(from:decoder)
+        for (id,room) in extra.rooms?.join ?? [:] {
+            for event in room.ephemeral?.events ?? [] where event.type == "m.receipt" {
+                for (key,value) in event.content {
+                    guard let readers = value.object?["m.read"]?.object else { continue }
+                    for (reader,meta) in readers {
+                        let thread = meta.object?.text("thread_id") ?? ""
+                        if thread.isEmpty || thread == "main" { receipts[id,default:[:]][reader] = key }
+                    }
+                }
+            }
+        }
+    }
+}
 
 extension Dictionary where Key == String, Value == JSONValue {
     func text(_ key: String) -> String { self[key]?.string ?? "" }
@@ -16,13 +44,41 @@ extension Dictionary where Key == String, Value == JSONValue {
 }
 
 extension ChatMessage {
+    var media: WorkFile? {
+        let uri = content.text("url")
+        guard Portrait.media(uri) != nil else { return nil }
+        let name = content["filename"]?.string ?? body
+        return WorkFile(source:.media(uri),path:name.isEmpty ? "附件" : name,size:content["info"]?.object?["size"]?.bytes ?? 0)
+    }
     var streaming: Bool {
         let live = content["org.matrix.msc4357.live"]
         let status = content["org.agentteams.status"]?.string ?? content.text("status")
         return (live != nil && live != .null) || ["in_progress","streaming"].contains(status)
             || ["org.agentteams.streaming","m.streaming","streaming"].contains { content[$0] == .bool(true) }
     }
-    var blocks: [Object] { content["org.agentteams.run"]?.object?.rows("blocks") ?? [] }
+    var blocks: [Object] {
+        var items: [Object] = []
+        var calls: [String:Int] = [:]
+        for raw in content["org.agentteams.run"]?.object?.rows("blocks") ?? [] {
+            let block = raw.merging(raw["payload"]?.object ?? [:]) { old,_ in old }
+            let key = block.text("tool_call_id")
+            if block.text("type") == "tool_call", !key.isEmpty {
+                if let index = calls[key] { items[index] = block; continue }
+                calls[key] = items.count
+            }
+            items.append(block)
+        }
+        return items
+    }
+    var mentionedTask: String? {
+        if let file = content["org.agentteams.task_artifact"]?.object { return file["taskId"]?.string }
+        let text = body.trimmingCharacters(in:.whitespacesAndNewlines)
+            .replacingOccurrences(of:#"^(?:@\S+\s+)+"#,with:"",options:.regularExpression)
+        if let match = text.firstMatch(of: #/^TASK_(?:COMPLETED|ASSIGNED|REVISION_NEEDED|BLOCKED|INTERRUPTED):\s*(\S+)/#) {
+            return String(match.1)
+        }
+        return text.firstMatch(of:#/^You are assigned task \*\*([^*]+)\*\*:/#).map { String($0.1) }
+    }
     var reply: String? { content["m.relates_to"]?.object?["m.in_reply_to"]?.object?["event_id"]?.string }
 }
 
@@ -44,6 +100,14 @@ struct Execution: Equatable {
     let capabilities: [String]
     var steer: Bool { capabilities.contains(group ? "group_steer" : "steer") }
     var stop: Bool { capabilities.contains(group ? "group_stop" : "stop") }
+    var media: Bool { capabilities.contains(group ? "group_steer_media" : "steer_media") }
+    func ended(in room: ChatRoom) -> Bool {
+        room.events.values.contains { event in
+            guard event.sender == agent, event.type == "m.room.message",
+                  let data = event.content["com.agentteams.execution"]?.object, data.text("run_id") == id else { return false }
+            return ["stopped","completed","failed"].contains(data.text("status"))
+        }
+    }
 
     static func active(_ room: ChatRoom, user: String, agents: Set<String>) -> [Execution] {
         guard room.members[user] != nil else { return [] }
@@ -56,6 +120,7 @@ struct Execution: Equatable {
                   let payload = event.content["com.agentteams.execution"]?.object,
                   let id = payload["run_id"]?.string, !id.isEmpty else { continue }
             let run = Execution(id: id, agent: agent, group: group, capabilities: payload["capabilities"]?.strings ?? [])
+            if let wake = room.events[id],wake.sender == agent,wake.content.isDigest(agent) { continue }
             if group {
                 guard payload["controllers"]?.strings.contains(user) == true,
                       !payload.text("message_run_id").isEmpty, run.stop || run.steer else { continue }
@@ -69,18 +134,55 @@ struct Execution: Equatable {
         return active.values.filter { ended[$0.agent]?.contains($0.id) != true }.sorted { $0.agent < $1.agent }
     }
 
-    func control(_ action: String, transaction: String) -> Object {
+    func route(_ transaction: String) -> [String] {
+        group ? ["com.agentteams.group_control","agentteams_group_" + transaction.lowercased().replacingOccurrences(of:"-",with:"")]
+            : ["m.room.message",transaction]
+    }
+    func control(_ action: String) -> Object {
         var target: Object = ["agent_id": .string(agent), "run_id": .string(id)]
         if group {
-            return ["com.agentteams.group_control": .object(["action":.string(action),"version":.number(1),
-                "targets":.array([.object(target)]),"transaction_id":.string(transaction)])]
+            return ["action":.string(action),"version":.number(1),"targets":.array([.object(target)])]
         }
         target["action"] = .string(action)
         return ["com.agentteams.control":.object(target)]
     }
 }
 
+extension Dictionary where Key == String, Value == JSONValue {
+    func isDigest(_ sender: String) -> Bool {
+        guard text("msgtype") == "m.notice",
+              let meta = self["org.agentteams.coordination"]?.object?["channel_meta"]?.object else { return false }
+        return meta.text("sender_id") == sender && meta.text("agent_matrix_user_id") == sender
+            && meta["teamharness_coordination"]?.object?.text("kind") == "assistant_digest"
+    }
+}
+
+struct Attachment {
+    let name: String
+    let bytes: Data
+    var uri: String?
+    var type: String { UTType(filenameExtension:(name as NSString).pathExtension)?.preferredMIMEType ?? "application/octet-stream" }
+    func content(uri: String,caption: String) -> Object {
+        ["msgtype":.string(type.hasPrefix("image/") ? "m.image" : "m.file"),
+         "filename":.string(name),"body":.string(caption.isEmpty ? name : caption),"url":.string(uri),
+         "info":.object(["mimetype":.string(type),"size":.number(Double(bytes.count))])]
+    }
+    func upload(_ s: AccountSession) async throws -> String {
+        let url = s.matrix.url(["_matrix","media","v3","upload"],query:["filename":name])
+        let response = try await Dashboard.fetch(url,token:s.accessToken,method:"POST",body:bytes,type:type).0
+        let uri = try JSONDecoder().decode(Object.self,from:response).text("content_uri")
+        guard Portrait.media(uri) != nil else { throw APIError.invalidResponse }
+        return uri
+    }
+}
+
 extension APIClient {
+    func macSync(_ s: AccountSession,since: String?) async throws -> MacSync {
+        var query = ["timeout":since == nil ? "0" : "30000",
+                     "filter":#"{"room":{"timeline":{"limit":50},"state":{"lazy_load_members":true},"ephemeral":{"types":["m.receipt"]}},"presence":{"types":[]}}"#]
+        query["since"] = since
+        return try await request(MacSync.self,server:s.matrix,path:["_matrix","client","v3","sync"],token:s.accessToken,query:query)
+    }
     func macLogin(matrix: ServerAddress, controller: ServerAddress, user: String, password: String) async throws -> AccountSession {
         let auth = try await request(LoginResponse.self, server: matrix, path: ["_matrix","client","v3","login"], method:"POST", body:[
             "identifier":.object(["type":.string("m.id.user"),"user":.string(user)]),

@@ -22,9 +22,32 @@ import ATCore
         room.members = ["@me:s":"我", "@bot:s":"助手"]
         let runs = Execution.active(room, user: "@me:s", agents: ["@bot:s"])
         precondition(runs.count == 1 && runs.first?.id == "run")
+        var updated = room
+        let end = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"{"event_id":"$e","type":"m.room.message","sender":"@bot:s","origin_server_ts":5,"content":{"com.agentteams.execution":{"run_id":"run","status":"completed","capabilities":["stop","steer"]}}}"#.utf8))
+        updated.ingest([end])
+        precondition(runs[0].ended(in:updated) && !runs[0].ended(in:room))
+        precondition(Execution.active(updated,user:"@me:s",agents:["@bot:s"]).isEmpty)
+        let image = Attachment(name:"验收.png",bytes:Data([1,2,3]))
+        let payload = image.content(uri:"mxc://s/id",caption:"说明")
+        precondition(payload.text("msgtype") == "m.image" && payload.text("body") == "说明" && payload.text("filename") == "验收.png")
+        let batch = #"""
+        {"next_batch":"s","rooms":{"join":{"!r:s":{"ephemeral":{"events":[{"type":"m.receipt","content":{"$b":{"m.read":{"@other:s":{"ts":6}}}}}]},"timeline":{"events":[
+          {"event_id":"$tool","sender":"@bot:s","type":"m.room.message","content":{"body":"TASK_ASSIGNED: T-1 - 验收","org.agentteams.run":{"blocks":[{"type":"tool_call","tool_call_id":"call","status":"running"},{"type":"tool_call","tool_call_id":"call","status":"succeeded"}]}}}
+        ]}}}}}
+        """#
+        let packet = try JSONDecoder().decode(MacSync.self,from:Data(batch.utf8))
+        var state = MatrixState()
+        state.apply(packet.sync)
+        let notice = state.rooms["!r:s"]!.messages[0]
+        precondition(notice.mentionedTask == "T-1" && notice.blocks.count == 1 && notice.blocks[0].text("status") == "succeeded")
+        precondition(packet.receipts["!r:s"]?["@other:s"] == "$b")
         precondition(Execution.active(room, user: "@me:s", agents: []).isEmpty)
         room.members["@other:s"] = "他人"
         precondition(Execution.active(room, user: "@me:s", agents: ["@bot:s"]).isEmpty)
+        let group = Execution(id:"run",agent:"@bot:s",group:true,capabilities:["group_steer"])
+        let routeGroup = group.control("steer")
+        precondition(routeGroup["version"] == .number(1) && routeGroup.rows("targets").first?.text("run_id") == "run")
+        precondition(group.route("AB-CD") == ["com.agentteams.group_control","agentteams_group_abcd"])
         let data: Object = ["m.relates_to":.object(["rel_type":.string("m.thread"),"event_id":.string("$root")])]
         precondition(data.thread == "$root")
         let route = try ServerAddress("https://example.com/at")
@@ -76,7 +99,7 @@ import ATCore
                 await Dashboard.logout(signed)
             }
             var state = MatrixState()
-            state.apply(try await api.sync(s, since: nil))
+            state.apply(try await api.macSync(s, since: nil).sync)
             let teams = try await api.list(s, "teams")
             let tasks = try await api.list(s, "tasks")
             let assistants = try await api.list(s, "managers")
