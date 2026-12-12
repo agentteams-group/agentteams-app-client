@@ -87,7 +87,31 @@ func TestMacLifecycle(t *testing.T) {
 	mw := auth.NewMiddleware(auth.NewMatrixTokenAuthenticator(k, "default", mx), nil, auth.NewAuthorizer(), k, "default")
 	server := NewHTTPServer(":0", ServerDeps{Client: k, APIReader: k, Namespace: "default", MatrixConfig: cfg, MatrixClient: mx, OSS: &mcLikeOSS{Memory: storage}, AuthMw: mw})
 	defer server.coordinationCancel()
-	httpServer := httptest.NewServer(server.Mux)
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/humans/alice/files/declared.bin", "/api/v1/humans/alice/files/streamed.bin", "/api/v1/humans/alice/files/cancel.bin":
+			if strings.HasSuffix(r.URL.Path, "declared.bin") {
+				w.Header().Set("Content-Length", "8388608")
+			}
+			block := make([]byte, 64*1024)
+			for i := 0; i < 128; i++ {
+				if _, err := w.Write(block); err != nil {
+					return
+				}
+				w.(http.Flusher).Flush()
+				time.Sleep(4 * time.Millisecond)
+			}
+			t.Error("oversize preview read the entire response", r.URL.Path)
+		case "/api/v1/humans/alice/files/exact.bin":
+			w.Write(make([]byte, 65536))
+		case "/api/v1/humans/alice/files/forbidden.bin":
+			http.Error(w, "denied", http.StatusForbidden)
+		case "/api/v1/humans/alice/files/original.bin":
+			w.Write(make([]byte, 8*1024*1024))
+		default:
+			server.Mux.ServeHTTP(w, r)
+		}
+	}))
 	defer httpServer.Close()
 	input, _ := json.Marshal(map[string]string{"matrix": cfg.ServerURL, "controller": httpServer.URL, "room": room.RoomID,
 		"decline": decline.RoomID, "password": alice.Password, "fixtureToken": script.AccessToken, "peerToken": peer.AccessToken})

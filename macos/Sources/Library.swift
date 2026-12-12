@@ -291,6 +291,7 @@ struct FilePreview: View {
     @State private var copy: WorkFile?
     @State private var copyID = UUID().uuidString
     @State private var retryPreview = false
+    @State private var attempt = 0
     @State private var office: OfficePreview?
     @State private var loading = true
     var body: some View {
@@ -317,7 +318,7 @@ struct FilePreview: View {
             } else if loading { ProgressView("正在读取文件…").controlSize(.small) }
             if let failure {
                 Text(failure).foregroundStyle(.orange).lineLimit(3)
-                if retryPreview { Button("重试预览") { Task { await load() } }.disabled(loading) }
+                if retryPreview { Button("重试预览") { attempt += 1 }.disabled(loading) }
             }
             Spacer(minLength:0)
             if let saved {
@@ -339,7 +340,7 @@ struct FilePreview: View {
             }
         }.padding(20).frame(minWidth:570,idealWidth:760,minHeight:460,idealHeight:620)
         .interactiveDismissDisabled(saving)
-        .task {
+        .task(id:attempt) {
             if file.sensitive { loading = false }
             else { await load() }
         }
@@ -414,7 +415,8 @@ struct FilePreview: View {
                 if manager.fileExists(atPath:url.path) { _ = try manager.replaceItemAt(url,withItemAt:temp) }
                 else { try manager.moveItem(at:temp,to:url) }
             }
-            failure = nil; copy = nil
+            if data != nil { failure = nil }
+            copy = nil
             saved = "已下载到 " + url.lastPathComponent
         } catch { failure = error.localizedDescription }
     }

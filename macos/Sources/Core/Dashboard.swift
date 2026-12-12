@@ -7,7 +7,7 @@ struct LoginSession: Codable {
     let cookie: String?
 }
 
-private final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+private class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     let progress: Progress?
     init(progress:Progress? = nil) { self.progress = progress }
     func urlSession(_ session: URLSession,task: URLSessionTask,didSendBodyData bytesSent:Int64,
@@ -19,7 +19,56 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sen
                     completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
 }
 
+// The session serializes delegate callbacks. Reject large responses before buffering their bodies.
+private final class PreviewRead: NoRedirect, URLSessionDataDelegate, @unchecked Sendable {
+    private let limit:Int
+    private var bytes = Data()
+    private var failure:Error?
+    private let output = AsyncThrowingStream<Data,Error>.makeStream()
+
+    init(limit:Int) { self.limit = limit; super.init() }
+
+    func read(_ request:URLRequest) async throws -> Data {
+        let session = URLSession(configuration:Dashboard.transport.configuration,delegate:self,delegateQueue:nil)
+        defer { session.invalidateAndCancel() }
+        try Task.checkCancellation()
+        session.dataTask(with:request).resume()
+        for try await result in output.stream { return result }
+        throw CancellationError()
+    }
+
+    func urlSession(_ session:URLSession,dataTask:URLSessionDataTask,didReceive response:URLResponse,
+                    completionHandler:@escaping (URLSession.ResponseDisposition)->Void) {
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if !(200..<300).contains(status) {
+            failure = APIError.http(status,HTTPURLResponse.localizedString(forStatusCode:status))
+        } else if response.expectedContentLength > limit {
+            failure = CocoaError(.fileReadTooLarge)
+        }
+        completionHandler(failure == nil ? .allow : .cancel)
+    }
+
+    func urlSession(_ session:URLSession,dataTask:URLSessionDataTask,didReceive data:Data) {
+        if data.count > limit - bytes.count {
+            failure = CocoaError(.fileReadTooLarge)
+            dataTask.cancel()
+        } else { bytes.append(data) }
+    }
+
+    func urlSession(_ session:URLSession,task:URLSessionTask,didCompleteWithError error:Error?) {
+        if let reason = failure ?? error { output.continuation.finish(throwing:reason) }
+        else {
+            output.continuation.yield(bytes)
+            output.continuation.finish()
+        }
+    }
+}
+
 enum Dashboard {
+    static func preview(_ request:URLRequest,limit:Int) async throws -> Data {
+        try await PreviewRead(limit:limit).read(request)
+    }
+
     static let transport: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil

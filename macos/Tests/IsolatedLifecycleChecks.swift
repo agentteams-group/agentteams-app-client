@@ -32,6 +32,7 @@ private struct CheckFailure: LocalizedError {
     }
     let alice = try await login("alice"), bob = try await login("bob")
     let admin = try await workspace(alice), member = try await workspace(bob)
+    try await checkPreviewLimits(alice)
     guard member.visibleInvites.contains(room),member.visibleInvites.contains(decline),
           member.inviters[room] == alice.userID,member.matrix.invites[room] == "Mac lifecycle"
     else { throw CheckFailure("invitation name or sender") }
@@ -327,4 +328,33 @@ private func handler(_ name:String,_ arguments:[String:String]) throws {
           queued.allSatisfy({ $0.type == "m.room.message" && $0.content["m.mentions"]?.object?["user_ids"]?.strings == [target.agent] })
     else { throw CheckFailure("queue count, order or address") }
     print("PASS · stopped receipt alone held queue, recovered terminal after limited sync released once in order and kept peer active")
+}
+
+private func checkPreviewLimits(_ alice:AccountSession) async throws {
+    let loginSession = LoginSession(account:alice,cookie:nil)
+    for path in ["declared.bin","streamed.bin"] {
+        let unknown = WorkFile(source:.personal("alice"),path:path,size:0)
+        do {
+            _ = try await unknown.read(loginSession,limit:65536)
+            throw CheckFailure("oversize preview accepted")
+        } catch CocoaError.fileReadTooLarge {}
+    }
+    let exact = WorkFile(source:.personal("alice"),path:"exact.bin",size:0)
+    guard try await exact.read(loginSession,limit:65536) == Data(count:65536) else { throw CheckFailure("exact preview limit") }
+    let forbidden = WorkFile(source:.personal("alice"),path:"forbidden.bin",size:0)
+    do {
+        _ = try await forbidden.read(loginSession,limit:1)
+        throw CheckFailure("forbidden preview accepted")
+    } catch APIError.http(403,_) {}
+    let slow = WorkFile(source:.personal("alice"),path:"cancel.bin",size:0)
+    let reading = Task { try await slow.read(loginSession,limit:WorkFile.previewLimit) }
+    try await Task.sleep(for:.milliseconds(50))
+    reading.cancel()
+    do {
+        _ = try await reading.value
+        throw CheckFailure("preview ignored cancellation")
+    } catch is CancellationError {}
+    let original = WorkFile(source:.personal("alice"),path:"original.bin",size:0)
+    guard try await original.read(loginSession) == Data(count:8*1024*1024) else { throw CheckFailure("original was truncated") }
+    print("PASS · preview limit, exact boundary, forbidden response, cancellation and full original")
 }

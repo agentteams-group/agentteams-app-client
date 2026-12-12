@@ -179,12 +179,10 @@ struct WorkFile: Identifiable {
     }
 
     func read(_ login: LoginSession,limit: Int? = nil) async throws -> Data {
+        if let limit { return try await Dashboard.preview(request(login),limit:limit) }
         let location = try await Dashboard.download(request(login))
         defer { try? FileManager.default.removeItem(at:location) }
         try Task.checkCancellation()
-        if let limit,let size = try location.resourceValues(forKeys:[.fileSizeKey]).fileSize,size > limit {
-            throw CocoaError(.fileReadTooLarge)
-        }
         return try Data(contentsOf:location,options:.mappedIfSafe)
     }
 }
