@@ -213,8 +213,18 @@ class ApiClient {
     }
     suspend fun send(s: AccountSession, room: String, text: String, transactionId: String,
                      mention: String? = null, extra: JsonObject = buildJsonObject {}, messageType: String = "m.text"): String {
-        val response = matrix(s, listOf("rooms", room, "send", "m.room.message", transactionId), "PUT", body = buildJsonObject {
-            extra.forEach { (key, value) -> put(key, value) }
+        val group = extra.obj(GROUP_CONTROL_EVENT)
+        val eventType = if (group == null) "m.room.message" else GROUP_CONTROL_EVENT
+        val txn = if (group == null) transactionId else {
+            val id = transactionId.replace("-", "")
+            require(group.text("transaction_id") == id && id.matches(Regex("[a-f0-9]{32}")))
+            require("com.agentteams.control" !in extra && "com.agentteams.answer" !in extra && "m.new_content" !in extra)
+            require(messageType == "m.text" || (group.text("action") == "steer" && messageType in setOf("m.image", "m.file")))
+            "agentteams_group_$id"
+        }
+        val response = matrix(s, listOf("rooms", room, "send", eventType, txn), "PUT", body = buildJsonObject {
+            extra.forEach { (key, value) -> if (key != GROUP_CONTROL_EVENT) put(key, value) }
+            group?.forEach { (key, value) -> if (key != "transaction_id") put(key, value) }
             put("msgtype", messageType); put("body", text)
             mention?.let { putJsonObject("m.mentions") { putJsonArray("user_ids") { add(it) } } }
         })

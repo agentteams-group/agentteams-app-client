@@ -138,6 +138,56 @@ class RunTest {
         assertTrue(visibleTimeline(listOf(live, ack.copy(sender = "@bot:b")), setOf("@bot:a")).first().streaming)
     }
 
+    @Test fun groupSteerOnlyAppearsOnceAndRequiresMatchingAgentAndRunAcknowledgement() {
+        val steer = MatrixEvent("com.agentteams.group_control", buildJsonObject {
+            put("version", 1); put("action", "steer"); put("body", "新增要求")
+            putJsonArray("targets") { addJsonObject { put("agent_id", "@bot:a"); put("run_id", "turn") } }
+        }, "request", "@me:a", 100)
+        val stop = steer.copy(event_id = "stop", content = JsonObject(steer.content + ("action" to JsonPrimitive("stop"))))
+        fun ack(agent: String, run: String) = MatrixEvent("com.agentteams.group_control_ack", buildJsonObject {
+            put("version", 1); put("status", "accepted"); put("run_id", run); put("request_event_id", "request")
+        }, "ack-$agent-$run", agent, 110)
+        val agents = setOf("@bot:a", "@other:a")
+        val room = ChatRoom("r", members = (agents + "@me:a").associateWith { it })
+            .ingest(listOf(steer, stop, steer, ack("@other:a", "turn"), ack("@bot:a", "other")))
+        val message = room.messages.single()
+        assertEquals("新增要求", message.body)
+        assertFalse(room.readBy(message, agents))
+        val accepted = ack("@bot:a", "turn")
+        val confirmed = room.ingest(listOf(accepted))
+        assertTrue(confirmed.readBy(message, agents))
+        val redaction = MatrixEvent("m.room.redaction", event_id = "red", redacts = accepted.event_id)
+        assertFalse(confirmed.ingest(listOf(redaction)).readBy(message, agents))
+    }
+
+    @Test fun sessionReceiptMustBeReadAndFromAddressedMember() {
+        val prompt = MatrixEvent("m.room.message", buildJsonObject {
+            put("body", "hi")
+            putJsonObject("m.mentions") { putJsonArray("user_ids") { add("@bot:a") } }
+        }, "p", "@me:a", 1)
+        fun receipt(status: String, agent: String) = MatrixEvent("com.agentteams.session_receipt", buildJsonObject {
+            put("version", 1); put("status", status)
+            putJsonObject("m.relates_to") { put("event_id", "p"); put("rel_type", "com.agentteams.session_receipt") }
+        }, status + agent, agent, 2)
+        val agents = setOf("@bot:a", "@other:a")
+        val room = ChatRoom("r", members = (agents + "@me:a").associateWith { it })
+            .ingest(listOf(prompt, receipt("received", "@bot:a"), receipt("read", "@other:a")))
+        assertFalse(room.readBy(room.messages.single(), agents))
+        assertTrue(room.ingest(listOf(receipt("read", "@bot:a"))).readBy(room.messages.single(), agents))
+    }
+
+    @Test fun queuedMessagesRequireAFreshCompletionFromTheSameAgent() {
+        val queued = ChatExecution("run1", "@bot:a", "running", startedAt = 10)
+        val completed = queued.copy(status = "completed")
+        assertTrue(completed.canRelease(queued, null))
+        assertFalse(completed.canRelease(queued, "run1"))
+        assertFalse(completed.copy(status = "stopped").canRelease(queued, null))
+        assertFalse(completed.copy(status = "failed").canRelease(queued, null))
+        assertFalse(completed.copy(agentId = "@bot:b").canRelease(queued, null))
+        assertFalse(completed.copy(runId = "old", startedAt = 5).canRelease(queued, null))
+        assertTrue(completed.copy(runId = "run2", startedAt = 20).canRelease(queued, "run1"))
+    }
+
     @Test fun groupControlRequiresMembershipControllerAndTarget() {
         val event = MatrixEvent("m.room.message", buildJsonObject {
             putJsonObject("com.agentteams.execution") {
@@ -159,5 +209,12 @@ class RunTest {
         assertFalse(run.stop)
         val data = run.control("steer", "123").obj("com.agentteams.group_control")!!
         assertEquals("r", data["targets"]!!.jsonArray.single().jsonObject.text("run_id"))
+        fun status(id: String, phase: String, time: Long) = event.copy(event_id = id, origin_server_ts = time, content = buildJsonObject {
+            put("com.agentteams.execution", JsonObject(event.content.obj("com.agentteams.execution")!! + ("status" to JsonPrimitive(phase))))
+        })
+        val stopping = room.ingest(listOf(status("closing", "stopping", 10)))
+        assertEquals("stopping", stopping.groupExecution("@me:a", agents, "@bot:a")?.status)
+        val stopped = stopping.ingest(listOf(status("stop", "stopped", 12), status("late", "running", 14)))
+        assertEquals("stopped", stopped.groupExecution("@me:a", agents, "@bot:a")?.status)
     }
 }

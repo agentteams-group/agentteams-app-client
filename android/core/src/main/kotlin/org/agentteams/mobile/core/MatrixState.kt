@@ -10,6 +10,7 @@ import kotlinx.serialization.json.*
     val unsigned: JsonObject? = null,
     val state_key: String = "", val redacts: String = "", val room_id: String = "",
 ) {
+    val groupSteer get() = type == GROUP_CONTROL_EVENT && content["version"] == JsonPrimitive(1) && content.text("action") == "steer"
     val replacementId: String? get() = content.obj("m.relates_to")?.let {
         if (it.text("rel_type") == "m.replace") it.text("event_id") else null
     }
@@ -97,9 +98,9 @@ data class ChatRoom(
     }
 
     val messages: List<ChatMessage> by lazy {
-        events.values.filter { it.type == "m.room.message" && it.replacementId == null && it.event_id !in redacted && it.unsigned?.obj("redacted_because") == null }
+        events.values.filter { (it.type == "m.room.message" || it.groupSteer) && it.replacementId == null && it.event_id !in redacted && it.unsigned?.obj("redacted_because") == null }
             .map { event ->
-                val revisions = edits[event.event_id].orEmpty().filter { it.sender == event.sender }
+                val revisions = if (event.groupSteer) emptyList() else edits[event.event_id].orEmpty().filter { it.sender == event.sender }
                 val edited = revisions.maxWithOrNull(compareBy<MatrixEvent> { it.origin_server_ts }.thenBy { it.event_id })
                 val content = edited?.content?.obj("m.new_content") ?: event.content
                 ChatMessage(event.event_id, event.sender, event.origin_server_ts, content.text("body") ?: "", content,
@@ -155,13 +156,26 @@ data class ChatRoom(
     }?.id
 
     fun readBy(message: ChatMessage, agents: Set<String>): Boolean {
-        val timestamp = events[message.revisionId]?.origin_server_ts ?: message.timestamp
-        if (receipts.any { (user, id) -> user != message.sender && user in members &&
-                (events[id]?.origin_server_ts ?: -1) >= timestamp }) return true
+        val mentioned = message.content.obj("m.mentions")?.get("user_ids") as? JsonArray
+        fun addressed(user: String) = user != message.sender && user in members &&
+            (mentioned.isNullOrEmpty() || JsonPrimitive(user) in mentioned)
+        if (events[message.id]?.groupSteer == true) {
+            val targets = (message.content["targets"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
+            return events.values.any { ack ->
+                ack.type == "com.agentteams.group_control_ack" && ack.event_id !in redacted &&
+                    ack.unsigned?.obj("redacted_because") == null && ack.sender in agents &&
+                    ack.content["version"] == JsonPrimitive(1) && ack.content.text("status") == "accepted" &&
+                    ack.content.text("request_event_id") == message.id && !ack.content.text("run_id").isNullOrBlank() &&
+                    targets.any { it.text("agent_id") == ack.sender && it.text("run_id") == ack.content.text("run_id") }
+            }
+        }
+        if (receipts.any { (user, id) -> addressed(user) && user !in agents &&
+                (id == message.revisionId || message.revisionId == message.id && (events[id]?.origin_server_ts ?: -1) > message.timestamp) }) return true
         return events.values.any { event ->
             val relation = event.content.obj("m.relates_to")
-            event.sender in agents && event.sender in members && event.type == "com.agentteams.session_receipt" &&
-                event.content["version"] == JsonPrimitive(1) && event.content.text("status") in setOf("read", "received") &&
+            event.sender in agents && addressed(event.sender) && event.type == "com.agentteams.session_receipt" &&
+                event.event_id !in redacted && event.unsigned?.obj("redacted_because") == null &&
+                event.content["version"] == JsonPrimitive(1) && event.content.text("status") == "read" &&
                 relation?.text("rel_type") == event.type && relation.text("event_id") == message.revisionId
         }
     }

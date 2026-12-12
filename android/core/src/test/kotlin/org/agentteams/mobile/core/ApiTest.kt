@@ -18,6 +18,35 @@ class ApiTest {
     private val api = ApiClient()
     private fun session() = AccountSession(server.url("/matrix/").toString(), server.url("/controller/").toString(), "test-token", "@alice:s")
     private fun enqueue(body: String, code: Int = 200) { server.enqueue(MockResponse().setResponseCode(code).setBody(body).addHeader("Content-Type", "application/json")) }
+    @Test fun groupControlUsesDedicatedEventTypeAndFlatMatrixPayload() = runBlocking {
+        val run = ChatExecution("turn", "@agent:s", "running", group = true, media = true)
+        val txn = "abbadabb-0000-4000-8000-000000000001"
+        for (action in listOf("steer", "stop")) {
+            enqueue("""{"event_id":"sent"}""")
+            api.send(session(), "!r:s", "text", txn, "@agent:s", run.control(action, txn))
+            val request = server.takeRequest()
+            assertEquals(listOf("send", "com.agentteams.group_control", "agentteams_group_abbadabb000040008000000000000001"),
+                request.requestUrl?.pathSegments?.takeLast(3))
+            val body = json.parseToJsonElement(request.body.readUtf8()).jsonObject
+            assertEquals(action, body.text("action"))
+            assertEquals(1, body.getValue("version").jsonPrimitive.int)
+            assertEquals("turn", body.getValue("targets").jsonArray.single().jsonObject.text("run_id"))
+            assertEquals("@agent:s", body.getValue("targets").jsonArray.single().jsonObject.text("agent_id"))
+            assertNull(body["com.agentteams.group_control"])
+            assertNull(body["transaction_id"])
+        }
+        enqueue("""{"content_uri":"mxc://s/file"}""")
+        enqueue("""{"event_id":"sent"}""")
+        api.sendFile(session(), "!r:s", "file.png", FilePayload(byteArrayOf(1), "image/png"), txn, "@agent:s", "note", run.control("steer", txn))
+        server.takeRequest()
+        val media = server.takeRequest()
+        assertEquals("com.agentteams.group_control", media.requestUrl?.pathSegments?.dropLast(1)?.last())
+        val body = json.parseToJsonElement(media.body.readUtf8()).jsonObject
+        assertEquals("note", body.text("body"))
+        assertEquals("mxc://s/file", body.text("url"))
+        assertEquals("m.image", body.text("msgtype"))
+    }
+
     @Test fun reminderBindsRoomAndRevisionAndDoesNotOverwriteSummaryOnConflict() = runBlocking {
         val scope = mapOf("team" to "dev-team")
         val body = """{"owner":"leader","revision":"r1","roomId":"!r:s",

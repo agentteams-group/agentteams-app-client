@@ -599,7 +599,7 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
                     val actions = mutableListOf("话题")
                     if (room != null && state.writable(room.id)) {
                         actions.add("引用")
-                        if (mine && message.attachment == null) actions.add("编辑")
+                        if (mine && message.attachment == null && room.events[message.id]?.groupSteer != true) actions.add("编辑")
                         if (mine) actions.add("撤回")
                     }
                     actions.forEach { label -> DropdownMenuItem(text = { Text(label) }, onClick = { menu = false; action(label) }) }

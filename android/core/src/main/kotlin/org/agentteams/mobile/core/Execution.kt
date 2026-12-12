@@ -2,11 +2,17 @@ package org.agentteams.mobile.core
 
 import kotlinx.serialization.json.*
 
+const val GROUP_CONTROL_EVENT = "com.agentteams.group_control"
+
 data class ChatExecution(
     val runId: String, val agentId: String, val status: String,
     val group: Boolean = false, val steer: Boolean = true, val stop: Boolean = true, val media: Boolean = false,
     val messageRunId: String? = null, val startedAt: Long = 0,
 ) {
+    fun canRelease(queued: ChatExecution, lastReleased: String?) =
+        status == "completed" && runId != lastReleased && agentId == queued.agentId && group == queued.group &&
+            (runId == queued.runId || startedAt > queued.startedAt)
+
     fun appliesTo(message: ChatMessage): Boolean {
         if (agentId != message.sender || message.stopped) return false
         if (messageRunId != null) return message.runId == messageRunId || message.containsEvent(messageRunId)
@@ -15,7 +21,7 @@ data class ChatExecution(
 
     fun control(action: String, transaction: String = ""): JsonObject = buildJsonObject {
         require((action == "steer" && steer) || (action == "stop" && stop))
-        if (group) putJsonObject("com.agentteams.group_control") {
+        if (group) putJsonObject(GROUP_CONTROL_EVENT) {
             put("version", 1)
             put("action", action)
             put("transaction_id", transaction.replace("-", ""))
@@ -28,7 +34,7 @@ data class ChatExecution(
 
 fun ChatRoom.groupExecution(user: String, agents: Set<String>, target: String): ChatExecution? {
     if (user !in members || target !in agents || target !in members) return null
-    val ended = mutableSetOf<String>()
+    val ended = mutableMapOf<String, String>()
     var latest: ChatExecution? = null
     for (message in messages) {
         if (message.sender != target) continue
@@ -39,13 +45,14 @@ fun ChatRoom.groupExecution(user: String, agents: Set<String>, target: String): 
         val steer = JsonPrimitive("group_steer") in caps
         val stop = JsonPrimitive("group_stop") in caps
         if (!steer && !stop) continue
-        when (data.text("status")) {
+        when (val status = data.text("status")) {
             "running" -> latest = ChatExecution(id, target, "running", true, steer, stop, JsonPrimitive("group_steer_media") in caps,
-                messageRunId = data.text("message_run_id"))
-            "stopping", "stopped", "failed", "completed", "unavailable" -> ended += id
+                messageRunId = data.text("message_run_id"), startedAt = message.timestamp)
+            "stopping" -> ended.putIfAbsent(id, status)
+            "stopped", "failed", "completed", "unavailable" -> ended[id] = status
         }
     }
-    return latest?.takeUnless { it.runId in ended }
+    return latest?.let { it.copy(status = ended[it.runId] ?: it.status) }
 }
 
 val ChatMessage.runId: String? get() = content.obj("org.agentteams.run")?.text("run_id") ?: content.text("org.agentteams.run_id")
@@ -126,12 +133,6 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
         }
     }
     return display
-}
-
-fun ChatRoom.finished(execution: ChatExecution): Boolean = messages.any { message ->
-    val data = message.content.obj("com.agentteams.execution")
-    message.sender == execution.agentId && data?.text("run_id") == execution.runId &&
-        data.text("status") in setOf("completed", "stopped", "failed")
 }
 
 val JsonObject.reviewIssues get() = (get("issues") as? JsonArray).orEmpty().filterIsInstance<JsonObject>()

@@ -20,15 +20,15 @@
 | F14 | 消息块合并 | 有基础替换，缺结构块合并 | 待验证 · 合并连续过程块，按 Agent、运行、线程和补充隔离，重复工具事件有单测 |
 | F15 | 首段与流式 | 缺流式标记、阅读锚点及回执 | 待验证 · 连续 4 版、后台 105 版与飞行模式 52 版均合并到终稿，锚点和草稿稳定。模拟器帧耗时波动较大，待低负载真机复测 |
 | F16 | 执行摘要 | 缺执行摘要 | 待验证 · 真实多步折叠和展开、独立工具详情、运行时更新保留展开状态，群聊按 message_run_id 匹配。等待用户与运行状态联动待实测 |
-| F17 | 工具列表和详情 | 缺工具明细 | 待验证 · 真实失败 470 ms、成功 2269 ms、参数、原因、长结果展开已测。设备测试核对全文复制，缺终态有单测 |
+| F17 | 工具列表和详情 | 缺工具明细 | 已验收 · API 35 模拟器。实际失败 470 ms、成功 2269 ms、参数与错误原因和结果均可展开，中断后显示结果未确认。设备测试核对长输出复制 |
 | F18 | 工具类别 | 缺工具分类 | 待验证 · 终端和任务动作实测，文件、搜索、目录、外部工具、未知类别及嵌套错误有单测，其他类型待真实样本 |
 | F19 | 可见思考摘要 | 缺可见摘要 | 待验证 · 仅展示运行时投递的 thinking 块，折叠实测通过 |
 | F20 | 任务派发卡 | 缺任务派发卡 | 待验证 · 真实 Leader 任务派发卡进入对应任务，按任务、执行和来源房间匹配，失效链接有提示 |
 | F21 | 任务与子任务进度 | 缺任务进度卡 | 待验证 · 真实主任务进度及完成状态通过，待验收、阻塞和返工待联调 |
-| F22 | 运行时能力 | 缺运行能力检查 | 待验证 · 真实私聊运行出现控制栏，群控有 controller 与目标测试 |
-| F23 | 当前轮补充 | 缺补充发送 | 待验证 · Codex 私聊实测发送补充，当前轮收到 STEER_OK；群聊补充待验 |
-| F24 | 排队 | 缺独立队列 | 待验证 · 私聊终态后队列自动发送，收到 QUEUED_OK，待多条及失败重试 |
-| F25 | 停止 | 缺停止确认 | 待验证 · 实际停止私聊执行，已确认 stopped 与 message_id 关联，待群聊 |
+| F22 | 运行时能力 | 缺运行能力检查 | 待验证 · 实测五人群选择执行中的 tester 有控制，切换 reviewer 后无控制，切回恢复。controller、能力与身份单测，旧版无能力部署待验 |
+| F23 | 当前轮补充 | 缺补充发送 | 待验证 · Manager 私聊 STEER_OK、dev-team Leader 群控 STEER2_OK、五人群 tester 定向补充 GROUP_OK。图片补充已核验协议，待真实运行 |
+| F24 | 排队 | 缺独立队列 | 待验证 · Q1_OK、Q2_OK 顺序发送，不复用完成回执。飞行模式立即发送失败，恢复网络且停止运行后未自动释放，点击重试收到 RETRY_OK。移除与房间切换待走查 |
+| F25 | 停止 | 缺停止确认 | 已验收 · Manager 私聊和 dev-team 五人群实测。选 tester、切到无运行的 reviewer、切回 tester，点击后停止中，匹配的 stopped 回执后才显示已停止 |
 | F26 | Ask User | 已有问答协议，需补卡片状态 | 待验证 · 按块位置显示，必答与自填互斥、多选、部分填写、发送中禁用和同事务重试均有测试。当前 Codex 返回 NO_TOOL，未触发真实提问 |
 | F27 | 工具审批 | 已有审批协议，需补回执状态 | 待验证 · 审批卡拒绝后等待回执，确认窗打开时超时失效已在设备上测试，待真实授权运行 |
 | F28 | 等待用户与恢复 | 缺跨端后续处理状态 | 待验证 · 已区分发出、本人另一设备答复和运行时回执，按 Agent、runtime、context_id 和请求 ID 关联。待真实多端同时提交 |
@@ -51,7 +51,7 @@
 | F45 | 取消任务 | 缺取消 | 已验收 · 用独立主任务填写原因取消，Controller 复查主任务和节点均 cancelled |
 | F46 | 归档与恢复 | 缺归档和恢复 | 已验收 · 归档只读、看板隐藏、范围过滤、恢复输入通过，另验证已完成任务归档后主任务和节点产物保留可下载 |
 | F47 | 永久删除 | 缺永久删除 | 已验收 · 两个临时任务房间分别删除后，meta 和文件均不可访问，原有 20 条记录保留 |
-| F48 | 连接恢复与失败 | 有前台同步，需补重连和会话隔离 | 待验证 · 断网重连和会话切换、草稿隔离、401 重登恢复任务通过，长时稳定性待验证 |
+| F48 | 连接恢复与失败 | 有前台同步，需补重连和会话隔离 | 已验收 · 断网保留原内容与草稿，增量补齐 52 次编辑，普通消息和队列重试单次投递。401 重登恢复原任务，跨账号隔离已验证 |
 | F49 | 系统交互与无障碍 | 需重做主题及无障碍适配 | 待验证 · 深色、320dp 宽及 1.3 倍字体、输入法和系统返回实测，点击热区与标签选中通过设备测试，读屏待测 |
 | F50 | 跨端走查 | 待真实账号跨端联调 | 待验证 · 本地 Android 已完成普通成员与 Team Admin 角色对照。未验证 iOS 和 macOS 的实测结果 |
 
@@ -134,3 +134,12 @@
 
 - Dashboard toolcalls/tool-call-card.tsx、task-tool.ts 及 main-dev Codex tool_progress.py:321–386。工具名精确匹配，展示目标与首行结果。解析 MCP content 文字和 structuredContent，任务 ok=false 不能标成调用成功。群聊用 message_run_id，私聊使用原请求或运行时间，避免将其他轮次加入当前步骤。
 - 对照原型折叠双行与 48 dp 热区，dev-team 真实派发见 tools-fold、tools-steps、tools-fail、tools-success、tools-full。首个调用失败、第二个完成，失败数与最后一次状态单独显示。Gradle 构建和 lintDebug 通过，58 项 JVM、9 项设备测试通过，含长内容折叠及完整复制。
+
+## 定向补充、群控与排队
+
+- F22–F25。Dashboard src/app/api/matrix/rooms/[roomId]/send/route.ts:38–48、:89 用独立的 PUT /_matrix/client/v3/rooms/{id}/send/com.agentteams.group_control/agentteams_group_{32位事务ID}。version、action、targets 在事件内容顶层。Controller 仓库 shared/lib/runtime_control.py:12–48 和 group_matrix.py:123–145 按事件类型、目标与运行号处理。修正 Android 之前错发到 m.room.message 的路径，私聊 com.agentteams.control 保持原协议。
+- 只展示 steer，stop 不产生聊天气泡。按 Dashboard message-read-status.ts 校验 request_event_id、run_id、发送人和 accepted，排除撤回与其他 Agent 回执。普通 session_receipt 的 received 仅说明投递，不等于 read。
+- main-dev 的平台助手在本次私聊队列测试返回 NativeAdmissionBlocked，见 queue-start。Codex admission.py:71–75 要求核验之前的写入结果。未调整服务端、未清理运行状态。两人 dev-team Leader 会话实际使用 group_steer 和 group_stop。见 gsteer-start、gsteer-both、gsteer-observe、gsteer-queue2、gsteer-finish，原轮回复 STEER2_OK。依据 Dashboard chat-message-queue.ts 的 lastReleasedRunId，每次 completed 只释放一条，同一目标两轮结束后分别 29 ms 和 18 ms 录得 Q1、Q2 的请求，两个回复均有终稿。
+- gstop-queued、gstop-failed、gstop-done、gstop-retry 和 gstop-end。断网立即发送失败，重连后停止，不重复派发，点击重试只写入一条请求并得到 RETRY_OK。
+- main-dev dev-team 团队群只有原管理员与四个 Agent。gctrl-select、gctrl-supp、gctrl-sent、gctrl-terminal、gctrl-ok，选择 tester 后核对实际 targets 及 accepted，终稿 GROUP_OK。再次验证 gctrl-targets、gctrl-no-control、gctrl-back、gctrl-stopping、gctrl-stopped，停止请求 708 ms 后收到 tester 的同运行控制确认，793 ms 后有 stopped 执行事件。没有控制其他 Agent。
+- Gradle :core:test 62 个用例、lintDebug、Debug 和 AndroidTest 构建成功。

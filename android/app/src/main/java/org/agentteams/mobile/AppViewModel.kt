@@ -11,7 +11,7 @@ import org.agentteams.mobile.core.*
 data class AttachmentDraft(val name: String, val file: FilePayload)
 data class QueuedMessage(
     val text: String, val target: String?, val transaction: String, val execution: ChatExecution,
-    val attachment: AttachmentDraft?, val extra: JsonObject, val failed: Boolean = false,
+    val attachment: AttachmentDraft?, val extra: JsonObject, val failed: Boolean = false, val lastReleasedRun: String? = null,
 )
 
 data class RoomDestination(val id: String, val name: String, val target: String? = null, val eventId: String? = null)
@@ -223,8 +223,10 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
                         if (snapshot.sending || snapshot.syncError != null || snapshot.session?.id != s.id) return@collect
                         for ((room, queue) in snapshot.queues) {
                             val first = queue.firstOrNull() ?: continue
-                            if (snapshot.archiveLoaded && snapshot.writable(room) && !first.failed && snapshot.matrix.rooms[room]?.finished(first.execution) == true) {
-                                dispatchQueued(room, first)
+                            if (!snapshot.archiveLoaded || !snapshot.writable(room) || first.failed) continue
+                            val latest = snapshot.execution(room, first.execution.agentId) ?: continue
+                            if (latest.canRelease(first.execution, first.lastReleasedRun)) {
+                                dispatchQueued(room, first, automatic = true)
                                 break
                             }
                         }
@@ -401,16 +403,22 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
         mutable.update { it.copy(queues = it.queues + (room to (it.queues[room].orEmpty() - item))) }
     }
 
-    suspend fun dispatchQueued(room: String, item: QueuedMessage) {
-        val s = activeSession()
-        if (mutable.value.sending || item !in mutable.value.queues[room].orEmpty()) return
+    suspend fun dispatchQueued(room: String, item: QueuedMessage, automatic: Boolean = false) {
+        val snapshot = mutable.value
+        val s = snapshot.session ?: return
+        val queue = snapshot.queues[room].orEmpty()
+        if (snapshot.sending || !snapshot.writable(room) || item !in queue) return
+        val latest = snapshot.execution(room, item.execution.agentId) ?: return
+        if (latest.agentId != item.execution.agentId || latest.group != item.execution.group) return
+        if (automatic && (item != queue.first() || item.failed || !latest.canRelease(item.execution, item.lastReleasedRun))) return
         val sent = send(room, item.text, item.target, item.transaction, item.extra, item.attachment)
         updateFor(s) { state ->
             val remaining = state.queues[room].orEmpty().mapNotNull {
                 when {
-                    it != item -> it
-                    sent -> null
-                    else -> item.copy(failed = true)
+                    it == item -> if (sent) null else item.copy(failed = true)
+                    // One completion releases one item, even when several were queued during the same run.
+                    latest.status == "completed" && it.execution.agentId == latest.agentId -> it.copy(lastReleasedRun = latest.runId)
+                    else -> it
                 }
             }
             state.copy(queues = state.queues + (room to remaining))
