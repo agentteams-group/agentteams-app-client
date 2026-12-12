@@ -388,7 +388,7 @@ struct Composer: View {
         if draft.edit != nil { return nil }
         return runs.first { !$0.group || $0.agent == draft.target }
     }
-    var canSend: Bool { !busy && voice.started == nil && (draft.file != nil || !draft.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty) }
+    var canSend: Bool { !busy && !voice.session.holdsSend && (draft.file != nil || !draft.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty) }
     func submit() {
         guard canSend else { return }
         let current = run
@@ -472,7 +472,7 @@ struct Composer: View {
                         submit(); return .handled
                     }
                 Button { Task { await voice.start() } } label: { Image(systemName:"mic") }
-                    .buttonStyle(.plain).help("语音输入").disabled(voice.started != nil || voice.preparing)
+                    .buttonStyle(.plain).help("语音输入").disabled(voice.session.holdsSend || busy)
                 Button(store.failed[room.id] == draft.transaction ? "重试" : draft.edit != nil ? "更新" : run?.steer == true ? "发送补充" : "发送") { submit() }
                     .buttonStyle(Primary()).disabled(!canSend)
             }.padding(8).background(Color.canvas,in:RoundedRectangle(cornerRadius:12))
@@ -501,22 +501,29 @@ struct Composer: View {
         }
     }
     @ViewBuilder var voicePanel: some View {
-        if let failure = voice.failure { Text(failure).font(.caption).foregroundStyle(.orange) }
-        if voice.started != nil || !voice.transcript.isEmpty || voice.preparing {
-            HStack {
-                if let start = voice.started { Text(start,style:.timer).monospacedDigit() }
-                Text(voice.transcript).lineLimit(3)
-                Spacer()
-                Button("取消") { voice.cancel() }
-                if voice.started != nil { Button("结束录音") { voice.stop() } }
-                else if !voice.transcript.isEmpty {
-                    Button("插入草稿") {
-                        store.drafts[room.id,default:Draft()].text += voice.transcript
-                        store.drafts[room.id]?.transaction = UUID().uuidString
-                        voice.cancel()
+        let state = voice.session
+        if state.phase != .idle {
+            HStack(spacing:9) {
+                switch state.phase {
+                case .idle: EmptyView()
+                case .authorizing: ProgressView("等待授权…").controlSize(.small)
+                case .recording(let start):
+                    Image(systemName:"waveform").foregroundStyle(.red).accessibilityLabel("正在录音")
+                    Text(start,style:.timer).monospacedDigit().fixedSize()
+                case .transcribing: ProgressView("正在本地转写…").controlSize(.small)
+                case .ready: Text("转写完成").foregroundStyle(.secondary)
+                case .failed(let message): Text(message).foregroundStyle(.orange)
+                }
+                if !state.text.isEmpty { Text(state.text).lineLimit(3).textSelection(.enabled) }
+                Spacer(minLength:0)
+                Button(state.holdsSend ? "取消" : "关闭") { voice.cancel() }
+                if case .recording = state.phase { Button("结束录音") { voice.stop() } }
+                if state.canInsert {
+                    Button(state.phase == .ready ? "插入草稿" : "保留部分文字") {
+                        voice.insert(into:&store.drafts[room.id,default:Draft()])
                     }
                 }
-            }.font(.caption)
+            }.font(.caption).controlSize(.small)
         }
     }
     func attach(_ file: Attachment?) {

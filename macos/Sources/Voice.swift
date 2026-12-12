@@ -3,71 +3,149 @@ import ATCore
 import AVFoundation
 import Speech
 
+struct VoiceSession {
+    enum Phase: Equatable {
+        case idle, authorizing, recording(Date), transcribing, ready, failed(String)
+    }
+    private(set) var phase = Phase.idle
+    private(set) var text = ""
+    private(set) var id = UUID()
+
+    var canInsert: Bool {
+        switch phase {
+        case .ready,.failed: return !text.isEmpty
+        default: return false
+        }
+    }
+    var holdsSend: Bool {
+        switch phase {
+        case .idle: return false
+        case .failed: return canInsert
+        default: return true
+        }
+    }
+    mutating func begin() -> UUID {
+        self = VoiceSession()
+        phase = .authorizing
+        return id
+    }
+    mutating func record(_ key:UUID,at start:Date) {
+        guard id == key,phase == .authorizing else { return }
+        phase = .recording(start)
+    }
+    mutating func stop() {
+        if case .recording = phase { phase = .transcribing }
+    }
+    mutating func result(_ key:UUID,text:String?,final:Bool,failed:Bool) {
+        guard key == id else { return }
+        switch phase {
+        case .recording,.transcribing: break
+        default: return
+        }
+        if let text {
+            let cleaned = text.trimmingCharacters(in:.whitespacesAndNewlines)
+            if !cleaned.isEmpty || final { self.text = cleaned }
+        }
+        if failed {
+            fail(key,message:"转写中断")
+        } else if final {
+            phase = self.text.isEmpty ? .failed("未识别到语音，请重试。") : .ready
+        }
+    }
+    mutating func fail(_ key:UUID,message:String) {
+        guard id == key else { return }
+        phase = .failed(message)
+    }
+    mutating func cancel() { self = VoiceSession() }
+    mutating func insert(into draft:inout Draft) {
+        guard canInsert else { return }
+        if !draft.text.isEmpty && !draft.text.hasSuffix("\n") { draft.text += "\n" }
+        draft.text += text
+        draft.transaction = UUID().uuidString
+        cancel()
+    }
+}
+
 @MainActor @Observable final class VoiceInput {
     private let engine = AVAudioEngine()
     private var recognition: SFSpeechRecognitionTask?
     private var request: SFSpeechAudioBufferRecognitionRequest?
-    private var tap = false
-    private var generation = UUID()
-    var transcript = ""
-    var started: Date?
-    var preparing = false
-    var failure: String?
+    private var timeout: Task<Void,Never>?
+    private(set) var session = VoiceSession()
 
     func start() async {
-        cancel()
-        preparing = true
-        let key = generation
+        guard !session.holdsSend else { return }
+        let key = session.begin()
         let permission = await withCheckedContinuation { continuation in
             SFSpeechRecognizer.requestAuthorization { continuation.resume(returning:$0) }
         }
-        guard generation == key else { return }
-        let mic = permission == .authorized ? await AVCaptureDevice.requestAccess(for:.audio) : false
-        guard generation == key else { return }
-        preparing = false
-        guard mic else { failure = "请在系统设置中允许麦克风和语音识别。"; return }
+        guard session.id == key else { return }
+        guard permission == .authorized else { session.fail(key,message:"请在系统设置中允许语音识别。"); return }
         guard let recognizer = SFSpeechRecognizer(locale:Locale(identifier:"zh-CN")),
-              recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
-            failure = "当前设备暂不支持本地中文识别，可继续打字。"; return
+              recognizer.isAvailable,recognizer.supportsOnDeviceRecognition else {
+            session.fail(key,message:"当前设备暂不支持本地中文识别，可继续打字。"); return
         }
+        let mic = await AVCaptureDevice.requestAccess(for:.audio)
+        guard session.id == key else { return }
+        guard mic else { session.fail(key,message:"请在系统设置中允许麦克风访问。"); return }
         let input = engine.inputNode
         let format = input.outputFormat(forBus:0)
-        guard format.channelCount > 0 && format.sampleRate > 0 else { failure = "未找到可用麦克风。"; return }
+        guard format.channelCount > 0 && format.sampleRate > 0 else {
+            session.fail(key,message:"未找到可用麦克风。"); return
+        }
         let audio = SFSpeechAudioBufferRecognitionRequest()
         audio.requiresOnDeviceRecognition = true
         audio.shouldReportPartialResults = true
         request = audio
         input.installTap(onBus:0,bufferSize:1024,format:format) { buffer,_ in audio.append(buffer) }
-        tap = true
         do { engine.prepare(); try engine.start() }
-        catch { cancel(); failure = error.localizedDescription; return }
-        started = Date()
+        catch { endAudio(); session.fail(key,message:error.localizedDescription); return }
+        session.record(key,at:Date())
         recognition = recognizer.recognitionTask(with:audio) { [weak self] result,error in
             let text = result?.bestTranscription.formattedString
-            let finished = result?.isFinal == true || error != nil
+            let final = result?.isFinal == true
             Task { @MainActor in
-                guard let self,self.generation == key else { return }
-                if let text { self.transcript = text }
-                if finished {
-                    self.stop()
-                    if self.transcript.isEmpty { self.failure = "未识别到语音，请重试。" }
+                guard let self,self.session.id == key else { return }
+                self.session.result(key,text:text,final:final,failed:error != nil)
+                if final || error != nil {
+                    self.endAudio()
+                    self.timeout?.cancel()
+                    self.recognition = nil
                 }
             }
         }
     }
-    func stop() {
-        if tap { engine.inputNode.removeTap(onBus:0); tap = false }
+
+    private func endAudio() {
+        guard let request else { return }
+        engine.inputNode.removeTap(onBus:0)
         if engine.isRunning { engine.stop() }
-        request?.endAudio()
-        request = nil
-        started = nil
+        request.endAudio()
+        self.request = nil
+    }
+
+    func stop() {
+        guard case .recording = session.phase else { return }
+        session.stop()
+        endAudio()
+        let key = session.id
+        timeout = Task { [weak self] in
+            do { try await Task.sleep(for:.seconds(15)) } catch { return }
+            guard let self,self.session.id == key,self.session.phase == .transcribing else { return }
+            self.session.fail(key,message:"转写超时")
+            self.recognition?.cancel()
+            self.recognition = nil
+        }
     }
     func cancel() {
-        generation = UUID()
-        stop()
+        session.cancel()
+        timeout?.cancel()
+        endAudio()
         recognition?.cancel()
         recognition = nil
-        transcript = ""; failure = nil; preparing = false
+    }
+    func insert(into draft:inout Draft) {
+        session.insert(into:&draft)
     }
 }
 
