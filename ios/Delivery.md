@@ -52,7 +52,7 @@
 |F46|归档与恢复|归档与恢复|归档、按团队过滤、只读消息和文件、恢复看板及输入框实测通过。其他角色待验|
 |F47|永久删除|永久删除|已实测删除确认返回和 ATCore 永久删除，房间和产物刷新通过。最终按钮与成功提示连测待验|
 |F48|连接恢复与失败|离线恢复与账号隔离|增量同步中断后手动和自动重连已验证，保留真实消息及草稿。调试注入 429 后沿用原游标重连本机服务通过。模拟器注入写失败并重试通过，账号与部署切换隔离契约通过。整机断网、真实换号和恢复后投递待验|
-|F49|系统交互与无障碍|深色、大字、触摸、读屏|已检查浅色、深色、大字、系统返回按钮及文件预览。预览侧滑、读屏、键盘、真机待验|
+|F49|系统交互与无障碍|深色、大字、触摸、读屏|已检查浅色、深色、大字和系统返回按钮。已实测会话附件预览及聊天侧滑返回、输入框边缘点按和软键盘避让。工作台预览侧滑、读屏、真机待验|
 |F50|跨端走查|多角色和跨端验证|已联通本机服务，模拟器可见跨设备消息；多角色与三端联合验收未完成|
 
 ## 第一阶段走查
@@ -250,3 +250,11 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - iPhone 17 Pro 打开平台和团队助手的会话上下文，均从本机 Controller 读到开启、180 分钟。平台重新读取结果一致。页面显示账号、Agent 头像和对应角色，对照手机稿使用 12 pt 正文与紧凑保存按钮。见 ios/build/current/reminder-platform-live.png 和 reminder-team-live.png。未修改线上或本机提醒配置。
 - 保存直接采用 Controller 返回的新版本。冲突后停止使用旧版本，重新读取后才能再保存。契约测试覆盖无效间隔、关闭开关、保存失败重试、冲突、成功回写、身份及房间变化、无权限。跨端真实写入冲突与未读提醒跳转尚未联测。
 - Xcode 26.3、Swift 6.2.4、Simulator SDK 26.2，scripts/check.sh、签名构建、解压校验、安装启动通过。112 项常规测试通过，8 项联调按需启用。
+
+### F04、F05、F30、F32、F49 真实会话的原生界面测试
+
+- 新增 MobileUITests。测试默认跳过，需已登录的本机测试账号与平台助手权限。开启后会打开助手并可能触发正常已读。不会代发消息或保存设置。用 TEST_RUNNER_AT_IOS_LIVE_UI=1 运行 xcodebuild test，指定 AgentTeamsMobile 工程与同名方案、已登录的模拟器、-parallel-testing-enabled NO 和 -only-testing:MobileUITests。另传 TEST_RUNNER_AT_IOS_LIVE_IMAGE=Paste-avatar.png 走查当前会话中这张已有图片。测试附件含真实会话，仅留本地。
+- 首次指定模拟器构建发现 Swift 包仅为 arm64，宿主额外链接 x86_64 失败。Debug 改为仅构建当前架构，通用模拟器包复核仍有 x86_64、arm64。Xcode 的 DTServiceHubClient 在这台机器启动测试时连接异常，本次仅恢复本模拟器中被暂停的测试进程和应用进程，未修改系统配置。最终原生用例通过，用时 25.762 秒。测试结果在 ios/build/edge6.xcresult。
+- 先复现输入框可访问性框高度 16 pt。输入区最小布局高度改为 44 pt，整个矩形可触发焦点。按手机稿复核，单行输入栏与相邻操作等高，正文仍为 12 pt。实测点按距中心向下 21 pt 可唤起软键盘。检查输入框下边缘不超过软键盘上边缘，最新一条执行状态仍可见。模拟器外接键盘模式下也可聚焦，已恢复原键盘显示设置。
+- ios/build/current/ 中 gesture-assistants.png 与 gesture-conversation.png 可核对账号、平台、团队头像及消息方向。gesture-context.png 展示提醒重新读取与成员。gesture-image.png 为会话附件中真实 30 KB 图片，左缘侧滑回上下文。gesture-keyboard.png 为键盘展开，继续左缘侧滑到 gesture-back.png，确认键盘收起、列表可点。keyboard-delivery.png 和 keyboard-hardware.png 为交付包单独复测。工作台文件区、VoiceOver 和真机仍需独立走查。
+- Xcode 26.3、Swift 6.2.4、SDK 26.2、iPhone 17 Pro 模拟器 iOS 26.3.1。scripts/check.sh 和签名构建通过，112 项常规测试通过，8 项服务联调默认跳过。已解压验签、比较二进制、安装并启动。AgentTeamsMobile-simulator.zip 的 SHA-256 为 87ead9d225008d6ce52039c0a52ecce0cecbfc5fe8fba3c3efbdc69c03bb9512。

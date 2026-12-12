@@ -4,6 +4,7 @@ import ATCore
 struct ChatView: View {
     @Bindable var store: AppStore
     let destination: RoomDestination
+    @FocusState private var composerFocused: Bool
     @State private var showQueue = false
     @State private var expandedItem: String?
     @State private var ready = false
@@ -438,6 +439,10 @@ struct ChatView: View {
                 } label: { Image(systemName: "at").frame(width: 44, height: 44) }.accessibilityLabel("提及成员")
                 TextField("写消息…", text: Binding(get: { draft.text }, set: { if draft.text != $0 { draft.text = $0 } }), axis: .vertical)
                     .lineLimit(1...6).textFieldStyle(.plain).autocorrectionDisabled()
+                    .focused($composerFocused)
+                    .frame(minHeight:44).contentShape(Rectangle())
+                    .onTapGesture { composerFocused = true }
+                    .accessibilityIdentifier("chat.composer")
                 #if os(iOS)
                 VoiceButton(draft: Binding(get: { draft.text }, set: { draft.text = $0 }))
                 #endif
