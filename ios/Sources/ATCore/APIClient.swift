@@ -72,6 +72,8 @@ public final class APIClient: @unchecked Sendable {
     public func me(_ s: AccountSession) async throws -> Profile { try await controller(Profile.self, s, ["me"]) }
     public func managers(_ s: AccountSession) async throws -> ManagerList { try await controller(ManagerList.self, s, ["managers"]) }
     public func workers(_ s: AccountSession) async throws -> WorkerList { try await controller(WorkerList.self, s, ["workers"]) }
+    public func teams(_ s: AccountSession) async throws -> TeamList { try await controller(TeamList.self, s, ["teams"]) }
+    public func tasks(_ s: AccountSession) async throws -> TaskIndex { try await controller(TaskIndex.self, s, ["tasks"]) }
     public func projects(_ s: AccountSession) async throws -> ProjectList { try await controller(ProjectList.self, s, ["projects"]) }
     public func workflow(_ s: AccountSession, project: Project) async throws -> Workflow {
         var query = scope(project)
@@ -132,6 +134,10 @@ public final class APIClient: @unchecked Sendable {
         guard let id = result["event_id"]?.string else { throw APIError.invalidResponse }
         return id
     }
+    public func redact(_ s: AccountSession, room: String, event: String, transactionID: String) async throws {
+        _ = try await matrix([String: JSONValue].self, s, ["rooms", room, "redact", event, transactionID], method: "PUT", body: [:])
+    }
+
     public func markRead(_ s: AccountSession, room: String, event: String) async throws {
         _ = try await matrix([String: JSONValue].self, s, ["rooms", room, "read_markers"], method: "POST",
                              body: ["m.fully_read": .string(event), "m.read": .string(event)])

@@ -84,6 +84,8 @@ public struct Assistant: Decodable, Identifiable, Sendable {
     public let matrixUserID: String?
     public let roomID: String?
     public let role: String?
+    public let team: String?
+    public let leaderDMRoomID: String?
     public var id: String { matrixUserID ?? name }
 }
 

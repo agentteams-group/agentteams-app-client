@@ -28,6 +28,8 @@ public struct SyncResponse: Decodable, Sendable {
     public struct JoinedRoom: Decodable, Sendable {
         public let state: EventBatch?
         public let timeline: Timeline?
+        public let ephemeral: EventBatch?
+        public let account_data: EventBatch?
         public let unread_notifications: Unread?
     }
     public struct Timeline: Decodable, Sendable {
@@ -53,6 +55,13 @@ public struct ChatMessage: Identifiable, Sendable {
     public let sender: String
     public let timestamp: Double
     public let body: String
+    public var latestID: String = ""
+    public var updatedAt: Double = 0
+    public var replyID: String? { content["m.relates_to"]?.object?["m.in_reply_to"]?.object?["event_id"]?.string }
+    public var threadID: String? {
+        let relation = content["m.relates_to"]?.object
+        return relation?["rel_type"]?.string == "m.thread" ? relation?["event_id"]?.string : nil
+    }
     public let content: [String: JSONValue]
 }
 
@@ -64,7 +73,11 @@ public struct ChatRoom: Identifiable, Sendable {
     public var unread = 0
     public var highlights = 0
     public var previousBatch: String?
-    public var events: [String: MatrixEvent] = [:]
+    public var receipts: [String: String] = [:]
+    public var receivedBy: [String: Set<String>] = [:]
+    public var fullyRead: String?
+    public var events: [String: MatrixEvent] = [:] { didSet { cachedMessages = nil } }
+    private var cachedMessages: [ChatMessage]?
 
     public init(id: String, name: String? = nil) { self.id = id; self.name = name ?? id }
 
@@ -78,30 +91,57 @@ public struct ChatRoom: Identifiable, Sendable {
                 } else { members.removeValue(forKey: userID) }
             }
             if event.type == "m.room.encrypted" { encrypted = true }
-            if let key = event.event_id { events[key] = event }
+            if event.type == "m.fully_read" { fullyRead = event.content["event_id"]?.string }
+            if event.type == "com.agentteams.session_receipt", event.content["version"] == .number(1),
+               ["received", "read"].contains(event.content["status"]?.string ?? ""),
+               let relation = event.content["m.relates_to"]?.object, relation["rel_type"]?.string == event.type,
+               let target = relation["event_id"]?.string, let sender = event.sender {
+                receivedBy[target, default: []].insert(sender)
+            }
+            if event.type == "m.receipt" {
+                for (id, types) in event.content {
+                    for (user, _) in types.object?["m.read"]?.object ?? [:] { receipts[user] = id }
+                }
+            }
+            if let key = event.event_id, ["m.room.message", "m.room.redaction", "com.agentteams.group_control"].contains(event.type) {
+                events[key] = event
+            }
         }
+        if cachedMessages == nil { cachedMessages = messages }
     }
 
     public var messages: [ChatMessage] {
+        if let cachedMessages { return cachedMessages }
         let redacted = Set(events.values.filter { $0.type == "m.room.redaction" }
             .compactMap { $0.redacts ?? $0.content["redacts"]?.string })
-        let edits = events.values.filter { $0.replacementID != nil && !redacted.contains($0.event_id ?? "") }
-        return events.values.filter {
-            $0.type == "m.room.message" && $0.replacementID == nil && !redacted.contains($0.event_id ?? "")
-        }.map { event in
-            let edit = edits.filter { $0.replacementID == event.event_id && $0.sender == event.sender }
-                .max { $0.timestamp < $1.timestamp }
-            let content = edit?.content["m.new_content"]?.object ?? event.content
-            return ChatMessage(id: event.event_id!, sender: event.sender ?? "", timestamp: event.timestamp,
-                               body: content["body"]?.string ?? "", content: content)
-        }.sorted { $0.timestamp == $1.timestamp ? $0.id < $1.id : $0.timestamp < $1.timestamp }
+        var edits: [String: MatrixEvent] = [:]
+        for event in events.values {
+            guard let root = event.replacementID, let id = event.event_id, !redacted.contains(id),
+                  event.type == "m.room.message", let sender = event.sender, sender == events[root]?.sender,
+                  event.content["m.new_content"]?.object != nil else { continue }
+            if let prior = edits[root], (prior.timestamp, prior.event_id ?? "") >= (event.timestamp, id) { continue }
+            edits[root] = event
+        }
+        return events.values.compactMap { event -> ChatMessage? in
+            guard let id = event.event_id, !redacted.contains(id), event.replacementID == nil,
+                  event.type == "m.room.message" || (event.type == "com.agentteams.group_control" && event.content["action"]?.string == "steer"),
+                  !event.content.isEmpty else { return nil }
+            let edit = edits[id]
+            var content = edit?.content["m.new_content"]?.object ?? event.content
+            content["m.relates_to"] = event.content["m.relates_to"]
+            return ChatMessage(id: id, sender: event.sender ?? "", timestamp: event.timestamp,
+                               body: content["body"]?.string ?? "", latestID: edit?.event_id ?? id,
+                               updatedAt: edit?.timestamp ?? event.timestamp, content: content)
+        }.sorted { ($0.timestamp, $0.id) < ($1.timestamp, $1.id) }
     }
 
-    public var lastActivity: Double { messages.last?.timestamp ?? 0 }
+    public var latestEventID: String? { messages.max { $0.updatedAt < $1.updatedAt }?.latestID }
+    public var lastActivity: Double { messages.map(\.updatedAt).max() ?? 0 }
 }
 
 public struct MatrixState: Sendable {
     public var rooms: [String: ChatRoom] = [:]
+    public var inviters: [String: String] = [:]
     public var invites: [String: String] = [:]
     public var directRooms: [String: [String]] = [:]
     public var nextBatch: String?
@@ -112,6 +152,7 @@ public struct MatrixState: Sendable {
             directRooms = event.content.mapValues(\.strings)
         }
         for (id, invite) in response.rooms?.invite ?? [:] {
+            inviters[id] = invite.invite_state?.events?.first { $0.type == "m.room.member" && $0.content["membership"]?.string == "invite" }?.sender
             invites[id] = invite.invite_state?.events?.first { $0.type == "m.room.name" }?.content["name"]?.string ?? id
         }
         for (id, joined) in response.rooms?.join ?? [:] {
@@ -120,12 +161,14 @@ public struct MatrixState: Sendable {
             else if room.previousBatch == nil { room.previousBatch = joined.timeline?.prev_batch }
             room.ingest(joined.state?.events ?? [])
             room.ingest(joined.timeline?.events ?? [])
+            room.ingest(joined.ephemeral?.events ?? [])
+            room.ingest(joined.account_data?.events ?? [])
             if let count = joined.unread_notifications?.notification_count { room.unread = count }
             if let count = joined.unread_notifications?.highlight_count { room.highlights = count }
-            rooms[id] = room; invites.removeValue(forKey: id)
+            rooms[id] = room; invites.removeValue(forKey: id); inviters.removeValue(forKey: id)
         }
         for id in response.rooms?.leave?.keys ?? Dictionary<String, JSONValue>().keys {
-            rooms.removeValue(forKey: id); invites.removeValue(forKey: id)
+            rooms.removeValue(forKey: id); invites.removeValue(forKey: id); inviters.removeValue(forKey: id)
         }
         nextBatch = response.next_batch
     }

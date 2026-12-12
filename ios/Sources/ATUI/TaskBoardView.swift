@@ -45,7 +45,7 @@ struct TaskBoardView: View {
     }
 }
 
-private struct TaskDetailView: View {
+struct TaskDetailView: View {
     var store: AppStore
     let task: BoardTask
     var body: some View {
