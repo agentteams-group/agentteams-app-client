@@ -111,6 +111,27 @@ import ATCore
             view.cacheDisplay(in:view.bounds,to:bitmap)
             try bitmap.representation(using:.png,properties:[:])!.write(to:URL(filePath:CommandLine.arguments[1]).appending(path:file))
         }
+        let samples = #"""
+        [
+          {"type":"thinking","content":"先核对发布范围，再检查知识库的访问权限。"},
+          {"type":"tool_call","tool_name":"read_file","tool_call_id":"read","arguments":{"path":"客户支持/知识库/发布清单.md"},"started_at":1000,"finished_at":2400,"status":"succeeded","result":"已读取 5 条记录"},
+          {"type":"tool_call","tool_name":"teamharness.task","tool_call_id":"submit","arguments":{"action":"submit","taskId":"TASK-107"},"started_at":2500,"finished_at":3300,"status":"succeeded","result":{"structuredContent":{"task":{"status":"submitted"}}}},
+          {"type":"tool_call","tool_name":"web_search","tool_call_id":"search","arguments":{"query":"海外团队协作发布与权限管理流程"},"started_at":3300,"finished_at":4600,"status":"failed","result":"索引暂时不可用，稍后可重试。"},
+          {"type":"tool_call","tool_name":"execute_command","tool_call_id":"check","arguments":{"command":"check-access --scope support"},"status":"waiting_approval"}
+        ]
+        """#
+        let tools = try JSONDecoder().decode([Object].self,from:Data(samples.utf8))
+        let steps = tools.enumerated().map { ToolActivity($0.element,index:$0.offset) }
+        for width in [320,680] {
+            let card = NSHostingView(rootView:ToolProcess(steps:steps,phase:.running,expanded:true)
+                .padding(12).frame(width:CGFloat(width)).background(Color.surface))
+            window.contentView = card
+            window.setContentSize(card.fittingSize)
+            card.layoutSubtreeIfNeeded()
+            let image = card.bitmapImageRepForCachingDisplay(in:card.bounds)!
+            card.cacheDisplay(in:card.bounds,to:image)
+            try image.representation(using:.png,properties:[:])!.write(to:URL(filePath:CommandLine.arguments[1]).appending(path:"tools-\(width).png"))
+        }
         window.orderOut(nil)
     }
 }

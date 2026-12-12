@@ -76,12 +76,18 @@ struct ChatBubble: Identifiable {
     let streaming: Bool
 }
 
+enum RunPhase:String {
+    case running,stopping,stopped,completed,failed
+    var ended:Bool { self == .completed || self == .failed || self == .stopped }
+}
+
 // Keep each original bubble at its original position. A receipt, in contrast,
 // follows the newest effective event even when that event edits an earlier row.
 struct RoomFeed {
     private(set) var messages: [ChatMessage] = []
     private(set) var bubbles: [ChatBubble] = []
     private(set) var stopped: Set<String> = []
+    private(set) var phases:[String:RunPhase] = [:]
     private(set) var process: [String:[Object]] = [:]
     private(set) var owner: [String:String] = [:]
     private(set) var receipt: String?
@@ -101,6 +107,7 @@ struct RoomFeed {
         var edits: [String:[MatrixEvent]] = [:]
         var stopTimes: [String:[String:Double]] = [:]
         var stopEvents: [String:Set<String>] = [:]
+        var states:[String:[String:RunPhase]] = [:]
         for event in ordered {
             guard let sender = event.sender,let id = event.event_id else { continue }
             if let ref = event.replacementID {
@@ -108,12 +115,17 @@ struct RoomFeed {
                 if room.events[ref] == nil { missing.insert(ref); continue }
                 if room.events[ref]?.sender == sender { edits[ref,default:[]].append(event) }
             } else if agents.contains(sender),let state = event.content["com.agentteams.execution"]?.object,
-                      state.text("status") == "stopped",!state.text("run_id").isEmpty {
+                      let phase = RunPhase(rawValue:state.text("status")),!state.text("run_id").isEmpty {
                 let run = state.text("run_id")
                 let targets = [state.text("message_id"),state.text("message_run_id"),run,"codex:message:\(room.id):\(run)"]
-                for target in targets where !target.isEmpty && stopTimes[sender]?[target] == nil {
-                    stopTimes[sender,default:[:]][target] = event.timestamp
-                    stopEvents[id,default:[]].insert(target)
+                for target in targets where !target.isEmpty {
+                    let prior = states[sender]?[target]
+                    if prior?.ended == true || (prior == .stopping && phase == .running) { continue }
+                    states[sender,default:[:]][target] = phase
+                    if phase == .stopped {
+                        stopTimes[sender,default:[:]][target] = event.timestamp
+                        stopEvents[id,default:[]].insert(target)
+                    }
                 }
             }
         }
@@ -123,6 +135,7 @@ struct RoomFeed {
         for event in ordered where event.replacementID == nil {
             guard let id = event.event_id,let sender = event.sender,!event.content.isDigest(sender) else { continue }
             let run = event.content["org.agentteams.run"]?.object?["run_id"]?.string ?? event.content.text("org.agentteams.run_id")
+            phases[id] = states[sender]?[id] ?? states[sender]?[run]
             let stopKey = stopTimes[sender]?[id] != nil ? id : run
             let cutoff = stopTimes[sender]?[stopKey]
             if let cutoff {
@@ -178,9 +191,13 @@ struct RoomFeed {
                 if let anchor = first[key] { parent = anchor; owner[item.id] = anchor }
                 else { first[key] = item.id }
             }
-            for tool in tools {
+            for var tool in tools {
                 let call = tool.text("tool_call_id")
                 if !call.isEmpty && ["tool_call","tool_result"].contains(tool.text("type")) {
+                    if let original = room.events[item.id],let versions = edits[item.id],
+                       let winning = latestID[item.id],let edit = versions.last(where:{ $0.event_id == winning }) {
+                        ToolActivity.recoverTiming(&tool,run:item.runKey,original:original,edits:versions,winning:edit)
+                    }
                     if let index = calls[parent]?[call],let prior = process[parent]?[index] {
                         var combined = prior.merging(tool) { _,value in value }
                         combined["type"] = .string("tool_call")
@@ -200,10 +217,21 @@ struct RoomFeed {
     private mutating func projectAnswers(_ turns: [RunKey:[ChatMessage]]) {
         var answers: [String:ChatBubble] = [:]
         var hidden: Set<String> = []
-        var ended = stopped
+        var ended = Set(phases.keys.filter { phases[$0]?.ended == true })
         for entries in turns.values {
             let terminal = entries.last { $0.ending != nil }
-            if terminal != nil { ended.formUnion(entries.map(\.id)) }
+            if let terminal {
+                for row in entries {
+                    ended.insert(row.id)
+                    if phases[row.id]?.ended != true {
+                        switch terminal.ending {
+                        case "failed": phases[row.id] = .failed
+                        case "cancelled": phases[row.id] = .stopped
+                        default: break
+                        }
+                    }
+                }
+            }
             for entry in entries where entry.ending == "quiet" && entry.processOnly && process[entry.id] == nil {
                 hidden.insert(entry.id)
             }
@@ -233,7 +261,7 @@ struct RoomFeed {
         // Keep observed outcomes and let missing ones use the unconfirmed label.
         for id in ended {
             guard var steps = process[id] else { continue }
-            for i in steps.indices where ["running","pending","waiting_approval"].contains(steps[i].text("status")) {
+            for i in steps.indices where ["running","in_progress","pending","waiting_approval","waiting_user"].contains(steps[i].text("status")) {
                 steps[i]["status"] = nil
             }
             process[id] = steps

@@ -83,6 +83,7 @@ import ATCore
         try await checkTeamAccess()
         try await checkHistory()
         try checkFeed()
+        try checkTools()
         try checkReads()
         try checkProjects()
         try checkFiles()

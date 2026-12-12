@@ -89,10 +89,14 @@ extension ChatMessage {
         var items: [Object] = []
         var calls: [String:Int] = [:]
         for raw in content["org.agentteams.run"]?.object?.rows("blocks") ?? [] {
-            let block = raw.merging(raw["payload"]?.object ?? [:]) { old,_ in old }
+            let payload = raw["payload"]?.object ?? [:]
+            var block = raw.merging(payload) { old,_ in old }
+            if raw.text("type") == "card",payload.text("type") == "tool_call" || !payload.text("tool_name").isEmpty {
+                block["type"] = .string("tool_call")
+            }
             let key = block.text("tool_call_id")
             if block.text("type") == "tool_call", !key.isEmpty {
-                if let index = calls[key] { items[index] = block; continue }
+                if let index = calls[key] { items[index].merge(block) { _,new in new }; continue }
                 calls[key] = items.count
             }
             items.append(block)

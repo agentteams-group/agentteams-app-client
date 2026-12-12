@@ -61,7 +61,7 @@ func checkFeed() throws {
     let stopped = RoomFeed(interrupted,agents:agents)
     precondition(stopped.stopped.contains("$t1") && !stopped.stopped.contains("$t2"))
     let firstStep = stopped.process["$t1"]!.first!
-    precondition(ToolStep(block:firstStep).status == "结果未确认")
+    precondition(ToolActivity(firstStep,index:0).status == "结果未确认")
     precondition(stopped.process["$t2"]?.first?.text("status") == "running")
     room.ingest([cancel])
     precondition(feed().process["$t1"]?.first?.text("status") == "succeeded")

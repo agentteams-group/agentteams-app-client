@@ -8,26 +8,8 @@ struct AgentCards: View {
     let tools: [Object]
     var body: some View {
         if !tools.isEmpty {
-            DisclosureGroup {
-                ForEach(Array(tools.enumerated()),id:\.offset) { _, block in
-                    ToolStep(block:block)
-                }
-            } label: {
-                HStack {
-                    Label("执行过程",systemImage:"wrench.and.screwdriver")
-                    Spacer()
-                    if let active = tools.last(where:{$0.text("status") == "running"}) {
-                        Text(active.text("tool_name") + " · 进行中").lineLimit(1)
-                    }
-                    let failures = tools.filter { $0.text("status") == "failed" || $0.text("type") == "error" }.count
-                    let calls = tools.filter { $0.text("type") == "tool_call" }.count
-                    if calls > 0 { Text("\(calls) 次调用").foregroundStyle(.secondary) }
-                    else if tools.contains(where:{ $0.text("type") == "thinking" }) {
-                        Text("思考摘要").foregroundStyle(.secondary)
-                    }
-                    if failures > 0 { Text("\(failures) 异常").foregroundStyle(.orange) }
-                }.font(.system(size:13))
-            }.padding(.horizontal,10).padding(.vertical,7).overlay(RoundedRectangle(cornerRadius:9).stroke(Color.secondary.opacity(0.22)))
+            ToolProcess(steps:tools.enumerated().map { ToolActivity($0.element,index:$0.offset) },
+                        phase:store.feeds[room.id]?.phases[message.id])
         }
         if let task = store.linkedTask(message,in:room.id) {
             Button { store.openTask(task) } label: {
