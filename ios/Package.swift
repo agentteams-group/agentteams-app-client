@@ -12,5 +12,6 @@ let package = Package(
         .target(name: "ATCore"),
         .target(name: "ATUI", dependencies: ["ATCore"], resources: [.process("Avatars")]),
         .testTarget(name: "ATCoreTests", dependencies: ["ATCore"]),
+        .testTarget(name: "ATUITests", dependencies: ["ATUI"]),
     ]
 )
