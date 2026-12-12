@@ -46,14 +46,14 @@
 | F40 | 我的文件导航 | 缺个人和团队浏览 | 已验收 · 个人与团队按文件名和路径搜索，列表、目录树、网格、预览和下载已实测。切换到另一团队后回到 dev-team 原目录，搜索结果返回保留。大目录继续加载见下文 |
 | F41 | 预览格式 | 缺文件格式预览 | 已验收 · 图片、文本、Markdown、HTML、JSON 及源码、Python、Shell、PDF、PPTX、旧版 PPT 已走查。旧版 PPT 字号与列表符号存在差异，详见下文 |
 | F42 | 文件预览状态 | 缺预览状态 | 已验收 · 真实大文件下载、断网重试与清理、未知格式、404、加载与返回保留选中已走查。403 通过设备和契约测试，未改真实文件权限 |
-| F43 | 保存到文件区 | 缺保存到文件区 | 待验证 · 个人和 dev-team 保存后按返回路径重新打开，导出比对 SHA-256 相同。普通成员与 iOS 查看同一 PNG，macOS 验收记录确认预览个人区 PNG。Android 回看 iOS 保存的 Markdown，待同一文件三端联调 |
+| F43 | 保存到文件区 | 缺保存到文件区 | 已验收 · 历史和当前附件保存后从聊天与「我的文件」重新打开，与原图、系统导出一致。三端协议实现列出并读取同一路径的个人、dev-team 副本，SHA-256 一致 |
 | F44 | 文件选入会话 | 缺工作区选取 | 已验收 · 从个人文件选择后携带配文实发，收到 FILE_OK |
 | F45 | 取消任务 | 缺取消 | 已验收 · 用独立主任务填写原因取消，Controller 复查主任务和节点均 cancelled |
 | F46 | 归档与恢复 | 缺归档和恢复 | 已验收 · 归档只读、看板隐藏、范围过滤、恢复输入通过，另验证已完成任务归档后主任务和节点产物保留可下载 |
 | F47 | 永久删除 | 缺永久删除 | 已验收 · 两个临时任务房间分别删除后，meta 和文件均不可访问，原有 20 条记录保留 |
 | F48 | 连接恢复与失败 | 有前台同步，需补重连和会话隔离 | 已验收 · 断网保留原内容与草稿，补齐 52 次编辑，普通消息和队列重试只发一次。Matrix 401 重登恢复原任务。Dashboard 401 在文件页和账号页分别实测重连，保持 Matrix 登录 |
 | F49 | 系统交互与无障碍 | 需重做主题及无障碍适配 | 待验证 · 320dp、1.3 倍字体、深色、关闭动画、输入法和系统返回通过。键盘从会话输入到节点列表、预览及焦点恢复已走查，标题、未读与焦点有设备测试。缺 TalkBack 实际读屏 |
-| F50 | 跨端走查 | 待真实账号跨端联调 | 待验证 · Android 双角色验收后已清理普通账号。核对三端核心库记录、iOS 同任务两份版本文件、macOS 个人与团队副本。仍缺三端界面联合走查 |
+| F50 | 跨端走查 | 待真实账号跨端联调 | 待验证 · Android 双角色验收后已清理普通账号。三端实际协议实现同账号读取的 5 个事件、21 条任务状态及两份图片完全一致。仍缺三端界面联合走查 |
 
 ## 阶段 1
 
@@ -316,3 +316,9 @@
 - 12 月 13 日 04:06–04:12，Dashboard 89eda67 的 src/lib/direct-execution.ts 与 group-execution.ts 包含 unavailable。Codex bridge.py 第 851–856、1901–1903 行的私聊结束通知可带 message_id 和 run_id，未定义 unavailable。Hermes hermes_matrix/overlay_adapter.py 第 449–462 行也发送执行状态。群聊可用 message_run_id 关联。修正此前只按 message_run_id 结束流式显示的处理，按发送者和对应输出匹配。仅在相同 Agent 的同一 run_id 确认 stopped 后才收起此前的停止请求。
 - API 35、main-dev，Manager 私聊 STOP0409。Android 发出后 1,147 ms 收到 running，21,144 ms 看到工具，29,370 ms 发起停止。相对停止请求，853 ms 后 stopping，1,450 ms 后取消正文，1,452 ms 后 stopped。end-live、end-stopping、end-wait、end-stop、end-expand 对照过程。已停止后保留一份结果，未收到工具结果显示「结果未确认」。冷启动 end-reopened 仍未重复展示请求。end-team-chat、end-readers、end-avatars 对照实际群聊、定向已读和成员头像。
 - 先复现两个失败断言，再覆盖另一 Agent、其他轮次、较晚的请求以及乱序。当前部署历史无 unavailable 样本，保留待验证。end-status 构建通过，114 项 JVM、27 项设备测试，lint 0 错误 9 警告。
+
+## F43、F50 同一服务端的交叉核对
+
+- 12 月 13 日 04:15–04:16，main-dev、Codex、同一管理员。Android d3a3ec3 在 Android 15 API 35 模拟器运行临时设备测试。另在 macOS 27.2.1 用 Swift 6.4.2 编译 macOS 5fa75dc 的 Core 与其依赖、iOS 92fdce4 的 ATCore，两份命令行程序只做读取。Swift 两端共用临时会话，Android 使用模拟器已登录的独立会话。测试结束临时 Dashboard 和 Matrix 会话退出均返回 200。未在其他工作区写文件。
+- 三份结果按完整 Matrix 账号散列。按团队、任务 ID 和状态排序后的 21 条记录一致。同步中正文含 SEEN0404 的 5 个事件以房间、事件 ID、发送者、正文比对一致，含控制等事件，不能据此推断有 5 条可见消息。与 03:00 前的个人区和 dev-team 两份 Paste-avatar.png 相同路径各自列出、读取，均为 29,553 B，SHA-256 为 8a086201e7bb454d462ef90bc8e063728c00a5772c1453db549f9e6749665fc7。三份汇总逐字节相同，见本地 tests/{android,mac,ios}-cross.txt、VerifyCross.kt、Compare.swift。
+- Android「工作台 → 我的文件 → 聊天附件」分别打开这两份副本，退回后个人区保留选中。见 triple-desk 至 triple-return。F43 的三端文件可见性按真实列表和文件下载结果验收。F50 仍需同时走查三端界面，Swift 命令行没有覆盖 UIKit、SwiftUI 和各系统生命周期。
