@@ -2,6 +2,9 @@ package org.agentteams.mobile
 
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.runtime.mutableStateOf
+import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
@@ -11,6 +14,26 @@ import org.junit.Test
 
 class TeamRolesTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun openRolesFollowCurrentRosterAcrossRecreation() {
+        val model = AppViewModel(SessionVault(InstrumentationRegistry.getInstrumentation().targetContext))
+        val team = Team("dev-team", teamRoomID = "r", leaderName = "old-lead")
+        val roster = mutableStateOf(listOf(team))
+        val matrix = MatrixState(rooms = mapOf("r" to ChatRoom("r")))
+        val restore = StateRestorationTester(compose)
+        restore.setContent { TeamRoomsScreen(AppState(teams = roster.value, matrix = matrix), model) }
+        compose.onNodeWithText("dev-team").performClick()
+        compose.onNodeWithText("成员与角色").performClick()
+        compose.onNodeWithText("old-lead").assertIsDisplayed()
+        restore.emulateSavedInstanceStateRestore()
+        compose.onNodeWithText("old-lead").assertIsDisplayed()
+        compose.runOnIdle { roster.value = listOf(team.copy(leaderName = "new-lead")) }
+        compose.onNodeWithText("old-lead").assertDoesNotExist()
+        compose.onNodeWithText("new-lead").assertIsDisplayed()
+        compose.runOnIdle { roster.value = emptyList() }
+        compose.onNodeWithText("new-lead").assertDoesNotExist()
+        compose.onNodeWithText("完成").assertDoesNotExist()
+    }
 
     @Test fun roomAvatarFollowsOnlyOneTeamAndNeverUsesSourceRoomAsOwnership() {
         val team = Team("red", teamRoomID = "!group:s", leaderName = "red-lead")

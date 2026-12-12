@@ -35,7 +35,7 @@ import org.agentteams.mobile.core.roomTask
     var deletion by remember { mutableStateOf<ArchivedRoom?>(null) }
     var result by remember { mutableStateOf<String?>(null) }
     var archiveBusy by remember { mutableStateOf(false) }
-    var topology by remember { mutableStateOf<Team?>(null) }
+    var showRoles by rememberSaveable(selected) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     fun runArchive(action: suspend () -> String?) {
         archiveBusy = true
@@ -81,7 +81,7 @@ import org.agentteams.mobile.core.roomTask
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             TextButton(onClick = { selected = null }) { Text("返回团队列表") }
                             SectionTitle(team.title)
-                            TextButton(onClick = { topology = team }) { Text("成员与角色") }
+                            TextButton(onClick = { showRoles = true }) { Text("成员与角色") }
                         }
                     }
                     if (visible.isEmpty()) item { Text("暂无匹配房间") }
@@ -107,10 +107,10 @@ import org.agentteams.mobile.core.roomTask
             }
         }
     }
-    topology?.let { team ->
-        AlertDialog(onDismissRequest = { topology = null }, title = { Text(team.title) }, text = {
+    if (showRoles) state.teams.find { it.name == selected }?.let { team ->
+        AlertDialog(onDismissRequest = { showRoles = false }, title = { Text(team.title) }, text = {
             TeamRoles(team)
-        }, confirmButton = { TextButton(onClick = { topology = null }) { Text("完成") } })
+        }, confirmButton = { TextButton(onClick = { showRoles = false }) { Text("完成") } })
     }
     if (archiveOpen) ModalBottomSheet(onDismissRequest = { if (!archiveBusy) archiveOpen = false }) {
         val team = state.teams.find { it.name == selected }

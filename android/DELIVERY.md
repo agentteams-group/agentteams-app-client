@@ -408,3 +408,8 @@
 - 12 月 13 日 05:14–05:18，Android 15 API 35，main-dev。Dashboard 89eda67 的 ChatRoom.tsx 以 running 或 stopping 判断直接控制，历史私聊完成事件不应遮住后续群控。新增设备测试先复现旧终态遮挡，再覆盖新运行、缺起点、错误输出 ID、缺成员和停止。后台有队列的房间遇到 limited 后重取房间状态。无法核实成员时保持暂停。
 - 只读设备检查从 /messages 恢复真实起点，另取 /sync?timeout=0 限制窗口，再取 /rooms/{roomId}/state。agentteams-team 15 条只有 completed，dev-team 3 条只有 stopped，均为 limited 且无 running。补齐成员前两者都暂停，之后仅前者允许出队。只验证判断，未用该探针发消息。日志见 tests/qgap-live.log，实际后台发送见 QUOTE0502 和 THREAD0502。
 - qrestore 构建和测试通过，133 项 JVM、35 项设备测试，lintDebug 0 错误、9 警告。切换主题时发现成员弹窗关闭，另行处理。
+
+## F05、F49 主题切换保持团队头像
+
+- 12 月 13 日 05:17–05:20，Android 15 API 35，main-dev。qrestore-members 切换主题后弹窗消失，见 qrestore-dark。新增设备用例先复现重建后找不到 Leader。改为保存弹窗开关，每次按当前团队标识读取最新成员。测试覆盖重建、替换 Leader、团队从名单中移除。没有更改服务端成员和角色。
+- 真实 dev-team 管理员、Leader 和三位 Worker，浅色 → 深色 → 浅色连续切换，不重新点击弹窗，见 roster-day、roster-night、roster-restored。头像与角色保持一致。roster 构建通过，133 项 JVM、36 项设备测试通过，lintDebug 0 错误、9 警告。
