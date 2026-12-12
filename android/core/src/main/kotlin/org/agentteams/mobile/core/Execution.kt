@@ -152,10 +152,12 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
         if (message.sender in agents) {
             if (ending in setOf("quiet", "cancelled", "failed")) message.runId?.let { ended += message.sender to it }
             if (execution != null && execution.text("status") in setOf("completed", "stopped", "failed", "unavailable")) {
-                execution.text("message_run_id")?.takeIf(String::isNotBlank)?.let { ended += message.sender to it }
-                execution.text("message_id")?.takeIf(String::isNotBlank)?.let {
-                    terminalMessages.getOrPut(message.sender) { mutableSetOf() }.add(it)
-                }
+                val run = execution.text("message_run_id")?.takeIf(String::isNotBlank)
+                if (run != null) ended += message.sender to run
+                // As in appliesTo, a group run may identify the output by its Matrix event ID.
+                val targets = terminalMessages.getOrPut(message.sender) { mutableSetOf() }
+                if (run != null) targets += run
+                execution.text("message_id")?.takeIf(String::isNotBlank)?.let { targets += it }
             }
         }
         if (execution != null && execution.text("status") in setOf("running", "stopping", "completed")) continue

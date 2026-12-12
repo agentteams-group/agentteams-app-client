@@ -150,6 +150,68 @@ class TimelineTest {
         assertEquals("回答20", updated.ingest(listOf(redaction)).messages.single().body)
     }
 
+    @Test fun redactedSnapshotsStayHiddenAcrossReplayHistoryAndLimitedSync() {
+        val redacted = buildJsonObject { putJsonObject("redacted_because") {} }
+        val deleted = root.copy(unsigned = redacted, content = buildJsonObject {})
+        val draft = edit(20, true)
+        val final = edit(30, false)
+        val room = ChatRoom("r", previousBatch = "older").ingest(listOf(root, draft, final))
+        val revoked = room.withHistory("older", MessagePage(listOf(final.copy(unsigned = redacted))))
+        assertEquals("回答20", revoked.messages.single().body)
+        assertEquals("回答20", revoked.ingest(listOf(final)).messages.single().body)
+        val removed = room.ingest(listOf(deleted, root, draft))
+        assertTrue(removed.messages.isEmpty())
+        val gap = SyncResponse.JoinedRoom(timeline = SyncResponse.Timeline(listOf(draft), "cursor", limited = true))
+        val rejoined = MatrixState(rooms = mapOf("r" to removed))
+            .apply(SyncResponse("next", SyncResponse.Rooms(join = mapOf("r" to gap)))).rooms.getValue("r")
+        assertTrue(rejoined.missingRoots.isEmpty())
+        assertTrue(rejoined.withHistory("cursor", MessagePage(listOf(root))).messages.isEmpty())
+        assertTrue(rejoined.searchResults("收到", listOf(root)).isEmpty())
+        assertTrue(ChatRoom("r").searchResults("收到", listOf(root.copy(unsigned = redacted))).isEmpty())
+    }
+
+    @Test fun terminalGroupEventCanReferenceAnEditAndDoesNotStopAnInterleavedAgent() {
+        val original = root.copy(event_id = "other", sender = "@bot:b", origin_server_ts = 11)
+        val live = edit(20, true)
+        val target = original.copy(content = buildJsonObject { put("body", "另一轮"); put("streaming", true) })
+        val room = ChatRoom("r").ingest(listOf(root, target, live))
+        for (phase in listOf("stopped", "completed", "failed", "unavailable")) {
+            val end = root.copy(event_id = "end", origin_server_ts = 40, content = buildJsonObject {
+                putJsonObject("com.agentteams.execution") {
+                    put("run_id", "run"); put("message_run_id", "edit20"); put("status", phase)
+                }
+            })
+            val history = room.ingest(listOf(end, edit(30, true), live))
+                .timeline.visibleMessages(setOf(root.sender, target.sender))
+            val answer = history.single { it.id == root.event_id }
+            assertFalse(answer.streaming, phase)
+            assertEquals(phase == "stopped", answer.stopped)
+            assertEquals("parent", answer.replyId)
+            assertTrue(history.single { it.id == target.event_id }.streaming)
+        }
+    }
+
+    @Test fun finalSnapshotClearsEachDashboardLiveMarkerAndKeepsTheOriginalReply() {
+        for (key in listOf("org.matrix.msc4357.live", "org.agentteams.streaming", "m.streaming", "streaming", "status", "org.agentteams.status")) {
+            val current = root.copy(content = buildJsonObject {
+                put("body", "收到")
+                put("m.relates_to", root.content.getValue("m.relates_to"))
+                when (key) {
+                    "org.matrix.msc4357.live" -> putJsonObject(key) {}
+                    "status" -> put(key, "in_progress")
+                    "org.agentteams.status" -> put(key, "streaming")
+                    else -> put(key, true)
+                }
+            })
+            val room = ChatRoom("r").ingest(listOf(current))
+            assertTrue(room.messages.single().streaming, key)
+            val updated = room.ingest(listOf(edit(30, false), edit(20, true), current))
+            assertFalse(updated.messages.single().streaming, key)
+            assertEquals("parent", updated.messages.single().replyId)
+            assertEquals("edit30", updated.latestRevision)
+        }
+    }
+
     @Test fun editingAnEarlierMessageMovesTheReceiptButNotTheBubble() {
         val between = root.copy(event_id = "between", origin_server_ts = 25)
         val updated = ChatRoom("r").ingest(listOf(root, edit(20, true), between, edit(30, false)))
