@@ -64,6 +64,29 @@ import ATCore
     precondition(progress.done == 1 && progress.total == 2 && progress.current?.stage == "待验收")
     precondition(AssignmentProgress(task:main,records:rows,complete:false).total == nil)
     precondition(AssignmentProgress(task:task,records:rows,complete:true).total == nil)
+    func state(_ item:WorkItemRecord,_ status:String) -> WorkItemRecord {
+        var raw = item.raw
+        raw["status"] = .string(status)
+        return WorkItemRecord(raw)
+    }
+    let preserved = [state(task,"blocked"),WorkItemRecord(done)]
+    for status in ["cancelled","canceled","completed","failed","error"] {
+        let closed = AssignmentProgress(task:state(main,status),records:preserved,complete:true)
+        precondition(closed.current == nil && closed.done == 1 && closed.total == 2)
+    }
+    precondition(preserved[0].stage == "受阻")
+    let allDone = [WorkItemRecord(done)]
+    precondition(AssignmentProgress(task:main,records:allDone,complete:true).awaitingReview)
+    precondition(!AssignmentProgress(task:main,records:allDone,complete:false).awaitingReview)
+    precondition(!AssignmentProgress(task:state(main,"cancelled"),records:allDone,complete:true).awaitingReview)
+    let active = state(WorkItemRecord(done),"running")
+    precondition(AssignmentProgress(task:main,records:[active,task],complete:true).current?.id == task.id)
+    precondition(AssignmentProgress(task:main,records:[state(task,"unknown"),active],complete:true).current?.id == active.id)
+    var waiting = state(task,"prepared").raw
+    waiting["depends_on"] = .array([.string("done")])
+    precondition(AssignmentProgress(task:main,records:[WorkItemRecord(waiting)],complete:false).current == nil)
+    precondition(AssignmentProgress(task:main,records:[WorkItemRecord(waiting)] + allDone,complete:true).current?.stage == "待开始")
+    print("PASS · closed tasks retain progress without suggesting work, pending steps respect dependencies and review needs a known total")
     store.matrix.rooms[room] = ChatRoom(id:room)
     store.matrix.rooms[source] = ChatRoom(id:source)
     store.openRoom(room)

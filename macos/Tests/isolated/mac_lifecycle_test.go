@@ -66,6 +66,10 @@ func TestMacLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	main["room_id"] = room.RoomID
+	blocked := map[string]any{"task_id": "t2", "assigned_to": "worker-cr", "status": "blocked",
+		"task_kind": "execution", "main_task_id": "main"}
+	main["tasks"] = append(main["tasks"].([]any), blocked)
+	putTask(storage, "teams/alpha/shared/tasks/t2/meta.json", blocked)
 	putTask(storage, key, main)
 	k := project.client
 	var team v1beta1.Team
@@ -121,7 +125,7 @@ func TestMacLifecycle(t *testing.T) {
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{"main", "t1"} {
+	for _, id := range []string{"main", "t1", "t2"} {
 		entries, _, err := storage.ListObjectsRecursive(ctx, "teams/alpha/shared/tasks/"+id+"/", "", 100)
 		if err != nil || len(entries) > 0 {
 			t.Fatal("task storage still present", id)

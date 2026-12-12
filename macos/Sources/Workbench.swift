@@ -128,6 +128,7 @@ struct Workbench: View {
                                                 HStack {
                                                     ProgressView(value:Double(progress.done),total:Double(total)).tint(.green)
                                                     Text("\(progress.done)/\(total)").font(.caption).monospacedDigit()
+                                                    if progress.awaitingReview { Text("等待验收").font(.caption).fixedSize() }
                                                 }
                                             }
                                         }.padding(9).frame(maxWidth:.infinity,alignment:.leading)
@@ -226,6 +227,7 @@ struct TaskPanel: View {
     func load() async {
         #if SNAPSHOT
         detail = item.raw
+        meta = item.raw
         return
         #else
         guard let s = store.session else { return }
@@ -282,17 +284,17 @@ struct TaskPanel: View {
                 Text(stage.description).font(.caption).foregroundStyle(.secondary)
             }
         }
-        let pending = children.filter { !$0.finished }
-        let next = pending.first { ["待验收","需修订","受阻"].contains($0.stage) }
-            ?? pending.first { $0.stage == "进行中" } ?? pending.first
-        if let next {
-            Button("下一步 · " + next.title) { store.openTask(next) }.buttonStyle(.plain)
+        if progress.awaitingReview {
+            Text("等待负责人验收").foregroundStyle(.secondary)
+        } else if let next = progress.current {
+            Button("下一步 · " + next.title + "（" + next.stage + "）") { store.openTask(next) }.buttonStyle(.plain)
         }
         if !item.dependencies.isEmpty {
             let names = item.dependencies.map { key in related.first { $0.key == key }?.title ?? key }
             Text("前置依赖 · " + names.joined(separator:"、"))
         }
-        if let duration = WorkItemRecord.duration(start:meta.text("created_at"),end:meta.text("completed_at")) {
+        let end = item.endTime(detail:detail,meta:meta)
+        if let duration = WorkItemRecord.duration(start:meta.text("created_at"),end:end) {
             Text("总耗时 · " + duration).font(.callout)
         }
         ForEach(["spec","summary","resultStatus","handoff"],id:\.self) { key in
@@ -302,7 +304,7 @@ struct TaskPanel: View {
             }
         }
         if !meta.text("created_at").isEmpty {
-            Text(meta.text("created_at") + " → " + (meta.text("completed_at").isEmpty ? "至今" : meta.text("completed_at")))
+            Text(meta.text("created_at") + " → " + (end.isEmpty ? (item.finished ? "结束时间未知" : "至今") : end))
                 .font(.caption).foregroundStyle(.secondary)
         }
         if !files.isEmpty {

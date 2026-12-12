@@ -33,7 +33,7 @@ struct AgentCards: View {
                             HStack {
                                 Text(step["title"]?.string ?? step.text("name"))
                                 Spacer()
-                                Text(TaskStage(status:step.text("status")).rawValue)
+                                Text(WorkItemRecord(step).stage)
                             }
                         }
                     } else { Text(JSONValue.object(block).formatted).textSelection(.enabled) }
@@ -63,7 +63,7 @@ private struct AssignmentCard:View {
                 HStack {
                     Label(task.title,systemImage:"briefcase").multilineTextAlignment(.leading)
                     Spacer(minLength:4)
-                    Text(task.stage).font(.caption).foregroundStyle(.secondary).fixedSize()
+                    Text(progress.awaitingReview ? "等待负责人验收" : task.stage).font(.caption).foregroundStyle(.secondary).fixedSize()
                     Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain).help("查看任务详情")

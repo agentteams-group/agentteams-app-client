@@ -334,6 +334,20 @@ import ATCore
                 inspected += 1
             }
             print("PASS · read-only task room permissions: \(inspected) task rooms, \(archived.count) archived rooms")
+            let cancelled = board.filter { $0.main && $0.stage == "已取消" }
+            var retained = 0
+            for item in cancelled {
+                let info = try await api.controllerJSON(s,item.path,query:item.query)
+                guard let detail = info["task"]?.object,detail.text("id") == item.key,detail.text("team") == item.team,
+                      detail.text("status") == "cancelled" else { throw APIError.invalidResponse }
+                let progress = AssignmentProgress(task:item,records:board,complete:false)
+                precondition(progress.current == nil && !progress.awaitingReview)
+                retained += board.filter { $0.group == item.group && $0.parent == item.key && ["受阻","需修订"].contains($0.stage) }.count
+                if let stamp = detail["cancellation"]?.object?["cancelledAt"]?.string {
+                    precondition(!stamp.isEmpty && item.endTime(detail:detail,meta:[:]) == stamp)
+                }
+            }
+            print("Local cancellation · \(cancelled.count) confirmed, \(retained) blocked or revision records retained without prompting next steps")
             if let main = tasks.map(WorkItemRecord.init).first(where:{$0.main}) {
                 let info = try await api.controllerJSON(s,main.path,query:main.query)
                 let meta = try await api.controllerJSON(s,main.path + ["meta"],query:main.query)

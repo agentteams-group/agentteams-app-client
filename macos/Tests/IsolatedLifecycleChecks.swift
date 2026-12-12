@@ -89,6 +89,8 @@ private struct CheckFailure: LocalizedError {
           main.canCancel(detail,level:admin.profile?.permissionLevel,teams:admin.teams)
     else { throw CheckFailure("report bytes or cancellation permissions") }
     let reason = "Mac lifecycle acceptance"
+    guard AssignmentProgress(task:main,records:admin.records,complete:true).current?.key == "t2"
+    else { throw CheckFailure("missing blocked step before cancellation") }
     let result = try await api.cancelTask(alice,task:main,reason:reason)
     let updated = try await api.controllerJSON(alice,main.path,query:main.query)["task"]?.object ?? [:]
     admin.tasks = try await api.list(alice,"tasks")
@@ -97,6 +99,15 @@ private struct CheckFailure: LocalizedError {
           admin.records.contains(where:{ $0.id == child.id && $0.status == "completed" }),
           try await report.read(login) == original else { throw CheckFailure("cancellation projection") }
     print("PASS · main cancellation, reason, accepted execution and exact artifact bytes")
+    guard let cancelled = admin.records.first(where:{ $0.id == main.id }),
+          let cancelledAt = updated["cancellation"]?.object?["cancelledAt"]?.string,
+          !cancelledAt.isEmpty,cancelled.endTime(detail:updated,meta:[:]) == cancelledAt,
+          admin.records.contains(where:{ $0.key == "t2" && $0.status == "blocked" })
+    else { throw CheckFailure("cancelled task timing or review") }
+    let progress = AssignmentProgress(task:cancelled,records:admin.records,complete:true)
+    guard progress.current == nil,!progress.awaitingReview,progress.done == 1,progress.total == 2
+    else { throw CheckFailure("cancelled task still recommends a retained blocked step") }
+    print("PASS · cancelled task retains blocked child, completion count and cancellation timestamp without suggesting a next step")
     let first = try await api.send(alice,room:room,body:"Before archive",transactionID:UUID().uuidString)
     try await admin.changeRoom(.archive,room:room,session:alice)
     let archived = try await workspace(bob)
@@ -140,7 +151,7 @@ private struct CheckFailure: LocalizedError {
     else { throw CheckFailure("stale selection on second client, index complete = \(archived.taskIndexComplete)") }
     let remaining = try await api.list(alice,"tasks")
     let final = try await workspace(bob)
-    guard !remaining.contains(where:{ ["main","t1"].contains($0.text("task_id")) }),
+    guard !remaining.contains(where:{ ["main","t1","t2"].contains($0.text("task_id")) }),
           admin.work.task == nil,admin.preview == nil,admin.work.outputs.task.isEmpty,admin.matrix.rooms[room] == nil,
           final.matrix.rooms[room] == nil,!final.isArchived(room) else { throw CheckFailure("post-delete state") }
     print("PASS · delete removed the test room, main task, execution, output selection and preview")

@@ -26,7 +26,7 @@ import ATCore
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:1160,height:780),styleMask:[.borderless],backing:.buffered,defer:false)
         window.contentView = view
         window.orderBack(nil)
-        for file in ["chat.png","chat-dark.png","decisions.png","chat-compact.png","attachment.png","report.png","assignment.png","board.png","graph.png","output.png","tree.png","file.png","images.png","inbox-jump.png","inbox.png","answered.png","team-avatars.png","group-control.png","retry-target.png"] {
+        for file in ["chat.png","chat-dark.png","decisions.png","chat-compact.png","attachment.png","report.png","assignment.png","board.png","graph.png","cancelled.png","output.png","tree.png","file.png","images.png","inbox-jump.png","inbox.png","answered.png","team-avatars.png","group-control.png","retry-target.png"] {
             let dark = file == "chat-dark.png"
             if file == "attachment.png" {
                 store.drafts["!chat:s"] = Draft(file:Attachment(name:"知识库首页.png",bytes:Data(count:286400)),text:"请核对配图。")
@@ -97,6 +97,14 @@ import ATCore
             }
             if file == "board.png" { store.openTask(store.records[0]) }
             if file == "graph.png" { store.work.tab = "拓扑" }
+            if file == "cancelled.png" {
+                store.work.tab = "概要"
+                store.tasks[0]["cancellation"] = .object(["reason":.string("本周暂停发布，已完成的核对结果保留。"),
+                                                        "cancelledAt":.string("2026-12-12T10:08:00Z")])
+                store.tasks[0]["created_at"] = .string("2026-12-12T10:01:00Z")
+                for i in [0,2,4] { store.tasks[i]["status"] = .string("cancelled") }
+                store.tasks[3]["status"] = .string("blocked")
+            }
             if file == "output.png" {
                 let task = store.records[0]
                 store.sampleFiles = ["验收报告.pdf","检查结果.json","知识库目录.md","首批发布范围.xlsx"].enumerated().map { i,name in

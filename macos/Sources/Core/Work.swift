@@ -34,10 +34,26 @@ struct WorkItemRecord: Identifiable {
     var status: String { raw.text("status") }
     var dependencies: [String] { raw["depends_on"]?.strings ?? [] }
     var stage: String {
-        let exceptions = ["revision":"需修订","rejected":"需修订","failed":"失败","succeeded":"已完成","review":"待验收"]
-        return exceptions[status] ?? TaskStage(status:status).rawValue
+        switch status {
+        case "prepared","waiting": return "待开始"
+        case "active","running": return "进行中"
+        case "revision","rejected": return "需修订"
+        case "failed","error": return "失败"
+        case "success","succeeded","done": return "已完成"
+        case "review": return "待验收"
+        default: return TaskStage(status:status).rawValue
+        }
     }
     var finished: Bool { ["已完成","已取消","失败"].contains(stage) }
+    func endTime(detail:Object,meta:Object) -> String {
+        if stage == "已取消" {
+            let cancellation = detail["cancellation"]?.object ?? raw["cancellation"]?.object
+            for time in [cancellation?.text("cancelledAt"),cancellation?.text("cancelled_at"),meta.text("cancelled_at")] {
+                if let time,!time.isEmpty { return time }
+            }
+        }
+        return meta.text("completed_at")
+    }
     var path: [String] { workflowNode ? ["projects",project,"tasks",key] : ["tasks",key] }
     var tracePath: [String] { (project.isEmpty ? ["tasks",root] : ["projects",project,"tasks",key]) + ["traces"] }
     var query: [String:String] { team.isEmpty ? [:] : ["team":team] }
@@ -52,12 +68,18 @@ struct AssignmentProgress {
     let done:Int
     let total:Int?
     let current:WorkItemRecord?
+    let awaitingReview:Bool
 
     init(task:WorkItemRecord,records:[WorkItemRecord],complete:Bool) {
         let children = records.filter { $0.group == task.group && $0.parent == task.key }
         done = children.filter { $0.stage == "已完成" }.count
         total = !children.isEmpty && (complete || task.projectSummary) ? children.count : nil
-        current = children.first { $0.stage == "进行中" } ?? children.first { !$0.finished }
+        awaitingReview = ["in_progress","running","active"].contains(task.status) && total == done
+        guard !task.finished else { current = nil; return }
+        let completed = Set(children.filter { $0.stage == "已完成" }.map(\.key))
+        current = children.first { ["待验收","需修订","受阻"].contains($0.stage) }
+            ?? children.first { $0.stage == "进行中" }
+            ?? children.first { $0.stage == "待开始" && $0.dependencies.allSatisfy(completed.contains) }
     }
 }
 
