@@ -105,16 +105,23 @@ import ATCore
         precondition(server.base.host == "127.0.0.1")
         let s = try await api.macLogin(matrix: server, controller: server, user: name, password: password)
         do {
-            if env["AT_TEST_AVATARS"] == "1" {
+            if env["AT_TEST_AVATARS"] == "1" || env["AT_TEST_PERSONAL_COPY"] == "1" || env["AT_TEST_SHARED_FILES"] == "1" {
                 let signed = try await Dashboard.login(server,user:name,password:password)
                 do {
                     let me = try await api.me(signed.account)
                     precondition(signed.cookie != nil)
                     precondition(signed.account.userID == s.userID)
                     let workers = try await api.list(signed.account,"workers")
-                    if let team = try await api.list(signed.account,"teams").first {
-                        let files = try await Dashboard.folder(signed,team:team.text("name"),prefix:"")
+                    let groups = try await api.list(signed.account,"teams")
+                    if let team = groups.first {
+                        let files = try await Dashboard.folder(signed,team:team.text("name"),prefix:"",title:team.text("teamName"))
                         print("PASS · team directory: \(files.count) entries")
+                    }
+                    if env["AT_TEST_PERSONAL_COPY"] == "1" {
+                        try await checkPersonalCopy(api,login:signed,reader:s,owner:me.name)
+                    }
+                    if env["AT_TEST_SHARED_FILES"] == "1" {
+                        try await checkSharedFiles(api,login:signed,teams:groups,owner:me.name)
                     }
                     let portraits = [Portrait(kind:"human",name:me.name),Portrait(kind:"agent",name:"default")]
                         + workers.map { Portrait(kind:"agent",name:$0.text("name")) }
@@ -336,6 +343,54 @@ import ATCore
             throw error
         }
         try await api.logout(s)
+    }
+
+    @MainActor static func checkPersonalCopy(_ api:APIClient,login:LoginSession,reader:AccountSession,owner:String) async throws {
+        let file = WorkFile(source:.media("mxc://s/test"),path:"Mac自测.gif",size:samplePhoto.count)
+        let target = try file.copyTarget(owner:owner,team:"",prefix:UUID().uuidString)
+        let before = try await api.personalFiles(reader,owner:owner)
+        guard !before.contains(where:{ $0.id == target.id }) else { throw APIError.invalidResponse }
+        let progress = Progress(totalUnitCount:Int64(samplePhoto.count))
+        let saved = try await target.uploadCopy(samplePhoto,login:login,progress:progress)
+        let listed = try await api.personalFiles(reader,owner:owner)
+        guard saved.id == target.id,let found = listed.first(where:{ $0.id == target.id }),
+              found.displayName == file.name,found.size == samplePhoto.count,
+              try await found.read(LoginSession(account:reader,cookie:nil)) == samplePhoto else { throw APIError.invalidResponse }
+        let store = Workspace(restore:false)
+        store.signed = login
+        store.profile = try await api.me(login.account)
+        store.showCopy(saved)
+        let visible = store.work.files.rows(listed).contains { $0.id == saved.id }
+        // Move only this invocation's generated, byte-verified sample to the personal recycle bin.
+        guard let url = try target.request(login).url else { throw APIError.invalidResponse }
+        _ = try await Dashboard.fetch(url,token:login.account.accessToken,method:"DELETE")
+        let after = try await api.personalFiles(reader,owner:owner)
+        guard !after.contains(where:{ $0.id == target.id }),visible,store.work.files.selected == saved.id,
+              progress.isFinished else { throw APIError.invalidResponse }
+        print("PASS · personal copy upload progress, other-session listing, byte verification, selection and recycle bin")
+    }
+
+    @MainActor static func checkSharedFiles(_ api:APIClient,login:LoginSession,teams:[Object],owner:String) async throws {
+        let batch = try await api.macSync(login.account,since:nil)
+        var state = MatrixState()
+        state.apply(batch.sync)
+        let photos = state.rooms.values.flatMap { RoomFeed($0,agents:[]).bubbles }.compactMap { $0.message.media }
+            .filter { $0.imageMessage && $0.size > 0 && $0.size < 1_000_000 }
+        let personal = try await api.personalFiles(login.account,owner:owner)
+        var checked = 0,matched = 0
+        for team in teams {
+            let folder = try await Dashboard.folder(login,team:team.text("name"),prefix:"聊天附件/",title:team.text("teamName"))
+            for entry in folder.prefix(10) where !entry.directory {
+                guard let image = photos.first(where:{ $0.size == entry.size && $0.name == entry.displayName }) else { continue }
+                let bytes = try await image.read(login,limit:1_000_000)
+                guard try await entry.read(login,limit:1_000_000) == bytes else { continue }
+                checked += 1
+                for copy in personal where copy.size == entry.size && copy.name.hasSuffix("-" + entry.displayName) {
+                    if try await copy.read(login,limit:1_000_000) == bytes { matched += 1; break }
+                }
+            }
+        }
+        print("Local image copies · \(checked) team copies identical to Matrix originals, \(matched) also identical in personal files")
     }
 
     @MainActor static func checkSelfRoom(_ api: APIClient, _ s: AccountSession) async throws {

@@ -118,14 +118,33 @@ func checkFiles() throws {
     let account = AccountSession(matrix:server,controller:server,accessToken:"token",userID:"@me:s")
     let login = LoginSession(account:account,cookie:"session=test")
     let teamRequest = try items[1].request(login)
-    precondition(teamRequest.url?.path.hasSuffix("/dashboard/api/agentteams/teams/blue/files/download") == true)
+    precondition(teamRequest.url?.path.hasSuffix("/dashboard/api/agentteams/collaboration-files") == true)
+    let query = URLComponents(url:teamRequest.url!,resolvingAgainstBaseURL:false)!.queryItems!
+    precondition(query.contains(URLQueryItem(name:"team",value:"blue")) && query.contains(URLQueryItem(name:"key",value:"shared/b.md")))
     precondition(teamRequest.value(forHTTPHeaderField:"Cookie") == login.cookie && teamRequest.value(forHTTPHeaderField:"Authorization") == nil)
     let directRequest = try docs[0].request(login)
     precondition(directRequest.value(forHTTPHeaderField:"Authorization") == "Bearer token" && directRequest.value(forHTTPHeaderField:"Cookie") == nil)
     precondition((try? WorkFile(source:team,path:"../other",size:10).request(login)) == nil)
     precondition((try? WorkFile(source:.personal("other"),path:"../other",size:10).request(login)) == nil)
-    let copy = try docs[0].copyTarget(owner:"me",team:"blue",prefix:"abc123")
-    precondition(copy.name == "abc123-示例.json" && copy.id == "team/blue/abc123-示例.json")
+    let copy = try docs[0].copyTarget(owner:"me",team:"",prefix:"abc123")
+    precondition(copy.name == "abc123-示例.json" && copy.id == "personal/me/abc123-示例.json")
+    let photo = WorkFile(source:.media("mxc://s/r"),path:"截图.png",size:12)
+    let ticket = UUID().uuidString
+    let personalCopy = try photo.copyTarget(owner:"me",team:"",prefix:ticket)
+    precondition(personalCopy.path == "聊天附件/\(ticket)-截图.png" && personalCopy.displayName == "截图.png")
+    let taskCopy = try outputs[0].copyTarget(owner:"me",team:"blue",prefix:ticket)
+    precondition(taskCopy.path == "任务文件/r.md")
+    let key = "任务文件/\(ticket)-r.md"
+    let saved = try taskCopy.confirmCopy(["key":.string(key)],count:13)
+    precondition(saved.path == key && saved.displayName == "r.md")
+    for wrong in ["任务文件/../r.md","聊天附件/\(ticket)-r.md","任务文件/","任务文件/x-r.md","任务文件/\(ticket)-other.md"] {
+        precondition((try? taskCopy.confirmCopy(["key":.string(wrong)],count:13)) == nil)
+    }
+    for invalid:Object in [[:],["path":.string("files/other"),"size":.number(12)],
+        ["path":.string("files/" + personalCopy.path),"size":.number(7)]] {
+        precondition((try? personalCopy.confirmCopy(invalid,count:12)) == nil)
+    }
+    print("PASS · shared workspace access, saved file directories, generated keys and receipt validation")
     precondition(WorkFile(source:personal,path:"a/b.pdf",size:10).origin.contains("a/b.pdf"))
     precondition(WorkFile(source:personal,path:"big",size:40_000_000).tooLargeToPreview)
     print("PASS · scoped file requests, session separation, copy names and preview limits")

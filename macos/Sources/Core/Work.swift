@@ -75,6 +75,19 @@ struct WorkFile: Identifiable {
     var directory = false
     var imageMessage = false
     var name: String { String(path.split(separator:"/").last ?? "") }
+    var parentDirectory:String { String(path.dropLast(name.count)) }
+    var displayName:String {
+        guard ["聊天附件/","任务文件/"].contains(parentDirectory),
+              name.count > 37,name.dropFirst(36).first == "-",UUID(uuidString:String(name.prefix(36))) != nil else { return name }
+        return String(name.dropFirst(37))
+    }
+    var copyDirectory:String {
+        switch source {
+        case .task: return "任务文件/"
+        case .media: return "聊天附件/"
+        default: return ["聊天附件/","任务文件/"].contains(parentDirectory) ? parentDirectory : ""
+        }
+    }
     var id: String {
         switch source {
         case .task(let t,let o): return t.id + "/" + o.text("artifactId") + "/" + o.text("version") + "/" + path
@@ -106,9 +119,27 @@ struct WorkFile: Identifiable {
     var tooLargeToPreview: Bool { size > Self.previewLimit }
 
     func copyTarget(owner:String,team:String,prefix:String) throws -> WorkFile {
-        let safe = name.replacingOccurrences(of:"[<>:\"/\\\\|?*\\r\\n]",with:"_",options:.regularExpression)
-        guard !safe.isEmpty,!owner.isEmpty else { throw APIError.invalidResponse }
-        return WorkFile(source:team.isEmpty ? .personal(owner) : .team(team),path:prefix + "-" + safe,size:size)
+        let safe = displayName.replacingOccurrences(of:"[<>:\"/\\\\|?*\\x00-\\x1f\\x7f]",with:"_",options:.regularExpression)
+        guard Self.safePath(safe)?.count == 1,!owner.isEmpty else { throw APIError.invalidResponse }
+        // Collaboration-file copies receive their unique name from Dashboard.
+        let filename = team.isEmpty || copyDirectory.isEmpty ? prefix + "-" + safe : safe
+        return WorkFile(source:team.isEmpty ? .personal(owner) : .team(team),path:copyDirectory + filename,size:size)
+    }
+
+    func confirmCopy(_ result:Object,count:Int) throws -> WorkFile {
+        switch source {
+        case .personal:
+            guard result.text("path") == "files/" + path,result["size"] == .number(Double(count)) else { throw APIError.invalidResponse }
+            return WorkFile(source:source,path:path,size:count)
+        case .team:
+            let key = result.text("key")
+            let saved = WorkFile(source:source,path:key,size:count)
+            guard Self.safePath(key) != nil,saved.parentDirectory == parentDirectory,
+                  parentDirectory.isEmpty ? saved.name == name : saved.name != name && saved.displayName == name
+            else { throw APIError.invalidResponse }
+            return saved
+        default: throw APIError.invalidResponse
+        }
     }
 
     func request(_ login: LoginSession) throws -> URLRequest {
@@ -131,8 +162,7 @@ struct WorkFile: Identifiable {
             url = s.controller.url(["api","v1","humans",owner,"files"] + parts)
         case .team(let team):
             guard Self.safePath(path) != nil,Self.safePath(team)?.count == 1 else { throw APIError.invalidResponse }
-            url = s.controller.url(["dashboard","api","agentteams","teams",team,"files","download",""],
-                                   query:["key":"teams/\(team)/" + path])
+            url = s.controller.url(Dashboard.sharedFiles,query:["team":team,"key":path])
             cookie = login.cookie
         case .media(let raw):
             guard let parts = Portrait.media(raw) else { throw APIError.invalidResponse }
@@ -184,29 +214,51 @@ extension APIClient {
 }
 
 extension Dashboard {
-    static func teamFiles(_ login: LoginSession,team: String,action: String = "",query: [String:String],
-                          data: Data? = nil,type: String = "application/json") async throws -> Data {
-        let path = ["dashboard","api","agentteams","teams",team,"files"] + (action.isEmpty ? [] : [action]) + [""]
-        let url = login.account.controller.url(path,query:query)
-        return try await fetch(url,token:login.cookie == nil ? login.account.accessToken : nil,cookie:login.cookie,
-                               method:data == nil ? "GET" : "POST",body:data,type:type).0
-    }
+    static let sharedFiles = ["dashboard","api","agentteams","collaboration-files",""]
 
-    static func folder(_ login: LoginSession,team: String,prefix: String) async throws -> [WorkFile] {
-        guard prefix.isEmpty || (prefix.hasSuffix("/") && WorkFile.safePath(String(prefix.dropLast())) != nil) else {
-            throw APIError.invalidResponse
-        }
-        let data = try await teamFiles(login,team:team,query:["prefix":prefix])
+    static func folder(_ login:LoginSession,team:String,prefix:String,title:String = "") async throws -> [WorkFile] {
+        let root = title.isEmpty ? team : title
+        guard WorkFile.safePath(team)?.count == 1,WorkFile.safePath(root)?.count == 1,
+              prefix.isEmpty || (prefix.hasSuffix("/") && WorkFile.safePath(String(prefix.dropLast())) != nil)
+        else { throw APIError.invalidResponse }
+        let s = login.account
+        let url = s.controller.url(sharedFiles,query:["team":team,"prefix":prefix])
+        let data = try await fetch(url,token:login.cookie == nil ? s.accessToken : nil,cookie:login.cookie).0
         let doc = try JSONDecoder().decode(Object.self,from:data)
-        let root = "teams/\(team)/"
-        guard doc.text("root") == root else { throw APIError.invalidResponse }
+        guard doc.text("root") == "teams/\(root)/shared/",case .array = doc["objects"] else { throw APIError.invalidResponse }
         return doc.rows("objects").compactMap { entry in
-            guard entry.text("key").hasPrefix(root + prefix) else { return nil }
-            let path = String(entry.text("key").dropFirst(root.count))
+            let path = entry.text("key")
             let directory = entry["isPrefix"] == .bool(true)
-            guard path != prefix,directory == path.hasSuffix("/"),
-                  WorkFile.safePath(directory ? String(path.dropLast()) : path) != nil else { return nil }
-            return WorkFile(source:.team(team),path:path,size:entry["size"]?.bytes ?? 0,date:entry.text("lastModified"),directory:directory)
+            let size = entry["size"]?.bytes ?? 0
+            guard path.hasPrefix(prefix),directory == path.hasSuffix("/"),
+                  WorkFile.safePath(String(path.dropFirst(prefix.count).dropLast(directory ? 1 : 0)))?.count == 1,
+                  !(size == 0 && [".keep",".agentteams-keep"].contains(String(path.dropFirst(prefix.count)))) else { return nil }
+            return WorkFile(source:.team(team),path:path,size:size,date:entry.text("lastModified"),directory:directory)
         }
+    }
+}
+
+extension WorkFile {
+    func uploadCopy(_ bytes:Data,login:LoginSession,progress:Progress) async throws -> WorkFile {
+        let s = login.account
+        let response:Data
+        switch source {
+        case .personal:
+            guard let url = try request(login).url else { throw APIError.invalidResponse }
+            response = try await Dashboard.fetch(url,token:s.accessToken,method:"PUT",body:bytes,
+                                                 type:"application/octet-stream",progress:progress).0
+        case .team(let team):
+            guard Self.safePath(team)?.count == 1,Self.safePath(path) != nil else { throw APIError.invalidResponse }
+            let url = s.controller.url(Dashboard.sharedFiles,query:["team":team,"prefix":parentDirectory])
+            let boundary = UUID().uuidString
+            var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(name)\"\r\nContent-Type: application/octet-stream\r\n\r\n".utf8)
+            body.append(bytes)
+            body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+            progress.totalUnitCount = Int64(body.count)
+            response = try await Dashboard.fetch(url,token:login.cookie == nil ? s.accessToken : nil,cookie:login.cookie,
+                method:"POST",body:body,type:"multipart/form-data; boundary=" + boundary,progress:progress).0
+        default: throw APIError.invalidResponse
+        }
+        return try confirmCopy(JSONDecoder().decode(Object.self,from:response),count:bytes.count)
     }
 }

@@ -182,6 +182,17 @@ struct QueuedDraft: Identifiable {
         work.select(item)
         section = .work
     }
+    var copyTeams:[String] {
+        guard let name = profile?.name,!name.isEmpty else { return [] }
+        return teams.compactMap { team in
+            let member = team["humanMembers"]?.strings.contains(name) == true || team.rows("humanMembers").contains {
+                let id = $0["matrixUserId"]?.string ?? $0.text("matrixUserID")
+                return $0.text("name") == name && (id.isEmpty || id == user)
+            }
+            return member || team.administered(by:user,account:name) ? team["name"]?.string : nil
+        }
+    }
+
     func showCopy(_ file: WorkFile) {
         let scope: String
         switch file.source {
@@ -192,7 +203,7 @@ struct QueuedDraft: Identifiable {
         remember()
         preview = nil
         work.files.switchTeam(scope)
-        work.files.enter("")
+        work.files.enter(file.parentDirectory)
         work.files.selected = file.id
         work.files.refresh = UUID()
         work.page = .files

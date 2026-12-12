@@ -603,7 +603,7 @@ struct Composer: View {
                 Library(store:store,outputs:false) { file in
                     selecting = false
                     Task { await readAttachment { login in
-                        Attachment(name:file.name,bytes:try await file.read(login))
+                        Attachment(name:file.displayName,bytes:try await file.read(login))
                     } }
                 }
             }.frame(width:620,height:460)

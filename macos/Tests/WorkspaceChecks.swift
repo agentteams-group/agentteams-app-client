@@ -259,9 +259,13 @@ private final class StubMatrix: URLProtocol {
     precondition(store.selected == nil && store.drafts.isEmpty)
     print("PASS · expired session isolates identity, deployment and removed rooms")
     store.profile = try JSONDecoder().decode(Profile.self,from:Data(#"{"name":"me","permissionLevel":1}"#.utf8))
-    store.teams = [["name":.string("blue")]]
-    store.showCopy(WorkFile(source:.team("blue"),path:"report.md",size:2))
-    precondition(store.section == .work && store.work.page == .files && store.work.files.selected == "team/blue/report.md")
+    store.teams = [["name":.string("blue"),"humanMembers":.array([.string("me")])],
+                   ["name":.string("red"),"humanMembers":.array([.object(["name":.string("me")])])],
+                   ["name":.string("foreign"),"admin":.object(["name":.string("me"),"matrixUserId":.string("@me:foreign")])]]
+    precondition(store.copyTeams == ["blue","red"])
+    store.showCopy(WorkFile(source:.team("blue"),path:"任务文件/report.md",size:2))
+    precondition(store.section == .work && store.work.page == .files && store.work.files.selected == "team/blue/任务文件/report.md")
+    precondition(store.work.files.prefix == "任务文件/")
     store.showCopy(WorkFile(source:.team("unavailable"),path:"report.md",size:2))
     precondition(store.work.files.team == "blue")
     print("PASS · navigate to saved file, reject inaccessible team")

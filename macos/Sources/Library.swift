@@ -13,7 +13,7 @@ struct FileRow: View {
                 Image(systemName:file.icon).frame(width:31,height:32)
                     .background(Color.canvas,in:RoundedRectangle(cornerRadius:7))
                 VStack(alignment:.leading,spacing:3) {
-                    Text(file.name).lineLimit(1).truncationMode(.middle)
+                    Text(file.displayName).lineLimit(1).truncationMode(.middle)
                     if !file.directory { Text(file.detail).font(.caption).foregroundStyle(.secondary) }
                 }
                 Spacer()
@@ -250,7 +250,8 @@ private struct FileBrowser: View {
                     let children: [WorkFile]
                     if let cached = pages[folder] { children = cached }
                     else {
-                        children = try await Dashboard.folder(login,team:team,prefix:folder)
+                        let title = store.teams.first { $0.text("name") == team }?.text("teamName") ?? ""
+                        children = try await Dashboard.folder(login,team:team,prefix:folder,title:title)
                         guard !Task.isCancelled,request == key,login.account.id == store.session?.id else { return }
                         pages[folder] = children
                     }
@@ -278,11 +279,17 @@ struct FilePreview: View {
     @State private var data: Data?
     @State private var failure: String?
     @State private var source = false
-    @State private var saving = false
+    @State private var upload:Progress?
+    var saving:Bool { upload != nil }
+    var destinations:[String] {
+        guard store.signed?.cookie != nil else { return [] }
+        if file.copyDirectory.isEmpty { return store.profile?.isControllerAdmin == true ? store.teams.map { $0.text("name") } : [] }
+        return store.copyTeams
+    }
     @State private var destination = ""
     @State private var saved: String?
     @State private var copy: WorkFile?
-    @State private var copyID = String(UUID().uuidString.prefix(8))
+    @State private var copyID = UUID().uuidString
     @State private var retryPreview = false
     @State private var local: URL?
     @State private var loading = true
@@ -290,7 +297,7 @@ struct FilePreview: View {
         VStack(alignment:.leading,spacing:14) {
             HStack {
                 VStack(alignment:.leading) {
-                    Text(file.name).fontWeight(.medium).lineLimit(1)
+                    Text(file.displayName).fontWeight(.medium).lineLimit(1)
                     Text(file.detail + " · " + file.origin).font(.caption).foregroundStyle(.secondary)
                         .lineLimit(1).truncationMode(.middle).help(file.origin)
                 }
@@ -301,9 +308,10 @@ struct FilePreview: View {
             Divider()
             if let data { content(data) }
             else if !loading { ContentUnavailableView("无法预览",systemImage:"doc.questionmark") }
-            if loading || saving {
-                ProgressView(saving ? "正在保存到 " + (destination.isEmpty ? "个人文件" : destination) : "正在读取文件…").controlSize(.small)
-            }
+            if let upload {
+                ProgressView(upload).progressViewStyle(.linear)
+                Text("正在保存到 " + (destination.isEmpty ? "个人文件" : destination) + " / " + file.copyDirectory).font(.caption)
+            } else if loading { ProgressView("正在读取文件…").controlSize(.small) }
             if let failure {
                 Text(failure).foregroundStyle(.orange).lineLimit(3)
                 if retryPreview { Button("重试预览") { Task { await load() } }.disabled(loading) }
@@ -319,10 +327,9 @@ struct FilePreview: View {
                 HStack {
                     Picker("保存到",selection:$destination) {
                         Text("个人文件").tag("")
-                        if store.profile?.isControllerAdmin == true {
-                            ForEach(store.teams.map { $0.text("name") },id:\.self) { Text($0) }
-                        }
+                        ForEach(destinations,id:\.self) { Text($0) }
                     }.frame(maxWidth:240).disabled(saving)
+                    if !file.copyDirectory.isEmpty { Text(file.copyDirectory).font(.caption).foregroundStyle(.secondary) }
                     Spacer()
                     Button("保存副本") { Task { await save(data) } }.buttonStyle(Primary()).disabled(saving || loading)
                 }
@@ -387,7 +394,7 @@ struct FilePreview: View {
         loading = true
         defer { loading = false }
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = file.name
+        panel.nameFieldStringValue = file.displayName
         guard await panel.begin() == .OK,let url = panel.url else { return }
         do {
             guard login.account.id == store.session?.id else { return }
@@ -406,31 +413,21 @@ struct FilePreview: View {
     }
     func save(_ bytes: Data) async {
         guard let login = store.signed,let owner = store.profile?.name else { return }
-        guard !saving,destination.isEmpty || (store.profile?.isControllerAdmin == true &&
-            store.teams.contains { $0.text("name") == destination }) else { return }
-        saving = true; failure = nil; saved = nil; copy = nil
-        defer { saving = false }
+        guard !saving,destination.isEmpty || destinations.contains(destination) else {
+            failure = "当前团队不可写，请重新选择保存位置。"; return
+        }
+        let progress = Progress(totalUnitCount:Int64(bytes.count))
+        upload = progress; failure = nil; saved = nil; copy = nil
+        defer { upload = nil }
         do {
             let target = try file.copyTarget(owner:owner,team:destination,prefix:copyID)
-            let name = target.name
-            if destination.isEmpty {
-                let url = login.account.controller.url(["api","v1","humans",owner,"files",name])
-                _ = try await Dashboard.fetch(url,token:login.account.accessToken,method:"PUT",body:bytes,type:"application/octet-stream")
-            } else {
-                let boundary = UUID().uuidString
-                let safe = name.replacingOccurrences(of:"[\"\\r\\n]",with:"_",options:.regularExpression)
-                var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(safe)\"\r\nContent-Type: application/octet-stream\r\n\r\n".utf8)
-                body.append(bytes)
-                body.append(Data("\r\n--\(boundary)--\r\n".utf8))
-                let response = try await Dashboard.teamFiles(login,team:destination,action:"upload",query:[:],data:body,type:"multipart/form-data; boundary=" + boundary)
-                let result = try JSONDecoder().decode(Object.self,from:response)
-                guard result["success"] == .bool(true),result.text("key") == "teams/\(destination)/" + name else { throw APIError.invalidResponse }
-            }
+            let result = try await target.uploadCopy(bytes,login:login,progress:progress)
             guard login.account.id == store.session?.id else { return }
-            copy = target
-            copyID = String(UUID().uuidString.prefix(8))
-            saved = "已保存至 " + (destination.isEmpty ? "个人文件" : destination) + " / " + name
-        } catch { failure = error.localizedDescription }
+            copy = result
+            copyID = UUID().uuidString
+            saved = "已保存至 " + (destination.isEmpty ? "个人文件" : destination) + " / " + result.parentDirectory + result.displayName
+        } catch APIError.http(403,_) { failure = "当前账号没有此目录的写入权限。" }
+        catch { failure = error.localizedDescription }
     }
 }
 
