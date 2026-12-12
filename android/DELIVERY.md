@@ -44,7 +44,7 @@
 | F38 | 跨入口跳转 | 仅能跳房间 | 已验收 · 聊天卡、任务、节点、事件与产物能互通。#185 来源跨 433 条原始记录直接高亮，原筛选、节点和滚动位置可恢复 |
 | F39 | 全局产物 | 缺全局产物 | 已验收 · 两团队独立任务分组，按最近活动或名称排序，点击面包屑返回。#1853 实测 result.md 和 36 份子产物，文档、代码和数据可筛选，同名文件按目录区分，预览返回保持选中。单文件无时间字段，保留服务端顺序或按文件名排序 |
 | F40 | 我的文件导航 | 缺个人和团队浏览 | 已验收 · 个人与团队按文件名和路径搜索，列表、目录树、网格、预览和下载已实测。切换到另一团队后回到 dev-team 原目录，搜索结果返回保留。大目录继续加载见下文 |
-| F41 | 预览格式 | 缺文件格式预览 | 待验证 · 真实 HTML 切换预览和源码，Markdown、图片、本地 PDF 和 PPTX 翻页通过，旧 PPT 仍需样本验证 |
+| F41 | 预览格式 | 缺文件格式预览 | 待验证 · HTML、Markdown 表格预览和源码切换、图片、本地 PDF 和 PPTX 翻页通过。旧格式 .ppt 待样本验证 |
 | F42 | 文件预览状态 | 缺预览状态 | 待验证 · 系统下载 qa.md 哈希核对通过，超限原件直下载和拒绝访问已测契约，真实大文件待验 |
 | F43 | 保存到文件区 | 缺保存到文件区 | 待验证 · 个人和 dev-team 保存后按返回路径重新打开，导出比对 SHA-256 相同。普通成员与 iOS 查看同一 PNG，macOS 验收记录确认预览个人区 PNG。Android 回看 iOS 保存的 Markdown，待同一文件三端联调 |
 | F44 | 文件选入会话 | 缺工作区选取 | 已验收 · 从个人文件选择后携带配文实发，收到 FILE_OK |
@@ -201,3 +201,9 @@
 - 真实 GET /_matrix/client/v3/rooms/{room}/messages 返回 Leader 发出的 testing.md 与 analysis.md，rel_type 均为 com.agentteams.attachment，父事件相同。progress-assistant 是修改前，delivery-after 至 delivery-analysis-node 是 report-compact 实测，点击文件打开，菜单进入对应 exec-6f14169d 和 exec-f274e95c，返回原消息。delivery-final 是 owner-avatars 冷启动后的同一报告。这里是普通验收报告及文件，不能替代结构化 review.report 的验收。
 - GET /api/v1/teams 返回 workerMembers 和 leaderName，GET /api/v1/tasks 的节点 assigned_to 实际为短名。只有任务 team_id 与团队 name 精确匹配且成员类型明确，才会为短名查找头像。完整 Matrix ID 沿用原匹配，不按短名跨域回退。delivery-avatars 和 owner-avatars-list 对比相同任务列表，测试、开发、审查及 Leader 头像均可见。
 - owner-avatars 通过 Gradle 构建、83 项 JVM 和 13 项设备测试。lintDebug 为 0 错误、3 警告。检查报告预览时发现 Markdown 表格仍显示竖线，需继续对照 Dashboard 的 remark-gfm 渲染。
+
+## F41、F49 真实报告中的表格
+
+- 对照 Dashboard src/components/dashboard/sections/chat/attachment-preview.tsx 和 markdown-message.tsx 的 remark-gfm，新增与 Markwon core 同版本的 ext-tables。保留正文和表格顺序，遇到单行超过八个竖线的宽表不启用网格。表格绘制使用替换字符，提供含原始单元格的读屏描述，切换为纯文本时清除。
+- main-dev 的 testing.md 与 analysis.md 原先在 delivery-test、delivery-analysis 中显示为连在一起的文字。table-testing、table-source、table-analysis、table-night、table-dark-analysis、table-dark-testing 对照修正后的浅色、源码与深色模式。owner-avatars-dark 为相同任务负责人在深色列表的表现，检查后恢复系统浅色。
+- markdown-files 在线 Gradle 构建成功。83 项 JVM、14 项设备测试通过，设备测试新增两行表格、读屏文本更新和宽表退化。lintDebug 0 错误、9 警告，含 6 项联网检查产生的依赖更新提示、Debug 明文连接、allowBackup 与 createBitmap 建议，未抑制警告。

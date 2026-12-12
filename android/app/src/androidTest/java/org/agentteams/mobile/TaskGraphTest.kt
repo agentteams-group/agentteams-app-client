@@ -43,6 +43,21 @@ class TaskGraphTest {
         compose.onNodeWithText("180 B").assertExists()
     }
 
+    @Test fun reportTablePreservesAccessibleTextAndHandlesWideInput() {
+        val report = "| 项目 | 值 |\n|---|---|\n| 结论 | 通过 |"
+        val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+        val parsed = markdownRenderer(context, true).toMarkdown(report)
+        check(parsed.getSpans(0, parsed.length, io.noties.markwon.ext.tables.TableRowSpan::class.java).size == 2)
+        check(hasTable(report))
+        check(!hasTable("| 虚拟文件路径 |"))
+        check(!hasTable("|---".repeat(50) + "|"))
+        val body = mutableStateOf(report)
+        compose.setContent { AppTheme { MarkdownText(body.value) } }
+        compose.onNodeWithContentDescription(report).assertExists()
+        compose.runOnIdle { body.value = "无表格的更新" }
+        compose.onNodeWithContentDescription(report).assertDoesNotExist()
+    }
+
     @Test fun zoomAndNodeSelectionExposeSelectedState() {
         val main = BoardTask("main", "main", "", "dev", "主任务", "", "active", "leader", null, null)
         val step = main.copy(id = "step", taskId = "step", title = "检查交付物", parentTaskId = "main")

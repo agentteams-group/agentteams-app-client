@@ -625,7 +625,7 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
                 if (message.blocks.isNotEmpty()) RunContent(message, state, model, link, linkedTask != null, review)
                 else if (message.body.isNotBlank()) Box(Modifier.widthIn(max = 310.dp).background(bg, shape)
                     .combinedClickable(onLongClick = { menu = true }, onClick = { menu = true }).padding(horizontal = 9.dp, vertical = 6.dp)) {
-                    if (message.body.contains(markdownToken)) MarkdownText(message.body, onMessage = { menu = true })
+                    if (message.body.contains(markdownToken) || hasTable(message.body)) MarkdownText(message.body, onMessage = { menu = true })
                     else Text(message.body)
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -873,17 +873,37 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
     }
 }
 
+private val dividerCell = Regex(":?-+:?")
+
+internal fun hasTable(body: String): Boolean {
+    if ('|' !in body || '-' !in body) return false
+    var table = false
+    for (line in body.lineSequence()) {
+        if ('|' !in line) continue
+        // Markwon divides the available width equally. Preserve source for overly wide rows.
+        if (line.count { it == '|' } > 8) return false
+        if (!table && line.trim().trim('|').split('|').all { dividerCell.matches(it.trim()) }) table = true
+    }
+    return table
+}
+
+internal fun markdownRenderer(context: android.content.Context, tables: Boolean): Markwon =
+    Markwon.builder(context).usePlugin(object : io.noties.markwon.AbstractMarkwonPlugin() {
+        override fun configureTheme(builder: io.noties.markwon.core.MarkwonTheme.Builder) {
+            builder.headingTextSizeMultipliers(floatArrayOf(1.2f, 1.15f, 1.1f, 1f, 1f, 1f))
+        }
+    }).apply {
+        if (tables) usePlugin(io.noties.markwon.ext.tables.TablePlugin.create(context))
+    }.build()
+
 @Composable fun MarkdownText(body: String, modifier: Modifier = Modifier, onMessage: (() -> Unit)? = null) {
     val context = LocalContext.current
-    val markwon = remember(context) {
-        Markwon.builder(context).usePlugin(object : io.noties.markwon.AbstractMarkwonPlugin() {
-            override fun configureTheme(builder: io.noties.markwon.core.MarkwonTheme.Builder) {
-                builder.headingTextSizeMultipliers(floatArrayOf(1.2f, 1.15f, 1.1f, 1f, 1f, 1f))
-            }
-        }).build()
-    }
+    val tables = remember(body) { hasTable(body) }
+    val markwon = remember(context, tables) { markdownRenderer(context, tables) }
     val color = MaterialTheme.colorScheme.onSurface.toArgb()
-    AndroidView(modifier = modifier, factory = { TextView(it).apply {
+    // TableRowSpan draws over non-breaking spaces, so expose the original cells to screen readers.
+    val layout = if (tables) modifier.fillMaxWidth().semantics { contentDescription = body } else modifier
+    AndroidView(modifier = layout, factory = { TextView(it).apply {
         textSize = 12f; includeFontPadding = false
     } }, update = { view ->
         view.setTextColor(color)
