@@ -17,6 +17,11 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.ColorUtils
 import org.agentteams.mobile.core.TaskStage
 import org.agentteams.mobile.core.traceChunks
+import org.agentteams.mobile.core.TraceRow
+import org.agentteams.mobile.core.TaskTraceBundle
+import org.agentteams.mobile.core.json
+import kotlinx.serialization.json.jsonObject
+import java.time.format.DateTimeFormatter
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -53,6 +58,24 @@ class TaskGraphTest {
         compose.onNodeWithText("任务甲").assertDoesNotExist()
         compose.runOnIdle { state = state.copy(taskIndexComplete = true) }
         compose.onNodeWithText("任务甲").assertIsDisplayed()
+    }
+
+    @Test fun traceHeaderIdentifiesFailedTurnAndRevealsErrorAtBottom() {
+        val info = json.parseToJsonElement("""{"id":"711d12dc0000","name":"worker.turn"}""").jsonObject
+        val failed = json.parseToJsonElement("""{"id":"read","name":"read_file","level":"ERROR","statusMessage":"找不到文件"}""").jsonObject
+        val row = TraceRow(TaskTraceBundle.Trace(trace = info, observations = listOf(failed)))
+        compose.setContent {
+            AppTheme {
+                Column(Modifier.height(150.dp).verticalScroll(rememberScrollState())) {
+                    androidx.compose.foundation.layout.Spacer(Modifier.height(130.dp))
+                    TraceRowView(row, DateTimeFormatter.ISO_INSTANT)
+                }
+            }
+        }
+        val header = compose.onNode(hasText("1 项错误 · 711d12dc", substring = true) and hasStateDescription("已收起"))
+        header.performScrollTo().performClick()
+        compose.onNodeWithText("read_file").performScrollTo().performClick()
+        compose.onNodeWithText("找不到文件", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test fun traceOutputCanReachTextAfter32kAndReturn() {

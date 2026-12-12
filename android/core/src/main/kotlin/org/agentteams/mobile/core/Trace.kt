@@ -1,6 +1,38 @@
 package org.agentteams.mobile.core
 
 import kotlinx.serialization.json.*
+import java.time.Instant
+
+private fun JsonObject.traceTime(key: String): Long? =
+    text(key)?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+
+class TraceStep(val data: JsonObject) {
+    val start = data.traceTime("startTime")
+    val end = data.traceTime("endTime")?.takeIf { start != null && it >= start }
+    val elapsed = if (start != null && end != null) end - start else null
+    val failure = data.traceFailure()
+}
+
+class TraceRow(entry: TaskTraceBundle.Trace) {
+    val trace = entry.trace
+    val name = trace.text("name")?.takeIf { it.isNotBlank() } ?: entry.task_id ?: "执行链路"
+    val steps: List<TraceStep>
+    init {
+        val seen = mutableSetOf<String>()
+        steps = entry.observations.filter { span ->
+            val id = span.text("id")
+            id.isNullOrBlank() || seen.add(id)
+        }.map(::TraceStep).sortedBy { it.start ?: Long.MAX_VALUE }
+    }
+    val errors = steps.count { it.failure != null && it.failure != "已取消" }
+    val start = listOfNotNull(trace.traceTime("timestamp"), steps.firstOrNull()?.start).minOrNull()
+    private val last = steps.mapNotNull { it.end ?: it.start }.maxOrNull()
+    private val range = if (start == null || last == null) null else last - start
+    val duration = range?.takeIf { steps.all { it.end != null } }
+    val axis = (range ?: 0L).coerceAtLeast(1L)
+}
+
+fun TaskTraceBundle.timeline() = traces.map(::TraceRow).sortedBy { it.start ?: Long.MAX_VALUE }
 
 fun JsonObject.traceField(key: String): String? {
     val metadata = obj("metadata") ?: return null
@@ -8,6 +40,18 @@ fun JsonObject.traceField(key: String): String? {
     val direct = metadata.value()
     val nested = metadata.obj("attributes")?.value()
     return if (direct != null && nested != null && direct != nested) null else direct ?: nested
+}
+
+fun JsonObject.traceOutputText(): String? {
+    val parts = when (text("type")) {
+        "TOOL" -> (obj("output")?.get("content") as? JsonArray).orEmpty()
+        "GENERATION" -> (get("output") as? JsonArray).orEmpty().flatMap { message ->
+            ((message as? JsonObject)?.get("parts") as? JsonArray).orEmpty()
+        }
+        else -> return null
+    }
+    return parts.filterIsInstance<JsonObject>().filter { it.text("type") == "text" }
+        .mapNotNull { it.text("text") ?: it.text("content") }.joinToString("\n").takeIf { it.isNotBlank() }
 }
 
 fun JsonObject.traceFailure(): String? {

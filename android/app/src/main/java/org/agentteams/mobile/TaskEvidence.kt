@@ -10,8 +10,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
@@ -184,30 +188,18 @@ import java.time.format.DateTimeFormatter
     data?.let { bundle ->
         if (bundle.traces.isEmpty()) Text("暂无已采集的执行链路")
         else {
-            val summary = remember(bundle) {
-                val spans = bundle.traces.flatMap { it.observations }
+            val rows = remember(bundle) { bundle.timeline() }
+            val summary = remember(rows) {
+                val spans = rows.flatMap { row -> row.steps.map { it.data } }
                 val models = spans.filter { it.text("type") == "GENERATION" }
                 val tools = spans.count { it.text("type") == "TOOL" || it.traceField("gen_ai.operation.name") == "execute_tool" }
                 "${bundle.traces.size} 条 Trace · ${models.size} 次模型 · $tools 次工具" to traceTokens(models)
             }
             Text(summary.first)
             Text(summary.second, style = MaterialTheme.typography.bodySmall)
-            bundle.traces.forEach { trace ->
-                key(trace.trace.text("id") ?: trace.trace) {
-                    var expanded by remember { mutableStateOf(false) }
-                    TextButton(onClick = { expanded = !expanded }) {
-                        Text((if (expanded) "▾ " else "▸ ") + (trace.trace.text("name") ?: trace.task_id ?: "执行链路"))
-                    }
-                    if (expanded) {
-                        val observations = remember(trace) { trace.observations.sortedBy { time(it.text("startTime")) } }
-                        if (observations.isEmpty()) Text("未采集到执行步骤")
-                        val start = observations.minOfOrNull { time(it.text("startTime")) } ?: 0
-                        val end = observations.maxOfOrNull { maxOf(time(it.text("startTime")), time(it.text("endTime"))) } ?: start
-                        observations.forEach { observation ->
-                            key(observation.text("id") ?: observation) { TraceSpan(observation, start, maxOf(1, end - start)) }
-                        }
-                    }
-                }
+            val clock = remember { DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").withZone(ZoneId.systemDefault()) }
+            rows.forEachIndexed { index, row ->
+                key(row.trace.text("id") ?: index) { TraceRowView(row, clock) }
             }
         }
         if (!bundle.retrieval_complete) Text("查询未完成，当前只展示部分链路")
@@ -222,43 +214,87 @@ import java.time.format.DateTimeFormatter
     TextButton(onClick = { generation++ }, enabled = !loading) { Text(if (error == null) "刷新 Trace" else "重试") }
 }
 
-@Composable private fun TraceSpan(span: JsonObject, start: Long, duration: Long) {
+@Composable internal fun TraceRowView(row: TraceRow, clock: DateTimeFormatter) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val id = row.trace.text("id")
+    val info = listOfNotNull(row.start?.let { clock.format(Instant.ofEpochMilli(it)) },
+        "${row.steps.size} 步", row.duration?.let { if (it < 1000) "$it ms" else "%.1f 秒".format(it / 1000.0) },
+        row.errors.takeIf { it > 0 }?.let { "$it 项错误" }, id?.take(8)).joinToString(" · ")
+    Column(Modifier.fillMaxWidth().semantics { stateDescription = if (expanded) "已展开" else "已收起" }
+        .clickable(role = Role.Button) { expanded = !expanded }
+        .heightIn(min = 48.dp).padding(vertical = 5.dp), verticalArrangement = Arrangement.Center) {
+        Text((if (expanded) "▾ " else "▸ ") + row.name, style = MaterialTheme.typography.labelLarge)
+        Text(info, style = MaterialTheme.typography.bodySmall, color = if (row.errors > 0)
+            MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    if (expanded) {
+        if (id != null) SelectionContainer { Text("Trace ID · $id", style = MaterialTheme.typography.bodySmall) }
+        if (row.steps.isEmpty()) Text("未采集到执行步骤")
+        row.steps.forEachIndexed { index, step ->
+            key(step.data.text("id") ?: index) { TraceSpan(step, row.start, row.axis) }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable private fun TraceSpan(step: TraceStep, start: Long?, duration: Long) {
     var expanded by remember { mutableStateOf(false) }
+    val span = step.data
     val type = span.text("type") ?: "SPAN"
-    val failure = span.traceFailure()
+    val failure = step.failure
     val color = when {
         failure != null -> MaterialTheme.colorScheme.error
         type == "GENERATION" -> TaskStage.ACTIVE.color()
         type == "TOOL" -> MaterialTheme.colorScheme.tertiary
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-    val startAt = time(span.text("startTime"))
-    val elapsed = span.text("endTime")?.let { maxOf(0, time(it) - startAt) }
-    val label = listOfNotNull(span.text("model") ?: type, elapsed?.let { "${it} ms" } ?: "未结束",
+    val startAt = step.start
+    val elapsed = step.elapsed
+    val timing = when {
+        elapsed != null -> "$elapsed ms"
+        startAt != null && span.text("endTime") == null -> "未结束"
+        else -> "耗时未上报"
+    }
+    val label = listOfNotNull(span.text("model") ?: type, timing,
         if (type == "GENERATION") traceTokens(listOf(span)) else null, failure).joinToString(" · ")
-    OutlinedCard(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
+    val detail = remember { BringIntoViewRequester() }
+    LaunchedEffect(expanded) {
+        if (expanded) {
+            withFrameNanos { }
+            detail.bringIntoView()
+        }
+    }
+    OutlinedCard(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()
+        .bringIntoViewRequester(detail).semantics { stateDescription = if (expanded) "已展开" else "已收起" }) {
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(span.text("name") ?: type, style = MaterialTheme.typography.labelLarge)
             Text(label, color = color, style = MaterialTheme.typography.bodySmall)
-            Canvas(Modifier.fillMaxWidth().height(5.dp)) {
+            if (start != null && startAt != null) Canvas(Modifier.fillMaxWidth().height(5.dp)) {
                 val left = ((startAt - start).toFloat() / duration).coerceIn(0f, 1f) * size.width
                 val length = ((elapsed ?: 0).toFloat() / duration * size.width).coerceAtLeast(2.dp.toPx())
                 drawLine(color.copy(alpha = .16f), Offset(0f, center.y), Offset(size.width, center.y), size.height)
                 drawLine(color, Offset(left, center.y), Offset(minOf(size.width, left + length), center.y), size.height)
             }
             if (expanded) {
-                span.text("statusMessage")?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                listOf("input" to "输入", "output" to "输出", "metadata" to "元数据").forEach { (field, title) ->
-                    span[field]?.takeUnless { it == JsonNull }?.let { value ->
-                        TraceValue(title, remember(value) { span.text(field) ?: value.toString() })
+                span.text("id")?.let { SelectionContainer { Text("Span ID · $it", style = MaterialTheme.typography.bodySmall) } }
+                val output = remember(span) { span.traceOutputText() }
+                span.text("statusMessage")?.takeIf { it != output }?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                listOf("input" to "输入", "output" to "输出").forEach { (field, title) ->
+                    val value = span[field]
+                    if (value == null || value == JsonNull) Text("$title · 未采集", style = MaterialTheme.typography.bodySmall)
+                    else if (field == "output" && output != null) TraceValue(title, output)
+                    else TraceValue(title, remember(value) { span.text(field) ?: value.toString() })
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (output != null) TraceDetails("查看原始输出") { span["output"].toString() }
+                    span["metadata"]?.takeUnless { it == JsonNull }?.let { value ->
+                        TraceDetails("查看完整元数据") { value.toString() }
                     }
                 }
             }
         }
     }
 }
-
-private fun time(value: String?): Long = value?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() } ?: 0
 
 @Composable internal fun TraceValue(title: String, value: String) {
     Text(title, style = MaterialTheme.typography.labelLarge)

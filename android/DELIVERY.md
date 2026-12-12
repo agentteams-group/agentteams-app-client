@@ -40,7 +40,7 @@
 | F34 | 项目视图 | 缺项目视图和排序 | 待验证 · 可切换项目、排序、搜索和恢复选择。已用两团队的独立任务验证各自协作房间。跨团队同标识有契约与设备测试，本地暂无旧项目数据 |
 | F35 | 任务概要 | 有基础详情，缺节点与完整字段 | 已验收 · #185 成功、5/5、0:28:45，说明、依赖、下一步、交付和节点已验。实测待验收、阻塞、需修订、取消与成功附说明。通用失败分支尚无独立真实样本 |
 | F36 | 依赖拓扑 | 缺依赖图 | 已验收 · 实测适配、双指缩放、平移、图例、节点列表及上下游切换。#1853 汇合节点与五项依赖一一匹配，能打开节点下多个产物 |
-| F37 | 事件和 Trace | 缺时间线与 Trace | 阻塞 · 时间线 29 条及节点跳转已验。修复项目 includeRelated、部分用量、元数据嵌套与长输出。Controller 未配置查询，Collector 存储卷权限错误，尚未得到真实 Trace |
+| F37 | 事件和 Trace | 缺时间线与 Trace | 已验收 · main-dev 时间线、节点及未配置提示通过。隔离 Controller 读取真实 QwenPaw、Collector 和 Langfuse 的 2 轮 40 步，失败与恢复、长输出和刷新通过。main-dev 的采集和查询配置仍有故障 |
 | F38 | 跨入口跳转 | 仅能跳房间 | 已验收 · 聊天卡、任务、节点、事件与产物能互通。#185 来源跨 433 条原始记录直接高亮，原筛选、节点和滚动位置可恢复 |
 | F39 | 全局产物 | 缺全局产物 | 已验收 · 两团队独立任务分组，按最近活动或名称排序，点击面包屑返回。#1853 实测 result.md 和 36 份子产物，文档、代码和数据可筛选，同名文件按目录区分，预览返回保持选中。单文件无时间字段，保留服务端顺序或按文件名排序 |
 | F40 | 我的文件导航 | 缺个人和团队浏览 | 已验收 · 个人与团队按文件名和路径搜索，列表、目录树、网格、预览和下载已实测。切换到另一团队后回到 dev-team 原目录，搜索结果返回保留。大目录继续加载见下文 |
@@ -478,3 +478,12 @@
 - 对照 04:15 三端核心库数据，本次 Mac 账号、21 条任务状态摘要、29,553 字节个人文件 SHA-256 完全相同。三端可见同一水豚头像文件及 04:09 的平台助手取消结果。iOS 仅看列表摘要。Android 与 Mac 另看到 06:18 的 FLOW0619 和 EXTRA0619_OK，早先的 iOS 团队列表不用于验证这条新消息。
 - GET /api/v1/tasks 按 parent_task_id 区分后，agentteams-team 为 3 个主任务和 12 个子任务，dev-team 为 1 和 5，全部 completed。Android TaskTimeline.kt 的主任务分组和 iOS 均显示 4 个已完成，Mac Workbench.swift 第 83–98 行按所有记录分组显示 21 条，#1853、#1854 节点完成数一致。已记录展示差异，不更改跨端协议。
 - Android 普通成员和 Team Admin 的验证、账号删除及残留权限清理见前文。另两端尚无同一部署下按 feature-scope 六组场景覆盖两种角色的完整证据，F50 保持待验证。
+
+## F37 真实模型、工具与 Trace 回读
+
+- 12 月 13 日 06:26–06:40，Android 15 API 35。main-dev 项目外的主任务查询仍为 503，Collector 仍因文件队列权限反复重启，独立复核 Langfuse 的 observations 和 traces 均为 0 行。未更改配置或重启共享容器。
+- 在隔离环境按 AgentTeams ea92bf80d 的 docs/design/task-tracing-analysis.md 和 examples/observability/capture_qwenpaw_live.py 运行。QwenPaw fc702f31e669 经限定模型的本地代理调用 qwen3.6-plus，实际在临时容器中读写文件。首次代理未连通，失败批次未导入。成功后共 5 批原生 OTLP。首次写入遇到 NoSuchBucket，按 start.sh 初始化独立存储桶，重放同一批次到 Collector，Langfuse 3.227.1 实际入库 2 条 Trace 和 40 个步骤。
+- 复用 Controller 的 TestQwenPawLangfuseAcceptance 方式，项目元数据和 Kubernetes 资源为隔离测试对象。通过临时 Tuwunel、Controller 正式路由及 Matrix 认证，独立管理员只为隔离 Controller 配置查询，Android 用 L2 成员从看板进入任务的「事件」页。GET /api/v1/projects/tracing-acceptance/tasks/full-session-acceptance/traces?team=tracing-team&includeRelated=true 的两个 Trace ID 与原始采集完全一致。8 次模型、6 次工具、6,213 Token。结果的 retrieval_complete 为 true，仍显示「仅为本次查询快照」。该项目没有事件历史，29 条时间线及节点跳转使用上文 main-dev 实测结果。
+- trace-old-summary 复现两个同名条目无法区分。对照 Dashboard src/lib/task-tracing.ts 和 task-trace-panel.tsx 第 87–112 行，按起始时间排序，同一条链路内按步骤 ID 去重。摘要增加时间、步骤数、耗时、错误数和短 ID。展开显示完整 ID、步骤及参数。原生结果优先展示正文，保留原始输出与元数据，未采集时明示。测试先复现屏幕底部展开时错误原因不可见，再自动滚动显示详情。
+- trace-live-summary 至 trace-live-back 记录两轮实测。第一轮 711d12dc、失败步骤 c089bc74bc9b654c 读不到 result.txt，随后写入并读回。第二轮 63231902 读回 TEAM_TRACE_OK 与 SECOND_TURN_OK 两行。查看模型完整输出及原始数据到末尾、刷新保持展开、收起并返回看板。交付目录 tests/trace 含设备探针、采集摘要、查询摘要、测试日志和清理记录。临时 Controller、Matrix、模型代理、采集与存储容器、卷、网络已清理。已恢复 main-dev 成员头像画面。
+- traceFinal 的主包与隔离实测主包 SHA-256 均为 023e0776735def23b892b008675d7222c38670e879f0f28dca83779da6ad88d7。移除临时探针后构建、140 项 JVM、44 项设备测试通过，lint 0 错误 9 警告。
