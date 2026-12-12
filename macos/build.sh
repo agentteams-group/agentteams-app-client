@@ -1,0 +1,30 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+out="$PWD/../output/macos"
+app="$out/AgentTeams.app"
+sdk="${SDKROOT:-$(xcrun --sdk macosx --show-sdk-path)}"
+# Command Line Tools 27 ships SwiftUI interfaces without the State macro plugin.
+if [[ "$sdk" == */CommandLineTools/* && -d /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk ]]; then
+  sdk=/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk
+fi
+flags=(-sdk "$sdk" -target "$(uname -m)-apple-macosx14.0" -swift-version 5 -parse-as-library -j 4)
+mkdir -p "$out"
+if [[ ! -f "$out/libATCore.a" || -n "$(find ../ios/Sources/ATCore -name '*.swift' -newer "$out/libATCore.a" -print -quit)" ]]; then
+  swiftc "${flags[@]}" -module-name ATCore -emit-module -emit-module-path "$out/ATCore.swiftmodule" -emit-library -static ../ios/Sources/ATCore/*.swift -o "$out/libATCore.a"
+fi
+flags+=(-I "$out" -L "$out" -lATCore)
+if [[ "${1:-}" == test ]]; then
+  swiftc "${flags[@]}" Sources/Core/*.swift Tests/Checks.swift -o "$out/Checks"
+  exec "$out/Checks"
+fi
+if [[ "${1:-}" == snapshot ]]; then
+  swiftc "${flags[@]}" -D SNAPSHOT Sources/Core/*.swift Sources/*.swift Tests/Snapshot.swift -o "$out/Snapshot"
+  exec "$out/Snapshot" "$out"
+fi
+mkdir -p "$app/Contents/MacOS"
+cp Info.plist "$app/Contents/"
+swiftc "${flags[@]}" -module-name AgentTeams Sources/Core/*.swift Sources/*.swift -o "$app/Contents/MacOS/AgentTeams"
+codesign --force --sign - "$app"
+codesign --verify --strict "$app"
+echo "$app"
