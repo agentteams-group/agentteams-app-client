@@ -111,3 +111,10 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 - MatrixEvent 新增可选 room_id，旧同步事件仍能解码。APIClient.originalMessage 校验请求范围及响应类型。ChatRoom.missingEditRoots、restoreOriginals、canonicalID 支持取回原件、重新核对在途撤回、跨域同名发送人和旧版本定位。未核实来源的编辑不生成可交互气泡。403、404、无效响应略过，网络失败可重试。对归档、加密房间不追加原件读取。ChatRoom.prepend 仅合并当前游标的历史，翻完后普通增量不重置向前游标，limited 同步可重新建立边界。
 - Dashboard src/lib/chat-ir/assemble.ts 的 latestEventId 与 latestTopLevelEventId、src/components/dashboard/sections/chat/ChatRoom.tsx 的 markAllRead 和 structures/TimelinePanel.tsx 分别提供末读、回执、分隔线依据。APIClient.markRead 保留旧签名，新重载允许同一次 POST /_matrix/client/v3/rooms/{roomId}/read_markers 的 m.fully_read 与 m.read 使用不同事件。房间回执排除原始 m.thread 回复，编辑版本按原始关系处理，窗口只有话题时回退至最新。iOS 沿用一个请求，尚未测试服务器拒绝某个字段的情况。
 - AgentTeams agentteams-controller/internal/server/assistant_delivery.go 第 94 行写入 org.agentteams.assistant_reminder。Dashboard src/lib/assistant-reminders.ts 排除本人消息，校验 recipient、title 和 body。iOS 区分私人提醒、m.mentions.user_ids、notification_count 及 highlight_count。没有用用户名短名推断接收者，未新增服务端写操作。
+
+## F22 至 F25 双人助手房间和执行控制
+
+- 本机 127.0.0.1:18080 的 /sync、房间 state 和 joined_members 显示，默认 Manager 的双人房间发布 stop、steer、steer_media。dev-team 和 agentteams-team 的双人 Leader 房间发布 group_stop、group_steer、group_steer_media，并提供 message_run_id 和含当前用户的 controllers。人数不能用于决定控制事件格式。
+- Dashboard 89eda67 的 src/lib/direct-execution.ts、group-execution.ts 和 ChatRoom.tsx 第 407–420、536–581 行区分运行能力、@、当前轮回复和单一执行目标。src/app/api/matrix/rooms/[roomId]/send/route.ts 第 38–48、80–85 行及 Codex Harness d8e658f 的 src/agentteams_codex/bridge.py 第 615–650、679 行是群聊事务、目标房间、Agent 与 run 的依据。iOS 继续发送 m.room.message 中的 com.agentteams.control 或 com.agentteams.group_control 事件，重试复用事务，不更改服务端和共享载荷。
+- Dashboard docs/chat-message-queue.md 要求运行中提前发送走补充，src/lib/chat-message-queue.ts 直接发送已保存的请求，QueuedMessagesRunner.tsx 只取直接执行。iOS 按产品要求选择运行中提前发送走补充，同时允许已核对助手房间、两名成员和完整 Matrix ID、具备 group_steer 能力的 Leader 私聊使用本地队列。多人群聊不自动出队。此差异仅在客户端生效。
+- ATCore.Execution 在内部保留可选的消息运行标识和开始事件时间。新增包内目标选择、队列资格和 QueueRelease.consume 重载。旧公开调用仍只消费直接执行。新逻辑仅接受同一 Agent 的 completed，重复回执、历史缺口后缺少开始依据的其他轮次、成员变化、只读与加密房间不放行。队列仅在本次登录的内存中保存。ATCore 未引入 UIKit。

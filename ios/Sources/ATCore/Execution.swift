@@ -3,6 +3,8 @@ import Foundation
 public struct Execution: Equatable, Sendable, Identifiable {
     public let agent, run, status: String
     public let group, steer, stop, media: Bool
+    fileprivate var messageRunID: String?
+    fileprivate var startedAt: Double?
     public var id: String { agent + "/" + run }
 
     public func control(stop: Bool, transaction: String) -> [String: JSONValue] {
@@ -20,12 +22,28 @@ public struct Execution: Equatable, Sendable, Identifiable {
 /// One value per room and signed-in session. Reserve the receipt before awaiting HTTP delivery.
 public struct QueueRelease: Sendable {
     private var last: String?
+    private var lastStart: Double?
     public init() {}
 
     public mutating func consume(_ execution: Execution?, for agent: String) -> Bool {
         guard let execution, !execution.group, execution.agent == agent, execution.status == "completed",
               last != execution.id else { return false }
         last = execution.id
+        lastStart = execution.startedAt
+        return true
+    }
+
+    package mutating func consume(_ execution: Execution, waitingFor queued: Execution, room: ChatRoom,
+                                  user: String, assistant: String?) -> Bool {
+        guard execution.status == "completed", execution.agent == queued.agent,
+              room.canQueue(execution,user:user,assistant:assistant), execution.id != last else { return false }
+        // A late terminal event alone cannot establish ownership after a limited sync.
+        if execution.id != queued.id || last != nil {
+            guard let start = execution.startedAt, let original = queued.startedAt,
+                  start >= original, lastStart.map({ start > $0 }) ?? true else { return false }
+        }
+        last = execution.id
+        lastStart = execution.startedAt ?? queued.startedAt
         return true
     }
 }
@@ -92,7 +110,9 @@ extension ChatRoom {
             let steer = caps.contains(prefix + "steer"), stop = caps.contains(prefix + "stop")
             guard group ? (steer || stop) : (members.count == 2 && steer && stop) else { continue }
             let item = Execution(agent: m.sender, run: run, status: status, group: group, steer: steer,
-                                 stop: stop, media: caps.contains(prefix + "steer_media"))
+                                 stop: stop, media: caps.contains(prefix + "steer_media"),
+                                 messageRunID: data["message_run_id"]?.string,
+                                 startedAt: status == "running" ? m.timestamp : byRun[m.sender + "/" + run]?.startedAt)
             if status == "running" && byRun[item.id] == nil { starts[m.sender] = item.id }
             last[m.sender] = item.id
             if let prior = byRun[item.id], let previous = phases[prior.status], phase <= previous { continue }
@@ -102,6 +122,26 @@ extension ChatRoom {
             guard let key = starts[agent] ?? last[agent] else { return nil }
             return byRun[key]
         }
+    }
+
+    package func canQueue(_ execution: Execution, user: String, assistant: String?) -> Bool {
+        !encrypted && user != execution.agent && members.count == 2 &&
+        members[user] != nil && members[execution.agent] != nil &&
+        (!execution.group || (execution.steer && assistant == execution.agent))
+    }
+
+    package func controlTarget(_ active: [Execution], mention: String?, reply: String?, single: Bool) -> Execution? {
+        if let mention { return active.first { $0.agent == mention } }
+        if let direct = active.first(where:{ !$0.group }) { return direct }
+        if let reply {
+            guard let source = messages.first(where:{ $0.id == reply || $0.latestID == reply }) else { return nil }
+            return active.first { run in
+                guard run.agent == source.sender, let target = run.messageRunID else { return false }
+                return target == source.runID || target == source.id || target == source.latestID
+            }
+        }
+        guard active.count == 1, single || members.count == 2 else { return nil }
+        return active.first
     }
 
     public var lastDisplayMessage: ChatMessage? {

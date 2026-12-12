@@ -1,0 +1,194 @@
+import Foundation
+import Testing
+@testable import ATCore
+@testable import ATUI
+
+@Suite(.serialized) @MainActor
+struct QueueTests {
+    let room = "!dm:s"
+
+    private func setup() throws -> AppStore {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [QueueProtocol.self]
+        let server = try ServerAddress("https://example.invalid")
+        let session = AccountSession(matrix:server,controller:server,accessToken:"test",userID:"@u:s")
+        let store = AppStore(session:session,api:APIClient(transport:URLSession(configuration:config)))
+        store.profile = try JSONDecoder().decode(Profile.self,from:Data(#"{"name":"u","permissionLevel":1}"#.utf8))
+        store.managers = [try JSONDecoder().decode(Assistant.self,from:Data(#"{"name":"default","matrixUserID":"@a:s","roomID":"!dm:s"}"#.utf8))]
+        var chat = ChatRoom(id:room)
+        chat.members = ["@u:s":"User","@a:s":"Leader"]
+        store.matrix.rooms[room] = chat
+        try ingest(store,"running","first",1)
+        return store
+    }
+
+    private func ingest(_ store: AppStore, _ status: String, _ run: String, _ time: Int) throws {
+        let event = try JSONDecoder().decode(MatrixEvent.self,from:Data("""
+        {"type":"m.room.message","event_id":"$\(time)","origin_server_ts":\(time),"sender":"@a:s",
+         "content":{"com.agentteams.execution":{"run_id":"\(run)","message_run_id":"msg-\(run)",
+           "controllers":["@u:s"],"capabilities":["group_steer","group_stop"],"status":"\(status)"}}}
+        """.utf8))
+        store.matrix.rooms[room]?.ingest([event])
+    }
+
+    private func enqueue(_ store: AppStore, _ text: String) throws -> QueuedMessage {
+        let run = try #require(store.active(room).first)
+        let item = QueuedMessage(id:UUID().uuidString,waitingFor:run,text:text,mention:run.agent,extra:[:])
+        store.queues[room,default:[]].append(item)
+        return item
+    }
+
+    @Test func unsupportedMediaIsNotSentAsTextControl() async throws {
+        let store = try setup()
+        let run = try #require(store.active(room).first)
+        var count = 0
+        QueueProtocol.handle = { _ in count += 1; return 200 }
+        defer { QueueProtocol.handle = nil }
+        let sent = await store.control(run,room:room,stop:false,text:"image",transaction:UUID().uuidString,
+                                       extra:["url":.string("mxc://s/image")])
+        #expect(!sent)
+        #expect(count == 0)
+    }
+
+    @Test func stopRequiresRuntimeReceiptAndBlocksRepeatActions() async throws {
+        let store = try setup()
+        let run = try #require(store.active(room).first)
+        var paths = [String]()
+        QueueProtocol.handle = { request in paths.append(request.url!.path); return 200 }
+        defer { QueueProtocol.handle = nil }
+        let stop = await store.control(run,room:room,stop:true,text:"停止",transaction:UUID().uuidString)
+        #expect(stop)
+        #expect(store.active(room).first?.status == "running")
+        #expect(store.stopping(run,room:room))
+        let duplicate = await store.control(run,room:room,stop:true,text:"停止",transaction:UUID().uuidString)
+        #expect(!duplicate)
+        #expect(paths.count == 1)
+        try ingest(store,"stopped","first",2)
+        #expect(store.active(room).isEmpty)
+    }
+
+    @Test func earlyDeliveryUsesSameTargetAndTransactionAndPreservesOrder() async throws {
+        let store = try setup()
+        let first = try enqueue(store,"first")
+        let second = try enqueue(store,"second")
+        let last = try enqueue(store,"third")
+        var requests = [String]()
+        QueueProtocol.handle = { request in
+            requests.append(request.url!.path)
+            return requests.count == 1 ? 503 : 200
+        }
+        defer { QueueProtocol.handle = nil }
+        await store.sendQueued(second,room:room)
+        let retry = try #require(store.queues[room]?[1])
+        #expect(retry.failed)
+        await store.sendQueued(retry,room:room)
+        let txn = second.id.replacingOccurrences(of:"-",with:"").lowercased()
+        #expect(requests == Array(repeating:"/_matrix/client/v3/rooms/!dm:s/send/com.agentteams.group_control/agentteams_group_" + txn,count:2))
+        #expect(store.queues[room]?.map(\.id) == [first.id,last.id])
+    }
+
+    @Test func failedSupplementCannotBecomeOrdinaryMessageOrTargetNewExecution() async throws {
+        let store = try setup()
+        let item = try enqueue(store,"pending")
+        var count = 0
+        QueueProtocol.handle = { _ in count += 1; return 503 }
+        defer { QueueProtocol.handle = nil }
+        await store.sendQueued(item,room:room)
+        try ingest(store,"completed","first",2)
+        await store.sendQueued(item,room:room)
+        try ingest(store,"running","next",3)
+        await store.sendQueued(item,room:room)
+        #expect(count == 1)
+        #expect(store.queues[room]?.first?.failed == true)
+    }
+
+    @Test func releaseRequiresVerifiedTwoMemberRoomAndDistinctCompletions() async throws {
+        let store = try setup()
+        let first = try enqueue(store,"first")
+        let second = try enqueue(store,"second")
+        var requests = [String]()
+        QueueProtocol.handle = { request in requests.append(request.url!.path); return 200 }
+        defer { QueueProtocol.handle = nil }
+        try ingest(store,"completed","first",2)
+        store.matrix.rooms[room]?.members["@other:s"] = "third"
+        await store.sendQueued(first,room:room,automatic:true)
+        #expect(requests.isEmpty)
+        store.matrix.rooms[room]?.members["@other:s"] = nil
+        await store.sendQueued(second,room:room,automatic:true)
+        await store.sendQueued(first,room:room,automatic:true)
+        await store.sendQueued(second,room:room,automatic:true)
+        #expect(requests.map { String($0.suffix(36)) } == [first.id])
+        #expect(requests.first?.contains("/send/m.room.message/") == true)
+        try ingest(store,"running","second",3)
+        try ingest(store,"completed","second",4)
+        await store.sendQueued(second,room:room,automatic:true)
+        #expect(requests.map { String($0.suffix(36)) } == [first.id,second.id])
+        #expect(store.queues[room] == nil)
+    }
+}
+
+private final class QueueProtocol: URLProtocol, @unchecked Sendable {
+    static var handle: ((URLRequest) -> Int)?
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let status = Self.handle?(request) ?? 500
+        let response = HTTPURLResponse(url:request.url!,statusCode:status,httpVersion:nil,headerFields:nil)!
+        client?.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
+        client?.urlProtocol(self,didLoad:Data(#"{"event_id":"$ok"}"#.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+// Read the real DM and replay the received status changes locally. No send/stop requests.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["AT_IOS_EXECUTION_HISTORY"] == "1"))
+@MainActor func localAssistantExecutionHistory() async throws {
+    let env = ProcessInfo.processInfo.environment
+    let address = try ServerAddress("http://127.0.0.1:18080")
+    let api = APIClient()
+    let s = try await api.login(matrix:address,controller:address,username:#require(env["AT_IOS_USER"]),
+                                password:#require(env["AT_IOS_PASSWORD"]))
+    do {
+        let store = AppStore(session:s,api:api)
+        store.profile = try await api.me(s)
+        store.managers = try await api.managers(s).managers ?? []
+        store.workers = try await api.workers(s).workers ?? []
+        store.teams = try await api.teams(s).teams ?? []
+        let snapshot = try await api.sync(s,since:nil)
+        var pairs = 0, groupPairs = 0, directPairs = 0
+        for (id,room) in snapshot.rooms?.join ?? [:] {
+            store.matrix.rooms[id] = ChatRoom(id:id)
+            guard let assistant = store.assistantRooms.first(where:{ $0.id == id })?.target else { continue }
+            let members = try await api.roomState(s,room:id)
+            store.matrix.rooms[id]?.ingest(members)
+            guard let chat = store.matrix.rooms[id], !chat.encrypted,
+                  Set(chat.members.keys) == [s.userID,assistant] else { continue }
+            var release = QueueRelease()
+            for event in room.timeline?.events ?? [] where event.sender == assistant {
+                let current = try #require(store.matrix.rooms[id])
+                let active = store.active(id)
+                let target = current.controlTarget(active,mention:nil,reply:nil,single:false)
+                store.matrix.rooms[id]?.ingest([event])
+                guard let target,
+                      event.content["com.agentteams.execution"]?.object?["status"] == .string("completed"),
+                      let updated = store.matrix.rooms[id],
+                      let done = updated.latestExecutions(user:s.userID,agents:[assistant]).first,
+                      done.run == target.run && done.status == "completed" else { continue }
+                #expect(store.canQueue(target,room:id))
+                #expect(store.active(id).isEmpty)
+                let first = release.consume(done,waitingFor:target,room:updated,user:s.userID,assistant:assistant)
+                let again = release.consume(done,waitingFor:target,room:updated,user:s.userID,assistant:assistant)
+                #expect(first && !again)
+                if target.group { groupPairs += 1 } else { directPairs += 1 }
+                pairs += 1
+            }
+        }
+        print("Observed \(pairs) running/completed pairs in assistant DMs, \(directPairs) direct and \(groupPairs) group-control")
+        try #require(groupPairs > 0 && directPairs > 0)
+    } catch {
+        try? await api.logout(s)
+        throw error
+    }
+    try await api.logout(s)
+}

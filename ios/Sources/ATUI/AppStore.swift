@@ -34,7 +34,9 @@ public final class AppStore {
     var error: String?
     var loading = false
     var authenticating = false
-    var sending = false
+    private var sendingRooms = Set<String>()
+    var sending: Bool { !sendingRooms.isEmpty }
+    func sending(in room: String) -> Bool { sendingRooms.contains(room) }
     var teams: [Team] = []
     var path: [Route] = []
     var workspace = 0
@@ -55,7 +57,7 @@ public final class AppStore {
     private(set) var sendingDecision: String?
     @ObservationIgnored let thumbnails = NSCache<NSString, NSData>()
     @ObservationIgnored let avatarImages = NSCache<NSString, NSData>()
-    @ObservationIgnored let api = APIClient()
+    @ObservationIgnored let api: APIClient
     @ObservationIgnored private let vault = SessionVault()
     @ObservationIgnored private var refreshing = false
 
@@ -66,7 +68,13 @@ public final class AppStore {
     }()
     #endif
 
+    init(session: AccountSession, api: APIClient) {
+        self.session = session
+        self.api = api
+    }
+
     public init() {
+        api = APIClient()
         #if os(iOS)
         _ = Self.clearStalePreviews
         #endif
@@ -204,7 +212,7 @@ public final class AppStore {
         taskIndexComplete = false
         tasks = []
         attention = []
-        queues = [:]; pendingStops = [:]; releases = [:]
+        queues = [:]; pendingStops = [:]; releases = [:]; sendingRooms = []
         submittedApprovals = []; sendingDecision = nil
         path = []
         resourceErrors = []
@@ -455,54 +463,71 @@ public final class AppStore {
     }
 
     func removeQueued(_ item: QueuedMessage, room: String) {
+        guard !sending(in:room) else { return }
         queues[room]?.removeAll { $0.id == item.id }
         if queues[room]?.isEmpty == true { queues[room] = nil }
     }
 
     private func drain() async {
         guard let s = session else { return }
-        for room in Array(queues.keys) where session?.id == s.id && !sending {
+        for room in Array(queues.keys) where session?.id == s.id && !sending(in:room) {
             if let first = queues[room]?.first, !first.failed {
                 await sendQueued(first, room: room, automatic: true)
             }
         }
     }
 
-    func sendQueued(_ item: QueuedMessage, room: String, automatic: Bool = false) async {
-        guard let s = session, !sending, queues[room]?.contains(where: { $0.id == item.id }) == true else { return }
-        guard let run = latest(room).first(where: { $0.agent == item.agent && !$0.group }),
-              !stopping(run, room: room) else {
+    func canQueue(_ run: Execution, room: String) -> Bool {
+        guard let s = session, !readOnly.contains(room), let chat = matrix.rooms[room] else { return false }
+        let peer = assistantRooms.first { $0.id == room }?.target
+        return chat.canQueue(run,user:s.userID,assistant:peer)
+    }
+
+    func sendQueued(_ selected: QueuedMessage, room: String, automatic: Bool = false) async {
+        guard let s = session, !sending(in:room), let chat = matrix.rooms[room],
+              let item = queues[room]?.first(where:{ $0.id == selected.id }) else { return }
+        guard !automatic || (item.id == queues[room]?.first?.id && !item.failed) else { return }
+        guard let run = latest(room).first(where:{ $0.agent == item.waitingFor.agent }),
+              canQueue(run,room:room), !stopping(run,room:room) else {
             if !automatic { error = "无法确认当前执行状态，请稍后重试。" }
             return
         }
-        let fresh = releases[room, default: QueueRelease()].consume(run, for: item.agent)
+        let route: SendRoute = run.status == "running" ? .supplement(run) : .message
+        if let previous = item.failedRoute, previous != route {
+            error = "原执行目标已变化，未重发排队消息。"
+            return
+        }
+        let peer = assistantRooms.first { $0.id == room }?.target
+        let fresh = releases[room,default:QueueRelease()].consume(run,waitingFor:item.waitingFor,
+                                                                  room:chat,user:s.userID,assistant:peer)
         guard !automatic || fresh else { return }
         let sent: Bool
-        if run.status == "running" {
-            guard run.steer && (item.extra["url"] == nil || run.media) else {
+        switch route {
+        case .supplement(let target):
+            guard target.steer && (item.extra["url"] == nil || target.media) else {
                 error = "当前执行不支持这条补充。"
                 return
             }
-            sent = await control(run, room: room, stop: false, text: item.text, transaction: item.id, extra: item.extra)
-        } else {
-            sent = await send(room: room, text: item.text, target: item.mention, transactionID: item.id, extra: item.extra)
+            sent = await control(target,room:room,stop:false,text:item.text,transaction:item.id,extra:item.extra)
+        case .message:
+            sent = await send(room:room,text:item.text,target:item.mention,transactionID:item.id,extra:item.extra)
         }
         guard session?.id == s.id, let index = queues[room]?.firstIndex(where: { $0.id == item.id }) else { return }
-        if sent { removeQueued(item, room: room) }
-        else { queues[room]?[index].failed = true }
+        if sent { removeQueued(item,room:room) }
+        else { queues[room]?[index].failedRoute = route }
     }
 
     func control(_ run: Execution, room: String, stop: Bool, text: String, transaction: String,
                  extra: [String: JSONValue] = [:]) async -> Bool {
-        guard let s = session, !sending, active(room).contains(run), !stopping(run, room: room),
-              stop ? run.stop : run.steer else { error = "执行状态已更新，请重新确认目标。"; return false }
+        guard let s = session, !sending(in:room), active(room).contains(run), !stopping(run, room: room),
+              stop ? run.stop : (run.steer && (extra["url"] == nil || run.media)) else { error = "执行状态已更新，请重新确认目标。"; return false }
         var content = extra.merging(run.control(stop: stop, transaction: transaction)) { _, new in new }
         if run.group {
-            sending = true
-            defer { sending = false }
+            sendingRooms.insert(room)
+            defer { if session?.id == s.id { sendingRooms.remove(room) } }
             content["body"] = .string(text)
             do { try await api.groupControl(s, room: room, transactionID: transaction, content: content) }
-            catch { self.error = connectionMessage(error); return false }
+            catch { if session?.id == s.id { self.error = connectionMessage(error) }; return false }
         } else {
             guard await send(room: room, text: text, target: nil, transactionID: transaction, extra: content) else { return false }
         }
@@ -512,16 +537,16 @@ public final class AppStore {
     }
 
     func send(room: String, text: String, target: String?, transactionID: String, extra: [String: JSONValue] = [:]) async -> Bool {
-        guard let s = session, !sending, !readOnly.contains(room), let current = matrix.rooms[room], !current.encrypted else { return false }
+        guard let s = session, !sending(in:room), !readOnly.contains(room), let current = matrix.rooms[room], !current.encrypted else { return false }
         if let target, current.members[target] == nil { error = "提及的成员已不在房间。"; return false }
-        sending = true
-        defer { sending = false }
+        sendingRooms.insert(room)
+        defer { if session?.id == s.id { sendingRooms.remove(room) } }
         let body = target.map { "@\($0.dropFirst().split(separator: ":").first.map(String.init) ?? $0) \(text)" } ?? text
         do {
             _ = try await api.send(s, room: room, body: body, transactionID: transactionID, mention: target, extra: extra)
             guard session?.id == s.id else { return false }
             return true
-        } catch { self.error = connectionMessage(error); return false }
+        } catch { if session?.id == s.id { self.error = connectionMessage(error) }; return false }
     }
 
     func answer(_ question: QuestionRequest, selected: [String: Set<String>], custom: [String: String], transactionID: String) async -> Bool {
@@ -563,11 +588,19 @@ enum Route: Hashable {
     case task(String)
 }
 
+enum SendRoute: Equatable {
+    case message
+    case supplement(Execution)
+}
+
 struct QueuedMessage: Identifiable {
-    let id, agent, text: String
+    let id: String
+    let waitingFor: Execution
+    let text: String
     let mention: String?
     let extra: [String: JSONValue]
-    var failed = false
+    var failedRoute: SendRoute?
+    var failed: Bool { failedRoute != nil }
 }
 
 struct Draft {
@@ -579,6 +612,7 @@ struct Draft {
     var edit: String?
     var transaction = UUID().uuidString
     var failed = false
+    var failedRoute: SendRoute?
 }
 
 struct RoomDestination: Identifiable, Hashable {
