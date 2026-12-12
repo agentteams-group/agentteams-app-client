@@ -233,6 +233,12 @@ struct Attachment {
 }
 
 extension APIClient {
+    // Forward pagination preserves intermediate edits that the server may compact in history.
+    func backfill(_ s:AccountSession,room:String,from:String,to:String) async throws -> MessagePage {
+        try await request(MessagePage.self,server:s.matrix,path:["_matrix","client","v3","rooms",room,"messages"],
+                          token:s.accessToken,query:["dir":"f","from":from,"to":to,"limit":"50"])
+    }
+
     func search(_ s: AccountSession,room: String,term: String) async throws -> [MatrixEvent] {
         let query: Object = ["search_term":.string(term),"order_by":.string("recent"),
                              "keys":.array([.string("content.body")]),

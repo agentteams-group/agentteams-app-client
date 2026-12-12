@@ -86,6 +86,15 @@ struct Timeline: View {
                 ContentUnavailableView("加密房间",systemImage:"lock",description:Text("当前版本无法读取或发送加密消息。"))
             } else {
                 ScrollViewReader { proxy in
+                    if store.missingHistory(room.id) {
+                        HStack {
+                            if store.hydrating.contains(room.id) { ProgressView("正在补齐历史消息…").controlSize(.small) }
+                            else {
+                                Text("有一段消息尚未同步")
+                                Button("重新同步") { Task { await store.loadState(room.id) } }
+                            }
+                        }.font(.caption).padding(6)
+                    }
                     if let retry {
                         HStack {
                             Text("原消息已撤回或暂时不可用")
@@ -184,8 +193,8 @@ struct Timeline: View {
             }
         }
         .task(id:room.id) { await store.loadState(room.id) }
-        .task(id:bottom && phase == .active && search.isEmpty && draft.thread == nil && !room.encrypted ? receipt : nil) {
-            if let receipt, bottom, phase == .active, search.isEmpty, draft.thread == nil, !room.encrypted {
+        .task(id:bottom && phase == .active && search.isEmpty && draft.thread == nil && !room.encrypted && !store.missingHistory(room.id) ? receipt : nil) {
+            if let receipt, bottom, phase == .active, search.isEmpty, draft.thread == nil, !room.encrypted,!store.missingHistory(room.id) {
                 try? await Task.sleep(for:.milliseconds(300))
                 if !Task.isCancelled { await store.markRead(room.id,event:receipt) }
             }

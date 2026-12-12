@@ -81,6 +81,7 @@ import ATCore
         }
         try await checkWorkspace()
         try await checkTeamAccess()
+        try await checkHistory()
         try checkFeed()
         try checkReads()
         try checkProjects()
@@ -291,7 +292,9 @@ import ATCore
             guard let joined = members["joined"]?.object, joined.count == 1, joined[s.userID] != nil else { throw APIError.invalidResponse }
             let first = try await api.send(s,room:id,body:"初稿",transactionID:UUID().uuidString)
             var state = MatrixState()
-            state.apply(try await api.sync(s,since:nil))
+            let initial = try await api.sync(s,since:nil)
+            state.apply(initial)
+            var edits: [String] = []
             for body in ["补充中","最终回复"] {
                 let edit = try await api.send(s,room:id,body:"* "+body,transactionID:UUID().uuidString,extra:[
                     "m.relates_to":.object(["rel_type":.string("m.replace"),"event_id":.string(first)]),
@@ -307,6 +310,30 @@ import ATCore
                 let feed = RoomFeed(current,agents:[])
                 guard feed.messages.count == 1,feed.messages.first?.body == body,feed.receipt == edit else { throw APIError.invalidResponse }
                 try await api.markRead(s,room:id,event:edit)
+                edits.append(edit)
+            }
+            if ProcessInfo.processInfo.environment["AT_TEST_BACKFILL"] == "1" {
+                let login = LoginSession(account:s,cookie:nil)
+                let resumed = Workspace(restore:false,api:api)
+                resumed.signed = login
+                resumed.apply(initial)
+                resumed.reading[id] = first
+                resumed.drafts[id] = Draft(text:"保留草稿")
+                let filter = #"{"room":{"timeline":{"limit":1,"types":["m.room.message"]}},"presence":{"types":[]}}"#
+                let limited = try await api.request(SyncResponse.self,server:s.matrix,path:["_matrix","client","v3","sync"],
+                    token:s.accessToken,query:["timeout":"0","since":initial.next_batch,"filter":filter])
+                resumed.apply(limited)
+                guard resumed.missingHistory(id),resumed.matrix.rooms[id]?.events[edits[0]] == nil,
+                      resumed.matrix.rooms[id]?.events[edits[1]] != nil else {
+                    print("UNAVAILABLE · server did not return a one-event limited sync")
+                    throw APIError.invalidResponse
+                }
+                await resumed.loadState(id)
+                guard !resumed.missingHistory(id),resumed.hydrated.contains(id),
+                      resumed.matrix.rooms[id]?.events[edits[0]] != nil,resumed.feeds[id]?.bubbles.count == 1,
+                      resumed.feeds[id]?.bubbles.first?.text == "最终回复",resumed.feeds[id]?.receipt == edits[1],
+                      resumed.reading[id] == first,resumed.drafts[id]?.text == "保留草稿" else { throw APIError.invalidResponse }
+                print("PASS · real limited sync, backfilled skipped edit and retained final bubble, read anchor and draft")
             }
             if ProcessInfo.processInfo.environment["AT_TEST_SELF_MEDIA"] == "1" {
                 let store = Workspace(restore:false,api:api)
