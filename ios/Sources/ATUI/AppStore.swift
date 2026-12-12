@@ -791,7 +791,7 @@ public final class AppStore {
             return events.contains { $0.confirmsSend(transaction,in:room,sender:user,group:group) }
         }
         for (key, draft) in drafts where draft.failed && draft.failedQueue == nil && key.hasPrefix(room + "|") {
-            if delivered(draft.transaction,draft.failedRoute) { drafts[key] = nil }
+            if delivered(draft.transaction,draft.failedRoute) { drafts[key] = draft.restoredDraft }
         }
         for item in queues[room] ?? [] where delivered(item.id,item.failedRoute) {
             queues[room]?.removeAll { $0.id == item.id }
@@ -929,6 +929,7 @@ struct Draft {
     var mention: String?
     var reply: String?
     var edit: String?
+    var beforeEdit: (text:String, inline:[ChatMention], mention:String?, reply:String?)?
     var transaction = UUID().uuidString
     var failed = false
     var deliveryError: String?
@@ -937,6 +938,15 @@ struct Draft {
     var reading: UUID?
     var uploadPercent: Int?
     var busy: Bool { reading != nil || uploadPercent != nil }
+
+    var canBeginEditing: Bool {
+        edit == nil && attachment == nil && references.isEmpty && !busy && !failed && failedRoute == nil
+    }
+
+    var restoredDraft: Draft? {
+        guard let beforeEdit else { return nil }
+        return Draft(text:beforeEdit.text,inlineMentions:beforeEdit.inline,mention:beforeEdit.mention,reply:beforeEdit.reply)
+    }
 
     func changedTarget(_ route: SendRoute, selected: Execution?) -> Bool {
         if let failedQueue { return failedQueue != selected }

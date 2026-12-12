@@ -155,6 +155,7 @@ struct ChatView: View {
         .onAppear { visible = true; acknowledge() }
         .onDisappear { visible = false; showMentions = false }
         .onChange(of:key) { showMentions = false; selection = nil }
+        .onChange(of:draft.edit) { showMentions = false; selection = nil }
         .onChange(of:phase) { _, active in if active == .active { acknowledge() } }
         .task { if !ready { await prepare() } }
         .onChange(of:searching) { _, active in
@@ -393,8 +394,8 @@ struct ChatView: View {
             #if os(iOS)
             Button("复制") { UIPasteboard.general.string = message.body }
             #endif
-            if !store.readOnly.contains(destination.id) {
-                Button("引用回复") { draft.reply = message.id; draft.edit = nil }
+            if !store.readOnly.contains(destination.id), draft.edit == nil {
+                Button("引用回复") { draft.reply = message.id }
             }
             if thread == nil {
                 Button("打开话题") {
@@ -406,7 +407,7 @@ struct ChatView: View {
             if message.sender == store.session?.userID && !store.readOnly.contains(destination.id) {
                 if message.content["msgtype"]?.string == "m.text", message.attachment == nil,
                    message.content["com.agentteams.answer"] == nil, message.content[TeamFile.contentKey] == nil,
-                   draft.attachment == nil, draft.references.isEmpty, !draft.busy, !voiceBusy, !sending {
+                   draft.canBeginEditing, !voiceBusy, !sending {
                     Button("编辑") {
                         if let room { draft.beginEditing(message,in:room,user:message.sender) }
                     }
@@ -467,7 +468,10 @@ struct ChatView: View {
                 HStack {
                     Text(draft.edit != nil ? "编辑消息" : room?.quote(id) ?? "原消息尚未加载").lineLimit(1)
                     Spacer()
-                    Button("取消") { draft.edit = nil; draft.reply = nil }.frame(minHeight: 44)
+                    Button("取消") {
+                        if draft.edit != nil { store.drafts[key] = draft.restoredDraft }
+                        else { draft.reply = nil }
+                    }.frame(minWidth:44,minHeight:44).disabled(sending)
                 }
             }
             if let user = draft.mention {
@@ -678,7 +682,7 @@ struct ChatView: View {
                                        transactionID: outgoing.transaction, extra: extra)
         }
         guard sessionID == store.session?.id, store.drafts[originalKey]?.transaction == outgoing.transaction else { return }
-        if success { store.drafts[originalKey] = nil; showMentions = false; scrollTarget = "bottom" }
+        if success { store.drafts[originalKey] = outgoing.restoredDraft; showMentions = false; scrollTarget = "bottom" }
         else {
             store.drafts[originalKey]?.failed = true
             store.drafts[originalKey]?.failedRoute = target

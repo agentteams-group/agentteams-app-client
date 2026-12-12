@@ -73,6 +73,37 @@ struct MentionTests {
         #expect(removed.quote("$not-loaded") == "原消息尚未加载")
     }
 
+    @Test func cancellingAnEditRestoresTheUnsentReplyAndExactMention() throws {
+        var draft = Draft(text:"草稿 ",mention:"@bot:s",reply:"$q")
+        let member = try #require(room.mentionCandidates(excluding:"@me:s",query:"lee").last)
+        draft.insertMention(member)
+        let original = draft.text
+        let message = ChatMessage(id:"$edit",sender:"@me:s",timestamp:1,body:"旧消息",content:[:])
+        draft.beginEditing(message,in:room,user:"@me:s")
+        #expect(draft.edit == "$edit" && draft.reply == nil && draft.mention == nil)
+        draft.text = "修改中"
+        draft.beginEditing(message,in:room,user:"@me:s")
+        #expect(draft.text == "修改中")
+        let restored = try #require(draft.restoredDraft)
+        #expect(restored.edit == nil && restored.reply == "$q" && restored.text == original)
+        #expect(restored.inlineMentions == [member] && restored.mention == "@bot:s")
+        #expect(restored.restoredDraft == nil)
+        var empty = Draft()
+        empty.beginEditing(message,in:room,user:"@me:s")
+        #expect(empty.restoredDraft == nil)
+    }
+
+    @Test func editingCannotReplaceAnUploadOrFailedSend() {
+        let file = Attachment(name:"test.txt",mime:"text/plain",data:Data("test".utf8))
+        let message = ChatMessage(id:"$edit",sender:"@me:s",timestamp:1,body:"旧消息",content:[:])
+        for var draft in [Draft(attachment:file,text:"配文"),Draft(text:"重试",failed:true),Draft(reading:UUID())] {
+            let transaction = draft.transaction
+            draft.beginEditing(message,in:room,user:"@me:s")
+            #expect(draft.edit == nil && draft.transaction == transaction)
+            #expect(draft.text != "旧消息")
+        }
+    }
+
     @Test func editsKeepCurrentMentionsAndNotifyOnlyAddedAccounts() throws {
         var chat = room
         let original: [String:JSONValue] = ["body":.string("@bot hi"),"m.mentions":.object(["user_ids":.array([.string("@bot:s")])])]

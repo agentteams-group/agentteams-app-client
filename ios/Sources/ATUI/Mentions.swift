@@ -39,6 +39,10 @@ extension ChatRoom {
 
 extension Draft {
     mutating func beginEditing(_ message: ChatMessage, in room: ChatRoom, user: String) {
+        guard canBeginEditing else { return }
+        if !text.isEmpty || mention != nil || reply != nil {
+            beforeEdit = (text,inlineMentions,mention,reply)
+        }
         let missing = message.missingMentions(in:room).filter { room.members[$0] != nil && $0 != user }
         text = (missing + [message.body]).joined(separator:" ")
         edit = message.id

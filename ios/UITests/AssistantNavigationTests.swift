@@ -359,6 +359,41 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testCancelEditPreservesDraft() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["AT_IOS_EDIT_DRAFT"] == "1",
+                          "Requires a signed-in platform assistant room with an editable message. Does not submit.")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let assistant = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "AgentTeams 助手")).firstMatch
+        XCTAssertTrue(assistant.waitForExistence(timeout:15))
+        assistant.tap()
+        let field = app.textFields["chat.composer"]
+        XCTAssertTrue(field.waitForExistence(timeout:10))
+        field.tap()
+        field.typeText("Keep 812")
+        let own = app.staticTexts.matching(NSPredicate(format:"identifier BEGINSWITH 'chat.time.' AND label BEGINSWITH '你、'")).firstMatch
+        let start = app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.24))
+        let end = app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.53))
+        for _ in 0..<6 where !own.exists || !own.isHittable {
+            start.press(forDuration:0.06,thenDragTo:end)
+        }
+        XCTAssertTrue(own.isHittable)
+        capture("beforeEdit")
+        own.press(forDuration:0.8)
+        let edit = app.buttons["编辑"]
+        XCTAssertTrue(edit.waitForExistence(timeout:5))
+        edit.tap()
+        XCTAssertTrue(app.staticTexts["编辑消息"].waitForExistence(timeout:5))
+        XCTAssertNotEqual(field.value as? String,"Keep 812")
+        capture("duringEdit")
+        app.buttons["取消"].tap()
+        XCTAssertTrue(app.staticTexts["编辑消息"].waitForNonExistence(timeout:4))
+        capture("cancelledEdit")
+        XCTAssertEqual(field.value as? String,"Keep 812")
+    }
+
+    @MainActor
     func testVoiceDraftCancellation() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["AT_IOS_VOICE_DRAFT"] == "1",
                           "Requires a signed-in simulator without voice permissions. Does not record or send.")

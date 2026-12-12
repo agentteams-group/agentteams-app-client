@@ -164,6 +164,25 @@ struct QueueTests {
         #expect(store.drafts[key]?.text == "next")
     }
 
+    @Test func lateEditEchoRestoresOnlyTheOriginalThreadDraft() throws {
+        let store = try setup()
+        let key = room + "|$thread"
+        let chat = try #require(store.matrix.rooms[room])
+        var draft = Draft(text:"草稿",reply:"$other")
+        draft.beginEditing(ChatMessage(id:"$mine",sender:"@u:s",timestamp:2,body:"旧消息",content:[:]),in:chat,user:"@u:s")
+        draft.failed = true
+        draft.failedRoute = .message
+        store.drafts[key] = draft
+        store.drafts[room + "|"] = Draft(text:"外层")
+        let receipt = try echo(draft.transaction)
+        store.reconcileDeliveries(in:room,events:[receipt])
+        store.reconcileDeliveries(in:room,events:[receipt])
+        #expect(store.drafts[key]?.text == "草稿")
+        #expect(store.drafts[key]?.reply == "$other")
+        #expect(store.drafts[key]?.failed == false && store.drafts[key]?.edit == nil)
+        #expect(store.drafts[room + "|"]?.text == "外层")
+    }
+
     @Test func groupEchoOnlyRemovesItsFailedQueueEntry() async throws {
         let store = try setup()
         let item = try enqueue(store,"first")
