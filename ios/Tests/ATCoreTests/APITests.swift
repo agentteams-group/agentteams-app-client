@@ -175,6 +175,80 @@ struct APITests {
         await #expect(throws: APIError.self) { try await api.dashboardAvatar(original, name:"default", agent:true) }
     }
 
+    @Test func terminalAndRevisionTasksCannotSendCancellation() async throws {
+        let api = client { _ in
+            Issue.record("无效状态不得提交取消")
+            return (409,"{}")
+        }
+        let actor = try JSONDecoder().decode(Profile.self,from:Data(#"{"name":"alice","permissionLevel":2,"accessibleTeams":["eng"]}"#.utf8))
+        let team = try JSONDecoder().decode(Team.self,from:Data(#"{"name":"eng","teamName":"blue"}"#.utf8))
+        func task(_ status: String) -> BoardTask {
+            BoardTask(id:"blue//main",taskID:"main",projectID:"",teamID:"blue",title:"Test",projectTitle:"",
+                      status:status,assignee:"a",roomID:"!test:server",summary:nil)
+        }
+        for state in ["unknown","completed","done","success","cancelled","canceled","blocked","failed","error","revision"] {
+            let t = task(state)
+            #expect(!t.mayCancel(profile:actor, userID:"@alice:s", teams:[team],main:true))
+            await #expect(throws:APIError.self) { try await api.cancel(session(),task:t,main:true,reason:"reason") }
+        }
+        let records = try JSONDecoder().decode([TaskRecord].self, from: Data(#"""
+        [
+          {"task_id":"a","main_task_id":"main","task_kind":"execution","team_id":"blue","status":"revision"},
+          {"task_id":"b","main_task_id":"main","task_kind":"execution","team_id":"blue","status":"completed"},
+          {"task_id":"c","main_task_id":"main","task_kind":"execution","team_id":"red","status":"in_progress"},
+          {"task_id":"d","main_task_id":"main","task_kind":"execution","team_id":"blue","status":"assigned"},
+          {"task_id":"e","main_task_id":"main","task_kind":"execution","team_id":"blue","status":"unknown"}
+        ]
+        """#.utf8))
+        #expect(task("cancelled").unsettledExecutions(in:records).map(\.task_id) == ["d","e"])
+        let t = task("submitted")
+        #expect(t.mayCancel(profile:actor,userID:"@alice:s",teams:[team],main:true))
+        #expect(!t.mayCancel(profile:actor,userID:"@alice:s",teams:[],main:true))
+        #expect(!t.mayCancel(profile:actor,userID:"@alice:s",teams:[team],main:false))
+        await #expect(throws:APIError.self) { try await api.cancel(session(),task:t,main:true,reason:"  ") }
+    }
+
+    @Test func roomChangesRecheckServerPermissionsAndRejectActiveRoomDeletion() async throws {
+        let api = client { request in
+            let path = request.url?.path ?? ""
+            if request.httpMethod == "GET" {
+                #expect(path.hasSuffix("/archive"))
+                if path.contains("locked") { return (200,#"{"is_task_room":true,"archived":true,"can_archive":false,"can_delete":false}"#) }
+                if path.contains("active") { return (200,#"{"is_task_room":true,"archived":false,"can_archive":true,"can_delete":true}"#) }
+                return (200,#"{"is_task_room":true,"archived":true,"can_archive":true,"can_delete":true}"#)
+            }
+            #expect(request.httpMethod == "POST")
+            #expect(path.hasSuffix("/archived/unarchive") || path.hasSuffix("/archived/delete"))
+            return (200,"{}")
+        }
+        let original = try session()
+        for action in [RoomAction.archive, .unarchive, .delete] {
+            await #expect(throws:APIError.self) { try await api.changeArchive(original,room:"locked",action:action) }
+        }
+        await #expect(throws:APIError.self) { try await api.changeArchive(original,room:"active",action:.delete) }
+        try await api.changeArchive(original,room:"archived",action:.unarchive)
+        try await api.changeArchive(original,room:"archived",action:.delete)
+    }
+
+    @Test func deleteFailurePropagatesEvenAfterSuccessfulPermissionCheck() async throws {
+        for status in [409, 502, 503] {
+            let api = client { request in
+                if request.httpMethod == "GET" {
+                    return (200,#"{"is_task_room":true,"archived":true,"can_archive":true,"can_delete":true}"#)
+                }
+                #expect(request.url?.path.hasSuffix("/target/delete") == true)
+                return (status,#"{"error":"未完成清理"}"#)
+            }
+            do {
+                try await api.changeArchive(session(),room:"target",action:.delete)
+                Issue.record("未完成的删除不能显示为成功")
+            } catch APIError.http(let code,let message) {
+                #expect(code == status)
+                #expect(message == "未完成清理")
+            }
+        }
+    }
+
     @Test func lifecycleChecksRightsAndKeepsReasonAndTeam() async throws {
         let api = client { request in
             if request.httpMethod == "GET" {

@@ -16,6 +16,13 @@ struct WorkspaceTests {
         #expect(TaskEvent.timeline(root:["completed_at":.string("2026-01-01T00:01:00Z")],nodes:[:]).first?.label == "已完成")
     }
 
+    @Test func cancellationReasonBelongsOnlyToCancelledEventAndPreservesEventNote() throws {
+        let root = try JSONDecoder().decode([String:JSONValue].self, from: Data(#"{"cancel_reason":"验收结束","history":[{"ts":1000,"to":"in_progress"},{"ts":2000,"action":"cancel_task","to":"cancelled"}]}"#.utf8))
+        let node = try JSONDecoder().decode([String:JSONValue].self, from: Data(#"{"cancel_reason":"节点原因","history":[{"ts":2000,"to":"cancelled","note":"节点事件说明"}]}"#.utf8))
+        let events = TaskEvent.timeline(root:root,nodes:["exec":node])
+        #expect(events.map(\.note) == ["验收结束","节点事件说明",nil])
+    }
+
     @Test func dashboardAliasesKeepFailureAndRevisionDistinct() {
         #expect(TaskStage(status:"running") == .active)
         #expect(TaskStage(status:"waiting") == .pending)

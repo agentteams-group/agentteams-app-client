@@ -5,6 +5,35 @@ public enum RoomAction: String, Identifiable, Sendable {
     public var id: String { rawValue }
 }
 
+extension BoardTask {
+    var cancellable: Bool {
+        switch stage {
+        case .pending, .review: return true
+        case .active: return status != "revision"
+        default: return false
+        }
+    }
+
+    public func unsettledExecutions(in index: [TaskRecord]) -> [TaskRecord] {
+        index.filter {
+            $0.team_id == teamID && $0.main_task_id == taskID && $0.task_kind == "execution" &&
+            !["completed","revision","blocked","cancelled"].contains($0.status ?? "")
+        }
+    }
+
+    public func mayCancel(profile: Profile, userID: String, teams: [Team], main: Bool) -> Bool {
+        guard cancellable, main || !projectID.isEmpty else { return false }
+        if profile.permissionLevel == 1 { return true }
+        guard profile.permissionLevel == 2, let teamID, !teamID.isEmpty else { return false }
+        let accessible = profile.accessibleTeams ?? []
+        if accessible.contains(teamID) { return true }
+        return teams.contains { team in
+            (team.name == teamID || team.title == teamID) &&
+                (accessible.contains(team.name) || team.isAdmin(name:profile.name,userID:userID))
+        }
+    }
+}
+
 public struct RoomArchiveStatus: Decodable, Sendable {
     public let is_task_room, archived, can_archive, can_delete: Bool
     public func permits(_ action: RoomAction) -> Bool {
@@ -47,7 +76,7 @@ extension APIClient {
 
     public func cancel(_ s: AccountSession, task: BoardTask, main: Bool, reason: String) async throws -> [String: JSONValue] {
         let value = reason.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty, main || !task.projectID.isEmpty else { throw APIError.invalidResponse }
+        guard !value.isEmpty, task.cancellable, main || !task.projectID.isEmpty else { throw APIError.invalidResponse }
         let prefix = main ? ["api","v1"] : ["api","v1","projects",task.projectID]
         let team = task.teamID ?? ""
         return try await request([String: JSONValue].self, server: s.controller,

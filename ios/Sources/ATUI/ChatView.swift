@@ -63,7 +63,11 @@ struct ChatView: View {
         }
         .background(Color.surface)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if store.readOnly.contains(destination.id) { Text("已归档 · 只读").frame(minHeight: 44) }
+            if store.readOnly.contains(destination.id) {
+                Label("已归档 · 只读",systemImage:"archivebox")
+                    .frame(maxWidth:.infinity,minHeight:44).background(Color.surface)
+                    .overlay(alignment:.top) { Divider() }
+            }
             else if room?.encrypted != true { composer }
         }
         .toolbar {
@@ -221,6 +225,11 @@ struct ChatView: View {
                         }
                         .onDisappear { if #unavailable(iOS 18, macOS 15) { following = false } }
                 }.padding(.horizontal, 12).padding(.vertical, 7)
+                .onGeometryChange(for:Int.self) { Int($0.size.height.rounded()) } action: { _ in
+                    guard following, ready, !loadingHistory, !locating, thread == nil, scrollTarget == nil,
+                          store.path.last == .room(destination) else { return }
+                    proxy.scrollTo("bottom",anchor:.bottom)
+                }
             }
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(destination.event == nil ? .bottom : .top)

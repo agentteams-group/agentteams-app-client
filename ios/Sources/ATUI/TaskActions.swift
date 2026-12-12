@@ -10,18 +10,26 @@ struct TaskActions: View {
     @State private var busy = false
     @State private var result: String?
     private var allowed: Bool {
-        guard let profile = store.profile, main || !task.projectID.isEmpty,
-              task.stage != .unknown, !["completed","cancelled","canceled","blocked","revision","failed"].contains(task.status)
-        else { return false }
-        return profile.permissionLevel == 1 || (profile.permissionLevel == 2 &&
-            (profile.accessibleTeams?.contains(task.teamID ?? "") == true ||
-             store.teams.contains { $0.name == task.teamID && store.isAdmin($0) }))
+        guard let profile = store.profile, let session = store.session, result == nil || failed,
+              !store.readOnly.contains(task.roomID ?? "") else { return false }
+        return task.mayCancel(profile:profile,userID:session.userID,teams:store.teams,main:main)
+    }
+    @State private var failed = false
+
+    private var cancellationStatus: String? {
+        guard result != nil, !failed, task.stage == .cancelled else { return result }
+        if main {
+            guard store.taskIndexComplete else { return "主任务已取消，执行节点状态尚未全部同步。" }
+            let remaining = task.unsettledExecutions(in:store.taskIndex)
+            if !remaining.isEmpty { return "主任务已取消，仍有 \(remaining.count) 个节点等待同步。" }
+        }
+        return "已确认任务状态为已取消，已完成的结果仍保留。"
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            if let result { Text(result).foregroundStyle(Color.muted) }
-            if allowed && !store.readOnly.contains(task.roomID ?? "") {
+            if let cancellationStatus { Text(cancellationStatus).foregroundStyle(failed ? Color.waiting : Color.muted) }
+            if allowed {
                 Button("取消任务", role: .destructive) { confirm = true }.frame(minHeight: 44)
                     .disabled(busy)
                     .alert("取消任务？", isPresented: $confirm) {
@@ -31,7 +39,7 @@ struct TaskActions: View {
                             .disabled(reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     } message: { Text(task.title + "\n已完成的结果会保留。") }
             }
-            if let room = task.roomID { ArchiveActions(store: store, room: room) }
+            if let room = task.roomID { ArchiveActions(store: store, room: room, name:task.title) }
         }
     }
 
@@ -40,11 +48,25 @@ struct TaskActions: View {
         busy = true
         defer { busy = false }
         do {
+            failed = false; result = nil
             let reply = try await store.api.cancel(session, task: task, main: main, reason: reason)
             guard store.session?.id == session.id else { return }
             result = reply["projection"] == .string("pending") ? "取消已受理，仍在同步执行状态。" : "请求已受理，以刷新后的任务和执行状态为准。"
             await store.refresh()
-        } catch { result = error.localizedDescription }
+        } catch { failed = true; result = error.localizedDescription }
+    }
+}
+
+struct RoomDeletionNotice: View {
+    let store: AppStore
+    var body: some View {
+        if let name = store.deletedRoom {
+            HStack {
+                Label("已删除「\(name)」及关联任务文件",systemImage:"checkmark.circle")
+                Spacer()
+                Button("关闭") { store.deletedRoom = nil }.frame(minHeight:44)
+            }.padding(.horizontal,14)
+        }
     }
 }
 
@@ -55,22 +77,36 @@ struct ArchiveList: View {
     var body: some View {
         NavigationStack {
             List {
+                RoomDeletionNotice(store:store)
                 Picker("团队", selection: $team) {
                     Text("全部可访问团队").tag("")
                     ForEach(store.teams) { Text($0.title).tag($0.id) }
                 }
-                let rooms = store.archived.filter { team.isEmpty || $0.room_meta?["teamName"]?.string == team }
-                if rooms.isEmpty { Text("暂无归档房间") }
+                let selected = store.teams.first { $0.name == team }
+                let rooms = store.archived.filter { room in
+                    guard !team.isEmpty else { return true }
+                    guard let name = room.room_meta?["teamName"]?.string else { return false }
+                    return name == team || name == selected?.title
+                }
+                if let failure = store.archiveError {
+                    ErrorBanner(text:failure)
+                    Button("重新加载") { Task { await store.refresh() } }.disabled(store.loading)
+                } else if rooms.isEmpty {
+                    if store.loading { ProgressView("读取归档…") }
+                    else { Text(team.isEmpty ? "暂无归档房间" : "该团队暂无归档房间") }
+                }
                 ForEach(rooms) { room in
+                    let task = store.tasks.first { $0.roomID == room.id }
+                    let name = task?.title ?? room.name ?? room.id
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(room.name ?? room.id).font(.bar)
+                        Text(name).font(.bar)
                         HStack {
                             Button("回看消息") { dismiss(); Task { await store.openArchive(room) } }
-                            if let task = store.tasks.first(where: { $0.roomID == room.id }) {
+                            if let task {
                                 Button("任务与产物") { dismiss(); store.path.append(.task(task.id)) }
                             }
                         }.buttonStyle(ActionStyle(primary: false))
-                        ArchiveActions(store: store, room: room.id)
+                        ArchiveActions(store: store, room: room.id, name:name)
                     }
                 }
             }.refreshable { await store.refresh() }
@@ -82,6 +118,7 @@ struct ArchiveList: View {
 private struct ArchiveActions: View {
     let store: AppStore
     let room: String
+    let name: String
     @State private var status: RoomArchiveStatus?
     @State private var pending: RoomAction?
     @State private var busy = false
@@ -103,22 +140,25 @@ private struct ArchiveActions: View {
             }
         }
         .task(id: room) { await load() }
-        .confirmationDialog("确认操作", isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
-                            titleVisibility: .visible, presenting: pending) { action in
+        .alert(pending == .delete ? "永久删除房间？" : pending == .archive ? "归档房间？" : "恢复房间？",
+               isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+               presenting: pending) { action in
+            Button("返回", role: .cancel) {}
             Button(action == .delete ? "永久删除" : action == .archive ? "确认归档" : "恢复房间",
                    role: action == .delete ? .destructive : nil) {
                 Task {
                     busy = true
                     defer { busy = false }
                     do {
-                        try await store.mutate(room, action: action)
+                        try await store.mutate(room, name:name, action:action)
                         if action != .delete { await load() }
                     } catch { failure = error.localizedDescription }
                 }
             }
         } message: { action in
-            Text(action == .delete ? "该房间的消息和关联任务文件将永久删除，无法恢复。请先保存需要的产物。"
-                 : action == .archive ? "归档后所有成员将停止同步，消息与产物仍可查看。" : "恢复后可以继续协作。")
+            Text(name + "\n" + room + "\n" +
+                 (action == .delete ? "该房间的消息和关联任务文件将永久删除，无法恢复。请先保存需要的产物。"
+                 : action == .archive ? "归档后所有成员将停止同步，消息与产物仍可查看。" : "恢复后可以继续协作。"))
         }
     }
 
@@ -130,6 +170,6 @@ private struct ArchiveActions: View {
             status = value
             if value.archived { store.readOnly.insert(room) }
             failure = nil
-        } catch { if !Task.isCancelled { failure = error.localizedDescription } }
+        } catch { if !Task.isCancelled { status = nil; failure = error.localizedDescription } }
     }
 }

@@ -24,6 +24,7 @@ public struct RootView: View {
                                 Avatar(store: store, userID: store.session?.userID, side: 28).frame(width: 44, height: 44)
                             }.accessibilityLabel("账号与连接")
                         }.padding(.horizontal, 16)
+                        RoomDeletionNotice(store:store)
                         if let error = store.syncError { ErrorBanner(text: error) }
                         if !store.resourceErrors.isEmpty {
                             DisclosureGroup("部分数据暂不可用") {

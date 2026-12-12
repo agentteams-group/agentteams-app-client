@@ -79,3 +79,9 @@ TaskSnapshot.originEventId 与任务索引 source_room_id 共同定位来源。�
 ## F30 图片与配文
 
 Dashboard useFileUpload.ts 的 fileMessage 允许只用 body 存文件名，matrix/rooms/[roomId]/send/route.ts 支持群组媒体补充。本机 group_control 实际事件带 action=steer、msgtype=m.image、filename、info、url 和不同的 body。ChatMessage 新增只读 captionOrText 和 imageURI，原始 body 保留。APIClient.thumbnail 沿用下载的 Matrix 鉴权和 404 回退，client/v1/media/thumbnail 与 media/v3/thumbnail 在本机均返回 PNG 200。仅对 mxc 资源请求 400×320 的 scale 缩略图。图像解码、会话级缓存属于 ATUI。
+
+## F45 至 F47 任务取消、归档与清理
+
+- Dashboard 89eda67 的 sections/projects/workflow-config.ts 和 sections/task-detail-sheet.tsx，Controller e5b4cc001 的 internal/server/task_meta_commit.go、task_cancel.go 共同确认 completed、revision、blocked、cancelled 是取消判断中的终态。BoardTask 新增 mayCancel 和 unsettledExecutions，主任务按团队及 main_task_id 核对 execution，缺失或不完整索引不宣称节点全部结束。保留原 API，POST /api/v1/tasks/{id}/cancel 或 /api/v1/projects/{project}/tasks/{id}/cancel，带 team 与非空 reason。projection 只描述同步进度。
+- 本机 /api/v1/tasks/{id}/meta 的取消历史含 action、actor、to、ts，原因在外层 cancel_reason。Controller task_cancel.go 同时写入主任务和未完成子节点。TaskEvent 仅对无独立说明的 cancelled 事件回填本任务原因。
+- internal/server/task_room_archive.go 在 /api/v1/task-rooms/{room}/archive 返回 is_task_room、archived、can_archive、can_delete，操作前重新 GET，再 POST archive、unarchive 或 delete。删除先核对任务目录与终态、清理文件，再请求 Matrix。409、503 或 502 不得视为成功，清理和 Matrix 操作不具有事务原子性。/api/v1/task-rooms/archived 由服务端裁剪权限，客户端按 room_meta.teamName 过滤已授权结果。无服务端接口、字段或其他客户端改动。

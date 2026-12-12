@@ -10,6 +10,8 @@ public final class AppStore {
     var managers: [Assistant] = []
     var workers: [Assistant] = []
     var archived: [ArchivedRoomList.Room] = []
+    var archiveError: String?
+    var deletedRoom: String?
     var readOnly = Set<String>()
     var taskIndex: [TaskRecord] = []
     var taskIndexComplete = false
@@ -175,7 +177,7 @@ public final class AppStore {
         teams = []
         managers = []
         workers = []
-        archived = []; readOnly = []
+        archived = []; readOnly = []; archiveError = nil; deletedRoom = nil
         taskIndex = []
         taskIndexComplete = false
         tasks = []
@@ -317,10 +319,12 @@ public final class AppStore {
         do {
             let rooms = try await api.archived(s)
             guard session?.id == s.id, !Task.isCancelled else { return }
+            archiveError = nil
             archived = rooms
             readOnly = Set(rooms.map(\.id))
         } catch {
             guard session?.id == s.id, !Task.isCancelled else { return }
+            archiveError = error.localizedDescription
             failures.append("归档：\(error.localizedDescription)")
         }
         resourceErrors = failures
@@ -336,20 +340,21 @@ public final class AppStore {
             history.ingest((page.chunk ?? []).filter { $0.state_key == nil })
             history.previousBatch = page.end
             matrix.rooms[room.id] = history
-            openRoom(room.id, name: room.name)
+            openRoom(room.id,name:tasks.first { $0.roomID == room.id }?.title ?? room.name)
         } catch { self.error = error.localizedDescription }
     }
 
-    func mutate(_ room: String, action: RoomAction) async throws {
+    func mutate(_ room: String, name: String, action: RoomAction) async throws {
         guard let s = session else { return }
         try await api.changeArchive(s, room: room, action: action)
         guard session?.id == s.id else { return }
         if action == .archive { readOnly.insert(room) }
         else { readOnly.remove(room); archived.removeAll { $0.id == room } }
         if action == .delete {
+            deletedRoom = name
             matrix.rooms.removeValue(forKey: room)
             tasks.removeAll { $0.roomID == room }
-            taskIndex.removeAll { $0.room_id == room }
+            taskIndex.removeAll { $0.room_id == room || $0.room_id == "room:" + room }
             clearQueue(room)
             drafts = drafts.filter { !$0.key.hasPrefix(room + "|") }
             path = []

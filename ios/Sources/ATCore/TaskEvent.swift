@@ -54,6 +54,7 @@ public struct TaskEvent: Identifiable, Sendable {
                 else { label = TaskStage(status:to) == .unknown ? "任务更新" : TaskStage.label(to) }
                 if to == "completed" { completed = true }
                 var note = fields["note"]?.string
+                if (note ?? "").isEmpty, to == "cancelled" { note = meta["cancel_reason"]?.string }
                 if (note ?? "").isEmpty, action.hasPrefix("amend:") {
                     note = String(action.dropFirst(6)).trimmingCharacters(in:.whitespacesAndNewlines)
                 }
