@@ -128,9 +128,11 @@ import java.util.UUID
     val supplement = execution.takeUnless { stopping }.supplementFor(draft, attachment != null, editing != null)
     val control = remember(supplement, transaction) { supplement?.control("steer", transaction) }
     val canSteer = control != null
+    val writable = state.writable(destination.id)
+    val controlAllowed = execution?.group != true || state.writable(destination.id, GROUP_CONTROL_EVENT)
     val route = control.draftRoute(target, reply, thread, editing, attachment?.name)
     val changedRoute = failed && failedRoute != route
-    val valid = ready && (target.isEmpty() || target in members) && !state.sending && !sendingFile &&
+    val valid = ready && writable && (target.isEmpty() || target in members) && !state.sending && !sendingFile &&
         (draft.isNotBlank() || attachment != null) && !changedRoute && (!failed || state.syncReady)
     val stopTransaction = rememberSaveable(execution?.runId, stopRejected) { UUID.randomUUID().toString() }
     fun pickFile(uri: android.net.Uri?) {
@@ -312,7 +314,7 @@ import java.util.UUID
             }
         }
     }
-    val attachable = ready && !archived && room?.encrypted == false && !sendingFile && !state.sending && editing == null
+    val attachable = ready && writable && !sendingFile && !state.sending && editing == null
     val content = if (attachable) Modifier.contentReceiver(receiver) else Modifier
     Scaffold(modifier = content.imePadding(), topBar = {
         Row(Modifier.statusBarsPadding().fillMaxWidth().heightIn(min = 51.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -328,6 +330,8 @@ import java.util.UUID
         }
     }, bottomBar = {
         if (archived) Text("已归档 · 只读", modifier = Modifier.navigationBarsPadding().padding(12.dp))
+        else if (ready && room?.encrypted != true && !writable)
+            Text("只读 · 当前账号无发言权限", Modifier.navigationBarsPadding().padding(12.dp))
         else if (room?.encrypted != true) Column(Modifier.navigationBarsPadding().padding(horizontal = 11.dp, vertical = 6.dp)) {
             if (!atEnd) TextButton(onClick = { follow = true; scope.launch { list.scrollToItem(0) } }, modifier = Modifier.align(Alignment.End)) { Text(if ((room?.unread ?: 0) > 0) "↓ 新消息" else "↓ 回到底部") }
             HorizontalDivider()
@@ -396,7 +400,7 @@ import java.util.UUID
                             draft = ""; transaction = UUID.randomUUID().toString()
                             model.attach(destination.id, null)
                         }
-                        if (execution.stop) Action("停止", ready && !state.sending, danger = true) {
+                        if (execution.stop && controlAllowed) Action("停止", ready && !state.sending, danger = true) {
                             scope.launch {
                                 if (model.state.value.execution(destination.id, target) == execution) {
                                     stopping = model.send(destination.id, "停止当前执行", null, stopTransaction, execution.control("stop", stopTransaction))
@@ -406,6 +410,7 @@ import java.util.UUID
                     }
                 }
             }
+            if (canSteer && !controlAllowed) Text("无补充权限，可排队发送", style = MaterialTheme.typography.bodySmall)
             val progress = state.upload?.takeIf { it.first == destination.id }?.second
             if (progress != null) LinearProgressIndicator({ progress / 100f }, Modifier.fillMaxWidth())
             else if (sendingFile || (attachment != null && state.sending)) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -444,7 +449,7 @@ import java.util.UUID
                     draft = listOf(draft, text).filter { it.isNotBlank() }.joinToString(" ")
                     transaction = UUID.randomUUID().toString()
                 }, error = { inputError = it })
-                Action(if (state.sending) "发送中" else if (failed) "重试" else if (canSteer) "发送补充" else "发送", valid, primary = true) {
+                Action(if (state.sending) "发送中" else if (failed) "重试" else if (canSteer) "发送补充" else "发送", valid && (!canSteer || controlAllowed), primary = true) {
                     inputError = null
                     val text = draft.trim()
                     val submittedId = transaction
@@ -730,8 +735,8 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
                     if (room != null && state.writable(room.id)) {
                         actions.add("引用")
                         if (mine && message.attachment == null && room.events[message.id]?.groupSteer != true) actions.add("编辑")
-                        if (mine) actions.add("撤回")
                     }
+                    if (mine && room != null && state.writable(room.id, "m.room.redaction")) actions.add("撤回")
                     actions.forEach { label -> DropdownMenuItem(text = { Text(label) }, onClick = { menu = false; action(label) }) }
                 }
             }

@@ -8,7 +8,7 @@ import kotlinx.serialization.json.*
     val content: JsonObject = JsonObject(emptyMap()),
     val event_id: String = "", val sender: String = "", val origin_server_ts: Long = 0,
     val unsigned: JsonObject? = null,
-    val state_key: String = "", val redacts: String = "", val room_id: String = "",
+    val state_key: String? = null, val redacts: String = "", val room_id: String = "",
 ) {
     val groupSteer get() = type == GROUP_CONTROL_EVENT && content["version"] == JsonPrimitive(1) && content.text("action") == "steer"
     val replacementId: String? get() = content.obj("m.relates_to")?.let {
@@ -57,7 +57,16 @@ data class ChatRoom(
     val encrypted: Boolean = false, val unread: Int = 0, val highlights: Int = 0,
     val receipts: Map<String, String> = emptyMap(), val fullyRead: String? = null,
     val previousBatch: String? = null, val events: Map<String, MatrixEvent> = emptyMap(),
+    val powerLevels: JsonObject? = null,
 ) {
+    fun canSend(user: String, type: String = "m.room.message"): Boolean {
+        val levels = powerLevels ?: return true
+        fun JsonObject.level(key: String) = (get(key) as? JsonPrimitive)?.longOrNull
+        val power = levels.obj("users")?.level(user) ?: levels.level("users_default") ?: 0L
+        val required = levels.obj("events")?.level(type) ?: levels.level("events_default") ?: 0L
+        return power >= required
+    }
+
     fun withHistory(from: String, page: MessagePage): ChatRoom {
         if (from != previousBatch) return this
         val older = page.chunk.filter { it.event_id.isNotEmpty() }.associateBy { it.event_id }
@@ -67,6 +76,7 @@ data class ChatRoom(
     fun ingest(incoming: List<MatrixEvent>): ChatRoom {
         var title = name
         var encryption = encrypted
+        var levels = powerLevels
         val readers = receipts.toMutableMap()
         var marker = fullyRead
         val people = members.toMutableMap()
@@ -79,13 +89,15 @@ data class ChatRoom(
                 }
                 "m.room.name" -> title = event.content.text("name") ?: title
                 "m.room.encryption", "m.room.encrypted" -> encryption = true
-                "m.room.member" -> if (event.content.text("membership") == "join") {
-                    people[event.state_key] = event.content.text("displayname") ?: event.state_key
-                } else people.remove(event.state_key)
+                "m.room.power_levels" -> if (event.state_key == "") levels = event.content
+                "m.room.member" -> event.state_key?.let { user ->
+                    if (event.content.text("membership") == "join") people[user] = event.content.text("displayname") ?: user
+                    else people.remove(user)
+                }
             }
             if (event.event_id.isNotEmpty()) allEvents[event.event_id] = event
         }
-        return copy(receipts = readers, fullyRead = marker, name = title, encrypted = encryption, members = people, events = allEvents)
+        return copy(powerLevels = levels, receipts = readers, fullyRead = marker, name = title, encrypted = encryption, members = people, events = allEvents)
     }
     private val redacted by lazy {
         events.values.filter { it.type == "m.room.redaction" }

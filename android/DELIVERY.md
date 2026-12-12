@@ -6,7 +6,7 @@
 | --- | --- | --- | --- |
 | F01 | 配置连接 | 地址校验和连接已有，错误缺少字段定位 | 已验收 · 本地真实服务直连和双路径前缀、地址格式、连接失败、登录拒绝、Controller 404 后撤销登录、冷启动恢复通过。拒绝自签证书，未对可信 HTTPS 部署做成功链路验证 |
 | F02 | 登录与会话恢复 | Keystore 已有，401 重新认证和位置恢复缺失 | 已验收 · 普通成员实测 401 过期退出，重新登录恢复到原任务；注销、冷启动及切换账号通过 |
-| F03 | 权限投影 | 助手未按房间及团队角色筛选 | 已验收 · Team Admin 与 L2 成员对照，普通成员只看到 dev-team，Manager 列表 403 按权限隐藏 |
+| F03 | 权限投影 | 助手未按房间及团队角色筛选 | 已验收 · Team Admin 与 L2 成员对照，普通成员只看到 dev-team，Manager 列表 403 按权限隐藏。实时切换发言权限后，输入框、编辑、撤回与引用入口同步变化 |
 | F04 | 三入口与上下文 | 旧导航需调整，缺少跨页返回栈 | 已验收 · 三入口及子页切换保留关键词与视图。实测从任务到来源会话、从时间线到执行节点再返回，文件关闭后保留目录 |
 | F05 | 助手与团队列表 | 旧列表缺少分组、时间、有效摘要 | 已验收 · 按平台和团队分组，摘要跳过原始工具及执行状态，团队行显示角色、房间总数、摘要、时间与未读 |
 | F06 | 房间邀请 | 可接受或拒绝，缺邀请人 | 已验收 · 实测邀请人和房间，拒绝后服务端 membership 为 leave，再次邀请并接受可进入 |
@@ -288,3 +288,9 @@
 - 本地 codex-harness/src/agentteams_codex/task_protocol.py 第 146–166 行列工具时过滤 taskflow、filesync 和 projectflow，plugins/teamharness/mcp/common/task_cli.py 的 _ACTIONS 没有 request_attention。mcp/room/notify.py 和 hitl_answer.py 有提问收发实现，尚未从该部署触发原生提问。Manager 和 dev-team 的审批模式为 allow，未更改策略或伪造提问、审批事件。
 - 重新核对 member-invite、qa2-invite 的两个测试身份。Controller 已只剩原 Human，两人均已离开 dev-team，但 Matrix 的 m.room.power_levels.users 保留两个 50 级条目。按临时成员清理范围移除两项，复读其余配置逐项相同，在群 5 人不变。未修改服务端实现或共享协议。
 - 首轮设备测试 24/25。单独断言确认触摸模式下第一项未获得键盘焦点，测试显式进入 Keyboard 模式，先断言首项焦点，保留连续 10 次 Tab、末项焦点与可见性检查。task-verified 构建通过，102 项 JVM、25 项设备测试通过，lint 0 错误 9 警告。与 history-attempt 实测包的 SHA-256 一致。
+
+## F03、F12、F22–F28 房间写权限
+
+- 12 月 13 日 03:47–03:51，Android 15 API 35，main-dev。按 Matrix m.room.power_levels 的 users、users_default、events、events_default 对完整 MXID 和事件类型判定。Dashboard 89eda67 的 src/app/api/matrix/rooms/[roomId]/send/route.ts 第 38–48 行将群控和普通消息分开投递。Android 在发送前、附件上传结束时重新检查相应权限，失去群控权限时不把补充自动改投普通消息。撤回仍限本人消息，另外检查 m.room.redaction。当前账号不能写时不把问答、审批列为可提交项。
+- 只在新建的单成员私密房间操作。用临时设备测试入口进入真实房间，手动发送 QA-WRITABLE-0348。第二条输入后，变更该房间本人的级别为 50，普通消息与撤回要求 100。同步后输入区切换为「只读」，长按只保留复制和话题，点击原发送位置无投递。GET messages 只见第一条，退出并忘记房间，joined_rooms 中已无此项。见 power-normal 至 power-still。未改变已有房间。权限恢复、同名不同域、限制群控但允许普通消息、分页与受限同步保留最新权限另有测试。未实测运行中撤销群控或恢复写权限后的草稿。
+- 移除临时测试入口后再构建，APK 和实测包的 SHA-256 相同。power-tested 通过 104 项 JVM、26 项设备测试，lint 0 错误 9 警告。重新打开助手、两个团队和 dev-team 的成员与角色，见 power-home、power-teams、power-dev、power-members。

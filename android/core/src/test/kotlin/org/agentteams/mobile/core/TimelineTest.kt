@@ -19,6 +19,37 @@ class TimelineTest {
         }
     })
 
+    @Test fun roomPowerUsesFullIdentityAndTheActualOutgoingEventType() {
+        val event = json.decodeFromString<MatrixEvent>("""{
+          "type":"m.room.power_levels","state_key":"","content":{
+            "users_default":3,"users":{"@sam:a":"50"},"events_default":5,
+            "events":{"m.room.message":3,"com.agentteams.group_control":"51","m.room.redaction":50}}}""")
+        val room = ChatRoom("r").ingest(listOf(event))
+        assertTrue(room.canSend("@sam:b"))
+        assertFalse(room.canSend("@sam:b", "m.room.redaction"))
+        assertTrue(room.canSend("@sam:a", "m.room.redaction"))
+        assertFalse(room.canSend("@sam:a", GROUP_CONTROL_EVENT))
+        assertFalse(room.canSend("@sam:b", "custom"))
+        assertTrue(room.canSend("@sam:a", "custom"))
+        assertTrue(ChatRoom("r").canSend("@sam:b"))
+    }
+
+    @Test fun onlyCurrentPowerStateChangesWriteAccessAcrossSyncGapsAndHistory() {
+        fun levels(minimum: Int) = MatrixEvent("m.room.power_levels", buildJsonObject {
+            put("events_default", minimum)
+        }, event_id = "level$minimum", state_key = "")
+        fun sync(vararg events: MatrixEvent) = SyncResponse("n", SyncResponse.Rooms(join = mapOf(
+            "r" to SyncResponse.JoinedRoom(timeline = SyncResponse.Timeline(events.toList(), "p", limited = true))
+        )))
+        val state = MatrixState().apply(sync(levels(50))).apply(sync(root))
+        val room = state.rooms.getValue("r")
+        assertFalse(room.canSend("@me:a"))
+        assertFalse(room.withHistory("p", MessagePage(listOf(levels(0)))).canSend("@me:a"))
+        assertFalse(room.ingest(listOf(levels(0).copy(state_key = "invalid"))).canSend("@me:a"))
+        assertFalse(room.ingest(listOf(levels(0).copy(state_key = null))).canSend("@me:a"))
+        assertTrue(state.apply(sync(levels(0))).rooms.getValue("r").canSend("@me:a"))
+    }
+
     @Test fun roomSummarySkipsRawExecutionAndProgressAndFollowsEdits() {
         val progress = root.copy(event_id = "tool", origin_server_ts = 45, content = buildJsonObject {
             put("body", "command only")

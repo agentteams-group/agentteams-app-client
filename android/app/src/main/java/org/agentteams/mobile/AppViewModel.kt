@@ -32,7 +32,11 @@ data class AppState(
     val selectedTab: Int = 0, val taskHistory: List<String> = emptyList(),
 ) {
     fun archived(room: String) = archivedRooms.any { it.room_id == room }
-    fun writable(room: String) = room !in deletedRooms && !archived(room) && matrix.rooms[room]?.encrypted == false
+    fun writable(room: String, type: String = "m.room.message"): Boolean {
+        val user = session?.userId ?: return false
+        val chat = matrix.rooms[room] ?: return false
+        return room !in deletedRooms && !archived(room) && !chat.encrypted && chat.canSend(user, type)
+    }
 
     fun execution(room: String, target: String): ChatExecution? {
         val user = session?.userId ?: return null
@@ -45,7 +49,7 @@ data class AppState(
     val reminders: List<Pair<String, ChatMessage>> get() = rooms.flatMap { room ->
         room.reminders(session?.userId.orEmpty()).map { room.id to it }
     }.sortedByDescending { it.second.timestamp }
-    val approvals: List<Approval> get() = pendingApprovals(matrix, assistants, session?.userId.orEmpty(), submitted).filterNot { archived(it.roomId) }
+    val approvals: List<Approval> get() = pendingApprovals(matrix, assistants, session?.userId.orEmpty(), submitted).filter { writable(it.roomId) }
     val assistantRooms: List<RoomDestination> get() {
         val platform = managers.mapNotNull { manager ->
             val id = matrix.directRooms[manager.matrixUserID]?.firstOrNull { it in matrix.rooms }
@@ -59,7 +63,7 @@ data class AppState(
         }
         return (platform + leaders).distinctBy { it.id }
     }
-    val questions: List<QuestionRequest> get() = matrix.rooms.values.filterNot { archived(it.id) }.flatMap { room ->
+    val questions: List<QuestionRequest> get() = matrix.rooms.values.filter { writable(it.id) }.flatMap { room ->
         room.messages.asReversed().filter { it.sender != session?.userId && assistants.any { assistant -> assistant.matrixUserID == it.sender } }
             .flatMap { QuestionRequest.parse(it, room.id) }.distinctBy { it.id }
             .filter { it.allows(session?.userId.orEmpty()) && !it.expired() && it.id !in submitted &&
@@ -516,7 +520,8 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
     suspend fun send(room: String, text: String, target: String?, transactionId: String, extra: JsonObject = buildJsonObject {},
                      attachment: AttachmentDraft? = null): Boolean {
         val s = mutable.value.session ?: return false
-        if (mutable.value.sending || !mutable.value.writable(room)) return false
+        val type = if (extra.obj(GROUP_CONTROL_EVENT) != null) GROUP_CONTROL_EVENT else "m.room.message"
+        if (mutable.value.sending || !mutable.value.writable(room, type)) return false
         mutable.update { it.copy(sending = true) }
         try {
             val body = target?.let { "@${it.removePrefix("@").substringBefore(':')} $text" } ?: text
@@ -526,7 +531,7 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
                 val original = if (control) mutable.value.execution(room, target.orEmpty()) else null
                 val sent = api.sendFile(s, room, attachment, transactionId, target, body, extra, canSend = {
                     val latest = mutable.value
-                    current(s) && latest.writable(room) &&
+                    current(s) && latest.writable(room, type) &&
                         (!control || (latest.syncReady && original != null && original == latest.execution(room, target.orEmpty())))
                 }) { percent ->
                     mutable.update { state ->
@@ -562,7 +567,7 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
         return sent
     }
     fun redact(room: String, event: String) = operation { s ->
-        require(mutable.value.writable(room))
+        require(mutable.value.writable(room, "m.room.redaction")) { "当前没有撤回权限" }
         require(mutable.value.matrix.rooms[room]?.events?.get(event)?.sender == s.userId)
         api.redact(s, room, event, java.util.UUID.randomUUID().toString())
     }
