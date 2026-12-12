@@ -68,6 +68,8 @@ public struct ChatMessage: Identifiable, Sendable {
 public struct ChatRoom: Identifiable, Sendable {
     public let id: String
     public var name: String
+    public var avatarURL: String?
+    public var memberAvatars: [String: String] = [:]
     public var members: [String: String] = [:]
     public var encrypted = false
     public var unread = 0
@@ -83,12 +85,14 @@ public struct ChatRoom: Identifiable, Sendable {
 
     public mutating func ingest(_ incoming: [MatrixEvent]) {
         for event in incoming {
+            if event.type == "m.room.avatar" { avatarURL = event.content["url"]?.string }
             if event.type == "m.room.name", let value = event.content["name"]?.string { name = value }
             if event.type == "m.room.encryption" { encrypted = true }
             if event.type == "m.room.member", let userID = event.state_key {
                 if event.content["membership"]?.string == "join" {
+                    memberAvatars[userID] = event.content["avatar_url"]?.string
                     members[userID] = event.content["displayname"]?.string ?? userID
-                } else { members.removeValue(forKey: userID) }
+                } else { members.removeValue(forKey: userID); memberAvatars.removeValue(forKey: userID) }
             }
             if event.type == "m.room.encrypted" { encrypted = true }
             if event.type == "m.fully_read" { fullyRead = event.content["event_id"]?.string }

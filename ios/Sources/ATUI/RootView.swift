@@ -21,7 +21,7 @@ public struct RootView: View {
                             Text(labels[store.selectedTab]).font(.heading).accessibilityAddTraits(.isHeader)
                             Spacer()
                             Button { accountPresented = true } label: {
-                                Image(systemName: "person.crop.circle").font(.body).frame(width: 44, height: 44)
+                                Avatar(store: store, userID: store.session?.userID, side: 28).frame(width: 44, height: 44)
                             }.accessibilityLabel("账号与连接")
                         }.padding(.horizontal, 16)
                         if let error = store.syncError { ErrorBanner(text: error) }
@@ -130,6 +130,13 @@ public struct RootView: View {
     }
 
     @ViewBuilder private var reminders: some View {
+        ForEach(store.rooms.filter { $0.unread > 0 }) { room in
+            if let item = room.messages.last(where: {
+                $0.content["org.agentteams.assistant_reminder"]?.object?["recipient"]?.string == store.session?.userID
+            }) {
+                reminder(item.content["org.agentteams.assistant_reminder"]?.object?["title"]?.string ?? "助手提醒", room.id, item.id)
+            }
+        }
         let mentions = store.rooms.filter { $0.highlights > 0 }
         if !store.attention.isEmpty || !store.approvals.isEmpty || !store.questions.isEmpty || !mentions.isEmpty {
             section("待处理与提醒")
@@ -165,7 +172,7 @@ private struct ConversationRow: View {
             else { store.openRoom(id, name: title) }
         } label: {
             HStack(spacing: 11) {
-                Avatar(name: title)
+                Avatar(store: store, roomID: id)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title).fontWeight(.medium)
                     Text(last?.body ?? "暂无消息").font(.meta).foregroundStyle(Color.muted).lineLimit(1)
@@ -201,7 +208,10 @@ private struct TeamPage: View {
                 Text("成员").font(.section).padding(.top, 10)
                 ForEach((store.matrix.rooms[team.teamRoomID ?? ""]?.members.keys.sorted() ?? []), id: \.self) { id in
                     let agent = store.allAssistants.first { $0.matrixUserID == id }
-                    Label((agent?.name ?? id) + " · " + (agent == nil ? "成员" : agent?.name == team.leaderName ? "Leader" : "Worker"), systemImage: "person")
+                    HStack {
+                        Avatar(store: store, roomID: team.teamRoomID, userID: id, side: 26)
+                        Text((agent?.name ?? id) + " · " + (agent == nil ? "成员" : agent?.name == team.leaderName ? "Leader" : "Worker"))
+                    }
                 }
             }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
         }.detailBar("我的团队").task { if let id = team.teamRoomID { try? await store.loadRoom(id) } }

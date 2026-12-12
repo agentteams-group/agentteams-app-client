@@ -25,12 +25,16 @@ public final class AppStore {
     private var expiredSession: (userID: String, matrix: ServerAddress, controller: ServerAddress)?
     private var restorePath: [Route] = []
     var selectedTab = 0
+    var queues: [String: [QueuedMessage]] = [:]
+    var stopping = Set<String>()
     var submittedApprovals: Set<String> = []
+    @ObservationIgnored let avatarImages = NSCache<NSString, NSData>()
     @ObservationIgnored let api = APIClient()
     @ObservationIgnored private let vault = SessionVault()
     @ObservationIgnored private var refreshing = false
 
     public init() {
+        avatarImages.totalCostLimit = 8 * 1024 * 1024
         do { session = try vault.load() }
         catch { self.error = error.localizedDescription }
     }
@@ -131,6 +135,7 @@ public final class AppStore {
     }
 
     private func reset() {
+        avatarImages.removeAllObjects()
         session = nil
         profile = nil
         matrix = MatrixState()
@@ -140,6 +145,7 @@ public final class AppStore {
         taskIndex = []
         tasks = []
         attention = []
+        queues = [:]; stopping = []
         submittedApprovals = []
         path = []
         resourceErrors = []
@@ -186,6 +192,7 @@ public final class AppStore {
                 let response = try await api.sync(s, since: matrix.nextBatch)
                 guard !Task.isCancelled, session?.id == s.id else { return }
                 matrix.apply(response)
+                Task { await drain() }
                 syncError = nil
                 restore()
             } catch {
@@ -307,6 +314,48 @@ public final class AppStore {
         matrix.rooms[id]?.previousBatch = page.end == from || (page.chunk ?? []).isEmpty ? nil : page.end
     }
 
+    func active(_ id: String) -> [Execution] {
+        guard let session, let room = matrix.rooms[id], !room.encrypted else { return [] }
+        return room.executions(user: session.userID, agents: Set(allAssistants.compactMap(\.matrixUserID)))
+    }
+
+    func drain() async {
+        guard let s = session else { return }
+        for id in Array(queues.keys) {
+            while session?.id == s.id, !sending, let next = queues[id]?.first, !next.failed,
+                  let room = matrix.rooms[id], room.members[next.agent] != nil,
+                  !active(id).contains(where: { $0.agent == next.agent }),
+                  room.messages.contains(where: {
+                      $0.sender == next.agent && $0.execution?["run_id"]?.string == next.run &&
+                      ["completed","stopped","failed","unavailable"].contains($0.execution?["status"]?.string ?? "")
+                  }) {
+                let success = await send(room: id, text: next.text, target: next.mention, transactionID: next.id, extra: next.extra)
+                guard session?.id == s.id, queues[id]?.first?.id == next.id else { break }
+                if success { queues[id]?.removeFirst() }
+                else { queues[id]?[0].failed = true }
+            }
+        }
+    }
+
+    func control(_ run: Execution, room: String, stop: Bool, text: String, transaction: String,
+                 extra: [String: JSONValue] = [:]) async -> Bool {
+        guard let s = session, !sending, active(room).contains(run), !stopping.contains(run.id),
+              stop ? run.stop : run.steer else { error = "执行状态已更新，请重新确认目标。"; return false }
+        var content = extra.merging(run.control(stop: stop, transaction: transaction)) { _, new in new }
+        if run.group {
+            sending = true
+            defer { sending = false }
+            content["body"] = .string(text)
+            do { try await api.groupControl(s, room: room, transactionID: transaction, content: content) }
+            catch { self.error = error.localizedDescription; return false }
+        } else {
+            guard await send(room: room, text: text, target: nil, transactionID: transaction, extra: content) else { return false }
+        }
+        guard session?.id == s.id else { return false }
+        if stop { stopping.insert(run.id) }
+        return true
+    }
+
     func send(room: String, text: String, target: String?, transactionID: String, extra: [String: JSONValue] = [:]) async -> Bool {
         guard let s = session, !sending, matrix.rooms[room]?.encrypted == false else { return false }
         sending = true
@@ -328,7 +377,7 @@ public final class AppStore {
     }
 
     func answer(_ approval: Approval, approve: Bool, transactionID: String) async -> Bool {
-        guard let s = session, !approval.expired else { return false }
+        guard let s = session, approvals.contains(where: { $0.id == approval.id }), !approval.expired else { return false }
         let sent = await send(room: approval.roomID, text: approval.command(approve: approve), target: approval.sender,
                               transactionID: transactionID, extra: approval.answerContent(approve: approve, actor: s.userID))
         if sent { submittedApprovals.insert(approval.id) }
@@ -353,7 +402,15 @@ enum Route: Hashable {
     case task(String)
 }
 
+struct QueuedMessage: Identifiable {
+    let id, agent, run, text: String
+    let mention: String?
+    let extra: [String: JSONValue]
+    var failed = false
+}
+
 struct Draft {
+    var attachment: Attachment?
     var text = ""
     var mention: String?
     var reply: String?

@@ -3,6 +3,17 @@ import Testing
 @testable import ATCore
 
 struct ConversationTests {
+    @Test func memberAvatarIsScopedToFullIDAndClearsOnLeave() throws {
+        let batch = try JSONDecoder().decode(EventBatch.self, from: Data(#"{"events":[{"type":"m.room.member","state_key":"@a:s","content":{"membership":"join","avatar_url":"mxc://s/image"}},{"type":"m.room.member","state_key":"@a:s","content":{"membership":"leave"}}]}"#.utf8))
+        var room = ChatRoom(id: "r")
+        let events = try #require(batch.events)
+        room.ingest([events[0]])
+        #expect(room.memberAvatars["@a:s"] == "mxc://s/image")
+        #expect(room.memberAvatars["@a:other"] == nil)
+        room.ingest([events[1]])
+        #expect(room.memberAvatars.isEmpty)
+    }
+
     @Test func taskRoomsComeFromMainTasks() throws {
         let data = Data(#"{"tasks":[{"task_id":"a","title":"主任务","team_id":"t","room_id":"room:!r:s","task_kind":"main","status":"completed"},{"task_id":"b","main_task_id":"a","task_kind":"execution","depends_on":null}]}"#.utf8)
         let tasks = try JSONDecoder().decode(TaskIndex.self, from: data)

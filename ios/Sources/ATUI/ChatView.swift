@@ -4,6 +4,8 @@ import ATCore
 struct ChatView: View {
     @Bindable var store: AppStore
     let destination: RoomDestination
+    @State private var uploading = false
+    @State private var showQueue = false
     @State private var ready = false
     @State private var roomError: String?
     @State private var loadingHistory = false
@@ -18,6 +20,11 @@ struct ChatView: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var room: ChatRoom? { store.matrix.rooms[destination.id] }
+    private var runs: [Execution] { store.active(destination.id) }
+    private var selectedRun: Execution? {
+        if let user = draft.mention { return runs.first { $0.agent == user } }
+        return runs.count == 1 && (runs.first?.group == false || store.tasks.contains { $0.roomID == destination.id }) ? runs.first : nil
+    }
     private var key: String { destination.id + "|" + (thread ?? "") }
     private var draft: Draft {
         get { store.drafts[key] ?? Draft() }
@@ -54,7 +61,7 @@ struct ChatView: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 HStack(spacing: 8) {
-                    Avatar(name: destination.name, side: 30)
+                    Avatar(store: store, roomID: destination.id, side: 30)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(destination.name).font(.bar).lineLimit(1)
                         Text(destination.target == nil ? "\(room?.members.count ?? 0) 位成员" : destination.team.map { "团队助手 · " + $0 } ?? "平台助手")
@@ -91,10 +98,16 @@ struct ChatView: View {
     private var roomContext: some View {
         NavigationStack {
             List {
+                if store.assistantRooms.contains(where: { $0.id == destination.id }) {
+                    ReminderSettings(store: store, destination: destination)
+                }
                 Section("成员") {
                     ForEach(room?.members.keys.sorted() ?? [], id: \.self) { id in
                         let agent = store.allAssistants.first { $0.matrixUserID == id }
-                        LabeledContent(room?.members[id] ?? id, value: agent?.role ?? (agent == nil ? "成员" : "Manager"))
+                        HStack {
+                            Avatar(store: store, roomID: destination.id, userID: id, side: 26)
+                            LabeledContent(room?.members[id] ?? id, value: agent?.role ?? (agent == nil ? "成员" : "Manager"))
+                        }
                     }
                 }
                 Section("关联任务") {
@@ -140,7 +153,7 @@ struct ChatView: View {
     }
 
     private var timeline: some View {
-        let messages = (room?.messages ?? []).filter { thread == nil || $0.id == thread || $0.threadID == thread }
+        let messages = (room?.timeline ?? []).filter { thread == nil || $0.id == thread || $0.threadID == thread }
         let last = room?.latestEventID
         return ScrollViewReader { proxy in
             ScrollView {
@@ -224,6 +237,16 @@ struct ChatView: View {
     private var composer: some View {
         VStack(spacing: 0) {
             Divider()
+            if ready { controls }
+            if let file = draft.attachment {
+                HStack {
+                    Label(file.name, systemImage: "paperclip").lineLimit(1)
+                    Text(ByteCountFormatter.string(fromByteCount: Int64(file.data.count), countStyle: .file)).font(.meta)
+                    Spacer()
+                    if uploading { ProgressView("上传中") }
+                    Button("移除") { draft.attachment = nil }.frame(minHeight: 44).disabled(uploading)
+                }
+            }
             if draft.failed { Text("发送失败，草稿已保留").foregroundStyle(.red) }
             if let id = draft.edit ?? draft.reply {
                 HStack {
@@ -236,6 +259,9 @@ struct ChatView: View {
                 Button("@\(room?.members[user] ?? user) ×") { draft.mention = nil }.frame(minHeight: 44)
             }
             HStack(spacing: 0) {
+                if draft.edit == nil {
+                    AttachButton(attachment: Binding(get: { draft.attachment }, set: { draft.attachment = $0 })).disabled(uploading)
+                }
                 Menu {
                     ForEach((room?.members.keys.sorted() ?? []).filter { $0 != store.session?.userID }, id: \.self) { user in
                         Button(room?.members[user] ?? user) { draft.mention = user }
@@ -243,20 +269,96 @@ struct ChatView: View {
                 } label: { Image(systemName: "at").frame(width: 44, height: 44) }.accessibilityLabel("提及成员")
                 TextField("写消息…", text: Binding(get: { draft.text }, set: { draft.text = $0 }), axis: .vertical)
                     .lineLimit(1...6).textFieldStyle(.plain)
-                Button(draft.failed ? "重试" : store.sending ? "发送中" : "发送") {
+                #if os(iOS)
+                VoiceButton(draft: Binding(get: { draft.text }, set: { draft.text = $0 }))
+                #endif
+                Button(draft.failed ? "重试" : store.sending ? "发送中" : selectedRun?.steer == true && draft.edit == nil ? "补充" : "发送") {
                     Task { await send() }
                 }.buttonStyle(ActionStyle())
-                    .disabled(!ready || store.sending || draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!ready || uploading || store.sending || (draft.attachment == nil && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             }.padding(.trailing, 6).background(Color.canvas, in: RoundedRectangle(cornerRadius: 13))
                 .padding(.vertical, 6)
         }.padding(.horizontal, 12).background(Color.surface)
     }
 
-    private func send() async {
+    @ViewBuilder private var controls: some View {
+        let items = store.queues[destination.id] ?? []
+        if !runs.isEmpty || !items.isEmpty {
+            HStack(spacing: 6) {
+                if let run = selectedRun {
+                    Text((store.stopping.contains(run.id) ? "停止中 · " : "执行中 · ") + (room?.members[run.agent] ?? run.agent))
+                        .foregroundStyle(Color.running).lineLimit(1)
+                    Spacer()
+                    if !run.group {
+                        Button("排队") { Task { await send(queue: true) } }.buttonStyle(ActionStyle(primary: false))
+                            .disabled(draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.edit != nil || store.sending || uploading)
+                    }
+                    if run.stop && !store.stopping.contains(run.id) {
+                        Button("停止") {
+                            Task { _ = await store.control(run, room: destination.id, stop: true, text: "停止当前执行", transaction: UUID().uuidString) }
+                        }.buttonStyle(ActionStyle(primary: false)).disabled(store.sending)
+                    }
+                } else if !runs.isEmpty {
+                    Menu("选择执行中的 Agent") {
+                        ForEach(runs) { run in Button(room?.members[run.agent] ?? run.agent) { draft.mention = run.agent } }
+                    }.frame(minHeight: 44)
+                }
+                if !items.isEmpty {
+                    Button("队列 \(items.count)") { showQueue.toggle() }.buttonStyle(ActionStyle(primary: false))
+                }
+            }.font(.meta)
+            if showQueue {
+                ScrollView {
+                    ForEach(items) { item in
+                        HStack {
+                            Text((item.failed ? "发送失败 · " : "") + item.text)
+                            Spacer()
+                            Button(item.failed ? "重试" : "提前发送") {
+                                Task {
+                                    let ok: Bool
+                                    if let run = runs.first(where: { $0.agent == item.agent && $0.steer }) {
+                                        ok = await store.control(run, room: destination.id, stop: false, text: item.text,
+                                                                 transaction: item.id, extra: item.extra)
+                                    } else {
+                                        ok = await store.send(room: destination.id, text: item.text, target: item.mention,
+                                                              transactionID: item.id, extra: item.extra)
+                                    }
+                                    if ok { store.queues[destination.id]?.removeAll { $0.id == item.id } }
+                                }
+                            }
+                            Button("移除", role: .destructive) { store.queues[destination.id]?.removeAll { $0.id == item.id } }
+                        }.frame(minHeight: 44).disabled(store.sending)
+                    }
+                }.frame(maxHeight: 160)
+            }
+        }
+    }
+
+    private func send(queue: Bool = false) async {
         let outgoing = draft
         let originalKey = key
         var text = outgoing.text.trimmingCharacters(in: .whitespacesAndNewlines)
         var extra: [String: JSONValue] = [:]
+        let execution = selectedRun
+        if var file = outgoing.attachment, let session = store.session {
+            guard outgoing.edit == nil else { roomError = "编辑消息时请先移除附件。"; return }
+            uploading = true
+            defer { uploading = false }
+            do {
+                if file.mxc == nil {
+                    file.mxc = try await store.api.upload(session, name: file.name, data: file.data, mime: file.mime)
+                }
+                guard session.id == store.session?.id, store.drafts[originalKey]?.transaction == outgoing.transaction,
+                      execution == selectedRun else { return }
+                store.drafts[originalKey]?.attachment = file
+                extra = file.content
+                if text.isEmpty { text = file.name }
+            } catch {
+                store.error = error.localizedDescription
+                store.drafts[originalKey]?.failed = true
+                return
+            }
+        }
         if let edit = outgoing.edit {
             extra["m.relates_to"] = .object(["rel_type": .string("m.replace"), "event_id": .string(edit)])
             extra["m.new_content"] = .object(["msgtype": .string("m.text"), "body": .string(text)])
@@ -266,8 +368,17 @@ struct ChatView: View {
             if let thread { relation["rel_type"] = .string("m.thread"); relation["event_id"] = .string(thread) }
             extra["m.relates_to"] = .object(relation)
         }
-        let success = await store.send(room: destination.id, text: text, target: outgoing.edit == nil ? outgoing.mention : nil,
+        let success: Bool
+        if queue, let run = selectedRun {
+            store.queues[destination.id, default: []].append(QueuedMessage(id: outgoing.transaction, agent: run.agent, run: run.run,
+                text: text, mention: outgoing.mention, extra: extra))
+            success = true
+        } else if let run = execution, run.steer, (outgoing.attachment == nil || run.media), outgoing.edit == nil, !text.hasPrefix("/") {
+            success = await store.control(run, room: destination.id, stop: false, text: text, transaction: outgoing.transaction, extra: extra)
+        } else {
+            success = await store.send(room: destination.id, text: text, target: outgoing.edit == nil ? outgoing.mention : nil,
                                        transactionID: outgoing.transaction, extra: extra)
+        }
         guard store.drafts[originalKey]?.transaction == outgoing.transaction else { return }
         if success { store.drafts[originalKey] = nil; scrollTarget = "bottom" }
         else { store.drafts[originalKey]?.failed = true }
@@ -319,7 +430,7 @@ private struct MessageBubble: View {
     var body: some View {
         let name = mine ? "你" : room?.members[message.sender] ?? message.sender.components(separatedBy: ":").first ?? message.sender
         HStack(alignment: .top, spacing: 8) {
-            if mine { Spacer(minLength: 28) } else { Avatar(name: name, side: 28) }
+            if mine { Spacer(minLength: 28) } else { Avatar(store: store, roomID: roomID, userID: message.sender, side: 28) }
             VStack(alignment: mine ? .trailing : .leading, spacing: 6) {
                 HStack(spacing: 7) {
                     if !mine { Text(name).fontWeight(.medium) }
@@ -336,21 +447,31 @@ private struct MessageBubble: View {
                             .overlay(alignment: .leading) { Color.line.frame(width: 2) }
                     }
                 }
-                if !message.body.isEmpty {
-                    let markdown = try? AttributedString(markdown: message.body, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
-                    Text(markdown ?? AttributedString(message.body)).lineSpacing(2)
-                        .padding(.horizontal, 9).padding(.vertical, 6)
-                        .background(mine ? Color.selected : Color.canvas, in: UnevenRoundedRectangle(
-                            topLeadingRadius: mine ? 11 : 0, bottomLeadingRadius: 11, bottomTrailingRadius: 11, topTrailingRadius: mine ? 0 : 11))
+                let agent = store.allAssistants.contains { $0.matrixUserID == message.sender }
+                if agent && (message.execution != nil || !message.blocks.isEmpty) {
+                    RunView(store: store, roomID: roomID, message: message)
+                } else if agent, let id = message.assignment, let task = store.tasks.first(where: { $0.taskID == id && $0.roomID == roomID }) {
+                    TaskCard(store: store, task: task, sender: name)
+                } else if !message.body.isEmpty {
+                    MessageText(text: message.body, mine: mine)
                 }
-                if message.content["org.agentteams.approval"] != nil, let approval = store.approvals.first(where: { $0.eventID == message.id && $0.roomID == roomID }) {
-                    ApprovalActions(store: store, approval: approval)
+                if message.streaming { Label("输出中", systemImage: "ellipsis").font(.meta).foregroundStyle(Color.running) }
+                if agent, let approval = Approval(message: message, roomID: roomID) {
+                    if store.approvals.contains(where: { $0.id == approval.id }) {
+                        ApprovalActions(store: store, approval: approval)
+                    } else {
+                        Text(approval.expired ? "审批已过期" : store.submittedApprovals.contains(approval.id) ? "已提交，等待确认" : "审批已处理").font(.meta)
+                    }
                 }
-                ForEach((!QuestionRequest.parse(message, roomID: roomID).isEmpty ? store.questions : []).filter { $0.eventID == message.id && $0.roomID == roomID }) { question in
-                    QuestionActions(store: store, request: question)
+                if agent {
+                    ForEach(QuestionRequest.parse(message, roomID: roomID)) { question in
+                        if question.expired || question.resolved(in: room?.messages ?? []) {
+                            Text(question.expired ? "问题已过期" : "已处理").font(.meta)
+                        } else { QuestionActions(store: store, request: question) }
+                    }
                 }
             }
-            if mine { Avatar(name: "我", side: 28) } else { Spacer(minLength: 0) }
+            if mine { Avatar(store: store, roomID: roomID, userID: message.sender, side: 28) } else { Spacer(minLength: 0) }
         }
     }
 }
@@ -365,7 +486,7 @@ private struct QuestionActions: View {
         VStack(alignment: .leading, spacing: 10) {
             Label("等待人工 · 需要你的回答", systemImage: "questionmark.bubble")
             ForEach(request.questions) { question in
-                Text(question.text).font(.subheadline)
+                Text(question.text).font(.copy)
                 ForEach(question.options) { option in
                     Button {
                         var choices = selected[question.id] ?? []
@@ -401,10 +522,13 @@ private struct ApprovalActions: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Label("工具审批 · \(approval.tool)", systemImage: "hand.raised")
-            if !approval.parameters.isEmpty { Text(approval.parameters).font(.caption.monospaced()).textSelection(.enabled) }
+            Text(approval.sender + " · " + approval.runtime).font(.meta)
+            if !approval.parameters.isEmpty {
+                DisclosureGroup("参数") { Text(approval.parameters).font(.meta.monospaced()).textSelection(.enabled) }
+            }
             HStack {
-                Button("批准本次") { choice = true }.buttonStyle(.borderedProminent)
-                Button("拒绝", role: .destructive) { choice = false }.buttonStyle(.bordered)
+                Button("批准本次") { choice = true }.buttonStyle(ActionStyle())
+                Button("拒绝", role: .destructive) { choice = false }.buttonStyle(ActionStyle(primary: false))
             }.disabled(store.sending)
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)

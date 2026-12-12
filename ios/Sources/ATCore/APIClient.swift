@@ -127,13 +127,19 @@ public final class APIClient: @unchecked Sendable {
     public func send(_ s: AccountSession, room: String, body: String, transactionID: String,
                      mention: String? = nil, extra: [String: JSONValue] = [:]) async throws -> String {
         var content = extra
-        content["msgtype"] = .string("m.text")
+        if content["msgtype"] == nil { content["msgtype"] = .string("m.text") }
         content["body"] = .string(body)
         if let mention { content["m.mentions"] = .object(["user_ids": .array([.string(mention)])]) }
         let result = try await matrix([String: JSONValue].self, s, ["rooms", room, "send", "m.room.message", transactionID], method: "PUT", body: content)
         guard let id = result["event_id"]?.string else { throw APIError.invalidResponse }
         return id
     }
+    public func groupControl(_ s: AccountSession, room: String, transactionID: String, content: [String: JSONValue]) async throws {
+        let result = try await matrix([String: JSONValue].self, s, ["rooms", room, "send", "com.agentteams.group_control", transactionID],
+                                      method: "PUT", body: content)
+        guard result["event_id"]?.string != nil else { throw APIError.invalidResponse }
+    }
+
     public func redact(_ s: AccountSession, room: String, event: String, transactionID: String) async throws {
         _ = try await matrix([String: JSONValue].self, s, ["rooms", room, "redact", event, transactionID], method: "PUT", body: [:])
     }
@@ -142,6 +148,41 @@ public final class APIClient: @unchecked Sendable {
         _ = try await matrix([String: JSONValue].self, s, ["rooms", room, "read_markers"], method: "POST",
                              body: ["m.fully_read": .string(event), "m.read": .string(event)])
     }
+    public func bytes(_ s: AccountSession, path: [String], query: [String: String] = [:],
+                      matrix: Bool = false, data: Data? = nil, mime: String = "application/octet-stream",
+                      createOnly: Bool = false) async throws -> Data {
+        guard path.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("/") }) else { throw APIError.invalidAddress }
+        var request = URLRequest(url: (matrix ? s.matrix : s.controller).url((matrix ? ["_matrix"] : ["api","v1"]) + path, query: query))
+        request.setValue("Bearer \(s.accessToken)", forHTTPHeaderField: "Authorization")
+        if let data {
+            request.httpMethod = matrix ? "POST" : "PUT"
+            request.setValue(mime, forHTTPHeaderField: "Content-Type")
+            if createOnly { request.setValue("*", forHTTPHeaderField: "If-None-Match") }
+            request.httpBody = data
+        }
+        let (bytes, response) = try await transport.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            throw APIError.http(http.statusCode, HTTPURLResponse.localizedString(forStatusCode: http.statusCode))
+        }
+        return bytes
+    }
+
+    public func upload(_ s: AccountSession, name: String, data: Data, mime: String) async throws -> String {
+        let result = try await bytes(s, path: ["media","v3","upload"], query: ["filename":name], matrix: true, data: data, mime: mime)
+        guard let url = try JSONDecoder().decode([String: JSONValue].self, from: result)["content_uri"]?.string,
+              url.hasPrefix("mxc://") else { throw APIError.invalidResponse }
+        return url
+    }
+
+    public func download(_ s: AccountSession, mxc: String) async throws -> Data {
+        guard mxc.hasPrefix("mxc://") else { throw APIError.invalidAddress }
+        let parts = mxc.dropFirst(6).split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 2 else { throw APIError.invalidAddress }
+        do { return try await bytes(s, path: ["client","v1","media","download"] + parts, matrix: true) }
+        catch APIError.http(404, _) { return try await bytes(s, path: ["media","v3","download"] + parts, matrix: true) }
+    }
+
     public func logout(_ s: AccountSession) async throws {
         _ = try await matrix([String: JSONValue].self, s, ["logout"], method: "POST", body: [:])
     }

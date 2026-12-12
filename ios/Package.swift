@@ -10,7 +10,7 @@ let package = Package(
     ],
     targets: [
         .target(name: "ATCore"),
-        .target(name: "ATUI", dependencies: ["ATCore"]),
+        .target(name: "ATUI", dependencies: ["ATCore"], resources: [.process("Avatars")]),
         .testTarget(name: "ATCoreTests", dependencies: ["ATCore"]),
     ]
 )

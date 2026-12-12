@@ -66,17 +66,6 @@ struct Tabs: View {
     }
 }
 
-struct Avatar: View {
-    let name: String
-    var side: CGFloat = 34
-    var body: some View {
-        Text(name.hasPrefix("AgentTeams") ? "AT" : String(name.prefix(1)).uppercased())
-            .font(Font.copy.weight(.medium)).frame(width: side, height: side)
-            .background(Color.selected, in: RoundedRectangle(cornerRadius: side * 0.28))
-            .accessibilityHidden(true)
-    }
-}
-
 extension View {
     func detailBar(_ title: String) -> some View {
         self.toolbar { ToolbarItem(placement: .principal) { Text(title).font(.bar) } }

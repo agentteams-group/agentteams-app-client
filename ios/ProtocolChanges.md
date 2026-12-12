@@ -7,3 +7,9 @@ ATCore 只使用 Foundation。保留旧的公开方法、模型和项目工作�
 - Controller 的 GET /api/v1/teams、/api/v1/tasks 分别补充团队与主任务索引。来源为 Dashboard 89eda6740e 的 team-access.ts、room-builders.ts、use-projects.ts 及 AgentTeams e5b4cc 的 agentteams-controller/internal/server/http.go。本机项目列表为空，任务索引有 20 条，包含 main 与 execution。按团队、项目、任务去重，独立主任务无需项目。
 - Matrix 事件保留原 ID 和最新版本 ID，支持 m.replace、m.new_content、m.receipt、m.fully_read、邀请来源以及 com.agentteams.session_receipt 的 received/read。撤回使用 PUT /_matrix/client/v3/rooms/{room}/redact/{event}/{txn}。参考 Dashboard 的 use-matrix.ts 和 message-read-status.ts。回执显示当前为至少一人已读，未细分群聊阅读成员。
 - 没有改变 macOS 调用方或数据文件。权限缺失不猜测平台助手或团队助手房间。
+
+## 第二阶段
+
+- Dashboard src/lib/direct-execution.ts、group-execution.ts 和 Codex Harness d8e658f 的 src/agentteams_codex/bridge.py 确认 com.agentteams.execution。私聊以 m.room.message 携带 com.agentteams.control，群聊以 com.agentteams.group_control 独立事件发送。执行与普通发送共用事务去重。只保留 Matrix 原始事件归并后的视图。使用 org.agentteams.run v1、org.agentteams.answer_preview 及 run_id，不解析模型未公开信息。
+- Matrix 媒体上传使用 /_matrix/media/v3/upload，下载先用 /_matrix/client/v1/media/download，404 时回退旧版。图片配文同一消息。Controller 读取及更新 /api/v1/assistant/context，携带归属与 revision。
+- Matrix 成员及房间头像新增可选 URL。Dashboard 89eda67 的 public/avatars 中 agentteams.png、animal 1–16、open-peeps 1–6 是默认图资源，按 src/lib/avatars.ts 的 FNV-1a 选择。实测 /dashboard/api/agentteams/avatars/agent/default 仅提供 Matrix 令牌返回 401，路由依赖 Dashboard 会话，未伪造身份头。缺少 Matrix 头像时用默认图，独立 Web 自定义头像尚无法同步。头像图像解码及缓存仅在 ATUI。
