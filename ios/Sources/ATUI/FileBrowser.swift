@@ -56,9 +56,11 @@ struct FileBrowser: View {
                     Button(team.title) { selection = team.name }
                 }
             } label: {
-                Label(selection.isEmpty ? "个人文件" : team?.title ?? selection, systemImage:selection.isEmpty ? "person" : "person.2")
-                Image(systemName:"chevron.down").font(.meta)
-            }.frame(minHeight:44)
+                HStack {
+                    Label(selection.isEmpty ? "个人文件" : team?.title ?? selection, systemImage:selection.isEmpty ? "person" : "person.2")
+                    Image(systemName:"chevron.down").font(.meta).accessibilityHidden(true)
+                }.frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+            }
             if !selection.isEmpty && team == nil {
                 Text("当前团队不可访问，请切换文件区。")
             } else if team != nil && store.session?.dashboardID == nil {
@@ -101,17 +103,16 @@ private struct FileListing: View {
     var body: some View {
         VStack(alignment:.leading, spacing:0) {
             HStack {
-                Image(systemName:"magnifyingglass").foregroundStyle(Color.muted)
-                TextField("搜索文件名或路径", text:$search).textFieldStyle(.plain)
+                WorkspaceSearchField(title:"搜索文件名或路径",shortTitle:"搜索文件",text:$search)
                 if !search.isEmpty {
-                    Button { search = "" } label: { Image(systemName:"xmark.circle.fill").frame(width:44,height:44) }
+                    Button { search = "" } label: { Image(systemName:"xmark.circle.fill").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width:44,height:44) }
                         .accessibilityLabel("清空搜索")
                 } else {
                     Button { tree.toggle(); grid = false } label: {
-                        Image(systemName:tree ? "list.bullet" : "list.bullet.indent").frame(width:44,height:44)
+                        Image(systemName:tree ? "list.bullet" : "list.bullet.indent").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width:44,height:44)
                     }.accessibilityLabel(tree ? "目录列表" : "目录树")
                     Button { grid.toggle(); tree = false } label: {
-                        Image(systemName:grid ? "list.bullet" : "square.grid.2x2").frame(width:44,height:44)
+                        Image(systemName:grid ? "list.bullet" : "square.grid.2x2").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width:44,height:44)
                     }.accessibilityLabel(grid ? "列表" : "网格")
                 }
             }

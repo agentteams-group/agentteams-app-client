@@ -53,6 +53,7 @@ struct ArtifactOrigins {
 
 struct Artifacts: View {
     let store: AppStore
+    @Environment(\.dynamicTypeSize) private var size
     @State private var retry = 0
     @State private var loaded: [Revision]?
     @State private var entries: [String:Entry] = [:]
@@ -133,58 +134,68 @@ struct Artifacts: View {
     }
 
     private var filters: some View {
-        HStack(spacing:10) {
-            Menu {
-                Button("全部团队") { store.artifacts.team = "" }
-                ForEach(store.teams) { team in Button(team.title) { store.artifacts.team = team.id } }
-            } label: {
-                Text(store.teams.first { $0.id == selection.team }?.title ?? (selection.team.isEmpty ? "全部团队" : selection.team))
-                    .frame(minHeight:44).contentShape(Rectangle())
-            }.accessibilityIdentifier("artifacts.team")
-            Menu {
-                Button("全部类型") { store.artifacts.format = .all }
-                ForEach(ArtifactKind.allCases,id:\.self) { kind in
-                    Button(kind.rawValue) { store.artifacts.format = .category(kind) }
-                }
-                let extensions = Set(tasks.flatMap { (entries[$0.id]?.files ?? []).map { ($0.name as NSString).pathExtension.lowercased() } })
-                if !extensions.isEmpty {
-                    Menu("按扩展名") {
-                        ForEach(extensions.sorted(),id:\.self) { ext in
-                            if !ext.isEmpty { Button(ext.uppercased()) { store.artifacts.format = .suffix(ext) } }
+        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:0)) : AnyLayout(HStackLayout(spacing:10))
+        return layout {
+            HStack(spacing:10) {
+                Menu {
+                    Button("全部团队") { store.artifacts.team = "" }
+                    ForEach(store.teams) { team in Button(team.title) { store.artifacts.team = team.id } }
+                } label: {
+                    Text(store.teams.first { $0.id == selection.team }?.title ?? (selection.team.isEmpty ? "全部团队" : selection.team))
+                        .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                }.accessibilityIdentifier("artifacts.team")
+                Menu {
+                    Button("全部类型") { store.artifacts.format = .all }
+                    ForEach(ArtifactKind.allCases,id:\.self) { kind in
+                        Button(kind.rawValue) { store.artifacts.format = .category(kind) }
+                    }
+                    let extensions = Set(tasks.flatMap { (entries[$0.id]?.files ?? []).map { ($0.name as NSString).pathExtension.lowercased() } })
+                    if !extensions.isEmpty {
+                        Menu("按扩展名") {
+                            ForEach(extensions.sorted(),id:\.self) { ext in
+                                if !ext.isEmpty { Button(ext.uppercased()) { store.artifacts.format = .suffix(ext) } }
+                            }
                         }
                     }
-                }
-            } label: {
-                Text(selection.format.title).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
-            }.accessibilityIdentifier("artifacts.type")
-            Spacer(minLength:0)
-            Menu {
-                ForEach(TaskBoardFilter.Order.allCases,id:\.self) { order in
-                    Button(order.rawValue) { store.artifacts.order = order }
-                }
-            } label: {
-                Text(selection.order.rawValue).frame(minHeight:44).contentShape(Rectangle())
-            }.accessibilityIdentifier("artifacts.sort")
-            Button { retry += 1 } label: {
-                Image(systemName:"arrow.clockwise").frame(width:44,height:44)
-            }.accessibilityLabel("刷新产物")
-        }.lineLimit(1).frame(minHeight:44)
+                } label: {
+                    Text(selection.format.title).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                }.accessibilityIdentifier("artifacts.type")
+            }
+            if !size.isAccessibilitySize { Spacer(minLength:0) }
+            HStack(spacing:10) {
+                Menu {
+                    ForEach(TaskBoardFilter.Order.allCases,id:\.self) { order in
+                        Button(order.rawValue) { store.artifacts.order = order }
+                    }
+                } label: {
+                    Text(selection.order.rawValue).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                }.accessibilityIdentifier("artifacts.sort")
+                if size.isAccessibilitySize { Spacer() }
+                Button { retry += 1 } label: {
+                    Image(systemName:"arrow.clockwise").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width:44,height:44)
+                }.accessibilityLabel("刷新产物")
+            }
+        }.lineLimit(size.isAccessibilitySize ? 2 : 1).frame(minHeight:44)
     }
 
     private func breadcrumbs(_ group: TaskBoardListing.Group?) -> some View {
-        HStack(spacing:7) {
+        let path = HStack(spacing:7) {
             Button { store.artifacts.project = nil } label: {
                 Text("全部产物").fixedSize().frame(minHeight:44).contentShape(Rectangle())
             }
-            Image(systemName:"chevron.right").font(.meta)
+            Image(systemName:"chevron.right").font(.meta).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             Button { store.artifacts.task = nil } label: {
-                Text(group?.title ?? "所属项目").lineLimit(1).frame(minHeight:44).contentShape(Rectangle())
+                Text(group?.title ?? "所属项目").lineLimit(1).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
             }.disabled(selection.task == nil)
             if selection.task != nil {
-                Image(systemName:"chevron.right").font(.meta)
+                Image(systemName:"chevron.right").font(.meta).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 Text("任务文件").foregroundStyle(Color.muted).fixedSize()
             }
         }.frame(minHeight:44)
+        return ViewThatFits(in:.horizontal) {
+            path.fixedSize()
+            ScrollView(.horizontal) { path }
+        }
     }
 
     private var empty: some View {
@@ -207,13 +218,13 @@ struct Artifacts: View {
 
     private func row(_ title: String, icon: String, subtitle: String) -> some View {
         HStack(spacing:10) {
-            Image(systemName:icon).frame(width:28,height:28).background(Color.canvas,in:RoundedRectangle(cornerRadius:6))
+            Image(systemName:icon).dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width:28,height:28).background(Color.canvas,in:RoundedRectangle(cornerRadius:6))
             VStack(alignment:.leading,spacing:3) {
-                Text(title).font(.copy.weight(.medium)).lineLimit(2).multilineTextAlignment(.leading)
+                Text(title).font(.copy.weight(.medium)).lineLimit(size.isAccessibilitySize ? nil : 2).multilineTextAlignment(.leading)
                 Text(subtitle).font(.meta).foregroundStyle(Color.muted)
             }
             Spacer()
-            Image(systemName:"chevron.right").font(.meta)
+            Image(systemName:"chevron.right").font(.meta).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         }.frame(minHeight:54).contentShape(Rectangle())
     }
 

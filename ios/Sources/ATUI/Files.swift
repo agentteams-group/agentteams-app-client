@@ -32,7 +32,7 @@ struct FileRow: View {
 
     private var metadata: some View {
         HStack(spacing: 8) {
-            Image(systemName: "doc.text").frame(width: 26)
+            Image(systemName: "doc.text").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width:26)
             VStack(alignment: .leading, spacing: 2) {
                 Text(file.displayName).lineLimit(2).truncationMode(.middle).multilineTextAlignment(.leading)
                 HStack {
@@ -44,7 +44,7 @@ struct FileRow: View {
                 }.foregroundStyle(Color.muted).font(.meta)
             }
             Spacer()
-            if !inList { Image(systemName: "chevron.right").font(.meta) }
+            if !inList { Image(systemName: "chevron.right").font(.meta).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
         }.frame(minHeight: 44).padding(.horizontal, 8).background(Color.canvas, in: RoundedRectangle(cornerRadius: 8))
     }
 }

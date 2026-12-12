@@ -2,6 +2,64 @@ import XCTest
 
 final class AssistantNavigationTests: XCTestCase {
     @MainActor
+    func testNavigationAccessibility() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_TEAM"] != nil,
+                          "Requires a signed-in account with a joined team.")
+        let app = XCUIApplication()
+        if let size = env["AT_IOS_AX_SIZE"] {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName",size]
+        }
+        app.launch()
+        func audit(_ name: String) throws {
+            capture(name)
+            try app.performAccessibilityAudit(for:[.hitRegion,.sufficientElementDescription,.trait])
+        }
+        func tapLowerEdge(_ element: XCUIElement) {
+            element.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
+                .withOffset(CGVector(dx:0,dy:20)).tap()
+        }
+        func checkSearch(_ field: XCUIElement) {
+            tapLowerEdge(field)
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout:4))
+            XCTAssertTrue(field.isHittable)
+            XCTAssertLessThanOrEqual(field.frame.maxY,app.keyboards.firstMatch.frame.minY)
+            field.typeText("\n")
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout:4))
+        }
+        XCTAssertTrue(app.staticTexts["平台助手"].waitForExistence(timeout:15))
+        try audit("assistants")
+        app.buttons["我的团队"].tap()
+        let team = try XCTUnwrap(env["AT_IOS_TEAM"])
+        let row = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",team)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout:8))
+        try audit("teams")
+        row.tap()
+        XCTAssertTrue(app.staticTexts["团队群聊"].waitForExistence(timeout:5))
+        try audit("members")
+        edgeBack(app)
+        XCTAssertTrue(row.waitForExistence(timeout:5))
+        app.buttons["工作台"].tap()
+        XCTAssertTrue(app.buttons["已归档任务房间"].waitForExistence(timeout:5))
+        try audit("board")
+        checkSearch(app.textFields["board.search"])
+        app.buttons["产物"].tap()
+        XCTAssertTrue(app.buttons["刷新产物"].waitForExistence(timeout:10))
+        try audit("artifacts")
+        app.buttons["我的文件"].tap()
+        XCTAssertTrue(app.textFields["搜索文件名或路径"].waitForExistence(timeout:5))
+        try audit("files")
+        let scope = app.buttons["个人文件"]
+        XCTAssertGreaterThanOrEqual(scope.frame.height,43.99)
+        tapLowerEdge(scope)
+        let shared = app.buttons[team]
+        XCTAssertTrue(shared.waitForExistence(timeout:5))
+        app.coordinate(withNormalizedOffset:CGVector(dx:0.8,dy:0.15)).tap()
+        XCTAssertTrue(shared.waitForNonExistence(timeout:5))
+        checkSearch(app.textFields["搜索文件名或路径"])
+    }
+
+    @MainActor
     func testAssistantContextAndEdgeBack() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["AT_IOS_LIVE_UI"] == "1",
                           "Requires a signed-in test account. Opening the room marks messages read.")
@@ -420,6 +478,9 @@ final class AssistantNavigationTests: XCTestCase {
         let file = try XCTUnwrap(env["AT_IOS_ARTIFACT_HTML"])
         continueAfterFailure = false
         let app = XCUIApplication()
+        if let size = env["AT_IOS_AX_SIZE"] {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName",size]
+        }
         app.launch()
         XCTAssertTrue(app.buttons["工作台"].waitForExistence(timeout:12))
         app.buttons["工作台"].tap()

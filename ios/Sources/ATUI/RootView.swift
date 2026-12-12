@@ -21,7 +21,7 @@ public struct RootView: View {
                             Text(labels[store.selectedTab]).font(.heading).accessibilityAddTraits(.isHeader)
                             Spacer()
                             Button { accountPresented = true } label: {
-                                Avatar(store: store, userID: store.session?.userID, side: 28).frame(width: 44, height: 44)
+                                Avatar(store: store, userID: store.session?.userID, side: 28).frame(width: 44, height: 44).contentShape(Rectangle())
                             }.accessibilityLabel("账号与连接")
                         }.padding(.horizontal, 16)
                         RoomDeletionNotice(store:store)
@@ -52,7 +52,7 @@ public struct RootView: View {
                             ForEach(labels.indices, id: \.self) { index in
                                 Button { store.selectedTab = index } label: {
                                     VStack(spacing: 4) {
-                                        Image(systemName: icons[index]).font(.body)
+                                        Image(systemName: icons[index]).font(.body).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                                         Text(labels[index])
                                     }.frame(maxWidth: .infinity, minHeight: 51)
                                         .background(index == store.selectedTab ? Color.selected : .clear, in: RoundedRectangle(cornerRadius: 8))
@@ -142,7 +142,7 @@ public struct RootView: View {
     }
 
     private func section(_ title: String) -> some View {
-        Text(title).font(.meta).foregroundStyle(Color.muted).padding(.top, 16).padding(.bottom, 4)
+        Text(title).font(.meta).foregroundStyle(Color.muted).accessibilityAddTraits(.isHeader).padding(.top, 16).padding(.bottom, 4)
     }
 }
 
@@ -152,29 +152,34 @@ private struct ConversationRow: View {
     let title: String
     var team: Team?
     var pending = 0
+    @Environment(\.dynamicTypeSize) private var size
     var body: some View {
         let room = store.matrix.rooms[id]
         let last = room?.lastDisplayMessage
+        let content = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:3)) : AnyLayout(HStackLayout())
+        let details = size.isAccessibilitySize ? AnyLayout(HStackLayout()) : AnyLayout(VStackLayout(alignment:.trailing,spacing:3))
         Button {
             if let team { store.path.append(.team(team.id)) }
             else { store.openRoom(id, name: title) }
         } label: {
             HStack(spacing: 11) {
                 Avatar(store: store, roomID: id)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title).fontWeight(.medium)
-                    Text(last?.listSummary ?? "暂无消息").font(.meta).foregroundStyle(Color.muted).lineLimit(1)
-                }.frame(maxWidth: .infinity, alignment: .leading)
-                VStack(alignment: .trailing, spacing: 3) {
-                    if let last { Text(Date(timeIntervalSince1970: last.updatedAt / 1000), style: .time).foregroundStyle(Color.muted) }
-                    if pending > 0 { Text("待处理 \(pending)").foregroundStyle(Color.waiting) }
-                    if let highlights = room?.highlights, highlights > 0 {
-                        Text("@\(highlights)").foregroundStyle(Color.running).accessibilityLabel("\(highlights) 条提及")
-                    }
-                    if let count = room?.unread, count > 0 {
-                        Text("\(count)").padding(.horizontal, 6).padding(.vertical, 2).foregroundStyle(Color.surface).background(Color.ink, in: Capsule())
-                    }
-                }.font(.meta)
+                content {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(title).fontWeight(.medium)
+                        Text(last?.listSummary ?? "暂无消息").font(.meta).foregroundStyle(Color.muted).lineLimit(size.isAccessibilitySize ? 2 : 1)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    details {
+                        if let last { Text(Date(timeIntervalSince1970: last.updatedAt / 1000), style: .time).foregroundStyle(Color.muted) }
+                        if pending > 0 { Text("待处理 \(pending)").foregroundStyle(Color.waiting) }
+                        if let highlights = room?.highlights, highlights > 0 {
+                            Text("@\(highlights)").foregroundStyle(Color.running).accessibilityLabel("\(highlights) 条提及")
+                        }
+                        if let count = room?.unread, count > 0 {
+                            Text("\(count)").accessibilityLabel("\(count) 条未读消息").padding(.horizontal, 6).padding(.vertical, 2).foregroundStyle(Color.surface).background(Color.ink, in: Capsule())
+                        }
+                    }.font(.meta)
+                }.multilineTextAlignment(.leading)
             }.padding(.vertical, 6).frame(minHeight: 54).contentShape(Rectangle())
         }.buttonStyle(.plain)
         Divider()
@@ -182,6 +187,7 @@ private struct ConversationRow: View {
 }
 
 private struct TeamPage: View {
+    @Environment(\.dynamicTypeSize) private var size
     let store: AppStore
     let team: Team
     var body: some View {
@@ -189,24 +195,27 @@ private struct TeamPage: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(store.isAdmin(team) ? "团队管理员" : "成员").foregroundStyle(Color.muted)
                 Text(team.title).font(.heading)
-                Text("团队群聊").font(.section).padding(.top, 10)
+                Text("团队群聊").font(.section).accessibilityAddTraits(.isHeader).padding(.top, 10)
                 if let id = team.teamRoomID, store.matrix.rooms[id] != nil {
                     ConversationRow(store: store, id: id, title: team.title)
                 }
-                Text("任务协作房间").font(.section).padding(.top, 10)
+                Text("任务协作房间").font(.section).accessibilityAddTraits(.isHeader).padding(.top, 10)
                 ForEach(store.tasks.filter { $0.teamID == team.id && $0.roomID != team.teamRoomID && !store.readOnly.contains($0.roomID ?? "") && store.matrix.rooms[$0.roomID ?? ""] != nil }) { task in
                     if let id = task.roomID { ConversationRow(store: store, id: id, title: task.title) }
                 }
-                Text("成员").font(.section).padding(.top, 10)
+                Text("成员").font(.section).accessibilityAddTraits(.isHeader).padding(.top, 10)
                 if let roomID = team.teamRoomID, let room = store.matrix.rooms[roomID] {
                     ForEach(room.members.keys.sorted(), id: \.self) { id in
                         let agent = store.allAssistants.first { $0.matrixUserID == id }
                         HStack {
                             Avatar(store: store, roomID: roomID, userID: id, side: 26)
-                            Text(agent?.name ?? room.members[id] ?? id).lineLimit(1)
-                            Spacer()
-                            Text(store.memberRole(id,room:roomID)).font(.meta).foregroundStyle(Color.muted)
-                        }
+                            let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading)) : AnyLayout(HStackLayout())
+                            layout {
+                                Text(agent?.name ?? room.members[id] ?? id)
+                                if !size.isAccessibilitySize { Spacer() }
+                                Text(store.memberRole(id,room:roomID)).font(.meta).foregroundStyle(Color.muted)
+                            }
+                        }.accessibilityElement(children:.combine)
                     }
                 }
             }.padding(16).frame(maxWidth: .infinity, alignment: .leading)

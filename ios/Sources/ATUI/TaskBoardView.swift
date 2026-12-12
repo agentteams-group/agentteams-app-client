@@ -5,6 +5,7 @@ struct TaskBoardView: View {
     @Bindable var store: AppStore
     let items: [InboxItem]
     @State private var archives = false
+    @Environment(\.dynamicTypeSize) private var size
     @State private var collapsed = Set<String>()
     private var emptyMessage: String {
         if let error = store.boardError { return error }
@@ -18,25 +19,30 @@ struct TaskBoardView: View {
         let listing = TaskBoardListing(filter:store.board,tasks:store.tasks,records:store.taskIndex,
                                        projects:store.projects,rooms:store.matrix.rooms,archived:store.readOnly)
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                TextField("搜索任务、Run ID、项目、负责人", text: $store.board.search).textFieldStyle(.plain)
+            let toolbar = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:0)) : AnyLayout(HStackLayout())
+            toolbar {
+                WorkspaceSearchField(title:"搜索任务、Run ID、项目、负责人",shortTitle:"搜索任务",text:$store.board.search)
                     .accessibilityIdentifier("board.search")
-                Menu {
-                    Button("按状态") { store.board.byProject = false }
-                    Button("按项目") { store.board.byProject = true }
-                    Button("反转顺序") { store.reversed.toggle() }
-                } label: { Label(store.board.byProject ? "项目" : "状态", systemImage: "line.3.horizontal.decrease").frame(minHeight: 44) }
-                    .accessibilityIdentifier("board.view")
-                Button { archives = true } label: {
-                    Image(systemName: "archivebox").frame(width: 44,height: 44)
-                }.accessibilityLabel("已归档任务房间")
-                Button { Task { await store.refresh() } } label: {
-                    Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
-                }.accessibilityLabel("刷新任务").disabled(store.loading)
+                HStack(spacing:8) {
+                    Menu {
+                        Button("按状态") { store.board.byProject = false }
+                        Button("按项目") { store.board.byProject = true }
+                        Button("反转顺序") { store.reversed.toggle() }
+                    } label: {
+                        Label(store.board.byProject ? "项目" : "状态", systemImage:"line.3.horizontal.decrease")
+                            .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                    }.accessibilityIdentifier("board.view")
+                    if size.isAccessibilitySize { Spacer() }
+                    Button { archives = true } label: {
+                        Image(systemName: "archivebox").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width:44,height:44)
+                    }.accessibilityLabel("已归档任务房间")
+                    Button { Task { await store.refresh() } } label: {
+                        Image(systemName: "arrow.clockwise").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width: 44, height: 44)
+                    }.accessibilityLabel("刷新任务").disabled(store.loading)
+                }
             }.padding(.leading, 14)
             if store.board.byProject {
-                HStack {
+                toolbar {
                     Menu {
                         Button("全部项目") { store.board.selected = nil }
                         ForEach(listing.projects) { project in
@@ -45,9 +51,9 @@ struct TaskBoardView: View {
                     } label: {
                         let selection = listing.projects.first { $0.id == store.board.selected }
                         Label(selection?.title ?? (store.board.selected == nil ? "全部项目" : "项目已不可用"),
-                              systemImage:"folder").lineLimit(1).frame(minHeight:44)
+                              systemImage:"folder").lineLimit(size.isAccessibilitySize ? 2 : 1).frame(minHeight:44)
                     }.accessibilityIdentifier("board.project")
-                    Spacer()
+                    if !size.isAccessibilitySize { Spacer() }
                     Menu {
                         ForEach(TaskBoardFilter.Order.allCases,id:\.self) { order in
                             Button(order.rawValue) { store.board.order = order }
@@ -81,22 +87,23 @@ struct TaskBoardView: View {
                         ForEach(hidden ? [] : store.reversed ? Array(items.reversed()) : items) { task in
                             Button { store.path.append(.task(task.id)) } label: {
                                 VStack(alignment: .leading, spacing: 6) {
-                                    HStack(alignment: .top) {
-                                        Text(task.title).font(.copy.weight(.medium)).lineLimit(2).multilineTextAlignment(.leading)
-                                        Spacer()
+                                    let fields = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:3)) : AnyLayout(HStackLayout(alignment:.top))
+                                    fields {
+                                        Text(task.title).font(.copy.weight(.medium)).lineLimit(size.isAccessibilitySize ? nil : 2).multilineTextAlignment(.leading)
+                                        if !size.isAccessibilitySize { Spacer() }
                                         Status(value: task.status)
                                     }
                                     if let progress = store.taskProgress[task.id] {
-                                        HStack {
+                                        fields {
                                             Text("\(progress.completed) / \(progress.total) 个节点完成")
-                                            if let step = progress.step(parent:task.status) { Text(step).lineLimit(1) }
-                                        }.font(.meta).foregroundStyle(Color.muted)
+                                            if let step = progress.step(parent:task.status) { Text(step).lineLimit(size.isAccessibilitySize ? nil : 1) }
+                                        }.font(.meta).foregroundStyle(Color.muted).multilineTextAlignment(.leading)
                                     }
-                                    HStack {
+                                    fields {
                                         if !task.projectTitle.isEmpty { Text(task.projectTitle) }
-                                        Spacer()
+                                        if !size.isAccessibilitySize { Spacer() }
                                         Text(task.assignee.components(separatedBy: ":").first ?? task.assignee)
-                                    }.font(.meta).foregroundStyle(Color.muted).lineLimit(1)
+                                    }.font(.meta).foregroundStyle(Color.muted).lineLimit(size.isAccessibilitySize ? nil : 1).multilineTextAlignment(.leading)
                                 }.panel()
                             }.buttonStyle(.plain)
                         }
