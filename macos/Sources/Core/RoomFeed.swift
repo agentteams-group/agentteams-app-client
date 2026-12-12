@@ -8,7 +8,7 @@ extension ChatRoom {
         for event in incoming {
             guard let id = event.event_id,events[id] == nil else { continue }
             switch event.type {
-            case "m.room.avatar","m.room.member","com.agentteams.session_receipt","com.agentteams.group_control_ack":
+            case "m.room.avatar","m.room.member","m.room.power_levels","com.agentteams.session_receipt","com.agentteams.group_control_ack":
                 events[id] = event
             default: break
             }

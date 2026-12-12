@@ -45,6 +45,11 @@ struct Timeline: View {
                 }
                 Spacer()
                 if !room.encrypted {
+                    if !bottom && search.isEmpty && draft.thread == nil {
+                        Button(newContent ? "新消息" : "回到最新",systemImage:"arrow.down.to.line") {
+                            destination = "end"
+                        }.buttonStyle(Primary()).fixedSize()
+                    }
                     Button { inbox.toggle() } label: {
                         Image(systemName:unread.isEmpty ? "bell" : "bell.badge.fill")
                     }.help("提及和主动提醒").accessibilityLabel("提及和主动提醒，\(unread.count) 条未读")
@@ -100,18 +105,28 @@ struct Timeline: View {
                             ForEach(visible) { item in
                                 bubble(item,feed:feed,proxy:proxy)
                                     .background(anchor == item.id ? Color.lime.opacity(0.14) : .clear,in:RoundedRectangle(cornerRadius:9))
+                                    .background(alignment:.bottom) {
+                                        if item.id == visible.last?.id {
+                                            // The final bubble can be visible even when a lazy stack has discarded its footer.
+                                            Color.clear.frame(height:1)
+                                                .onGeometryChange(for:Bool.self) { marker in
+                                                    guard let viewport = marker.bounds(of:.scrollView) else { return false }
+                                                    return viewport.maxY >= 0
+                                                } action: { visible in
+                                                    bottom = visible
+                                                    if visible { newContent = false }
+                                                }
+                                                .onDisappear {
+                                                    if store.selected == room.id,store.feeds[room.id]?.bubbles.last?.id == item.id {
+                                                        bottom = false
+                                                    }
+                                                }
+                                        }
+                                    }
                                     .id(item.id)
                             }
-                            Color.clear.frame(height:1).id("end")
                         }.scrollTargetLayout().padding(.horizontal,24).padding(.vertical,14).frame(maxWidth:820)
                         .frame(maxWidth:.infinity)
-                        .onGeometryChange(for:Bool.self) { geometry in
-                            guard let window = geometry.bounds(of:.scrollView) else { return false }
-                            return window.maxY >= geometry.size.height - 20
-                        } action: { visible in
-                            bottom = visible
-                            if visible { newContent = false }
-                        }
                     }
                     .scrollPosition(id:$topID,anchor:.top)
                     .defaultScrollAnchor(.bottom)
@@ -121,16 +136,6 @@ struct Timeline: View {
                                 self.boundary = nil
                                 jump(boundary,proxy:proxy)
                             }.controlSize(.small).padding(8)
-                        }
-                    }
-                    .overlay(alignment:.bottomTrailing) {
-                        if !bottom && search.isEmpty && draft.thread == nil {
-                            Button(newContent ? "↓ 新消息" : "↓ 回到最新") {
-                                proxy.scrollTo("end",anchor:.bottom)
-                                newContent = false
-                                boundary = nil
-                            }
-                                .buttonStyle(Primary()).padding()
                         }
                     }
                     .onAppear {
@@ -147,16 +152,24 @@ struct Timeline: View {
                     .onChange(of:destination) { _,target in
                         guard let target else { return }
                         destination = nil
-                        jump(target,proxy:proxy)
+                        if target == "end" {
+                            boundary = nil
+                            if let last = visible.last { proxy.scrollTo(last.id,anchor:.bottom) }
+                        } else { jump(target,proxy:proxy) }
                     }
                     .onChange(of:draft.thread) { _,thread in
                         if let thread { proxy.scrollTo(thread,anchor:.top) }
                         else if let saved = returnID { proxy.scrollTo(saved,anchor:.top); returnID = nil }
-                        else { proxy.scrollTo("end",anchor:.bottom) }
+                        else if let last = visible.last { proxy.scrollTo(last.id,anchor:.bottom) }
                     }
                     .onChange(of:receipt) { _,_ in
-                        if bottom && search.isEmpty && draft.thread == nil { proxy.scrollTo("end",anchor:.bottom) }
-                        else { newContent = true }
+                        if bottom && search.isEmpty && draft.thread == nil,let last = visible.last {
+                            Task { @MainActor in
+                                await Task.yield()
+                                guard store.selected == room.id,search.isEmpty,draft.thread == nil else { return }
+                                proxy.scrollTo(last.id,anchor:.bottom)
+                            }
+                        } else { newContent = true }
                     }
                 }
                 Divider()

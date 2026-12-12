@@ -86,6 +86,7 @@ import ATCore
         try checkFiles()
         try checkPortraits()
         try await checkLifecycle()
+        try checkReview()
         let task = WorkItemRecord(["task_id":.string("a"),"team_id":.string("x"),"status":.string("submitted")])
         let other = WorkItemRecord(["task_id":.string("a"),"team_id":.string("y")])
         precondition(task.stage == "待验收" && task.id != other.id && !task.related(other))

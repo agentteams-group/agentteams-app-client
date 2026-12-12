@@ -49,29 +49,3 @@ struct ToolStep: View {
         }.font(.system(size:13)).padding(.vertical,3)
     }
 }
-
-struct ReviewCard: View {
-    @Bindable var store: Workspace
-    let room: String
-    let report: Object
-    @State private var chosen: Set<String> = []
-    var body: some View {
-        VStack(alignment:.leading,spacing:8) {
-            let verdict = ["pass":"通过","revision_needed":"需修订","blocked":"受阻"][report.text("verdict")] ?? "未确认"
-            Text("审查报告 · 第 \(report["round"]?.bytes ?? 0) 轮 · \(verdict)").fontWeight(.medium)
-            Text(report.text("summary")).textSelection(.enabled)
-            ForEach(Array(report.rows("issues").enumerated()),id:\.offset) { _,issue in
-                let id = issue.text("id")
-                Toggle(isOn:Binding(get:{chosen.contains(id)},set:{ if $0 { chosen.insert(id) } else { chosen.remove(id) } })) {
-                    Text([id,issue.text("severity"),issue.text("anchor"),issue.text("repro")].joined(separator:" "))
-                }
-            }
-            if !chosen.isEmpty {
-                Button("将所选问题加入草稿") {
-                    store.drafts[room,default:Draft()].text += "请处理审查问题 " + chosen.sorted().joined(separator:"、")
-                    store.drafts[room]?.transaction = UUID().uuidString
-                }
-            }
-        }.padding(10).background(Color.canvas,in:RoundedRectangle(cornerRadius:9))
-    }
-}

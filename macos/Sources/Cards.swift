@@ -51,8 +51,9 @@ struct AgentCards: View {
             }
         }
         ForEach(Array(message.blocks.enumerated()),id:\.offset) { _,block in
-            if block.text("type") == "review.report" {
-                ReviewCard(store:store,room:room.id,report:block)
+            if let review = ReviewReport(block) {
+                ReviewCard(store:store,room:room.id,message:message,report:review)
+                    .id(feedVersion)
             } else if ["workflow","progress","task"].contains(block.text("type")) {
                 let steps = block.rows("steps") + block.rows("subagents")
                 DisclosureGroup(block["title"]?.string ?? "任务进度") {
@@ -75,7 +76,7 @@ struct AgentCards: View {
             DecisionCard(store:store,decision:.question(request),message:message)
         }
     }
-
+    private var feedVersion: String { store.feeds[room.id]?.latestID[message.id] ?? message.id }
 }
 
 extension Workspace {
