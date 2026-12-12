@@ -146,9 +146,7 @@ struct RootView: View {
             }
             Divider()
             HStack(spacing:6) {
-                if let name = store.profile?.name {
-                    Avatar(store:store,name:name,pictures:[Portrait(kind:"human",name:name)],size:24)
-                }
+                Avatar(store:store,name:store.accountPortrait.name,pictures:[store.accountPortrait],size:24)
                 Menu {
                     Text(session.userID)
                     Text(session.matrix.base.absoluteString)

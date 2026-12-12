@@ -105,6 +105,7 @@ struct Portrait: Hashable {
     let kind: String?
     let name: String
     var mxc: String? = nil
+    var useOwnProfile = false
 
     // Same mapping as Dashboard src/lib/avatars.ts for users without a saved image.
     var preset: String {
@@ -172,7 +173,12 @@ struct Portrait: Hashable {
         if let data = try? await Dashboard.avatar(self,session:s,cookie:login.cookie),let image = Self.thumbnail(data) {
             return image
         }
-        if let mxc,let parts = Self.media(mxc) {
+        var media = mxc
+        if useOwnProfile {
+            let profile = try? await APIClient(transport:Dashboard.transport).matrixJSON(s,["profile",s.userID,"avatar_url"])
+            media = profile?["avatar_url"]?.string
+        }
+        if let mxc = media,let parts = Self.media(mxc) {
             let url = s.matrix.url(["_matrix","client","v1","media","thumbnail"] + parts,
                                    query:["width":"96","height":"96","method":"crop"])
             do {

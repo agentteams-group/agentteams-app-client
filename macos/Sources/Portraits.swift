@@ -41,8 +41,13 @@ import ATCore
 }
 
 extension Workspace {
+    var accountPortrait: Portrait {
+        Portrait(kind:profile == nil ? nil : "human",name:profile?.name ?? String(user.dropFirst().prefix { $0 != ":" }),useOwnProfile:true)
+    }
+
     func portrait(_ id: String,in room: ChatRoom) -> Portrait {
         var key = Portrait.member(id,in:room,agents:managers + workers,user:user,account:profile?.name ?? "")
+        if id == user,Portrait.media(key.mxc) == nil { return accountPortrait }
         if key.kind != "agent",let name = humans.first(where:{ $0.text("matrixUserID") == id })?["name"]?.string,
            !name.isEmpty {
             key = Portrait(kind:"human",name:name,mxc:key.mxc)

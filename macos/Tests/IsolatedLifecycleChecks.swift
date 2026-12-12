@@ -44,6 +44,11 @@ private struct CheckFailure: LocalizedError {
     let photo = try Attachment.image(samplePhoto)
     let uri = try await photo.upload(alice,transport:.shared,progress:Progress(totalUnitCount:1))
     _ = try await api.matrixJSON(alice,["profile",alice.userID,"avatar_url"],method:"PUT",body:["avatar_url":.string(uri)])
+    guard let ownLogin = admin.signed,await admin.accountPortrait.load(ownLogin) != nil,
+          admin.portrait(alice.userID,in:ChatRoom(id:room)) == admin.accountPortrait else {
+        throw CheckFailure("account sidebar Matrix profile fallback")
+    }
+    print("PASS · account sidebar uses Matrix profile when Dashboard avatars are unavailable")
     _ = try await api.send(alice,room:room,body:"After avatar update",transactionID:UUID().uuidString)
     member.apply(try await api.macSync(bob,since:member.matrix.nextBatch).sync)
     guard let chat = member.matrix.rooms[room],let signed = member.signed,
