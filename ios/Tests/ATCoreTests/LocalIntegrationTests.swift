@@ -43,3 +43,70 @@ func localManagerConversation() async throws {
     }
     try await api.logout(session)
 }
+
+// This test only mutates its own messages in a new, unlisted room with no invitees.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["AT_IOS_LOCAL_SELF"] == "1"))
+func localMatrixEditsAndReceipts() async throws {
+    let env = ProcessInfo.processInfo.environment
+    let address = try ServerAddress("http://127.0.0.1:18080")
+    let api = APIClient()
+    let session = try await api.login(matrix: address, controller: address, username: #require(env["AT_IOS_USER"]),
+                                      password: #require(env["AT_IOS_PASSWORD"]))
+    let base = ["_matrix","client","v3"]
+    var created: String?
+    func leave() async throws {
+        guard let room = created else { return }
+        _ = try await api.request([String: JSONValue].self, server: address, path: base + ["rooms",room,"leave"],
+                                  token: session.accessToken, method: "POST", body: [:])
+        created = nil
+    }
+    do {
+        var state = MatrixState()
+        state.apply(try await api.sync(session, since: nil))
+        let response = try await api.request([String: JSONValue].self, server: address, path: base + ["createRoom"],
+            token: session.accessToken, method: "POST", body: ["preset":.string("private_chat"), "visibility":.string("private")])
+        let room = try #require(response["room_id"]?.string)
+        created = room
+        var check = ChatRoom(id: room)
+        check.ingest(try await api.roomState(session, room: room))
+        try #require(!check.encrypted && Set(check.members.keys) == [session.userID])
+
+        func waitFor(line: Int = #line, _ condition: (ChatRoom) -> Bool) async throws {
+            for _ in 0..<8 {
+                let cursor = try #require(state.nextBatch)
+                let update = try await api.request(SyncResponse.self, server: address, path: base + ["sync"],
+                    token: session.accessToken, query: ["since":cursor, "timeout":"1000"])
+                state.apply(update)
+                if let chat = state.rooms[room], condition(chat) { return }
+            }
+            Issue.record("未能通过增量同步确认第 \(line) 行的预期结果")
+            throw APIError.invalidResponse
+        }
+
+        let transaction = UUID().uuidString
+        let root = try await api.send(session, room: room, body: "iOS 原文", transactionID: transaction)
+        let retried = try await api.send(session, room: room, body: "iOS 原文", transactionID: transaction)
+        #expect(retried == root)
+        try await waitFor { $0.timeline.map(\.id) == [root] }
+
+        let replacement = try await api.send(session, room: room, body: "* iOS 修订", transactionID: UUID().uuidString,
+                                              extra: ChatMessage.editContent(event: root, text: "iOS 修订"))
+        try await waitFor { $0.timeline.first?.latestID == replacement }
+        #expect(state.rooms[room]?.timeline.map(\.body) == ["iOS 修订"])
+        let reply = try await api.send(session, room: room, body: "引用修订", transactionID: UUID().uuidString,
+            extra: ["m.relates_to":.object(["m.in_reply_to":.object(["event_id":.string(root)])])])
+        try await waitFor { $0.timeline.last?.id == reply && $0.timeline.last?.replyID == root }
+        try await api.markRead(session, room: room, event: reply)
+        try await waitFor { $0.fullyRead == reply }
+        try await api.redact(session, room: room, event: root, transactionID: UUID().uuidString)
+        try await waitFor { $0.timeline.map(\.id) == [reply] }
+        try await api.redact(session, room: room, event: reply, transactionID: UUID().uuidString)
+        try await waitFor { $0.timeline.isEmpty }
+        try await leave()
+        try await api.logout(session)
+    } catch {
+        try? await leave()
+        try? await api.logout(session)
+        throw error
+    }
+}

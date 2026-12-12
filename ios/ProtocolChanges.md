@@ -46,3 +46,7 @@ Dashboard docs/chat-message-queue.md、src/lib/direct-execution.ts、src/lib/cha
 - 核对 Dashboard src/lib/runtime-approval.ts、chat/intervention-card.tsx，AgentTeams shared/lib/runtime_hitl.py 及 Codex Harness bridge.py 的 question_receipt、requested_of、pending_requests。新增 DecisionStatus、Approval.status 和 QuestionRequest.status 等只读解析能力。发送格式保持不变。
 - 仅将当前账号带正确原事件和请求标识的回复视为已提交。通过同房间原 Agent 的正式回执判定终态，审批还要求版本 1、runtime 与 context_id 一致。支持 severity 和 risk_details。原卡未加载时保留独立回执。
 - Ask User 指定 requested_of 时按完整 Matrix ID 核对，另允许已确认属于该 Agent 团队的管理员代答。Dashboard intervention-card.tsx 使用 userLevel >= 3，但本地 Controller 的权限级别方向与该判断不能直接等同。依据 Codex bridge.py 校验请求者或团队管理员，未在客户端放宽到所有成员，最终由运行时授权。
+
+## 本机 Matrix 编辑回归
+
+抽取 ChatMessage.editContent 供聊天页与实测共用。m.replace 指向原始事件，m.new_content 为带 msgtype 和 body 的新正文。未改变请求格式。测试房间由 Matrix v3 createRoom 创建，preset 沿用 TeamHarness mcp/message_tool.py 使用的 private_chat，未邀请其他成员，仅撤回测试生成的消息。

@@ -387,8 +387,7 @@ struct ChatView: View {
             }
         }
         if let edit = outgoing.edit {
-            extra["m.relates_to"] = .object(["rel_type": .string("m.replace"), "event_id": .string(edit)])
-            extra["m.new_content"] = .object(["msgtype": .string("m.text"), "body": .string(text)])
+            extra = ChatMessage.editContent(event: edit, text: text)
             text = "* " + text
         } else if let parent = outgoing.reply ?? thread {
             var relation: [String: JSONValue] = ["m.in_reply_to": .object(["event_id": .string(parent)])]

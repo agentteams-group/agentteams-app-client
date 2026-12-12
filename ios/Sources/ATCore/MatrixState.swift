@@ -58,6 +58,11 @@ public struct ChatMessage: Identifiable, Sendable {
     public var latestID: String = ""
     public var updatedAt: Double = 0
     public var stopped = false
+    public static func editContent(event: String, text: String) -> [String: JSONValue] {
+        ["m.relates_to": .object(["rel_type": .string("m.replace"), "event_id": .string(event)]),
+         "m.new_content": .object(["msgtype": .string("m.text"), "body": .string(text)])]
+    }
+
     public var replyID: String? { content["m.relates_to"]?.object?["m.in_reply_to"]?.object?["event_id"]?.string }
     public var threadID: String? {
         let relation = content["m.relates_to"]?.object
