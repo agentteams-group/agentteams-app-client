@@ -186,6 +186,30 @@ struct QueueTests {
         #expect(store.inboxItems.total == 2)
     }
 
+    @Test func processWaitsOnlyForItsOwnPendingDecision() throws {
+        let store = try setup()
+        let now = Date.now.timeIntervalSince1970 * 1000
+        func message(_ id:String, _ content:String, sender:String = "@a:s") throws -> MatrixEvent {
+            MatrixEvent(event_id:id,sender:sender,type:"m.room.message",origin_server_ts:now,
+                        state_key:nil,redacts:nil,content:try JSONDecoder().decode([String:JSONValue].self,from:Data(content.utf8)))
+        }
+        let action = try message("$step",#"{"org.agentteams.run_id":"codex:message:!dm:s:$request","body":"tool"}"#)
+        let ask = #"{"org.agentteams.run":{"version":"1","run_id":"codex:message:!dm:s:$request","blocks":[{"type":"confirmation","confirmation_id":"q","question":"继续？","status":"pending"}]}}"#
+        let approval = #"{"m.relates_to":{"m.in_reply_to":{"event_id":"$request"}},"org.agentteams.approval":{"version":1,"runtime":"codex","request_id":"p","context_id":"ctx","tool_name":"mcp","status":"pending"}}"#
+        store.matrix.rooms[room]?.ingest([action,try message("$foreign",ask,sender:"@other:s"),
+            try message("$other",approval.replacingOccurrences(of:"$request",with:"$other"))])
+        let step = try #require(store.matrix.rooms[room]?.messages.first { $0.id == "$step" })
+        #expect(store.runWait(step,room:room) == nil)
+        store.matrix.rooms[room]?.ingest([try message("$ask",ask)])
+        #expect(store.runWait(step,room:room)?.title == "等待答复")
+        store.matrix.rooms[room]?.ingest([try message("$answer",ask.replacingOccurrences(of:"pending",with:"answered"))])
+        #expect(store.runWait(step,room:room) == nil)
+        store.matrix.rooms[room]?.ingest([try message("$permission",approval)])
+        #expect(store.runWait(step,room:room)?.title == "等待审批")
+        store.matrix.rooms[room]?.ingest([try message("$ok",approval.replacingOccurrences(of:"pending",with:"approved"))])
+        #expect(store.runWait(step,room:room) == nil)
+    }
+
     @Test func timedOutDecisionsCannotBePostedAndLateReceiptsRemainAuthoritative() async throws {
         let store = try setup()
         let raw = #"""

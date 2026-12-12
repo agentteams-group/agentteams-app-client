@@ -140,7 +140,7 @@ final class AssistantNavigationTests: XCTestCase {
         }
         XCTAssertTrue(result.waitForExistence(timeout:5))
         result.tap()
-        XCTAssertTrue(app.staticTexts["已批准"].waitForExistence(timeout:8))
+        XCTAssertTrue(app.staticTexts["已批准"].wait(for:\.isHittable,toEqual:true,timeout:8))
         XCTAssertFalse(app.buttons["允许本次"].exists)
         let details = app.buttons["查看工具参数"]
         XCTAssertTrue(details.waitForExistence(timeout:5))
@@ -153,9 +153,13 @@ final class AssistantNavigationTests: XCTestCase {
             app.buttons["收起工具参数"].tap()
             let process = app.buttons.matching(NSPredicate(format:"label CONTAINS %@ AND label CONTAINS '次调用'",tool)).firstMatch
             XCTAssertTrue(process.waitForExistence(timeout:5))
+            XCTAssertEqual(process.value as? String,"已折叠")
+            XCTAssertGreaterThanOrEqual(process.frame.height,46)
+            capture("processSummary")
             process.tap()
+            XCTAssertEqual(process.value as? String,"已展开")
             let step = app.buttons.matching(NSPredicate(format:"label CONTAINS %@ AND NOT (label CONTAINS '次调用')",tool)).firstMatch
-            XCTAssertTrue(step.waitForExistence(timeout:5))
+            XCTAssertTrue(step.wait(for:\.isHittable,toEqual:true,timeout:5))
             step.tap()
             XCTAssertTrue(app.buttons["复制参数"].waitForExistence(timeout:5))
             let copy = app.buttons["复制结果"].exists ? app.buttons["复制结果"] : app.buttons["复制预览"]

@@ -52,6 +52,88 @@ struct ProcessTests {
         #expect(rows[3].message.segments.map { $0.process?.calls } == [nil,1,nil])
     }
 
+    @Test func toolReceiptsUpdateTheOriginalFoldAcrossOtherSpeakers() throws {
+        var room = ChatRoom(id:"!room:s")
+        var another = start
+        another["tool_call_id"] = .string("b")
+        var finished = start
+        finished["status"] = .string("succeeded")
+        finished["result"] = .string("ok")
+        let reply = event(2,[],sender:"@me:s",extra:["body":.string("补充")])
+        let threaded = event(4,[start],extra:["m.relates_to":.object(["rel_type":.string("m.thread"),"event_id":.string("$2")])])
+        let terminal = event(9,[],extra:["com.agentteams.execution":.object(["status":.string("completed"),"run_id":.string("$origin")])])
+        room.ingest([event(1,[start]),reply,event(3,[start],sender:"@other:s"),threaded,
+                     event(5,[another]),event(6,[finished]),event(7,[start]),terminal])
+        let rows = room.conversation(agents:[agent,"@other:s"])
+        #expect(rows.map(\.id) == ["$1","$2","$3","$4","$5"])
+        let original = try #require(rows.first)
+        #expect(original.eventIDs == ["$1","$6","$7"])
+        #expect(original.process?.current["result"] == .string("ok"))
+        #expect(original.process?.status == "completed")
+        #expect(rows.last?.eventIDs == ["$5","$9"])
+        #expect(rows.last?.process?.status == "completed")
+        #expect(rows.last?.process?.calls == 1)
+        for row in rows where row.id == "$3" || row.id == "$4" {
+            #expect(row.process?.status == nil)
+            #expect(row.process?.steps.first?.running == true)
+        }
+    }
+
+    @Test func editedToolTimingRequiresTheSameRunAndCallAndPreservesRawContent() throws {
+        var root = start
+        root["status"] = .string("pending")
+        var done = start
+        done["status"] = .string("failed")
+        func revised(_ block: [String:JSONValue], original: [String:JSONValue], runID: String) throws -> RunProcess.Step {
+            var room = ChatRoom(id:"!room:s")
+            let content: [String:JSONValue] = ["org.agentteams.run":.object(["version":.string("1"),
+                "run_id":.string(runID),"blocks":.array([.object(block)])])]
+            let edit = event(1701,[],extra:["m.relates_to":.object(["rel_type":.string("m.replace"),"event_id":.string("$1")]),
+                                           "m.new_content":.object(content)])
+            room.ingest([edit,event(1,[original])])
+            let message = try #require(room.messages.first)
+            #expect(message.blocks == [block])
+            return try #require(message.segments.first?.process?.steps.first)
+        }
+        let estimated = try revised(done,original:root,runID:run)
+        #expect(estimated.data["started_at"] == .number(1))
+        #expect(estimated.data["finished_at"] == .number(1701))
+        #expect(estimated.data["timing_estimated"] == .bool(true))
+        let unrelated = try revised(done,original:root,runID:"other")
+        #expect(unrelated.data["started_at"] == nil)
+        var other = done
+        other["tool_call_id"] = .string("b")
+        let different = try revised(other,original:root,runID:run)
+        #expect(different.data["started_at"] == nil)
+        root["started_at"] = .number(12)
+        root["finished_at"] = .number(95)
+        let inherited = try revised(done,original:root,runID:run)
+        #expect(inherited.data["finished_at"] == .number(95))
+        #expect(inherited.data["timing_estimated"] == nil)
+        done["started_at"] = .number(15)
+        done["finished_at"] = .number(82)
+        let precise = try revised(done,original:root,runID:run)
+        #expect(precise.data["finished_at"] == .number(82))
+        #expect(precise.data["timing_estimated"] == nil)
+    }
+
+    @Test func timingEstimatesDoNotOverwritePreciseBlocksInTheSameEdit() throws {
+        var room = ChatRoom(id:"!room:s")
+        var done = start
+        done["status"] = .string("succeeded")
+        var precise = done
+        precise["started_at"] = .number(10)
+        precise["finished_at"] = .number(90)
+        let revision = event(2,[done,["type":.string("text"),"text":.string("记录")],precise])
+        let edit = event(500,[],extra:["m.relates_to":.object(["rel_type":.string("m.replace"),"event_id":.string("$1")]),
+                                      "m.new_content":.object(revision.content)])
+        room.ingest([event(1,[start]),edit])
+        let message = try #require(room.messages.first)
+        #expect(message.segments.first?.process?.current["timing_estimated"] == .bool(true))
+        #expect(message.segments.last?.process?.current["finished_at"] == .number(90))
+        #expect(message.segments.last?.process?.current["timing_estimated"] == nil)
+    }
+
     @Test func persistedTeamReplyEndsPreviewAndQuietMarkerInEitherOrder() {
         let preview = event(1,[["type":.string("text"),"text":.string("预览")]],extra:[
             "org.agentteams.answer_preview":.bool(true), "org.agentteams.streaming":.bool(true)])

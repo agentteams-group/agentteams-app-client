@@ -4,6 +4,27 @@ import Testing
 @testable import ATUI
 
 struct ToolPresentationTests {
+    @Test func elapsedTimeDistinguishesEstimatesAndRejectsInvalidIntervals() {
+        var step = RunProcess.Step(id:"a",data:["started_at":.number(100),"finished_at":.number(1800)])
+        #expect(step.elapsedLabel == "1.7 秒")
+        step.data["timing_estimated"] = .bool(true)
+        #expect(step.elapsedLabel == "约 1.7 秒")
+        step.data["finished_at"] = .number(126)
+        #expect(step.elapsedLabel == "约 26 毫秒")
+        step.data["finished_at"] = .number(90)
+        #expect(step.elapsedLabel == nil)
+        step.data["finished_at"] = nil
+        #expect(step.elapsedLabel == nil)
+    }
+
+    @Test func failureNotesTakePrecedenceOverCommandArguments() {
+        var step = RunProcess.Step(id:"a",data:["tool_name":.string("execute_command"),"status":.string("failed"),
+            "note":.string("缺少运行环境\n请检查设置"),"arguments":.object(["command":.string("pwd")])])
+        #expect(step.detailSummary == "缺少运行环境")
+        step.data["result"] = .object(["preview":.string("部分输出\n第二行"),"truncated":.bool(true)])
+        #expect(step.detailSummary == "部分输出")
+    }
+
     @Test func toolKindUsesOperationNotSubstring() {
         let expected = ["list-directory":"列出目录","read_file":"读取文件","Write":"写入文件",
                         "apply_patch":"应用补丁","WebSearch":"网页搜索","execute_command":"运行命令",

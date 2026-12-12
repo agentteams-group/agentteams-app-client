@@ -221,9 +221,8 @@ struct ChatView: View {
                     LazyVStack {
                         ForEach(matches) { message in
                             Button {
-                                thread = nil
-                                scrollTarget = message.id
                                 search = nil
+                                Task { await locate(message.id) }
                             } label: {
                                 HStack {
                                     Text(message.body).lineLimit(1)
@@ -836,7 +835,7 @@ private struct MessageBubble: View {
                 let prompt = approval?.codexPrompt(message.body)
                 let displayText = prompt == nil ? TeamFile.displayBody(message.captionOrText, references:references) : ""
                 if let process {
-                    ProcessView(process: process)
+                    ProcessView(process:process,store:store,roomID:roomID,message:message)
                 } else if agent && (message.execution != nil || !message.blocks.isEmpty) {
                     RunView(store: store, roomID: roomID, message: message, draft:$draft)
                 } else if agent, let id = message.assignment, let task = store.tasks.first(where: { $0.taskID == id && $0.roomID == roomID }) {

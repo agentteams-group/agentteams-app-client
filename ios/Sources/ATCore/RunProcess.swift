@@ -68,6 +68,30 @@ public struct RunSegment: Identifiable, Sendable {
 }
 
 extension ChatMessage {
+    // Use the validated edit's original event only for display timing. Keep the wire snapshot intact.
+    mutating func recoverToolTiming(from original: MatrixEvent) {
+        guard timestamp > 0, updatedAt > timestamp, let runID, !runID.isEmpty,
+              let prior = original.content["org.agentteams.run"]?.object, prior["version"] == .string("1"), prior["run_id"] == .string(runID),
+              case .array(let steps) = prior["blocks"] else { return }
+        func timed(_ block: [String:JSONValue]) -> Bool {
+            guard case .number(let start) = block["started_at"], case .number(let end) = block["finished_at"] else { return false }
+            return end > start
+        }
+        for (offset,block) in blocks.enumerated() where block["type"] == .string("tool_call") && !timed(block) {
+            guard block["status"] == .string("succeeded") || block["status"] == .string("failed"),
+                  let call = block["tool_call_id"]?.string, !call.isEmpty,
+                  let old = steps.lazy.compactMap(\.object).first(where: {
+                      $0["type"] == .string("tool_call") && $0["tool_call_id"] == .string(call)
+                  }) else { continue }
+            if timed(old) {
+                recoveredTiming[offset] = old.filter { ["started_at","finished_at","timing_estimated"].contains($0.key) }
+            } else if old["status"] == .string("running") || old["status"] == .string("pending") {
+                recoveredTiming[offset] = ["started_at":.number(timestamp), "finished_at":.number(updatedAt),
+                                         "timing_estimated":.bool(true)]
+            }
+        }
+    }
+
     /// A question, attachment or answer always interrupts the fold.
     public var segments: [RunSegment] {
         var result = [RunSegment]()
@@ -76,8 +100,9 @@ extension ChatMessage {
             let payload = block["payload"]?.object
             if type == "thinking" || type == "tool_call" ||
                 (type == "card" && (payload?["type"] == .string("tool_call") || payload?["tool_name"]?.string != nil)) {
-                let data = block.merging(payload ?? [:]) { _, new in new }
+                var data = block.merging(payload ?? [:]) { _, new in new }
                 let call = data["tool_call_id"]?.string ?? ""
+                if let timing = recoveredTiming[offset] { data.merge(timing) { _, new in new } }
                 let key = call.isEmpty || type == "thinking" ? "event:\(id):\(offset)" : "call:\(call)"
                 if result.last?.process == nil {
                     result.append(RunSegment(id: offset, block: [:], process: RunProcess()))
@@ -102,8 +127,13 @@ extension ChatRoom {
     public func conversation(agents: Set<String>, thread: String? = nil) -> [ConversationRow] {
         let visible = visibleMessages(mergeTools: false).filter { thread == nil || $0.id == thread || $0.threadID == thread }
         var rows = [ConversationRow]()
-        var folds = [String: Int]()
-        var notices = [String: ChatMessage]()
+        struct RunKey: Hashable {
+            let sender, run: String
+            let thread: String?
+        }
+        var folds = [RunKey:[Int]]()
+        var owners = [RunKey:[String:Int]]()
+        var notices = [ChatMessage]()
         var approvals = [(Int, Approval)]()
         var questions = [(Int, QuestionRequest)]()
         for message in visible {
@@ -141,7 +171,7 @@ extension ChatRoom {
             }
             if let execution = message.execution, let run = execution["run_id"]?.string, !run.isEmpty,
                message.blocks.isEmpty {
-                notices[message.sender + "/" + run] = message
+                notices.append(message)
                 rows.append(plain)
                 continue
             }
@@ -151,24 +181,36 @@ extension ChatRoom {
                 rows.append(plain)
                 continue
             }
-            let key = message.sender + "/" + run
-            if let index = folds[key], index == rows.count - 1, rows[index].message.threadID == message.threadID {
-                rows[index].eventIDs.formUnion(ids)
-                for step in process.steps { rows[index].process?.append(step) }
-            } else {
-                folds[key] = rows.count
-                rows.append(ConversationRow(message: message, eventIDs: ids, process: process))
+            let key = RunKey(sender:message.sender,run:run,thread:message.threadID)
+            // A receipt can follow a user reply or a different tool. Update its first visible card.
+            var destination: Int?
+            for step in process.steps {
+                let index: Int
+                if let owner = owners[key]?[step.id] {
+                    index = owner
+                } else {
+                    if folds[key]?.last != rows.count - 1 {
+                        folds[key,default:[]].append(rows.count)
+                        rows.append(ConversationRow(message:message,eventIDs:ids,process:RunProcess()))
+                    }
+                    index = rows.count - 1
+                    owners[key,default:[:]][step.id] = index
+                }
+                rows[index].process?.append(step)
+                destination = max(destination ?? index,index)
             }
+            if let destination { rows[destination].eventIDs.formUnion(ids) }
         }
         // Codex uses a room-qualified run ID for blocks and the initiating event ID for control.
         var absorbed = Set<String>()
-        for notice in notices.values {
+        for notice in notices {
             guard let data = notice.execution, let run = data["run_id"]?.string else { continue }
             let candidates = [data["message_run_id"]?.string, run, "codex:message:\(id):\(run)"]
-            guard let index = candidates.compactMap({ $0 }).compactMap({ folds[notice.sender + "/" + $0] }).first,
-                  rows[index].message.threadID == notice.threadID else { continue }
-            rows[index].process?.status = data["status"]?.string
-            rows[index].eventIDs.formUnion([notice.id, notice.latestID])
+            guard let indices = candidates.compactMap({ $0 }).compactMap({
+                folds[RunKey(sender:notice.sender,run:$0,thread:notice.threadID)]
+            }).first, let last = indices.last else { continue }
+            for index in indices { rows[index].process?.status = data["status"]?.string }
+            rows[last].eventIDs.formUnion([notice.id, notice.latestID])
             absorbed.insert(notice.id)
         }
         return rows.filter { !absorbed.contains($0.id) }

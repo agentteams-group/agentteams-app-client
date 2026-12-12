@@ -70,6 +70,7 @@ public struct ChatMessage: Identifiable, Sendable {
     public var latestID: String = ""
     public var updatedAt: Double = 0
     public var stopped = false
+    var recoveredTiming = [Int:[String:JSONValue]]()
     public static func editContent(event: String, text: String) -> [String: JSONValue] {
         ["m.relates_to": .object(["rel_type": .string("m.replace"), "event_id": .string(event)]),
          "m.new_content": .object(["msgtype": .string("m.text"), "body": .string(text)])]
@@ -246,6 +247,7 @@ public struct ChatRoom: Identifiable, Sendable {
             var message = ChatMessage(id:id, sender:event.sender ?? "", timestamp:event.timestamp,
                                       body:content["body"]?.string ?? "", latestID:edit?.event_id ?? id,
                                       updatedAt:edit?.timestamp ?? event.timestamp, content:content)
+            if edit != nil { message.recoverToolTiming(from:event) }
             if let stop = stopTime(edit ?? event) ?? stopTime(event) {
                 if event.timestamp > stop, message.streaming || content["org.agentteams.answer_preview"] == .bool(true) {
                     return nil

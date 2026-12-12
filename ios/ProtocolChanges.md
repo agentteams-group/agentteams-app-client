@@ -182,3 +182,9 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 - Dashboard 89eda67 的 src/hooks/use-matrix.ts 第 413–446 行、src/app/api/matrix/rooms/[roomId]/send/route.ts 第 46–50 行及 AgentTeams 2676de169 的 agentteams-controller/internal/matrix/client.go 第 791–806 行使用带事务 ID 的 Matrix PUT。普通消息使用 m.room.message，群聊控制沿用 com.agentteams.group_control 和 agentteams_group_ 前缀。APIClient 把已有群控事务 ID 生成逻辑提取为内部方法，保留原有显式 ID 及剔除请求体 transaction_id 的行为。
 - Tuwunel f60e115 的 src/service/transaction_ids/mod.rs 第 173–185 行和 src/main/tests/redact_transaction_ids.rs 第 76–101 行涉及事务去重范围与可见性。本机同设备重复提交同一事务返回相同事件 ID，同步只有一条，含 unsigned.transaction_id。不能假定重新登录后跨设备去重。
 - ATCore 的 MatrixEvent 增加可选内部 unsigned 字段，只读取 transaction_id。包内 confirmsSend 按所在房间、完整发送者 ID、非状态事件、事件 ID、事件类型和服务器回传的事务 ID 匹配。正文、content.transaction_id 和其他账号的同名发送者不能确认投递。无回传字段仍可解码，沿用 HTTP 结果与手动重试。确认投递不代表对端已读或 Agent 已执行。公开方法、服务端请求、其他客户端不变，未引入 UIKit。
+
+## F10、F14、F16、F17 执行回执和耗时
+
+- Dashboard 89eda67 的 src/hooks/use-matrix.ts 第 929–965、1110 行处理编辑前后的工具计时。聊天视图 run-process-disclosure.tsx 第 55–88、221–235 行和 toolcalls/tool-call-card.tsx 第 65–78、154–170 行区分执行终态、估算、提示和错误。历史 AgentTeams e5b4cc001 的 shared/lib/run_progress.py 第 7–14 行对预览做字节截断，兼容读取 preview、truncated，不推断新版必发这些字段。
+- Codex Harness d8e658f 的 src/agentteams_codex/tool_progress.py 第 7–12、46–104 行可用同一 tool_call_id 编辑旧事件或另发回执。bridge.py 第 545–552 行审批提示回复启动事件，第 675–682、965、996、1355 行涉及运行及终态。同一房间内按完整发送者、run_id 和线程聚合。独立回执更新最早显示该调用的折叠行，保留中间用户回复、提问和审批的位置。执行状态同步到同轮各折叠行，控制事件定位到最后一行。
+- 仅在 Matrix 校验后的编辑上，给前后版本均为 1、同轮同调用的成功或失败块补齐显示耗时。终稿的有效起止时间优先，其次为原块的有效起止时间。仅原块处在 running 或 pending 且编辑晚于原事件时才以两次事件时间估算，标「约」。派生时间按终稿块序号隔离，避免同一调用的估值覆盖精确计时。原始 content、blocks、网络读写格式和公开 API 不变。ATCore 继续只依赖 Foundation。

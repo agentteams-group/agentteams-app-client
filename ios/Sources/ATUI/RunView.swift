@@ -16,7 +16,7 @@ struct RunView: View {
             ForEach(message.segments) { segment in
                 let block = segment.block
                 if let process = segment.process {
-                    ProcessView(process: process)
+                    ProcessView(process:process,store:store,roomID:roomID,message:message)
                 } else {
                     switch block["type"]?.string {
                     case "text":
@@ -101,6 +101,15 @@ func toolAction(_ data: [String: JSONValue]) -> (String, String) {
 }
 
 extension RunProcess.Step {
+    var elapsedLabel: String? {
+        guard case .number(let start) = data["started_at"], case .number(let end) = data["finished_at"],
+              end > start else { return nil }
+        let ms = end - start
+        let duration = ms < 1 ? "不足 1 毫秒" : ms < 100 ? String(format:"%.0f 毫秒",ms.rounded(.down)) :
+            String(format:"%.1f 秒",ms / 1000)
+        return (data["timing_estimated"] == .bool(true) ? "约 " : "") + duration
+    }
+
     var detailSummary: String? {
         if let reason = failureReason { return reason }
         let args = toolArguments(data)
@@ -124,6 +133,8 @@ extension RunProcess.Step {
         if case .array(let blocks) = result?.object?["content"] {
             summary = blocks.compactMap(\.object).first { $0["type"] == .string("text") }?["text"]?.string ?? summary
         }
+        if result?.isToolPreview == true { summary = result?.toolText }
+        if summary?.isEmpty != false { summary = data["note"]?.string }
         if let line = summary?.prefix(512).split(whereSeparator:\.isNewline).first { return String(line) }
         return ["title","path","filePath","file_path","file","command","query","q","url","task_id","value"]
             .compactMap { args[$0]?.string }.first { !$0.isEmpty }
@@ -173,9 +184,41 @@ extension ChatMessage {
     }
 }
 
+extension AppStore {
+    func runWait(_ step: ChatMessage, room: String) -> (title:String, deadline:Double?)? {
+        guard let run = step.runID, !run.isEmpty, let chat = matrix.rooms[room] else { return nil }
+        for event in chat.messages.reversed() where event.sender == step.sender && event.threadID == step.threadID {
+            if event.runID == run {
+                for request in QuestionRequest.parse(event,roomID:room) {
+                    switch status(request) {
+                    case .pending: return ("等待答复",request.responseDeadline)
+                    case .submitted: return ("等待回执",request.responseDeadline)
+                    default: continue
+                    }
+                }
+            }
+            guard let approval = Approval(message:event,roomID:room) else { continue }
+            // Codex approval prompts reply to the initiating Matrix event without a run block.
+            let expected = event.runID ?? (approval.runtime == "codex" ? event.replyID.map { "codex:message:\(room):\($0)" } : nil)
+            guard expected == run else { continue }
+            switch status(approval) {
+            case .pending: return ("等待审批",approval.expiresAt)
+            case .submitted: return ("等待回执",approval.expiresAt)
+            default: continue
+            }
+        }
+        return nil
+    }
+}
+
 struct ProcessView: View {
     let process: RunProcess
+    let store: AppStore
+    let roomID: String
+    let message: ChatMessage
     @State private var expanded = false
+    @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         let title = process.actionTitle
@@ -183,17 +226,39 @@ struct ProcessView: View {
         let status = process.statusTitle
         VStack(alignment: .leading, spacing: 3) {
             Button { expanded.toggle() } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                    Text(status).foregroundStyle(active ? Color.running : Color.ink)
-                    Text(title).lineLimit(1)
-                    Spacer(minLength: 0)
-                    if process.calls > 0 { Text("\(process.calls) 次调用") }
-                    if process.failures > 0 { Text("\(process.failures) 失败").foregroundStyle(Color.waiting) }
-                }.font(.meta).foregroundStyle(Color.muted)
-                    .padding(.horizontal, 9).padding(.vertical, 7)
-                    .background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
-                    .frame(minHeight: 44).contentShape(Rectangle())
+                HStack(spacing: 7) {
+                    Image(systemName: "wrench.and.screwdriver").foregroundStyle(Color.muted)
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge).accessibilityHidden(true)
+                    let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:3)) : AnyLayout(HStackLayout())
+                    layout {
+                        VStack(alignment:.leading,spacing:2) {
+                            Text(title).font(.copy.weight(.medium)).lineLimit(size.isAccessibilitySize ? nil : 2)
+                            if process.calls > 0 {
+                                HStack(spacing:4) {
+                                    Text("\(process.calls) 次调用")
+                                    if process.failures > 0 {
+                                        Text("· \(process.failures) 次失败").foregroundStyle(Color.waiting)
+                                    }
+                                }.font(.meta).foregroundStyle(Color.muted)
+                            }
+                        }
+                        if !size.isAccessibilitySize { Spacer(minLength:0) }
+                        Group {
+                            if active, let wait = store.runWait(message,room:roomID) {
+                                TimelineView(.explicit(decisionDates(wait.deadline))) { _ in
+                                    if let current = store.runWait(message,room:roomID) {
+                                        Text(current.title).foregroundStyle(Color.waiting)
+                                    } else { Text(status).foregroundStyle(Color.running) }
+                                }
+                            } else {
+                                Text(status).foregroundStyle(active ? Color.running : Color.muted)
+                            }
+                        }.font(.meta).fixedSize(horizontal:!size.isAccessibilitySize,vertical:true)
+                    }.frame(maxWidth:.infinity,alignment:.leading)
+                    Image(systemName:expanded ? "chevron.down" : "chevron.right").font(.meta)
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge).foregroundStyle(Color.muted).accessibilityHidden(true)
+                }.multilineTextAlignment(.leading).padding(.horizontal,9).padding(.vertical,6)
+                    .frame(minHeight:46).background(Color.canvas,in:RoundedRectangle(cornerRadius:9)).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityValue(expanded ? "已展开" : "已折叠")
             if expanded {
                 ForEach(process.steps) { step in
@@ -206,11 +271,12 @@ struct ProcessView: View {
                     }
                 }
             }
-        }
+        }.transaction { if reduced { $0.animation = nil; $0.disablesAnimations = true } }
     }
 }
 
 private struct ToolView: View {
+    @Environment(\.dynamicTypeSize) private var size
     let step: RunProcess.Step
     private var data: [String: JSONValue] { step.data }
     let ended: Bool
@@ -226,19 +292,21 @@ private struct ToolView: View {
                 if let reason = step.failureReason {
                     Text("失败原因 · " + reason).foregroundStyle(Color.waiting).textSelection(.enabled)
                 }
+                if let note = data["note"]?.string, !note.isEmpty {
+                    ToolValue(text:note,code:false)
+                }
                 ForEach(["arguments","result","error"], id: \.self) { key in
                     let fallback = key == "arguments" ? data["args"] : key == "error" ? data["result"]?.object?["error"] : nil
                     if let value = data[key] ?? fallback, value != .null {
                         let title = ["arguments":"参数","result":"结果","error":"失败原因"][key] ?? key
                         let text = value.toolText
-                        HStack {
+                        let header = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:2)) : AnyLayout(HStackLayout())
+                        header {
                             Text(title).fontWeight(.medium)
                             if value.isToolPreview { Text("服务端仅提供预览").font(.meta).foregroundStyle(Color.waiting) }
-                            Spacer()
+                            if !size.isAccessibilitySize { Spacer() }
                             #if os(iOS)
-                            Button(value.isToolPreview ? "复制预览" : "复制" + title) {
-                                UIPasteboard.general.string = text
-                            }.buttonStyle(ActionStyle(primary:false))
+                            ToolCopyButton(title:value.isToolPreview ? "复制预览" : "复制" + title,text:text)
                             #endif
                         }
                         ToolValue(text:text,preview:value.isToolPreview)
@@ -247,14 +315,15 @@ private struct ToolView: View {
             }.frame(maxWidth: .infinity, alignment: .leading)
         } label: {
             VStack(alignment: .leading, spacing: 3) {
-                HStack {
+                let line = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:3)) : AnyLayout(HStackLayout())
+                line {
                     Label(action.0, systemImage: action.1)
-                    Spacer()
+                    if !size.isAccessibilitySize { Spacer() }
                     Text(["running":"执行中","succeeded":"成功","failed":"失败","cancelled":"已取消"][status] ?? "结果未确认")
                         .foregroundStyle(status == "running" ? Color.running : status == "failed" ? Color.red : Color.muted)
-                    if case .number(let start) = data["started_at"], case .number(let end) = data["finished_at"], end >= start {
-                        if end - start < 100 { Text("\(end-start, specifier: "%.0f") ms") }
-                        else { Text("\((end-start)/1000, specifier: "%.1f") s") }
+                    if let elapsed = step.elapsedLabel {
+                        Text(elapsed).font(.meta).monospacedDigit().foregroundStyle(Color.muted)
+                            .fixedSize(horizontal:!size.isAccessibilitySize,vertical:true)
                     }
                 }
                 if let detail = step.detailSummary {
@@ -264,6 +333,30 @@ private struct ToolView: View {
         }.padding(.horizontal, 9).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
     }
 }
+
+#if os(iOS)
+private struct ToolCopyButton: View {
+    let title: String
+    let text: String
+    @State private var copied = false
+
+    var body: some View {
+        Button {
+            UIPasteboard.general.string = text
+            copied = true
+        } label: {
+            Text(copied ? "已复制" : title)
+        }.buttonStyle(ActionStyle(primary:false))
+            .accessibilityLabel(title).accessibilityValue(copied ? "已复制" : "")
+            .onChange(of:text) { copied = false }
+            .task(id:copied) {
+                guard copied else { return }
+                do { try await Task.sleep(for:.seconds(1.5)) } catch { return }
+                copied = false
+            }
+    }
+}
+#endif
 
 struct ToolValue: View {
     let text: String
@@ -275,7 +368,10 @@ struct ToolValue: View {
         Text(long && !all ? String(text.prefix(600)) : text)
             .lineLimit(long && !all ? 8 : nil).font(code ? .meta.monospaced() : .meta).textSelection(.enabled)
         if long {
-            Button(all ? "收起" : preview ? "展开预览" : "展开全文") { all.toggle() }.frame(minHeight: 44)
+            Button { all.toggle() } label: {
+                Text(all ? "收起" : preview ? "展开预览" : "展开全文")
+                    .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+            }
         }
     }
 }
