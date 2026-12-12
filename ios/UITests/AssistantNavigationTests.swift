@@ -122,6 +122,46 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testVoiceDraftCancellation() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["AT_IOS_VOICE_DRAFT"] == "1",
+                          "Requires a signed-in simulator without voice permissions. Does not record or send.")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let assistant = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "AgentTeams 助手")).firstMatch
+        XCTAssertTrue(assistant.waitForExistence(timeout:15))
+        assistant.tap()
+        let composer = app.textFields["chat.composer"]
+        let mic = app.buttons["语音输入"]
+        XCTAssertTrue(mic.wait(for:\.isHittable,toEqual:true,timeout:10))
+        XCTAssertEqual(mic.value as? String,"未授权")
+        composer.tap()
+        composer.typeText("Draft 29")
+        mic.tap()
+        let chinese = app.buttons["中文"]
+        let english = app.buttons["English"]
+        XCTAssertTrue(chinese.waitForExistence(timeout:5))
+        XCTAssertTrue(chinese.isSelected)
+        capture("voiceLanguage")
+        english.tap()
+        XCTAssertTrue(english.isSelected)
+        capture("voiceEnglish")
+        chinese.tap()
+        XCTAssertTrue(chinese.isSelected)
+        app.buttons["取消"].tap()
+        XCTAssertTrue(chinese.waitForNonExistence(timeout:5))
+        XCTAssertEqual(composer.value as? String,"Draft 29")
+        XCTAssertTrue(app.buttons["发送"].isEnabled)
+        capture("voiceCancelled")
+        mic.press(forDuration:0.8)
+        XCTAssertTrue(english.waitForExistence(timeout:5))
+        capture("voiceMenu")
+        chinese.tap()
+        XCTAssertTrue(chinese.waitForNonExistence(timeout:5))
+        XCTAssertEqual(composer.value as? String,"Draft 29")
+    }
+
+    @MainActor
     func testPhotoDraft() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["AT_IOS_PHOTO_DRAFT"] == "1",
                           "Requires a signed-in simulator with sample photos. Opens the assistant without sending.")

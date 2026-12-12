@@ -3,6 +3,48 @@ import Testing
 @testable import ATUI
 
 struct SpeechDraftTests {
+    @Test func onlyRecognizedChineseIsSimplifiedAndUserEditsStayIntact() {
+        var draft = SpeechDraft()
+        draft.phase = .recording
+        draft.receive(id:draft.id,text:"  會議記錄 Team A\n",final:true)
+        #expect(draft.text == "会议记录 Team A")
+        #expect(draft.appending(to:"保留舊稿") == "保留舊稿 会议记录 Team A")
+        draft.text = "  保留手動修改  "
+        #expect(draft.appending(to:"原文\n") == "原文\n保留手動修改")
+        #expect(draft.appending(to:"") == "保留手動修改")
+    }
+
+    @Test func repeatedSegmentsKeepExistingSpacingAndEnglishSpelling() {
+        var draft = SpeechDraft(language:.english)
+        draft.phase = .transcribing
+        draft.receive(id:draft.id,text:"  Team 會議  ",final:true)
+        #expect(draft.appending(to:"Agent") == "Agent Team 會議")
+        #expect(draft.appending(to:"Agent  ") == "Agent  Team 會議")
+        draft.text = " \n "
+        #expect(draft.appending(to:"keep") == nil)
+    }
+
+    @Test func interruptionKeepsPartialTextAndRejectsLateResults() {
+        var draft = SpeechDraft()
+        draft.phase = .recording
+        let id = draft.id
+        draft.receive(id:id,text:"開會",final:false)
+        #expect(draft.appending(to:"尚未提交") == nil)
+        draft.interrupt()
+        draft.receive(id:id,text:"late",final:true)
+        #expect(draft.failure != nil)
+        #expect(draft.appending(to:"尚未提交") == "尚未提交 开会")
+        var empty = SpeechDraft()
+        empty.phase = .recording
+        empty.interrupt()
+        #expect(empty.phase == .ready)
+        #expect(empty.appending(to:"keep") == nil)
+        var finished = SpeechDraft()
+        finished.phase = .transcribing
+        finished.interrupt()
+        #expect(finished.phase == .transcribing)
+    }
+
     @Test func finalResultCanArriveAfterStopAndBeEditedBeforeAppend() {
         var draft = SpeechDraft()
         let id = draft.id

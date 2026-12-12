@@ -472,6 +472,7 @@ struct ChatView: View {
                     .accessibilityIdentifier("chat.composer")
                 #if os(iOS)
                 VoiceButton(draft: Binding(get: { draft.text }, set: { draft.text = $0 }))
+                    .id("voice/" + key).disabled(!ready || draft.busy || sending || draft.edit != nil)
                 #endif
                 let target = route
                 let retryQueue = draft.failedQueue
