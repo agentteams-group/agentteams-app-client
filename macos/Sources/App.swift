@@ -281,12 +281,16 @@ struct RoomList: View {
         }
     }
     func invitation(_ id:String) -> some View {
-        VStack(alignment:.leading) {
-            Text(store.matrix.invites[id] ?? "房间邀请").lineLimit(2)
-            if let sender = store.inviters[id] { Text("邀请人 · " + sender).lineLimit(1).font(.caption) }
-            HStack {
-                Button("接受") { Task { await store.perform { try await store.api.join($0,room:id) } } }
-                Button("拒绝") { Task { await store.perform { try await store.api.rejectInvite($0,room:id) } } }
+        let name = store.matrix.invites[id] ?? "房间邀请"
+        return HStack(alignment:.top,spacing:9) {
+            Avatar(store:store,name:name == id ? "邀" : name,pictures:store.invitationPictures[id].map { [$0] } ?? [])
+            VStack(alignment:.leading) {
+                Text(name).lineLimit(2)
+                if let sender = store.inviters[id] { Text("邀请人 · " + sender).lineLimit(1).font(.caption).help(sender) }
+                HStack {
+                    Button("接受") { Task { await store.perform { try await store.api.join($0,room:id) } } }
+                    Button("拒绝") { Task { await store.perform { try await store.api.rejectInvite($0,room:id) } } }
+                }
             }
         }.padding(9)
     }

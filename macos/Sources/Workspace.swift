@@ -125,6 +125,7 @@ struct QueuedDraft: Identifiable {
     var inboxJump: InboxJump?
     var humans: [Object] = []
     var inviters: [String:String] = [:]
+    var invitationPictures: [String:Portrait] = [:]
     var managers: [Object] = []
     var workers: [Object] = []
     var teams: [Object] = []
@@ -350,6 +351,7 @@ struct QueuedDraft: Identifiable {
         matrix = MatrixState()
         feeds = [:]; gaps = [:]
         receipts = [:]; markers = [:]; reading = [:]; inviters = [:]; humans = []
+        invitationPictures = [:]
         inboxJump = nil
         profile = nil
         selections = [:]; drafts = [:]; managers = []; workers = []; teams = []; tasks = []; taskIndexComplete = false
@@ -391,8 +393,11 @@ struct QueuedDraft: Identifiable {
         matrix.apply(sync)
         for (id,invite) in sync.rooms?.invite ?? [:] {
             inviters[id] = invite.invite_state?.events?.first { $0.state_key == user && $0.type == "m.room.member" }?.sender
+            let url = invite.invite_state?.events?.first { $0.type == "m.room.avatar" && $0.state_key == "" }?.content["url"]?.string
+            invitationPictures[id] = Portrait.media(url) == nil ? nil : Portrait(kind:nil,name:id,mxc:url)
         }
         inviters = inviters.filter { matrix.invites[$0.key] != nil }
+        invitationPictures = invitationPictures.filter { matrix.invites[$0.key] != nil }
         for (id,change) in sync.rooms?.join ?? [:] {
             matrix.rooms[id]?.retainRoomDetails(change.state?.events ?? [])
             matrix.rooms[id]?.retainRoomDetails(change.timeline?.events ?? [])

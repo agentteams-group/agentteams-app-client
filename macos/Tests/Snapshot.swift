@@ -26,7 +26,7 @@ import ATCore
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:1160,height:780),styleMask:[.borderless],backing:.buffered,defer:false)
         window.contentView = view
         window.orderBack(nil)
-        for file in ["chat.png","chat-dark.png","decisions.png","chat-compact.png","attachment.png","report.png","assignment.png","board.png","graph.png","output.png","tree.png","file.png","images.png","inbox-jump.png","inbox.png"] {
+        for file in ["chat.png","chat-dark.png","decisions.png","chat-compact.png","attachment.png","report.png","assignment.png","board.png","graph.png","output.png","tree.png","file.png","images.png","inbox-jump.png","inbox.png","team-avatars.png"] {
             let dark = file == "chat-dark.png"
             if file == "attachment.png" {
                 store.drafts["!chat:s"] = Draft(file:Attachment(name:"知识库首页.png",bytes:Data(count:286400)),text:"请核对配图。")
@@ -143,6 +143,26 @@ import ATCore
                 view.rootView = AnyView(InboxList(store:store,rooms:store.conversations,entries:entries) { _ in }
                     .frame(width:370,height:350).background(Color.surface))
                 window.setContentSize(NSSize(width:370,height:350))
+            }
+            if file == "team-avatars.png" {
+                let team = #"""
+                {"next_batch":"teams","rooms":{"invite":{"!invite:s":{"invite_state":{"events":[
+                  {"type":"m.room.name","state_key":"","content":{"name":"文档协作组"}},
+                  {"type":"m.room.avatar","state_key":"","content":{"url":"mxc://s/docs"}},
+                  {"type":"m.room.member","state_key":"@me:s","sender":"@chen:s","content":{"membership":"invite"}}
+                ]}}},"join":{"!support:s":{"timeline":{"events":[
+                  {"type":"m.room.message","event_id":"$ask","sender":"@me:s","origin_server_ts":1770000450000,"content":{"msgtype":"m.text","body":"今天还需要核对哪些内容？"}},
+                  {"type":"m.room.message","event_id":"$answer","sender":"@reviewer:s","origin_server_ts":1770000510000,"content":{"msgtype":"m.text","body":"链接已检查完毕，发布前还需要确认访问范围。"}}
+                ]}}}}}
+                """#
+                store.teams = [["teamRoomID":.string("!support:s"),"teamName":.string("客户支持"),
+                                "leaderName":.string("support"),"workerNames":.array([.string("reviewer"),.string("docs")])]]
+                store.workers = [["matrixUserID":.string("@reviewer:s"),"name":.string("reviewer")]]
+                store.apply(try JSONDecoder().decode(SyncResponse.self,from:Data(team.utf8)))
+                store.hydrated.insert("!support:s")
+                store.openRoom("!support:s")
+                view.rootView = AnyView(RootView(store:store))
+                window.setContentSize(NSSize(width:1060,height:640))
             }
             window.appearance = NSAppearance(named:dark ? .darkAqua : .aqua)
             try await Task.sleep(for:.milliseconds(450))

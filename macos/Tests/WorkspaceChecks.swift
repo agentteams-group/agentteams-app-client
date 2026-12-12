@@ -264,6 +264,29 @@ private final class StubMatrix: URLProtocol {
     """#
     store.apply(try JSONDecoder().decode(SyncResponse.self,from:Data(sync.utf8)))
     precondition(store.portrait("@bot:s",in:store.matrix.rooms[id]!).mxc == "mxc://s/bot")
+    let current = store.matrix.rooms[id]!
+    let bot = Portrait(kind:"agent",name:"default",mxc:"mxc://s/bot")
+    precondition(store.pictures(current) == [bot])
+    let teams = store.teams, managers = store.managers, workers = store.workers
+    store.managers = []
+    store.workers = managers
+    store.teams = [["leaderDMRoomID":.string(id),"leaderName":.string("default")]]
+    precondition(store.pictures(current) == [bot])
+    store.teams = [["teamRoomID":.string(id),"leaderName":.string("default"),"workerNames":.array([.string("other")])]]
+    precondition(store.pictures(current) == [bot,Portrait(kind:"agent",name:"other")])
+    store.workers[0]["matrixUserID"] = .string("@bot:foreign")
+    precondition(store.pictures(current).first?.mxc == nil)
+    store.teams = teams; store.managers = managers; store.workers = workers
+    let invite = #"""
+    {"next_batch":"invite","rooms":{"invite":{"!invite:s":{"invite_state":{"events":[
+        {"type":"m.room.avatar","state_key":"","content":{"url":"mxc://s/invite"}}
+    ]}}}}}
+    """#
+    store.apply(try JSONDecoder().decode(SyncResponse.self,from:Data(invite.utf8)))
+    precondition(store.invitationPictures["!invite:s"]?.mxc == "mxc://s/invite")
+    store.apply(try JSONDecoder().decode(SyncResponse.self,from:Data(#"{"next_batch":"left","rooms":{"leave":{"!invite:s":{}}}}"#.utf8)))
+    precondition(store.invitationPictures.isEmpty)
+    print("PASS · exact Matrix avatar fallback for platform and team assistants, groups and invitations")
     precondition(store.feeds[id]?.evidence["$start"]?.first?.event_id == "$receipt")
     print("PASS · initial sync retains avatar and session receipt metadata")
     let location = ExpiredLocation(store,account:store.session!)

@@ -51,19 +51,24 @@ extension Workspace {
     }
 
     func pictures(_ room: ChatRoom) -> [Portrait] {
+        func agent(_ name:String,id:String? = nil) -> Portrait {
+            let matrixID = id ?? workers.first(where:{ $0.text("name") == name })?["matrixUserID"]?.string
+            let media = matrixID.flatMap { portrait($0,in:room).mxc }
+            return Portrait(kind:"agent",name:name,mxc:media)
+        }
         if let url = room.events.values.filter({ $0.type == "m.room.avatar" }).max(by:{ $0.timestamp < $1.timestamp })?.content["url"]?.string,
            Portrait.media(url) != nil { return [Portrait(kind:nil,name:room.id,mxc:url)] }
-        if let manager = managers.first(where:{ $0.text("roomID") == room.id }) {
-            return [Portrait(kind:"agent",name:manager.text("name"))]
-        }
         if let team = teams.first(where:{ $0.text("leaderDMRoomID") == room.id }), !team.text("leaderName").isEmpty {
-            return [Portrait(kind:"agent",name:team.text("leaderName"))]
+            return [agent(team.text("leaderName"))]
+        }
+        if let manager = managers.first(where:{ $0.text("roomID") == room.id || $0.text("leaderDMRoomID") == room.id }) {
+            return [agent(manager.text("name"),id:manager.text("matrixUserID"))]
         }
         if let team = teams.first(where:{ $0.text("teamRoomID") == room.id }) {
             var seen = Set<String>()
             let names = ([team.text("leaderName")] + (team["workerNames"]?.strings ?? []))
                 .filter { !$0.isEmpty && seen.insert($0).inserted }
-            if !names.isEmpty { return names.prefix(3).map { Portrait(kind:"agent",name:$0) } }
+            if !names.isEmpty { return names.prefix(3).map { agent($0) } }
         }
         return room.members.keys.filter { $0 != user }.sorted().prefix(3).map { portrait($0,in:room) }
     }
