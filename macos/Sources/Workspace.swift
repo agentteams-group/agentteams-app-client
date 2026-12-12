@@ -41,6 +41,23 @@ struct Draft {
     var workers: [Object] = []
     var teams: [Object] = []
     var tasks: [Object] = []
+    var archived: [Object] = []
+    var work = WorkSelection()
+    var preview: WorkFile?
+    var records: [WorkItemRecord] { tasks.map(WorkItemRecord.init) }
+    func openRoom(_ id: String) {
+        guard let row = conversations.first(where:{ $0.id == id }) else { error = "尚未加入该房间，或房间已不可用。"; return }
+        section = row.assistant ? .assistant : .teams
+        selected = id
+    }
+    func openTask(_ item: WorkItemRecord) {
+        work.page = .tasks
+        if !item.matches(work.query) { work.query = "" }
+        if !work.project.isEmpty && work.project != item.group { work.project = item.group }
+        work.archive = archived.contains { $0.text("room_id") == item.room }
+        work.task = item.id
+        section = .work
+    }
     var section = SectionID.assistant
     var selections: [SectionID:String] = [:]
     var drafts: [String:Draft] = [:]
@@ -139,6 +156,7 @@ struct Draft {
         selections = [:]; drafts = [:]; managers = []; workers = []; teams = []; tasks = []
         submitted = []; hydrated = []; hydrating = []; sending = []
         submitting = []; attempts = [:]
+        archived = []; work = WorkSelection(); preview = nil
         resourceError = nil; syncError = nil; search = ""; section = .assistant
         if expired { error = "登录已失效，请重新登录。" }
         await Dashboard.logout(previous)
@@ -197,6 +215,10 @@ struct Draft {
                 failures.append("\(key) · \(error.localizedDescription)")
             }
         }
+        if let list = try? await api.controllerJSON(s,["task-rooms","archived"]), session?.id == s.id {
+            archived = list.rows("rooms")
+        }
+        guard session?.id == s.id else { return }
         resourceError = failures.isEmpty ? nil : failures.joined(separator:"\n")
         selectInitial()
     }

@@ -40,6 +40,11 @@ import ATCore
         precondition(Portrait.member("@bot:elsewhere",in:room,agents:[agent],user:"@me:s",account:"me").kind == nil)
         print("PASS · streaming edits, sender validation, receipts, controls, thread and prefix")
         let env = ProcessInfo.processInfo.environment
+        let task = WorkItemRecord(["task_id":.string("a"),"team_id":.string("x"),"status":.string("submitted")])
+        let other = WorkItemRecord(["task_id":.string("a"),"team_id":.string("y")])
+        precondition(task.stage == "待验收" && task.id != other.id && !task.related(other))
+        precondition(WorkFile.safePath("docs/../hidden") == nil && WorkFile.safePath("/root") == nil)
+        precondition(WorkFile.safePath("项目/验收.pdf") == ["项目","验收.pdf"])
         guard let base = env["AT_TEST_LOCAL"], let name = env["AT_TEST_USER"], let password = env["AT_TEST_PASSWORD"] else { return }
         let api = APIClient()
         let server = try ServerAddress(base)
@@ -53,6 +58,10 @@ import ATCore
                     precondition(signed.cookie != nil)
                     precondition(signed.account.userID == s.userID)
                     let workers = try await api.list(signed.account,"workers")
+                    if let team = try await api.list(signed.account,"teams").first {
+                        let files = try await Dashboard.folder(signed,team:team.text("name"),prefix:"")
+                        print("PASS · team directory: \(files.count) entries")
+                    }
                     let portraits = [Portrait(kind:"human",name:me.name),Portrait(kind:"agent",name:"default")]
                         + workers.map { Portrait(kind:"agent",name:$0.text("name")) }
                     for portrait in portraits {
@@ -71,6 +80,28 @@ import ATCore
             let teams = try await api.list(s, "teams")
             let tasks = try await api.list(s, "tasks")
             let assistants = try await api.list(s, "managers")
+            if let main = tasks.map(WorkItemRecord.init).first(where:{$0.main}) {
+                let info = try await api.controllerJSON(s,main.path,query:main.query)
+                let meta = try await api.controllerJSON(s,main.path + ["meta"],query:main.query)
+                guard info["task"]?.object?.text("id") == main.key, meta.text("task_id") == main.key else { throw APIError.invalidResponse }
+                print("PASS · task detail, \(meta.rows("history").count) events")
+                do {
+                    let trace = try await api.controllerJSON(s,main.tracePath,query:main.query)
+                    print("PASS · \(trace.rows("traces").count) traces")
+                } catch APIError.http(503,let reason) { print("UNAVAILABLE · Trace: \(reason)") }
+            }
+            let login = LoginSession(account:s,cookie:nil)
+            let me = try await api.me(s)
+            let personal = try await api.personalFiles(s,owner:me.name)
+            print("PASS · personal directory: \(personal.count) entries")
+            for task in tasks.map(WorkItemRecord.init) {
+                if let file = try await api.outputs(s,task:task).first, file.size < 4_000_000 {
+                    let data = try await file.read(login)
+                    precondition(data.count == file.size)
+                    print("PASS · versioned task file download: \(data.count) bytes")
+                    break
+                }
+            }
             print("PASS · local sign-in and sync: \(state.rooms.count) rooms, \(teams.count) teams, \(tasks.count) tasks, \(assistants.count) managers")
             precondition(state.nextBatch != nil)
             if env["AT_TEST_SELF_ROOM"] == "1" {

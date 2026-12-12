@@ -107,6 +107,7 @@ struct RootView: View {
         }
         .font(.system(size:14)).frame(maxWidth:.infinity,maxHeight:.infinity)
         .background(Color.surface)
+        .sheet(item:$store.preview) { file in FilePreview(store:store,file:file) }
         .alert("操作未完成",isPresented:Binding(get:{store.error != nil},set:{if !$0 { store.error = nil }})) {
             Button("知道了") { store.error = nil }
         } message: { Text(store.error ?? "") }

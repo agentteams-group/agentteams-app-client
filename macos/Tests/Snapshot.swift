@@ -23,13 +23,23 @@ import ATCore
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:1160,height:780),styleMask:[.borderless],backing:.buffered,defer:false)
         window.contentView = view
         window.orderBack(nil)
-        for dark in [false,true] {
+        for file in ["chat.png","chat-dark.png","board.png"] {
+            let dark = file == "chat-dark.png"
+            if file == "board.png" {
+                store.tasks = ["发布客户支持知识库","检查目录与链接","核对开放范围","生成验收报告"].enumerated().map { i,title in
+                    ["task_id":.string("KB-10\(i)"),"title":.string(title),"team_id":.string("客户支持"),
+                     "task_kind":.string(i == 0 ? "main" : "execution"),"parent_task_id":.string(i == 0 ? "" : "KB-100"),
+                     "assigned_to":.string("知识库助手"),"room_id":.string("!chat:s"),
+                     "status":.string(["in_progress","completed","submitted","pending"][i]),
+                     "spec":.string("整理主要条目，确认发布权限和首批开放范围，完成后提交验收报告。")]
+                }
+                store.openTask(store.records[0])
+            }
             window.appearance = NSAppearance(named:dark ? .darkAqua : .aqua)
             try await Task.sleep(for:.milliseconds(450))
             view.layoutSubtreeIfNeeded()
             let bitmap = view.bitmapImageRepForCachingDisplay(in:view.bounds)!
             view.cacheDisplay(in:view.bounds,to:bitmap)
-            let file = dark ? "chat-dark.png" : "chat.png"
             try bitmap.representation(using:.png,properties:[:])!.write(to:URL(filePath:CommandLine.arguments[1]).appending(path:file))
         }
         window.orderOut(nil)

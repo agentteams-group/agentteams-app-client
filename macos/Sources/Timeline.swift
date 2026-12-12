@@ -113,6 +113,9 @@ struct Timeline: View {
 
     var context: some View {
         VStack(alignment:.leading) {
+            ForEach(store.records.filter { $0.room == room.id && $0.parent.isEmpty }) { task in
+                Button(task.title,systemImage:"briefcase") { members = false; store.openTask(task) }
+            }
             Text("会话成员 · \(room.members.count)").font(.headline)
             ScrollView {
                 ForEach(room.members.keys.sorted(),id:\.self) { id in
