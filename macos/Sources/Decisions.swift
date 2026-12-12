@@ -81,13 +81,43 @@ struct QuestionDraft {
     var custom: [String:String] = [:]
 }
 
+extension QuestionRequest {
+    func summary(_ answer:Object) -> [String:String] {
+        var lines:[String:String] = [:]
+        for response in answer.rows("responses") {
+            guard let question = questions.first(where:{ $0.id == response.text("id") }) else { continue }
+            let selected = Set(response["selected"]?.strings ?? [])
+            var parts = question.options.filter { selected.contains($0.id) }.map(\.label)
+            let text = response.text("custom").trimmingCharacters(in:.whitespacesAndNewlines)
+            if !text.isEmpty { parts.append(text) }
+            if !parts.isEmpty { lines[question.id] = parts.joined(separator:"；") }
+        }
+        return lines
+    }
+}
+
 extension Workspace {
+    func answer(_ item:Decision,source:ChatMessage) -> Object? {
+        guard canAccessRoom(item.roomID),let room = matrix.rooms[item.roomID],!room.encrypted,
+              let feed = feeds[item.roomID],agentIDs.contains(source.sender),
+              feed.messages.contains(where:{ $0.id == source.id && $0.sender == source.sender && $0.content == source.content })
+        else { return nil }
+        if let reply = feed.messages.first(where:{ $0.timestamp >= source.timestamp && item.ownReply($0,user:user) }) {
+            return reply.content["com.agentteams.answer"]?.object
+        }
+        // Bridge the send response to /sync. Never replace a redaction with local text.
+        guard let sent = submitted[item.key],sent.source == source.id,room.events[sent.event] == nil,
+              !room.events.values.contains(where:{ $0.type == "m.room.redaction" && ($0.redacts ?? $0.content["redacts"]?.string) == sent.event })
+        else { return nil }
+        return sent.answer
+    }
+
     func status(_ item: Decision,source: ChatMessage) -> DecisionStatus {
         let id = item.roomID
         guard let feed = feeds[id],agentIDs.contains(source.sender),
               let current = feed.messages.first(where: { $0.id == source.id }),
               current.sender == source.sender,current.content == source.content else { return .unavailable }
-        var delivered = submitted.contains(item.key)
+        var delivered = submitted[item.key]?.source == source.id
         for message in feed.messages where message.timestamp >= source.timestamp {
             if let receipt = item.receipt(message) { return receipt }
             if item.ownReply(message,user:user) { delivered = true }
@@ -117,10 +147,10 @@ extension Workspace {
                 answer["agent_id"] = .string(target)
                 content["com.agentteams.answer"] = .object(answer)
             }
-            _ = try await api.send(s,room:decision.roomID,body:"\(prefix) \(body)",transactionID:transaction,
-                                   mention:target,extra:content)
+            let event = try await api.send(s,room:decision.roomID,body:"\(prefix) \(body)",transactionID:transaction,
+                                           mention:target,extra:content)
             guard session?.id == sessionID,matrix.rooms[decision.roomID] != nil else { return }
-            submitted.insert(key)
+            submitted[key] = (source.id,event,content["com.agentteams.answer"]?.object ?? [:])
             attempts[key] = nil
             questionDrafts[key] = nil
         }
@@ -173,6 +203,10 @@ struct DecisionCard: View {
                 if status.actionable && expanded {
                     actions(a).frame(maxWidth:.infinity,alignment:.trailing)
                 }
+                if status == .submitted,let answer = store.answer(decision,source:message)?.text("answer"),
+                   ["approved","rejected"].contains(answer) {
+                    Text(answer == "approved" ? "你的选择 · 允许本次" : "你的选择 · 拒绝").font(.caption)
+                }
             case .question(let q):
                 if let target = decision.recipient(message) {
                     Text("指定答复人 · " + (target == store.user ? "你" : target))
@@ -185,7 +219,15 @@ struct DecisionCard: View {
                         submit($0,$1)
                     }.disabled(status == .sending)
                 } else {
-                    ForEach(q.questions) { Text($0.text).foregroundStyle(.secondary) }
+                    let lines = q.summary(store.answer(decision,source:message) ?? [:])
+                    ForEach(q.questions) { question in
+                        VStack(alignment:.leading,spacing:3) {
+                            Text(question.text).foregroundStyle(.secondary)
+                            if let line = lines[question.id] {
+                                Text("你的答复 · " + line).textSelection(.enabled)
+                            }
+                        }
+                    }
                 }
             }
             if status.actionable,let deadline = decision.deadline {

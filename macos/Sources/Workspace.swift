@@ -221,7 +221,7 @@ struct QueuedDraft: Identifiable {
     var failed: [String:String] = [:]
     var hydrating: Set<String> = []
     var hydrated: Set<String> = []
-    var submitted: Set<String> = []
+    var submitted: [String:(source:String,event:String,answer:Object)] = [:]
     var submitting: Set<String> = []
     var attempts: [String:(Object,String)] = [:]
     var questionDrafts: [String:QuestionDraft] = [:]
@@ -355,7 +355,7 @@ struct QueuedDraft: Identifiable {
         inboxJump = nil
         profile = nil
         selections = [:]; drafts = [:]; managers = []; workers = []; teams = []; tasks = []; taskIndexComplete = false
-        submitted = []; hydrated = []; hydrating = []; sending = []; uploads = [:]
+        submitted = [:]; hydrated = []; hydrating = []; sending = []; uploads = [:]
         submitting = []; attempts = [:]
         questionDrafts = [:]
         archived = []; work = WorkSelection(); preview = nil; history = []
@@ -798,7 +798,7 @@ extension Workspace {
         questionDrafts = questionDrafts.filter { !belongsToRoom($0.key) }
         attempts = attempts.filter { !belongsToRoom($0.key) }
         submitting = submitting.filter { !belongsToRoom($0) }
-        submitted = submitted.filter { !belongsToRoom($0) }
+        submitted = submitted.filter { !belongsToRoom($0.key) }
         selections = selections.filter { $0.value != id }
     }
 

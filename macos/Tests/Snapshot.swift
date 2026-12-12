@@ -26,7 +26,7 @@ import ATCore
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:1160,height:780),styleMask:[.borderless],backing:.buffered,defer:false)
         window.contentView = view
         window.orderBack(nil)
-        for file in ["chat.png","chat-dark.png","decisions.png","chat-compact.png","attachment.png","report.png","assignment.png","board.png","graph.png","output.png","tree.png","file.png","images.png","inbox-jump.png","inbox.png","team-avatars.png"] {
+        for file in ["chat.png","chat-dark.png","decisions.png","chat-compact.png","attachment.png","report.png","assignment.png","board.png","graph.png","output.png","tree.png","file.png","images.png","inbox-jump.png","inbox.png","answered.png","team-avatars.png"] {
             let dark = file == "chat-dark.png"
             if file == "attachment.png" {
                 store.drafts["!chat:s"] = Draft(file:Attachment(name:"知识库首页.png",bytes:Data(count:286400)),text:"请核对配图。")
@@ -143,6 +143,21 @@ import ATCore
                 view.rootView = AnyView(InboxList(store:store,rooms:store.conversations,entries:entries) { _ in }
                     .frame(width:370,height:350).background(Color.surface))
                 window.setContentSize(NSSize(width:370,height:350))
+            }
+            if file == "answered.png" {
+                let messages = #"""
+                {"next_batch":"answer","rooms":{"join":{"!chat:s":{"timeline":{"events":[
+                  {"event_id":"$reply","type":"m.room.message","sender":"@me:s","origin_server_ts":1770000091000,"content":{"msgtype":"m.text","body":"已选择","m.relates_to":{"rel_type":"m.reference","event_id":"$q"},"com.agentteams.answer":{"kind":"ask_user","confirmation_id":"scope","agent_id":"@bot:s","responses":[{"id":"scope","selected":["support","service"]},{"id":"time","custom":"明天上午 10 点"}]}}},
+                  {"event_id":"$ack","type":"m.room.message","sender":"@bot:s","origin_server_ts":1770000092000,"content":{"msgtype":"m.text","body":"收到","org.agentteams.run":{"version":"1","blocks":[{"type":"confirmation","confirmation_id":"scope","status":"answered"}]}}}
+                ]}}}}}
+                """#
+                store.apply(try JSONDecoder().decode(SyncResponse.self,from:Data(messages.utf8)))
+                let ask = store.feeds["!chat:s"]!.messages.first { $0.id == "$q" }!
+                let request = QuestionRequest.parse(ask,roomID:"!chat:s")[0]
+                precondition(store.status(.question(request),source:ask) == .answered)
+                view.rootView = AnyView(DecisionCard(store:store,decision:.question(request),message:ask)
+                    .padding(12).frame(width:380).background(Color.surface))
+                window.setContentSize(view.fittingSize)
             }
             if file == "team-avatars.png" {
                 let team = #"""

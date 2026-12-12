@@ -85,13 +85,14 @@ import Foundation
     store.matrix.rooms[roomID]?.ingest([own])
     store.rebuild(roomID)
     precondition(store.status(decision,source:original) == .submitted)
+    precondition(store.answer(decision,source:original)?.text("answer") == "approved")
     precondition(store.inbox(roomID).isEmpty)
     let ack = try sampleEvent("$ack",15,approval("approved"),from:bot)
     store.matrix.rooms[roomID]?.ingest([ack])
     store.rebuild(roomID)
     precondition(store.status(decision,source:original) == .approved)
     await store.submit(decision,source:original,sessionID:server,body:"duplicate",data:reply)
-    precondition(!store.submitted.contains(decision.key))
+    precondition(store.submitted[decision.key] == nil)
     let question = #"""
     {"org.agentteams.run":{"version":"1","blocks":[{"type":"confirmation","confirmation_id":"q","questions":[
       {"id":"one","question":"选一项","options":[{"id":"a","label":"甲"},{"id":"b","label":"乙"}]},
@@ -113,6 +114,8 @@ import Foundation
     let decisionQ = Decision.question(q)
     let webAnswer = try dashboardReply(result.1,target:q.eventID)
     precondition(decisionQ.ownReply(webAnswer,user:store.user))
+    precondition(q.summary(answer) == ["one":"甲","two":"丙；丁","three":"说明"])
+    precondition(q.summary(["responses":.array([.object(["id":.string("one"),"selected":.array([.string("unknown")])])])]).isEmpty)
     let directed = try JSONDecoder().decode(Object.self,from:Data(question.replacingOccurrences(
         of:#""confirmation_id":"q""#,with:#""confirmation_id":"other","requested_of":"@me:elsewhere""#).utf8))
     store.matrix.rooms[roomID]?.ingest([try sampleEvent("$directed",16,directed,from:bot)])
@@ -168,6 +171,16 @@ import Foundation
     precondition(store.inbox(roomID).map(\.message.id) == ["$retry"])
     await reject()
     precondition(store.status(retry,source:retrySource) == .submitted)
+    precondition(store.answer(retry,source:retrySource)?.text("answer") == "rejected")
+    let sentID = store.submitted[retry.key]!.event
+    store.matrix.rooms[roomID]?.ingest([try sampleEvent(sentID,20,rejection,from:store.user)])
+    store.rebuild(roomID)
+    precondition(store.answer(retry,source:retrySource)?.text("answer") == "rejected")
+    let redaction = try sampleEvent("$redact",20,["redacts":.string(sentID)],from:store.user,type:"m.room.redaction")
+    store.matrix.rooms[roomID]?.ingest([redaction])
+    store.rebuild(roomID)
+    precondition(store.answer(retry,source:retrySource) == nil && store.status(retry,source:retrySource) == .submitted)
+    print("PASS · redacted decision does not retain the visible answer or allow another submission")
     await reject()
     store.matrix.rooms[roomID]?.ingest([try sampleEvent("$denied",20,approval("rejected",context:"retry"),from:bot)])
     store.rebuild(roomID)

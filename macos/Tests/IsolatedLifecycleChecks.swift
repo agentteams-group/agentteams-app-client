@@ -13,7 +13,7 @@ private struct CheckFailure: LocalizedError {
           [matrix,controller].allSatisfy({ $0.wholeMatch(of:#/http:\/\/127\.0\.0\.1:[0-9]+/#) != nil }),
           let room = input["room"],room.hasSuffix(":mac-lifecycle.invalid"),
           let decline = input["decline"],decline.hasSuffix(":mac-lifecycle.invalid"),
-          let password = input["password"] else { throw APIError.invalidResponse }
+          let password = input["password"],let token = input["fixtureToken"] else { throw APIError.invalidResponse }
     let api = APIClient()
     func login(_ name:String) async throws -> AccountSession {
         let session = try await api.macLogin(matrix:ServerAddress(matrix),controller:ServerAddress(controller),user:name,password:password)
@@ -55,6 +55,10 @@ private struct CheckFailure: LocalizedError {
           member.pictures(updatedRoom) == [Portrait(kind:nil,name:room,mxc:uri)]
     else { throw CheckFailure("Matrix room avatar precedence") }
     print("PASS · Matrix profile and room avatar update, member thumbnail and room precedence")
+    let fixture = AccountSession(matrix:alice.matrix,controller:alice.controller,accessToken:token,
+                                 userID:"@fixture:mac-lifecycle.invalid")
+    let second = try await workspace(login("bob"))
+    try await checkDecisionSync(api,fixture:fixture,first:member,second:second)
     let path = ["task-rooms",room,"archive"]
     let rights = try await api.controllerJSON(alice,path), other = try await api.controllerJSON(bob,path)
     guard RoomOperation.archive.allowed(rights,room:room,records:[]),
@@ -110,7 +114,7 @@ private struct CheckFailure: LocalizedError {
     archived.work.select(main)
     archived.work.outputs.task = child.id
     archived.preview = memberReport
-    archived.submitted = ["approval/\(room)/test","question/\(decline)/test"]
+    archived.submitted = ["approval/\(room)/test":("one","response",[:]),"question/\(decline)/test":("two","response",[:])]
     admin.work.select(main)
     admin.preview = report
     admin.work.outputs.task = child.id
@@ -122,7 +126,7 @@ private struct CheckFailure: LocalizedError {
     guard archived.matrix.rooms[room] == nil,!archived.canPost(room),archived.feeds[room] == nil
     else { throw CheckFailure("deleted room on second client, leave event = \(delta.rooms?.leave?[room] != nil)") }
     guard archived.preview == nil,archived.work.outputs.task.isEmpty,archived.work.task == nil,
-          archived.submitted == ["question/\(decline)/test"]
+          Set(archived.submitted.keys) == ["question/\(decline)/test"]
     else { throw CheckFailure("stale selection on second client, index complete = \(archived.taskIndexComplete)") }
     let remaining = try await api.list(alice,"tasks")
     let final = try await workspace(bob)
@@ -130,4 +134,100 @@ private struct CheckFailure: LocalizedError {
           admin.work.task == nil,admin.preview == nil,admin.work.outputs.task.isEmpty,admin.matrix.rooms[room] == nil,
           final.matrix.rooms[room] == nil,!final.isArchived(room) else { throw CheckFailure("post-delete state") }
     print("PASS · delete removed the test room, main task, execution, output selection and preview")
+}
+
+// A scripted account supplies protocol events. There is no Agent runtime in this test.
+@MainActor private func checkDecisionSync(_ api:APIClient,fixture:AccountSession,first:Workspace,second:Workspace) async throws {
+    guard let a = first.session,let b = second.session,a.userID == b.userID,a.accessToken != b.accessToken
+    else { throw CheckFailure("two distinct devices required") }
+    let room = try await api.matrixJSON(fixture,["createRoom"],method:"POST",body:[
+        "preset":.string("private_chat"),"invite":.array([.string(a.userID)])
+    ]).text("room_id")
+    try await api.join(a,room:room)
+    func emit(_ body:String,_ content:Object) async throws -> String {
+        try await api.send(fixture,room:room,body:body,transactionID:UUID().uuidString,extra:content)
+    }
+    func approval(_ status:String) -> Object {
+        ["org.agentteams.approval":.object(["version":.number(1),"runtime":.string("codex"),
+            "request_id":.string("request"),"tool_name":.string("read"),"context_id":.string("context"),
+            "status":.string(status),"reply_format":.string("com.agentteams.answer")])]
+    }
+    func question(_ status:String) -> Object {
+        ["org.agentteams.run":.object(["version":.string("1"),"blocks":.array([.object([
+            "type":.string("confirmation"),"status":.string(status),"confirmation_id":.string("scope"),
+            "requested_of":.string(a.userID),"questions":.array([.object([
+                "id":.string("team"),"question":.string("开放范围"),"multi_select":.bool(true),
+                "options":.array([.object(["id":.string("alpha"),"label":.string("支持组")]),
+                                  .object(["id":.string("beta"),"label":.string("研发组")])])])])
+        ])])])]
+    }
+    func sync(_ store:Workspace,_ account:AccountSession) async throws {
+        store.workers = [["matrixUserID":.string(fixture.userID)]]
+        store.apply(try await api.macSync(account,since:store.matrix.nextBatch).sync)
+    }
+    let askID = try await emit("Question",question("pending"))
+    let toolID = try await emit("Approval",approval("pending"))
+    try await sync(first,a)
+    try await sync(second,b)
+    guard first.inbox(room).filter(\.pending).count == 2,second.inbox(room).filter(\.pending).count == 2,
+          let ask = first.feeds[room]?.messages.first(where:{ $0.id == askID }),
+          let tool = first.feeds[room]?.messages.first(where:{ $0.id == toolID }),
+          let q = QuestionRequest.parse(ask,roomID:room).first,let t = Approval(message:tool,roomID:room),
+          let reply = q.response(selected:["team":["beta","alpha"]],custom:["team":"仅内测"],actor:a.userID)
+    else { throw CheckFailure("two concurrent requests") }
+    let questionItem = Decision.question(q),toolItem = Decision.approval(t)
+    await first.submit(questionItem,source:ask,sessionID:a.id,body:reply.0,data:reply.1)
+    guard first.status(questionItem,source:ask) == .submitted,
+          let answer = first.answer(questionItem,source:ask),q.summary(answer)["team"] == "支持组；研发组；仅内测"
+    else { throw CheckFailure("submitted answer before sync") }
+    try await sync(second,b)
+    guard second.status(questionItem,source:ask) == .submitted,second.answer(questionItem,source:ask) == answer,
+          second.inbox(room).filter(\.pending).map(\.id) == [toolItem.key]
+    else { throw CheckFailure("other device did not reconcile question") }
+    await second.submit(questionItem,source:ask,sessionID:b.id,body:reply.0,data:reply.1)
+    await second.submit(toolItem,source:tool,sessionID:b.id,body:t.command(approve:false),data:t.answerContent(approve:false,actor:b.userID))
+    try await sync(first,a)
+    guard first.status(toolItem,source:tool) == .submitted,first.answer(toolItem,source:tool)?.text("answer") == "rejected",
+          let sent = first.feeds[room]?.messages.filter({ $0.content["com.agentteams.answer"] != nil }),
+          sent.count == 2,sent.allSatisfy({ $0.content["m.mentions"]?.object?["user_ids"]?.strings == [fixture.userID] })
+    else { throw CheckFailure("duplicate, mention or rejected tool reply") }
+    print("PASS · two Matrix devices, independent pending cards, exact mentions, answers and duplicate suppression")
+    _ = try await emit("Question received",question("answered"))
+    _ = try await emit("Tool denied",approval("rejected"))
+    for (store,account) in [(first,a),(second,b)] {
+        try await sync(store,account)
+        guard store.status(questionItem,source:ask) == .answered,store.status(toolItem,source:tool) == .rejected,
+              store.answer(questionItem,source:ask) == answer,!store.inbox(room).contains(where:\.pending)
+        else { throw CheckFailure("receipt or reply history on second device") }
+    }
+    print("PASS · scripted owner receipts settle both cards on both devices with original answers")
+    func harness(_ events:[String:String]) throws {
+        guard let script = ProcessInfo.processInfo.environment["MAC_TEST_DECISION"] else { throw APIError.invalidResponse }
+        let process = Process(),pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath:"/usr/bin/env")
+        process.arguments = ["python3",script]
+        process.standardInput = pipe
+        try process.run()
+        try pipe.fileHandleForWriting.write(contentsOf:JSONEncoder().encode(events.merging([
+            "room":room,"token":fixture.accessToken]) { _,value in value }))
+        try pipe.fileHandleForWriting.close()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw CheckFailure("TeamHarness handler") }
+    }
+    try harness([:])
+    try await sync(first,a)
+    guard let entry = first.inbox(room).first(where:\.pending),case .question(let request) = entry.decision,
+          let response = request.response(selected:["decision":["test"]],custom:[:],actor:a.userID),
+          let rejection = sent.first(where:{ toolItem.ownReply($0,user:a.userID) })
+    else { throw CheckFailure("TeamHarness notification or reply") }
+    let decision = Decision.question(request)
+    await first.submit(decision,source:entry.message,sessionID:a.id,body:response.0,data:response.1)
+    guard let event = first.submitted[decision.key]?.event else { throw CheckFailure("attention submit") }
+    try harness(["answer":event,"tool":rejection.id])
+    for (store,account) in [(first,a),(second,b)] {
+        try await sync(store,account)
+        guard store.status(decision,source:entry.message) == .answered,
+              !store.inbox(room).contains(where:\.pending) else { throw CheckFailure("TeamHarness receipt") }
+    }
+    print("PASS · real TeamHarness notification, Mac answer, in-memory task resolution, Matrix receipt and runtime rejection parser")
 }
