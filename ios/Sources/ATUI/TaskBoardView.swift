@@ -228,7 +228,8 @@ struct TaskDetailView: View {
 
     @ViewBuilder private func fileRows(_ rows: [WorkspaceFile]) -> some View {
         if rows.isEmpty && !loading { Text("暂无产物").foregroundStyle(Color.muted) }
-        ForEach(rows) { file in FileRow(store: store, file: file) }
+        let origins = ArtifactOrigins(nodes:snapshot?.nodes ?? [])
+        ForEach(rows) { file in FileRow(store:store,file:file,origin:origins.title(file)) }
     }
 
     private var nodeList: some View {
@@ -360,8 +361,7 @@ struct TaskDetailView: View {
         var artifacts = snapshot?.artifacts ?? []
         do { artifacts += try await store.api.detail(ArtifactList.self, s, task: task, part: "files").files ?? [] }
         catch { failures.append("产物 · " + error.localizedDescription) }
-        var seen = Set<WorkspaceFile>()
-        files = artifacts.map { $0.file(task: task.taskID, team: task.teamID) }.filter { seen.insert($0).inserted }
+        files = task.outputFiles(artifacts,resultPath:meta["result_path"]?.string)
     }
 }
 

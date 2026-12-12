@@ -52,7 +52,11 @@ public struct ServerAddress: Codable, Hashable, Sendable {
         c.percentEncodedPath = "/" + ([prefix].filter { !$0.isEmpty } + parts.map {
             $0.addingPercentEncoding(withAllowedCharacters: allowed)!
         }).joined(separator: "/")
-        if !query.isEmpty { c.queryItems = query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) } }
+        if !query.isEmpty {
+            c.queryItems = query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
+            // Form-style query parsers interpret a literal plus as a space.
+            c.percentEncodedQuery = c.percentEncodedQuery?.replacingOccurrences(of:"+",with:"%2B")
+        }
         return c.url!
     }
 }
@@ -142,6 +146,7 @@ public struct BoardTask: Identifiable, Sendable {
     public let assignee: String
     public let roomID: String?
     public let summary: String?
+    package var projectFiles: [WorkspaceFile] = []
     public var stage: TaskStage { TaskStage(status: status) }
 }
 
@@ -163,6 +168,8 @@ public struct Workflow: Decodable, Sendable {
     }
     public struct Detail: Decodable, Sendable {
         public let task_id: String
+        package let project_id, result_path: String?
+        package let deliverables: [JSONValue]?
         public let status: String?
         public let assigned_to: String?
         public let room_id: String?
@@ -172,13 +179,14 @@ public struct Workflow: Decodable, Sendable {
 
     public var boardTasks: [BoardTask] {
         (nodes ?? []).map { node in
-            let detail = tasks_detail?.first { $0.task_id == node.id }
+            let detail = tasks_detail?.first { $0.task_id == node.id && ($0.project_id?.isEmpty != false || $0.project_id == project_id) }
             let room = [detail?.room_id, detail?.source_room_id, source_room_id, reply_route?["room_id"]?.string]
                 .compactMap { $0 }.first { !$0.isEmpty }
             return BoardTask(id: "\(team_id ?? "")/\(project_id)/\(node.id)", taskID: node.id,
                              projectID: project_id, teamID: team_id, title: node.name, projectTitle: title,
                              status: detail?.status ?? node.status, assignee: detail?.assigned_to ?? node.assignee ?? "未分配",
-                             roomID: room, summary: detail?.summary)
+                             roomID: room, summary: detail?.summary,
+                             projectFiles: detail?.outputs(project:project_id,team:team_id) ?? [])
         }
     }
 }

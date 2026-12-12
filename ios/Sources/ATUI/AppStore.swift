@@ -78,6 +78,7 @@ public final class AppStore {
     var fileFolders: [String:[String]] = [:]
     var fileTeam = ""
     var board = TaskBoardFilter()
+    var artifacts = ArtifactSelection()
     private(set) var projects: [Project] = []
     private(set) var boardError: String?
     var reversed = false
@@ -262,7 +263,8 @@ public final class AppStore {
 
     private func reset() {
         refreshing = nil; refreshed = false; loading = false
-        fileFolders = [:]; fileTeam = ""; board = TaskBoardFilter(); projects = []; boardError = nil; reversed = false
+        fileFolders = [:]; fileTeam = ""; artifacts = ArtifactSelection()
+        board = TaskBoardFilter(); projects = []; boardError = nil; reversed = false
         avatarImages.removeAllObjects()
         thumbnails.removeAllObjects()
         session = nil

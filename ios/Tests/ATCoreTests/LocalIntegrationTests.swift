@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import Testing
 import ATCore
 
@@ -331,6 +332,55 @@ func localStoppedReplies() async throws {
         }
         print("Verified \(verified) stopped previews and matching execution receipts")
         try #require(verified > 0)
+    } catch {
+        try? await api.logout(session)
+        throw error
+    }
+    try await api.logout(session)
+}
+
+// Read the two production catalogs and verify published bytes without posting or saving to a workspace.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["AT_IOS_ARTIFACTS"] == "1"))
+func localArtifactCatalog() async throws {
+    let env = ProcessInfo.processInfo.environment
+    let address = try ServerAddress("http://127.0.0.1:18080")
+    let api = APIClient()
+    let session = try await api.login(matrix:address,controller:address,username:#require(env["AT_IOS_USER"]),
+                                      password:#require(env["AT_IOS_PASSWORD"]))
+    do {
+        let records = try await api.tasks(session).tasks ?? []
+        var workflow = [BoardTask]()
+        for project in try await api.projects(session).projects ?? [] {
+            workflow += try await api.workflow(session,project:project).boardTasks
+        }
+        let tasks = TaskRecord.merge(records,workflow:workflow)
+        var count = 0, downloaded = 0, verified = 0, nodes = 0
+        for task in tasks {
+            let listing = try await api.detail(ArtifactList.self,session,task:task,part:"files")
+            let snapshot = try await api.detail(TaskSnapshot.self,session,task:task).task
+            #expect(snapshot.id == task.taskID)
+            let files = task.outputFiles((listing.files ?? []) + (snapshot.artifacts ?? []))
+            count += files.count
+            for file in files {
+                guard case let .artifact(owner,team,id,version) = file.source else {
+                    Issue.record("Unexpected source in artifact catalog")
+                    continue
+                }
+                #expect(team == task.teamID)
+                if owner != task.taskID { nodes += 1 }
+                guard let size = file.size, size <= 2_000_000, downloaded < 24 else { continue }
+                let local = try await api.localFile(session,file:file)
+                #expect(local.size == size)
+                downloaded += 1
+                if id != nil, let version, version.count == 64 {
+                    let hash = SHA256.hash(data:try Data(contentsOf:local.url)).map { String(format:"%02x",$0) }.joined()
+                    #expect(hash == version)
+                    verified += 1
+                }
+            }
+        }
+        print("Tasks \(tasks.count), outputs \(count), node-owned \(nodes), downloaded \(downloaded), verified SHA256 \(verified)")
+        try #require(downloaded > 0)
     } catch {
         try? await api.logout(session)
         throw error

@@ -9,15 +9,17 @@ import WebKit
 struct FileRow: View {
     let store: AppStore
     let file: BrowserFile
+    private var origin: String?
     private var imageURI: String?
     private var inList = false
-    init(store: AppStore, file: WorkspaceFile, imageURI: String? = nil, inList: Bool = false) {
+    init(store: AppStore, file: WorkspaceFile, imageURI: String? = nil, inList: Bool = false, origin: String? = nil) {
+        self.origin = origin
         self.inList = inList
         self.store = store; self.file = .workspace(file); self.imageURI = imageURI
     }
     init(store: AppStore, item: BrowserFile) { self.store = store; file = item }
     var body: some View {
-        NavigationLink { FilePreview(store:store,file:file) } label: {
+        NavigationLink { FilePreview(store:store,file:file,origin:origin) } label: {
             if let imageURI {
                 VStack(alignment:.leading,spacing:4) {
                     ImageThumbnail(source:.matrix(store,imageURI)).frame(width:174,height:138)
@@ -35,113 +37,15 @@ struct FileRow: View {
                 Text(file.displayName).lineLimit(2).truncationMode(.middle).multilineTextAlignment(.leading)
                 HStack {
                     if case let .team(entry) = file { Text(entry.team).lineLimit(1) }
+                    if case let .workspace(entry) = file, entry.isResult { Text("结果文件") }
                     Text((file.name as NSString).pathExtension.uppercased())
                     if let size = file.size { Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)) }
+                    if let origin { Text(origin).lineLimit(1).multilineTextAlignment(.leading) }
                 }.foregroundStyle(Color.muted).font(.meta)
             }
             Spacer()
             if !inList { Image(systemName: "chevron.right").font(.meta) }
         }.frame(minHeight: 44).padding(.horizontal, 8).background(Color.canvas, in: RoundedRectangle(cornerRadius: 8))
-    }
-}
-
-struct Artifacts: View {
-    let store: AppStore
-    @State private var team = ""
-    @State private var kind = ""
-    @State private var byName = false
-    @State private var selectedProject: String?
-    @State private var dates: [String: String] = [:]
-    @State private var files: [String: [WorkspaceFile]] = [:]
-    @State private var errors: [String: String] = [:]
-    @State private var retry = 0
-    @State private var loaded: [String]?
-    private var revision: [String] { store.tasks.flatMap { [$0.id, $0.status] } + [String(retry)] }
-
-    private func scope(_ task: BoardTask) -> String { (task.teamID ?? "") + "/" + task.projectID }
-    private var filtered: [BoardTask] {
-        store.tasks.filter {
-            (team.isEmpty || $0.teamID == team) && (selectedProject == nil || scope($0) == selectedProject)
-        }.sorted {
-            if byName { return $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-            return (dates[$0.id] ?? "", $0.id) > (dates[$1.id] ?? "", $1.id)
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Menu(team.isEmpty ? "全部团队" : team) {
-                    Button("全部团队") { team = ""; selectedProject = nil }
-                    ForEach(store.teams) { item in Button(item.title) { team = item.name; selectedProject = nil } }
-                }
-                Menu(kind.isEmpty ? "全部格式" : kind) {
-                    Button("全部格式") { kind = "" }
-                    ForEach(Set(files.values.flatMap { $0.map { ($0.name as NSString).pathExtension.lowercased() } }).sorted(), id: \.self) { ext in
-                        Button(ext) { kind = ext }
-                    }
-                }
-                Spacer()
-                Button(byName ? "按名称" : "按任务时间") { byName.toggle() }
-                Button { retry += 1 } label: { Image(systemName: "arrow.clockwise").frame(width: 44,height: 44) }.accessibilityLabel("刷新产物")
-            }.frame(minHeight: 44)
-            if let selectedProject {
-                HStack {
-                    Button("全部产物") { self.selectedProject = nil }.frame(minHeight: 44)
-                    Image(systemName: "chevron.right")
-                    Text(filtered.first?.projectTitle ?? selectedProject)
-                }
-            }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 9) {
-                    if filtered.isEmpty { Text("暂无匹配任务").foregroundStyle(Color.muted) }
-                    ForEach(filtered) { task in
-                        let rows = files[task.id] ?? []
-                        let matches = rows.filter { kind.isEmpty || ($0.name as NSString).pathExtension.lowercased() == kind }
-                        if !matches.isEmpty || errors[task.id] != nil || files[task.id] == nil {
-                            VStack(alignment: .leading, spacing: 0) {
-                                if selectedProject == nil {
-                                    Button { selectedProject = scope(task) } label: {
-                                        Label(task.projectTitle.isEmpty ? "独立任务" : task.projectTitle, systemImage: "folder")
-                                            .font(.meta).foregroundStyle(Color.muted).frame(minHeight: 44)
-                                    }
-                                }
-                                Button { store.path.append(.task(task.id)) } label: {
-                                    Text(task.title).font(.bar).multilineTextAlignment(.leading).frame(minHeight: 44)
-                                }
-                                if let date = dates[task.id] { Text(date.prefix(10)).font(.meta).foregroundStyle(Color.muted) }
-                            }
-                            if let error = errors[task.id] { ErrorBanner(text: error) }
-                            else if files[task.id] == nil { ProgressView() }
-                            ForEach(byName ? matches.sorted { $0.name < $1.name } : matches) { file in FileRow(store: store, file: file) }
-                        }
-                    }
-                }
-            }
-        }.padding(.horizontal, 14)
-        .task(id: revision) {
-            guard let s = store.session, loaded != revision else { return }
-            loaded = nil
-            errors = [:]; files = [:]; dates = [:]
-            for task in store.tasks {
-                guard !Task.isCancelled else { return }
-                do {
-                    let list = try await store.api.detail(ArtifactList.self, s, task: task, part: "files")
-                    var artifacts = list.files ?? []
-                    if let snapshot = try? await store.api.detail(TaskSnapshot.self, s, task: task) {
-                        artifacts += snapshot.task.artifacts ?? []
-                    }
-                    guard !Task.isCancelled else { return }
-                    if let meta = try? await store.api.detail([String:JSONValue].self, s, task: task, part: "meta") {
-                        dates[task.id] = meta["completed_at"]?.string ?? meta["created_at"]?.string
-                    }
-                    guard !Task.isCancelled, store.session?.id == s.id else { return }
-                    var seen = Set<WorkspaceFile>()
-                    files[task.id] = artifacts.map { $0.file(task: task.taskID, team: task.teamID) }.filter { seen.insert($0).inserted }
-                } catch { if !Task.isCancelled { errors[task.id] = error.localizedDescription } }
-            }
-            if !Task.isCancelled { loaded = revision }
-        }
     }
 }
 
@@ -158,6 +62,7 @@ enum PreviewLimit {
 private struct FilePreview: View {
     let store: AppStore
     let file: BrowserFile
+    var origin: String?
     @State private var download: FileDownload?
     @State private var requestedOriginal = false
     @State private var source: String?
@@ -177,7 +82,7 @@ private struct FilePreview: View {
         Group {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text(file.source).lineLimit(2)
+                    Text(origin.map { "节点 / " + $0 } ?? file.source).lineLimit(2)
                     Spacer()
                     if let size = file.size { Text(ByteCountFormatter.string(fromByteCount:size,countStyle:.file)) }
                 }.font(.meta).foregroundStyle(Color.muted)

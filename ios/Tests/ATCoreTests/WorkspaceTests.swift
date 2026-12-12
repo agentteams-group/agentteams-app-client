@@ -72,6 +72,34 @@ struct WorkspaceTests {
         #expect(TaskNode.layers(nodes).map { $0.map(\.taskId) } == [["e1"],["e2"],["e3"]])
     }
 
+    @Test func projectOutputsPreferVersionedFileAndKeepSameNameFromAnotherNode() throws {
+        let digest = String(repeating:"a",count:64)
+        let json = """
+        {"project_id":"p","team_id":"blue","status":"active","title":"测试",
+         "nodes":[{"id":"t","name":"封装","status":"completed"}],
+         "tasks_detail":[{"task_id":"t","result_path":"shared/tasks/t/artifacts/\(digest)",
+           "deliverables":["shared/tasks/t/artifacts/\(digest)","shared/tasks/t/workspace/out.txt"]}]}
+        """
+        let task = try #require(JSONDecoder().decode(Workflow.self,from:Data(json.utf8)).boardTasks.first)
+        #expect(task.projectFiles.map(\.name) == ["result.md","out.txt"])
+        let raw = #"""
+        [{"name":"result.md","artifactId":"result","version":"v","size":21},
+         {"name":"out.txt","version":"v","size":24},
+         {"name":"out.txt","version":"w","size":42,"taskId":"exec"}]
+        """#
+        let outputs = try JSONDecoder().decode([Artifact].self,from:Data(raw.utf8))
+        let all = task.outputFiles(outputs + outputs)
+        #expect(all.count == 3)
+        #expect(all.first?.query == ["team":"blue","artifactId":"result","version":"v"])
+        #expect(all.last?.path == ["tasks","exec","files"])
+        #expect(task.outputFiles([outputs[2]]).count == 3)
+        let versioned = try JSONDecoder().decode([Artifact].self,from:Data("""
+        [{"name":"result.md","version":"\(digest)"},{"name":"result.md","taskId":"other","version":"\(digest)"}]
+        """.utf8))
+        let marked = task.outputFiles(versioned,resultPath:"shared/tasks/t/artifacts/" + digest)
+        #expect(marked.map(\.isResult) == [true,false,false])
+    }
+
     @Test func artifactKeepsTeamAndVersionAndDoesNotTreatNameAsPath() {
         let file = WorkspaceFile(name: "结果.txt", source: .artifact(task: "e", team: "blue", id: "a", version: "f"))
         #expect(file.path == ["tasks","e","files"])

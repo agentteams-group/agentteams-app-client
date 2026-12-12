@@ -42,7 +42,7 @@
 |F36|依赖拓扑|拓扑|实测五节点连线、放大、适配、选中、上游跳转和双文件。五节点双指缩放连续通过两次。16 个平行节点分层单测通过，真实宽图待验|
 |F37|事件和 Trace|事件与 Trace|主任务与五节点合并 29 条已核对。Trace 步骤及详情已接，实测 503 重试，成功响应阻塞|
 |F38|跨入口跳转|双向跳转|看板到节点、文件及来源原消息高亮通过，回到最新通过|
-|F39|全局产物|全局产物|任务归属及 HTML 格式筛选通过，按任务时间与名称排序、项目筛选已接，文件独立时间缺失|
+|F39|全局产物|全局产物|按团队、文档、扩展名筛选，名称排序、独立任务分组、节点名、结果标识与返回实测通过。24 个文件哈希匹配。真实项目待验，时间排序采用项目或任务日期|
 |F40|我的文件导航|文件目录|已实测个人列表、团队树、网格、跨团队返回、搜索与 PNG 预览|
 |F41|预览格式|多格式预览|实测 Markdown 表格和长文本、HTML 中文及两份同名节点 JSON 的预览和源码。中文 PDF 和 PPTX 已实测翻页及缩放，旧版 .ppt 待验|
 |F42|文件预览状态|预览状态|实测完整路径、关闭同名文件回到同一节点列表，全屏返回保留目录树与搜索。超限下载、关闭清理、强制重启、404 重试已实测，网络中断和无权限 UI 待验|
@@ -299,3 +299,10 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - 启用 AT_IOS_TASK_PROGRESS=1 独立读取本机服务，项目接口返回 0 项，两个团队共 4 个主任务，节点数量和完成数与逐个详情查询一致。以 TEST_RUNNER_AT_IOS_BOARD_TEAM=dev-team 和 TEST_RUNNER_AT_IOS_BOARD_SEARCH=1854 运行 testBoardViewRestoration，boardNav1.xcresult 和 boardNav2.xcresult 分别 33.354 和 39.451 秒通过。先在状态页搜索 1854，按项目切换为名称排序，两个分组各 3 项和 1 项，选择 dev-team 只显示该团队任务。回到状态页搜索词及结果仍在。切回项目后往返助手页，选择和排序保留。
 - 对照手机稿，筛选和排序控件只在项目视图占一行。首次走查发现单独选中团队后标题重复，已去掉多余的组标题。截图 ios/build/current/live-projects.png、live-projectTeam.png、live-projectBack.png。两项目同 ID、子任务匹配、时间字段缺失、权限拒绝、临时不可用、账号退出等已做单测。尚无真实项目用于跨团队同名和时间排序验收。
 - Xcode 26.3、Swift 6.2.4、Simulator SDK 26.2、iPhone 17 Pro iOS 26.3.1。scripts/check.sh 和签名构建通过，133 项常规测试通过，10 项按需联调默认跳过。XCTest 采集附加诊断时仍有 simctl 路径提示，自动化测试与截图导出成功。模拟器包已解压验签、比对二进制、安装启动，见 avatars-board-final.png。SHA-256 为 f5836cb542f441a6fa789f8560193de218c4c76c50ef78e599862a858ff18908。
+
+### F39 产物目录与执行节点
+
+- 工作台按项目、任务、文件逐级进入，独立任务按团队归组。支持团队、五种类型、扩展名、时间或名称筛选排序，可回到项目和全部产物。从文件列表可打开任务详情。首次截图里只显示了较长的执行 ID，第二次在文件列表和预览顶部显示节点名，结果文件单独标记。对照 lime-mobile.png，沿用工作台三栏、紧凑行、浅灰底与黄绿色操作按钮，筛选菜单和面包屑触控高度至少 44 pt。
+- 以 AT_IOS_ARTIFACTS=1 读取本机服务。4 个主任务共 24 个文件，其中 20 个来自节点。逐个下载，24 份字节数与 SHA-256 均匹配。不修改任务或向会话发消息。本机没有具名项目，跨团队同名项目与旧项目交付清单只有契约覆盖。目录无文件独立时间，时间顺序基于项目与任务，任务内沿用服务顺序。
+- iPhone 17 Pro iOS 26.3.1 运行 testArtifactHierarchy，artNav1 和 artNav2 分别用时 31.217 和 30.406 秒。dev-team → 文档 → 按名称 → 独立任务 → 7 个文档 → index.html 18 KB，预览加载成功。侧滑返回、切换我的文件再回来、面包屑逐级退回通过。截图在 ios/build/current/ 下的 live-artifactRoot.png、live-artifactTasks.png、live-artifactFiles.png、live-artifactHTML.png、live-artifactBack.png。
+- Xcode 26.3、Swift 6.2.4、Simulator SDK 26.2。scripts/check.sh 通过，139 项常规测试通过，11 项按需测试默认跳过。XCTest 附加诊断提示找不到 simctl，测试退出码 0，截图已成功导出。签名模拟器构建 arm64 与 x86_64 已解压验签、比对二进制、安装启动并核对头像，见 avatars-artifacts-final.png。AgentTeamsMobile-simulator.zip 的 SHA-256 为 c29c4fb331e3901a5411fafacff5a8d15ae6578535e59b732fe41f83f60bc015。

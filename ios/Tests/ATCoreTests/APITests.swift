@@ -136,6 +136,39 @@ struct APITests {
         }
     }
 
+    @Test func projectResultsUseDefaultArtifactAndDeliverablesUseDeclaredPath() async throws {
+        let workflow = try JSONDecoder().decode(Workflow.self,from:Data(#"""
+        {"project_id":"p","title":"Project","team_id":"blue","status":"active","nodes":[
+          {"id":"t","name":"Task","status":"completed"}],
+         "tasks_detail":[{"task_id":"t","project_id":"p","result_path":"shared/projects/p/成果.md",
+          "deliverables":["shared/projects/p/成果.md","shared/tasks/t/workspace/报告 A+1.csv",
+          "shared/tasks/wrong/data.txt","shared/tasks/t/../secret","/absolute",42]}]}
+        """#.utf8))
+        let task = try #require(workflow.boardTasks.first)
+        let files = task.projectFiles
+        #expect(files.map(\.name) == ["成果.md","报告 A+1.csv"])
+        let similar = try JSONDecoder().decode(Artifact.self,from:Data(#"{"name":"成果.md","version":"v"}"#.utf8))
+        #expect(task.outputFiles([similar]).count == 3)
+        var calls = 0
+        let api = client { request in
+            let url = try #require(request.url)
+            #expect(url.path == "/prefix/api/v1/projects/p/tasks/t/artifact")
+            #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
+            let params = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems ?? []
+            #expect(params.first { $0.name == "team" }?.value == "blue")
+            #expect(params.first { $0.name == "path" }?.value == (calls == 0 ? nil : "shared/tasks/t/workspace/报告 A+1.csv"))
+            if calls > 0 { #expect(url.absoluteString.contains("%2B")) }
+            calls += 1
+            return (200,"download")
+        }
+        for file in files {
+            let download = try await api.localFile(session(),file:file)
+            #expect(download.url.lastPathComponent == file.name)
+            #expect(try Data(contentsOf:download.url) == Data("download".utf8))
+        }
+        #expect(calls == 2)
+    }
+
     @Test func diskDownloadsKeepCredentialsAndArtifactVersionScoped() async throws {
         let api = client { request in
             let url = try #require(request.url)

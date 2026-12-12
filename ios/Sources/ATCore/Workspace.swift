@@ -73,6 +73,9 @@ public struct WorkspaceFile: Identifiable, Hashable, Sendable {
     }
     public let name: String
     public let source: Source
+    fileprivate var project: String?
+    fileprivate var declaredPath: String?
+    package fileprivate(set) var isResult = false
     public let size: Int64?
     public var id: Self { self }
     public init(name: String, source: Source, size: Int64? = nil) {
@@ -88,7 +91,9 @@ public struct WorkspaceFile: Identifiable, Hashable, Sendable {
     }
     public var path: [String] {
         switch source {
-        case .artifact(let task, _, _, _): return ["tasks", task, "files"]
+        case .artifact(let task, _, _, _):
+            if let project { return ["projects",project,"tasks",task,"artifact"] }
+            return ["tasks", task, "files"]
         case .personal(let owner, let folder): return ["humans", owner, "files"] + folder + [name]
         case .matrix: return []
         }
@@ -97,9 +102,59 @@ public struct WorkspaceFile: Identifiable, Hashable, Sendable {
         guard case .artifact(_, let team, let id, let version) = source else { return [:] }
         var query: [String: String] = [:]
         if let team, !team.isEmpty { query["team"] = team }
+        if project != nil {
+            if !isResult { query["path"] = declaredPath }
+            return query
+        }
         if let id, !id.isEmpty { query["artifactId"] = id } else { query["name"] = name }
         if let version, !version.isEmpty { query["version"] = version }
         return query
+    }
+}
+
+extension Workflow.Detail {
+    func outputs(project: String, team: String?) -> [WorkspaceFile] {
+        var seen = Set<String>()
+        let paths = [result_path].compactMap { $0 } + (deliverables ?? []).compactMap(\.string)
+        return paths.compactMap { path in
+            let parts = path.components(separatedBy:"/")
+            guard parts.count >= 4, parts.allSatisfy(WorkspaceFile.safeName), !path.contains(".."),
+                  parts[0] == "shared", seen.insert(path).inserted else { return nil }
+            let taskLocal = parts[1] == "tasks" && parts[2] == task_id
+            guard taskLocal || (parts[1] == "projects" && parts[2] == project) else { return nil }
+            let result = path == result_path
+            // Current task submissions expose immutable blob keys in the legacy projection.
+            let blob = taskLocal && parts.count == 5 && parts[3] == "artifacts" &&
+                parts[4].count == 64 && parts[4].allSatisfy(\.isHexDigit)
+            if blob && !result { return nil }
+            let offset = taskLocal && parts[3] == "workspace" && parts.count > 4 ? 4 : 3
+            let name = blob ? "result.md" : parts.dropFirst(offset).joined(separator:"/")
+            var file = WorkspaceFile(name:name,source:.artifact(task:task_id,team:team,id:nil,version:nil))
+            file.project = project
+            file.declaredPath = path
+            file.isResult = result
+            return file
+        }
+    }
+}
+
+extension BoardTask {
+    package func outputFiles(_ artifacts: [Artifact], resultPath: String? = nil) -> [WorkspaceFile] {
+        var seen = Set<WorkspaceFile>()
+        let result = resultPath ?? projectFiles.first(where:\.isResult)?.declaredPath
+        let files = artifacts.map { artifact -> WorkspaceFile in
+            var file = artifact.file(task:taskID,team:teamID)
+            if (artifact.taskId ?? taskID) == taskID, let result {
+                let root = "shared/tasks/\(taskID)/"
+                file.isResult = result == root + artifact.name || result == root + "workspace/" + artifact.name ||
+                    artifact.version.map { result == root + "artifacts/" + $0 } == true
+            }
+            return file
+        }.filter { seen.insert($0).inserted }
+        let names = Set(files.filter { $0.path == ["tasks",taskID,"files"] }.map(\.name))
+        return files + projectFiles.filter { file in
+            !names.contains(file.name) || file.declaredPath?.hasPrefix("shared/projects/") == true
+        }
     }
 }
 

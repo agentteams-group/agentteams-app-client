@@ -13,6 +13,7 @@ struct ContractTests {
         let address = try ServerAddress(" https://example.com/at/ ")
         let url = address.url(["rooms", "!room/a:#?:server", "messages"], query: ["from": "a+b&c"])
         #expect(url.pathComponents.last == "messages")
+        #expect(url.query == "from=a%2Bb%26c")
         #expect(url.absoluteString.contains("%2Fa%3A%23%3F%3Aserver"))
         #expect(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value == "a+b&c")
     }

@@ -45,12 +45,16 @@ struct SessionTests {
             store.tasks = TaskRecord.merge(rows,workflow:[])
             store.board.byProject = true
             store.board.selected = "dev/p"
+            store.artifacts.team = "dev"
+            store.artifacts.project = "dev/p"
+            store.artifacts.task = "dev/p/same"
             await store.refresh()
             #expect(store.projects.map(\.id) == ["dev/p"])
             #expect(store.tasks.compactMap(\.roomID) == (keep ? ["!kept:s"] : []))
             #expect(store.boardError == (keep ? "任务加载失败，请刷新重试" : "没有查看任务的权限"))
             await store.logout()
             #expect(store.board.selected == nil && store.projects.isEmpty && store.boardError == nil)
+            #expect(store.artifacts.team.isEmpty && store.artifacts.project == nil && store.artifacts.task == nil)
         }
     }
 

@@ -332,6 +332,62 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testArtifactHierarchy() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_ARTIFACT_TEAM"] != nil && env["AT_IOS_ARTIFACT_HTML"] != nil,
+                          "Requires a signed-in team with a published HTML file in its standalone tasks.")
+        let team = try XCTUnwrap(env["AT_IOS_ARTIFACT_TEAM"])
+        let file = try XCTUnwrap(env["AT_IOS_ARTIFACT_HTML"])
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.buttons["工作台"].waitForExistence(timeout:12))
+        app.buttons["工作台"].tap()
+        app.buttons["产物"].tap()
+        let teamFilter = app.buttons["artifacts.team"]
+        let kind = app.buttons["artifacts.type"]
+        let sort = app.buttons["artifacts.sort"]
+        XCTAssertTrue(teamFilter.waitForExistence(timeout:8))
+        let title = "独立任务 · " + team
+        let project = app.buttons.matching(NSPredicate(format:"label CONTAINS %@",title)).firstMatch
+        XCTAssertTrue(project.waitForExistence(timeout:10))
+        capture("artifactRoot")
+        teamFilter.tap()
+        app.buttons[team].firstMatch.tap()
+        kind.tap()
+        app.buttons["文档"].tap()
+        sort.tap()
+        app.buttons["按名称"].tap()
+        XCTAssertTrue(project.waitForExistence(timeout:10))
+        project.tap()
+        let task = app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "个文件")).firstMatch
+        XCTAssertTrue(task.waitForExistence(timeout:15))
+        capture("artifactTasks")
+        task.tap()
+        let row = app.buttons.matching(NSPredicate(format:"label CONTAINS %@",file)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout:10))
+        capture("artifactFiles")
+        row.tap()
+        XCTAssertTrue(app.buttons["下载或分享"].waitForExistence(timeout:12))
+        capture("artifactHTML")
+        edgeBack(app)
+        XCTAssertTrue(row.waitForExistence(timeout:8))
+        XCTAssertEqual(teamFilter.label,team)
+        XCTAssertEqual(kind.label,"文档")
+        XCTAssertEqual(sort.label,"按名称")
+        app.buttons["我的文件"].tap()
+        app.buttons["产物"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout:12))
+        XCTAssertEqual(sort.label,"按名称")
+        capture("artifactBack")
+        app.buttons[title].tap()
+        XCTAssertTrue(task.waitForExistence(timeout:8))
+        app.buttons["全部产物"].tap()
+        XCTAssertTrue(project.waitForExistence(timeout:8))
+        XCTAssertFalse(row.exists)
+    }
+
+    @MainActor
     func testWorkspaceImageEdgeBack() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_PERSONAL_IMAGE"] != nil,

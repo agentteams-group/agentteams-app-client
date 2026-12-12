@@ -170,3 +170,9 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 - AgentTeams e5b4cc001 的 agentteams-controller/internal/server/project_handler.go 第 752–789、905–919、1224–1264 行说明 GET /api/v1/projects 可返回可选 updated_at，workflow 使用项目和团队限定，tasks_detail 仍优先。task_tracing.go 第 21–29 行给出 GET /api/v1/tasks 的 created_at。ATCore 只增加 Project.updated_at 与 TaskRecord.created_at 两个可选包内字段，复用 TaskEvent.date，缺失或不识别时仍能解码。公开方法和请求未变。
 - Dashboard 89eda67 的 src/components/dashboard/sections/tasks-section.tsx 第 573–603、675–683、897–924 行使用项目时间排序、房间时间兜底、缺时间置后、标题及子任务筛选。iOS 优先采用项目 updated_at，缺失时按组内任务创建时间或已同步房间末条消息时间，无可用日期按名称排序。无项目编号的独立任务按团队单列。
 - 任务进度、子任务搜索、详情刷新、依赖名称和来源会话使用团队、项目和任务编号匹配本地索引。服务端 task_resource.go 第 103–122 行按 task id 和服务端解析的团队定位，保留现有 GET /api/v1/tasks/{id}?team=...，未追加未核实的项目参数。工作流临时断线、429 或服务端错误仅沿用同项目同团队的已加载记录。权限拒绝或项目移除不复用该工作流缓存。
+
+## F39 项目产物、节点归属与查询参数
+
+- Dashboard 89eda67 的 src/components/dashboard/sections/artifacts-section.tsx 第 91–145、217–255、294–332、355–362 行及 src/app/api/agentteams/projects/[id]/tasks/[taskId]/artifact/route.ts 给出类型分类、项目和团队范围、结果与交付清单的区分。AgentTeams e5b4cc001 的 agentteams-controller/internal/server/project_handler.go 第 372–394、1349–1377、1577–1730 行校验团队、项目、任务与声明路径。iOS 从 Workflow.Detail 读取可选 project_id、result_path、deliverables。只接受当前项目或任务目录内的声明，不把客户端输入拼为路径。GET /api/v1/projects/{id}/tasks/{taskId}/artifact 保留 team，结果文件不传 path，其他交付物传完整声明路径。
+- 同版本 task_files.go 第 23–108 行、task_file_catalog.go 第 20–100 行及 task_resource.go 第 229 行提供原生文件目录和快照。任务和全局产物使用同一合并规则，保留执行节点 taskId、artifactId、version 及团队，同名节点文件分列。节点名按执行 taskId 解析。task_complete.go 第 249–261 行、task_submit.go 第 169–193 行和 plugins/teamharness/mcp/artifact/publish.py 第 813–833 行说明结果可投影为版本摘要，展示 result.md 并优先使用原生文件引用。文件目录没有独立时间戳，时间排序使用项目或任务时间。
+- 新增模型字段和合并方法仅包内可用，旧响应缺字段仍能解析，公开枚举及 API 签名不变。ServerAddress.url 在组装 URLQueryItem 后将查询中的字面加号编码为 %2B。Go net/url/url.go 第 265–267 行会把查询中的裸加号解析为空格，已用含中文、空格和加号的交付路径及 Matrix 游标做回归。未修改服务端和其他端代码，ATCore 无 UIKit 依赖。

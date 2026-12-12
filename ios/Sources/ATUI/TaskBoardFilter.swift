@@ -10,6 +10,16 @@ extension BoardTask {
 struct TaskBoardFilter {
     enum Order: String, CaseIterable {
         case newest = "最新优先", oldest = "最早优先", name = "按名称"
+
+        func before(_ a: (title:String,date:Date?,id:String), _ b: (title:String,date:Date?,id:String)) -> Bool {
+            if self != .name && a.date != b.date {
+                guard let first = a.date else { return false }
+                guard let second = b.date else { return true }
+                return self == .newest ? first > second : first < second
+            }
+            let result = a.title.localizedStandardCompare(b.title)
+            return result == .orderedSame ? a.id < b.id : result == .orderedAscending
+        }
     }
 
     static func mayUseCachedWorkflow(after error: Error) -> Bool {
@@ -77,13 +87,7 @@ struct TaskBoardListing {
         }
         for (id,date) in dates { scopes[id]?.date = date }
         self.projects = scopes.values.sorted { a,b in
-            if filter.order != .name && a.date != b.date {
-                guard let first = a.date else { return false }
-                guard let second = b.date else { return true }
-                return filter.order == .newest ? first > second : first < second
-            }
-            let result = a.title.localizedStandardCompare(b.title)
-            return result == .orderedSame ? a.id < b.id : result == .orderedAscending
+            filter.order.before((a.title,a.date,a.id),(b.title,b.date,b.id))
         }
         if filter.byProject {
             groups = self.projects.filter { !$0.rows.isEmpty && (filter.selected == nil || filter.selected == $0.id) }
