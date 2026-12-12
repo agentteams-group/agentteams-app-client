@@ -20,7 +20,7 @@ data class AppState(
     val taskIndexComplete: Boolean = false,
     val tasks: List<BoardTask> = emptyList(), val attention: List<WorkItem> = emptyList(), val submitted: Set<String> = emptySet(),
     val loading: Boolean = false, val busy: Boolean = false, val sending: Boolean = false,
-    val error: String? = null, val syncError: String? = null, val resourceErrors: List<String> = emptyList(),
+    val error: String? = null, val syncError: String? = null, val syncReady: Boolean = false, val resourceErrors: List<String> = emptyList(),
     val selectedRoom: RoomDestination? = null, val selectedTask: String? = null,
     val teams: List<Team> = emptyList(), val archivedRooms: List<ArchivedRoom> = emptyList(),
     val upload: Pair<String, Int>? = null, val storageExpired: Boolean = false,
@@ -167,7 +167,7 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
     }
 
     fun disconnected() {
-        mutable.update { it.copy(syncError = "网络连接中断，恢复后会自动同步") }
+        mutable.update { it.copy(syncReady = false, syncError = "网络连接中断，恢复后会自动同步") }
     }
 
     private fun restorePosition(s: AccountSession) {
@@ -182,7 +182,9 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
         mutable.update { it.copy(selectedRoom = room, selectedTask = task) }
     }
 
-    suspend fun runForeground() {
+    suspend fun runForeground(networkChanged: Boolean) {
+        mutable.update { it.copy(syncReady = false) }
+        if (networkChanged) api.networkChanged()
         state.map { it.session }.distinctUntilChanged().collectLatest { s ->
             if (s != null) coroutineScope {
                 launch {
@@ -193,7 +195,7 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
                                 val response = api.sync(s, mutable.value.matrix.nextBatch, catchUp)
                                 mutable.update { snapshot ->
                                     if (snapshot.session?.id != s.id) snapshot
-                                    else snapshot.copy(matrix = snapshot.matrix.apply(response), syncError = null)
+                                    else snapshot.copy(matrix = snapshot.matrix.apply(response), syncReady = true, syncError = null)
                                 }
                             }
                             catchUp = false
@@ -215,14 +217,14 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
                                 }
                             }
                             catchUp = true
-                            updateFor(s) { it.copy(syncError = if (error is ApiException) error.localizedMessage else "网络连接中断，正在重试") }
+                            updateFor(s) { it.copy(syncReady = false, syncError = if (error is ApiException) error.localizedMessage else "网络连接中断，正在重试") }
                             delay(3000)
                         }
                     }
                 }
                 launch {
                     state.collect { snapshot ->
-                        if (snapshot.sending || snapshot.syncError != null || snapshot.session?.id != s.id) return@collect
+                        if (snapshot.sending || !snapshot.syncReady || snapshot.session?.id != s.id) return@collect
                         for ((room, queue) in snapshot.queues) {
                             val first = queue.firstOrNull() ?: continue
                             if (!snapshot.archiveLoaded || !snapshot.writable(room) || first.failed) continue
@@ -514,7 +516,7 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
                 val sent = api.sendFile(s, room, attachment, transactionId, target, body, extra, canSend = {
                     val latest = mutable.value
                     current(s) && latest.writable(room) &&
-                        (!control || (original != null && original == latest.execution(room, target.orEmpty())))
+                        (!control || (latest.syncReady && original != null && original == latest.execution(room, target.orEmpty())))
                 }) { percent ->
                     mutable.update { state ->
                         if (state.session?.id == s.id && state.sending) state.copy(upload = room to percent) else state

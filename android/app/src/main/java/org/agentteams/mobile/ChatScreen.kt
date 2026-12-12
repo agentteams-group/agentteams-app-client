@@ -78,7 +78,8 @@ import java.util.UUID
     var targetInitialized by rememberSaveable(destination.id) { mutableStateOf(false) }
     var draft by rememberSaveable(destination.id) { mutableStateOf("") }
     var transaction by rememberSaveable(destination.id) { mutableStateOf(UUID.randomUUID().toString()) }
-    var failed by rememberSaveable(transaction) { mutableStateOf(false) }
+    var failedRoute by rememberSaveable(transaction) { mutableStateOf<List<String?>?>(null) }
+    val failed = failedRoute != null
     var loadingHistory by remember { mutableStateOf(false) }
     var seek by remember { mutableStateOf(destination.eventId) }
     var seekError by remember { mutableStateOf<String?>(null) }
@@ -118,9 +119,13 @@ import java.util.UUID
             execution.appliesTo(message) && message.blocks.any { it.text("type") in setOf("thinking", "tool_call") }
         }?.id
     }
-    val canSteer = running && execution?.steer == true && editing == null && !draft.trimStart().startsWith("/") &&
-        (attachment == null || execution.media)
-    val valid = ready && (target.isEmpty() || target in members) && !state.sending && !sendingFile && (draft.isNotBlank() || attachment != null)
+    val supplement = execution.takeUnless { stopping }.supplementFor(draft, attachment != null, editing != null)
+    val control = remember(supplement, transaction) { supplement?.control("steer", transaction) }
+    val canSteer = control != null
+    val route = control.draftRoute(target, reply, thread, editing, attachment?.name)
+    val changedRoute = failed && failedRoute != route
+    val valid = ready && (target.isEmpty() || target in members) && !state.sending && !sendingFile &&
+        (draft.isNotBlank() || attachment != null) && !changedRoute && (!failed || state.syncReady)
     val stopTransaction = rememberSaveable(execution?.runId, stopRejected) { UUID.randomUUID().toString() }
     fun pickFile(uri: android.net.Uri?) {
         if (uri != null) {
@@ -323,9 +328,18 @@ import java.util.UUID
             if (reply != null || editing != null) Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(if (editing != null) "正在编辑" else "引用 · " + (timeline.find { it.id == reply }?.quotedBody ?: "原消息已撤回"),
                     Modifier.weight(1f), maxLines = 2)
-                Action("取消") { reply = null; if (editing != null) draft = ""; editing = null }
+                Action("取消", !state.sending) {
+                    reply = null
+                    if (editing != null) draft = ""
+                    editing = null
+                    transaction = UUID.randomUUID().toString()
+                }
             }
-            if (failed) ErrorBanner("发送失败，草稿已保留")
+            if (changedRoute) Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("原发送目标已变化，草稿已保留", Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                Action("改为新草稿") { transaction = UUID.randomUUID().toString() }
+            } else if (failed) ErrorBanner("发送失败，草稿已保留")
             inputError?.let { ErrorBanner(it) }
             if (members.isNotEmpty() && (members.size > 1 || destination.target == null)) {
                 var menu by remember { mutableStateOf(false) }
@@ -371,7 +385,7 @@ import java.util.UUID
                         color = if (stopRejected != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
                         style = MaterialTheme.typography.bodySmall)
                     if (running) {
-                        Action("排队", valid && editing == null && reply == null && thread == null) {
+                        Action("排队", valid && !failed && editing == null && reply == null && thread == null) {
                             model.enqueue(destination.id, QueuedMessage(draft.trim(), target.ifBlank { null }, transaction, execution, attachment, buildJsonObject {}))
                             draft = ""; transaction = UUID.randomUUID().toString()
                             model.attach(destination.id, null)
@@ -406,7 +420,7 @@ import java.util.UUID
                         })
                     }
                 }
-                BasicTextField(draft, { draft = it; inputError = null; failed = false; transaction = UUID.randomUUID().toString() },
+                BasicTextField(draft, { draft = it; inputError = null; transaction = UUID.randomUUID().toString() },
                     Modifier.weight(1f).heightIn(min = 48.dp).semantics { contentDescription = "消息输入框" }, maxLines = 6,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                     decorationBox = { input ->
@@ -416,7 +430,6 @@ import java.util.UUID
                         }
                     })
                 SpeechInput(ready && !state.sending, model, append = { text ->
-                    failed = false
                     draft = listOf(draft, text).filter { it.isNotBlank() }.joinToString(" ")
                     transaction = UUID.randomUUID().toString()
                 }, error = { inputError = it })
@@ -426,7 +439,7 @@ import java.util.UUID
                     val submittedId = transaction
                     val editId = editing
                     val extra = buildJsonObject {
-                        if (canSteer) execution.control("steer", transaction).forEach { (key, value) -> put(key, value) }
+                        control?.forEach { (key, value) -> put(key, value) }
                         if (editId != null) {
                             putJsonObject("m.new_content") { put("msgtype", "m.text"); put("body", text) }
                             putJsonObject("m.relates_to") { put("rel_type", "m.replace"); put("event_id", editId) }
@@ -442,13 +455,7 @@ import java.util.UUID
                         }
                         val sent = model.send(destination.id, if (editId == null) text else "* $text",
                             target.takeIf { it.isNotEmpty() && editId == null }, submittedId, extra, attachment)
-                        if (!sent && canSteer && transaction == submittedId &&
-                            model.state.value.execution(destination.id, target) != execution) {
-                            inputError = "执行状态已变化，草稿已保留，请确认后再发送"
-                            transaction = UUID.randomUUID().toString()
-                            return@launch
-                        }
-                        failed = !sent && transaction == submittedId
+                        if (!sent && transaction == submittedId) failedRoute = route
                         if (sent) {
                             model.attach(destination.id, null)
                             if (transaction == submittedId) {

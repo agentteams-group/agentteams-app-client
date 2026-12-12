@@ -56,6 +56,10 @@ class ApiClient {
     // A document picker may outlive a pooled connection. Only retry idempotent downloads before headers.
     private val downloads = client.newBuilder().retryOnConnectionFailure(true).build()
 
+    suspend fun networkChanged() = withContext(Dispatchers.IO) {
+        client.connectionPool.evictAll()
+    }
+
     suspend fun request(server: ServerAddress, path: List<String>, token: String? = null,
                         method: String = "GET", query: Map<String, String> = emptyMap(), body: JsonObject? = null): String {
         val content = body?.toString()?.toRequestBody("application/json; charset=utf-8".toMediaType())

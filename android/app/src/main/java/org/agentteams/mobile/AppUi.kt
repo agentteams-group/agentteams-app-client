@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     val owner = LocalLifecycleOwner.current
     val context = LocalContext.current
     LaunchedEffect(model, owner) {
+        var previous: Network? = null
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             val manager = requireNotNull(context.getSystemService(ConnectivityManager::class.java))
             callbackFlow<Network?> {
@@ -55,7 +56,11 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                 trySend(manager.activeNetwork)
                 awaitClose { manager.unregisterNetworkCallback(callback) }
             }.distinctUntilChanged().collectLatest { network ->
-                if (network != null) model.runForeground() else model.disconnected()
+                if (network == null) model.disconnected() else {
+                    val changed = previous != null && previous != network
+                    previous = network
+                    model.runForeground(changed)
+                }
             }
         }
     }

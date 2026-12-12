@@ -32,6 +32,14 @@ data class ChatExecution(
     }
 }
 
+fun ChatExecution?.supplementFor(text: String, hasAttachment: Boolean, editing: Boolean): ChatExecution? =
+    this?.takeIf { it.status == "running" && it.steer && !editing && !text.trimStart().startsWith("/") &&
+        (!hasAttachment || it.media) }
+
+// Only a retry with the same control, recipient and relations may reuse a Matrix transaction.
+fun JsonObject?.draftRoute(target: String, reply: String?, thread: String?, edit: String?, file: String?) =
+    listOf(target, reply, thread, edit, file, this?.toString())
+
 data class RejectedSupplement(val reason: String?, val replyId: String?, val target: String?, val text: String)
 
 fun ChatRoom.rejectedSupplement(id: String, user: String, agents: Set<String>): RejectedSupplement? {

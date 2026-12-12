@@ -346,6 +346,19 @@ class ApiTest {
         assertEquals("true", url.queryParameter("includeTasks"))
     }
 
+    @Test fun networkSwitchDiscardsOldConnectionAndPreservesCursor() = runBlocking {
+        enqueue("""{"next_batch":"cursor"}""")
+        val cursor = api.sync(session(), null).next_batch
+        assertEquals(0, server.takeRequest().sequenceNumber)
+        api.networkChanged()
+        enqueue("""{"next_batch":"recovered"}""")
+        assertEquals("recovered", api.sync(session(), cursor, catchUp = true).next_batch)
+        val request = server.takeRequest()
+        assertEquals(0, request.sequenceNumber)
+        assertEquals("cursor", request.requestUrl?.queryParameter("since"))
+        assertEquals("0", request.requestUrl?.queryParameter("timeout"))
+    }
+
     @Test fun reconnectUsesCursorWithoutWaitingForNewMessages() = runBlocking {
         enqueue("""{"next_batch":"newer"}""")
         assertEquals("newer", api.sync(session(), "previous", catchUp = true).next_batch)

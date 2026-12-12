@@ -26,7 +26,7 @@
 | F20 | 任务派发卡 | 缺任务派发卡 | 已验收 · dev-team 群中的 Leader 派发卡含标题、来源、负责人和 5/5。点进 #185 正确详情并打开协作房间，返回保持原位置。已删除任务链接显示不可访问 |
 | F21 | 任务与子任务进度 | 缺任务进度卡 | 待验证 · 看板、聊天卡和任务概要按同一团队与项目统计全部后代。索引不完整时隐藏分母及进度条。当前步骤、依赖和待验收、阻塞、返工有测试，本地任务都是已完成 |
 | F22 | 运行时能力 | 缺运行能力检查 | 待验证 · 实测五人群选择执行中的 tester 有控制，切换 reviewer 后无控制，切回恢复。controller、能力与身份单测，旧版无能力部署待验 |
-| F23 | 当前轮补充 | 缺补充发送 | 待验证 · 三类真实文本补充及图片回执冲突已核对。可显式取回目标、正文及附件并跳到回复。上传期间运行结束有契约测试，Codex 图片回执冲突仍在 |
+| F23 | 当前轮补充 | 缺补充发送 | 待验证 · 三类真实文本补充、拒绝后取回目标和图片、运行结束后防止失败补充误发均已走查。Codex 图片回复与拒绝回执仍冲突 |
 | F24 | 排队 | 缺独立队列 | 已验收 · Q1_OK、Q2_OK 按两轮完成顺序发送。断网立即发送失败，停止后仍保留，点击重试只发一次。实测跨会话隔离及移除后无投递 |
 | F25 | 停止 | 缺停止确认 | 已验收 · Manager 私聊和 dev-team 五人群实测。选 tester、切到无运行的 reviewer、切回 tester，点击后停止中，匹配的 stopped 回执后才显示已停止 |
 | F26 | Ask User | 已有问答协议，需补卡片状态 | 待验证 · 按块位置显示，必答与自填互斥、多选、部分填写、发送中禁用和同事务重试均有测试。当前 Codex 返回 NO_TOOL，未触发真实提问 |
@@ -258,3 +258,11 @@
 - 单独启动仅监听回环的 Nginx，将 /im/ 下的 Matrix、/at 下的 Controller 和 Dashboard 转发给现有 main-dev 18080。未改动部署。prefix-rejected 为独立 HTTPS 端口的自签证书负例，未安装证书或关闭证书校验。prefix-credentials 为测试登录被拒绝。prefix-controller 对应 Matrix 登录 200，错误前缀 /at/missing/api/v1/me 返回 404，紧接着客户端注销本次会话 200。prefix-corrected 至 prefix-linked 为修正后的真实服务登录及 Dashboard 关联。
 - prefix-cold 至 prefix-avatar 为冷启动后访问助手、看板和 dev-team 的聊天附件，文件名含 0c2c34bd 开头的 UUID，PNG 为 29,553 字节。prefix-results.txt 只记录选定的请求方法、路径和状态。结束时主动中断的长轮询在代理处为 499。Dashboard 和 Matrix 注销均为 200。已关闭临时代理并移除私钥和临时证书，prefix-network 为关停后的连接失败提示，prefix-restored 与 prefix-home 为恢复直连及 Dashboard 重新登录后的状态。成功链路使用 Debug 的本地 HTTP，未验证真实可信 HTTPS 部署。
 - login-path 构建及 lint 成功，94 项 JVM 和 22 项设备测试通过，0 错误 9 警告。
+
+## F08、F23、F24、F48 失败补充和网络切换
+
+- 对照 Dashboard 89eda67 的 useOutboundMessages.ts 138–142、166–193。重试保留原事务、收件人、运行控制、引用、线程、编辑目标与附件。原运行已终止或能力变化时禁用旧重试，必须主动改为新草稿或编辑，不能通过排队隐式重发。同一份附件上传完成后也要确认同步已恢复。
+- 12 月 13 日 02:57–03:06，Android 15 API 35，main-dev 平台助手。仅本人和 Manager 的私聊中执行一次 sleep 35，实测 34,983 ms。飞行模式下发送 OFFLINEQA 补充失败。恢复联网并收到 ROUTEQA 终稿后，点禁用的重试无效，点改为新草稿后恢复编辑，服务端未出现 OFFLINEQA。见 retry-running、retry-offline、retry-blocked、retry-blocked-tap 和 retry-as-new。初次重连时工具状态更新有延迟，现有证据不能确定延迟原因。
+- 发现前台重启同步与队列订阅并发，可能根据旧运行状态出队。改为首次成功应用增量后才自动出队、恢复失败重试。默认网络切换时清理空闲连接，保留正在传输的请求。契约测试核对新连接、原 since 和 timeout=0。未对写请求启用自动重试。
+- 第二次走查见 retry-sync-failed 到 retry-sync-active。离线失败时重试禁用，联网启用。第一次点重试后很快再次断网，仍保留草稿，服务端未收到。恢复 Wi-Fi 后手动重试，确认收到请求，再次断网。服务端收到本人请求共 1 条，22 秒后产生预览、终稿与 completed。确认服务端完成后关闭飞行模式，按 adb 命令发起时刻计时，retry-t1 仍显示之前的状态，retry-t3 有且仅有一条 SYNCQA 回复，retry-t6 和 retry-t9 保持一条。截图为抽样，未测得精确首帧耗时。
+- retry-final 冷启动再次检查仅一条回复。Gradle 构建及 lint 成功，96 项 JVM、22 项设备测试通过，0 错误 9 警告。

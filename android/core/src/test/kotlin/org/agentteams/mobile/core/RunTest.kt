@@ -304,6 +304,30 @@ class RunTest {
         assertNull(rejected(room.ingest(listOf(MatrixEvent("m.room.redaction", event_id = "red", redacts = "photo")))))
     }
 
+    @Test fun retriesStayBoundToTheSameDeliveryAndAvailableCapabilities() {
+        val run = ChatExecution("r1", "@bot:a", "running", group = true, media = true)
+        fun route(execution: ChatExecution?, file: String? = "photo.png", target: String = "@bot:a",
+                  reply: String? = null, thread: String? = null) =
+            execution.supplementFor("message", file != null, false)?.control("steer", "txn")
+                .draftRoute(target, reply, thread, null, file)
+        val intended = route(run)
+        val plain = route(null)
+        assertEquals(intended, route(run.copy(startedAt = 42)))
+        assertNotEquals(plain, intended)
+        assertEquals(plain, route(run.copy(status = "completed")))
+        assertEquals(plain, route(run.copy(media = false)))
+        assertEquals(plain, route(run.copy(steer = false)))
+        assertNotEquals(intended, route(run.copy(runId = "r2")))
+        assertNotEquals(intended, route(run.copy(group = false)))
+        assertNotEquals(intended, route(run.copy(agentId = "@bot:b")))
+        assertNotEquals(intended, route(run, file = null))
+        assertNotEquals(plain, route(null, reply = "another"))
+        assertNotEquals(plain, route(null, thread = "topic"))
+        assertNotEquals(plain, route(null, target = "@bot:b"))
+        assertNull(run.supplementFor(" /command", false, false))
+        assertNull(run.supplementFor("revision", false, true))
+    }
+
     @Test fun stopRejectionIsScopedToLastRequestRunAndUser() {
         val run = ChatExecution("run", "@agent:a", "running", group = true)
         val stop = MatrixEvent(GROUP_CONTROL_EVENT, run.control("stop", "id").obj(GROUP_CONTROL_EVENT)!!, "stop", "@me:a", 10)
