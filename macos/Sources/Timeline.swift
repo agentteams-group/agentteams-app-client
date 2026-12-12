@@ -17,7 +17,9 @@ struct Timeline: View {
     @State private var boundary: String?
     @State private var topID: String?
     @State private var returnID: String?
-    @State private var bottom = true
+    @State private var atEdge = true
+    @State private var lastVisible = false
+    private var bottom: Bool { atEdge || lastVisible }
     @State private var newContent = false
     @State private var older = false
     @State private var retract: ChatMessage?
@@ -111,23 +113,26 @@ struct Timeline: View {
                                             Color.clear.frame(height:1)
                                                 .onGeometryChange(for:Bool.self) { marker in
                                                     guard let viewport = marker.bounds(of:.scrollView) else { return false }
-                                                    return viewport.maxY >= 0
+                                                    return viewport.maxY >= -1
                                                 } action: { visible in
-                                                    bottom = visible
-                                                    if visible { newContent = false }
+                                                    lastVisible = visible
                                                 }
-                                                .onDisappear {
-                                                    if store.selected == room.id,store.feeds[room.id]?.bubbles.last?.id == item.id {
-                                                        bottom = false
-                                                    }
-                                                }
+                                                .onDisappear { lastVisible = false }
                                         }
                                     }
                                     .id(item.id)
                             }
                         }.scrollTargetLayout().padding(.horizontal,24).padding(.vertical,14).frame(maxWidth:820)
                         .frame(maxWidth:.infinity)
+                        .onGeometryChange(for:Bool.self) { stack in
+                            guard let viewport = stack.bounds(of:.scrollView) else { return false }
+                            // A recycled last row may not issue a second visibility change.
+                            return viewport.maxY >= stack.size.height - 15
+                        } action: { visible in
+                            atEdge = visible
+                        }
                     }
+                    .onChange(of:bottom) { _,visible in if visible { newContent = false } }
                     .scrollPosition(id:$topID,anchor:.top)
                     .defaultScrollAnchor(.bottom)
                     .overlay(alignment:.topTrailing) {
