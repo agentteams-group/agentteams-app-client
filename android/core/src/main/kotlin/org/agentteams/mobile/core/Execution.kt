@@ -71,11 +71,12 @@ private fun collapseSteps(group: List<ChatMessage>): ChatMessage {
     val run = first.content.obj("org.agentteams.run") ?: return first
     val combined = JsonObject(run + ("blocks" to JsonArray(steps)))
     return first.copy(content = JsonObject(first.content + ("org.agentteams.run" to combined)),
-        revisionId = group.last().revisionId, sourceIds = group.flatMap { listOf(it.id, it.revisionId) }.toSet())
+        revisionId = group.last().revisionId, sourceIds = group.flatMap { it.sourceIds + it.id + it.revisionId }.toSet())
 }
 
 fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet()): List<ChatMessage> {
-    val finals = messages.filter { it.runId != null && it.content["org.agentteams.progress_only"] != JsonPrimitive(true) &&
+    val finals = messages.filter { it.runId != null &&
+        (it.content["org.agentteams.progress_only"] != JsonPrimitive(true) || it.blocks.any { block -> block.text("type") == "text" }) &&
         it.content["org.agentteams.answer_preview"] != JsonPrimitive(true) && it.body.isNotBlank() &&
         it.blocks.none { block -> block.text("type") != "text" } }.map { it.sender to it.runId }.toSet()
     val display = mutableListOf<ChatMessage>()
@@ -123,4 +124,22 @@ fun ChatRoom.finished(execution: ChatExecution): Boolean = messages.any { messag
     val data = message.content.obj("com.agentteams.execution")
     message.sender == execution.agentId && data?.text("run_id") == execution.runId &&
         data.text("status") in setOf("completed", "stopped", "failed")
+}
+
+val JsonObject.reviewIssues get() = (get("issues") as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
+    .filter { !it.text("id").isNullOrBlank() && it.text("severity") in setOf("blocker", "suggestion") }
+
+fun JsonObject.reviewDraft(event: String, selected: Set<String>): String? {
+    val round = (get("round") as? JsonPrimitive)?.intOrNull ?: return null
+    val picked = reviewIssues.filter { it.text("id") in selected }
+    if (picked.isEmpty()) return null
+    return buildString {
+        append("【修复派单 · 第 $round 轮】\n请处理以下 ${picked.size} 个审查问题（原报告事件 $event）：\n")
+        picked.forEachIndexed { index, issue ->
+            val severity = if (issue.text("severity") == "blocker") "阻断" else "建议"
+            append("\n${index + 1}. [$severity] ${issue.text("anchor") ?: issue.text("id")}")
+            issue.text("repro")?.let { append("\n   复现：$it") }
+            issue.text("owner_node")?.let { append("\n   责任节点：$it") }
+        }
+    }
 }

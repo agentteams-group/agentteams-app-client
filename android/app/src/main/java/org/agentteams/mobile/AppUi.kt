@@ -75,14 +75,16 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                     }
                     val images = remember(state.session) { model.images(requireNotNull(state.session)) }
                     CompositionLocalProvider(LocalImages provides images) {
-                    holder.SaveableStateProvider(route) {
-                        when {
-                            room != null -> ChatScreen(state, model, room)
-                            taskId != null -> TaskDetailScreen(state.tasks.firstOrNull { it.id == taskId }, state, model)
-                            else -> Dashboard(state, model)
+                        key(route) {
+                            holder.SaveableStateProvider(route) {
+                                when {
+                                    room != null -> ChatScreen(state, model, room)
+                                    taskId != null -> TaskDetailScreen(state.tasks.firstOrNull { it.id == taskId }, state, model)
+                                    else -> Dashboard(state, model)
+                                }
+                            }
                         }
                     }
-                }
                 }
             }
             state.error?.let { error ->

@@ -70,23 +70,45 @@ internal data class PreviewFile(val name: String, val payload: FilePayload)
     var directory by rememberSaveable { mutableStateOf(listOf<String>()) }
     var query by rememberSaveable { mutableStateOf("") }
     var mode by rememberSaveable { mutableIntStateOf(0) }
-    var entries by remember { mutableStateOf<List<WorkspaceFile>?>(null) }
+    val folders = remember { mutableStateMapOf<List<String>, List<WorkspaceFile>>() }
+    var expanded by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    var index by remember { mutableStateOf<List<Pair<List<String>, WorkspaceFile>>?>(null) }
+    val searching = team == null && query.isNotBlank()
     var error by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf<PreviewFile?>(null) }
     var generation by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
-    BackHandler(directory.isNotEmpty() && preview == null) { directory = directory.dropLast(1) }
+    BackHandler((query.isNotEmpty() || directory.isNotEmpty()) && preview == null) {
+        if (query.isNotEmpty()) query = "" else directory = directory.dropLast(1)
+    }
     LaunchedEffect(directory, generation) {
-        entries = null
         error = null
-        try { entries = model.workspaceFiles(directory, team) }
+        try { folders[directory] = model.workspaceFiles(directory, team) }
         catch (failure: Exception) { if (failure is CancellationException) throw failure; error = failure.localizedMessage }
     }
-    fun open(entry: WorkspaceFile) {
+    LaunchedEffect(searching, generation) {
+        if (!searching) { index = null; return@LaunchedEffect }
+        try { index = model.personalIndex() }
+        catch (failure: Exception) { if (failure is CancellationException) throw failure; error = failure.localizedMessage }
+    }
+    LaunchedEffect(directory, expanded, mode, generation) {
+        if (mode != 1) return@LaunchedEffect
+        try {
+            for (key in expanded) {
+                val path = key.split('/')
+                if (path !in folders) folders[path] = model.workspaceFiles(path, team)
+            }
+        } catch (failure: Exception) { if (failure is CancellationException) throw failure; error = failure.localizedMessage }
+    }
+    fun open(entry: WorkspaceFile, path: List<String>) {
         if (pending != null || entry.name in listOf("", ".", "..") || '/' in entry.name) return
-        val path = directory + entry.name
-        if (entry.isDirectory) { directory = path; query = ""; return }
+        if (entry.isDirectory) {
+            val key = path.joinToString("/")
+            if (mode == 1) expanded = if (key in expanded) expanded - key else expanded + key
+            else { directory = path; query = "" }
+            return
+        }
         pending = entry.name
         error = null
         scope.launch {
@@ -106,26 +128,41 @@ internal data class PreviewFile(val name: String, val payload: FilePayload)
                 TextButton(onClick = { directory = directory.take(index + 1) }) { Text("/ $part") }
             }
         }
-        Action("刷新", pending == null) { generation++ }
+        Action("刷新", pending == null) { folders.clear(); index = null; generation++ }
     }
-    OutlinedTextField(query, { query = it }, label = { Text("搜索当前目录名称或路径") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(query, { query = it }, label = { Text(if (team == null) "搜索个人文件名或路径" else "搜索当前目录名称或路径") },
+        singleLine = true, modifier = Modifier.fillMaxWidth())
     Tabs(listOf("列表", "目录树", "网格"), mode) { mode = it }
-    if ((entries == null && error == null) || pending != null) LinearProgressIndicator(Modifier.fillMaxWidth())
+    val loading = if (searching) index == null else directory !in folders
+    if ((loading && error == null) || pending != null) LinearProgressIndicator(Modifier.fillMaxWidth())
     error?.let { ErrorBanner(it) }
-    val matches = entries.orEmpty().filter { (directory + it.name).joinToString("/").contains(query, true) }
-    if (entries != null && matches.isEmpty()) Text(if (query.isEmpty()) "文件夹为空" else "没有匹配文件", Modifier.padding(12.dp))
-    if (mode == 1) directory.forEachIndexed { index, part ->
-        TextButton(onClick = { directory = directory.take(index + 1) }, modifier = Modifier.padding(start = (index * 10).coerceAtMost(80).dp)) { Text("└ $part") }
+    val matches = if (searching) index.orEmpty().filter { it.first.joinToString("/").contains(query.trim(), true) }
+    else buildList {
+        fun addFolder(parent: List<String>) {
+            for (entry in folders[parent].orEmpty()) {
+                val path = parent + entry.name
+                val key = path.joinToString("/")
+                if (key.contains(query.trim(), true)) add(path to entry)
+                if (mode == 1 && entry.isDirectory && key in expanded) addFolder(path)
+            }
+        }
+        addFolder(directory)
     }
+    if (!loading && matches.isEmpty()) Text(if (query.isEmpty()) "文件夹为空" else "没有匹配文件", Modifier.padding(12.dp))
     LazyVerticalGrid(columns = GridCells.Fixed(if (mode == 2) 2 else 1), modifier = Modifier.fillMaxWidth()) {
-        items(matches, key = { it.name }) { entry ->
+        items(matches, key = { it.first.joinToString("/") }) { (path, entry) ->
             val meta = if (entry.isDirectory) "文件夹" else entry.size?.let { "$it B" } ?: "文件"
-            if (mode == 2) Column(Modifier.clickable { open(entry) }.padding(12.dp)) {
+            val prefix = if (searching && path.size > 1) path.dropLast(1).joinToString("/") + " · " else ""
+            if (mode == 2) Column(Modifier.clickable { open(entry, path) }.padding(12.dp)) {
                 Icon(if (entry.isDirectory) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile, null)
                 Text(entry.name)
-                Text(meta, style = MaterialTheme.typography.bodySmall)
-            } else Box(Modifier.padding(start = if (mode == 1) (directory.size * 10).coerceAtMost(80).dp else 0.dp)) {
-                SummaryRow(entry.name, meta) { open(entry) }
+                Text(prefix + meta, style = MaterialTheme.typography.bodySmall)
+            } else {
+                val depth = if (mode == 1 && !searching) (path.size - directory.size - 1).coerceIn(0, 6) else 0
+                val arrow = if (mode != 1 || !entry.isDirectory) "" else if (path.joinToString("/") in expanded) "▾ " else "▸ "
+                Box(Modifier.padding(start = (depth * 14).dp)) {
+                    SummaryRow(arrow + entry.name, prefix + meta) { open(entry, path) }
+                }
             }
         }
     }

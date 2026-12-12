@@ -5,6 +5,16 @@ import org.junit.Test
 import kotlin.test.*
 
 class RunTest {
+    @Test fun reviewDraftKeepsSelectedIssueOrderAndOriginalEvent() {
+        val report = Json.parseToJsonElement("""{"round":2,"issues":[
+            {"id":"a","severity":"suggestion","anchor":"test.kt"},
+            {"id":"b","severity":"blocker","repro":"run","owner_node":"qa"}
+        ]}""").jsonObject
+        assertNull(report.reviewDraft("event", setOf("stale")))
+        assertEquals("【修复派单 · 第 2 轮】\n请处理以下 1 个审查问题（原报告事件 event）：\n\n1. [阻断] b\n   复现：run\n   责任节点：qa",
+            report.reviewDraft("event", setOf("b")))
+    }
+
     private fun message(id: String, sender: String = "@bot:a", body: JsonObjectBuilder.() -> Unit) =
         ChatMessage(id, sender, 1, id, buildJsonObject(body))
 
@@ -17,6 +27,21 @@ class RunTest {
         val final = message("done") { put("org.agentteams.run_id", "r") }
         assertEquals(listOf(peer, final), visibleTimeline(listOf(preview, peer, final)))
         assertEquals(listOf(preview), visibleTimeline(listOf(preview)))
+    }
+
+    @Test fun leaderIntakeReceiptReplacesPreviewEvenWhenProgressOnly() {
+        val preview = message("live") {
+            put("org.agentteams.answer_preview", true)
+            putJsonObject("org.agentteams.run") { put("run_id", "run") }
+        }
+        val receipt = message("accepted") {
+            put("org.agentteams.progress_only", true)
+            putJsonObject("org.agentteams.run") {
+                put("run_id", "run")
+                putJsonArray("blocks") { addJsonObject { put("type", "text"); put("text", "accepted") } }
+            }
+        }
+        assertEquals(listOf(receipt), visibleTimeline(listOf(preview, receipt)))
     }
 
     private fun step(event: String, status: String) = message(event) {

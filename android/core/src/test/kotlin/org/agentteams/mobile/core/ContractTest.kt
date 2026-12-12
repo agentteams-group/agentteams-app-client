@@ -5,6 +5,18 @@ import org.junit.Test
 import kotlin.test.*
 
 class ContractTest {
+    @Test fun taskReceiptMustMatchBothRoomAndTaskScope() {
+        val task = BoardTask("dev//qa", "qa", "", "dev", "QA", "", "assigned", "dev-leader", "!exec:s", null,
+            executionRoomId = "!exec:s", sourceRoomId = "!source:s")
+        val other = task.copy(teamId = "other", executionRoomId = "!other:s")
+        val body = "已受理。[查看任务](#workbench/tasks/qa/collaboration?room=%21exec%3As)"
+        val link = assertNotNull(taskLink(body))
+        assertEquals(task, link.resolve("!source:s", listOf(task, other)))
+        assertNull(link.resolve("!wrong:s", listOf(task, other)))
+        assertNull(link.resolve("!source:s", listOf(other)))
+        assertNull(taskLink(body.replace("%21", "%X")))
+    }
+
     @Test fun onlyControllerLevelOneCanManagePlatform() {
         assertTrue(Profile("admin", 1).isPlatformAdmin)
         assertFalse(Profile("team-member", 2).isPlatformAdmin)

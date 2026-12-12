@@ -17,7 +17,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.agentteams.mobile.core.*
 
-@Composable internal fun RunContent(message: ChatMessage, state: AppState, model: AppViewModel) {
+@Composable internal fun RunContent(message: ChatMessage, state: AppState, model: AppViewModel, link: TaskLink?, linked: Boolean, review: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val room = state.selectedRoom?.id
         val execution = room?.let { state.execution(it, message.sender) }
@@ -37,7 +37,10 @@ import org.agentteams.mobile.core.*
                 pending.clear()
             }
             when (type) {
-                "text" -> MarkdownText(data.text("text") ?: message.body)
+                "text" -> {
+                    val text = data.text("text") ?: message.body
+                    MarkdownText(if (link == null) text else text.replace(link.markdown, if (linked) "" else "（任务已删除或暂不可访问）"))
+                }
                 "confirmation" -> if (QuestionRequest.parse(message, state.selectedRoom?.id.orEmpty()).isEmpty()) {
                     Text(when (data.text("status")) {
                         "answered" -> "已答复"
@@ -49,11 +52,35 @@ import org.agentteams.mobile.core.*
                 "error" -> if (data.text("kind") == "failed") ErrorBanner(data.text("title") ?: message.body)
                     else Text(data.text("title") ?: message.body, style = MaterialTheme.typography.bodySmall)
                 "review.report" -> {
+                    val issues = data.reviewIssues
+                    val editable = room != null && state.writable(room) && !state.sending &&
+                        state.assistants.any { it.matrixUserID == message.sender } &&
+                        message.sender in state.matrix.rooms[room]?.members.orEmpty()
+                    val verdict = when (data.text("verdict")) {
+                        "pass" -> "审查通过"
+                        "revision_needed" -> "需修订"
+                        "blocked" -> "阻塞"
+                        else -> "审查报告"
+                    }
+                    var expanded by rememberSaveable { mutableStateOf(false) }
+                    var selected by rememberSaveable(message.revisionId) { mutableStateOf(listOf<String>()) }
                     SectionTitle(data.text("title") ?: "审查报告")
-                    Text("第 ${data["round"] ?: "—"} 轮 · ${data.text("verdict").orEmpty()}")
+                    Text("第 ${data["round"] ?: "—"} 轮 · $verdict")
                     data.text("summary")?.let { Text(it) }
-                    (data["issues"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>().forEach { issue ->
-                        Text(listOfNotNull(issue.text("severity"), issue.text("anchor"), issue.text("repro")).joinToString(" · "))
+                    if (issues.isNotEmpty()) Action(if (expanded) "收起问题" else "查看 ${issues.size} 个问题") { expanded = !expanded }
+                    if (expanded) {
+                        issues.forEach { issue ->
+                            val id = requireNotNull(issue.text("id"))
+                            val severity = if (issue.text("severity") == "blocker") "阻断" else "建议"
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (editable) Checkbox(id in selected, { checked ->
+                                    selected = if (checked) selected + id else selected - id
+                                })
+                                Text(listOfNotNull(severity, issue.text("anchor") ?: id, issue.text("repro"), issue.text("owner_node")).joinToString(" · "))
+                            }
+                        }
+                        val draft = data.reviewDraft(message.id, selected.toSet())
+                        if (editable) Action("引用所选问题到输入框", draft != null) { draft?.let(review) }
                     }
                     state.tasks.filter { it.projectId == data.text("project_id") && it.roomId == state.selectedRoom?.id }
                         .forEach { task -> Action(task.title) { model.openRoomTask(task.id) } }

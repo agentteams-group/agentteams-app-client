@@ -74,6 +74,23 @@ import java.security.MessageDigest
 @Serializable data class TaskFiles(val files: List<TaskFile> = emptyList())
 data class FilePayload(val bytes: ByteArray, val mime: String)
 
+// Harness common/task_native.py emits the Dashboard collaboration hash in acceptance messages.
+private val collaboration = Regex("""\[[^\]]+\]\(#workbench/tasks/([^/]+)/collaboration\?room=([^)]*)\)""")
+data class TaskLink(val id: String, val room: String, val markdown: String) {
+    fun resolve(source: String, tasks: List<BoardTask>) = tasks.singleOrNull {
+        it.taskId == id && it.executionRoomId == room && (it.sourceRoomId == source || source == room)
+    }
+}
+fun taskLink(body: String): TaskLink? {
+    if ("#workbench/tasks/" !in body) return null
+    val match = collaboration.find(body) ?: return null
+    return try {
+        val id = java.net.URLDecoder.decode(match.groupValues[1], "UTF-8")
+        val room = java.net.URLDecoder.decode(match.groupValues[2], "UTF-8")
+        TaskLink(id, room, match.value)
+    } catch (_: IllegalArgumentException) { null }
+}
+
 fun taskTopology(task: BoardTask, tasks: List<BoardTask>): List<List<BoardTask>> {
     val scope = tasks.filter { it.teamId == task.teamId && it.projectId == task.projectId }
     val parent = scope.firstOrNull { it.taskId == task.parentTaskId } ?: task
@@ -146,6 +163,23 @@ suspend fun ApiClient.taskFile(s: AccountSession, task: BoardTask, file: TaskFil
             file.artifactId?.let { put("artifactId", it) }
             file.version?.let { put("version", it) }
         }, file = true)
+suspend fun ApiClient.personalIndex(s: AccountSession, human: String): List<Pair<List<String>, WorkspaceFile>> {
+    val results = mutableListOf<Pair<List<String>, WorkspaceFile>>()
+    val query = mutableMapOf("recursive" to "1")
+    while (true) {
+        val page = json.parseToJsonElement(controller(s, listOf("humans", human, "files"), query)).jsonObject
+        for (item in page.getValue("entries").jsonArray) {
+            val entry = item.jsonObject
+            val path = entry.text("path")?.takeIf { it.startsWith("files/") }?.removePrefix("files/")?.split('/') ?: continue
+            if (path.any { it.isBlank() || it == "." || it == ".." }) continue
+            results += path to WorkspaceFile(path.last(), size = (entry["size"] as? JsonPrimitive)?.longOrNull)
+        }
+        val next = page.text("nextKey")?.takeIf { it.isNotEmpty() } ?: break
+        check(next != query["cursor"]) { "文件列表分页未前进，请刷新" }
+        query["cursor"] = next
+    }
+    return results
+}
 suspend fun ApiClient.workspaceFiles(s: AccountSession, human: String, directory: List<String>): List<WorkspaceFile> =
     json.decodeFromString<WorkspaceFiles>(controller(s, listOf("humans", human, "files") + directory,
         if (directory.isEmpty()) emptyMap() else mapOf("list" to "1"))).entries

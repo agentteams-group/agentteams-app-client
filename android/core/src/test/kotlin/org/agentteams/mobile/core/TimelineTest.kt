@@ -29,6 +29,8 @@ class TimelineTest {
             assertEquals("root", id)
             assertEquals("parent", replyId)
             assertEquals("edit30", revisionId)
+            assertTrue(containsEvent("edit20"))
+            assertFalse(containsEvent("edit40"))
             assertEquals("回答30", body)
             assertFalse(streaming)
         }

@@ -83,16 +83,16 @@ data class ChatRoom(
         val edits = events.values.filter { it.replacementId != null && it.event_id !in redacted }.groupBy { it.replacementId }
         events.values.filter { it.type == "m.room.message" && it.replacementId == null && it.event_id !in redacted && it.unsigned?.obj("redacted_because") == null }
             .map { event ->
-                val edited = edits[event.event_id]?.filter { it.sender == event.sender && it.content.obj("m.new_content") != null }
-                    ?.maxWithOrNull(compareBy<MatrixEvent> { it.origin_server_ts }.thenBy { it.event_id })
+                val revisions = edits[event.event_id].orEmpty().filter { it.sender == event.sender && it.content.obj("m.new_content") != null && it.unsigned?.obj("redacted_because") == null }
+                val edited = revisions.maxWithOrNull(compareBy<MatrixEvent> { it.origin_server_ts }.thenBy { it.event_id })
                 val content = edited?.content?.obj("m.new_content") ?: event.content
                 ChatMessage(event.event_id, event.sender, event.origin_server_ts, content.text("body") ?: "", content,
-                    revisionId = edited?.event_id ?: event.event_id, relation = event.content.obj("m.relates_to"))
+                    sourceIds = revisions.map { it.event_id }.toSet(), revisionId = edited?.event_id ?: event.event_id, relation = event.content.obj("m.relates_to"))
             }.sortedWith(compareBy<ChatMessage> { it.timestamp }.thenBy { it.id })
     }
     private fun unreadMessages(): List<ChatMessage> {
         if (unread <= 0 && highlights <= 0) return emptyList()
-        val marker = messages.indexOfLast { it.id == fullyRead || it.revisionId == fullyRead }
+        val marker = messages.indexOfLast { fullyRead != null && it.containsEvent(fullyRead) }
         return if (marker >= 0) messages.drop(marker + 1) else messages.takeLast(maxOf(unread, highlights))
     }
 

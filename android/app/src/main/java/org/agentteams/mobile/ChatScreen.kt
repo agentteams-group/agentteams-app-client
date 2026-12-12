@@ -395,7 +395,16 @@ import java.util.UUID
                     items(messages.asReversed(), key = { it.id }) { message ->
                         val bg = if (message.id == highlight) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent
                         Box(Modifier.background(bg)) {
-                            MessageBubble(message, state, model, ::locate) { action ->
+                            MessageBubble(message, state, model, ::locate, review = { text ->
+                                if (draft.isNotBlank() || attachment != null || editing != null || reply != null) {
+                                    roomError = "请先处理当前草稿或引用，再选择审查问题"
+                                } else {
+                                    draft = text
+                                    reply = message.id
+                                    target = message.sender
+                                    transaction = UUID.randomUUID().toString()
+                                }
+                            }) { action ->
                                 when (action) {
                                     "引用" -> { reply = message.id; editing = null }
                                     "话题" -> { thread = message.threadId ?: message.id; follow = false }
@@ -460,7 +469,7 @@ import java.util.UUID
     }
 }
 
-@Composable private fun MessageBubble(message: ChatMessage, state: AppState, model: AppViewModel, locate: (String) -> Unit, action: (String) -> Unit) {
+@Composable private fun MessageBubble(message: ChatMessage, state: AppState, model: AppViewModel, locate: (String) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
     val mine = message.sender == state.session?.userId
     var file by remember(message.id) { mutableStateOf<PreviewFile?>(null) }
     var saved by remember(message.id) { mutableStateOf(false) }
@@ -491,13 +500,15 @@ import java.util.UUID
                 if (mine) Text(name, style = MaterialTheme.typography.labelMedium)
             }
             message.replyId?.let { id ->
-                Text("↳ " + (room?.messages?.find { it.id == id }?.body ?: "原消息已撤回或尚未加载"),
+                Text("↳ " + (room?.messages?.find { it.containsEvent(id) }?.body ?: "原消息已撤回或尚未加载"),
                     Modifier.clickable { locate(id) }, maxLines = 2, style = MaterialTheme.typography.bodySmall)
             }
+            val link = remember(message.body) { taskLink(message.body) }
+            val linkedTask = if (room != null) link?.resolve(room.id, state.tasks) else null
             Box {
                 val shape = if (mine) RoundedCornerShape(11.dp, 0.dp, 11.dp, 11.dp) else RoundedCornerShape(0.dp, 11.dp, 11.dp, 11.dp)
                 val bg = if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer
-                if (message.blocks.isNotEmpty()) RunContent(message, state, model)
+                if (message.blocks.isNotEmpty()) RunContent(message, state, model, link, linkedTask != null, review)
                 else if (message.body.isNotBlank()) Box(Modifier.widthIn(max = 310.dp).background(bg, shape)
                     .combinedClickable(onLongClick = { menu = true }, onClick = { menu = true }).padding(horizontal = 9.dp, vertical = 6.dp)) {
                     if (message.body.contains(Regex("[`*#\\[]|(^|\\s)_\\S+_"))) MarkdownText(message.body, onMessage = { menu = true })
@@ -516,13 +527,14 @@ import java.util.UUID
             }
             val meta = message.content.obj("org.agentteams.coordination")?.obj("channel_meta")?.obj("teamharness_coordination")
             val taskId = meta?.text("task_id") ?: meta?.text("main_task_id")
-            val task = state.tasks.singleOrNull { it.taskId == taskId && room != null && room.id in listOf(it.sourceRoomId, it.executionRoomId) }
+            val task = linkedTask ?: state.tasks.singleOrNull { it.taskId == taskId && room != null && room.id in listOf(it.sourceRoomId, it.executionRoomId) }
             if (task != null) {
                 val children = state.tasks.filter { it.parentTaskId == task.taskId && it.teamId == task.teamId && it.projectId == task.projectId }
                 OutlinedCard(onClick = { model.openRoomTask(task.id) }) {
                     Column(Modifier.fillMaxWidth().padding(9.dp)) {
                         Text(task.title, style = MaterialTheme.typography.labelMedium)
-                        Text("${task.assignee} · ${task.stage.label}")
+                        Text("${task.assignee.substringBefore(':').removePrefix("@")} · ${task.stage.label}")
+                        Text("来自 $name · 查看任务", style = MaterialTheme.typography.bodySmall)
                         if (children.isNotEmpty()) {
                             val done = children.count { it.stage == TaskStage.COMPLETED }
                             Text("$done / ${children.size} 个步骤完成")

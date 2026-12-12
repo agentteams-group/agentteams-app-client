@@ -89,9 +89,19 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
     Scaffold(topBar = { TopAppBar(title = { Text("任务详情", style = MaterialTheme.typography.titleSmall) }, navigationIcon = {
         IconButton(onClick = model::back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
     }) }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        val scroll = rememberScrollState()
+        // The initial layout lacks the asynchronous spec, results and files.
+        var restore by remember { mutableIntStateOf(scroll.value) }
+        LaunchedEffect(scroll.maxValue, scroll.isScrollInProgress) {
+            if (scroll.isScrollInProgress) restore = 0
+            if (restore > 0 && scroll.maxValue != Int.MAX_VALUE && scroll.maxValue >= restore) {
+                scroll.scrollTo(restore)
+                restore = 0
+            }
+        }
+        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(scroll).padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             if (task == null) Text("任务已更新，返回看板查看最新任务。")
-            else key(task.id) { TaskDetails(task, state, model) }
+            else TaskDetails(task, state, model)
         }
     }
 }
@@ -154,7 +164,7 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
     val node = graph.flatten().firstOrNull { it.id == nodeId } ?: task
     Text(task.stage.label, color = task.stage.color(), style = MaterialTheme.typography.bodySmall)
     Text(task.title, style = MaterialTheme.typography.titleLarge)
-    Text("${task.projectLabel} · ${task.assignee}", style = MaterialTheme.typography.bodySmall)
+    Text("${task.projectLabel} · ${task.assignee.substringBefore(':').removePrefix("@")}", style = MaterialTheme.typography.bodySmall)
     if (children.isNotEmpty()) {
         val done = children.count { it.stage == TaskStage.COMPLETED }
         Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(10.dp)).padding(12.dp)) {

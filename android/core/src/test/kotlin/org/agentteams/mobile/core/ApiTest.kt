@@ -214,6 +214,15 @@ class ApiTest {
         assertEquals(401, assertFailsWith<ApiException> { api.managers(session()) }.status)
     }
 
+    @Test fun recursiveFileListingFollowsOpaqueCursorsAndKeepsFullPaths() = runBlocking {
+        enqueue("""{"entries":[{"path":"files/one/doc.md","size":7}],"nextKey":"me/files/a+b"}""")
+        enqueue("""{"entries":[{"path":"files/two/doc.md","size":8},{"path":"files/../private"},{"path":"elsewhere"}],"nextKey":null}""")
+        val files = api.personalIndex(session(), "alice")
+        assertEquals(listOf("one/doc.md", "two/doc.md"), files.map { it.first.joinToString("/") })
+        assertEquals("1", server.takeRequest().requestUrl?.queryParameter("recursive"))
+        assertEquals("me/files/a+b", server.takeRequest().requestUrl?.queryParameter("cursor"))
+    }
+
     @Test fun serverFailuresDoNotTurnIntoEmptyTaskLists() = runBlocking {
         enqueue("""{"error":"storage unavailable"}""", 503)
         val error = assertFailsWith<ApiException> { api.projects(session()) }

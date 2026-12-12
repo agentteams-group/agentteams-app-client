@@ -357,6 +357,11 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
 
     private fun storage(s: AccountSession) = requireNotNull(s.dashboard) { "请在我的文件中连接团队文件区" }
 
+    suspend fun personalIndex(): List<Pair<List<String>, WorkspaceFile>> {
+        val s = activeSession()
+        return api.personalIndex(s, humanName(s))
+    }
+
     suspend fun workspaceFiles(directory: List<String>, team: String? = null): List<WorkspaceFile> {
         val s = activeSession()
         if (team != null) return api.teamFiles(s, storage(s), team, directory)
