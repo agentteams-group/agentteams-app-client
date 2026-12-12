@@ -14,7 +14,7 @@
 |F08|输入与发送|草稿隔离、失败重试及发送状态|本机实测普通发送、注入失败后重试、同步先到或后到及保留修改后的草稿。补充失败仅回放验证，整机断网待验|
 |F09|提及与引用|成员引用与跳转|模拟器验证引用、取消、跳转和去除任务链接，话题中引用文件、提交和编辑已实测。19 间房的成员与提及只读核对、头像筛选、光标插入和删除已验。跨账号送达待验|
 |F10|搜索与定位|搜索定位|房间索引两页、群聊补充、已加载消息合并后与 8 页真实历史逐条核对 41/41。已测默认与最大辅助字号搜索、滚动、定位和回到最新。历史审批定位已测。无索引部署为契约测试|
-|F11|未读、已读与提醒|末读位置、提醒定位|跨页末读定位、无标记时不推算未读行、重试、话题回执目标和提醒收件人过滤已测。真实团队助手提醒已从三入口核对计数、定位和清除，独立会话确认已读。已核对上翻时编辑不推进已读、返回后跟进最新编辑。前台提醒即时到达、跨端 @ 待验|
+|F11|未读、已读与提醒|末读位置、提醒定位|跨页末读定位、无标记时不推算未读行、重试、话题回执目标和提醒收件人过滤已测。真实团队和平台助手提醒均从三入口核对范围、定位及清除，独立登录验证平台单条未读从 1 到 0。已核对上翻时编辑不推进已读、返回后跟进最新编辑。前台提醒即时到达、跨端 @ 待验|
 |F12|消息菜单与话题|主动编辑、撤回及话题|本机 Matrix 编辑和撤回通过。实测长按权限、话题父消息、草稿隔离、返回及引用回复编辑和撤回按钮提交。编辑保留收件人及只通知新增账号已做契约测试|
 |F13|房间上下文|房间上下文|实测成员、角色、头像、会话文件预览、活动定位及关联任务详情往返。异权限场景待验|
 |F14|消息块合并|有编辑合并，缺有序块与撤回重放|提问按块序嵌入、编辑、混合块及引用终稿去重通过测试，团队终稿已在模拟器核对。插话之后的工具回执按轮次和调用更新原行，跨线程隔离已测|
@@ -35,7 +35,7 @@
 |F29|语音输入|录音和转写|默认中文、语言菜单、取消保留草稿和独立应用拒绝麦克风后继续输入已实测。中断保留转写和多段追加单测通过，真机收音、计时、识别和权限流程待验|
 |F30|文本和附件草稿|附件发送与预览|系统文件选择、PNG 与配文同发、话题文件、下载原件和预览已实测。相册选图、取消、恢复和移除已实测。粘贴与拖入通过数据提供器测试。写消息前注入断网后重试复用图片和事务，下载原件一致。跨 App 手势、实际弱网待验|
 |F31|交付与审查卡|交付及审查|真实交付卡→文件预览→所属任务通过。报告选择、分级与修复文字契约通过，缺真实 review.report|
-|F32|助手提醒|助手提醒配置|平台和团队提醒读取、重新读取通过。保存失败、版本冲突重读和权限拒绝契约通过，真实跨端保存冲突待验|
+|F32|助手提醒|助手提醒配置|平台和团队提醒读取、重新读取与历史定位通过。保存失败、版本冲突重读和权限拒绝契约通过，真实跨端保存冲突待验|
 |F33|状态看板|仅项目工作流，缺主任务接口|实测 1 进行中和 4 已完成，5 项节点数与详情一致，折叠分组、按团队筛选和搜索恢复通过，子任务检索已做单测|
 |F34|项目视图|项目排序及恢复|两个团队独立任务的筛选、切换、按名称排序及恢复已实测。项目时间排序、同名项目隔离契约通过，真实项目待验|
 |F35|任务概要|基础详情缺依赖、进度、交付|实测待验收更新为阻塞、缺少输入的执行说明及空产物，返工、失败场景待验|
@@ -277,7 +277,7 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 
 - 助手、团队列表和任务看板在有待办时显示聚合入口。团队按已加入的群、任务房间和有权查看的负责人私聊过滤。@ 使用 Matrix 给出的条数，当前房间的 @ 单独显示，提醒取第一段摘要并移除链接地址。相同房间、相同事件的 Controller 待办和 Matrix 决策折叠，保留不同审批与提问。已过期操作退出列表，未解决的服务端任务会标为已超时。权限、到期、去重、摘要、读标记及 @ 跳转通过单测。
 - 本机团队助手收到一条真实摘要。iPhone 17 Pro 上在三个入口分别看到一条，团队行只有来源团队显示待处理。第一轮只显示助手名，补充正文摘要后重测。对照手机稿，账号和个人助手头像独立，团队为组合头像，摘要最多两行，原会话高亮定位。见 ios/build/current/live-inboxAssistants.png、live-inboxTeams.png、live-inboxTeamRooms.png、live-inboxBoard.png、live-digestTarget.png。
-- digestlive.xcresult 已定位提醒、回到最新并侧滑返回，末步按整段摘要查找按钮超过 XCTest 的 128 字符限制，整条用例失败。改用谓词后没有第二条新提醒，带 AT_IOS_DIGEST 的分支仍待复跑。另启用 AT_IOS_READ_DIGEST 跑 localDigestReceipt，以独立登录的初次同步确认同一助手最新提醒已被 m.fully_read 覆盖，未读数 0。再次运行 testInboxAcrossTabs 通过，耗时 14.085 秒，见 ios/build/inboxread.xcresult 和 read-inboxAssistants.png、read-inboxTeams.png、read-inboxBoard.png，三个入口均隐藏。未发送消息、审批或更改提醒配置。
+- digestlive.xcresult 已定位提醒、回到最新并侧滑返回，末步按整段摘要查找按钮超过 XCTest 的 128 字符限制，整条用例失败。改用谓词后没有第二条新提醒，当时带 AT_IOS_DIGEST 的分支待复跑，现已完成，见平台助手提醒复核。另启用 AT_IOS_READ_DIGEST 跑 localDigestReceipt，以独立登录的初次同步确认同一助手最新提醒已被 m.fully_read 覆盖，未读数 0。再次运行 testInboxAcrossTabs 通过，耗时 14.085 秒，见 ios/build/inboxread.xcresult 和 read-inboxAssistants.png、read-inboxTeams.png、read-inboxBoard.png，三个入口均隐藏。未发送消息、审批或更改提醒配置。
 - Xcode 26.3、Swift 6.2.4、SDK 26.2，iOS 26.3.1 模拟器。scripts/check.sh 和签名构建通过，122 项常规测试通过，10 项按需联调默认跳过。双架构模拟器包已解压验签、比对二进制、安装启动，截图 avatars-inbox-final.png。SHA-256 为 c63aae97b8fbcf9f7a3f5a6e9800d4178a0acc6f82ffdc877f7d5a460adcfb77。
 
 ### F36、F49 双指缩放和节点点击
@@ -409,3 +409,10 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - roomSearch1 使用了 XCTest 不提供的等待方法，已改为谓词。roomSearch2 滚过首个命中后仍查找原按钮，改为在可视区中选择。最大辅助字号首轮无法看全计数，第二轮收键盘时相同文字重新触发查询，41 条退回 22 条。调整搜索区布局、对重复输入去重，加入滚动前后条数相同的断言。roomSearchLarge3 通过，27.747 秒。长消息定位到开头，已能看到 Issue 编号。截图见 build/current/search-ax-searchPage.png、search-ax-searchComplete.png、search-ax-searchEarlier.png、search-ax-searchJump.png 和 search-ax-searchBack.png。
 - iPhone 17 Pro、iOS 26.3.1 常规字号 roomSearch4 通过。跨页结果滚动后仍有 41 条，历史原消息高亮及回到最新通过，25.648 秒。另在同一房间定位已处理的 Codex 工具审批、展开参数，确认无重复决策按钮，19.096 秒。对照手机会话稿保留紧凑搜索框、命中时间、原会话左右头像和折叠工具。截图见 build/current/search-final-searchComplete.png、search-final-searchEarlier.png、search-final-searchJump.png、search-final-searchBack.png、search-final-approval.png 和 search-final-approvalDetails.png。
 - Xcode 26.3、Swift 6.2.4、模拟器 SDK 26.2。scripts/check.sh 通过，182 项常规测试通过，15 项按需跳过，localRoomSearch 另行实测通过。诊断服务连接异常时恢复挂起的测试进程，保留 xcresult。常规模拟器包 arm64 及 x86_64 已解压、验签、比对、安装并启动。见 avatars-search-final.png。AgentTeamsMobile-simulator.zip 的 SHA-256 为 d4ba0461486e72202b97e11866b9dd0ea329c19f813d112b5dc3e6b231df08aa。
+
+### F05、F11、F32、F50 平台助手提醒复核
+
+- iPhone 17 Pro、iOS 26.3.1，127.0.0.1:18080，L1。安装常规包时看到 07:03 的平台提醒。使用 AT_IOS_READ_DIGEST=AgentTeams助手 和 AT_IOS_BEFORE_DIGEST=1 运行 localDigestReceipt，独立登录确认该房间仅有一条未读，收件人是当前完整 Matrix 账号，最新事件即此提醒。记录更新时间用于走查后比对。
+- platformDigest1.xcresult 的 testInboxAcrossTabs 通过，27.669 秒。助手和工作台各展示同一条平台提醒，我的团队未混入平台助手私聊，dev-team 详情头像与角色正常。打开提醒定位到 07:03 原消息，高亮后点击回到最新，侧滑返回，待处理入口和角标消失。旧用例原先超过 128 字符的标签定位问题此次已回归通过。未向 Agent 发送消息或调整提醒配置。
+- 再次独立登录，指定 AT_IOS_DIGEST_TIMESTAMP 固定到刚才记录的那条提醒。确认 m.fully_read 已覆盖该事件，提醒不在未读列表内，房间未读数为 0。之后重新安装并启动上一节同一份模拟器包，角标未再出现。此项证明同账号独立会话已读同步，仍需前台即时到达和其他平台联测。
+- 对照手机稿核查助手头像、两行摘要、待处理数字、工具折叠和返回位置。见 build/current/platform-final-inboxAssistants.png、platform-final-inboxTeams.png、platform-final-inboxTeamRooms.png、platform-final-inboxBoard.png、platform-final-digestTarget.png、platform-final-digestRead.png 及 avatars-digest-final.png。scripts/check.sh 复跑通过，182 项常规测试通过，15 项默认跳过，另行执行上述两次真实提醒契约检查。

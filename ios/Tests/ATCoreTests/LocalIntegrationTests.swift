@@ -296,7 +296,7 @@ func localMatrixHistoryBoundaries() async throws {
     try await api.logout(s)
 }
 
-// Run after opening a specific reminder and returning to the latest message on the simulator.
+// Check the specific reminder before and after returning to the latest message on the simulator.
 @Test(.enabled(if: ProcessInfo.processInfo.environment["AT_IOS_READ_DIGEST"] != nil))
 func localDigestReceipt() async throws {
     let env = ProcessInfo.processInfo.environment
@@ -316,10 +316,21 @@ func localDigestReceipt() async throws {
             return (room,message)
         }
         let (room,message) = try #require(matches.max { $0.1.timestamp < $1.1.timestamp })
-        let marker = try #require(room.fullyRead.flatMap { room.events[$0] })
-        #expect(marker.timestamp >= message.updatedAt)
-        #expect(!room.reminders(for:s.userID).contains { $0.id == message.id })
-        print("Latest matching digest covered by read marker: \(marker.timestamp >= message.updatedAt), unread count: \(room.unread)")
+        if let expected = env["AT_IOS_DIGEST_TIMESTAMP"] {
+            try #require(String(Int64(message.updatedAt)) == expected)
+        }
+        let reminders = room.reminders(for:s.userID)
+        if env["AT_IOS_BEFORE_DIGEST"] == "1" {
+            try #require(room.unread == 1 && reminders.count == 1)
+            try #require(reminders.first?.id == message.id && room.latestEventID == message.latestID)
+            print("Single unread digest timestamp \(Int64(message.updatedAt))")
+        } else {
+            let marker = try #require(room.fullyRead.flatMap { room.events[$0] })
+            #expect(marker.timestamp >= message.updatedAt)
+            #expect(!reminders.contains { $0.id == message.id })
+            if env["AT_IOS_DIGEST_TIMESTAMP"] != nil { #expect(room.unread == 0) }
+            print("Latest matching digest covered by read marker: \(marker.timestamp >= message.updatedAt), unread count: \(room.unread)")
+        }
     } catch {
         try? await api.logout(s)
         throw error
