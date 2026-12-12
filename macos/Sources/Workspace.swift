@@ -243,6 +243,15 @@ struct QueuedDraft: Identifiable {
 
     var visibleInvites:[String] { matrix.invites.keys.filter(canAccessRoom).sorted() }
 
+    func canPost(_ id:String,event:String = "m.room.message") -> Bool {
+        guard canAccessRoom(id),!isArchived(id),let room = matrix.rooms[id],!room.encrypted else { return false }
+        let power = room.events.values.filter { $0.type == "m.room.power_levels" && $0.state_key == "" }
+            .max(by:MatrixEvent.earlier)?.content
+        let actual = power?["users"]?.object?[user]?.bytes ?? power?["users_default"]?.bytes ?? 0
+        let required = power?["events"]?.object?[event]?.bytes ?? power?["events_default"]?.bytes ?? 0
+        return actual >= required
+    }
+
     func reminderScope(_ id:String) -> ReminderScope? {
         guard canAccessRoom(id),!isArchived(id),matrix.rooms[id]?.encrypted == false else { return nil }
         if let team = teams.first(where:{ $0.text("leaderDMRoomID") == id }),!team.text("name").isEmpty {
@@ -610,7 +619,7 @@ struct QueuedDraft: Identifiable {
     }
 
     func drain(_ id: String) async {
-        guard canAccessRoom(id) else { pauseQueue(id); return }
+        guard canPost(id) else { pauseQueue(id); return }
         while !isArchived(id),let entry = queues[id]?.first,!entry.failed,let room = matrix.rooms[id],!sending.contains(id),gaps[id] == nil,
               agentIDs.contains(entry.run.agent),let result = entry.run.confirmation(in:room,user:user) {
             if result == "unavailable" {
@@ -629,6 +638,8 @@ struct QueuedDraft: Identifiable {
         if let queued,queues[id]?.contains(where:{ $0.id == queued.id }) != true { return }
         guard canAccessRoom(id) else { error = "仅该团队的管理员能使用团队助手私聊。"; return }
         guard !isArchived(id) else { error = "房间已归档，恢复后可继续协作。"; return }
+        let event = run?.group == true ? "com.agentteams.group_control" : "m.room.message"
+        guard canPost(id,event:event) else { error = "当前账号没有发送权限。"; return }
         guard let room = matrix.rooms[id], !room.encrypted, let s = session, sending.insert(id).inserted else { return }
         defer { sending.remove(id) }
         let draft = queued?.draft ?? drafts[id] ?? Draft()
@@ -693,7 +704,7 @@ struct QueuedDraft: Identifiable {
                 if let index = queues[id]?.firstIndex(where:{$0.id == transaction}) {
                     queues[id]?[index].draft.file?.uri = uri
                 } else if drafts[id]?.transaction == transaction { drafts[id]?.file?.uri = uri }
-                guard !isArchived(id) else { error = "房间已归档，附件未发送。"; return }
+                guard canPost(id,event:event) else { error = "房间已归档或发送权限已变化，附件未发送。"; return }
                 if let target,current.members[target] == nil { error = "提及的成员已离开，附件未发送。"; return }
                 if let run,gaps[id] != nil || !Execution.active(current,user:user,agents:agentIDs).contains(run) {
                     error = "附件已上传，运行已变化，请重新确认。"; return

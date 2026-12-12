@@ -33,14 +33,8 @@ struct ReviewReport {
 
 extension Workspace {
     func canFollowReview(_ message:ChatMessage,room id:String) -> Bool {
-        guard let level = profile?.permissionLevel,[1,2].contains(level),
-              canAccessRoom(id),let room = matrix.rooms[id],!room.encrypted,!isArchived(id),agentIDs.contains(message.sender),
-              drafts[id]?.edit == nil,!sending.contains(id) else { return false }
-        let power = room.events.values.filter { $0.type == "m.room.power_levels" && $0.state_key == "" }
-            .max { $0.timestamp < $1.timestamp }?.content
-        let actual = power?["users"]?.object?[user]?.bytes ?? power?["users_default"]?.bytes ?? 0
-        let required = power?["events"]?.object?["m.room.message"]?.bytes ?? power?["events_default"]?.bytes ?? 0
-        return actual >= required
+        guard let level = profile?.permissionLevel,[1,2].contains(level) else { return false }
+        return canPost(id) && agentIDs.contains(message.sender) && drafts[id]?.edit == nil && !sending.contains(id)
     }
 
     func appendReview(_ report:ReviewReport,selected:Set<String>,message:ChatMessage,room id:String) {

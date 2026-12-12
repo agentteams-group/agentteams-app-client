@@ -93,6 +93,17 @@ private final class StubMatrix: URLProtocol {
     store.enqueue(id,run:run)
     await store.drain(id)
     precondition(StubMatrix.requests.count == before + 4 && store.queues[id]?.first?.failed == true)
+    let readOnly = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"{"event_id":"$readonly","type":"m.room.power_levels","origin_server_ts":50,"state_key":"","content":{"events":{"m.room.message":40},"users_default":10}}"#.utf8))
+    store.matrix.rooms[id]?.ingestMac([readOnly])
+    store.drafts[id] = Draft(text:"未发送正文")
+    await store.send(id)
+    precondition(StubMatrix.requests.count == before + 4 && store.drafts[id]?.text == "未发送正文")
+    let writable = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"{"event_id":"$write","type":"m.room.power_levels","origin_server_ts":60,"state_key":"","content":{"events_default":40,"users":{"@me:s":40},"events":{"com.agentteams.group_control":50}}}"#.utf8))
+    store.matrix.rooms[id]?.ingestMac([writable])
+    precondition(store.canPost(id) && !store.canPost(id,event:"com.agentteams.group_control"))
+    store.archived = [["room_id":.string(id)]]
+    precondition(!store.canPost(id))
+    print("PASS · read-only room, restored write access, distinct control rights and archived drafts")
     print("PASS · scoped group controls, changed mentions, duplicate stop, concurrent agents and queued release after confirmation")
 }
 

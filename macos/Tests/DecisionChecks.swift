@@ -59,6 +59,11 @@ import Foundation
     precondition(answer.text("agent_id") == bot && answer.rows("responses")[1]["selected"]?.strings == ["c","d"])
     let decisionQ = Decision.question(q)
     precondition(store.status(decisionQ,source:message) == .pending)
+    let power = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"{"event_id":"$power","type":"m.room.power_levels","state_key":"","content":{"events_default":20}}"#.utf8))
+    store.matrix.rooms[roomID]?.ingestMac([power])
+    precondition(!store.status(decisionQ,source:message).actionable)
+    store.matrix.rooms[roomID]?.events["$power"] = nil
+    precondition(store.status(decisionQ,source:message) == .pending)
     let receipt: Object = ["org.agentteams.run":.object(["version":.string("1"),"blocks":.array([.object([
         "type":.string("confirmation"),"confirmation_id":.string("q"),"status":.string("cancelled")])])])]
     store.matrix.rooms[roomID]?.ingest([try sampleEvent("$cancelled",17,receipt,from:bot)])

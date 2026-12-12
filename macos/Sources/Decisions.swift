@@ -57,6 +57,7 @@ enum DecisionStatus: String {
     case pending = "待处理", sending = "正在提交…", submitted = "已提交 · 等待回执"
     case approved = "已批准", rejected = "已拒绝", answered = "已答复", expired = "已过期", cancelled = "已取消"
     case archived = "已归档", unavailable = "请求已更新或不可用", retry = "上次提交失败，可重试"
+    case readOnly = "只读 · 无法提交"
     var actionable: Bool { self == .pending || self == .retry }
 }
 
@@ -81,6 +82,7 @@ extension Workspace {
         if let deadline = item.deadline,deadline <= Date() { return .expired }
         if archived.contains(where:{ $0.text("room_id") == id }) { return .archived }
         if !canAccessRoom(id) || matrix.rooms[id]?.encrypted != false { return .unavailable }
+        if !canPost(id) { return .readOnly }
         return attempts[item.key] != nil ? .retry : .pending
     }
 

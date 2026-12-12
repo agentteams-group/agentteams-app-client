@@ -31,6 +31,8 @@ struct Timeline: View {
 
     var body: some View {
         let feed = store.feeds[room.id] ?? RoomFeed(room,agents:store.agentIDs)
+        let writable = store.canPost(room.id)
+        let canRedact = writable && store.canPost(room.id,event:"m.room.redaction")
         let visible = feed.bubbles.filter { bubble in
             let item = bubble.message
             if let root = draft.thread, item.id != root && (item.content.thread ?? room.events[item.id]?.content.thread) != root { return false }
@@ -122,7 +124,7 @@ struct Timeline: View {
                                 Text(search.isEmpty ? "暂无消息" : "未找到匹配消息").foregroundStyle(.secondary).frame(maxWidth:.infinity)
                             }
                             ForEach(visible) { item in
-                                bubble(item,feed:feed,proxy:proxy)
+                                bubble(item,feed:feed,proxy:proxy,canWrite:writable,canRedact:canRedact)
                                     .background(anchor == item.id ? Color.lime.opacity(0.14) : .clear,in:RoundedRectangle(cornerRadius:9))
                                     .background(alignment:.bottom) {
                                         if item.id == visible.last?.id {
@@ -189,6 +191,8 @@ struct Timeline: View {
                 Divider()
                 if store.archived.contains(where:{ $0.text("room_id") == room.id }) {
                     Text("已归档 · 恢复后可继续协作").foregroundStyle(.secondary).padding(12)
+                } else if !writable {
+                    Text("只读会话 · 当前账号没有发送权限").foregroundStyle(.secondary).padding(12)
                 } else { Composer(store:store,room:room) }
             }
         }
@@ -203,6 +207,7 @@ struct Timeline: View {
             Button("取消",role:.cancel) {}
             Button("撤回",role:.destructive) {
                 Task { await store.perform { s in
+                    guard item.sender == store.user,store.canPost(room.id),store.canPost(room.id,event:"m.room.redaction") else { return }
                     _ = try await store.api.matrixJSON(s,["rooms",room.id,"redact",item.id,UUID().uuidString],method:"PUT",body:[:])
                 }}
             }
@@ -296,7 +301,7 @@ struct Timeline: View {
         RoomInfo(store:store,room:room,row:row,open:$members,destination:$destination)
     }
 
-    func bubble(_ entry: ChatBubble, feed: RoomFeed, proxy: ScrollViewProxy) -> some View {
+    func bubble(_ entry: ChatBubble, feed: RoomFeed, proxy: ScrollViewProxy,canWrite:Bool,canRedact:Bool) -> some View {
         let item = entry.message
         let all = feed.messages
         let mine = item.sender == store.user
@@ -352,7 +357,7 @@ struct Timeline: View {
         }.contextMenu {
             Button("复制") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(entry.text,forType:.string) }
             if searching { Button("定位原消息") { jump(item.id,proxy:proxy) } }
-            Button("引用回复") { changeDraft { $0.edit = nil; $0.quote = item } }
+            if canWrite { Button("引用回复") { changeDraft { $0.edit = nil; $0.quote = item } } }
             if draft.thread == nil {
                 Button("查看话题") {
                     returnID = bottom ? nil : topID
@@ -363,11 +368,12 @@ struct Timeline: View {
                     }
                 }
             }
-            if mine {
-                if item.content.text("msgtype") == "m.text" && draft.file == nil {
+            if mine && canWrite {
+                if item.content.text("msgtype") == "m.text",draft.file == nil,room.events[item.id]?.type == "m.room.message",
+                   item.content["com.agentteams.control"] == nil,item.content["com.agentteams.answer"] == nil {
                     Button("编辑") { changeDraft { $0.edit = item; $0.quote = nil; $0.text = item.body } }
                 }
-                Button("撤回",role:.destructive) { retract = item }
+                if canRedact { Button("撤回",role:.destructive) { retract = item } }
             }
         }
     }
@@ -405,7 +411,10 @@ struct Composer: View {
     var draft: Draft { store.drafts[room.id] ?? Draft() }
     var runs: [Execution] {
         guard store.hydrated.contains(room.id) else { return [] }
-        return Execution.active(room,user:store.user,agents:store.agentIDs).filter { !store.isStopping($0,in:room.id) }
+        let groupAllowed = store.canPost(room.id,event:"com.agentteams.group_control")
+        return Execution.active(room,user:store.user,agents:store.agentIDs).filter {
+            (!$0.group || groupAllowed) && !store.isStopping($0,in:room.id)
+        }
     }
     var run: Execution? {
         if draft.edit != nil { return nil }
