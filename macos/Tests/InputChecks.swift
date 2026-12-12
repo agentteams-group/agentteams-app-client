@@ -2,6 +2,55 @@ import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 import ATCore
+import AVFoundation
+
+#if compiler(>=6.2)
+@available(macOS 26.0,*)
+@MainActor func checkLocalSpeech(_ path:String) async throws {
+    let file = try AVAudioFile(forReading:URL(filePath:path))
+    guard let speech = await LocalSpeech(format:file.processingFormat) else {
+        fatalError("Install Simplified Chinese speech recognition before running AT_TEST_SPEECH")
+    }
+    var voice = VoiceSession()
+    var draft = Draft(text:"已有草稿")
+    let key = voice.begin()
+    voice.record(key,at:Date())
+    var partials = 0
+    let task = Task {
+        try await speech.transcribe { text in
+            voice.result(key,text:text,final:false,failed:false)
+            if !text.isEmpty { partials += 1 }
+        }
+    }
+    while file.framePosition < file.length {
+        let buffer = AVAudioPCMBuffer(pcmFormat:file.processingFormat,frameCapacity:1024)!
+        try file.read(into:buffer)
+        speech.append(buffer)
+        try await Task.sleep(for:.milliseconds(10))
+    }
+    voice.stop()
+    speech.finish()
+    let final = try await task.value
+    voice.result(key,text:final,final:true,failed:false)
+    precondition(partials > 0 && voice.phase == .ready && draft.text == "已有草稿")
+    for word in ["知识库","验收报告"] { precondition(final.components(separatedBy:word).count == 2) }
+    voice.insert(into:&draft)
+    precondition(draft.text == "已有草稿\n" + final && voice.phase == .idle)
+    print("PASS · on-device Mandarin audio, \(partials) progressive results, corrected final inserted once")
+    let empty = await LocalSpeech(format:file.processingFormat)!
+    empty.finish()
+    let silent = try await empty.transcribe { _ in preconditionFailure("Unexpected audio") }
+    precondition(silent.isEmpty)
+
+    let cancelled = await LocalSpeech(format:file.processingFormat)!
+    let next = Task { try await cancelled.transcribe { _ in } }
+    try await Task.sleep(for:.milliseconds(100))
+    next.cancel()
+    cancelled.finish()
+    if case .success = await next.result { preconditionFailure("Cancelled recording produced a final") }
+    print("PASS · on-device dictation handles immediate stop and cancellation without a microphone")
+}
+#endif
 
 @MainActor func checkComposerReturn() {
     _ = NSApplication.shared

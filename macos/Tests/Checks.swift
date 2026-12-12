@@ -103,6 +103,11 @@ import ATCore
         try checkReview()
         checkComposerReturn()
         checkVoiceDrafts()
+        #if compiler(>=6.2)
+        if #available(macOS 26.0,*),let path = ProcessInfo.processInfo.environment["AT_TEST_SPEECH"] {
+            try await checkLocalSpeech(path)
+        }
+        #endif
         try await checkMediaDrafts()
         let task = WorkItemRecord(["task_id":.string("a"),"team_id":.string("x"),"status":.string("submitted")])
         let other = WorkItemRecord(["task_id":.string("a"),"team_id":.string("y")])

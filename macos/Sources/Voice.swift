@@ -68,13 +68,39 @@ struct VoiceSession {
 @MainActor @Observable final class VoiceInput {
     private let engine = AVAudioEngine()
     private var recognition: SFSpeechRecognitionTask?
-    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var finishInput: (() -> Void)?
+    private var transcription: Task<Void,Never>?
     private var timeout: Task<Void,Never>?
     private(set) var session = VoiceSession()
 
     func start() async {
         guard !session.holdsSend else { return }
         let key = session.begin()
+        let mic = await AVCaptureDevice.requestAccess(for:.audio)
+        guard session.id == key else { return }
+        guard mic else { session.fail(key,message:"请在系统设置中允许麦克风访问。"); return }
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus:0)
+        guard format.channelCount > 0 && format.sampleRate > 0 else {
+            session.fail(key,message:"未找到可用麦克风。"); return
+        }
+        #if compiler(>=6.2)
+        if #available(macOS 26.0,*),let local = await LocalSpeech(format:format) {
+            guard session.id == key,record(key,format:format,append:local.append,finish:local.finish) else { return }
+            transcription = Task { [weak self] in
+                do {
+                    let text = try await local.transcribe { [weak self] partial in
+                        self?.session.result(key,text:partial,final:false,failed:false)
+                    }
+                    self?.receive(key,text:text,final:true,failed:false)
+                } catch {
+                    self?.receive(key,text:nil,final:false,failed:true)
+                }
+            }
+            return
+        }
+        #endif
+        guard session.id == key else { return }
         let permission = await withCheckedContinuation { continuation in
             SFSpeechRecognizer.requestAuthorization { continuation.resume(returning:$0) }
         }
@@ -84,43 +110,48 @@ struct VoiceSession {
               recognizer.isAvailable,recognizer.supportsOnDeviceRecognition else {
             session.fail(key,message:"当前设备暂不支持本地中文识别，可继续打字。"); return
         }
-        let mic = await AVCaptureDevice.requestAccess(for:.audio)
-        guard session.id == key else { return }
-        guard mic else { session.fail(key,message:"请在系统设置中允许麦克风访问。"); return }
-        let input = engine.inputNode
-        let format = input.outputFormat(forBus:0)
-        guard format.channelCount > 0 && format.sampleRate > 0 else {
-            session.fail(key,message:"未找到可用麦克风。"); return
-        }
         let audio = SFSpeechAudioBufferRecognitionRequest()
         audio.requiresOnDeviceRecognition = true
         audio.shouldReportPartialResults = true
-        request = audio
-        input.installTap(onBus:0,bufferSize:1024,format:format) { buffer,_ in audio.append(buffer) }
-        do { engine.prepare(); try engine.start() }
-        catch { endAudio(); session.fail(key,message:error.localizedDescription); return }
-        session.record(key,at:Date())
+        guard record(key,format:format,append:audio.append,finish:audio.endAudio) else { return }
         recognition = recognizer.recognitionTask(with:audio) { [weak self] result,error in
             let text = result?.bestTranscription.formattedString
             let final = result?.isFinal == true
             Task { @MainActor in
-                guard let self,self.session.id == key else { return }
-                self.session.result(key,text:text,final:final,failed:error != nil)
-                if final || error != nil {
-                    self.endAudio()
-                    self.timeout?.cancel()
-                    self.recognition = nil
-                }
+                self?.receive(key,text:text,final:final,failed:error != nil)
             }
         }
     }
 
+    private func record(_ key:UUID,format:AVAudioFormat,append:@escaping (AVAudioPCMBuffer)->Void,finish:@escaping ()->Void) -> Bool {
+        guard engine.inputNode.outputFormat(forBus:0) == format else {
+            session.fail(key,message:"麦克风已切换，请重新录音。"); return false
+        }
+        finishInput = finish
+        engine.inputNode.installTap(onBus:0,bufferSize:1024,format:format) { buffer,_ in append(buffer) }
+        do { engine.prepare(); try engine.start() }
+        catch { endAudio(); session.fail(key,message:error.localizedDescription); return false }
+        session.record(key,at:Date())
+        return true
+    }
+
+    private func receive(_ key:UUID,text:String?,final:Bool,failed:Bool) {
+        guard session.id == key else { return }
+        session.result(key,text:text,final:final,failed:failed)
+        if final || failed {
+            endAudio()
+            timeout?.cancel()
+            recognition = nil
+            transcription = nil
+        }
+    }
+
     private func endAudio() {
-        guard let request else { return }
+        guard let finishInput else { return }
         engine.inputNode.removeTap(onBus:0)
         if engine.isRunning { engine.stop() }
-        request.endAudio()
-        self.request = nil
+        finishInput()
+        self.finishInput = nil
     }
 
     func stop() {
@@ -132,14 +163,18 @@ struct VoiceSession {
             do { try await Task.sleep(for:.seconds(15)) } catch { return }
             guard let self,self.session.id == key,self.session.phase == .transcribing else { return }
             self.session.fail(key,message:"转写超时")
-            self.recognition?.cancel()
-            self.recognition = nil
+            self.cancelRecognition()
         }
     }
     func cancel() {
         session.cancel()
         timeout?.cancel()
         endAudio()
+        cancelRecognition()
+    }
+    private func cancelRecognition() {
+        transcription?.cancel()
+        transcription = nil
         recognition?.cancel()
         recognition = nil
     }
