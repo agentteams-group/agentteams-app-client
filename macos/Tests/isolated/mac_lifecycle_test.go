@@ -1,0 +1,105 @@
+// This file is built only as a Go test overlay of the local Controller.
+package server
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+func TestMacLifecycle(t *testing.T) {
+	ctx := t.Context()
+	cfg := matrix.Config{ServerURL: os.Getenv("MAC_TEST_MATRIX"), Domain: "mac-lifecycle.invalid", RegistrationToken: os.Getenv("CONDUWUIT_REGISTRATION_TOKEN")}
+	if !strings.HasPrefix(cfg.ServerURL, "http://127.0.0.1:") || cfg.RegistrationToken == "" {
+		t.Fatal("disposable server required")
+	}
+	mx := matrix.NewTuwunelClient(cfg, &http.Client{Timeout: 15 * time.Second})
+	password := rand.Text()
+	register := func(name string) *matrix.UserCredentials {
+		t.Helper()
+		u, err := mx.EnsureUser(ctx, matrix.EnsureUserRequest{Username: name, Password: password})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if u.UserID != "@"+name+":"+cfg.Domain {
+			t.Fatal("unexpected homeserver")
+		}
+		return u
+	}
+	service, alice, bob := register("service"), register("alice"), register("bob")
+	cfg.AdminUser, cfg.AdminPassword = service.UserID, service.Password
+	mx = matrix.NewTuwunelClient(cfg, &http.Client{Timeout: 15 * time.Second})
+	meta := map[string]any{"roomKind": "task_room", "teamName": "alpha", "teamAdmin": map[string]any{"userId": alice.UserID},
+		"humanMembers": []any{map[string]any{"userId": bob.UserID}}}
+	room, err := mx.CreateRoom(ctx, matrix.CreateRoomRequest{Name: "Mac lifecycle", CreatorToken: alice.AccessToken, Invite: []string{bob.UserID},
+		InitialState: []matrix.StateEvent{{Type: "room.meta", Content: meta}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decline, err := mx.CreateRoom(ctx, matrix.CreateRoomRequest{Name: "Decline invitation", CreatorToken: alice.AccessToken, Invite: []string{bob.UserID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Start with a completed execution and an active main task using Controller's own fixtures.
+	project, storage, leader, submission := taskReviewFixture(t)
+	if w := callTaskReview(project, leader, submission, "Accepted report", true); w.Code != 200 {
+		t.Fatal("acceptance fixture failed")
+	}
+	const key = "teams/alpha/shared/tasks/main/meta.json"
+	main, err := project.coordination.read(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	main["room_id"] = room.RoomID
+	putTask(storage, key, main)
+	k := project.client
+	var team v1beta1.Team
+	if err := k.Get(ctx, client.ObjectKey{Namespace: "default", Name: "alpha"}, &team); err != nil {
+		t.Fatal(err)
+	}
+	team.Spec.Admin = &v1beta1.TeamAdminSpec{Name: "alice"}
+	if err := k.Update(ctx, &team); err != nil {
+		t.Fatal(err)
+	}
+	for name, u := range map[string]*matrix.UserCredentials{"alice": alice, "bob": bob} {
+		person := &v1beta1.Human{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name},
+			Spec:   v1beta1.HumanSpec{PermissionLevel: 2, AccessibleTeams: []string{"alpha"}},
+			Status: v1beta1.HumanStatus{MatrixUserID: u.UserID}}
+		if err := k.Create(ctx, person); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mw := auth.NewMiddleware(auth.NewMatrixTokenAuthenticator(k, "default", mx), nil, auth.NewAuthorizer(), k, "default")
+	server := NewHTTPServer(":0", ServerDeps{Client: k, APIReader: k, Namespace: "default", MatrixConfig: cfg, MatrixClient: mx, OSS: &mcLikeOSS{Memory: storage}, AuthMw: mw})
+	defer server.coordinationCancel()
+	httpServer := httptest.NewServer(server.Mux)
+	defer httpServer.Close()
+	input, _ := json.Marshal(map[string]string{"matrix": cfg.ServerURL, "controller": httpServer.URL, "room": room.RoomID,
+		"decline": decline.RoomID, "password": alice.Password})
+	cmd := exec.CommandContext(ctx, os.Getenv("MAC_TEST_CHECKS"), "--isolated-lifecycle")
+	cmd.Stdin = bytes.NewReader(input)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"main", "t1"} {
+		entries, _, err := storage.ListObjectsRecursive(ctx, "teams/alpha/shared/tasks/"+id+"/", "", 100)
+		if err != nil || len(entries) > 0 {
+			t.Fatal("task storage still present", id)
+		}
+	}
+}

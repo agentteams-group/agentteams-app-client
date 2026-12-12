@@ -389,6 +389,10 @@ struct QueuedDraft: Identifiable {
         let old = matrix.rooms
         let since = matrix.nextBatch
         matrix.apply(sync)
+        for (id,invite) in sync.rooms?.invite ?? [:] {
+            inviters[id] = invite.invite_state?.events?.first { $0.state_key == user && $0.type == "m.room.member" }?.sender
+        }
+        inviters = inviters.filter { matrix.invites[$0.key] != nil }
         for (id,change) in sync.rooms?.join ?? [:] {
             matrix.rooms[id]?.retainRoomDetails(change.state?.events ?? [])
             matrix.rooms[id]?.retainRoomDetails(change.timeline?.events ?? [])
@@ -404,7 +408,7 @@ struct QueuedDraft: Identifiable {
             }
             if feeds[id] == nil || change.timeline?.events?.isEmpty == false { rebuild(id) }
         }
-        for id in sync.rooms?.leave?.keys.map({$0}) ?? [] { feeds[id] = nil; gaps[id] = nil }
+        for id in sync.rooms?.leave?.keys.map({$0}) ?? [] { clearRoom(id) }
     }
 
     func connect(_ s: AccountSession) async {
@@ -420,11 +424,7 @@ struct QueuedDraft: Identifiable {
                 for (id,readers) in packet.receipts {
                     receipts[id,default:[:]].merge(readers,uniquingKeysWith:ReadPosition.latest)
                 }
-                for (id,invite) in sync.rooms?.invite ?? [:] {
-                    inviters[id] = invite.invite_state?.events?.first { $0.state_key == user && $0.type == "m.room.member" }?.sender
-                }
                 syncError = nil
-                for id in sync.rooms?.leave?.keys.map({$0}) ?? [] { clearRoom(id) }
                 selectInitial()
                 if let id = selected,let page = sync.rooms?.join?[id]?.timeline,
                    page.limited == true || page.events?.contains(where:{ feeds[id]?.missing.contains($0.replacementID ?? "") == true }) == true {
@@ -499,6 +499,8 @@ struct QueuedDraft: Identifiable {
                 for id in queues.keys where !canAccessRoom(id) { pauseQueue(id) }
             }
         }
+        // The task index does not cover separately loaded project workflows.
+        let previousIDs = Set(records.filter { !$0.workflowNode && !$0.projectSummary }.map(\.id))
         do {
             let projects = try await api.projectTasks(s)
             guard session?.id == s.id,revision == resourceRevision,!Task.isCancelled else { return }
@@ -515,6 +517,9 @@ struct QueuedDraft: Identifiable {
             }
         }
         taskIndexComplete = complete
+        if complete {
+            clearTaskSelection(previousIDs.subtracting(records.map(\.id)))
+        }
         do {
             let list = try await api.controllerJSON(s,["task-rooms","archived"])
             guard session?.id == s.id,revision == resourceRevision else { return }
@@ -766,14 +771,29 @@ extension Workspace {
         for i in queued.indices { queues[id]?[i].failed = true }
     }
 
+    private func clearTaskSelection(_ removed:Set<String>) {
+        guard !removed.isEmpty else { return }
+        if let item = preview?.task,removed.contains(item.id) { preview = nil }
+        if let id = work.task,removed.contains(id) { work.task = nil }
+        if removed.contains(work.outputs.task) { work.outputs = FileLocation() }
+        history.removeAll { removed.contains($0.work.outputs.task) || removed.contains($0.work.task ?? "") }
+    }
+
     private func clearRoom(_ id:String) {
+        history.removeAll { $0.section != .work && $0.room == id }
         if inboxJump?.room == id { inboxJump = nil }
         matrix.rooms[id] = nil; matrix.invites[id] = nil
         feeds[id] = nil; gaps[id] = nil
         drafts[id] = nil; uploads[id] = nil; hydrated.remove(id)
         queues[id] = nil; stopping[id] = nil; failed[id] = nil
         receipts[id] = nil; markers[id] = nil; reading[id] = nil; inviters[id] = nil
-        questionDrafts = questionDrafts.filter { !$0.key.hasPrefix("question/" + id + "/") }
+        func belongsToRoom(_ key:String) -> Bool {
+            key.hasPrefix("question/" + id + "/") || key.hasPrefix("approval/" + id + "/")
+        }
+        questionDrafts = questionDrafts.filter { !belongsToRoom($0.key) }
+        attempts = attempts.filter { !belongsToRoom($0.key) }
+        submitting = submitting.filter { !belongsToRoom($0) }
+        submitted = submitted.filter { !belongsToRoom($0) }
         selections = selections.filter { $0.value != id }
     }
 
@@ -811,9 +831,7 @@ extension Workspace {
             resourceRevision += 1
             let removed = Set(RoomOperation.affected(id,records:records).map(\.id))
             tasks.removeAll { removed.contains(WorkItemRecord($0).id) }
-            if let item = preview?.task,removed.contains(item.id) { preview = nil }
-            if removed.contains(work.outputs.task) { work.outputs = FileLocation() }
-            history.removeAll { $0.room == id || removed.contains($0.work.outputs.task) }
+            clearTaskSelection(removed)
             archived.removeAll { $0.text("room_id") == id }
             clearRoom(id)
             let missed = response["failed_to_kick_users"]?.strings.count ?? 0

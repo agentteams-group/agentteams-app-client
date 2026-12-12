@@ -119,7 +119,7 @@ extension Workspace {
             }
             _ = try await api.send(s,room:decision.roomID,body:"\(prefix) \(body)",transactionID:transaction,
                                    mention:target,extra:content)
-            guard session?.id == sessionID else { return }
+            guard session?.id == sessionID,matrix.rooms[decision.roomID] != nil else { return }
             submitted.insert(key)
             attempts[key] = nil
             questionDrafts[key] = nil

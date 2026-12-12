@@ -3,6 +3,14 @@ import ATCore
 
 @main struct Checks {
     static func main() async throws {
+        if CommandLine.arguments.contains("--isolated-lifecycle") {
+            do { try await checkIsolatedLifecycle() }
+            catch {
+                print("FAIL · isolated lifecycle · \(error.localizedDescription)")
+                exit(1)
+            }
+            return
+        }
         let events = #"""
         [
           {"event_id":"$a","type":"m.room.message","sender":"@bot:s","origin_server_ts":1,"content":{"body":"首段","org.agentteams.streaming":true}},
