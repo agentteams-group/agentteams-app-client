@@ -182,7 +182,7 @@ import java.util.UUID
             seekError = "尚未找到，继续查找更早消息"
         } else {
             pagesLeft--
-            try { model.older(destination.id) }
+            try { model.older(destination.id, limit = 100) }
             catch (e: Exception) {
                 if (e is CancellationException) throw e
                 seekError = e.localizedMessage

@@ -180,6 +180,12 @@ class ApiTest {
         val url = server.takeRequest().requestUrl!!
         assertNull(url.queryParameter("from"))
         assertEquals("b", url.queryParameter("dir"))
+        assertEquals("50", url.queryParameter("limit"))
+        enqueue("""{"chunk":[]}""")
+        api.messages(session(), "!room:s", result.end, limit = 100)
+        val next = server.takeRequest().requestUrl!!
+        assertEquals("100", next.queryParameter("limit"))
+        assertEquals("cursor", next.queryParameter("from"))
     }
 
     @After fun close() { server.shutdown() }

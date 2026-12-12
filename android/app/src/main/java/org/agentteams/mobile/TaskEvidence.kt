@@ -1,6 +1,7 @@
 package org.agentteams.mobile
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -25,6 +26,59 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.*
 import org.agentteams.mobile.core.*
 import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+@Composable internal fun TaskTimeline(task: BoardTask, meta: TaskMetadata?, children: List<BoardTask>, model: AppViewModel) {
+    var nodes by remember(task.id) { mutableStateOf(emptyMap<BoardTask, TaskMetadata>()) }
+    var refresh by remember { mutableIntStateOf(0) }
+    var loading by remember { mutableStateOf(true) }
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(children, refresh) {
+        loading = true
+        failed = false
+        val loaded = mutableMapOf<BoardTask, TaskMetadata>()
+        for (child in children) {
+            if (child.stage == TaskStage.PENDING && child.executionRoomId == null && child.created.isEmpty()) continue
+            try { loaded[child] = model.taskMeta(child) }
+            catch (e: Exception) {
+                if (e is CancellationException) throw e
+                if ((e as? ApiException)?.status != 404) {
+                    failed = true
+                    nodes[child]?.let { loaded[child] = it }
+                }
+            }
+        }
+        nodes = loaded
+        loading = false
+    }
+    val events = remember(task, meta, nodes) { taskEvents(task, meta, nodes) }
+    val clock = remember { DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").withZone(ZoneId.systemDefault()) }
+    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (failed) {
+        ErrorBanner("部分节点事件未能读取")
+        Action("重试", !loading) { refresh++ }
+    }
+    if (events.isEmpty() && !loading && !failed) Text("暂无已记录的事件")
+    else if (events.isNotEmpty()) SectionTitle("事件时间线 · ${events.size}")
+    events.forEach { event ->
+        val node = event.task
+        val open = node.id != task.id
+        Column(Modifier.fillMaxWidth().then(if (open) Modifier.clickable(onClickLabel = "打开子任务") { model.openTask(node.id) }
+            else Modifier).heightIn(min = 48.dp).padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row {
+                Text("● ", color = event.stage.color())
+                Text(event.label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+                Text(clock.format(event.time), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            val actor = event.actor?.removePrefix("@")?.substringBefore(':')
+            Text(listOfNotNull(if (open) node.title else "当前任务", actor).joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            event.note?.takeIf { it.isNotBlank() }?.let { Text(it) }
+        }
+        HorizontalDivider()
+    }
+}
 
 @Composable internal fun TaskGraph(rows: List<List<BoardTask>>, current: String, open: (String) -> Unit) {
     var zoom by rememberSaveable { mutableFloatStateOf(1f) }

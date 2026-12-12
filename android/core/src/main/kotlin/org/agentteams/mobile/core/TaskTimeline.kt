@@ -1,0 +1,80 @@
+package org.agentteams.mobile.core
+
+import java.time.Instant
+import java.util.Locale
+
+fun boardRows(tasks: List<BoardTask>, archived: Set<String>, search: String): Map<BoardTask, List<BoardTask>> {
+    fun BoardTask.key(id: String?) = Triple(teamId, projectId, id)
+    val children = tasks.groupBy { it.key(it.parentTaskId) }
+    val visible = tasks.filter { task ->
+        task.executionRoomId !in archived && children[task.key(task.taskId)]?.all { it.executionRoomId in archived } != true
+    }
+    val ids = visible.mapTo(mutableSetOf()) { it.key(it.taskId) }
+    val query = search.trim()
+    return visible.filter { it.key(it.parentTaskId) !in ids }.associateWith { root ->
+        val descendants = mutableListOf<BoardTask>()
+        val visited = mutableSetOf(root.id)
+        fun visit(parent: BoardTask) {
+            for (child in children[parent.key(parent.taskId)].orEmpty()) {
+                if (child.key(child.taskId) !in ids || !visited.add(child.id)) continue
+                descendants += child
+                visit(child)
+            }
+        }
+        visit(root)
+        descendants
+    }.filter { (root, nodes) ->
+        query.isEmpty() || (nodes + root).any { t ->
+            listOf(t.title, t.taskId, t.runId, t.assignee, t.projectId, t.teamId, t.projectTitle).any { it.contains(query, true) }
+        }
+    }
+}
+
+private fun instant(value: String?) = value?.let { runCatching { Instant.parse(it) }.getOrNull() }
+
+val TaskMetadata.elapsed: String? get() {
+    val start = instant(created_at) ?: return null
+    val end = instant(completed_at) ?: return null
+    if (end < start) return null
+    val seconds = end.epochSecond - start.epochSecond
+    return String.format(Locale.ROOT, "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
+}
+
+data class TaskEvent(val task: BoardTask, val time: Instant, val order: Int, val label: String,
+    val stage: TaskStage, val actor: String? = null, val note: String? = null)
+
+private fun TaskMetadata.Transition.label(): String = when {
+    action == "create_task" || action == "task_created" -> "任务创建"
+    action == "report_progress" -> "汇报进度"
+    action == "request_attention" -> "请求协助"
+    action?.startsWith("amend:") == true && from == to -> "补充任务"
+    to == "prepared" -> "准备执行"
+    to == "submitted" -> "提交结果"
+    to == "revision" -> "要求返工"
+    to == "completed" && action == "review_task" -> "验收通过"
+    TaskStage.from(to.orEmpty()) == TaskStage.ACTIVE -> if (from == to) "更新执行状态" else "开始执行"
+    else -> TaskStage.from(to.orEmpty()).takeUnless { it == TaskStage.UNKNOWN }?.label ?: "任务更新"
+}
+
+fun taskEvents(task: BoardTask, meta: TaskMetadata?, nodes: Map<BoardTask, TaskMetadata>): List<TaskEvent> {
+    val events = mutableListOf<TaskEvent>()
+    fun collect(source: BoardTask, detail: TaskMetadata?) {
+        var creationRecorded = false
+        var completionRecorded = false
+        detail?.history.orEmpty().forEachIndexed { index, entry ->
+            val time = instant(entry.ts) ?: return@forEachIndexed
+            if (entry.action == "create_task" || entry.action == "task_created") creationRecorded = true
+            if (entry.to == "completed") completionRecorded = true
+            val note = entry.note ?: entry.action?.takeIf { it.startsWith("amend:") }?.removePrefix("amend:")?.trim()
+            events += TaskEvent(source, time, entry.seq ?: index + 1, entry.label(), TaskStage.from(entry.to.orEmpty()), entry.actor, note)
+        }
+        val created = instant(detail?.created_at) ?: instant(source.created)
+        if (created != null && !creationRecorded) events += TaskEvent(source, created, 0, "任务创建", TaskStage.PENDING)
+        val completed = instant(detail?.completed_at)
+        if (completed != null && !completionRecorded) events += TaskEvent(source, completed, Int.MAX_VALUE, "已完成", TaskStage.COMPLETED)
+    }
+    collect(task, meta)
+    nodes.forEach { (node, data) -> collect(node, data) }
+    return events.sortedWith(compareByDescending<TaskEvent> { it.time }.thenBy { it.task != task }
+        .thenBy { it.task.id }.thenByDescending { it.order })
+}

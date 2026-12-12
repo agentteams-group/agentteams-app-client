@@ -468,10 +468,10 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
             if (event != null) updateFor(s) { it.copy(matrix = it.matrix.updateRoom(id) { room -> room.withRoot(event) }) }
         }
     }
-    suspend fun older(id: String) {
+    suspend fun older(id: String, limit: Int = 50) {
         val s = mutable.value.session ?: return
         val from = mutable.value.matrix.rooms[id]?.previousBatch ?: return
-        val page = api.messages(s, id, from)
+        val page = api.messages(s, id, from, limit)
         updateFor(s) { state -> state.copy(matrix = state.matrix.updateRoom(id) {
             it.withHistory(from, page)
         }) }

@@ -28,12 +28,8 @@ import org.agentteams.mobile.core.*
     var sort by rememberSaveable { mutableStateOf(false) }
     var collapsed by rememberSaveable { mutableStateOf(emptyList<String>()) }
     val archived = state.archivedRooms.map { it.room_id }.toSet()
-    val childrenByParent = state.tasks.filter { it.parentTaskId != null }.groupBy { "${it.projectGroup}/${it.parentTaskId}" }
-    val tasks = state.tasks.filter { task ->
-        if (task.executionRoomId in archived || childrenByParent[task.id]?.all { it.executionRoomId in archived } == true) return@filter false
-        listOf(task.title, task.taskId, task.runId, task.assignee, task.teamId, task.projectId, task.projectTitle).any { it.contains(query.trim(), true) }
-    }
-    val sorted = sortedTasks(tasks, state, sort)
+    val rows = remember(state.tasks, archived, query) { boardRows(state.tasks, archived, query) }
+    val sorted = sortedTasks(rows.keys.toList(), state, sort)
     val groups = if (mode == 0) sorted.sortedBy { it.stage.ordinal }.groupBy { it.stage.label }
         else sorted.groupBy { it.projectGroup }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
@@ -62,9 +58,13 @@ import org.agentteams.mobile.core.*
                     }
                 }
                 if (key !in collapsed) items(items, key = { it.id }) { task ->
-                    val children = childrenByParent[task.id].orEmpty()
+                    val children = rows[task].orEmpty()
                     val progress = if (children.isEmpty()) "" else " · ${children.count { it.stage == TaskStage.COMPLETED }}/${children.size}"
-                    SummaryRow(task.title, task.assignee + progress, task.stage.label) { model.openTask(task.id) }
+                    val owner = task.assignee.removePrefix("@").substringBefore(':')
+                    val identifier = task.runId.ifBlank { task.taskId }
+                    SummaryRow(task.title, "$owner$progress · $identifier", task.stage.label, account = state.avatarKey(task.assignee)) {
+                        model.openTask(task.id)
+                    }
                 }
             }
         }
@@ -176,6 +176,17 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
     Text(task.stage.label, color = task.stage.color(), style = MaterialTheme.typography.bodySmall)
     Text(task.title, style = MaterialTheme.typography.titleLarge)
     Text("${task.projectLabel} · ${task.assignee.substringBefore(':').removePrefix("@")}", style = MaterialTheme.typography.bodySmall)
+    val result = when (val code = meta?.result_status) {
+        "SUCCESS" -> "成功"
+        "SUCCESS_WITH_NOTES" -> "成功，附说明"
+        "REVISION_NEEDED" -> "需修订"
+        "BLOCKED" -> "阻塞"
+        "INTERRUPTED" -> "已中断"
+        "FAILED", "FAILURE" -> "失败"
+        else -> code
+    }
+    val details = listOfNotNull(result, meta?.elapsed?.let { "耗时 $it" })
+    if (details.isNotEmpty()) Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
     if (children.isNotEmpty()) {
         val done = children.count { it.stage == TaskStage.COMPLETED }
         Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(10.dp)).padding(12.dp)) {
@@ -205,7 +216,7 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
                 }
             }
             task.sourceRoomId?.takeIf { it != collaboration && it in state.matrix.rooms }?.let { room ->
-                Action("查看来源会话") { model.openRoom(room) }
+                Action("查看来源会话") { model.openRoom(room, eventId = meta?.originEvent(room)) }
             }
             (meta?.spec ?: task.summary)?.takeIf(String::isNotBlank)?.let { SectionTitle("任务说明"); MarkdownText(it) }
             (meta?.result_summary ?: meta?.summary)?.takeIf(String::isNotBlank)?.let { SectionTitle("执行结果"); MarkdownText(it) }
@@ -244,14 +255,9 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
             } else TaskFileRows(if (section == 1) listOf(node) else graph.flatten(), model)
         }
         2 -> {
-            val history = meta?.history.orEmpty().sortedBy { it.ts }
-            if (history.isEmpty()) Text("暂无事件")
-            history.forEach { entry ->
-                Text(listOfNotNull(entry.ts, entry.actor, entry.action, entry.to, entry.note).joinToString(" · "))
-                HorizontalDivider()
-            }
             Action(if (showTrace) "收起 Trace" else "查看 Trace") { showTrace = !showTrace }
             if (showTrace) TaskTracePanel(task, model)
+            TaskTimeline(task, meta, children, model)
         }
     }
     cancellation?.let { Text(it, style = MaterialTheme.typography.bodySmall) }

@@ -52,8 +52,13 @@ import java.security.MessageDigest
 @Serializable data class TaskMetadata(
     val status: String? = null, val spec: String? = null, val summary: String? = null,
     val result_summary: String? = null, val history: List<Transition> = emptyList(), val room_id: String? = null,
+    val created_at: String? = null, val completed_at: String? = null, val result_status: String? = null,
+    val task_origin: JsonObject? = null,
 ) {
-    @Serializable data class Transition(val ts: String? = null, val actor: String? = null, val action: String? = null, val to: String? = null, val note: String? = null)
+    @Serializable data class Transition(val ts: String? = null, val actor: String? = null, val action: String? = null,
+        val to: String? = null, val note: String? = null, val from: String? = null, val seq: Int? = null)
+    fun originEvent(room: String) = task_origin?.takeIf { matrixRoomId(it.text("room_id")) == room }
+        ?.text("event_id")?.takeIf(String::isNotBlank)
     val executionRoomId: String? get() = matrixRoomId(room_id)
 }
 

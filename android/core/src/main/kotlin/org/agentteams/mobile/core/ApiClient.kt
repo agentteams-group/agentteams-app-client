@@ -192,10 +192,10 @@ class ApiClient {
     suspend fun roomEvent(s: AccountSession, room: String, event: String): MatrixEvent? =
         json.decodeFromString<MatrixEvent>(matrix(s, listOf("rooms", room, "event", event)))
             .takeIf { it.event_id == event && it.room_id == room }
-    suspend fun messages(s: AccountSession, room: String, from: String?): MessagePage =
+    suspend fun messages(s: AccountSession, room: String, from: String?, limit: Int = 50): MessagePage =
         json.decodeFromString(matrix(s, listOf("rooms", room, "messages"), query = buildMap {
             put("dir", "b")
-            put("limit", "50")
+            put("limit", limit.toString())
             if (from != null) put("from", from)
         }))
     suspend fun join(s: AccountSession, room: String) { matrix(s, listOf("join", room), "POST", body = buildJsonObject {}) }
