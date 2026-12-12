@@ -94,7 +94,7 @@ struct TaskDetailView: View {
     @State private var diagramSize: CGSize = .zero
     @State private var viewport: CGFloat = 0
     @State private var refresh = 0
-    @State private var trace: JSONValue?
+    @State private var trace: TaskTraceReport?
     @State private var traceError: String?
     @State private var tracing = false
     @State private var loading = true
@@ -280,16 +280,7 @@ struct TaskDetailView: View {
             Task { await loadTrace() }
         }.buttonStyle(ActionStyle(primary: false)).disabled(tracing)
         if let traceError { ErrorBanner(text: traceError) }
-        if let trace {
-            if case .array(let entries) = trace.object?["traces"], !entries.isEmpty {
-                ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
-                    DisclosureGroup(entry.object?["trace"]?.object?["name"]?.string ?? "Trace") {
-                        Text(entry.display).font(.meta.monospaced()).textSelection(.enabled)
-                    }
-                }
-            } else { Text("暂无 Trace") }
-            ForEach(trace.object?["gaps"]?.strings ?? [], id: \.self) { Text($0) }
-        }
+        if let trace { TaskTracePanel(report:trace) }
         Divider()
         if !loading {
             TaskEventList(store:store,task:task,root:meta,nodes:nodes,selected:$selected)
@@ -298,11 +289,17 @@ struct TaskDetailView: View {
 
     private func loadTrace() async {
         guard let s = store.session else { return }
-        tracing = true; traceError = nil
+        tracing = true; traceError = nil; trace = nil
         defer { tracing = false }
-        do { trace = try await store.api.detail(JSONValue.self, s, task: task, part: "traces") }
-        catch APIError.http(503, let detail) { traceError = "Trace 暂不可用（503）· " + detail }
-        catch { traceError = error.localizedDescription }
+        do {
+            let data = try await store.api.detail(JSONValue.self, s, task: task, part: "traces")
+            guard s.id == store.session?.id else { return }
+            trace = try TaskTraceReport(data,taskID:task.taskID,teamID:task.teamID)
+        } catch APIError.http(503, let detail) {
+            traceError = detail == "configure observability using the Controller API"
+                ? "Trace 暂不可用（503）· 请管理员在 Controller 配置可观测性。"
+                : "Trace 暂不可用（503）· " + detail
+        } catch { traceError = connectionMessage(error) }
     }
 
     private func load() async {

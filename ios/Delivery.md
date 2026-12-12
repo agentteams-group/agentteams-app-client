@@ -40,7 +40,7 @@
 |F34|项目视图|项目排序及恢复|已实现项目选择、反转顺序和筛选恢复，跨团队待验|
 |F35|任务概要|基础详情缺依赖、进度、交付|真实详情已读，返工、失败场景待验|
 |F36|依赖拓扑|拓扑|实测五节点连线、放大、适配、选中、上游跳转和双文件。宽图与双指缩放待验|
-|F37|事件和 Trace|事件与 Trace|主任务与五节点合并 29 条已核对，Trace 503 阻塞|
+|F37|事件和 Trace|事件与 Trace|主任务与五节点合并 29 条已核对。Trace 步骤及详情已接，实测 503 重试，成功响应阻塞|
 |F38|跨入口跳转|双向跳转|看板到节点、文件及来源原消息高亮通过，回到最新通过|
 |F39|全局产物|全局产物|任务归属及 HTML 格式筛选通过，按任务时间与名称排序、项目筛选已接，文件独立时间缺失|
 |F40|我的文件导航|文件目录|已实测个人列表、团队树、网格、跨团队返回、搜索与 PNG 预览|
@@ -219,3 +219,10 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - 话题内引用文件发送文字，核对话题根指向图片、回复指向文件。长按编辑后原位更新，引用仍在，撤回该文字后原附件仍可读取。回归修复本人在话题内发送及编辑后错误出现的“新消息”提示。未覆盖其他账号新消息。
 - 对照手机稿，头像与本人消息靠右，草稿缩略图、类型、大小和移除同排。截图在 ios/build/current/ 下，见 f30-image-draft.png、f30-image-preview.png、f30-thread-draft.png、f30-text-preview.png、f30-thread-edited.png、f30-thread-retracted.png。f30-avatars.png 来自交付包重新安装后。
 - Xcode 26.3、Swift 6.2.4、Simulator SDK 26.2。常规测试 98 项通过，另 6 项按开关跳过。测试覆盖读取期间切换草稿、上传期间改配文、413 后原目标重试、上传结果复用和无效媒体地址。两份小文件上传很快，未观测慢网进度变化。未用助手实际运行验证排队或媒体补充。
+
+### F37 任务内 Trace
+
+- 参考 AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_tracing.go 第 32–65、311–359、465–531 行，Dashboard 89eda67 的 src/app/api/agentteams/traces/tasks/[taskId]/route.ts、src/lib/task-tracing.ts、src/components/dashboard/sections/task-trace-panel.tsx。沿用现有 ATCore 的 detail 和 GET /api/v1/tasks/{id}/traces?team=，只改 iOS 展示，无公共协议修改。响应按任务和团队检查归属，步骤按 Trace 内 ID 去重、按开始时间排列。显示 Agent、房间关联、状态、耗时、失败说明、输入输出、原始数据及采集缺口。
+- 本机真实任务 #1854 的 Controller 请求及 iPhone 17 Pro 模拟器均返回 HTTP 503，服务端要求通过 Controller 配置可观测性。未改部署。重试后说明和 29 条事件仍在，见 ios/build/current/f37-trace-retry.png。本机未验证真实成功结果及生产长度的返回耗时。
+- 模拟数据仅用于界面预览。f37-preview-only.png 和 f37-preview-expanded.png 检查了两层展开、失败、未结束、400 ms 及 8 行折叠到 18 行全文。预览入口已移除，未计入服务验收。
+- Xcode 26.3、Swift 6.2.4、Simulator SDK 26.2，scripts/check.sh 通过，102 项常规测试通过，另 6 项按需启用。覆盖跨任务、跨团队和跨 Trace 响应、嵌套取消状态、缺口及服务错误。模拟器包已重新构建、解压验签、安装和启动，助手页见 ios-avatars-live.png。包 SHA-256 为 a33093749b924d56f7a8c04948ffd95dd9184d421851e40bffc9e3f0d0cc7620。

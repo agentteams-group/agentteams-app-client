@@ -202,7 +202,7 @@ private struct ToolView: View {
     }
 }
 
-private struct ToolValue: View {
+struct ToolValue: View {
     let text: String
     var code = true
     @State private var all = false

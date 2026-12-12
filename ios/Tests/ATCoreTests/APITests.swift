@@ -49,6 +49,23 @@ struct APITests {
         #expect(uri == "mxc://host/a")
     }
 
+    @Test func traceRespectsControllerPrefixTeamAndServiceFailure() async throws {
+        let task = BoardTask(id:"blue//main",taskID:"main",projectID:"",teamID:"blue",title:"Test",
+                             projectTitle:"",status:"completed",assignee:"",roomID:nil,summary:nil)
+        let api = client { request in
+            #expect(request.url?.path == "/prefix/api/v1/tasks/main/traces")
+            #expect(request.url?.query == "team=blue")
+            #expect(request.httpMethod == "GET")
+            return (503,#"{"message":"configure observability using the Controller API"}"#)
+        }
+        do {
+            _ = try await api.detail(JSONValue.self,session(),task:task,part:"traces")
+            Issue.record("Failed Trace query was treated as an empty result")
+        } catch APIError.http(503,let detail) {
+            #expect(detail == "configure observability using the Controller API")
+        }
+    }
+
     @Test func threadReceiptAndPrivateReadMarkerUseSeparateTargets() async throws {
         var calls = 0
         let api = client { request in
