@@ -7,6 +7,9 @@ struct Timeline: View {
     let row: Conversation
     @State private var search = ""
     @State private var searching = false
+    @State private var matches: [MatrixEvent] = []
+    @State private var hint = ""
+    @State private var anchor: String?
     @State private var members = false
     @State private var bottom = true
     @State private var newContent = false
@@ -34,12 +37,13 @@ struct Timeline: View {
                 }
                 Spacer()
                 Button { searching.toggle(); search = "" } label: { Image(systemName:"magnifyingglass") }
-                    .keyboardShortcut("f").help("搜索已加载的消息")
+                    .keyboardShortcut("f").help("搜索当前房间")
                 Button { members.toggle() } label: { Image(systemName:"ellipsis.circle") }
                     .help("会话详情").popover(isPresented:$members) { context }
             }.buttonStyle(.plain).padding(.horizontal,20).frame(height:62)
             if searching {
-                TextField("搜索已加载的消息",text:$search).textFieldStyle(.roundedBorder).padding(.horizontal).padding(.bottom,8)
+                TextField("搜索当前房间",text:$search).textFieldStyle(.roundedBorder).padding(.horizontal).padding(.bottom,8)
+                    .task(id:search) { await findMessages() }
             }
             if draft.thread != nil {
                 HStack {
@@ -53,6 +57,9 @@ struct Timeline: View {
                 ContentUnavailableView("加密房间",systemImage:"lock",description:Text("当前版本无法读取或发送加密消息。"))
             } else {
                 ScrollViewReader { proxy in
+                    if searching && !search.isEmpty {
+                        searchResults(proxy)
+                    }
                     ScrollView {
                         LazyVStack(alignment:.leading,spacing:15) {
                             if room.previousBatch != nil {
@@ -71,6 +78,7 @@ struct Timeline: View {
                             }
                             ForEach(visible) { item in
                                 bubble(item,all:messages,proxy:proxy)
+                                    .background(anchor == item.id ? Color.lime.opacity(0.14) : .clear,in:RoundedRectangle(cornerRadius:9))
                                     .id(item.id)
                             }
                             Color.clear.frame(height:1).id("end")
@@ -92,7 +100,9 @@ struct Timeline: View {
                     }
                 }
                 Divider()
-                Composer(store:store,room:room)
+                if store.archived.contains(where:{ $0.text("room_id") == room.id }) {
+                    Text("已归档 · 恢复后可继续协作").foregroundStyle(.secondary).padding(12)
+                } else { Composer(store:store,room:room) }
             }
         }
         .task(id:room.id) { await store.loadState(room.id) }
@@ -109,6 +119,56 @@ struct Timeline: View {
                     _ = try await store.api.matrixJSON(s,["rooms",room.id,"redact",item.id,UUID().uuidString],method:"PUT",body:[:])
                 }}
             }
+        }
+    }
+
+    func findMessages() async {
+        matches = []; hint = ""
+        guard !search.isEmpty,let s = store.session,!room.encrypted else { return }
+        do {
+            try await Task.sleep(for:.milliseconds(350))
+            let result = try await store.api.search(s,room:room.id,term:search)
+            guard !Task.isCancelled,s.id == store.session?.id else { return }
+            matches = result
+            hint = "服务端最近 \(result.count) 条 · 下方为已加载消息"
+        } catch {
+            if !Task.isCancelled { hint = "服务端检索不可用，仅搜索已加载消息" }
+        }
+    }
+
+    func searchResults(_ proxy: ScrollViewProxy) -> some View {
+        VStack(alignment:.leading,spacing:4) {
+            Text(hint).font(.caption).foregroundStyle(.secondary)
+            if !matches.isEmpty {
+                ScrollView {
+                    ForEach(matches,id:\.event_id) { event in
+                        Button {
+                            if let id = event.replacementID ?? event.event_id { jump(id,proxy:proxy) }
+                        } label: {
+                            HStack {
+                                Text(event.content.text("body")).lineLimit(1)
+                                Spacer()
+                                Text(Date(timeIntervalSince1970:event.timestamp/1000),style:.date).foregroundStyle(.secondary)
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }
+                }.frame(maxHeight:110)
+            }
+        }.padding(10)
+    }
+
+    func jump(_ id: String,proxy: ScrollViewProxy) {
+        Task {
+            guard await store.locate(room.id,event:id) else {
+                if store.error == nil { store.error = "原消息已撤回或暂时不可用。" }
+                return
+            }
+            guard store.selected == room.id else { return }
+            search = ""; searching = false
+            store.drafts[room.id]?.thread = nil
+            anchor = id
+            await Task.yield()
+            proxy.scrollTo(id,anchor:.center)
         }
     }
 
@@ -160,7 +220,7 @@ struct Timeline: View {
                 }.font(.system(size:13))
                 if let ref = item.reply {
                     Button("↪ " + (all.first { $0.id == ref }?.body ?? "原消息暂不可用")) {
-                        proxy.scrollTo(ref,anchor:.center)
+                        jump(ref,proxy:proxy)
                     }.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 if let media = item.media {
@@ -179,6 +239,7 @@ struct Timeline: View {
             else { Spacer(minLength:0) }
         }.contextMenu {
             Button("复制") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(item.body,forType:.string) }
+            if searching { Button("定位原消息") { jump(item.id,proxy:proxy) } }
             Button("引用回复") { changeDraft { $0.edit = nil; $0.quote = item } }
             Button("查看话题") { changeDraft { $0.thread = item.content.thread ?? item.id } }
             if mine {
@@ -304,6 +365,10 @@ struct Composer: View {
                     .buttonStyle(Primary()).disabled(!canSend)
             }.padding(8).background(Color.canvas,in:RoundedRectangle(cornerRadius:12))
         }.padding(.horizontal,20).padding(.vertical,12)
+        .dropDestination(for:URL.self) { urls,_ in
+            guard !busy,draft.edit == nil,draft.file == nil,urls.count == 1,let url = urls.first,url.isFileURL else { return false }
+            return attachLocal(url)
+        }
         .onDisappear { voice.cancel() }
         .sheet(isPresented:$selecting) {
             VStack {
@@ -350,7 +415,13 @@ struct Composer: View {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = false
         guard panel.runModal() == .OK,let url = panel.url else { return }
-        do { attach(Attachment(name:url.lastPathComponent,bytes:try Data(contentsOf:url,options:.mappedIfSafe))) }
-        catch { store.error = error.localizedDescription }
+        _ = attachLocal(url)
+    }
+    func attachLocal(_ url: URL) -> Bool {
+        do {
+            guard try url.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile == true else { return false }
+            attach(Attachment(name:url.lastPathComponent,bytes:try Data(contentsOf:url,options:.mappedIfSafe)))
+            return true
+        } catch { store.error = error.localizedDescription; return false }
     }
 }

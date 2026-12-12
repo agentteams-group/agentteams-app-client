@@ -37,7 +37,7 @@ struct QueuedDraft: Identifiable {
 }
 
 @MainActor @Observable final class Workspace {
-    let api = APIClient()
+    let api: APIClient
     private let vault = SessionVault()
     var signed: LoginSession?
     var session: AccountSession? { signed?.account }
@@ -85,7 +85,8 @@ struct QueuedDraft: Identifiable {
     var error: String?
     var loading = false
     var search = ""
-    init(restore:Bool = true) {
+    init(restore:Bool = true,api:APIClient = APIClient()) {
+        self.api = api
         temporary = !restore
         guard restore else { return }
         do { signed = try vault.load() }
@@ -304,6 +305,16 @@ struct QueuedDraft: Identifiable {
         } catch { /* Preserve unread state until a successful receipt. */ }
     }
 
+    func locate(_ id: String,event: String) async -> Bool {
+        if matrix.rooms[id]?.messages.contains(where:{ $0.id == event }) == true { return true }
+        await perform { s in
+            let page = try await api.context(s,room:id,event:event)
+            guard s.id == session?.id else { return }
+            matrix.rooms[id]?.ingest(page)
+        }
+        return matrix.rooms[id]?.messages.contains(where:{ $0.id == event }) == true
+    }
+
     func enqueue(_ id: String,run: Execution) {
         guard let draft = drafts[id],draft.edit == nil else { return }
         queues[id,default:[]].append(QueuedDraft(draft:draft,run:run))
@@ -319,6 +330,7 @@ struct QueuedDraft: Identifiable {
     }
 
     func send(_ id: String, run: Execution? = nil, stop: Bool = false,queued: QueuedDraft? = nil) async {
+        guard !archived.contains(where:{ $0.text("room_id") == id }) else { error = "房间已归档，恢复后可继续协作。"; return }
         guard let room = matrix.rooms[id], !room.encrypted, let s = session, sending.insert(id).inserted else { return }
         defer { sending.remove(id) }
         let draft = queued?.draft ?? drafts[id] ?? Draft()

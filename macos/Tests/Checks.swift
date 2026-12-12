@@ -63,6 +63,7 @@ import ATCore
         precondition(Portrait.member("@bot:elsewhere",in:room,agents:[agent],user:"@me:s",account:"me").kind == nil)
         print("PASS · streaming edits, sender validation, receipts, controls, thread and prefix")
         let env = ProcessInfo.processInfo.environment
+        try await checkWorkspace()
         let task = WorkItemRecord(["task_id":.string("a"),"team_id":.string("x"),"status":.string("submitted")])
         let other = WorkItemRecord(["task_id":.string("a"),"team_id":.string("y")])
         precondition(task.stage == "待验收" && task.id != other.id && !task.related(other))
@@ -127,6 +128,12 @@ import ATCore
             }
             print("PASS · local sign-in and sync: \(state.rooms.count) rooms, \(teams.count) teams, \(tasks.count) tasks, \(assistants.count) managers")
             precondition(state.nextBatch != nil)
+            if let id = state.rooms.keys.first {
+                do {
+                    let results = try await api.search(s,room:id,term:"任务")
+                    print("PASS · room-scoped search: \(results.count) matches")
+                } catch APIError.http(404,_) { print("UNAVAILABLE · server search") }
+            }
             if env["AT_TEST_SELF_ROOM"] == "1" {
                 try await checkSelfRoom(api, s)
             }

@@ -177,6 +177,33 @@ struct Attachment {
 }
 
 extension APIClient {
+    func search(_ s: AccountSession,room: String,term: String) async throws -> [MatrixEvent] {
+        let query: Object = ["search_term":.string(term),"order_by":.string("recent"),
+                             "keys":.array([.string("content.body")]),
+                             "filter":.object(["rooms":.array([.string(room)]),"limit":.number(50)])]
+        let result = try await matrixJSON(s,["search"],method:"POST",body:[
+            "search_categories":.object(["room_events":.object(query)])
+        ])
+        guard let matches = result["search_categories"]?.object?["room_events"]?.object else { throw APIError.invalidResponse }
+        return try matches.rows("results").compactMap { match in
+            guard let event = match["result"]?.object,event.text("room_id") == room,
+                  event.text("type") == "m.room.message",!event.text("event_id").isEmpty else { return nil }
+            return try JSONDecoder().decode(MatrixEvent.self,from:JSONEncoder().encode(event))
+        }
+    }
+
+    func context(_ s: AccountSession,room: String,event: String) async throws -> [MatrixEvent] {
+        struct Page: Decodable {
+            let event: MatrixEvent
+            let events_before: [MatrixEvent]?
+            let events_after: [MatrixEvent]?
+        }
+        let page = try await request(Page.self,server:s.matrix,path:["_matrix","client","v3","rooms",room,"context",event],
+                                     token:s.accessToken,query:["limit":"20"])
+        guard page.event.event_id == event else { throw APIError.invalidResponse }
+        return ([page.event] + (page.events_before ?? []) + (page.events_after ?? []))
+            .filter { ["m.room.message","m.room.redaction"].contains($0.type) }
+    }
     func macSync(_ s: AccountSession,since: String?) async throws -> MacSync {
         var query = ["timeout":since == nil ? "0" : "30000",
                      "filter":#"{"room":{"timeline":{"limit":50},"state":{"lazy_load_members":true},"ephemeral":{"types":["m.receipt"]}},"presence":{"types":[]}}"#]

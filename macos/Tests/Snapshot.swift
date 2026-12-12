@@ -19,12 +19,17 @@ import ATCore
         store.matrix.apply(try JSONDecoder().decode(SyncResponse.self,from:Data(fixture.utf8)))
         store.hydrated = ["!chat:s"]
         store.selectInitial()
-        let view = NSHostingView(rootView:RootView(store:store))
+        let view = NSHostingView(rootView:AnyView(RootView(store:store)))
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:1160,height:780),styleMask:[.borderless],backing:.buffered,defer:false)
         window.contentView = view
         window.orderBack(nil)
-        for file in ["chat.png","chat-dark.png","board.png"] {
+        for file in ["chat.png","chat-dark.png","board.png","file.png"] {
             let dark = file == "chat-dark.png"
+            if file == "file.png" {
+                let sample = WorkFile(source:.personal("林晓"),path:"知识库验收报告.md",size:1850)
+                view.rootView = AnyView(FilePreview(store:store,file:sample).frame(width:760,height:620).background(Color.surface))
+                window.setContentSize(NSSize(width:760,height:620))
+            }
             if file == "board.png" {
                 store.tasks = ["发布客户支持知识库","检查目录与链接","核对开放范围","生成验收报告"].enumerated().map { i,title in
                     ["task_id":.string("KB-10\(i)"),"title":.string(title),"team_id":.string("客户支持"),

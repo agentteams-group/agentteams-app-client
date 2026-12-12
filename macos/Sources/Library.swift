@@ -2,6 +2,7 @@ import SwiftUI
 import ATCore
 import Quartz
 import PDFKit
+import WebKit
 
 struct FileRow: View {
     let file: WorkFile
@@ -190,7 +191,7 @@ struct FilePreview: View {
     @State private var destination = ""
     @State private var saved: String?
     @State private var local: URL?
-    @State private var loading = false
+    @State private var loading = true
     var body: some View {
         VStack(alignment:.leading,spacing:14) {
             HStack {
@@ -216,8 +217,10 @@ struct FilePreview: View {
                 HStack {
                     Picker("保存到",selection:$destination) {
                         Text("个人文件").tag("")
-                        ForEach(store.teams.map { $0.text("name") },id:\.self) { Text($0) }
-                    }.frame(maxWidth:240)
+                        if store.profile?.permissionLevel == 1 {
+                            ForEach(store.teams.map { $0.text("name") },id:\.self) { Text($0) }
+                        }
+                    }.frame(maxWidth:240).disabled(saving)
                     Spacer()
                     Button("保存副本") { Task { await save(data) } }.buttonStyle(Primary()).disabled(saving)
                 }
@@ -228,7 +231,7 @@ struct FilePreview: View {
     }
     @ViewBuilder func content(_ data: Data) -> some View {
         if file.type == "pdf", let pdf = PDFDocument(data:data) {
-            PDFPane(document:pdf)
+            PDFReader(document:pdf)
         } else if ["jpg","jpeg","png","gif","webp","heic","tiff"].contains(file.type),let image = NSImage(data:data) {
             Slider(value:$zoom,in:0.1...3).frame(width:140)
             ScrollView([.vertical,.horizontal]) {
@@ -238,17 +241,17 @@ struct FilePreview: View {
             QuickPreview(url:local)
         } else if data.count <= 2_000_000, let text = String(data:data,encoding:.utf8), !text.contains("\0") {
             Toggle("源码",isOn:$source).toggleStyle(.button)
-            ScrollView {
+            if !source && ["html","htm"].contains(file.type) {
+                OfflineHTML(text:text)
+            } else { ScrollView {
                 Group {
                     if !source && ["md","markdown"].contains(file.type) {
-                        Text((try? AttributedString(markdown:text,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(text))
-                    } else if !source && ["html","htm"].contains(file.type) {
-                        Text(text.replacingOccurrences(of:"<[^>]+>",with:"",options:.regularExpression))
+                        MarkdownDocument(text:text)
                     } else if !source && file.type == "json",let json = try? JSONDecoder().decode(JSONValue.self,from:data) {
                         Text(json.formatted).font(.system(size:13,design:.monospaced))
                     } else { Text(verbatim:text).font(.system(size:13,design:.monospaced)) }
                 }.textSelection(.enabled).lineSpacing(4).frame(maxWidth:.infinity,alignment:.leading)
-            }
+            }}
         } else { ContentUnavailableView("暂不支持此格式或内容过大，请下载原文件",systemImage:"doc") }
     }
 
@@ -256,10 +259,15 @@ struct FilePreview: View {
         guard let login = store.signed else { return }
         failure = nil; loading = true
         defer { loading = false }
+        #if SNAPSHOT
+        data = Data("# 知识库验收报告\n\n检查范围包含 5 个项目。目录与链接已通过抽查，权限与发布策略等待确认。\n\n**下一步**\n\n1. 核对发布人权限\n2. 确认首批开放范围".utf8)
+        return
+        #else
         guard file.size <= 32 * 1024 * 1024 else { failure = "文件超过 32 MB 预览上限，可直接下载。"; return }
         do {
             let bytes = try await file.read(login)
             try Task.checkCancellation()
+            guard bytes.count <= 32 * 1024 * 1024 else { failure = "文件超过预览上限，可直接下载。"; return }
             if ["pptx","ppt","docx","xlsx"].contains(file.type) {
                 let folder = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
                 try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
@@ -269,6 +277,7 @@ struct FilePreview: View {
             }
             data = bytes
         } catch { failure = error.localizedDescription }
+        #endif
     }
     func download() async {
         guard let login = store.signed else { return }
@@ -306,10 +315,73 @@ struct FilePreview: View {
     }
 }
 
+private struct MarkdownDocument: View {
+    let text: String
+    var body: some View {
+        let lines = text.components(separatedBy:"\n")
+        LazyVStack(alignment:.leading,spacing:3) {
+            ForEach(lines.indices,id:\.self) { index in
+                let line = lines[index]
+                let marks = line.prefix { $0 == "#" }.count
+                let heading = (1...6).contains(marks) && line.dropFirst(marks).first == " "
+                let content = heading ? String(line.dropFirst(marks + 1)) : line
+                if line.isEmpty { Color.clear.frame(height:7) }
+                else {
+                    Text((try? AttributedString(markdown:content,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(content))
+                        .font(.system(size:heading ? max(15,22 - CGFloat(marks) * 2) : 14,weight:heading ? .medium : .regular))
+                }
+            }
+        }
+    }
+}
+
+private struct OfflineHTML: NSViewRepresentable {
+    let text: String
+    final class Delegate: NSObject, WKNavigationDelegate {
+        func webView(_ webView: WKWebView,decidePolicyFor action: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy)->Void) {
+            decisionHandler(action.request.url?.absoluteString == "about:blank" && action.navigationType == .other ? .allow : .cancel)
+        }
+    }
+    func makeCoordinator() -> Delegate { Delegate() }
+    func makeNSView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
+        let view = WKWebView(frame:.zero,configuration:config)
+        view.navigationDelegate = context.coordinator
+        let policy = #"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">"#
+        view.loadHTMLString(policy + text,baseURL:nil)
+        return view
+    }
+    func updateNSView(_ view: WKWebView,context: Context) {}
+}
+
+private struct PDFReader: View {
+    let document: PDFDocument
+    @State private var view = PDFView()
+    @State private var page = 1
+    var body: some View {
+        HStack {
+            Text("第 \(page) / \(document.pageCount) 页").monospacedDigit()
+            Button("上一页") { view.goToPreviousPage(nil) }.disabled(page <= 1)
+            Button("下一页") { view.goToNextPage(nil) }.disabled(page >= document.pageCount)
+            Spacer()
+            Button("缩小") { view.zoomOut(nil) }
+            Button("适配") { view.autoScales = true }
+            Button("放大") { view.zoomIn(nil) }
+        }
+        PDFPane(view:view,document:document)
+            .onReceive(NotificationCenter.default.publisher(for:.PDFViewPageChanged,object:view)) { _ in
+                if let current = view.currentPage,let pdf = view.document { page = pdf.index(for:current) + 1 }
+            }
+    }
+}
+
 private struct PDFPane: NSViewRepresentable {
+    let view: PDFView
     let document: PDFDocument
     func makeNSView(context: Context) -> PDFView {
-        let view = PDFView()
         view.document = document
         view.autoScales = true
         view.displayMode = .singlePageContinuous

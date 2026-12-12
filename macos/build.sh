@@ -15,7 +15,7 @@ if [[ ! -f "$out/libATCore.a" || -n "$(find ../ios/Sources/ATCore -name '*.swift
 fi
 flags+=(-I "$out" -L "$out" -lATCore)
 if [[ "${1:-}" == test ]]; then
-  swiftc "${flags[@]}" Sources/Core/*.swift Tests/Checks.swift -o "$out/Checks"
+  swiftc "${flags[@]}" -D SNAPSHOT Sources/Core/*.swift Sources/*.swift Tests/Checks.swift Tests/WorkspaceChecks.swift -o "$out/Checks"
   exec "$out/Checks"
 fi
 if [[ "${1:-}" == snapshot ]]; then
