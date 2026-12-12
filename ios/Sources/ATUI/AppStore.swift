@@ -587,6 +587,43 @@ public final class AppStore {
         matrix.rooms[id]?.restoreOriginals(originals)
     }
 
+    enum ReadPosition: Equatable {
+        case latest, divider(String), unmarked(String), unavailable
+
+        var target: String? {
+            switch self {
+            case .divider(let id), .unmarked(let id): id
+            default: nil
+            }
+        }
+    }
+
+    func readPosition(for destination: RoomDestination) async throws -> ReadPosition {
+        let id = destination.id
+        guard destination.event == nil, !destination.mention, let sessionID = session?.id else { return .latest }
+        var seen = Set<String>()
+        while session?.id == sessionID, let room = matrix.rooms[id] {
+            try Task.checkCancellation()
+            guard !room.encrypted, !readOnly.contains(id), !tasks.contains(where:{ $0.roomID == id }),
+                  allowsRoom(id) else { return .latest }
+            let agents = Set(allAssistants.compactMap(\.matrixUserID))
+            if let marker = room.fullyRead, !marker.isEmpty {
+                if let event = room.events[marker], event.replacementID.map({ room.events[$0] != nil }) ?? true {
+                    if let first = room.firstUnreadRow(agents:agents) { return .divider(first) }
+                    if marker == room.latestEventID || (room.unread == 0 && room.highlights == 0) { return .latest }
+                    return .unavailable
+                }
+            } else {
+                // A notification count is not a row index. Stop at the first page with visible content.
+                guard room.unread > 0 || room.highlights > 0 else { return .latest }
+                if let first = room.conversation(agents:agents).first { return .unmarked(first.id) }
+            }
+            guard let cursor = room.previousBatch, seen.insert(cursor).inserted else { return .unavailable }
+            try await olderMessages(id)
+        }
+        throw CancellationError()
+    }
+
     func olderMessages(_ id: String) async throws {
         guard let s = session, let from = matrix.rooms[id]?.previousBatch else { return }
         let page = try await api.messages(s, room: id, from: from)

@@ -31,6 +31,81 @@ struct SessionTests {
         return (store,vault)
     }
 
+    @Test func unreadDividerLoadsEarlierPagesWithoutAdvancingMarker() async throws {
+        let (store,_) = try setup()
+        let id = leader.id
+        store.matrix.rooms[id]?.fullyRead = "$edit"
+        store.matrix.rooms[id]?.previousBatch = "recent+&"
+        let position = try await store.readPosition(for:leader)
+        #expect(position == .divider("$unread"))
+        let room = try #require(store.matrix.rooms[id])
+        #expect(room.previousBatch == "older")
+        #expect(room.fullyRead == "$edit")
+        #expect(room.unread == 0)
+        #expect(room.timeline.map(\.body) == ["终稿","首条未读","后续"])
+        #expect(try await store.readPosition(for:leader) == position)
+    }
+
+    @Test func unreadCountWithoutMarkerDoesNotInventDividerOrFetchHistory() async throws {
+        let (store,_) = try setup()
+        let event = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"""
+        {"type":"m.room.message","event_id":"$only","sender":"@agent:s","content":{"body":"可见消息"}}
+        """#.utf8))
+        store.matrix.rooms[leader.id]?.previousBatch = "unexpected"
+        store.matrix.rooms[leader.id]?.ingest([event])
+        store.matrix.rooms[leader.id]?.unread = 12
+        #expect(try await store.readPosition(for:leader) == .unmarked("$only"))
+        store.matrix.rooms[leader.id]?.fullyRead = "$only"
+        #expect(try await store.readPosition(for:leader) == .latest)
+    }
+
+    @Test func readMarkerOnAnEditBeforeTheRootWasLoaded() async throws {
+        let (store,_) = try setup()
+        let edit = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"""
+        {"type":"m.room.message","event_id":"$edit","origin_server_ts":2,"sender":"@agent:s","content":{"m.relates_to":{"rel_type":"m.replace","event_id":"$root"},"m.new_content":{"body":"终稿"}}}
+        """#.utf8))
+        store.matrix.rooms[leader.id]?.ingest([edit])
+        store.matrix.rooms[leader.id]?.fullyRead = "$edit"
+        store.matrix.rooms[leader.id]?.previousBatch = "next"
+        #expect(try await store.readPosition(for:leader) == .divider("$unread"))
+    }
+
+    @Test func missingMarkerDoesNotOverrideExplicitTargetOrCrossRoomScope() async throws {
+        let (store,_) = try setup()
+        let id = leader.id
+        store.matrix.rooms[id]?.fullyRead = "$missing"
+        store.matrix.rooms[id]?.previousBatch = "unexpected"
+        var target = leader
+        target.mention = true
+        #expect(try await store.readPosition(for:target) == .latest)
+        target.mention = false
+        target.event = "$target"
+        #expect(try await store.readPosition(for:target) == .latest)
+        store.readOnly.insert(id)
+        #expect(try await store.readPosition(for:leader) == .latest)
+        store.readOnly.remove(id)
+        store.matrix.rooms[id]?.encrypted = true
+        #expect(try await store.readPosition(for:leader) == .latest)
+        store.matrix.rooms[id]?.encrypted = false
+        let records = try JSONDecoder().decode([TaskRecord].self,from:Data(#"[{"task_id":"t","room_id":"!private:s"}]"#.utf8))
+        store.tasks = TaskRecord.merge(records,workflow:[])
+        #expect(try await store.readPosition(for:leader) == .latest)
+        #expect(store.matrix.rooms[id]?.previousBatch == "unexpected")
+    }
+
+    @Test func unreadPositionCanRetryAndStopsOnRepeatedCursor() async throws {
+        let (store,_) = try setup()
+        let id = leader.id
+        store.matrix.rooms[id]?.fullyRead = "$missing"
+        store.matrix.rooms[id]?.previousBatch = "offline"
+        await #expect(throws:APIError.self) { try await store.readPosition(for:leader) }
+        #expect(store.matrix.rooms[id]?.previousBatch == "offline")
+        store.matrix.rooms[id]?.previousBatch = "loop"
+        #expect(try await store.readPosition(for:leader) == .unavailable)
+        #expect(store.matrix.rooms[id]?.fullyRead == "$missing")
+        #expect(store.matrix.rooms[id]?.previousBatch == nil)
+    }
+
     @Test func failedProjectRefreshUsesOnlyAuthorizedCachedScopeAndResetsOnLogout() async throws {
         for (deployment,keep) in [("slow",true),("lost",false)] {
             let url = try ServerAddress(address + "/" + deployment)
@@ -276,6 +351,25 @@ private final class LoginProtocol: URLProtocol, @unchecked Sendable {
                 }
             }
             body = #"{"roomId":"\#(room)","recipient":"\#(user)","revision":"\#(revision)","owner":"current","context":{"enabled":\#(enabled),"everySeconds":\#(seconds)}}"#
+        case "messages":
+            #expect(request.httpMethod == "GET")
+            #expect(url.path == "/base/_matrix/client/v3/rooms/!private:s/messages")
+            switch url.query {
+            case "dir=b&from=recent%2B%26&limit=50":
+                body = #"{"end":"next","chunk":[{"type":"m.room.message","event_id":"$last","origin_server_ts":4,"sender":"@agent:s","content":{"body":"后续"}}]}"#
+            case "dir=b&from=next&limit=50":
+                body = #"""
+                {"end":"older","chunk":[
+                  {"type":"m.room.message","event_id":"$unread","origin_server_ts":3,"sender":"@agent:s","content":{"body":"首条未读"}},
+                  {"type":"m.room.message","event_id":"$edit","origin_server_ts":2,"sender":"@agent:s","content":{"m.relates_to":{"rel_type":"m.replace","event_id":"$root"},"m.new_content":{"body":"终稿"}}},
+                  {"type":"m.room.message","event_id":"$root","origin_server_ts":1,"sender":"@agent:s","content":{"body":"首段"}}]}
+                """#
+            case "dir=b&from=offline&limit=50": status = 503
+            case "dir=b&from=loop&limit=50":
+                body = #"{"end":"loop","chunk":[{"type":"m.room.message","event_id":"$other","sender":"@agent:s","content":{"body":"历史"}}]}"#
+            default: Issue.record("Unexpected history request")
+            }
+        case "read_markers": Issue.record("Opening history must not mark the room read")
         case "sync":
             status = 429
             body = #"{"errcode":"M_LIMIT_EXCEEDED","retry_after_ms":30000}"#

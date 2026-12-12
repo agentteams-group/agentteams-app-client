@@ -23,7 +23,7 @@ struct ChatView: View {
     @State private var highlighted: String?
     @State private var locating = false
     @State private var retract: ChatMessage?
-    @State private var firstUnread: String?
+    @State private var readPosition = AppStore.ReadPosition.latest
     @State private var marking: String?
     @State private var visible = false
     @Environment(\.scenePhase) private var phase
@@ -69,9 +69,13 @@ struct ChatView: View {
                     Button("返回完整会话") { self.thread = nil; scrollTarget = threadOrigin ?? thread; threadOrigin = nil }.frame(minHeight: 44)
                 }
                 timeline
-                if newMessages || (highlighted != nil && !following && thread == nil) {
+                if newMessages || readPosition == .unavailable || ((highlighted != nil || readPosition.target != nil) && !following && thread == nil) {
                     Button(newMessages ? "↓ 新消息" : "↓ 回到最新") {
                         thread = nil
+                        if readPosition == .unavailable {
+                            readPosition = .latest
+                            roomError = nil
+                        }
                         scrollTarget = "bottom"
                         newMessages = false
                     }.buttonStyle(ActionStyle(primary:false))
@@ -256,7 +260,7 @@ struct ChatView: View {
                                     Color.line.frame(height: 1)
                                 }.foregroundStyle(Color.muted)
                             }
-                            if thread == nil, let firstUnread, row.eventIDs.contains(firstUnread) {
+                            if thread == nil, case let .divider(firstUnread) = readPosition, row.eventIDs.contains(firstUnread) {
                                 HStack {
                                     Color.line.frame(height:1)
                                     Text("以下为未读消息").font(.meta).foregroundStyle(Color.muted).fixedSize()
@@ -294,7 +298,10 @@ struct ChatView: View {
                     }
                     Color.clear.frame(height: 1).id("bottom")
                         .onAppear {
-                            if #unavailable(iOS 18, macOS 15) { following = true; newMessages = false; acknowledge() }
+                            if #unavailable(iOS 18, macOS 15) {
+                                guard ready, !locating, readPosition != .unavailable else { return }
+                                following = true; newMessages = false; acknowledge()
+                            }
                         }
                         .onDisappear { if #unavailable(iOS 18, macOS 15) { following = false } }
                 }.padding(.horizontal, 12).padding(.vertical, 7)
@@ -305,7 +312,7 @@ struct ChatView: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
-            .defaultScrollAnchor(destination.event == nil && thread == nil ? .bottom : .top)
+            .defaultScrollAnchor(destination.event == nil && thread == nil && readPosition == .latest ? .bottom : .top)
             .modifier(ChatScroll(following: $following) { newMessages = false; acknowledge() })
             .onChange(of: last) { prior, latest in
                 guard ready, let latest, room?.latestMessageAdvanced(from:prior,to:latest) == true else { return }
@@ -337,7 +344,8 @@ struct ChatView: View {
                 guard let target = scrollTarget else { return }
                 let anchor = messages.first { $0.eventIDs.contains(target) }?.id ?? target
                 following = target == "bottom"
-                highlighted = following ? nil : anchor
+                let openingHistory = locating && readPosition.target == target
+                highlighted = following || openingHistory ? nil : anchor
                 await Task.yield()
                 guard !Task.isCancelled, target == scrollTarget else { return }
                 withAnimation(reduced || following || locating ? nil : .easeOut(duration:0.2)) {
@@ -351,7 +359,7 @@ struct ChatView: View {
     }
 
     private func acknowledge() {
-        guard visible, ready, following, !locating, phase == .active, !context, thread == nil,
+        guard visible, ready, following, !locating, readPosition != .unavailable, phase == .active, !context, thread == nil,
               store.path.last == .room(destination), !store.readOnly.contains(destination.id),
               let event = room?.latestEventID, room?.fullyRead != event, marking == nil else { return }
         marking = event
@@ -641,22 +649,31 @@ struct ChatView: View {
     private func prepare() async {
         ready = false
         roomError = nil
+        readPosition = .latest
         do {
             if !store.readOnly.contains(destination.id) { try await store.loadRoom(destination.id) }
+            guard !Task.isCancelled else { return }
+            do { readPosition = try await store.readPosition(for:destination) }
+            catch is CancellationError { return }
+            catch {
+                readPosition = .unavailable
+                roomError = "无法定位上次阅读位置。" + connectionMessage(error)
+            }
             guard !Task.isCancelled else { return }
             if room?.missingEditRoots.isEmpty == false {
                 do { try await store.recoverEdits(destination.id) }
                 catch { if !Task.isCancelled { roomError = connectionMessage(error) } }
             }
             guard !Task.isCancelled else { return }
-            let taskRoom = store.tasks.contains { $0.roomID == destination.id }
-            firstUnread = taskRoom ? nil : room?.firstUnreadRow(agents:Set(store.allAssistants.compactMap(\.matrixUserID)))
-            locating = destination.event != nil || destination.mention || firstUnread != nil
+            locating = destination.event != nil || destination.mention || readPosition != .latest
             following = !locating
             ready = true
             if let id = destination.event { await locate(id) }
             else if destination.mention { await locateMention() }
-            else { scrollTarget = firstUnread ?? "bottom" }
+            else if readPosition == .unavailable {
+                locating = false
+                roomError = roomError ?? "暂时找不到上次阅读位置。"
+            } else { scrollTarget = readPosition.target ?? "bottom" }
         } catch { if !Task.isCancelled { roomError = error.localizedDescription } }
     }
 }
