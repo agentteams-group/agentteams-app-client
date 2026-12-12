@@ -80,7 +80,7 @@ extension Workspace {
         if submitting.contains(item.key) { return .sending }
         if let deadline = item.deadline,deadline <= Date() { return .expired }
         if archived.contains(where:{ $0.text("room_id") == id }) { return .archived }
-        if matrix.rooms[id]?.encrypted != false { return .unavailable }
+        if !canAccessRoom(id) || matrix.rooms[id]?.encrypted != false { return .unavailable }
         return attempts[item.key] != nil ? .retry : .pending
     }
 

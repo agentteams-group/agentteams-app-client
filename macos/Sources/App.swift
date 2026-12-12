@@ -124,8 +124,8 @@ struct RootView: View {
                         Image(systemName:item.symbol).frame(width:19)
                         Text(item.rawValue)
                         Spacer()
-                        if item == .teams && !store.matrix.invites.isEmpty {
-                            Text("\(store.matrix.invites.count)").font(.caption)
+                        if item == .teams && !store.visibleInvites.isEmpty {
+                            Text("\(store.visibleInvites.count)").font(.caption)
                         }
                     }.padding(.horizontal,12).frame(height:41)
                     .background(store.section == item ? Color.chosen : .clear,in:RoundedRectangle(cornerRadius:9))
@@ -213,7 +213,7 @@ struct RoomList: View {
             ScrollView {
                 LazyVStack(alignment:.leading,spacing:3) {
                     if store.section == .teams {
-                        ForEach(store.matrix.invites.keys.sorted(),id:\.self) { id in
+                        ForEach(store.visibleInvites,id:\.self) { id in
                             invitation(id)
                         }
                     }

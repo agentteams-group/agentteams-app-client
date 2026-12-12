@@ -21,6 +21,47 @@ private final class StubMatrix: URLProtocol {
     override func stopLoading() {}
 }
 
+@MainActor func checkTeamAccess() async throws {
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [StubMatrix.self]
+    let store = Workspace(restore:false,api:APIClient(transport:URLSession(configuration:config)))
+    let server = try ServerAddress("https://example.invalid")
+    let user = AccountSession(matrix:server,controller:server,accessToken:"",userID:"@me:s")
+    store.signed = LoginSession(account:user,cookie:nil)
+    store.profile = try JSONDecoder().decode(Profile.self,from:Data(#"{"name":"me","permissionLevel":1}"#.utf8))
+    let dm = "!dm:s",group = "!group:s"
+    store.matrix.rooms[dm] = ChatRoom(id:dm)
+    store.matrix.rooms[group] = ChatRoom(id:group)
+    var team:Object = ["name":.string("support"),"leaderDMRoomID":.string(dm),"teamRoomID":.string(group),
+                       "admin":.object(["name":.string("me"),"matrixUserId":.string("@me:other")])]
+    store.teams = [team]
+    store.tasks = [["room_id":.string(dm),"title":.string("私聊")]]
+    precondition(store.conversations.map(\.id) == [group] && store.reminderScope(dm) == nil)
+    store.openRoom(dm)
+    precondition(store.selected == nil)
+    store.drafts[dm] = Draft(text:"不同域的同名账号")
+    let count = StubMatrix.requests.count
+    await store.send(dm)
+    precondition(StubMatrix.requests.count == count)
+    team["admin"] = .object(["name":.string("old"),"matrixUserId":.string(user.userID)])
+    store.teams = [team]
+    precondition(store.conversations.filter(\.assistant).map(\.id) == [dm] && store.reminderScope(dm) != nil)
+    team["admin"] = .object(["name":.string("me")])
+    store.teams = [team]
+    precondition(store.conversations.filter(\.assistant).map(\.id) == [dm])
+    let location = ExpiredLocation(store,account:user)
+    team["admin"] = .object(["name":.string("other")])
+    store.teams = [team]
+    store.profile = try JSONDecoder().decode(Profile.self,from:Data(#"{"name":"me","permissionLevel":3}"#.utf8))
+    location.restore(store)
+    precondition(store.drafts[dm] == nil && store.conversations.map(\.id) == [group])
+    store.matrix.rooms[dm] = nil
+    store.matrix.invites[dm] = "私聊"
+    store.matrix.invites["!public:s"] = "普通群聊"
+    precondition(store.visibleInvites == ["!public:s"])
+    print("PASS · team assistant full identity, legacy name, role loss, invitation, group and direct access")
+}
+
 @MainActor func checkWorkspace() async throws {
     let config = URLSessionConfiguration.ephemeral
     config.protocolClasses = [StubMatrix.self]

@@ -19,6 +19,16 @@ struct Conversation: Identifiable {
     let assistant: Bool
 }
 
+extension Dictionary where Key == String,Value == JSONValue {
+    func administered(by id:String,account:String?) -> Bool {
+        guard let admin = self["admin"]?.object else { return false }
+        let owner = admin["matrixUserId"]?.string ?? admin.text("matrixUserID")
+        if !owner.isEmpty { return owner == id }
+        guard let account,!account.isEmpty else { return false }
+        return admin.text("name") == account
+    }
+}
+
 struct Draft {
     var file: Attachment?
     var text = ""
@@ -68,9 +78,9 @@ struct QueuedDraft: Identifiable {
         let rooms = store.conversations
         let archived = Set(store.archived.map { $0.text("room_id") })
         store.drafts = drafts.filter {
-            store.matrix.rooms[$0.key]?.encrypted == false && !archived.contains($0.key)
+            store.matrix.rooms[$0.key]?.encrypted == false && !archived.contains($0.key) && store.canAccessRoom($0.key)
         }
-        store.reading = reading.filter { store.matrix.rooms[$0.key] != nil }
+        store.reading = reading.filter { store.matrix.rooms[$0.key] != nil && store.canAccessRoom($0.key) }
         store.selections = selections.filter { area,id in
             rooms.contains { $0.id == id && $0.assistant == (area == .assistant) }
         }
@@ -94,6 +104,7 @@ struct QueuedDraft: Identifiable {
     private let vault = SessionVault()
     private var expiredLocation: ExpiredLocation?
     private var resourcesReady = false
+    private var checkingRoomAccess = false
     var signed: LoginSession?
     var session: AccountSession? { signed?.account }
     let portraits = PortraitCache()
@@ -215,12 +226,20 @@ struct QueuedDraft: Identifiable {
         get { selections[section] }
         set { selections[section] = newValue }
     }
-    var room: ChatRoom? { selected.flatMap { matrix.rooms[$0] } }
+    var room: ChatRoom? { selected.flatMap { canAccessRoom($0) ? matrix.rooms[$0] : nil } }
+
+    // A previous Team Admin may still be joined in Matrix after reassignment.
+    func canAccessRoom(_ id:String) -> Bool {
+        guard !checkingRoomAccess else { return false }
+        guard let team = teams.first(where:{ $0.text("leaderDMRoomID") == id }) else { return true }
+        return team.administered(by:user,account:profile?.name)
+    }
+
+    var visibleInvites:[String] { matrix.invites.keys.filter(canAccessRoom).sorted() }
 
     func reminderScope(_ id:String) -> ReminderScope? {
-        guard !isArchived(id),matrix.rooms[id]?.encrypted == false else { return nil }
-        if let team = teams.first(where:{ $0.text("leaderDMRoomID") == id }),
-           let name = profile?.name,team["admin"]?.object?.text("name") == name,!team.text("name").isEmpty {
+        guard canAccessRoom(id),!isArchived(id),matrix.rooms[id]?.encrypted == false else { return nil }
+        if let team = teams.first(where:{ $0.text("leaderDMRoomID") == id }),!team.text("name").isEmpty {
             return .team(team.text("name"))
         }
         if let manager = managers.first(where:{ $0.text("roomID") == id }),!manager.text("name").isEmpty {
@@ -233,10 +252,10 @@ struct QueuedDraft: Identifiable {
         var result: [Conversation] = []
         var used: Set<String> = []
         func add(_ id: String, _ title: String, _ subtitle: String, _ assistant: Bool = false) {
-            guard !id.isEmpty, matrix.rooms[id] != nil, used.insert(id).inserted else { return }
+            guard !id.isEmpty, matrix.rooms[id] != nil, used.insert(id).inserted,canAccessRoom(id) else { return }
             result.append(Conversation(id:id,title:title,subtitle:subtitle,assistant:assistant))
         }
-        for team in teams where team["admin"]?.object?.text("name") == profile?.name {
+        for team in teams {
             let label = team["teamName"]?.string ?? team.text("name")
             add(team.text("leaderDMRoomID"), label + "助手", "团队助手 · " + label, true)
         }
@@ -295,6 +314,7 @@ struct QueuedDraft: Identifiable {
         do { if !temporary { try vault.clear() } } catch { self.error = error.localizedDescription; return }
         expiredLocation = expired ? ExpiredLocation(self,account:previous.account) : nil
         resourcesReady = false
+        checkingRoomAccess = false
         signed = nil
         portraits.clear()
         matrix = MatrixState()
@@ -337,6 +357,7 @@ struct QueuedDraft: Identifiable {
     }
 
     func connect(_ s: AccountSession) async {
+        checkingRoomAccess = !resourcesReady
         async let resources: Void = refreshLoop(s)
         while !Task.isCancelled && s.id == session?.id {
             do {
@@ -418,6 +439,10 @@ struct QueuedDraft: Identifiable {
                 if key == "tasks" { index = tasks.filter { !["workflow","project-summary"].contains($0.text("task_kind")) } }
                 failures.append("\(key) · \(error.localizedDescription)")
             }
+            if key == "teams" {
+                checkingRoomAccess = false
+                for id in queues.keys where !canAccessRoom(id) { pauseQueue(id) }
+            }
         }
         do {
             let projects = try await api.projectTasks(s)
@@ -455,7 +480,7 @@ struct QueuedDraft: Identifiable {
             expiredLocation = nil
             location.restore(self)
         }
-        if section != .work, selected == nil {
+        if section != .work,room == nil {
             selected = conversations.first { $0.assistant == (section == .assistant) }?.id
         }
     }
@@ -515,7 +540,7 @@ struct QueuedDraft: Identifiable {
     }
 
     func markRead(_ id: String, event: String) async {
-        guard let s = session, selected == id, NSApp.isActive, NSApp.keyWindow != nil,
+        guard let s = session, selected == id, canAccessRoom(id), NSApp.isActive, NSApp.keyWindow != nil,
               markers[id] != event || (matrix.rooms[id]?.unread ?? 0) > 0 else { return }
         do {
             try await api.markRead(s,room:id,event:event)
@@ -544,12 +569,13 @@ struct QueuedDraft: Identifiable {
     }
 
     func enqueue(_ id: String,run: Execution) {
-        guard let draft = drafts[id],draft.edit == nil,!isArchived(id) else { return }
+        guard canAccessRoom(id),let draft = drafts[id],draft.edit == nil,!isArchived(id) else { return }
         queues[id,default:[]].append(QueuedDraft(draft:draft,run:run))
         drafts[id] = nil
     }
 
     func drain(_ id: String) async {
+        guard canAccessRoom(id) else { pauseQueue(id); return }
         while !isArchived(id),let entry = queues[id]?.first,!entry.failed,let room = matrix.rooms[id],!sending.contains(id),gapCursors[id] == nil,
               entry.run.ended(in:room), !Execution.active(room,user:user,agents:agentIDs).contains(where:{ $0.agent == entry.run.agent }) {
             await send(id,queued:entry)
@@ -558,6 +584,7 @@ struct QueuedDraft: Identifiable {
     }
 
     func send(_ id: String, run: Execution? = nil, stop: Bool = false,queued: QueuedDraft? = nil) async {
+        guard canAccessRoom(id) else { error = "仅该团队的管理员能使用团队助手私聊。"; return }
         guard !isArchived(id) else { error = "房间已归档，恢复后可继续协作。"; return }
         guard let room = matrix.rooms[id], !room.encrypted, let s = session, sending.insert(id).inserted else { return }
         defer { sending.remove(id) }
@@ -617,7 +644,7 @@ struct QueuedDraft: Identifiable {
                     defer { if uploads[id] === progress { uploads[id] = nil } }
                     uri = try await attachment.upload(s,transport:mediaTransport,progress:progress)
                 }
-                guard session?.id == s.id,let current = matrix.rooms[id],!current.encrypted else { return }
+                guard session?.id == s.id,canAccessRoom(id),let current = matrix.rooms[id],!current.encrypted else { return }
                 if let index = queues[id]?.firstIndex(where:{$0.id == transaction}) {
                     queues[id]?[index].draft.file?.uri = uri
                 } else if drafts[id]?.transaction == transaction { drafts[id]?.file?.uri = uri }

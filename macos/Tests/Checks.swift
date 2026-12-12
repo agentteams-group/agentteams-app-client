@@ -80,6 +80,7 @@ import ATCore
             print("PASS · isolated test Keychain item persisted, restored and cleared")
         }
         try await checkWorkspace()
+        try await checkTeamAccess()
         try checkFeed()
         try checkReads()
         try checkProjects()
@@ -136,6 +137,23 @@ import ATCore
             precondition(Set(board.map(\.id)).count == board.count)
             print("PASS · \(projectData.rows.count) workflow entries, \(projectData.unavailable) unavailable, \(graphs.count) main graphs, \(graphs.reduce(0) { $0 + $1.edges.count }) dependency edges, \(graphs.reduce(0) { $0 + $1.unresolved.count }) unresolved")
             let assistants = try await api.list(s, "managers")
+            let access = Workspace(restore:false,api:api)
+            access.signed = LoginSession(account:s,cookie:nil)
+            access.profile = try await api.me(s)
+            access.teams = teams
+            access.managers = assistants
+            access.apply(initial)
+            let privateRooms = teams.filter { !$0.text("leaderDMRoomID").isEmpty }
+            for team in privateRooms {
+                let id = team.text("leaderDMRoomID")
+                let admin = team["admin"]?.object
+                let owner = admin?.text("matrixUserId") ?? ""
+                let eligible = owner.isEmpty ? admin?.text("name") == access.profile?.name : owner == s.userID
+                let conversation = access.conversations.first { $0.id == id }
+                precondition((conversation != nil) == (eligible && state.rooms[id] != nil))
+                precondition(conversation?.assistant != false)
+            }
+            print("PASS · \(privateRooms.count) team assistant rooms checked against signed-in admin identity and Matrix membership")
             var verifiedReminders = 0
             let reminderRooms = assistants.map { ($0.text("roomID"),ReminderScope.manager($0.text("name"))) }
                 + teams.map { ($0.text("leaderDMRoomID"),ReminderScope.team($0.text("name"))) }
