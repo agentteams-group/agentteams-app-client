@@ -230,7 +230,7 @@ suspend fun ApiClient.sendFile(s: AccountSession, room: String, filename: String
 }
 
 @Serializable data class ReminderSettings(val owner: String, val revision: String, val roomId: String, val context: Context) {
-    @Serializable data class Context(val enabled: Boolean, val everySeconds: Int)
+    @Serializable data class Context(val enabled: Boolean, val everySeconds: Int, val lastMessageId: String? = null)
 }
 
 suspend fun ApiClient.reminder(s: AccountSession, scope: Map<String, String>, room: String): ReminderSettings {

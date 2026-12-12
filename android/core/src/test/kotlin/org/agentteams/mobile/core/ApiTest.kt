@@ -18,6 +18,27 @@ class ApiTest {
     private val api = ApiClient()
     private fun session() = AccountSession(server.url("/matrix/").toString(), server.url("/controller/").toString(), "test-token", "@alice:s")
     private fun enqueue(body: String, code: Int = 200) { server.enqueue(MockResponse().setResponseCode(code).setBody(body).addHeader("Content-Type", "application/json")) }
+    @Test fun reminderBindsRoomAndRevisionAndDoesNotOverwriteSummaryOnConflict() = runBlocking {
+        val scope = mapOf("team" to "dev-team")
+        val body = """{"owner":"leader","revision":"r1","roomId":"!r:s",
+            "context":{"enabled":true,"everySeconds":10800,"summary":"keep","lastMessageId":"digest"}}"""
+        enqueue(body)
+        val view = api.reminder(session(), scope, "!r:s")
+        assertEquals("digest", view.context.lastMessageId)
+        assertEquals("/controller/api/v1/assistant/context?team=dev-team", server.takeRequest().path)
+        enqueue("{}", 409)
+        assertEquals(409, assertFailsWith<ApiException> { api.saveReminder(session(), scope, view, false, 30) }.status)
+        val request = server.takeRequest()
+        assertEquals("PUT", request.method)
+        assertEquals("/controller/api/v1/assistant/context?team=dev-team", request.path)
+        assertEquals(json.parseToJsonElement("""{"owner":"leader","revision":"r1","enabled":false,"everySeconds":30}"""),
+            json.parseToJsonElement(request.body.readUtf8()))
+        enqueue(body)
+        assertFailsWith<IllegalArgumentException> { api.reminder(session(), scope, "!other:s") }
+        assertFailsWith<IllegalArgumentException> { api.saveReminder(session(), scope, view, true, 29) }
+        assertEquals(3, server.requestCount)
+    }
+
     @Test fun roomSearchScopesAndPaginatesWithoutIncludingForeignOrRedactedResults() = runBlocking {
         enqueue("""{"search_categories":{"room_events":{"next_batch":"c+/&","results":[
             {"result":{"event_id":"one","sender":"@a:s","type":"m.room.message","room_id":"!r:s","content":{"body":"report"}}},

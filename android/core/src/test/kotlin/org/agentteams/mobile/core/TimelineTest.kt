@@ -88,6 +88,23 @@ class TimelineTest {
         assertEquals("between", updated.ingest(listOf(redaction)).latestRevision)
     }
 
+    @Test fun digestIsVisibleAndReadBoundaryTracksRevisionsInsteadOfBubbleOrder() {
+        val digest = root.copy(event_id = "digest", origin_server_ts = 25, content = buildJsonObject {
+            put("body", "需要跟进")
+            put("org.agentteams.progress_only", true)
+            putJsonObject("org.agentteams.assistant_reminder") { put("recipient", "@me:a"); put("title", "团队助手") }
+            putJsonObject("m.mentions") { putJsonArray("user_ids") { add("@me:a") } }
+        })
+        val room = ChatRoom("r", unread = 1, highlights = 1, fullyRead = "edit20")
+            .ingest(listOf(root, edit(20, true), digest, edit(30, false)))
+        assertEquals("digest", room.lastContent?.id)
+        assertEquals("digest", room.reminders("@me:a").single().id)
+        assertEquals("digest", room.lastMention("@me:a"))
+        val read = room.copy(fullyRead = "edit30")
+        assertTrue(read.reminders("@me:a").isEmpty())
+        assertNull(read.lastMention("@me:a"))
+    }
+
     @Test fun remindersMatchFullRecipientAndRespectReadMarker() {
         val prompt = root.copy(content = buildJsonObject {
             put("body", "待查看")

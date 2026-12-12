@@ -37,6 +37,7 @@ data class ChatMessage(val id: String, val sender: String, val timestamp: Long, 
     val revisionId: String = id, val relation: JsonObject? = content.obj("m.relates_to"),
 ) {
     fun containsEvent(event: String) = event == id || event == revisionId || event in sourceIds
+    val isReminder get() = content.obj("org.agentteams.assistant_reminder") != null
     val replyId get() = relation?.obj("m.in_reply_to")?.text("event_id")
     val threadId get() = relation?.takeIf { it.text("rel_type") == "m.thread" }?.text("event_id")
     val streaming get() = !stopped && (content["org.matrix.msc4357.live"]?.let { it != JsonNull } == true ||
@@ -121,7 +122,7 @@ data class ChatRoom(
     val lastContent: ChatMessage? by lazy {
         if (encrypted) null else messages.lastOrNull { message ->
             message.body.isNotBlank() && message.content.obj("com.agentteams.execution") == null &&
-                (message.content["org.agentteams.progress_only"] != JsonPrimitive(true) ||
+                (message.isReminder || message.content["org.agentteams.progress_only"] != JsonPrimitive(true) ||
                     message.blocks.any { it.text("type") == "text" }) &&
                 (message.blocks.isEmpty() || message.blocks.any { it.text("type") !in setOf("tool_call", "thinking") })
         }
@@ -134,8 +135,12 @@ data class ChatRoom(
 
     private fun unreadMessages(): List<ChatMessage> {
         if (unread <= 0 && highlights <= 0) return emptyList()
-        val marker = messages.indexOfLast { fullyRead != null && it.containsEvent(fullyRead) }
-        return if (marker >= 0) messages.drop(marker + 1) else messages.takeLast(maxOf(unread, highlights))
+        // An edit moves the read marker in event time without moving its original bubble.
+        val marker = events[fullyRead] ?: return messages.takeLast(maxOf(unread, highlights))
+        return messages.filter { message ->
+            val time = events[message.revisionId]?.origin_server_ts ?: message.timestamp
+            time > marker.origin_server_ts || time == marker.origin_server_ts && message.revisionId > marker.event_id
+        }
     }
 
     fun reminders(user: String) = unreadMessages().filter { message ->

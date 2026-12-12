@@ -453,7 +453,7 @@ import java.util.UUID
     }
     if (contextOpen) ModalBottomSheet(onDismissRequest = { contextOpen = false }) {
         LazyColumn(contentPadding = PaddingValues(16.dp)) {
-            item { ReminderPanel(destination.id, state, model) }
+            item { ReminderPanel(destination.id, state, model) { contextOpen = false; locate(it) } }
             item { SectionTitle("成员") }
             items(room?.members.orEmpty().entries.toList()) { (id, displayName) ->
                 val agent = state.assistants.find { it.matrixUserID == id }
@@ -479,7 +479,7 @@ import java.util.UUID
                 }
             }
             item { SectionTitle("最近活动") }
-            items(visible.asReversed().filter { it.body.isNotBlank() && it.content["org.agentteams.progress_only"] != JsonPrimitive(true) }.take(10)) { entry ->
+            items(visible.asReversed().filter { it.body.isNotBlank() && (it.isReminder || it.content["org.agentteams.progress_only"] != JsonPrimitive(true)) }.take(10)) { entry ->
                 val sender = room?.members?.get(entry.sender) ?: entry.sender
                 val time = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(entry.timestamp))
                 SummaryRow(sender, entry.body, time, account = state.avatarKey(entry.sender)) {

@@ -12,6 +12,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import kotlinx.serialization.json.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -162,7 +163,7 @@ private fun toolLabel(tool: String) = when {
     }
 }
 
-@Composable internal fun ReminderPanel(room: String, state: AppState, model: AppViewModel) {
+@Composable internal fun ReminderPanel(room: String, state: AppState, model: AppViewModel, locate: (String) -> Unit) {
     val team = state.teams.find { it.leaderDMRoomID == room }
     val manager = state.managers.find { it.roomID == room }
     val scope = when {
@@ -176,7 +177,7 @@ private fun toolLabel(tool: String) = when {
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val coroutine = rememberCoroutineScope()
-    val seconds = minutes.toDoubleOrNull()?.times(60)?.toInt() ?: 0
+    val seconds = minutes.toDoubleOrNull()?.takeIf { it.isFinite() }?.times(60)?.roundToInt() ?: 0
     fun request(save: Boolean) {
         busy = true
         coroutine.launch {
@@ -193,15 +194,20 @@ private fun toolLabel(tool: String) = when {
             } finally { busy = false }
         }
     }
-    Action(if (view == null) "助手提醒设置" else "重新读取", !busy) { request(false) }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Action(if (view == null) "助手提醒设置" else "重新读取", !busy) { request(false) }
+        view?.context?.lastMessageId?.takeIf { it.isNotBlank() }?.let { id ->
+            Action("查看最近提醒", !busy) { locate(id) }
+        }
+    }
     error?.let { ErrorBanner(it) }
     if (view != null) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Switch(enabled, { enabled = it })
+            Switch(enabled, { enabled = it }, enabled = !busy)
             Text("定时提醒")
             Spacer(Modifier.weight(1f))
             Action("保存", !busy && seconds in 30..31536000, primary = true) { request(true) }
         }
-        OutlinedTextField(minutes, { minutes = it }, label = { Text("提醒间隔（分钟）") }, singleLine = true)
+        OutlinedTextField(minutes, { minutes = it }, enabled = enabled && !busy, label = { Text("提醒间隔（分钟）") }, singleLine = true)
     }
 }
