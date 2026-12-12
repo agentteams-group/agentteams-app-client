@@ -55,6 +55,8 @@ class LoginScreenTest {
         compose.onNodeWithText("用户名或 Matrix ID").performTextInput("alice")
         compose.onNodeWithText("密码").performScrollTo().performTextInput("pass")
         compose.onNodeWithText("登录").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithText("Matrix 地址").performScrollTo().performTextReplacement("https:matrix.example")
+        compose.onNodeWithText("请填写有效的 Matrix 服务地址").assertExists()
         compose.onNodeWithText("Matrix 地址").performScrollTo().performTextReplacement("https://matrix.example/prefix")
         compose.onNodeWithText("请填写有效的 Matrix 服务地址").assertDoesNotExist()
         compose.onNodeWithText("登录").performScrollTo().assertIsEnabled()

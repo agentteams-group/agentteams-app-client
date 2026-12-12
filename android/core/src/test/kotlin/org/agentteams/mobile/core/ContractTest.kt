@@ -83,6 +83,14 @@ class ContractTest {
         assertEquals("new", execution?.control("steer")?.obj("com.agentteams.control")?.text("run_id"))
     }
 
+    @Test fun serverAddressRequiresAnExplicitAuthorityAndPreservesDeploymentPrefix() {
+        for (value in listOf("https:example.com", "https:example.com/path://value", "http:/host", "https:///example.com", "https://example.\ncom", "http://host\\folder")) {
+            assertFailsWith<IllegalArgumentException>(value) { ServerAddress(value) }
+        }
+        assertEquals("/tenant/at/api/v1/me", ServerAddress("HTTPS://[::1]:8443/tenant/at/")
+            .url(listOf("api", "v1", "me")).encodedPath)
+    }
+
     @Test fun addressValidationAndEncoding() {
         listOf("file:///tmp/server", "https://user:secret@example.com", "https://example.com?token=secret", "https://example.com/#secret").forEach {
             assertFailsWith<IllegalArgumentException> { ServerAddress(it) }

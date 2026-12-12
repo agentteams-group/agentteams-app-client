@@ -14,9 +14,12 @@ class ServerAddress(raw: String) {
     val base: HttpUrl
     init {
         val input = raw.trim()
+        val authority = input.substringAfter("://", "").substringBefore('/')
         val url = input.toHttpUrlOrNull()
-        require(url != null && url.username.isEmpty() && url.password.isEmpty() &&
-            url.query == null && url.fragment == null && !input.substringAfter("://").substringBefore('/').contains('@')) {
+        require(url != null && input.startsWith("${url.scheme}://", ignoreCase = true) &&
+            url.username.isEmpty() && url.password.isEmpty() &&
+            url.query == null && url.fragment == null && authority.isNotBlank() && '@' !in authority &&
+            input.none { it == '\\' || it.isISOControl() }) {
             "请输入完整的 HTTP 或 HTTPS 服务地址，不要包含账号、密码或查询参数。"
         }
         base = url

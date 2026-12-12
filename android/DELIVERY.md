@@ -4,7 +4,7 @@
 
 | 编号 | 能力 | 基线差距 | Android 状态与证据 |
 | --- | --- | --- | --- |
-| F01 | 配置连接 | 地址校验和连接已有，错误缺少字段定位 | 待验证 · 地址格式和连接问题定位到 Matrix 或 Controller 字段，凭据拒绝单列。真实登录、错误地址设备测试、代理前缀和授权失败登出契约已通过，HTTPS 部署待验 |
+| F01 | 配置连接 | 地址校验和连接已有，错误缺少字段定位 | 已验收 · 本地真实服务直连和双路径前缀、地址格式、连接失败、登录拒绝、Controller 404 后撤销登录、冷启动恢复通过。拒绝自签证书，未对可信 HTTPS 部署做成功链路验证 |
 | F02 | 登录与会话恢复 | Keystore 已有，401 重新认证和位置恢复缺失 | 已验收 · 普通成员实测 401 过期退出，重新登录恢复到原任务；注销、冷启动及切换账号通过 |
 | F03 | 权限投影 | 助手未按房间及团队角色筛选 | 已验收 · Team Admin 与 L2 成员对照，普通成员只看到 dev-team，Manager 列表 403 按权限隐藏 |
 | F04 | 三入口与上下文 | 旧导航需调整，缺少跨页返回栈 | 已验收 · 三入口及子页切换保留关键词与视图。实测从任务到来源会话、从时间线到执行节点再返回，文件关闭后保留目录 |
@@ -251,3 +251,10 @@
 - 从 19 个已加入房间各取最近最多 500 条原始事件，用本次 core.jar 在内存核对 320 份带终态的工具块快照，288 份完成、32 份失败，312 份有摘要，58 份标注服务端截断。统计包含修订，不是去重调用数。只保留聚合统计 tools-replay.txt。tool-multi-top 中 6 次调用有 1 次参数错误，另见 10 份产物、1341 ms 文件读取和搜索结果。tool-dir-detail 对照路径为点的目录请求。located-push 显示真实 3271 ms 批量写入回执中的分支，未执行新的仓库写入。
 - 搜索原先只能定位整组，展开后反向布局可能把操作行推出视口。按原始事件匹配 tool_call_id，只自动展开命中组并短暂高亮目标行。手动展开时保持标题可见，收起和展开均有读屏状态。对比 tool-code 与 located-code，8 次调用中直接定位到耗时 1086 ms 的 search_code，0 条结果仍提示 incomplete_results。located-held、located-more 及 located-expanded 验证高亮消失、展开参数及组标题位置。
 - 先新增两个失败的分类和回执测试，再修复。tool-locate 构建和 lint 成功，93 项 JVM、22 项设备测试通过，0 错误 9 警告。设备测试含 24 步反向长列表与运行中步骤展开。读屏服务尚未实际运行。
+
+## F01 路径前缀与错误定位
+
+- 12 月 13 日 02:48–02:55，Android 15 API 35。新增测试在旧实现中复现 OkHttp 将缺少双斜线的 https:example.com 解释为可连接地址。改为明确校验 HTTP 或 HTTPS 的协议头和主机，拒绝反斜线和内嵌控制字符，保留 IPv6、端口及多段前缀。TLS 握手异常定位到对应服务地址。
+- 单独启动仅监听回环的 Nginx，将 /im/ 下的 Matrix、/at 下的 Controller 和 Dashboard 转发给现有 main-dev 18080。未改动部署。prefix-rejected 为独立 HTTPS 端口的自签证书负例，未安装证书或关闭证书校验。prefix-credentials 为测试登录被拒绝。prefix-controller 对应 Matrix 登录 200，错误前缀 /at/missing/api/v1/me 返回 404，紧接着客户端注销本次会话 200。prefix-corrected 至 prefix-linked 为修正后的真实服务登录及 Dashboard 关联。
+- prefix-cold 至 prefix-avatar 为冷启动后访问助手、看板和 dev-team 的聊天附件，文件名含 0c2c34bd 开头的 UUID，PNG 为 29,553 字节。prefix-results.txt 只记录选定的请求方法、路径和状态。结束时主动中断的长轮询在代理处为 499。Dashboard 和 Matrix 注销均为 200。已关闭临时代理并移除私钥和临时证书，prefix-network 为关停后的连接失败提示，prefix-restored 与 prefix-home 为恢复直连及 Dashboard 重新登录后的状态。成功链路使用 Debug 的本地 HTTP，未验证真实可信 HTTPS 部署。
+- login-path 构建及 lint 成功，94 项 JVM 和 22 项设备测试通过，0 错误 9 警告。

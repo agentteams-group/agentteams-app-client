@@ -38,6 +38,7 @@ private fun loginFailure(service: LoginField, error: Exception): LoginFailure {
     val name = if (service == LoginField.MATRIX) "Matrix" else "Controller"
     val reason = when {
         status != null -> "$name 请求失败（$status），请检查服务地址和路径前缀"
+        error is javax.net.ssl.SSLException -> "无法建立与 $name 的安全连接，请核对 HTTPS 地址和服务证书"
         error is IOException -> "无法连接 $name，请检查网络和服务地址"
         else -> "$name 返回格式异常，请核对服务地址和路径前缀"
     }
