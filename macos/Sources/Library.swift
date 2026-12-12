@@ -291,7 +291,7 @@ struct FilePreview: View {
     @State private var copy: WorkFile?
     @State private var copyID = UUID().uuidString
     @State private var retryPreview = false
-    @State private var local: URL?
+    @State private var office: OfficePreview?
     @State private var loading = true
     var body: some View {
         VStack(alignment:.leading,spacing:14) {
@@ -343,15 +343,16 @@ struct FilePreview: View {
             if file.sensitive { loading = false }
             else { await load() }
         }
-        .onDisappear { if let local { try? FileManager.default.removeItem(at:local.deletingLastPathComponent()) } }
     }
     @ViewBuilder func content(_ data: Data) -> some View {
-        if file.type == "pdf", let pdf = PDFDocument(data:data) {
-            PDFReader(document:pdf)
+        if file.type == "pdf" {
+            if let pdf = PDFDocument(data:data),!pdf.isLocked,pdf.pageCount > 0 { PDFReader(document:pdf) }
+            else { ContentUnavailableView("PDF 已加密或无法读取，请下载原文件",systemImage:"doc.questionmark") }
         } else if file.imageMessage || file.category == "图片",let image = NSImage(data:data) {
             ImageReader(image:image)
-        } else if ["pptx","ppt","docx","xlsx"].contains(file.type), let local {
-            QuickPreview(url:local)
+        } else if let office {
+            if ["pptx","ppt"].contains(file.type) { SlideReader(url:office.url) }
+            else { QuickPreview(url:office.url) }
         } else if data.count <= 2_000_000, let text = String(data:data,encoding:.utf8), !text.contains("\0") {
             Toggle("源码",isOn:$source).toggleStyle(.button)
             if !source && ["html","htm"].contains(file.type) {
@@ -382,16 +383,16 @@ struct FilePreview: View {
             try Task.checkCancellation()
             guard login.account.id == store.session?.id else { return }
             if ["pptx","ppt","docx","xlsx"].contains(file.type) {
-                let folder = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
-                try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
-                let url = folder.appending(path:"preview." + file.type)
-                local = url
-                try bytes.write(to:url)
+                let preview = try await OfficePreview(bytes,type:file.type)
+                try Task.checkCancellation()
+                guard login.account.id == store.session?.id else { return }
+                office = preview
             }
             data = bytes
         } catch APIError.http(403,_) { failure = "当前账号无权读取这个文件。" }
         catch APIError.http(404,_) { failure = "文件已移除或当前版本不可用。"; retryPreview = true }
         catch CocoaError.fileReadTooLarge { failure = "文件超过 32 MB 预览上限，可直接下载。" }
+        catch CocoaError.fileReadCorruptFile { failure = "系统无法解析此演示文稿，请下载原文件。" }
         catch { failure = error.localizedDescription; retryPreview = true }
         #endif
     }
@@ -544,4 +545,5 @@ private struct QuickPreview: NSViewRepresentable {
         return view
     }
     func updateNSView(_ view: QLPreviewView,context: Context) {}
+    static func dismantleNSView(_ view:QLPreviewView,coordinator:()) { view.close() }
 }

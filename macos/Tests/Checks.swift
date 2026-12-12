@@ -93,6 +93,7 @@ import ATCore
         try await checkHistory()
         try checkFeed()
         try checkTools()
+        try await checkOfficePreview()
         try checkAssignments()
         try checkReads()
         try checkProjects()
