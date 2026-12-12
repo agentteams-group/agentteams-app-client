@@ -244,7 +244,8 @@ private suspend fun ApiClient.uploadFile(s: AccountSession, name: String, file: 
 }
 
 suspend fun ApiClient.sendFile(s: AccountSession, room: String, draft: AttachmentDraft, transactionId: String, mention: String?,
-                               caption: String = "", fields: JsonObject = buildJsonObject {}, onProgress: (Int) -> Unit = {}) {
+                               caption: String = "", fields: JsonObject = buildJsonObject {},
+                               canSend: () -> Boolean = { true }, onProgress: (Int) -> Unit = {}): Boolean {
     val name = safeFilename(draft.name)
     val file = draft.file
     val uri = draft.uploaded?.takeIf { it.sessionId == s.id && it.room == room }?.uri
@@ -254,7 +255,9 @@ suspend fun ApiClient.sendFile(s: AccountSession, room: String, draft: Attachmen
         put("url", uri); put("filename", name)
         putJsonObject("info") { put("size", file.bytes.size); put("mimetype", file.mime) }
     }
+    if (!canSend()) return false
     send(s, room, caption.ifBlank { name }, transactionId, mention, extra, if (file.mime.startsWith("image/")) "m.image" else "m.file")
+    return true
 }
 
 @Serializable data class ReminderSettings(val owner: String, val revision: String, val roomId: String, val context: Context) {

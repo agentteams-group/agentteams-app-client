@@ -508,10 +508,19 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
         try {
             val body = target?.let { "@${it.removePrefix("@").substringBefore(':')} $text" } ?: text
             if (attachment == null) api.send(s, room, body, transactionId, target, extra)
-            else api.sendFile(s, room, attachment, transactionId, target, body, extra) { percent ->
-                mutable.update { state ->
-                    if (state.session?.id == s.id && state.sending) state.copy(upload = room to percent) else state
+            else {
+                val control = GROUP_CONTROL_EVENT in extra || "com.agentteams.control" in extra
+                val original = if (control) mutable.value.execution(room, target.orEmpty()) else null
+                val sent = api.sendFile(s, room, attachment, transactionId, target, body, extra, canSend = {
+                    val latest = mutable.value
+                    current(s) && latest.writable(room) &&
+                        (!control || (original != null && original == latest.execution(room, target.orEmpty())))
+                }) { percent ->
+                    mutable.update { state ->
+                        if (state.session?.id == s.id && state.sending) state.copy(upload = room to percent) else state
+                    }
                 }
+                if (!sent) return false
             }
             return current(s)
         } catch (error: Exception) {

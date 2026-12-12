@@ -32,6 +32,23 @@ data class ChatExecution(
     }
 }
 
+data class RejectedSupplement(val reason: String?, val replyId: String?, val target: String?, val text: String)
+
+fun ChatRoom.rejectedSupplement(id: String, user: String, agents: Set<String>): RejectedSupplement? {
+    val request = events[id]?.takeIf { it.sender == user && it.groupSteer }?.content ?: return null
+    val ack = groupAck(id, agents)?.takeIf { it.content.text("status") == "rejected" } ?: return null
+    // The execution control ID can differ from the Harness message run ID.
+    val reply = messages.lastOrNull { message ->
+        message.sender == ack.sender && message.replyId == id &&
+            message.content.obj("org.agentteams.run")?.text("supplement_event_id") == id && message.body.isNotBlank()
+    }
+    val target = ack.sender.takeIf { (request["targets"] as? JsonArray)?.size == 1 && it in members }
+    val mentioned = (request.obj("m.mentions")?.get("user_ids") as? JsonArray)?.singleOrNull()
+    val text = request.text("body").orEmpty()
+    val draft = if (mentioned == JsonPrimitive(target) && target != null) text.removePrefix("${target.substringBefore(':')} ") else text
+    return RejectedSupplement(ack.content.text("reason"), reply?.id, target, draft)
+}
+
 data class PendingDecision(val label: String, val expiresAt: Long?)
 
 fun ChatExecution.pendingDecisions(roomId: String, messages: List<ChatMessage>, user: String, submitted: Set<String>): List<PendingDecision> {

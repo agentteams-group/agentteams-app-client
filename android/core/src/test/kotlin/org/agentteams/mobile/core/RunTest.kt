@@ -227,6 +227,39 @@ class RunTest {
         assertFalse(confirmed.ingest(listOf(redaction)).readBy(message, agents))
     }
 
+    @Test fun rejectedMediaCanRecoverWithoutDuplicatingTheMentionOrAssumingSuccess() {
+        val run = ChatExecution("active", "@tester:a", "running", group = true, media = true)
+        val request = MatrixEvent(GROUP_CONTROL_EVENT, buildJsonObject {
+            run.control("steer").obj(GROUP_CONTROL_EVENT)!!.forEach { (k,v) -> put(k,v) }
+            put("body", "@tester Reply only PHOTO_OK"); put("msgtype", "m.image")
+            put("url", "mxc://a/picture"); put("filename", "photo.png")
+            putJsonObject("m.mentions") { putJsonArray("user_ids") { add("@tester:a") } }
+        }, "photo", "@me:a", 10)
+        val ack = MatrixEvent("com.agentteams.group_control_ack", buildJsonObject {
+            put("version", 1); put("request_event_id", "photo"); put("run_id", "active")
+            put("reason", "run_ended"); put("status", "rejected")
+        }, "ack", run.agentId, 15)
+        val reply = MatrixEvent("m.room.message", buildJsonObject {
+            put("body", "PHOTO_OK")
+            putJsonObject("m.relates_to") { putJsonObject("m.in_reply_to") { put("event_id", "photo") } }
+            putJsonObject("org.agentteams.run") { put("run_id", "codex:message:other"); put("supplement_event_id", "photo") }
+        }, "answer", run.agentId, 16)
+        val room = ChatRoom("room", members = mapOf(run.agentId to "tester")).ingest(listOf(request, ack))
+        fun rejected(chat: ChatRoom, user: String = "@me:a") = chat.rejectedSupplement("photo", user, setOf(run.agentId))
+        assertNull(rejected(room, "@other:a"))
+        assertNull(rejected(room.copy(members = emptyMap()))?.target)
+        assertNull(rejected(room.ingest(listOf(reply.copy(sender = "@tester:b"))))?.replyId)
+        val result = assertNotNull(rejected(room.ingest(listOf(reply))))
+        assertEquals("answer", result.replyId)
+        assertEquals("Reply only PHOTO_OK", result.text)
+        assertEquals(run.agentId, result.target)
+        assertEquals("run_ended", result.reason)
+        val multi = request.copy(content = JsonObject(request.content + ("targets" to JsonArray(
+            List(2) { request.content["targets"]!!.jsonArray.first() }))))
+        assertNull(rejected(ChatRoom("room", members = room.members).ingest(listOf(multi, ack)))?.target)
+        assertNull(rejected(room.ingest(listOf(MatrixEvent("m.room.redaction", event_id = "red", redacts = "photo")))))
+    }
+
     @Test fun stopRejectionIsScopedToLastRequestRunAndUser() {
         val run = ChatExecution("run", "@agent:a", "running", group = true)
         val stop = MatrixEvent(GROUP_CONTROL_EVENT, run.control("stop", "id").obj(GROUP_CONTROL_EVENT)!!, "stop", "@me:a", 10)

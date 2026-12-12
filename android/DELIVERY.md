@@ -26,7 +26,7 @@
 | F20 | 任务派发卡 | 缺任务派发卡 | 已验收 · dev-team 群中的 Leader 派发卡含标题、来源、负责人和 5/5。点进 #185 正确详情并打开协作房间，返回保持原位置。已删除任务链接显示不可访问 |
 | F21 | 任务与子任务进度 | 缺任务进度卡 | 待验证 · 看板、聊天卡和任务概要按同一团队与项目统计全部后代。索引不完整时隐藏分母及进度条。当前步骤、依赖和待验收、阻塞、返工有测试，本地任务都是已完成 |
 | F22 | 运行时能力 | 缺运行能力检查 | 待验证 · 实测五人群选择执行中的 tester 有控制，切换 reviewer 后无控制，切回恢复。controller、能力与身份单测，旧版无能力部署待验 |
-| F23 | 当前轮补充 | 缺补充发送 | 待验证 · Manager 私聊、Leader 及团队群定向补充分别收到 STEER_OK、STEER2_OK 和 GROUP_OK。图片实发后出现回复与拒绝回执冲突，见下文 |
+| F23 | 当前轮补充 | 缺补充发送 | 待验证 · 三类真实文本补充及图片回执冲突已核对。可显式取回目标、正文及附件并跳到回复。上传期间运行结束有契约测试，Codex 图片回执冲突仍在 |
 | F24 | 排队 | 缺独立队列 | 已验收 · Q1_OK、Q2_OK 按两轮完成顺序发送。断网立即发送失败，停止后仍保留，点击重试只发一次。实测跨会话隔离及移除后无投递 |
 | F25 | 停止 | 缺停止确认 | 已验收 · Manager 私聊和 dev-team 五人群实测。选 tester、切到无运行的 reviewer、切回 tester，点击后停止中，匹配的 stopped 回执后才显示已停止 |
 | F26 | Ask User | 已有问答协议，需补卡片状态 | 待验证 · 按块位置显示，必答与自填互斥、多选、部分填写、发送中禁用和同事务重试均有测试。当前 Codex 返回 NO_TOOL，未触发真实提问 |
@@ -230,3 +230,9 @@
 - Dashboard 验收样本 legacy.ppt 为 15,360 字节 OLE 旧格式，另用 LibreOffice 转出 27,826 字节 PDF 作对照。通过个人文件打开，两页标题与正文一致，翻页、放大和适配正常。与 PDF 比，旧版 PPT 在共享解析器中正文字号偏小、项目符号丢失，保留原件下载。31 字节损坏文件显示失败和下载入口。见 f41-legacy 至 f41-clean。以上五个 AndroidQA 临时样本均复核原始字节后移到个人回收站，根列表恢复四项，未清空回收站。
 - 02:20 打开 #1853 的 probe_legacy_deadline.py 时出现一次 5006 ms 焦点分发超时。主线程在 Dialog.dismiss 等待 RenderProxy.destroy，模拟器渲染线程在 dequeueBuffer。旧包窗口标识测试失败。加载、重试、预览改为更新同一窗口。file-window 修复包同一测试通过，四份真实 Python 和 Shell 产物连续打开返回共九次，截图 window-code、window-return、window-case0 至 7、window-end。无新增 data_app_anr，仍需关注长期运行。
 - file-window 的 :core:test、:app:lintDebug、:app:assembleDebug 和 :app:assembleDebugAndroidTest 成功。88 项 JVM 测试，19 项设备测试，lint 0 错误 9 警告。
+
+## F23 补充的拒绝回执和草稿恢复
+
+- 12 月 13 日约 02:29，用 Android 15 API 35 从 dev-team 历史重查 com.agentteams.group_control。原请求、目标 Agent、控制 run_id、回执 request_event_id 对应，status 为 rejected，reason 为 run_ended。目标 Agent 发出的回复同时通过 m.in_reply_to 和 org.agentteams.run.supplement_event_id 指向原请求，显示 READY 和 PHOTO_OK。消息 run_id 采用 codex:message: 前缀，不能与控制 run_id 混用。对照 Dashboard 89eda67 的 group-execution.ts、chat-ir/assemble.ts 和 ChatRoom.tsx，保留原始协议与回执。
+- sup-history 至 sup-response 记录同时提示拒绝和已有回复、恢复 @dev-team-tester、配文及 29,553 字节图片、保护另一份草稿和查看回复。只恢复本人单目标且仍在房间的请求，不自动发送。复查最近 150 条原始事件，包含 PHOTO_OK 的本人补充仍为 1 条，普通消息为 0 条。未发送测试副本。
+- 上传后重新读取登录会话、房间写入状态及运行能力，失效时不下发控制。契约测试使运行在 100% 上传进度时结束，确认只产生媒体上传。显式下一次发送复用同账号同房间的 MXC。该时序未在真实 Harness 复现。supplement 构建和 lint 成功，90 项 JVM、19 项设备测试通过，0 错误 9 警告。

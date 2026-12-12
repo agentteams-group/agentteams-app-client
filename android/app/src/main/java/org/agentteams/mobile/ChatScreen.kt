@@ -161,6 +161,41 @@ import java.util.UUID
         }
     }
     val document = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), ::pickFile)
+    fun recover(message: ChatMessage) {
+        val id = destination.id
+        val user = state.session?.userId ?: return
+        val rejected = room?.rejectedSupplement(message.id, user, agents) ?: return
+        val recipient = rejected.target ?: return
+        if (draft.isNotEmpty() || attachment != null || editing != null || reply != null || sendingFile || state.sending) {
+            inputError = "请先处理当前草稿或引用，再取回补充"
+            return
+        }
+        val initial = transaction
+        inputError = null
+        sendingFile = message.attachment != null
+        scope.launch {
+            try {
+                val file = message.attachment?.let { uri ->
+                    AttachmentDraft(message.content.text("filename") ?: "附件", model.attachment(uri))
+                }
+                val current = model.state.value
+                if (transaction != initial || current.session?.id != state.session?.id || !current.writable(id) ||
+                    current.attachments[id] != null || current.matrix.rooms[id]?.rejectedSupplement(message.id, user, agents) != rejected) {
+                    inputError = "草稿或回执已更新，请重新核对"
+                    return@launch
+                }
+                target = recipient
+                draft = rejected.text
+                reply = message.replyId
+                thread = message.threadId
+                if (file != null) model.attach(id, file)
+                transaction = UUID.randomUUID().toString()
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                inputError = "无法取回原附件，请稍后重试"
+            } finally { sendingFile = false }
+        }
+    }
     fun back() {
         when {
             query != null -> query = null
@@ -401,9 +436,18 @@ import java.util.UUID
                         }
                     }
                     scope.launch {
-                        if (model.state.value.execution(destination.id, target) != execution) return@launch
+                        if (model.state.value.execution(destination.id, target) != execution) {
+                            inputError = "执行状态已变化，请确认发送目标"
+                            return@launch
+                        }
                         val sent = model.send(destination.id, if (editId == null) text else "* $text",
                             target.takeIf { it.isNotEmpty() && editId == null }, submittedId, extra, attachment)
+                        if (!sent && canSteer && transaction == submittedId &&
+                            model.state.value.execution(destination.id, target) != execution) {
+                            inputError = "执行状态已变化，草稿已保留，请确认后再发送"
+                            transaction = UUID.randomUUID().toString()
+                            return@launch
+                        }
                         failed = !sent && transaction == submittedId
                         if (sent) {
                             model.attach(destination.id, null)
@@ -467,6 +511,7 @@ import java.util.UUID
                                 }
                             }) { action ->
                                 when (action) {
+                                    "取回草稿" -> return@MessageBubble recover(message)
                                     "引用" -> { reply = message.id; editing = null }
                                     "话题" -> { thread = message.threadId ?: message.id; follow = false }
                                     "编辑" -> { editing = message.id; reply = null; draft = message.body }
@@ -611,10 +656,11 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
     val read = mine && remember(room?.events, room?.receipts, room?.members, state.assistants, message.revisionId) {
         room?.readBy(message, state.assistants.map { it.matrixUserID }.toSet()) == true
     }
-    val rejected = if (mine && room?.events?.get(message.id)?.groupSteer == true) {
-        room.groupAck(message.id, state.assistants.map { it.matrixUserID }.toSet())
-            ?.takeIf { it.content.text("status") == "rejected" }
-    } else null
+    val rejected = remember(room?.events, room?.members, state.assistants, mine, message.id) {
+        if (mine && room?.events?.get(message.id)?.groupSteer == true)
+            room.rejectedSupplement(message.id, message.sender, state.assistants.map { it.matrixUserID }.toSet())
+        else null
+    }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (!mine) Avatar(name, true, state.avatarKey(message.sender))
         Column(Modifier.weight(1f), horizontalAlignment = if (mine) Alignment.End else Alignment.Start, verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -625,14 +671,19 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                 if (mine) Text(name, style = MaterialTheme.typography.labelMedium)
             }
-            rejected?.let {
-                val reason = when (val code = it.content.text("reason")) {
-                    "run_ended", "run_ending" -> "该轮已结束，请先核对回复"
-                    "native_control_rejected" -> "运行时未接受请求"
-                    else -> code.orEmpty()
+            rejected?.let { result ->
+                val reason = when {
+                    result.replyId != null -> "收到拒绝回执，Agent 也已回复，请先核对"
+                    result.reason in setOf("run_ended", "run_ending") -> "补充被拒绝，该轮已结束"
+                    else -> "运行时拒绝了补充"
                 }
-                Text(listOf("运行时拒绝了补充", reason).filter { part -> part.isNotBlank() }.joinToString(" · "),
-                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                Text(reason, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                Row {
+                    result.replyId?.let { id -> Action("查看回复") { locate(id) } }
+                    if (result.target != null && room != null && state.writable(room.id)) {
+                        Action("取回草稿", !state.sending) { action("取回草稿") }
+                    }
+                }
             }
             message.replyId?.let { id ->
                 Text("↳ " + (room?.messages?.find { it.containsEvent(id) }?.quotedBody ?: "原消息已撤回或尚未加载"),

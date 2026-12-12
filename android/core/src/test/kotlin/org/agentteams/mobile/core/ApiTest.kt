@@ -47,6 +47,27 @@ class ApiTest {
         assertEquals("m.image", body.text("msgtype"))
     }
 
+    @Test fun finishedRunDuringUploadDoesNotReceiveStaleControlOrImplicitNewMessage() = runBlocking {
+        val s = session()
+        val old = ChatExecution("turn", "@agent:s", "running", group = true, media = true)
+        var current = old
+        val txn = "abbadabb-0000-4000-8000-000000000001"
+        val draft = AttachmentDraft("photo.png", FilePayload(byteArrayOf(1), "image/png"))
+        enqueue("""{"content_uri":"mxc://s/photo"}""")
+        enqueue("""{"event_id":"new"}""")
+        assertFalse(api.sendFile(s, "!room:s", draft, txn, old.agentId, "note", old.control("steer", txn),
+            canSend = { current == old }, onProgress = { if (it == 100) current = old.copy(status = "completed") }))
+        assertEquals(1, server.requestCount)
+        assertEquals("upload", server.takeRequest().requestUrl!!.pathSegments.last())
+        assertTrue(api.sendFile(s, "!room:s", draft, "plain", old.agentId, "note"))
+        val request = server.takeRequest()
+        assertEquals("m.room.message", request.requestUrl!!.pathSegments.dropLast(1).last())
+        val content = json.parseToJsonElement(request.body.readUtf8()).jsonObject
+        assertEquals("mxc://s/photo", content.text("url"))
+        assertNull(content["targets"])
+        assertEquals(2, server.requestCount)
+    }
+
     @Test fun reminderBindsRoomAndRevisionAndDoesNotOverwriteSummaryOnConflict() = runBlocking {
         val scope = mapOf("team" to "dev-team")
         val body = """{"owner":"leader","revision":"r1","roomId":"!r:s",
