@@ -93,7 +93,7 @@ fun ChatRoom.groupExecution(user: String, agents: Set<String>, target: String, q
     var recovered: ChatExecution? = null
     for (message in timeline.executions) {
         if (message.sender != target) continue
-        val data = message.content.obj("com.agentteams.execution") ?: continue
+        val data = message.executionNotice ?: continue
         val id = data.text("run_id")?.takeIf { it.isNotBlank() } ?: continue
         if (data.text("message_run_id").isNullOrBlank() || JsonPrimitive(user) !in (data["controllers"] as? JsonArray).orEmpty()) continue
         val caps = (data["capabilities"] as? JsonArray).orEmpty()
@@ -162,7 +162,7 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
     val ended = mutableSetOf<Pair<String, String>>()
     val terminalMessages = mutableMapOf<String, MutableSet<String>>()
     for (message in messages) {
-        val execution = message.content.obj("com.agentteams.execution")
+        val execution = message.executionNotice
         val preview = message.content["org.agentteams.answer_preview"] == flag
         val ending = message.blocks.singleOrNull()?.takeIf { it.text("type") == "error" }?.let { (it.obj("payload") ?: it).text("kind") }
         if (message.sender in agents) {
@@ -176,7 +176,8 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
                 execution.text("message_id")?.takeIf(String::isNotBlank)?.let { targets += it }
             }
         }
-        if (execution != null && execution.text("status") in setOf("running", "stopping", "completed")) continue
+        if (execution != null && message.sender in agents &&
+            execution.text("status") in setOf("running", "stopping", "completed", "failed", "unavailable")) continue
         if (execution?.text("status") == "stopped" && message.sender in agents) {
             val id = execution.text("run_id") ?: continue
             stops.putIfAbsent(message.sender to id, message)
@@ -205,7 +206,7 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
         folded[item.id]?.let { display[index] = item.copy(sourceIds = item.sourceIds + it) }
     }
     for (ack in stops.values) {
-        val data = ack.content.obj("com.agentteams.execution") ?: continue
+        val data = ack.executionNotice ?: continue
         val target = data.text("message_id") ?: data.text("message_run_id")
         val index = display.indexOfLast { target != null && it.sender == ack.sender && (it.containsEvent(target) || it.runId == target) }
         if (index >= 0) {

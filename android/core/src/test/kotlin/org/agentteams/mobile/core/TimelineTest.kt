@@ -40,6 +40,47 @@ class TimelineTest {
         }
     })
 
+    @Test fun onlyRoomMessageEnvelopesCanAdvertiseControls() {
+        val me = "@me:a"
+        val agents = setOf(root.sender)
+        val base = ChatRoom("r", previousBatch = "older", members = listOf(me, root.sender).associateWith { it })
+        fun status(run: String = "run", phase: String = "running", caps: String = """["steer","stop"]""") =
+            root.copy(content = buildJsonObject {
+                put("body", "执行状态通知")
+                putJsonObject("com.agentteams.execution") {
+                    put("run_id", run); put("status", phase); put("capabilities", json.parseToJsonElement(caps))
+                }
+            })
+        val running = status()
+        val foreign = running.copy(room_id = "other")
+        assertTrue(base.searchResults("收到", listOf(root.copy(room_id = "other"))).isEmpty())
+        assertNull(base.ingest(listOf(foreign)).execution(me, agents))
+        assertNull(base.withHistory("older", MessagePage(listOf(foreign))).execution(me, agents))
+        for (invalid in listOf(root, status("  "), status(phase = "unknown"), status(caps = "[]"),
+            status(caps = """["stop"]"""), status(caps = """["steer"]"""))) {
+            assertNull(base.ingest(listOf(invalid)).execution(me, agents))
+        }
+        for (phase in listOf("failed", "unavailable")) {
+            val room = base.ingest(listOf(status(phase = phase), root.copy(event_id = "explanation")))
+            assertEquals(phase, room.execution(me, agents)?.status)
+            assertEquals("explanation", room.timeline.visibleMessages(agents).single().id)
+        }
+        val steer = running.copy(type = GROUP_CONTROL_EVENT, content = buildJsonObject {
+            put("action", "steer"); put("version", 1)
+            put("com.agentteams.execution", running.content.getValue("com.agentteams.execution"))
+        })
+        assertNull(base.ingest(listOf(steer)).execution(me, agents))
+        val edit = edit(20, false).let {
+            it.copy(content = JsonObject(it.content + ("m.new_content" to JsonObject(running.content + ("body" to JsonPrimitive("更正"))))))
+        }
+        val edited = base.ingest(listOf(root, edit))
+        assertNull(edited.execution(me, agents))
+        assertEquals("更正", edited.timeline.visibleMessages(agents).single().body)
+        val updated = base.ingest(listOf(running, edit(30, false)))
+        assertEquals("running", updated.execution(me, agents)?.status)
+        assertNull(updated.ingest(listOf(MatrixEvent("m.room.redaction", event_id = "gone", redacts = "root"))).execution(me, agents))
+    }
+
     @Test fun roomPowerUsesFullIdentityAndTheActualOutgoingEventType() {
         val event = json.decodeFromString<MatrixEvent>("""{
           "type":"m.room.power_levels","state_key":"","content":{

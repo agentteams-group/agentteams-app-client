@@ -68,6 +68,7 @@ data class ChatMessage(val id: String, val sender: String, val timestamp: Long, 
     val sourceIds: Set<String> = emptySet(), val stopped: Boolean = false,
     val revisionId: String = id, val relation: JsonObject? = content.obj("m.relates_to"), val ended: Boolean = false,
     val relatedFiles: List<ChatMessage> = emptyList(),
+    val executionNotice: JsonObject? = content.obj("com.agentteams.execution"),
 ) {
     val runId: String? = content.obj("org.agentteams.run")?.text("run_id") ?: content.text("org.agentteams.run_id")
     val blocks: List<JsonObject> = content.obj("org.agentteams.run")?.takeIf {
@@ -116,7 +117,9 @@ data class RoomTimeline(val events: Map<String, MatrixEvent> = emptyMap(), priva
         val edited = revisions.maxWithOrNull(compareBy<MatrixEvent> { it.origin_server_ts }.thenBy { it.event_id })
         val content = edited?.content?.obj("m.new_content") ?: event.content
         return ChatMessage(event.event_id, event.sender, event.origin_server_ts, content.text("body") ?: "", content,
-            sourceIds = revisions.map { it.event_id }.toSet(), revisionId = edited?.event_id ?: event.event_id, relation = event.content.obj("m.relates_to"))
+            sourceIds = revisions.map { it.event_id }.toSet(), revisionId = edited?.event_id ?: event.event_id, relation = event.content.obj("m.relates_to"),
+            // Execution capabilities belong to the original Matrix notice, never an edited body or a group control.
+            executionNotice = if (event.type == "m.room.message") event.content.obj("com.agentteams.execution") else null)
     }
     private var projected = lazy {
         events.values.filter { (it.type == "m.room.message" || it.groupSteer) && it.replacementId == null && it.event_id !in redacted }
@@ -155,7 +158,7 @@ data class RoomTimeline(val events: Map<String, MatrixEvent> = emptyMap(), priva
         return rows
     }
 
-    internal val executions by lazy { messages.filter { it.content.obj("com.agentteams.execution") != null } }
+    internal val executions by lazy { messages.filter { it.executionNotice != null } }
     internal val sessionReceipts by lazy {
         events.values.asSequence().filter { it.type == SESSION_RECEIPT && it.event_id !in redacted &&
             it.content["version"] == JsonPrimitive(1) &&
@@ -188,6 +191,7 @@ data class ChatRoom(
         if (from != previousBatch) return this
         val merged = events.toMutableMap()
         for (event in page.chunk) {
+            if (event.room_id.isNotEmpty() && event.room_id != id) continue
             if (event.event_id.isNotEmpty() && (event.isRedacted || event.event_id !in merged)) merged[event.event_id] = event
         }
         return copy(timeline = timeline.copy(events = merged), previousBatch = page.end.takeIf { page.chunk.isNotEmpty() && it != from })
@@ -203,6 +207,7 @@ data class ChatRoom(
         val people = members.toMutableMap()
         var changed: MutableMap<String, MatrixEvent>? = null
         incoming.forEach { event ->
+            if (event.room_id.isNotEmpty() && event.room_id != id) return@forEach
             when (event.type) {
                 "m.fully_read" -> marker = event.content.text("event_id")
                 "m.receipt" -> event.content.forEach { (id, value) ->
@@ -244,18 +249,19 @@ data class ChatRoom(
         // The search index includes intermediate replacements even after sync has compacted them.
         val results = messages.associateByTo(mutableMapOf()) { it.id }
         for (event in hits) {
+            if (event.room_id.isNotEmpty() && event.room_id != id) continue
             val target = event.replacementId ?: event.event_id
             if (event.isRedacted || target in results || target in events || target in redacted || event.event_id in redacted) continue
             val content = if (event.replacementId == null) event.content else event.content.obj("m.new_content") ?: continue
             results[target] = ChatMessage(target, event.sender, event.origin_server_ts, content.text("body").orEmpty(), content)
         }
-        return results.values.filter { it.body.contains(term, ignoreCase = true) && it.content.obj("com.agentteams.execution") == null }
+        return results.values.filter { it.body.contains(term, ignoreCase = true) && it.executionNotice == null }
             .sortedByDescending { it.timestamp }
     }
 
     val lastContent: ChatMessage? by lazy {
         if (encrypted) null else messages.lastOrNull { message ->
-            message.body.isNotBlank() && message.content.obj("com.agentteams.execution") == null &&
+            message.body.isNotBlank() && message.executionNotice == null &&
                 (message.isReminder || message.content["org.agentteams.progress_only"] != JsonPrimitive(true) ||
                     message.blocks.any { it.text("type") == "text" }) &&
                 (message.blocks.isEmpty() || message.blocks.any { it.text("type") !in setOf("tool_call", "thinking") })
@@ -335,8 +341,8 @@ data class ChatRoom(
         val phases = mapOf("running" to 0, "stopping" to 1, "stopped" to 2, "completed" to 2, "failed" to 2, "unavailable" to 2)
         val updates = timeline.executions.mapNotNull { message ->
             if (message.sender != agent) return@mapNotNull null
-            val data = message.content.obj("com.agentteams.execution") ?: return@mapNotNull null
-            val run = data.text("run_id")?.takeIf(String::isNotEmpty) ?: return@mapNotNull null
+            val data = message.executionNotice ?: return@mapNotNull null
+            val run = data.text("run_id")?.takeIf(String::isNotBlank) ?: return@mapNotNull null
             val status = data.text("status")?.takeIf(phases::containsKey) ?: return@mapNotNull null
             val capabilities = (data["capabilities"] as? JsonArray).orEmpty()
             if (JsonPrimitive("stop") !in capabilities || JsonPrimitive("steer") !in capabilities) return@mapNotNull null

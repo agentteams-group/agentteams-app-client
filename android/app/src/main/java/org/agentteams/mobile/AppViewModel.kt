@@ -42,7 +42,7 @@ data class AppState(
         val user = session?.userId ?: return null
         val agents = agentIds
         val chat = matrix.rooms[room] ?: return null
-        val direct = chat.execution(user, agents)
+        val direct = chat.execution(user, agents)?.takeIf { target.isEmpty() || it.agentId == target }
         if (direct?.status == "running" || direct?.status == "stopping") return direct
         val group = chat.groupExecution(user, agents, target, queued)
         return if (group != null && (direct == null || group.startedAt > direct.startedAt)) group else direct

@@ -298,7 +298,7 @@ import java.util.UUID
     val atEnd = follow
     LaunchedEffect(receipt, atEnd, ready, thread, query, seek) {
         if (ready && seek == null && atEnd && thread == null && query == null && messages.isNotEmpty()) {
-            if (list.canScrollBackward) list.scrollToItem(0)
+            if (list.canScrollBackward) list.requestScrollToItem(0)
             if (!archived && receipt != room?.fullyRead) model.markRead(destination.id)
         }
     }
@@ -377,16 +377,22 @@ import java.util.UUID
                 canSend = { ready && state.queuedExecution(destination.id, it) != null }, sending = state.sending,
                 dispatch = { entry -> scope.launch { model.dispatchQueued(destination.id, entry) } },
                 remove = { model.removeQueued(destination.id, it) })
-            if (execution != null && execution.status in setOf("running", "stopping", "stopped")) {
+            if (execution != null && execution.status in setOf("running", "stopping", "stopped", "unavailable", "failed")) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val status = when {
+                        execution.status == "unavailable" -> "执行已结束或不可用"
+                        execution.status == "failed" -> "执行失败"
                         execution.status == "stopped" -> "已停止"
                         !running -> "停止中"
                         stopRejected != null -> "停止请求被拒绝"
                         else -> waiting ?: "正在执行"
                     }
                     Text("${members[execution.agentId] ?: destination.name} · $status", Modifier.weight(1f),
-                        color = if (stopRejected != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
+                        color = when {
+                            stopRejected != null || execution.status == "failed" -> MaterialTheme.colorScheme.error
+                            execution.status == "unavailable" -> MaterialTheme.colorScheme.onSurfaceVariant
+                            else -> MaterialTheme.colorScheme.tertiary
+                        },
                         style = MaterialTheme.typography.bodySmall)
                     if (running) {
                         Action("排队", valid && !failed && editing == null) {
@@ -475,7 +481,8 @@ import java.util.UUID
                             editing = null
                             reply = null
                             follow = true
-                            list.scrollToItem(0)
+                            // Apply the new anchor with the next layout as the IME and message list resize.
+                            list.requestScrollToItem(0)
                         }
                     }
                 }

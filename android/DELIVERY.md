@@ -25,7 +25,7 @@
 | F19 | 可见思考摘要 | 缺可见摘要 | 已验收 · 在真实 Manager 历史中展开 7 次调用，三段可见摘要与 Matrix thinking.content 哈希吻合，前后顺序与原事件一致 |
 | F20 | 任务派发卡 | 缺任务派发卡 | 已验收 · dev-team 群中的 Leader 派发卡含标题、来源、负责人和 5/5。点进 #185 正确详情并打开协作房间，返回保持原位置。已删除任务链接显示不可访问 |
 | F21 | 任务与子任务进度 | 缺任务进度卡 | 已验收 · 看板、聊天卡和任务概要显示当前步骤和进度。API 35 模拟器验证待验收、阻塞、返工及 0/1 → 0/2 → 1/2，返工历史不重复计数。索引不完整时隐藏分母及进度条 |
-| F22 | 运行时能力 | 缺运行能力检查 | 待验证 · 五人群选择执行中的 tester 有控制，切换 reviewer 后无控制，切回恢复。已验证停止回执、冷启动重放，旧版无能力部署及 unavailable 待实测 |
+| F22 | 运行时能力 | 缺运行能力检查 | 已验收 · main-dev 五人群切换执行者、停止回执与冷启动重放通过。新旧 QwenPaw 适配器在隔离 Matrix 实测普通发送、运行中补充与排队入口、过期停止恢复。未知状态和能力不全有契约测试 |
 | F23 | 当前轮补充 | 缺补充发送 | 待验证 · 三类文本补充、附件与草稿恢复已验。已定位 Codex 图片被处理后仍收到拒绝回执的原因，待 Harness 修复后复测 |
 | F24 | 排队 | 缺独立队列 | 已验收 · 普通、引用和话题排队均按不同的 completed 回执实发，离开会话继续处理。断网失败、重试只发一次、移除和房间隔离已验。保留原收件人、话题和引用。截断同步后核对成员及原运行。 |
 | F25 | 停止 | 缺停止确认 | 已验收 · 私聊和定向群聊已实测。停止中退出再进入仍显示等待，回执和运行终态对应同一 Agent 与运行号。离线点击未投递，重连保留草稿。 |
@@ -438,3 +438,11 @@
 - 覆盖范围是 Matrix、卡片和处理器的协议契约。设备测试自行连接临时会话，未走完整登录或运行模型。以临时文件替代 _commit_task_guarded 的持久化，不计作 Controller 事务、Worker 原轮恢复或两台物理设备验收。容器与凭据文件已清理，未更改 main-dev。测试与记录在 tests/askrace、tests/askone。图片见 askone、askrace。
 - 共享协议差异。hitl_answer.py 第 83–95 行、codex-harness bridge.py 第 718–727 行的回执没有选中的答复事件 ID。Dashboard intervention-card.tsx 第 149–153 行结合 static-identity.ts 第 229 行允许平台管理员代答，Codex bridge.py 第 811–820 行检查原请求人或配置里的团队管理员，TeamHarness hitl_answer.py 第 23 行检查任务请求人列表。Android 对明确指定的提问仍按完整 Matrix ID 限制答复，未替服务端扩大权限。未修改共同协议。
 - 探针移除后 APK 哈希不变。askVerified 通过 134 项 JVM、39 项设备测试，lintDebug 0 错误、9 警告。原账号回到 main-dev 重新走查 dev-team 消息菜单、话题、返回位置、工具展开和成员头像，见 askverified 系列。
+
+## F22 运行能力与失效控制
+
+- 12 月 13 日 05:36–05:49，Android 15 API 35。再次核对 origin/main 为 01d3ab8。Dashboard src/lib/direct-execution.ts:22–50、group-execution.ts:27–49 从原始 m.room.message 读取能力。App 现在核对指定接收人的完整 Matrix ID，丢弃带有其他房间 ID 的同步、历史与搜索记录。替换正文、群控、空白运行 ID、未知状态或能力不全均不能开启控制。原始通知被撤回后不再生效。先在旧包复现跨房间事件与错误接收人仍有控制，再用 TimelineTest 与 TeamRolesTest 回归。
+- 对照 Dashboard ChatRoom.tsx:342–347、chat-composer.tsx:539–551。QwenPaw 11fffca 的 channel.py:600–652 对已消失的运行发送两条消息，先是 unavailable 通知，再是普通说明。调整后状态位于输入区，时间线只显示一条原文，不显示已停止，失败状态同样与文字说明分开。见 qwire-normal、qwire-ready、qwire-unavailable。
+- 在仅本机可访问的临时 Tuwunel 上，Android 与 QwenPaw 实际收发。Controller ea92bf80d 的真实 HTTP 路由与 Matrix 鉴权使用临时 Kubernetes 测试对象。旧版取自 AgentTeams 998f71109（引入私聊控制的 #1621 之前）的完整 agentteams_matrix 模块，用同一镜像的 Python 依赖运行。Android 发出普通消息，旧适配器收到并回发原生文本，无状态事件、无控制事件，见 qwire-legacy。新版使用 main-dev 镜像 fc702f31e669。用适配器对原始用户事件发布运行状态，刻意不启动模型，使停止进入实际的过期处理路径。每次均只有一个控制事件，状态依次为 running、unavailable。临时房间及账号随实例清理。该测试覆盖适配器与 Android 的交互，实际模型执行与停止见前述 main-dev 验收。
+- 使用 Compose 测试宿主在快速发送时两次遇到 layout state is not idle before measure starts，栈位于消息列测量，未证明唯一根因。将发送和跟随消息的立即滚动改为下一次布局定位。新适配器连续 5 轮和旧适配器 1 轮均通过。临时测试入口、日志及复现代码在本地 captures/20261213/tests/qwen，移除测试入口后 APK 的 SHA-256 与联调时一致。
+- capFinal 构建、签名与安装通过。135 项 JVM、39 项设备测试，lint 0 错误、9 警告。回到 main-dev 冷启动后检查助手、dev-team 会话、成员头像和历史停止状态，见 caps-main、caps-dev、caps-members。
