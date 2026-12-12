@@ -11,6 +11,12 @@ struct Timeline: View {
     @State private var hint = ""
     @State private var anchor: String?
     @State private var members = false
+    @State private var inbox = false
+    @State private var destination: String?
+    @State private var retry: String?
+    @State private var boundary: String?
+    @State private var topID: String?
+    @State private var returnID: String?
     @State private var bottom = true
     @State private var newContent = false
     @State private var older = false
@@ -24,18 +30,27 @@ struct Timeline: View {
         let messages = feed.messages
         let visible = messages.filter { item in
             if feed.owner[item.id] != nil { return false }
-            if let root = draft.thread, item.id != root && item.content.thread != root { return false }
+            if let root = draft.thread, item.id != root && (item.content.thread ?? room.events[item.id]?.content.thread) != root { return false }
             return search.isEmpty || item.body.localizedCaseInsensitiveContains(search)
         }
         let receipt = feed.receipt
+        let notices = feed.notices(for:store.user)
+        let unread = feed.unreadNotices(for:store.user,after:store.markers[room.id],in:room)
         VStack(spacing:0) {
             HStack {
+                ReturnButton(store:store)
                 Avatar(store:store,name:title,pictures:store.pictures(room))
                 VStack(alignment:.leading,spacing:3) {
                     Text(title).font(.system(size:16,weight:.medium)).lineLimit(1)
                     Text(row.subtitle).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
+                if !room.encrypted {
+                    Button { inbox.toggle() } label: {
+                        Image(systemName:unread.isEmpty ? "bell" : "bell.badge.fill")
+                    }.help("提及和主动提醒").accessibilityLabel("提及和主动提醒，\(unread.count) 条未读")
+                        .popover(isPresented:$inbox) { noticeList(notices,unread:Set(unread.map(\.id))) }
+                }
                 Button { searching.toggle(); search = "" } label: { Image(systemName:"magnifyingglass") }
                     .keyboardShortcut("f").help("搜索当前房间")
                 Button { members.toggle() } label: { Image(systemName:"ellipsis.circle") }
@@ -49,7 +64,7 @@ struct Timeline: View {
                 HStack {
                     Text("话题 · \(visible.count) 条消息")
                     Spacer()
-                    Button("返回会话") { store.drafts[room.id]?.thread = nil }
+                    Button("返回会话") { changeDraft { $0.thread = nil } }
                 }.padding(10)
             }
             Divider()
@@ -57,6 +72,13 @@ struct Timeline: View {
                 ContentUnavailableView("加密房间",systemImage:"lock",description:Text("当前版本无法读取或发送加密消息。"))
             } else {
                 ScrollViewReader { proxy in
+                    if let retry {
+                        HStack {
+                            Text("原消息已撤回或暂时不可用")
+                            Button("重试") { jump(retry,proxy:proxy) }
+                            Button("关闭") { self.retry = nil }
+                        }.font(.caption).padding(6)
+                    }
                     if searching && !search.isEmpty {
                         searchResults(proxy)
                     }
@@ -82,17 +104,56 @@ struct Timeline: View {
                                     .id(item.id)
                             }
                             Color.clear.frame(height:1).id("end")
-                                .onAppear { bottom = true; newContent = false }
-                                .onDisappear { bottom = false }
-                        }.padding(.horizontal,24).padding(.vertical,14).frame(maxWidth:820)
+                        }.scrollTargetLayout().padding(.horizontal,24).padding(.vertical,14).frame(maxWidth:820)
                         .frame(maxWidth:.infinity)
+                        .onGeometryChange(for:Bool.self) { geometry in
+                            guard let window = geometry.bounds(of:.scrollView) else { return false }
+                            return window.maxY >= geometry.size.height - 20
+                        } action: { visible in
+                            bottom = visible
+                            if visible { newContent = false }
+                        }
                     }
+                    .scrollPosition(id:$topID,anchor:.top)
                     .defaultScrollAnchor(.bottom)
+                    .overlay(alignment:.topTrailing) {
+                        if let boundary,search.isEmpty,draft.thread == nil {
+                            Button("上次读到这里",systemImage:"arrow.up.to.line") {
+                                self.boundary = nil
+                                jump(boundary,proxy:proxy)
+                            }.controlSize(.small).padding(8)
+                        }
+                    }
                     .overlay(alignment:.bottomTrailing) {
-                        if newContent {
-                            Button("↓ 新消息") { proxy.scrollTo("end",anchor:.bottom); newContent = false }
+                        if !bottom && search.isEmpty && draft.thread == nil {
+                            Button(newContent ? "↓ 新消息" : "↓ 回到最新") {
+                                proxy.scrollTo("end",anchor:.bottom)
+                                newContent = false
+                                boundary = nil
+                            }
                                 .buttonStyle(Primary()).padding()
                         }
+                    }
+                    .onAppear {
+                        if room.unread > 0 { boundary = store.markers[room.id] }
+                        if draft.thread == nil,let saved = store.reading[room.id],visible.contains(where:{ $0.id == saved }) {
+                            proxy.scrollTo(saved,anchor:.top)
+                        }
+                    }
+                    .onDisappear {
+                        if search.isEmpty,draft.thread == nil,store.matrix.rooms[room.id] != nil {
+                            store.reading[room.id] = bottom ? nil : topID
+                        }
+                    }
+                    .onChange(of:destination) { _,target in
+                        guard let target else { return }
+                        destination = nil
+                        jump(target,proxy:proxy)
+                    }
+                    .onChange(of:draft.thread) { _,thread in
+                        if let thread { proxy.scrollTo(thread,anchor:.top) }
+                        else if let saved = returnID { proxy.scrollTo(saved,anchor:.top); returnID = nil }
+                        else { proxy.scrollTo("end",anchor:.bottom) }
                     }
                     .onChange(of:receipt) { _,_ in
                         if bottom && search.isEmpty && draft.thread == nil { proxy.scrollTo("end",anchor:.bottom) }
@@ -159,41 +220,54 @@ struct Timeline: View {
 
     func jump(_ id: String,proxy: ScrollViewProxy) {
         Task {
-            guard await store.locate(room.id,event:id) else {
-                if store.error == nil { store.error = "原消息已撤回或暂时不可用。" }
-                return
-            }
-            guard store.selected == room.id else { return }
+            retry = nil
+            let located = await store.locate(room.id,event:id)
+            guard store.selected == room.id,let current = store.room else { return }
+            guard located,let target = store.feeds[room.id]?.root(for:id,in:current) else { retry = id; return }
             search = ""; searching = false
             store.drafts[room.id]?.thread = nil
-            let target = store.feeds[room.id]?.owner[id] ?? id
             anchor = target
             await Task.yield()
             proxy.scrollTo(target,anchor:.center)
         }
     }
 
-    var context: some View {
-        VStack(alignment:.leading) {
-            ForEach(store.records.filter { $0.room == room.id && $0.parent.isEmpty }) { task in
-                Button(task.title,systemImage:"briefcase") { members = false; store.openTask(task) }
-            }
-            Text("会话成员 · \(room.members.count)").font(.headline)
-            ScrollView {
-                ForEach(room.members.keys.sorted(),id:\.self) { id in
-                    HStack {
-                        Avatar(store:store,name:room.members[id] ?? id,pictures:[store.portrait(id,in:room)])
-                        VStack(alignment:.leading) {
-                            Text(room.members[id] ?? id)
-                            Text(id).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+    func noticeList(_ notices: [RoomNotice],unread: Set<String>) -> some View {
+        VStack(alignment:.leading,spacing:9) {
+            Text("提及和主动提醒").fontWeight(.medium)
+            if notices.isEmpty { Text("已加载的消息中暂无提醒").foregroundStyle(.secondary) }
+            else {
+                ScrollView {
+                    LazyVStack(spacing:10) {
+                        ForEach(notices) { notice in
+                            Button {
+                                inbox = false
+                                destination = notice.id
+                            } label: {
+                                HStack(alignment:.top) {
+                                    let from = notice.message.sender
+                                    Avatar(store:store,name:room.members[from] ?? from,pictures:[store.portrait(from,in:room)],size:28)
+                                    VStack(alignment:.leading,spacing:4) {
+                                        HStack {
+                                            Text(notice.title).lineLimit(1)
+                                            Spacer()
+                                            if unread.contains(notice.id) { Text("未读").font(.caption) }
+                                            Text(Date(timeIntervalSince1970:notice.message.timestamp/1000),style:.date)
+                                                .font(.caption).foregroundStyle(.secondary)
+                                        }
+                                        Text(notice.message.body).lineLimit(2).font(.callout).foregroundStyle(.secondary)
+                                    }
+                                }.contentShape(Rectangle())
+                            }.buttonStyle(.plain)
                         }
-                        Spacer()
                     }
-                }
+                }.frame(maxHeight:290)
             }
-            Text(room.id).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-            if row.assistant { ReminderSettings(store:store,roomID:room.id) }
-        }.frame(width:300,height:360).padding()
+        }.frame(width:310).padding(14)
+    }
+
+    var context: some View {
+        RoomInfo(store:store,room:room,row:row,open:$members,destination:$destination)
     }
 
     func bubble(_ item: ChatMessage, feed: RoomFeed, proxy: ScrollViewProxy) -> some View {
@@ -211,8 +285,10 @@ struct Timeline: View {
                         .help(time.formatted())
                     if feed.stopped.contains(item.id) { Text("已停止").foregroundStyle(.secondary) }
                     else if item.streaming { Text("正在输出…").foregroundStyle(.secondary) }
-                    if item.content["org.agentteams.assistant_reminder"] != nil { Label("主动提醒",systemImage:"bell") }
-                    if item.content["m.mentions"]?.object?["user_ids"]?.strings.contains(store.user) == true { Text("@你") }
+                    if let notice = item.notice(for:store.user) {
+                        if notice.reminder != nil { Label("主动提醒",systemImage:"bell") }
+                        if notice.isMention { Text("@你") }
+                    }
                     if mine {
                         ReadStatus(store:store,room:room,feed:feed,item:item)
                         Text("你")
@@ -242,7 +318,16 @@ struct Timeline: View {
             Button("复制") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(item.body,forType:.string) }
             if searching { Button("定位原消息") { jump(item.id,proxy:proxy) } }
             Button("引用回复") { changeDraft { $0.edit = nil; $0.quote = item } }
-            Button("查看话题") { changeDraft { $0.thread = item.content.thread ?? item.id } }
+            if draft.thread == nil {
+                Button("查看话题") {
+                    returnID = bottom ? nil : topID
+                    let root = item.content.thread ?? room.events[item.id]?.content.thread ?? item.id
+                    Task {
+                        guard await store.locate(room.id,event:root) else { retry = root; return }
+                        if store.selected == room.id { changeDraft { $0.thread = root } }
+                    }
+                }
+            }
             if mine {
                 if item.content.text("msgtype") == "m.text" && draft.file == nil {
                     Button("编辑") { changeDraft { $0.edit = item; $0.quote = nil; $0.text = item.body } }

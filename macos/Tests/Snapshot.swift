@@ -11,7 +11,8 @@ import ATCore
         store.managers = [["name":.string("default"),"roomID":.string("!chat:s"),"matrixUserID":.string("@bot:s")]]
         let fixture = #"""
         {"next_batch":"demo","rooms":{"join":{"!chat:s":{"timeline":{"events":[
-          {"event_id":"$a","type":"m.room.message","sender":"@me:s","origin_server_ts":1770000000000,"content":{"body":"请检查客户支持知识库，准备发布验收报告。","msgtype":"m.text"}},
+          {"event_id":"$a","type":"m.room.message","sender":"@me:s","origin_server_ts":1770000000000,"content":{"body":"请检查客户支持知识库，准备发布验收报告。","msgtype":"m.text","com.agentteams.read_audience":{"version":1,"members":[{"user_id":"@bot:s","display_name":"助手","kind":"agent"}]}}},
+          {"event_id":"$read","type":"com.agentteams.session_receipt","sender":"@bot:s","origin_server_ts":1770000001000,"content":{"version":1,"status":"read","m.relates_to":{"rel_type":"com.agentteams.session_receipt","event_id":"$a"}}},
           {"event_id":"$b","type":"m.room.message","sender":"@bot:s","origin_server_ts":1770000030000,"content":{"body":"目录和链接已核对。准备检查发布权限，再确认首批开放范围。","msgtype":"m.text","org.agentteams.run":{"blocks":[{"type":"tool_call","name":"核对目录","status":"completed"},{"type":"tool_call","name":"检查链接","status":"completed"}]}}},
           {"event_id":"$c","type":"m.room.message","sender":"@bot:s","origin_server_ts":1770000050000,"content":{"body":"允许检查知识库的发布权限吗？","msgtype":"m.text","org.agentteams.approval":{"version":1,"status":"pending","runtime":"qwenpaw","request_id":"sample","tool_name":"发布权限检查","parameters":"客户支持知识库 · 只读"}}}
         ]}}}}}
@@ -23,8 +24,18 @@ import ATCore
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:1160,height:780),styleMask:[.borderless],backing:.buffered,defer:false)
         window.contentView = view
         window.orderBack(nil)
-        for file in ["chat.png","chat-dark.png","decisions.png","board.png","file.png"] {
+        for file in ["chat.png","chat-dark.png","decisions.png","chat-compact.png","board.png","file.png"] {
             let dark = file == "chat-dark.png"
+            if file == "chat-compact.png" {
+                let reminder = #"""
+                {"next_batch":"notice","rooms":{"join":{"!chat:s":{"unread_notifications":{"notification_count":1},"timeline":{"events":[
+                  {"event_id":"$notice","type":"m.room.message","sender":"@bot:s","origin_server_ts":1770000120000,"content":{"msgtype":"m.text","body":"验收报告草稿已生成，请确认开放范围。","org.agentteams.assistant_reminder":{"title":"发布检查","recipient":"@me:s"}}}
+                ]}}}}}
+                """#
+                store.markers["!chat:s"] = "$q"
+                store.apply(try JSONDecoder().decode(SyncResponse.self,from:Data(reminder.utf8)))
+                window.setContentSize(NSSize(width:800,height:540))
+            }
             if file == "decisions.png" {
                 let question = #"""
                 {"next_batch":"question","rooms":{"join":{"!chat:s":{"timeline":{"events":[
@@ -40,6 +51,7 @@ import ATCore
                 window.setContentSize(NSSize(width:760,height:620))
             }
             if file == "board.png" {
+                window.setContentSize(NSSize(width:1160,height:780))
                 store.tasks = ["发布客户支持知识库","检查目录与链接","核对开放范围","生成验收报告"].enumerated().map { i,title in
                     ["task_id":.string("KB-10\(i)"),"title":.string(title),"team_id":.string("客户支持"),
                      "task_kind":.string(i == 0 ? "main" : "execution"),"parent_task_id":.string(i == 0 ? "" : "KB-100"),

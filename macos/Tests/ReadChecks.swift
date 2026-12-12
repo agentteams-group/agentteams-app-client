@@ -71,4 +71,21 @@ func checkReads() throws {
     room.ingest([try sampleEvent("$redact",8,["redacts":.string("$ok")],type:"m.room.redaction")])
     precondition(readers("$steer").isEmpty)
     print("PASS · original audience, mention, edits, read positions, thread isolation and scoped run receipts")
+    var chat = ChatRoom(id:rid)
+    let reminder: Object = ["recipient":.string(me),"title":.string("工作简报")]
+    let message: Object = ["body":.string("有任务待验收"),"org.agentteams.assistant_reminder":.object(reminder)]
+    let other: Object = ["recipient":.string("@me:elsewhere"),"title":.string("无关提醒")]
+    chat.ingest([try sampleEvent("$mine",1,message,from:me),try sampleEvent("$one",2,message),
+                 try sampleEvent("$else",3,["body":.string("别人的"),"org.agentteams.assistant_reminder":.object(other)]),
+                 try sampleEvent("$two",4,["m.mentions":.object(["user_ids":.array([.string(me)])]),"body":.string("需要确认")]),
+                 try sampleEvent("$edit",5,["m.new_content":.object(message),
+                    "m.relates_to":.object(["rel_type":.string("m.replace"),"event_id":.string("$one")])])])
+    let view = RoomFeed(chat,agents:["@agent:s"])
+    let notices = view.notices(for:me)
+    precondition(notices.map(\.id) == ["$two","$one"] && notices.first?.isMention == true)
+    precondition(view.root(for:"$edit",in:chat) == "$one")
+    precondition(view.root(for:"$missing",in:chat) == nil)
+    precondition(view.unreadNotices(for:me,after:"$two",in:chat).map(\.id) == ["$one"])
+    precondition(view.unreadNotices(for:me,after:"$edit",in:chat).isEmpty)
+    print("PASS · exact reminder recipient, mention, original anchor and edited reminder boundary")
 }

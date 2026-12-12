@@ -75,4 +75,26 @@ private final class StubMatrix: URLProtocol {
     print("PASS · limited reconnect preserves original, last edit and pagination cursor")
     try await checkDecisions(store)
     precondition(StubMatrix.requests.count == 6 && StubMatrix.requests[4] == StubMatrix.requests[5])
+    store.openRoom(id)
+    store.reading[id] = "$start"
+    let main = WorkItemRecord(["task_id":.string("A"),"room_id":.string(id),"team_id":.string("one")])
+    let child = WorkItemRecord(["task_id":.string("B"),"room_id":.string(id),"team_id":.string("one")])
+    store.tasks = [main.raw,child.raw]
+    store.openTask(main)
+    store.work.tab = "拓扑"
+    store.work.query = "A"
+    store.openTask(child)
+    precondition(store.work.query.isEmpty && store.work.tab == "概要" && store.work.task == child.id)
+    store.openRoom(id)
+    store.goBack()
+    precondition(store.work.task == child.id && store.section == .work)
+    store.goBack()
+    precondition(store.work.query == "A" && store.work.tab == "拓扑" && store.work.task == main.id)
+    store.goBack()
+    precondition(store.selected == id && store.section == .assistant && store.reading[id] == "$start")
+    store.humans = [["matrixUserID":.string("@person:s"),"name":.string("name")]]
+    precondition(store.portrait("@person:s",in:room).name == "name")
+    precondition(store.portrait("@person:foreign",in:room).kind == nil)
+    precondition(store.pictures(room).first?.name == "default")
+    print("PASS · task and room return path, filter and tab restoration, exact directory portraits")
 }

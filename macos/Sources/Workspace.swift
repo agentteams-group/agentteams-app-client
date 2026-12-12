@@ -49,6 +49,7 @@ struct QueuedDraft: Identifiable {
     private var gapCursors: [String:String] = [:]
     var receipts: [String:ReadPositions] = [:]
     var markers: [String:String] = [:]
+    var reading: [String:String] = [:]
     var humans: [Object] = []
     var inviters: [String:String] = [:]
     var managers: [Object] = []
@@ -59,13 +60,43 @@ struct QueuedDraft: Identifiable {
     var work = WorkSelection()
     var preview: WorkFile?
     var records: [WorkItemRecord] { tasks.map(WorkItemRecord.init) }
+    private var history: [(section:SectionID,room:String?,search:String,work:WorkSelection)] = []
+    var canGoBack: Bool { !history.isEmpty }
+    func switchSection(_ area: SectionID) {
+        history.removeAll()
+        if section != area { search = "" }
+        section = area
+        selectInitial()
+    }
+    private func remember() {
+        guard section == .work || selected != nil else { return }
+        history.append((section,selected,search,work))
+    }
+    func goBack() {
+        while let previous = history.popLast() {
+            if previous.section == .work {
+                if let id = previous.work.task,previous.work.page == .tasks,!records.contains(where:{ $0.id == id }) { continue }
+                work = previous.work
+            } else {
+                guard let id = previous.room,conversations.contains(where:{ $0.id == id }) else { continue }
+                selections[previous.section] = id
+            }
+            section = previous.section
+            search = previous.search
+            break
+        }
+    }
     func openRoom(_ id: String) {
         guard let row = conversations.first(where:{ $0.id == id }) else { error = "尚未加入该房间，或房间已不可用。"; return }
+        if selected != id { remember() }
         section = row.assistant ? .assistant : .teams
+        search = ""
         selected = id
     }
     func openTask(_ item: WorkItemRecord) {
+        if section != .work || work.page != .tasks || work.task != item.id { remember() }
         work.page = .tasks
+        work.tab = "概要"
         if !item.matches(work.query) { work.query = "" }
         if !work.project.isEmpty && work.project != item.group { work.project = item.group }
         work.archive = archived.contains { $0.text("room_id") == item.room }
@@ -173,13 +204,13 @@ struct QueuedDraft: Identifiable {
         portraits.clear()
         matrix = MatrixState()
         feeds = [:]; gapCursors = [:]
-        receipts = [:]; markers = [:]; inviters = [:]; humans = []
+        receipts = [:]; markers = [:]; reading = [:]; inviters = [:]; humans = []
         profile = nil
         selections = [:]; drafts = [:]; managers = []; workers = []; teams = []; tasks = []
         submitted = []; hydrated = []; hydrating = []; sending = []
         submitting = []; attempts = [:]
         questionDrafts = [:]
-        archived = []; work = WorkSelection(); preview = nil
+        archived = []; work = WorkSelection(); preview = nil; history = []
         queues = [:]; stopping = [:]; failed = [:]
         resourceError = nil; syncError = nil; search = ""; section = .assistant
         if expired { error = "登录已失效，请重新登录。" }
@@ -226,7 +257,7 @@ struct QueuedDraft: Identifiable {
                 for id in sync.rooms?.leave?.keys.map({$0}) ?? [] {
                     drafts[id] = nil; hydrated.remove(id)
                     queues[id] = nil; stopping[id] = nil; failed[id] = nil
-                    receipts[id] = nil; markers[id] = nil; inviters[id] = nil
+                    receipts[id] = nil; markers[id] = nil; reading[id] = nil; inviters[id] = nil
                     questionDrafts = questionDrafts.filter { !$0.key.hasPrefix("question/" + id + "/") }
                     selections = selections.filter { $0.value != id }
                 }
@@ -357,7 +388,8 @@ struct QueuedDraft: Identifiable {
     }
 
     func markRead(_ id: String, event: String) async {
-        guard let s = session, selected == id, NSApp.isActive, NSApp.keyWindow != nil else { return }
+        guard let s = session, selected == id, NSApp.isActive, NSApp.keyWindow != nil,
+              markers[id] != event || (matrix.rooms[id]?.unread ?? 0) > 0 else { return }
         do {
             try await api.markRead(s,room:id,event:event)
             guard session?.id == s.id,feeds[id]?.receipt == event else { return }
@@ -367,14 +399,21 @@ struct QueuedDraft: Identifiable {
     }
 
     func locate(_ id: String,event: String) async -> Bool {
-        if feeds[id]?.messages.contains(where:{ $0.id == event }) == true { return true }
+        if let room = matrix.rooms[id],feeds[id]?.root(for:event,in:room) != nil { return true }
         await perform { s in
             let page = try await api.context(s,room:id,event:event)
-            guard s.id == session?.id else { return }
-            matrix.rooms[id]?.ingest(page)
+            guard s.id == session?.id,matrix.rooms[id] != nil else { return }
+            var events = page
+            if let root = page.first?.replacementID,matrix.rooms[id]?.events[root] == nil,
+               !page.contains(where:{ $0.event_id == root }) {
+                events += try await api.context(s,room:id,event:root)
+                guard s.id == session?.id else { return }
+            }
+            matrix.rooms[id]?.ingest(events)
             rebuild(id)
         }
-        return feeds[id]?.messages.contains(where:{ $0.id == event }) == true
+        guard let room = matrix.rooms[id] else { return false }
+        return feeds[id]?.root(for:event,in:room) != nil
     }
 
     func enqueue(_ id: String,run: Execution) {

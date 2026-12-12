@@ -30,7 +30,7 @@ import ATCore
         .commands {
             CommandMenu("工作区") {
                 ForEach(Array(SectionID.allCases.enumerated()),id:\.offset) { i, area in
-                    Button(area.rawValue) { workspace.section = area }
+                    Button(area.rawValue) { workspace.switchSection(area) }
                         .keyboardShortcut(KeyEquivalent(Character(String(i+1))),modifiers:.command)
                 }
                 Divider()
@@ -102,7 +102,7 @@ struct RootView: View {
                                 description:Text(store.matrix.nextBatch == nil ? "正在同步…" : "从左侧打开一个已加入的会话"))
                         }
                     }
-                }.onChange(of:store.section) { _,_ in store.search = ""; store.selectInitial() }
+                }.onChange(of:store.section) { _,_ in store.selectInitial() }
             } else { Login(store:store) }
         }
         .font(.system(size:14)).frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -118,7 +118,7 @@ struct RootView: View {
             Brand().padding(.horizontal,4).padding(.vertical,19)
             ForEach(SectionID.allCases,id:\.self) { item in
                 Button {
-                    store.section = item
+                    store.switchSection(item)
                 } label: {
                     HStack(spacing:11) {
                         Image(systemName:item.symbol).frame(width:19)
@@ -192,6 +192,17 @@ struct Login: View {
     }
 }
 
+struct ReturnButton: View {
+    let store: Workspace
+    var body: some View {
+        if store.canGoBack {
+            Button("返回",systemImage:"chevron.left") { store.goBack() }
+                .labelStyle(.iconOnly).buttonStyle(.plain).keyboardShortcut("[")
+                .help("返回上一页 ⌘[")
+        }
+    }
+}
+
 struct RoomList: View {
     @Bindable var store: Workspace
     let rooms: [Conversation]
@@ -222,6 +233,7 @@ struct RoomList: View {
     @ViewBuilder func roomButton(_ item: Conversation) -> some View {
         if let room = store.matrix.rooms[item.id] {
             let recent = store.feeds[item.id]?.messages.last { $0.content["com.agentteams.execution"] == nil }
+            let unread = store.feeds[item.id]?.unreadNotices(for:store.user,after:store.markers[item.id],in:room) ?? []
             Button { store.selected = item.id } label: {
                 HStack(spacing:9) {
                     Avatar(store:store,name:item.title,pictures:store.pictures(room))
@@ -235,12 +247,20 @@ struct RoomList: View {
                                     .font(.system(size:11)).foregroundStyle(.secondary).fixedSize()
                             }
                         }
-                        Text(room.encrypted ? "加密房间" : recent?.body ?? item.subtitle)
-                            .lineLimit(1).font(.system(size:12)).foregroundStyle(.secondary)
+                        HStack(spacing:4) {
+                            if !room.encrypted {
+                                if unread.contains(where:{ $0.reminder != nil }) { Image(systemName:"bell.fill").accessibilityLabel("未读提醒") }
+                                if unread.contains(where:\.isMention) { Text("@你") }
+                                else if room.highlights > 0 { Image(systemName:"bell.badge").accessibilityLabel("有重点通知") }
+                            }
+                            Text(room.encrypted ? "加密房间" : recent?.body ?? item.subtitle).lineLimit(1)
+                        }.font(.system(size:12)).foregroundStyle(.secondary)
                     }
                     Spacer(minLength:2)
-                    if room.unread > 0 || room.highlights > 0 {
-                        Text(room.highlights > 0 ? "@" : "\(room.unread)").font(.caption).padding(5).foregroundStyle(Color.ink).background(Color.lime,in:Circle())
+                    if room.unread > 0 {
+                        Text(room.unread > 99 ? "99+" : "\(room.unread)").font(.caption).padding(5)
+                            .foregroundStyle(Color.ink).background(Color.lime,in:Capsule())
+                            .accessibilityLabel("\(room.unread) 条未读")
                     }
                 }.padding(9).frame(height:60)
                 .background(store.selected == item.id ? Color.chosen : .clear,in:RoundedRectangle(cornerRadius:10))

@@ -25,7 +25,7 @@ struct AgentCards: View {
                 }.font(.system(size:13))
             }.padding(.horizontal,10).padding(.vertical,7).overlay(RoundedRectangle(cornerRadius:9).stroke(Color.secondary.opacity(0.22)))
         }
-        if let task = linkedTask {
+        if let task = store.linkedTask(message,in:room.id) {
             Button { store.openTask(task) } label: {
                 VStack(alignment:.leading,spacing:6) {
                     HStack {
@@ -72,10 +72,13 @@ struct AgentCards: View {
         }
     }
 
-    var linkedTask: WorkItemRecord? {
+}
+
+extension Workspace {
+    func linkedTask(_ message: ChatMessage,in room: String) -> WorkItemRecord? {
         guard let id = message.mentionedTask else { return nil }
-        let matches = store.records.filter { $0.key == id }
-        let scoped = matches.filter { $0.room == room.id || $0.raw.text("source_room_id") == room.id }
+        let matches = records.filter { $0.key == id }
+        let scoped = matches.filter { $0.room == room || $0.raw.text("source_room_id") == room }
         return scoped.count == 1 ? scoped.first : matches.count == 1 ? matches.first : nil
     }
 }

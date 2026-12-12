@@ -22,6 +22,7 @@ struct Workbench: View {
     var body: some View {
         VStack(spacing:0) {
             HStack(spacing:22) {
+                ReturnButton(store:store)
                 ForEach(WorkPage.allCases,id:\.self) { page in
                     Button(page.rawValue) { store.work.page = page }
                         .font(.system(size:15,weight:.medium)).buttonStyle(.plain)
