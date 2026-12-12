@@ -1,6 +1,19 @@
 package org.agentteams.mobile
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.unit.dp
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.toArgb
+import androidx.core.graphics.ColorUtils
+import org.agentteams.mobile.core.TaskStage
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import org.agentteams.mobile.core.BoardTask
@@ -10,6 +23,24 @@ import org.junit.Test
 
 class TaskGraphTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun statusTextMeetsContrastOnBothPlainAndTintedSurfaces() {
+        compose.setContent {
+            AppTheme {
+                val colors = MaterialTheme.colorScheme
+                for (stage in TaskStage.entries) {
+                    val ink = stage.color()
+                    val tinted = ink.copy(alpha = .12f).compositeOver(colors.surface)
+                    for (background in listOf(colors.surface, tinted)) {
+                        val contrast = ColorUtils.calculateContrast(ink.toArgb(), background.toArgb())
+                        check(contrast >= 4.5) { "$stage contrast $contrast" }
+                    }
+                }
+                check(ColorUtils.calculateContrast(colors.tertiary.toArgb(), colors.primaryContainer.toArgb()) >= 4.5)
+            }
+        }
+        compose.waitForIdle()
+    }
 
     @Test fun incompleteIndexHidesDenominatorUntilTheFinalPage() {
         val step = BoardTask("step", "step", "", "dev", "独立验证", "", "submitted", "tester", null, null)
@@ -26,6 +57,20 @@ class TaskGraphTest {
         compose.runOnIdle { ready.value = true }
         compose.onNodeWithText("已完成 1 / 2 步").assertExists()
         compose.onNode(hasProgressBarRangeInfo(androidx.compose.ui.semantics.ProgressBarRangeInfo(0.5f, 0f..1f))).assertExists()
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun rapidKeyboardNavigationKeepsLastFocusedFileInView() {
+        compose.setContent {
+            AppTheme {
+                Column(Modifier.height(120.dp).verticalScroll(rememberScrollState())) {
+                    repeat(12) { ArtifactRow(TaskFile("report-$it.md"), "开发", false) {} }
+                }
+            }
+        }
+        compose.onNodeWithText("report-0.md").performSemanticsAction(SemanticsActions.RequestFocus)
+        compose.onRoot().performKeyInput { repeat(10) { pressKey(Key.Tab) } }
+        compose.onNodeWithText("report-10.md").assertIsFocused().assertIsDisplayed()
     }
 
     @Test fun artifactShowsBasenameDirectoryAndOwnerAndKeepsSelection() {

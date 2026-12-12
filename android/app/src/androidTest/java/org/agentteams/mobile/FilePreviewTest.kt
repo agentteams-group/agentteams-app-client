@@ -1,5 +1,6 @@
 package org.agentteams.mobile
 
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import org.agentteams.mobile.core.*
@@ -14,6 +15,7 @@ class FilePreviewTest {
         val request = PreviewRequest("probe.py") { payload.await() }
         compose.setContent { AppTheme { FilePreviewDialog(request) {} } }
         compose.onNodeWithText("正在加载文件…").assertExists()
+        compose.onNodeWithText("probe.py").assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
         val dialog = compose.onNode(isDialog()).fetchSemanticsNode().id
         payload.complete(FilePayload("pass".toByteArray(), "application/octet-stream"))
         compose.waitUntil(3000) { compose.onAllNodesWithText("pass").fetchSemanticsNodes().isNotEmpty() }

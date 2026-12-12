@@ -28,6 +28,9 @@ import androidx.lifecycle.repeatOnLifecycle
 import org.agentteams.mobile.core.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import android.net.ConnectivityManager
@@ -114,7 +117,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Spacer(Modifier.height(16.dp))
-        Text("AgentTeams", style = MaterialTheme.typography.titleLarge)
+        Text("AgentTeams", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
         Text("连接已有工作区", style = MaterialTheme.typography.titleMedium)
         val matrixInvalid = matrix.isNotEmpty() && runCatching { ServerAddress(matrix) }.isFailure
         val controllerInvalid = controller.isNotEmpty() && runCatching { ServerAddress(controller) }.isFailure
@@ -154,7 +157,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             if (pending) IconButton(onClick = { pending = false }) { Icon(Icons.Default.Close, "返回") }
-            Text(if (pending) "待我处理" else titles[tab], Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            Text(if (pending) "待我处理" else titles[tab], Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
             if (!pending && tab != 2) {
                 val count = state.reminders.size + state.questions.size + state.approvals.size + state.attention.size + state.matrix.invites.size + state.rooms.sumOf { it.highlights }
                 IconButton(onClick = { pending = true }) {
@@ -203,7 +206,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     var confirm by remember { mutableStateOf(false) }
     ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.padding(24.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text("账号与连接", style = MaterialTheme.typography.titleLarge)
+            Text("账号与连接", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Avatar("我", account = state.avatarKey(state.session?.userId))
                 Column {
@@ -311,11 +314,12 @@ internal val ChatRoom.activityLabel get() = lastContent?.let {
     SummaryRow(name, room.preview, room.activityLabel, room.unread, account, open)
 }
 
-@Composable fun SectionTitle(title: String) { Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp)) }
+@Composable fun SectionTitle(title: String) { Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp).semantics { heading() }) }
 @Composable private fun EmptyRow(text: String) { Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 8.dp)) }
 @Composable fun ErrorBanner(text: String) {
     Text(text, color = MaterialTheme.colorScheme.onErrorContainer, style = MaterialTheme.typography.bodySmall,
-        modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer).padding(12.dp))
+        modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }
+            .background(MaterialTheme.colorScheme.errorContainer).padding(12.dp))
 }
 @Composable private fun ResourceErrors(errors: List<String>) {
     var expanded by remember { mutableStateOf(false) }

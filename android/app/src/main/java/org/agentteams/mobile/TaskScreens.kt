@@ -17,6 +17,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -51,7 +54,10 @@ import org.agentteams.mobile.core.*
                 val sample = items.first()
                 val title = if (mode == 0) key else sample.projectLabel
                 item {
-                    Row(Modifier.fillMaxWidth().clickable { collapsed = if (key in collapsed) collapsed - key else collapsed + key }
+                    Row(Modifier.fillMaxWidth().semantics {
+                        heading()
+                        stateDescription = if (key in collapsed) "已收起" else "已展开"
+                    }.clickable { collapsed = if (key in collapsed) collapsed - key else collapsed + key }
                         .heightIn(min = 48.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         Text(if (key in collapsed) "▸ $title" else title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                         Text(items.size.toString(), style = MaterialTheme.typography.bodySmall)
@@ -186,7 +192,7 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
     var nodeId by rememberSaveable { mutableStateOf(task.id) }
     val node = graph.flatten().firstOrNull { it.id == nodeId } ?: task
     Text(task.stage.label, color = task.stage.color(), style = MaterialTheme.typography.bodySmall)
-    Text(task.title, style = MaterialTheme.typography.titleLarge)
+    Text(task.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
     Text("${task.projectLabel} · ${task.assignee.substringBefore(':').removePrefix("@")}", style = MaterialTheme.typography.bodySmall)
     val result = when (val code = meta?.result_status) {
         "SUCCESS" -> "成功"
@@ -306,11 +312,14 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
         }) { Text("确认") } }, dismissButton = { TextButton(onClick = { archive = false }) { Text("关闭") } })
 }
 
-internal fun TaskStage.color() = when (this) {
-    TaskStage.PENDING, TaskStage.UNKNOWN, TaskStage.CANCELLED -> Color(0xFF777777)
-    TaskStage.ASSIGNED, TaskStage.ACTIVE -> Color(0xFF2979C0)
-    TaskStage.REVIEW -> Color(0xFFA35C00)
-    TaskStage.COMPLETED -> Color(0xFF298C57)
-    TaskStage.REVISION -> Color(0xFF94689B)
-    TaskStage.BLOCKED, TaskStage.FAILED -> Color(0xFFBC4040)
+@Composable internal fun TaskStage.color(): Color {
+    val dark = isSystemInDarkTheme()
+    return when (this) {
+        TaskStage.PENDING, TaskStage.UNKNOWN, TaskStage.CANCELLED -> MaterialTheme.colorScheme.onSurfaceVariant
+        TaskStage.ASSIGNED, TaskStage.ACTIVE -> if (dark) Color(0xFF8FCAFF) else Color(0xFF1B63A0)
+        TaskStage.REVIEW -> if (dark) Color(0xFFFFC27B) else Color(0xFF934E00)
+        TaskStage.COMPLETED -> MaterialTheme.colorScheme.tertiary
+        TaskStage.REVISION -> if (dark) Color(0xFFEFB4F7) else Color(0xFF7C4888)
+        TaskStage.BLOCKED, TaskStage.FAILED -> MaterialTheme.colorScheme.error
+    }
 }

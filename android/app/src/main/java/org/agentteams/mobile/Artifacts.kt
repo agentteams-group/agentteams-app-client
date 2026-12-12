@@ -3,6 +3,8 @@ package org.agentteams.mobile
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.*
@@ -11,6 +13,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,7 +76,14 @@ private fun category(name: String) = when (name.substringAfterLast('.').lowercas
         else -> Icons.AutoMirrored.Outlined.InsertDriveFile
     }
     val colors = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().semantics { selected = active }.clickable(onClick = open)
+    val row = remember { BringIntoViewRequester() }
+    var focused by remember { mutableStateOf(false) }
+    if (focused) LaunchedEffect(row) {
+        withFrameNanos { }
+        row.bringIntoView()
+    }
+    Row(Modifier.fillMaxWidth().bringIntoViewRequester(row).onFocusChanged { focused = it.isFocused }
+        .semantics { selected = active }.clickable(onClick = open)
         .background(if (active) colors.primaryContainer else colors.surface).heightIn(min = 52.dp).padding(vertical = 6.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
         Icon(icon, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)

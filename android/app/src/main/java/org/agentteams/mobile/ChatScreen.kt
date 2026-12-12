@@ -18,10 +18,15 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
 import kotlinx.serialization.json.*
 import androidx.compose.material.icons.filled.Lock
@@ -47,6 +52,7 @@ import java.util.UUID
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable fun ChatScreen(state: AppState, model: AppViewModel, destination: RoomDestination) {
+    val focus = LocalFocusManager.current
     val room = state.matrix.rooms[destination.id]
     val team = state.teams.firstOrNull { it.teamRoomID == destination.id }
     val teamIcon = team?.leaderName?.takeIf { it.isNotBlank() }?.let { AvatarKey("agent", it) }
@@ -313,7 +319,7 @@ import java.util.UUID
             IconButton(onClick = ::back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
             Avatar(destination.name, account = state.avatarKey(destination.target) ?: teamIcon)
             Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                Text(destination.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(destination.name, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(if (thread != null) "话题" else if (destination.target != null) "助手" else "协作房间 · ${members.size + 1} 位成员",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -421,7 +427,12 @@ import java.util.UUID
                     }
                 }
                 BasicTextField(draft, { draft = it; inputError = null; transaction = UUID.randomUUID().toString() },
-                    Modifier.weight(1f).heightIn(min = 48.dp).semantics { contentDescription = "消息输入框" }, maxLines = 6,
+                    Modifier.weight(1f).heightIn(min = 48.dp).semantics { contentDescription = "消息输入框" }
+                        .onPreviewKeyEvent { event ->
+                            if (event.key != Key.Tab || event.type != KeyEventType.KeyDown ||
+                                event.isCtrlPressed || event.isAltPressed || event.isMetaPressed) return@onPreviewKeyEvent false
+                            focus.moveFocus(if (event.isShiftPressed) FocusDirection.Previous else FocusDirection.Next)
+                        }, maxLines = 6,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                     decorationBox = { input ->
                         Box(Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.CenterStart) {
@@ -510,7 +521,7 @@ import java.util.UUID
                             ?.blocks?.firstOrNull { it.text("type") == "tool_call" }
                             ?.let { (it.obj("payload") ?: it).text("tool_call_id") }
                         val bg = if (hit != null && focusedCall == null) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent
-                        Box(Modifier.background(bg)) {
+                        Box(Modifier.background(bg).semantics { isTraversalGroup = true }) {
                             MessageBubble(message, state, model, runLabel.takeIf { message.id == summaryId }, focusedCall, ::locate, review = { text ->
                                 if (draft.isNotBlank() || attachment != null || editing != null || reply != null) {
                                     roomError = "请先处理当前草稿或引用，再选择审查问题"
@@ -675,7 +686,7 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (!mine) Avatar(name, true, state.avatarKey(message.sender))
         Column(Modifier.weight(1f), horizontalAlignment = if (mine) Alignment.End else Alignment.Start, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (!mine) Text(name, style = MaterialTheme.typography.labelMedium)
                 val time = remember(message.timestamp) { DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(message.timestamp)) }
                 Text(when { message.stopped -> "已停止"; message.streaming -> "正在输出…"; mine && read -> "$time 已读"; mine -> "$time 已发送"; else -> time },
@@ -709,7 +720,7 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
                 val bg = if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer
                 if (message.blocks.isNotEmpty()) RunContent(message, state, model, link, linkedTask != null, runLabel, focusedCall, review) { menu = true }
                 else if (request?.prompt == null && message.body.isNotBlank()) Box(Modifier.widthIn(max = 310.dp).background(bg, shape)
-                    .combinedClickable(onLongClick = { menu = true }, onClick = { menu = true }).padding(horizontal = 9.dp, vertical = 6.dp)) {
+                    .combinedClickable(onClickLabel = "打开消息菜单", onLongClick = { menu = true }, onClick = { menu = true }).padding(horizontal = 9.dp, vertical = 6.dp)) {
                     if (message.body.contains(markdownToken) || hasTable(message.body)) MarkdownText(message.body, onMessage = { menu = true })
                     else Text(message.body)
                 }
@@ -998,12 +1009,14 @@ internal fun markdownRenderer(context: android.content.Context, tables: Boolean)
     val tables = remember(body) { hasTable(body) }
     val markwon = remember(context, tables) { markdownRenderer(context, tables) }
     val color = MaterialTheme.colorScheme.onSurface.toArgb()
+    val linkColor = MaterialTheme.colorScheme.tertiary.toArgb()
     // TableRowSpan draws over non-breaking spaces, so expose the original cells to screen readers.
     val layout = if (tables) modifier.fillMaxWidth().semantics { contentDescription = body } else modifier
     AndroidView(modifier = layout, factory = { TextView(it).apply {
         textSize = 12f; includeFontPadding = false
     } }, update = { view ->
         view.setTextColor(color)
+        view.setLinkTextColor(linkColor)
         if (view.tag != body) {
             markwon.setMarkdown(view, body)
             view.tag = body

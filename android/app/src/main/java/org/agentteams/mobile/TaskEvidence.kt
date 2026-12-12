@@ -18,7 +18,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -212,9 +211,9 @@ import java.time.format.DateTimeFormatter
     val failed = span.text("level") == "ERROR" || span.obj("metadata")?.text("agentteams.outcome") == "error"
     val color = when {
         failed -> MaterialTheme.colorScheme.error
-        type == "GENERATION" -> Color(0xFF2979C0)
-        type == "TOOL" -> Color(0xFF16806E)
-        else -> MaterialTheme.colorScheme.outline
+        type == "GENERATION" -> TaskStage.ACTIVE.color()
+        type == "TOOL" -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val startAt = time(span.text("startTime"))
     val elapsed = span.text("endTime")?.let { maxOf(0, time(it) - startAt) }

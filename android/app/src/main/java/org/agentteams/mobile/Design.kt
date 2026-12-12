@@ -4,6 +4,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -15,6 +16,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,6 +60,7 @@ private val type = Typography(
     val colors = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
     val bg = when {
         !enabled -> colors.primaryContainer
         primary -> if (pressed) Color(0xffcee36e) else lime
@@ -70,6 +75,7 @@ private val type = Typography(
     }
     val shape = RoundedCornerShape(6.dp)
     Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+        .then(if (focused) Modifier.border(2.dp, colors.onSurface, shape) else Modifier)
         .clickable(interaction, null, enabled, role = Role.Button, onClick = click), contentAlignment = Alignment.Center) {
         Box(Modifier.heightIn(min = 28.dp).background(bg, shape)
             .then(if (!primary && !danger) Modifier.border(1.dp, colors.outlineVariant, shape) else Modifier)
@@ -105,12 +111,14 @@ private val type = Typography(
         .background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
         val bitmap = picture
         if (bitmap != null) Image(bitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        else Text(if (name.startsWith("AgentTeams")) "AT" else name.removePrefix("@").take(1), style = label)
+        else Text(if (name.startsWith("AgentTeams")) "AT" else name.removePrefix("@").take(1), Modifier.clearAndSetSemantics {}, style = label)
     }
 }
 
 @Composable internal fun SummaryRow(name: String, summary: String, meta: String = "", unread: Int = 0, account: AvatarKey? = null, open: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = open).heightIn(min = 54.dp).padding(vertical = 6.dp),
+    Row(Modifier.fillMaxWidth().semantics {
+        if (unread > 0) stateDescription = "$unread 条未读消息"
+    }.clickable(onClick = open).heightIn(min = 54.dp).padding(vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(11.dp), verticalAlignment = Alignment.CenterVertically) {
         Avatar(name, account = account)
         Column(Modifier.weight(1f)) {
@@ -119,7 +127,7 @@ private val type = Typography(
         }
         Column(horizontalAlignment = Alignment.End) {
             if (meta.isNotEmpty()) Text(meta, style = caption, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (unread > 0) Badge(containerColor = MaterialTheme.colorScheme.onSurface, contentColor = MaterialTheme.colorScheme.surface) { Text("$unread") }
+            if (unread > 0) Badge(containerColor = MaterialTheme.colorScheme.onSurface, contentColor = MaterialTheme.colorScheme.surface) { Text("$unread", Modifier.clearAndSetSemantics {}) }
         }
     }
     HorizontalDivider()

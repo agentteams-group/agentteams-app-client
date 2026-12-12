@@ -2,6 +2,8 @@ package org.agentteams.mobile
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import org.junit.Rule
@@ -11,6 +13,23 @@ import org.junit.Assert.assertNull
 
 class LoginScreenTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun conversationAnnouncesNameAndUnreadCountWithoutAvatarInitial() {
+        compose.setContent {
+            AppTheme {
+                androidx.compose.foundation.layout.Column {
+                    SectionTitle("团队助手")
+                    SummaryRow("测试员", "检查完成", unread = 3) {}
+                    ErrorBanner("连接已中断")
+                }
+            }
+        }
+        compose.onNodeWithText("团队助手").assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
+        compose.onNodeWithText("测试员").assertTextEquals("测试员", "检查完成")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "3 条未读消息"))
+        compose.onNodeWithText("连接已中断")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+    }
 
     @Test fun compactActionsKeepTouchBoundsAndExposeTabSelection() {
         compose.setContent {

@@ -13,6 +13,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.Alignment
@@ -77,7 +78,7 @@ internal class PreviewRequest(val name: String, val load: suspend () -> FilePayl
                     Text("文件预览", style = MaterialTheme.typography.titleSmall)
                 }
                 HorizontalDivider()
-                Text(safeFilename(request.name), Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleLarge)
+                Text(safeFilename(request.name), Modifier.padding(top = 16.dp).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
                 val file = ready
                 if (file != null) FilePreviewContent(file, busy)
                 else PreviewStatus(failed) { attempt++ }
