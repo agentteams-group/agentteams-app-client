@@ -8,17 +8,17 @@
 | F02 | 登录与会话恢复 | Keystore 已有，401 重新认证和位置恢复缺失 | 已验收 · 普通成员实测 401 过期退出，重新登录恢复到原任务；注销、冷启动及切换账号通过 |
 | F03 | 权限投影 | 助手未按房间及团队角色筛选 | 已验收 · Team Admin 与 L2 成员对照，普通成员只看到 dev-team，Manager 列表 403 按权限隐藏 |
 | F04 | 三入口与上下文 | 旧导航需调整，缺少跨页返回栈 | 待验证 · 三入口、任务返回原房间、节点返回原概要和文件返回目录均实测，入口切换后的滚动位置待全量覆盖 |
-| F05 | 助手与团队列表 | 旧列表缺少分组、时间、有效摘要 | 待验证 · 团队、协作房间、助手按范围分组 |
-| F06 | 房间邀请 | 可接受或拒绝，缺邀请人 | 待验证 · 临时普通成员收到并接受 dev-team 邀请，确认进群，拒绝邀请待验 |
-| F07 | 消息历史与同步 | 有增量、历史与修订，需补乱序和分页竞态 | 开发中 · 真实增量收发通过，有限时间线和分页游标有单测 |
-| F08 | 输入与发送 | 可发送重试，缺跨房草稿与发送状态 | 开发中 · 模拟器收到 ANDROID_OK，断网保留草稿，同一请求重试并收到 ONLINE_OK |
-| F09 | 提及与引用 | 有提及，缺引用定位 | 待验证 · 点击未加载引用后自动向前分页定位原文，群聊提及待实发 |
-| F10 | 搜索与定位 | 缺搜索与定位 | 待验证 · 已加载范围搜索、结果定位高亮和话题返回实测，跨页引用可触发自动加载 |
-| F11 | 未读、已读与提醒 | 能发已读，缺对端回执与提醒定位 | 待验证 · 已读、@提醒和助手提醒定位已接，待真实提醒触发 |
-| F12 | 消息菜单与话题 | 缺主动编辑、撤回、话题和菜单 | 待验证 · 本人消息菜单、打开话题、返回、编辑和撤回实测，Codex 重复执行见下方协议记录 |
+| F05 | 助手与团队列表 | 旧列表缺少分组、时间、有效摘要 | 已验收 · 按平台和团队分组，摘要跳过原始工具及执行状态，团队行显示角色、房间总数、摘要、时间与未读 |
+| F06 | 房间邀请 | 可接受或拒绝，缺邀请人 | 已验收 · 实测邀请人和房间，拒绝后服务端 membership 为 leave，再次邀请并接受可进入 |
+| F07 | 消息历史与同步 | 有增量、历史与修订，需补乱序和分页竞态 | 已验收 · 同一账号两个设备、跨页历史、增量覆盖和撤回、后台与飞行模式缺失窗口恢复、原位锚点均已核验 |
+| F08 | 输入与发送 | 可发送重试，缺跨房草稿与发送状态 | 已验收 · Markdown 跨房草稿保留，明文保留标记，已发送到已读切换，断网同一事务重试通过 |
+| F09 | 提及与引用 | 有提及，缺引用定位 | 已验收 · 选择头像和成员，实发目标完整 ID 与被引用事件均匹配，跨页引用定位和撤回占位已走查 |
+| F10 | 搜索与定位 | 缺搜索与定位 | 已验收 · POST 房间检索分页 50 → 52，点击旧回复加载历史并进入话题，返回恢复原会话。无搜索能力的降级有契约测试 |
+| F11 | 未读、已读与提醒 | 能发已读，缺对端回执与提醒定位 | 待验证 · 真实 @提醒定位、阅读历史不抢已读、返回最新后标记跟随终稿，助手定时提醒触发待验 |
+| F12 | 消息菜单与话题 | 缺主动编辑、撤回、话题和菜单 | 待验证 · 两设备核验引用根 ID、撤回最新修订回退、返回话题和本人编辑，Codex 重复执行见共享协议记录 |
 | F13 | 房间上下文 | 缺上下文视图 | 已验收 · dev-team 查看管理员、Leader 与 Worker 头像和角色、关联任务及最近活动，从活动回到原消息。私聊文件保存与回看已通过 |
 | F14 | 消息块合并 | 有基础替换，缺结构块合并 | 待验证 · 合并连续过程块，按 Agent、运行、线程和补充隔离，重复工具事件有单测 |
-| F15 | 首段与流式 | 缺流式标记、阅读锚点及回执 | 待验证 · 实测首段与终稿，同步取消后抑制重复提示；待连续长输出帧率检查 |
+| F15 | 首段与流式 | 缺流式标记、阅读锚点及回执 | 待验证 · 连续 4 版、后台 105 版与飞行模式 52 版均合并到终稿，锚点和草稿稳定。模拟器帧耗时波动较大，待低负载真机复测 |
 | F16 | 执行摘要 | 缺执行摘要 | 待验证 · 已验证思考摘要和工具整组折叠展开，跨运行回执待测 |
 | F17 | 工具列表和详情 | 缺工具明细 | 待验证 · 实测成功步骤参数、结果、12008 ms 耗时以及失败计数 |
 | F18 | 工具类别 | 缺工具分类 | 待验证 · 终端及派发标签已实测，其余工具待覆盖 |
@@ -108,3 +108,12 @@
 - 当前版本的 dev-team 成员表包括本人、Leader 和三位 Worker，按完整 Matrix ID 匹配头像与身份。见 del-list、del-group、del-members、final-activity 和 final-jump。点击活动回到对应气泡，消息全在一屏内时不再误报新消息。
 - 较早气泡收到新编辑且其后已有其他消息时，已读事件跟进最新有效编辑，原消息排序不动。撤回该编辑后重新选择最新可见事件，回归用例 TimelineTest.editingAnEarlierMessageMovesTheReceiptButNotTheBubble。
 - 最终本地回归 45 项 JVM 测试和 4 项 Android 设备测试通过，lintDebug 0 错误、3 警告。分阶段 APK、截图、测试结果及对照页在本机 android/captures/20261213，未提交个人会话内容。
+
+## 私密 Matrix 房间联调 · 2026-12-13
+
+- 本地 dev-team 临时普通成员创建仅含测试双方的私密房间。截图 qa2-invite、qa2-rejected、qa2-reinvite、qa2-joined。完成后双方均 leave 和 forget，房间不在 joined_rooms，测试 Human 删除返回 204，平台只剩原管理员，团队已无该成员。未执行 homeserver 数据库清理。
+- 原文、两次编辑、终稿分别为 stream-first、stream-second、stream-third、stream-final。真实 Matrix PUT 与 GET m.fully_read 轮询间隔 40 ms，发送端收到投递成功后约 58、49、49、50 ms 观察到对应已读。该延迟包含轮询，不能等同首帧时间。qa2-sent、qa2-read、qa2-undo、qa2-new 和 qa2-self 展示已读、撤回、再次覆盖以及同一账号另一设备的右侧消息。
+- 旧版后台错过 53 次编辑时只有修订没有根事件，见 qa2-gap-observed。修复为优先补一页历史，仍缺根时调用 Dashboard matrix-api.ts 的等价原生 GET /_matrix/client/v3/rooms/{id}/event/{eventId}，校验房间、事件与发送人。后台 105 次覆盖后 qa2-auto-gap，模拟器断网前后 qa2-before-offline、qa2-airplane、qa2-recovery。锚点测试 anchor-before、anchor-after、anchor-latest 显示 History check 32 至 43 位置保持，点击新消息后才更新已读。
+- F10 共享协议差异。Dashboard src/app/api/matrix/search/route.ts 转发 GET /_matrix/client/v3/search?filter=…，main-dev 返回 405 M_UNRECOGNIZED。原生 POST 同路径，search_categories.room_events.filter.rooms 限定当前房间，results[].result 实测有 room_id，翻页参数 next_batch。检索索引含中间修订，已加载消息按当前正文过滤，按根事件去重。截图 search52、search52-all、search-unloaded-thread、search-located-thread、search-thread-return。
+- qa2-pending、qa2-highlight、qa2-mention-menu、qa2-mention-draft、qa2-mention-done、qa2-mention-deleted 分别记录 @提醒、定位、定向引用及撤回。服务端核验 m.mentions.user_ids 与 m.in_reply_to.event_id。qa2-draft3、qa2-draft-other、qa2-draft-self、qa2-draft-md 为 Markdown 草稿隔离及发送。
+- Debug SwiftShader 模拟器的 30 次连续修订间隔约 160 ms。移出主线程解析、避免重复 Markdown 排版后，gfxinfo 首轮 P50 20 ms、P95 105 ms，重复测量 P50 133 ms、P95 250 ms。宿主机并行编译，未达成稳定流畅的性能验收。两轮最后的已读与终稿 ID 相符。JVM 测试 50 项，本轮 Gradle 测试、构建、lint 均通过。

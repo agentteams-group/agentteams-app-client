@@ -46,7 +46,8 @@ import java.util.UUID
     val room = state.matrix.rooms[destination.id]
     val team = state.teams.firstOrNull { it.teamRoomID == destination.id }
     val teamIcon = team?.leaderName?.takeIf { it.isNotBlank() }?.let { AvatarKey("agent", it) }
-    val timeline = room?.messages.orEmpty()
+    val timeline = remember(room?.events) { room?.messages.orEmpty() }
+    val receipt = remember(room?.events) { room?.latestRevision }
     var thread by rememberSaveable { mutableStateOf<String?>(null) }
     val agents = remember(state.managers, state.workers) { state.assistants.map { it.matrixUserID }.toSet() }
     val visible = remember(timeline, agents) {
@@ -90,14 +91,14 @@ import java.util.UUID
     var draftPreview by remember { mutableStateOf<PreviewFile?>(null) }
     draftPreview?.let { FilePreviewDialog(it) { draftPreview = null } }
     val attachment = state.attachments[destination.id]
-    val execution = state.execution(destination.id, target)
+    val execution = remember(room?.events, room?.members, agents, target) { state.execution(destination.id, target) }
     val queue = state.queues[destination.id].orEmpty()
     var showQueue by rememberSaveable { mutableStateOf(false) }
     var stopping by rememberSaveable(execution?.runId) { mutableStateOf(false) }
     val running = execution?.status == "running" && !stopping
     val canSteer = running && execution?.steer == true && editing == null && !draft.trimStart().startsWith("/") &&
         (attachment == null || execution.media)
-    val valid = ready && !state.sending && !sendingFile && (draft.isNotBlank() || attachment != null)
+    val valid = ready && (target.isEmpty() || target in members) && !state.sending && !sendingFile && (draft.isNotBlank() || attachment != null)
     val stopTransaction = rememberSaveable(execution?.runId) { UUID.randomUUID().toString() }
     fun pickFile(uri: android.net.Uri?) {
         if (uri != null) {
@@ -201,6 +202,15 @@ import java.util.UUID
         } catch (error: Exception) { if (error is CancellationException) throw error; roomError = error.localizedMessage }
     }
     LaunchedEffect(destination.id, archived) { prepare() }
+    LaunchedEffect(destination.id, ready, room?.missingRoots, state.syncError) {
+        if (ready && room != null && room.missingRoots.isNotEmpty() && state.syncError == null && !room.encrypted) {
+            try { model.recoverEdits(destination.id, room.missingRoots) }
+            catch (e: Exception) {
+                if (e is CancellationException) throw e
+                roomError = "未能恢复修订消息，请重试"
+            }
+        }
+    }
     LaunchedEffect(room?.id) { if (room == null && ready) { ready = false; roomError = "你已离开这个房间。" } }
     LaunchedEffect(list) {
         snapshotFlow { list.isScrollInProgress to list.canScrollBackward }.collect { (scrolling, away) ->
@@ -209,10 +219,10 @@ import java.util.UUID
         }
     }
     val atEnd = follow
-    LaunchedEffect(room?.latestRevision, atEnd, ready, thread, query, seek) {
+    LaunchedEffect(receipt, atEnd, ready, thread, query, seek) {
         if (ready && seek == null && atEnd && thread == null && query == null && messages.isNotEmpty()) {
-            list.scrollToItem(0)
-            if (!archived) model.markRead(destination.id)
+            if (list.canScrollBackward) list.scrollToItem(0)
+            if (!archived && receipt != room?.fullyRead) model.markRead(destination.id)
         }
     }
     Scaffold(modifier = Modifier.imePadding(), topBar = {
@@ -238,13 +248,16 @@ import java.util.UUID
                 Action("取消") { reply = null; if (editing != null) draft = ""; editing = null }
             }
             if (failed) ErrorBanner("发送失败，草稿已保留")
-            if (members.size > 1) {
+            if (members.isNotEmpty() && (members.size > 1 || destination.target == null)) {
                 var menu by remember { mutableStateOf(false) }
                 Box {
-                    TextButton(onClick = { menu = true }) { Text(members[target]?.let { "发送给 @$it" } ?: "@ 提及成员") }
+                    TextButton(onClick = { menu = true }) { Text(members[target]?.let { "发送给 @$it" } ?: if (target.isEmpty()) "@ 提及成员" else "成员已离开，请重选") }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         (mapOf("" to "全房间") + members).forEach { (id, name) ->
-                            DropdownMenuItem(text = { Text(name) }, onClick = { target = id; transaction = UUID.randomUUID().toString(); menu = false })
+                            DropdownMenuItem(
+                                text = { Text(name) },
+                                leadingIcon = if (id.isBlank()) null else ({ Avatar(name, true, state.avatarKey(id)) }),
+                                onClick = { target = id; transaction = UUID.randomUUID().toString(); menu = false })
                         }
                     }
                 }
@@ -362,11 +375,10 @@ import java.util.UUID
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             query?.let { term ->
-                OutlinedTextField(term, { query = it }, label = { Text("搜索已加载的 ${messages.size} 条消息") }, modifier = Modifier.fillMaxWidth())
-                if (term.isNotBlank()) LazyColumn(Modifier.heightIn(max = 180.dp)) {
-                    items(messages.filter { it.body.contains(term, true) }) { hit ->
-                        SummaryRow(hit.body, Date(hit.timestamp).toString(), account = state.avatarKey(hit.sender)) { locate(hit.id) }
-                    }
+                OutlinedTextField(term, { query = it }, label = { Text("搜索当前房间") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth())
+                if (term.isNotBlank() && room != null && !room.encrypted) key(room.id, term.trim()) {
+                    RoomSearchResults(room, term.trim(), model, state, ::locate)
                 }
             }
             state.syncError?.let { ErrorBanner("会话同步：$it") }
@@ -485,6 +497,55 @@ import java.util.UUID
     }
 }
 
+@Composable private fun RoomSearchResults(room: ChatRoom, term: String, model: AppViewModel, state: AppState, locate: (String) -> Unit) {
+    var events by remember { mutableStateOf(emptyList<MatrixEvent>()) }
+    var cursor by remember { mutableStateOf<String?>(null) }
+    var request by remember { mutableIntStateOf(0) }
+    var busy by remember { mutableStateOf(true) }
+    var unsupported by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(request) {
+        busy = true
+        failure = null
+        if (request == 0) kotlinx.coroutines.delay(300)
+        try {
+            val page = model.searchRoom(room.id, term, cursor)
+            if (page == null) unsupported = true
+            else {
+                events = events + page.events
+                cursor = page.nextBatch
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            failure = e.localizedMessage ?: "搜索失败"
+        } finally { busy = false }
+    }
+    val matches = remember(room.events, events) { room.searchResults(term, events) }
+    val summary = when {
+        unsupported -> "服务端不支持搜索，仅搜索已加载的 ${room.messages.size} 条消息"
+        failure != null -> "服务端搜索失败，显示已有结果 · $failure"
+        busy -> "正在搜索房间历史…"
+        matches.isEmpty() -> "未找到匹配消息"
+        else -> "已找到 ${matches.size} 条消息"
+    }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(summary, Modifier.weight(1f).padding(vertical = 6.dp), style = MaterialTheme.typography.bodySmall)
+        if (!busy && !unsupported && (failure != null || cursor != null)) {
+            Action(if (failure != null) "重试" else "更多结果") { request++ }
+        }
+    }
+    LazyColumn(Modifier.heightIn(max = 180.dp)) {
+        items(matches, key = { it.id }) { hit ->
+            val start = (hit.body.indexOf(term, ignoreCase = true) - 12).coerceAtLeast(0)
+            val excerpt = (if (start > 0) "…" else "") + hit.body.drop(start).take(90).replace('\n', ' ')
+            val date = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(hit.timestamp))
+            SummaryRow(excerpt, "${room.members[hit.sender] ?: hit.sender} · $date", account = state.avatarKey(hit.sender)) { locate(hit.id) }
+        }
+    }
+}
+
+private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
+
 @Composable private fun MessageBubble(message: ChatMessage, state: AppState, model: AppViewModel, locate: (String) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
     val mine = message.sender == state.session?.userId
     var file by remember(message.id) { mutableStateOf<PreviewFile?>(null) }
@@ -504,13 +565,15 @@ import java.util.UUID
     val name = if (mine) "你" else room?.members?.get(message.sender)?.removePrefix("@")?.substringBefore(':') ?: message.sender
     var menu by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
-    val read = mine && room?.readBy(message, state.assistants.map { it.matrixUserID }.toSet()) == true
+    val read = mine && remember(room?.events, room?.receipts, room?.members, state.assistants, message.revisionId) {
+        room?.readBy(message, state.assistants.map { it.matrixUserID }.toSet()) == true
+    }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (!mine) Avatar(name, true, state.avatarKey(message.sender))
         Column(Modifier.weight(1f), horizontalAlignment = if (mine) Alignment.End else Alignment.Start, verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (!mine) Text(name, style = MaterialTheme.typography.labelMedium)
-                val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(message.timestamp))
+                val time = remember(message.timestamp) { DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(message.timestamp)) }
                 Text(when { message.stopped -> "已停止"; message.streaming -> "正在输出…"; mine && read -> "$time 已读"; mine -> "$time 已发送"; else -> time },
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                 if (mine) Text(name, style = MaterialTheme.typography.labelMedium)
@@ -527,7 +590,7 @@ import java.util.UUID
                 if (message.blocks.isNotEmpty()) RunContent(message, state, model, link, linkedTask != null, review)
                 else if (message.body.isNotBlank()) Box(Modifier.widthIn(max = 310.dp).background(bg, shape)
                     .combinedClickable(onLongClick = { menu = true }, onClick = { menu = true }).padding(horizontal = 9.dp, vertical = 6.dp)) {
-                    if (message.body.contains(Regex("[`*#\\[]|(^|\\s)_\\S+_"))) MarkdownText(message.body, onMessage = { menu = true })
+                    if (message.body.contains(markdownToken)) MarkdownText(message.body, onMessage = { menu = true })
                     else Text(message.body)
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -543,7 +606,7 @@ import java.util.UUID
             }
             val meta = message.content.obj("org.agentteams.coordination")?.obj("channel_meta")?.obj("teamharness_coordination")
             val taskId = meta?.text("task_id") ?: meta?.text("main_task_id")
-            val task = linkedTask ?: state.tasks.singleOrNull { it.taskId == taskId && room != null && room.id in listOf(it.sourceRoomId, it.executionRoomId) }
+            val task = linkedTask ?: if (taskId == null) null else state.tasks.singleOrNull { it.taskId == taskId && room != null && room.id in listOf(it.sourceRoomId, it.executionRoomId) }
             if (task != null) {
                 val children = state.tasks.filter { it.parentTaskId == task.taskId && it.teamId == task.teamId && it.projectId == task.projectId }
                 OutlinedCard(onClick = { model.openRoomTask(task.id) }) {
@@ -707,7 +770,10 @@ private fun requestStatus(receipt: String?, expired: Boolean, sent: Boolean, wri
         textSize = 12f; includeFontPadding = false
     } }, update = { view ->
         view.setTextColor(color)
-        markwon.setMarkdown(view, body)
+        if (view.tag != body) {
+            markwon.setMarkdown(view, body)
+            view.tag = body
+        }
         if (onMessage != null) {
             view.setOnClickListener { onMessage() }
             view.setOnLongClickListener { onMessage(); true }

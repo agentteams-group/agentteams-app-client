@@ -18,6 +18,40 @@ class ApiTest {
     private val api = ApiClient()
     private fun session() = AccountSession(server.url("/matrix/").toString(), server.url("/controller/").toString(), "test-token", "@alice:s")
     private fun enqueue(body: String, code: Int = 200) { server.enqueue(MockResponse().setResponseCode(code).setBody(body).addHeader("Content-Type", "application/json")) }
+    @Test fun roomSearchScopesAndPaginatesWithoutIncludingForeignOrRedactedResults() = runBlocking {
+        enqueue("""{"search_categories":{"room_events":{"next_batch":"c+/&","results":[
+            {"result":{"event_id":"one","sender":"@a:s","type":"m.room.message","room_id":"!r:s","content":{"body":"report"}}},
+            {"result":{"event_id":"two","sender":"@a:s","type":"m.room.message","room_id":"!x:s","content":{"body":"other"}}},
+            {"result":{"event_id":"red","sender":"@a:s","type":"m.room.message","room_id":"!r:s","unsigned":{"redacted_because":{}}}}
+        ]}}}""")
+        val page = assertNotNull(api.searchRoom(session(), "!r:s", "report", "a+/&"))
+        assertEquals("c+/&", page.nextBatch)
+        assertEquals("one", page.events.single().event_id)
+        val request = server.takeRequest()
+        assertEquals("POST", request.method)
+        assertEquals("/matrix/_matrix/client/v3/search", request.requestUrl?.encodedPath)
+        assertEquals("a+/&", request.requestUrl?.queryParameter("next_batch"))
+        val query = json.parseToJsonElement(request.body.readUtf8()).jsonObject["search_categories"]!!.jsonObject["room_events"]!!.jsonObject
+        assertEquals("report", query.text("search_term"))
+        assertEquals("!r:s", query["filter"]!!.jsonObject["rooms"]!!.jsonArray.single().jsonPrimitive.content)
+        enqueue("""{"errcode":"M_SEARCH_DISABLED"}""", 400)
+        assertNull(api.searchRoom(session(), "!r:s", "report"))
+        enqueue("""{"errcode":"M_FORBIDDEN"}""", 403)
+        assertEquals(403, assertFailsWith<ApiException> { api.searchRoom(session(), "!r:s", "report") }.status)
+    }
+
+    @Test fun roomEventRequiresExactIdAndScope() = runBlocking {
+        enqueue("""{"type":"m.room.message","room_id":"!r:a","sender":"@a:a","event_id":"e+1"}""")
+        assertEquals("e+1", api.roomEvent(session(), "!r:a", "e+1")?.event_id)
+        val request = server.takeRequest()
+        assertEquals(listOf("matrix", "_matrix", "client", "v3", "rooms", "!r:a", "event", "e+1"), request.requestUrl?.pathSegments)
+        assertEquals("Bearer test-token", request.getHeader("Authorization"))
+        enqueue("""{"type":"m.room.message","room_id":"!r:a","event_id":"other"}""")
+        assertNull(api.roomEvent(session(), "!r:a", "e+1"))
+        enqueue("""{"type":"m.room.message","room_id":"!other:a","event_id":"e+1"}""")
+        assertNull(api.roomEvent(session(), "!r:a", "e+1"))
+    }
+
     @Test fun oversizedPreviewStreamsOriginalFromSameAuthenticatedUrl() = runBlocking {
         val body = "测试文件".repeat(6000)
         val address = ServerAddress(session().controller)

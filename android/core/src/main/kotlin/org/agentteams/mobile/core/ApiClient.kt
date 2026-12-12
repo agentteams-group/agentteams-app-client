@@ -16,7 +16,7 @@ import java.io.OutputStream
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
 
-class ApiException(val status: Int, detail: String) : IOException(when (status) {
+class ApiException(val status: Int, detail: String, val errcode: String? = null) : IOException(when (status) {
     401 -> "登录已失效，请退出后重新登录。"
     403 -> "当前账号没有访问权限：$detail"
     404 -> "服务未提供此接口，请确认地址和 AT 版本。$detail"
@@ -64,7 +64,7 @@ class ApiClient {
             if (!it.isSuccessful) {
                 val raw = it.peekBody(8192).string()
                 val error = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
-                throw ApiException(it.code, error?.text("error") ?: error?.text("message") ?: it.message)
+                throw ApiException(it.code, error?.text("error") ?: error?.text("message") ?: it.message, error?.text("errcode"))
             }
             onHeaders(it.headers)
             val body = it.body ?: return@use FilePayload(ByteArray(0), "application/octet-stream")
@@ -135,6 +135,40 @@ class ApiClient {
         return json.decodeFromString(matrix(s, listOf("sync"), query = query))
     }
     suspend fun roomState(s: AccountSession, room: String): List<MatrixEvent> = json.decodeFromString(matrix(s, listOf("rooms", room, "state")))
+    suspend fun searchRoom(s: AccountSession, room: String, term: String, cursor: String? = null): RoomSearchPage? {
+        val body = buildJsonObject {
+            putJsonObject("search_categories") {
+                putJsonObject("room_events") {
+                    put("search_term", term)
+                    put("order_by", "recent")
+                    putJsonObject("filter") {
+                        putJsonArray("rooms") { add(room) }
+                        putJsonArray("types") { add("m.room.message") }
+                        put("limit", 50)
+                    }
+                }
+            }
+        }
+        val query = if (cursor == null) emptyMap() else mapOf("next_batch" to cursor)
+        val response = try { matrix(s, listOf("search"), "POST", query, body) }
+        catch (e: ApiException) {
+            if (e.status == 404 || e.status in setOf(400, 405) &&
+                e.errcode in setOf(null, "M_SEARCH_DISABLED", "M_UNRECOGNIZED", "M_INVALID_PARAM", "M_UNKNOWN")) return null
+            throw e
+        }
+        val result = json.parseToJsonElement(response).jsonObject.obj("search_categories")?.obj("room_events")
+            ?: throw IOException("未收到房间搜索结果")
+        val events = result["results"]?.jsonArray.orEmpty().mapNotNull { hit ->
+            val entry = hit.jsonObject.obj("result") ?: return@mapNotNull null
+            json.decodeFromJsonElement<MatrixEvent>(entry).takeIf { it.room_id == room && it.event_id.isNotBlank() &&
+                it.type == "m.room.message" && it.unsigned?.obj("redacted_because") == null }
+        }
+        return RoomSearchPage(events, result.text("next_batch")?.takeIf { it.isNotBlank() && it != cursor })
+    }
+
+    suspend fun roomEvent(s: AccountSession, room: String, event: String): MatrixEvent? =
+        json.decodeFromString<MatrixEvent>(matrix(s, listOf("rooms", room, "event", event)))
+            .takeIf { it.event_id == event && it.room_id == room }
     suspend fun messages(s: AccountSession, room: String, from: String?): MessagePage =
         json.decodeFromString(matrix(s, listOf("rooms", room, "messages"), query = buildMap {
             put("dir", "b")

@@ -19,6 +19,47 @@ class TimelineTest {
         }
     })
 
+    @Test fun roomSummarySkipsRawExecutionAndProgressAndFollowsEdits() {
+        val progress = root.copy(event_id = "tool", origin_server_ts = 45, content = buildJsonObject {
+            put("body", "command only")
+            put("org.agentteams.progress_only", true)
+        })
+        val done = root.copy(event_id = "done", origin_server_ts = 49, content = buildJsonObject {
+            put("body", "completed")
+            putJsonObject("com.agentteams.execution") { put("status", "completed") }
+        })
+        val chat = ChatRoom("room").ingest(listOf(root, edit(20, false), progress, done))
+        assertEquals("回答20", chat.lastContent?.body)
+        assertNull(chat.copy(encrypted = true).lastContent)
+    }
+
+    @Test fun missingEditRootsAreResolvedOnceAndCannotReviveRedactedMessages() {
+        val pending = ChatRoom("r").ingest(listOf(edit(20, true), edit(30, false)))
+        assertEquals(setOf("root"), pending.missingRoots)
+        assertTrue(pending.messages.isEmpty())
+        assertSame(pending, pending.withRoot(root.copy(sender = "@other:s")))
+        assertSame(pending, pending.withRoot(root.copy(room_id = "elsewhere")))
+        val restored = pending.withRoot(root)
+        assertTrue(restored.missingRoots.isEmpty())
+        assertEquals("回答30", restored.messages.single().body)
+        assertSame(restored, restored.withRoot(root))
+        val removed = pending.ingest(listOf(MatrixEvent("m.room.redaction", event_id = "remove", redacts = "root")))
+        assertTrue(removed.missingRoots.isEmpty())
+        assertSame(removed, removed.withRoot(root))
+    }
+
+    @Test fun roomSearchFoldsHistoryIntoCurrentTextAndRejectsForgedEdits() {
+        val snapshot = ChatRoom("r").ingest(listOf(root, edit(20, true), edit(30, false)))
+        val previous = listOf(edit(20, true), root, edit(40, false).copy(sender = "@b:s"))
+        assertEquals("回答30", snapshot.searchResults("回答", previous).single().body)
+        assertTrue(snapshot.searchResults("收到", previous).isEmpty())
+        assertTrue(snapshot.searchResults("回答40", previous).isEmpty())
+        val older = root.copy(event_id = "unloaded")
+        assertEquals("unloaded", snapshot.searchResults("收到", listOf(older)).single().id)
+        val removed = snapshot.ingest(listOf(MatrixEvent("m.room.redaction", event_id = "removed", redacts = "root")))
+        assertTrue(removed.searchResults("收到", previous).isEmpty())
+    }
+
     @Test fun lateEditsKeepOriginalIdentityAndLatestReceipt() {
         val live = edit(20, true)
         val final = edit(30, false)

@@ -8,7 +8,7 @@ import kotlinx.serialization.json.*
     val content: JsonObject = JsonObject(emptyMap()),
     val event_id: String = "", val sender: String = "", val origin_server_ts: Long = 0,
     val unsigned: JsonObject? = null,
-    val state_key: String = "", val redacts: String = "",
+    val state_key: String = "", val redacts: String = "", val room_id: String = "",
 ) {
     val replacementId: String? get() = content.obj("m.relates_to")?.let {
         if (it.text("rel_type") == "m.replace") it.text("event_id") else null
@@ -31,6 +31,7 @@ import kotlinx.serialization.json.*
     @Serializable data class Unread(val notification_count: Int = 0, val highlight_count: Int = 0)
 }
 @Serializable data class MessagePage(val chunk: List<MatrixEvent> = emptyList(), val end: String? = null, val state: List<MatrixEvent> = emptyList())
+data class RoomSearchPage(val events: List<MatrixEvent>, val nextBatch: String?)
 data class ChatMessage(val id: String, val sender: String, val timestamp: Long, val body: String, val content: JsonObject,
     val sourceIds: Set<String> = emptySet(), val stopped: Boolean = false,
     val revisionId: String = id, val relation: JsonObject? = content.obj("m.relates_to"),
@@ -77,19 +78,55 @@ data class ChatRoom(
         }
         return copy(receipts = readers, fullyRead = marker, name = title, encrypted = encryption, members = people, events = allEvents)
     }
-    val messages: List<ChatMessage> by lazy {
-        val redacted = events.values.filter { it.type == "m.room.redaction" }
+    private val redacted by lazy {
+        events.values.filter { it.type == "m.room.redaction" }
             .map { it.redacts.ifEmpty { it.content.text("redacts") ?: "" } }.toSet()
-        val edits = events.values.filter { it.replacementId != null && it.event_id !in redacted }.groupBy { it.replacementId }
+    }
+    private val edits by lazy {
+        events.values.filter { it.type == "m.room.message" && it.replacementId != null && it.event_id !in redacted &&
+            it.content.obj("m.new_content") != null && it.unsigned?.obj("redacted_because") == null }
+            .groupBy { requireNotNull(it.replacementId) }
+    }
+    val missingRoots by lazy { edits.keys - events.keys - redacted }
+    fun withRoot(event: MatrixEvent): ChatRoom {
+        if (event.event_id !in missingRoots || event.type != "m.room.message" || event.replacementId != null ||
+            event.room_id.isNotEmpty() && event.room_id != id ||
+            edits[event.event_id].orEmpty().none { it.sender == event.sender }) return this
+        return copy(events = events + (event.event_id to event))
+    }
+
+    val messages: List<ChatMessage> by lazy {
         events.values.filter { it.type == "m.room.message" && it.replacementId == null && it.event_id !in redacted && it.unsigned?.obj("redacted_because") == null }
             .map { event ->
-                val revisions = edits[event.event_id].orEmpty().filter { it.sender == event.sender && it.content.obj("m.new_content") != null && it.unsigned?.obj("redacted_because") == null }
+                val revisions = edits[event.event_id].orEmpty().filter { it.sender == event.sender }
                 val edited = revisions.maxWithOrNull(compareBy<MatrixEvent> { it.origin_server_ts }.thenBy { it.event_id })
                 val content = edited?.content?.obj("m.new_content") ?: event.content
                 ChatMessage(event.event_id, event.sender, event.origin_server_ts, content.text("body") ?: "", content,
                     sourceIds = revisions.map { it.event_id }.toSet(), revisionId = edited?.event_id ?: event.event_id, relation = event.content.obj("m.relates_to"))
             }.sortedWith(compareBy<ChatMessage> { it.timestamp }.thenBy { it.id })
     }
+    fun searchResults(term: String, hits: List<MatrixEvent>): List<ChatMessage> {
+        // The search index includes intermediate replacements even after sync has compacted them.
+        val results = messages.associateByTo(mutableMapOf()) { it.id }
+        for (event in hits) {
+            val target = event.replacementId ?: event.event_id
+            if (target in results || target in events || target in redacted || event.event_id in redacted) continue
+            val content = if (event.replacementId == null) event.content else event.content.obj("m.new_content") ?: continue
+            results[target] = ChatMessage(target, event.sender, event.origin_server_ts, content.text("body").orEmpty(), content)
+        }
+        return results.values.filter { it.body.contains(term, ignoreCase = true) && it.content.obj("com.agentteams.execution") == null }
+            .sortedByDescending { it.timestamp }
+    }
+
+    val lastContent: ChatMessage? by lazy {
+        if (encrypted) null else messages.lastOrNull { message ->
+            message.body.isNotBlank() && message.content.obj("com.agentteams.execution") == null &&
+                (message.content["org.agentteams.progress_only"] != JsonPrimitive(true) ||
+                    message.blocks.any { it.text("type") == "text" }) &&
+                (message.blocks.isEmpty() || message.blocks.any { it.text("type") !in setOf("tool_call", "thinking") })
+        }
+    }
+
     val latestRevision: String? by lazy {
         messages.maxWithOrNull(compareBy<ChatMessage> { events[it.revisionId]?.origin_server_ts ?: it.timestamp }
             .thenBy { it.revisionId })?.revisionId

@@ -284,10 +284,13 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     }
 }
 
+internal val ChatRoom.preview get() = if (encrypted) "加密房间" else lastContent?.body ?: "还没有消息"
+internal val ChatRoom.activityLabel get() = lastContent?.let {
+    java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(it.timestamp))
+}.orEmpty()
+
 @Composable internal fun ConversationRow(name: String, room: ChatRoom, account: AvatarKey? = null, open: () -> Unit) {
-    val latest = room.messages.lastOrNull { it.body.isNotBlank() && it.content.obj("com.agentteams.execution") == null }
-    val time = latest?.let { java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(it.timestamp)) }
-    SummaryRow(name, if (room.encrypted) "加密房间" else latest?.body ?: "还没有消息", time.orEmpty(), room.unread, account, open)
+    SummaryRow(name, room.preview, room.activityLabel, room.unread, account, open)
 }
 
 @Composable fun SectionTitle(title: String) { Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp)) }

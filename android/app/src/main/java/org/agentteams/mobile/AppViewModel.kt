@@ -39,8 +39,8 @@ data class AppState(
         val chat = matrix.rooms[room] ?: return null
         return chat.execution(user, agents) ?: chat.groupExecution(user, agents, target)
     }
-    val assistants: List<Assistant> get() = managers + workers
-    val rooms: List<ChatRoom> get() = matrix.rooms.values.sortedByDescending { it.messages.lastOrNull()?.timestamp ?: 0 }
+    val assistants: List<Assistant> by lazy { managers + workers }
+    val rooms: List<ChatRoom> get() = matrix.rooms.values.sortedByDescending { it.lastContent?.timestamp ?: 0 }
     val reminders: List<Pair<String, ChatMessage>> get() = rooms.flatMap { room ->
         room.reminders(session?.userId.orEmpty()).map { room.id to it }
     }.sortedByDescending { it.second.timestamp }
@@ -185,9 +185,14 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
                     var catchUp = true
                     while (isActive && current(s)) {
                         try {
-                            val response = api.sync(s, mutable.value.matrix.nextBatch, catchUp)
+                            withContext(Dispatchers.Default) {
+                                val response = api.sync(s, mutable.value.matrix.nextBatch, catchUp)
+                                mutable.update { snapshot ->
+                                    if (snapshot.session?.id != s.id) snapshot
+                                    else snapshot.copy(matrix = snapshot.matrix.apply(response), syncError = null)
+                                }
+                            }
                             catchUp = false
-                            updateFor(s) { it.copy(matrix = it.matrix.apply(response), syncError = null) }
                             restorePosition(s)
                         } catch (error: Exception) {
                             if (error is CancellationException) throw error
@@ -438,6 +443,20 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
         }
         val events = api.roomState(s, id)
         updateFor(s) { it.copy(matrix = it.matrix.copy(rooms = it.matrix.rooms + (id to (it.matrix.rooms[id] ?: ChatRoom(id)).ingest(events)))) }
+    }
+    suspend fun searchRoom(room: String, term: String, cursor: String?) = api.searchRoom(activeSession(), room, term, cursor)
+
+    suspend fun recoverEdits(id: String, roots: Set<String>) {
+        val s = activeSession()
+        val room = mutable.value.matrix.rooms[id] ?: return
+        // A limited sync can consist entirely of snapshots of an older message.
+        if (room.messages.isEmpty() && room.previousBatch != null) older(id)
+        for (root in roots) {
+            if (!current(s) || mutable.value.matrix.rooms[id]?.missingRoots?.contains(root) != true) continue
+            val event = try { api.roomEvent(s, id, root) }
+            catch (e: ApiException) { if (e.status == 404 || e.status == 403) continue else throw e }
+            if (event != null) updateFor(s) { it.copy(matrix = it.matrix.updateRoom(id) { room -> room.withRoot(event) }) }
+        }
     }
     suspend fun older(id: String) {
         val s = mutable.value.session ?: return

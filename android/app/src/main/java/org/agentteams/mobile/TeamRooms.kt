@@ -67,13 +67,13 @@ import org.agentteams.mobile.core.Team
             if (rooms.isEmpty() && state.loading) item { LinearProgressIndicator() }
             byTeam.forEach { (team, ids) ->
                 val visible = rooms.filter { it.id in ids && (team.title.contains(query, true) || it.name.contains(query, true)) }
-                if (visible.isEmpty() || (selected != null && selected != team.name)) return@forEach
+                if ((selected == null && visible.isEmpty()) || (selected != null && selected != team.name)) return@forEach
                 if (selected == null) {
                     val recent = visible.first()
                     val role = if (team.isAdmin(state.profile, state.session?.userId)) "管理员" else "成员"
                     item(key = team.name) {
-                        SummaryRow(team.title, "$role · " + (recent.messages.lastOrNull()?.body ?: "暂无消息"),
-                            "${visible.size} 个房间", visible.sumOf { it.unread }, team.leaderName.takeIf { it.isNotBlank() }?.let { AvatarKey("agent", it) }) { selected = team.name; query = "" }
+                        SummaryRow(team.title, "$role · ${visible.size} 个房间 · ${recent.preview}",
+                            recent.activityLabel, visible.sumOf { it.unread }, team.leaderName.takeIf { it.isNotBlank() }?.let { AvatarKey("agent", it) }) { selected = team.name; query = "" }
                     }
                 } else {
                     item {
@@ -83,6 +83,7 @@ import org.agentteams.mobile.core.Team
                             TextButton(onClick = { topology = team }) { Text("成员与角色") }
                         }
                     }
+                    if (visible.isEmpty()) item { Text("暂无匹配房间") }
                     visible.groupBy { if (it.id == team.teamRoomID) "团队群聊" else "任务协作房间" }.forEach { (label, group) ->
                         item { SectionTitle(label) }
                         items(group, key = { it.id }) { room ->
