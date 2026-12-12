@@ -1,0 +1,114 @@
+import SwiftUI
+
+enum MarkdownBlock: Equatable {
+    case text(AttributedString), heading(AttributedString), code(String), table([[AttributedString]])
+
+    static func parse(_ source: String) -> [Self] {
+        func inline() -> [Self] {
+            let value = try? AttributedString(markdown:source,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))
+            return [.text(value ?? AttributedString(source))]
+        }
+        guard source.contains("\n") || source.hasPrefix("#") || source.hasPrefix("- "),
+              let value = try? AttributedString(markdown:source) else { return inline() }
+        var blocks = [Self]()
+        var table = [[AttributedString]]()
+        var tableID: Int?
+        var formatted = false
+        for (intent,range) in value.runs[\.presentationIntent] {
+            let parts = intent?.components ?? []
+            let text = AttributedString(value[range])
+            if case .tableCell(let column) = parts.first?.kind,
+               let container = parts.first(where:{ if case .table = $0.kind { return true }; return false }),
+               case .table(let columns) = container.kind, columns.indices.contains(column) {
+                formatted = true
+                if tableID != container.identity {
+                    if !table.isEmpty { blocks.append(.table(table)) }
+                    tableID = container.identity
+                    table = []
+                }
+                let row: Int
+                if case .tableRow(let index) = parts.dropFirst().first?.kind { row = index }
+                else { row = 0 }
+                while table.count <= row { table.append(Array(repeating:AttributedString(),count:columns.count)) }
+                table[row][column] = text
+                continue
+            }
+            if !table.isEmpty { blocks.append(.table(table)); table = [] }
+            switch parts.first?.kind {
+            case .header: blocks.append(.heading(text)); formatted = true
+            case .codeBlock: blocks.append(.code(String(text.characters))); formatted = true
+            default:
+                var prefix = ""
+                for item in parts {
+                    if case .listItem(let number) = item.kind {
+                        let ordered = parts.contains { $0.kind == .orderedList }
+                        prefix = ordered ? "\(number). " : "• "
+                        formatted = true
+                        break
+                    }
+                }
+                blocks.append(.text(AttributedString(prefix) + text))
+            }
+        }
+        if !table.isEmpty { blocks.append(.table(table)) }
+        return formatted ? blocks : inline()
+    }
+}
+
+struct MarkdownContent: View {
+    let source: String
+    @ScaledMetric(relativeTo:.caption) private var cellWidth = 152.0
+
+    private func rendered(_ text: AttributedString) -> Text {
+        // A simulator without Apple Color Emoji otherwise paints an empty box.
+        guard text.characters.contains("✅") else { return Text(text) }
+        var visible = text
+        while let range = visible.range(of:"✅") {
+            var mark = AttributedString("✓")
+            mark.foregroundColor = Color.running
+            visible.replaceSubrange(range,with:mark)
+        }
+        return Text(visible).accessibilityLabel(Text(text))
+    }
+
+    var body: some View {
+        let blocks = MarkdownBlock.parse(source)
+        VStack(alignment:.leading,spacing:5) {
+            ForEach(blocks.indices,id:\.self) { index in
+                switch blocks[index] {
+                case .text(let content): rendered(content)
+                case .heading(let title):
+                    Text(title).font(.bar.weight(.semibold)).padding(.top,index == 0 ? 0 : 4)
+                        .accessibilityAddTraits(.isHeader)
+                case .code(let code):
+                    ScrollView(.horizontal) {
+                        Text(verbatim:code).font(.copy.monospaced()).textSelection(.enabled)
+                            .fixedSize(horizontal:true,vertical:false).padding(7)
+                    }.background(Color.line.opacity(0.6),in:RoundedRectangle(cornerRadius:6))
+                case .table(let rows):
+                    ScrollView(.horizontal) {
+                        VStack(alignment:.leading,spacing:1) {
+                            ForEach(rows.indices,id:\.self) { i in
+                                HStack(alignment:.top,spacing:1) {
+                                    ForEach(rows[i].indices,id:\.self) { j in
+                                        rendered(rows[i][j]).fontWeight(i == 0 ? .medium : .regular)
+                                            .lineLimit(nil).fixedSize(horizontal:false,vertical:true)
+                                            .frame(width:j == 0 ? cellWidth * 0.6 : cellWidth,alignment:.leading)
+                                            .padding(6)
+                                    }
+                                }.background(i == 0 ? Color.line : Color.surface)
+                            }
+                        }.fixedSize().padding(1).background(Color.line).clipShape(RoundedRectangle(cornerRadius:6))
+                    }
+                }
+            }
+        }
+    }
+}
+
+func formattedJSON(_ source: String) -> String {
+    guard let value = try? JSONSerialization.jsonObject(with:Data(source.utf8)),
+          let bytes = try? JSONSerialization.data(withJSONObject:value,options:[.prettyPrinted,.sortedKeys,.withoutEscapingSlashes])
+    else { return source }
+    return String(decoding:bytes,as:UTF8.self)
+}

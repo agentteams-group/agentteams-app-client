@@ -3,6 +3,21 @@ import Foundation
 @testable import ATCore
 
 struct WorkspaceTests {
+    @Test func nestedArtifactUsesSafeLeafLocallyAndRetainsRemoteIdentity() {
+        let path = "evidence/baseline/go-overlay.json"
+        let legacy = WorkspaceFile(name:path,source:.artifact(task:"task",team:"test",id:nil,version:nil))
+        #expect(legacy.localName == "go-overlay.json")
+        #expect(legacy.query["name"] == path)
+        let versioned = WorkspaceFile(name:path,source:.artifact(task:"exec",team:"test",id:"artifact",version:"v"))
+        #expect(versioned.localName == "go-overlay.json")
+        #expect(versioned.query == ["team":"test","artifactId":"artifact","version":"v"])
+        for bad in ["../x","./x","x//y","/x","x/","x/../y","x\\y","x/\0"] {
+            #expect(WorkspaceFile(name:bad,source:legacy.source).localName == nil)
+        }
+        #expect(WorkspaceFile(name:path,source:.matrix("mxc://s/id")).localName == nil)
+        #expect(WorkspaceFile(name:path,source:.personal(owner:"self",folder:[])).localName == nil)
+    }
+
     @Test func eventsIncludeNodeHistoryWithStableOrderAndMissingBoundaryTimes() throws {
         let root = try JSONDecoder().decode([String:JSONValue].self, from: Data(#"{"created_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:01:00Z","history":[{"action":"execution_in_progress","to":"in_progress","ts":"2026-01-01T00:00:03Z"},{"action":"review_task","to":"completed","ts":"2026-01-01T00:01:00.123Z"}]}"#.utf8))
         let node = try JSONDecoder().decode([String:JSONValue].self, from: Data(#"{"history":[{"ts":1767225603000,"action":"assign_task","seq":1,"to":"assigned","actor":"leader"},{"ts":"2026-01-01T00:00:03Z","seq":2,"action":"amend: 说明","to":"assigned","from":"assigned"},{"ts":"missing","action":"review_task"},{"ts":0,"action":"create_task"}]}"#.utf8))

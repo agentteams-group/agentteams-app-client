@@ -48,8 +48,7 @@ struct MessageText: View {
     let text: String
     let mine: Bool
     var body: some View {
-        let markdown = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
-        Text(markdown ?? AttributedString(text)).lineSpacing(2)
+        MarkdownContent(source:text).lineSpacing(2)
             .padding(.horizontal, 9).padding(.vertical, 6)
             .background(mine ? Color.selected : Color.canvas, in: UnevenRoundedRectangle(
                 topLeadingRadius: mine ? 11 : 0, bottomLeadingRadius: 11, bottomTrailingRadius: 11, topTrailingRadius: mine ? 0 : 11))

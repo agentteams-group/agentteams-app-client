@@ -81,6 +81,11 @@ public struct WorkspaceFile: Identifiable, Hashable, Sendable {
     public static func safeName(_ name: String) -> Bool {
         !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\\") && !name.contains("\0")
     }
+    public var localName: String? {
+        guard case .artifact = source else { return Self.safeName(name) ? name : nil }
+        let parts = name.components(separatedBy:"/")
+        return parts.allSatisfy(Self.safeName) ? parts.last : nil
+    }
     public var path: [String] {
         switch source {
         case .artifact(let task, _, _, _): return ["tasks", task, "files"]

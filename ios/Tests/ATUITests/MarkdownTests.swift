@@ -1,0 +1,28 @@
+import Foundation
+import Testing
+@testable import ATUI
+
+struct MarkdownTests {
+    @Test func headingsListsAndFencesRemainSeparate() throws {
+        let blocks = MarkdownBlock.parse("## 任务结果\n\n- **结论** 通过\n- 下一项\n\n```swift\nlet x = \"## title\"\n```")
+        #expect(blocks.count == 4)
+        guard case .heading(let title) = blocks.first, case .code(let code) = blocks.last else {
+            Issue.record("标题和代码块丢失"); return
+        }
+        #expect(String(title.characters) == "任务结果")
+        #expect(code.contains("## title"))
+        #expect(MarkdownBlock.parse("普通文本\n第二行") == [.text(AttributedString("普通文本\n第二行"))])
+    }
+
+    @Test func tablePreservesMissingCellsAndEscapedBar() throws {
+        let blocks = MarkdownBlock.parse("| 项目 | 详情 |\n|---|---|\n| 执行者 | |\n| | A \\| B |")
+        guard case .table(let rows) = blocks.first else { Issue.record("没有解析表格"); return }
+        #expect(rows.map { $0.map { String($0.characters) } } == [["项目","详情"],["执行者",""],["","A | B"]])
+    }
+
+    @Test func jsonFormattingKeepsInvalidSource() {
+        #expect(formattedJSON("bad") == "bad")
+        #expect(formattedJSON(#"{"key":[1,2]}"#).contains("\n"))
+        #expect(formattedJSON(#"{"path":"a/b"}"#).contains("a/b"))
+    }
+}

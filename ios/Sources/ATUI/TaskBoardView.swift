@@ -167,7 +167,7 @@ struct TaskDetailView: View {
             }
             if let summary = snapshot?.summary ?? meta["summary"]?.string ?? task.summary, !summary.isEmpty {
                 Text("任务结果").font(.bar)
-                Text(.init(summary)).textSelection(.enabled)
+                MarkdownContent(source:summary).textSelection(.enabled)
             }
             if !nodes.isEmpty { nodeList }
             if !files.isEmpty { Text("交付文件").font(.bar); fileRows(files) }
@@ -375,7 +375,7 @@ private struct NodeDetails: View {
                     DisclosureGroup("节点说明") { Text(spec).textSelection(.enabled) }
                 }
                 if let summary, !summary.isEmpty {
-                    DisclosureGroup("执行结果") { Text(summary).textSelection(.enabled) }
+                    DisclosureGroup("执行结果") { MarkdownContent(source:summary).textSelection(.enabled) }
                 }
                 dependencies("上游",ids:node.dependsOn ?? [])
                 dependencies("下游",ids:nodes.filter { $0.dependsOn?.contains(node.taskId) == true }.map(\.taskId))

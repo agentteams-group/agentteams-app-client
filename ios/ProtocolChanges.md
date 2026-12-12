@@ -94,3 +94,7 @@ Dashboard 89eda67 的 src/app/api/matrix/sync/route.ts 使用 /_matrix/client/v3
 
 - AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_artifact_projection.go 将 m.file 的 body 设为路径、filename 设为末段，org.agentteams.task_artifact.taskId 可以是执行节点。Dashboard 89eda67 的 src/lib/chat-ir/assemble.ts 识别 com.agentteams.attachment 关系。真实样本有 29 个附件在最近百条事件中没有父事件，仍需保留独立入口。ChatMessage.delivery 只读解析 output 元数据，不替换下载地址。TaskDelivery.resolve 须在当前房间中找到唯一任务记录，按该记录的团队、主任务 ID、房间定位看板项。缺失或歧义时显示原始 ID，保留 Matrix 附件。
 - Dashboard src/lib/a2ui/protocol.ts、parser.ts、sections/chat/review-report-card.tsx、views/MessageBubble.tsx 定义 verdict、正数轮次、问题分级和修复派单文本。新增 ReviewReport 校验、无效块回退与可选字段，使用原报告事件 ID 并提及报告发送者。ChatRoom.canPostMessage 按本人加入状态和 m.room.power_levels 判断可选操作，归档与加密会话不派单，实际发言仍由服务端裁决。未增加任务创建、放行 API 或自动发送。
+
+## F41、F42 多层目录中的任务产物
+
+AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish.go 中 validTaskFileName 支持清理后不变的相对路径。task_files.go 按 artifactId 和 version 校验产物，旧格式按 name 取文件。原 iOS 将服务器路径整体当作单个文件名校验，误拒绝了带目录的 JSON。WorkspaceFile 新增只读 localName，仅对任务产物逐段校验，拒绝空段、绝对路径、点段、反斜线和 NUL，只在独立临时目录落盘或另存时使用末段。远程身份、原始路径、版本参数、个人文件和 Matrix 的单文件名规则不变。

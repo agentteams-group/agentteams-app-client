@@ -167,7 +167,7 @@ private struct FilePreview: View {
                     Spacer()
                     if let size = file.size { Text(ByteCountFormatter.string(fromByteCount:size,countStyle:.file)) }
                 }.font(.meta).foregroundStyle(Color.muted)
-                if file.displayName != file.name {
+                if file.displayName != file.name || file.name.contains("/") {
                     DisclosureGroup("存储文件名") { Text(file.name).textSelection(.enabled) }.font(.meta)
                 }
                 if linkDashboard { DashboardConnection(store:store) }
@@ -232,7 +232,7 @@ private struct FilePreview: View {
                     }
                 } else { ProgressView("正在加载…") }
             }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .padding(.horizontal, 14).detailBar(file.displayName).toolbar { Button("完成") { dismiss() } }
+                .padding(.horizontal, 14).detailBar((file.displayName as NSString).lastPathComponent).toolbar { Button("完成") { dismiss() } }
         }.task(id: retry) { await load() }
         .sheet(item:$openSaved) { item in FilePreview(store:store,file:item) }
         .onChange(of:store.session?.dashboardID) { _, _ in linkDashboard = false; if url == nil { retry += 1 } }
@@ -242,19 +242,10 @@ private struct FilePreview: View {
     private func text(_ value: String) -> some View {
         ScrollView {
             if mode == 0 && ["md","markdown"].contains(ext) {
-                LazyVStack(alignment: .leading, spacing: 6) {
-                    let lines = value.components(separatedBy: "\n")
-                    ForEach(lines.indices, id: \.self) { index in
-                        let row = lines[index]
-                        let hashes = row.prefix { $0 == "#" }.count
-                        if hashes > 0 && hashes < 7 && row.dropFirst(hashes).first == " " {
-                            Text(String(row.dropFirst(hashes+1))).font(.bar.weight(.semibold)).padding(.top, 6)
-                        } else {
-                            let inline = try? AttributedString(markdown: row, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
-                            Text(inline ?? AttributedString(row))
-                        }
-                    }
-                }.textSelection(.enabled)
+                MarkdownContent(source:value).frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled)
+            } else if mode == 0 && ext == "json" {
+                Text(verbatim:formattedJSON(value)).font(.copy.monospaced())
+                    .frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled)
             } else {
                 Text(value).font(.copy.monospaced()).frame(maxWidth: .infinity,alignment: .leading).textSelection(.enabled)
             }
@@ -265,16 +256,22 @@ private struct FilePreview: View {
         guard let s = store.session else { return }
         failure = nil
         do {
-            guard WorkspaceFile.safeName(file.name) else { throw APIError.invalidAddress }
             let data: Data
+            let localName: String
             switch file {
-            case let .workspace(entry): data = try await store.api.data(s,file:entry)
-            case let .team(entry): data = try await store.api.teamData(s,file:entry)
+            case let .workspace(entry):
+                guard let name = entry.localName else { throw APIError.invalidAddress }
+                localName = name
+                data = try await store.api.data(s,file:entry)
+            case let .team(entry):
+                guard WorkspaceFile.safeName(entry.name) else { throw APIError.invalidAddress }
+                localName = entry.name
+                data = try await store.api.teamData(s,file:entry)
             }
             guard !Task.isCancelled, store.session?.id == s.id else { return }
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let local = directory.appendingPathComponent(file.name)
+            let local = directory.appendingPathComponent(localName)
             try data.write(to: local, options: .atomic)
             if ["md","markdown","txt","html","htm","json","yaml","yml","py","swift","js","ts","log","csv","sh","go","xml"].contains(ext) {
                 if data.count <= 2_000_000 { source = String(data: data, encoding: .utf8) }
@@ -283,7 +280,7 @@ private struct FilePreview: View {
             url = local
         } catch {
             if case .team = file, case APIError.http(401, _) = error { linkDashboard = true }
-            failure = error.localizedDescription
+            failure = connectionMessage(error)
         }
     }
 
@@ -297,9 +294,9 @@ private struct FilePreview: View {
             let data = try Data(contentsOf:url,options:.mappedIfSafe)
             let mime = UTType(filenameExtension:ext)?.preferredMIMEType ?? "application/octet-stream"
             if let team {
-                saved = .team(try await store.api.saveToTeam(s,team:team,human:owner,directory:directory,name:file.name,data:data,mime:mime))
+                saved = .team(try await store.api.saveToTeam(s,team:team,human:owner,directory:directory,name:url.lastPathComponent,data:data,mime:mime))
             } else {
-                saved = .workspace(try await store.api.saveToPersonal(s,human:owner,directory:directory,name:file.name,data:data,mime:mime))
+                saved = .workspace(try await store.api.saveToPersonal(s,human:owner,directory:directory,name:url.lastPathComponent,data:data,mime:mime))
             }
         } catch {
             if team != nil, case APIError.http(401, _) = error { linkDashboard = true }
