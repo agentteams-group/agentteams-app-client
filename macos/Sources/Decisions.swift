@@ -1,0 +1,173 @@
+import SwiftUI
+import ATCore
+
+enum Decision {
+    case approval(Approval)
+    case question(QuestionRequest)
+
+    var roomID: String {
+        switch self { case .approval(let a): return a.roomID; case .question(let q): return q.roomID }
+    }
+    var key: String {
+        switch self {
+        case .approval(let a): return "approval/" + a.id
+        case .question(let q): return "question/" + q.id
+        }
+    }
+    var deadline: Date? {
+        let ms: Double?
+        switch self { case .approval(let a): ms = a.expiresAt; case .question(let q): ms = q.expiresAt }
+        return ms.map { Date(timeIntervalSince1970:$0 / 1000) }
+    }
+
+    func ownReply(_ message: ChatMessage,user: String) -> Bool {
+        guard message.sender == user,let value = message.content["com.agentteams.answer"]?.object else { return false }
+        let id = value.text("confirmation_id")
+        switch self {
+        case .approval(let a):
+            guard message.reply == a.eventID,id == a.requestID,["approved","rejected"].contains(value.text("answer")) else { return false }
+            return !a.structuredReply || (value.text("kind") == "tool_approval" &&
+                value.text("agent_id") == a.sender && value.text("context_id") == a.contextID)
+        case .question(let q):
+            return message.reply == q.eventID && value.text("kind") == "ask_user" &&
+                id == q.requestID && value.text("agent_id") == q.sender
+        }
+    }
+
+    func receipt(_ message: ChatMessage) -> DecisionStatus? {
+        switch self {
+        case .approval(let a):
+            guard message.sender == a.sender,let d = message.content["org.agentteams.approval"]?.object,
+                  d["version"] == .number(1),d.text("request_id") == a.requestID,
+                  d.text("runtime") == a.runtime,d.text("context_id") == a.contextID else { return nil }
+            return ["approved":.approved,"rejected":.rejected,"expired":.expired,"cancelled":.cancelled][d.text("status")]
+        case .question(let q):
+            guard message.sender == q.sender else { return nil }
+            for block in message.blocks where block.text("type") == "confirmation" && block.text("confirmation_id") == q.requestID {
+                if let result = ["answered":DecisionStatus.answered,"expired":.expired,"cancelled":.cancelled][block.text("status")] {
+                    return result
+                }
+            }
+            return nil
+        }
+    }
+}
+
+enum DecisionStatus: String {
+    case pending = "待处理", sending = "正在提交…", submitted = "已提交 · 等待回执"
+    case approved = "已批准", rejected = "已拒绝", answered = "已答复", expired = "已过期", cancelled = "已取消"
+    case archived = "已归档", unavailable = "请求已更新或不可用", retry = "上次提交失败，可重试"
+    var actionable: Bool { self == .pending || self == .retry }
+}
+
+struct QuestionDraft {
+    var selected: [String:Set<String>] = [:]
+    var custom: [String:String] = [:]
+}
+
+extension Workspace {
+    func status(_ item: Decision,source: ChatMessage) -> DecisionStatus {
+        let id = item.roomID
+        guard let feed = feeds[id],agentIDs.contains(source.sender),
+              let current = feed.messages.first(where: { $0.id == source.id }),
+              current.sender == source.sender,current.content == source.content else { return .unavailable }
+        var delivered = submitted.contains(item.key)
+        for message in feed.messages where message.timestamp >= source.timestamp {
+            if let receipt = item.receipt(message) { return receipt }
+            if item.ownReply(message,user:user) { delivered = true }
+        }
+        if delivered { return .submitted }
+        if submitting.contains(item.key) { return .sending }
+        if let deadline = item.deadline,deadline <= Date() { return .expired }
+        if archived.contains(where:{ $0.text("room_id") == id }) { return .archived }
+        if matrix.rooms[id]?.encrypted != false { return .unavailable }
+        return attempts[item.key] != nil ? .retry : .pending
+    }
+
+    func submit(_ decision: Decision,source: ChatMessage,sessionID: UUID,body: String,data: Object) async {
+        let key = decision.key
+        guard let s = session,s.id == sessionID,status(decision,source:source).actionable,
+              submitting.insert(key).inserted else { return }
+        defer { if session?.id == sessionID { submitting.remove(key) } }
+        let transaction = attempts[key].flatMap { $0.0 == data ? $0.1 : nil } ?? UUID().uuidString
+        attempts[key] = (data,transaction)
+        await perform { _ in
+            _ = try await api.send(s,room:decision.roomID,body:body,transactionID:transaction,extra:data)
+            guard session?.id == sessionID else { return }
+            submitted.insert(key)
+            attempts[key] = nil
+            questionDrafts[key] = nil
+        }
+    }
+}
+
+struct DecisionCard: View {
+    @Bindable var store: Workspace
+    let decision: Decision
+    let message: ChatMessage
+
+    var body: some View {
+        if let deadline = decision.deadline, deadline > Date() {
+            TimelineView(.explicit([Date(),deadline])) { _ in card }
+        } else { card }
+    }
+
+    var card: some View {
+        let status = store.status(decision,source:message)
+        return VStack(alignment:.leading,spacing:8) {
+            HStack {
+                switch decision {
+                case .approval(let a):
+                    Label("工具审批 · \(a.tool)",systemImage:"checkmark.shield")
+                case .question:
+                    Label("请确认",systemImage:"bubble.left")
+                }
+                Spacer()
+                Text(status.rawValue).font(.system(size:12)).foregroundStyle(status.actionable ? Color.orange : .secondary)
+            }
+            .font(.system(size:13,weight:.medium))
+            switch decision {
+            case .approval(let a):
+                let details = message.content["org.agentteams.approval"]?.object ?? [:]
+                ForEach(["severity","risk_details","external_files"],id:\.self) { key in
+                    if !details.text(key).isEmpty { Text(details.text(key)).textSelection(.enabled) }
+                }
+                HStack(alignment:.top) {
+                    DisclosureGroup("请求详情") {
+                        VStack(alignment:.leading,spacing:5) {
+                            Text(a.sender + " · " + a.runtime)
+                            Text("请求 " + a.requestID)
+                            if !a.contextID.isEmpty { Text("上下文 " + a.contextID) }
+                            if let value = details["parameters"] { Text(verbatim:value.formatted) }
+                        }.textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
+                    }.font(.system(size:12)).padding(.top,6)
+                    if status.actionable {
+                        Button("拒绝") { answer(a,false) }.controlSize(.small)
+                        Button("允许本次") { answer(a,true) }.buttonStyle(Primary())
+                    }
+                }
+            case .question(let q):
+                if status.actionable || status == .sending {
+                    let draft = Binding(get:{ store.questionDrafts[decision.key] ?? QuestionDraft() },
+                                        set:{ store.questionDrafts[decision.key] = $0 })
+                    QuestionView(request:q,actor:store.user,draft:draft) {
+                        submit($0,$1)
+                    }.disabled(status == .sending)
+                } else {
+                    ForEach(q.questions) { Text($0.text).foregroundStyle(.secondary) }
+                }
+            }
+            if status.actionable,let deadline = decision.deadline {
+                Text("截止 \(deadline.formatted())").font(.caption).foregroundStyle(.secondary)
+            }
+        }.padding(10).background(Color.orange.opacity(0.06),in:RoundedRectangle(cornerRadius:10))
+    }
+
+    func answer(_ a: Approval,_ allow: Bool) {
+        submit(a.command(approve:allow),a.answerContent(approve:allow,actor:store.user))
+    }
+    func submit(_ body: String,_ data: Object) {
+        guard let id = store.session?.id else { return }
+        Task { await store.submit(decision,source:message,sessionID:id,body:body,data:data) }
+    }
+}

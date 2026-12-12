@@ -10,7 +10,7 @@ private final class StubMatrix: URLProtocol {
         let url = request.url!
         precondition(url.host == "example.invalid")
         Self.requests.append(url)
-        if Self.requests.count == 1 {
+        if Self.requests.count == 1 || Self.requests.count == 5 {
             client?.urlProtocol(self,didFailWithError:URLError(.timedOut))
             return
         }
@@ -73,4 +73,6 @@ private final class StubMatrix: URLProtocol {
     precondition(store.feeds[id]?.messages.first?.body == "终稿" && store.feeds[id]?.receipt == "$update")
     precondition(store.matrix.rooms[id]?.previousBatch == "older" && store.feeds[id]?.missing.isEmpty == true)
     print("PASS · limited reconnect preserves original, last edit and pagination cursor")
+    try await checkDecisions(store)
+    precondition(StubMatrix.requests.count == 6 && StubMatrix.requests[4] == StubMatrix.requests[5])
 }

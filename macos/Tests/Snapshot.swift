@@ -23,8 +23,17 @@ import ATCore
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:1160,height:780),styleMask:[.borderless],backing:.buffered,defer:false)
         window.contentView = view
         window.orderBack(nil)
-        for file in ["chat.png","chat-dark.png","board.png","file.png"] {
+        for file in ["chat.png","chat-dark.png","decisions.png","board.png","file.png"] {
             let dark = file == "chat-dark.png"
+            if file == "decisions.png" {
+                let question = #"""
+                {"next_batch":"question","rooms":{"join":{"!chat:s":{"timeline":{"events":[
+                  {"event_id":"$q","type":"m.room.message","sender":"@bot:s","origin_server_ts":1770000090000,"content":{"msgtype":"m.text","body":"还需要确认两个发布细节。","org.agentteams.run":{"version":"1","blocks":[{"type":"confirmation","confirmation_id":"scope","questions":[{"id":"scope","question":"首批向哪些团队开放？","multi_select":true,"options":[{"id":"support","label":"客户支持"},{"id":"sales","label":"销售"},{"id":"service","label":"售后服务"}]},{"id":"time","question":"计划什么时候发布？"}]}]}}}
+                ]}}}}}
+                """#
+                store.apply(try JSONDecoder().decode(SyncResponse.self,from:Data(question.utf8)))
+                store.questionDrafts["question/!chat:s/@bot:s/scope"] = QuestionDraft(selected:["scope":["support","service"]],custom:["time":"明天上午 10 点"])
+            }
             if file == "file.png" {
                 let sample = WorkFile(source:.personal("林晓"),path:"知识库验收报告.md",size:1850)
                 view.rootView = AnyView(FilePreview(store:store,file:sample).frame(width:760,height:620).background(Color.surface))

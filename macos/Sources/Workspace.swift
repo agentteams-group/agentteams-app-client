@@ -82,6 +82,7 @@ struct QueuedDraft: Identifiable {
     var submitted: Set<String> = []
     var submitting: Set<String> = []
     var attempts: [String:(Object,String)] = [:]
+    var questionDrafts: [String:QuestionDraft] = [:]
     var resourceError: String?
     var syncError: String?
     var error: String?
@@ -174,6 +175,7 @@ struct QueuedDraft: Identifiable {
         selections = [:]; drafts = [:]; managers = []; workers = []; teams = []; tasks = []
         submitted = []; hydrated = []; hydrating = []; sending = []
         submitting = []; attempts = [:]
+        questionDrafts = [:]
         archived = []; work = WorkSelection(); preview = nil
         queues = [:]; stopping = [:]; failed = [:]
         resourceError = nil; syncError = nil; search = ""; section = .assistant
@@ -221,6 +223,7 @@ struct QueuedDraft: Identifiable {
                     drafts[id] = nil; hydrated.remove(id)
                     queues[id] = nil; stopping[id] = nil; failed[id] = nil
                     receipts[id] = nil; inviters[id] = nil
+                    questionDrafts = questionDrafts.filter { !$0.key.hasPrefix("question/" + id + "/") }
                     selections = selections.filter { $0.value != id }
                 }
                 selectInitial()

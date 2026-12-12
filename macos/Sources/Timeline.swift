@@ -236,7 +236,7 @@ struct Timeline: View {
                         .background(mine ? Color.chosen : Color.canvas,in:RoundedRectangle(cornerRadius:11))
                 }
                 if !mine && store.agentIDs.contains(item.sender) {
-                    AgentCards(store:store,room:room,message:item,all:all,tools:feed.process[item.id] ?? [])
+                    AgentCards(store:store,room:room,message:item,tools:feed.process[item.id] ?? [])
                 }
             }
             if mine { Avatar(store:store,name:"我",pictures:[store.portrait(item.sender,in:room)]) }
