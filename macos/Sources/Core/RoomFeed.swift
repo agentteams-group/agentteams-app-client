@@ -211,6 +211,15 @@ struct RoomFeed {
             } else { text = last.body }
             answers[first.id] = ChatBubble(id:first.id,message:final ?? last,text:text,streaming:final == nil && terminal == nil)
         }
+        // A stopped turn need not send a result for every outstanding call.
+        // Keep observed outcomes and let missing ones use the unconfirmed label.
+        for id in stopped.union(ended) {
+            guard var steps = process[id] else { continue }
+            for i in steps.indices where ["running","pending","waiting_approval"].contains(steps[i].text("status")) {
+                steps[i]["status"] = nil
+            }
+            process[id] = steps
+        }
         for item in messages where owner[item.id] == nil && !hidden.contains(item.id) {
             let row = answers[item.id] ?? ChatBubble(id:item.id,message:item,text:item.body,streaming:item.streaming && !ended.contains(item.id))
             bubbles.append(row)

@@ -19,6 +19,8 @@ import ATCore
         """#
         store.apply(try JSONDecoder().decode(SyncResponse.self,from:Data(fixture.utf8)))
         store.hydrated = ["!chat:s"]
+        store.matrix.rooms["!chat:s"]?.unread = 2
+        store.markers["!chat:s"] = "$a"
         store.selectInitial()
         let view = NSHostingView(rootView:AnyView(RootView(store:store)))
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:1160,height:780),styleMask:[.borderless],backing:.buffered,defer:false)

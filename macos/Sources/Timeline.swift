@@ -49,6 +49,12 @@ struct Timeline: View {
                 }
                 Spacer()
                 if !room.encrypted {
+                    if let boundary,search.isEmpty,draft.thread == nil {
+                        Button("上次读到这里",systemImage:"arrow.up.to.line") {
+                            self.boundary = nil
+                            destination = boundary
+                        }.labelStyle(.iconOnly).help("上次读到这里")
+                    }
                     if !bottom && search.isEmpty && draft.thread == nil {
                         Button(newContent ? "新消息" : "回到最新",systemImage:"arrow.down.to.line") {
                             destination = "end"
@@ -137,14 +143,6 @@ struct Timeline: View {
                     .onChange(of:bottom) { _,visible in if visible { newContent = false } }
                     .scrollPosition(id:$topID,anchor:.top)
                     .defaultScrollAnchor(.bottom)
-                    .overlay(alignment:.topTrailing) {
-                        if let boundary,search.isEmpty,draft.thread == nil {
-                            Button("上次读到这里",systemImage:"arrow.up.to.line") {
-                                self.boundary = nil
-                                jump(boundary,proxy:proxy)
-                            }.controlSize(.small).padding(8)
-                        }
-                    }
                     .onAppear {
                         if room.unread > 0 { boundary = store.markers[room.id] }
                         if draft.thread == nil,let saved = store.reading[room.id],visible.contains(where:{ $0.id == saved }) {
