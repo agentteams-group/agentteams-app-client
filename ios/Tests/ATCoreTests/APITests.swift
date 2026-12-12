@@ -207,6 +207,39 @@ struct APITests {
         #expect(paths.allSatisfy { !FileManager.default.fileExists(atPath:$0.path) })
     }
 
+    @Test func fullFileDownloadRejectsPartialAndEmptyHTTPResponsesBeforeRetry() async throws {
+        let file = WorkspaceFile(name:"image.png",source:.personal(owner:"me",folder:[]))
+        let s = try session()
+        var statuses = [206,204,200]
+        let api = client { request in
+            #expect(request.url?.path == "/prefix/api/v1/humans/me/files/image.png")
+            #expect(request.value(forHTTPHeaderField:"Range") == nil)
+            let code = statuses.removeFirst()
+            return (code,code == 206 ? "part" : code == 204 ? "" : "complete")
+        }
+        for status in [206,204] {
+            do {
+                _ = try await api.localFile(s,file:file)
+                Issue.record("HTTP \(status) was offered as the original file")
+            } catch APIError.http(let code,_) { #expect(code == status) }
+        }
+        let complete = try await api.localFile(s,file:file)
+        #expect(try Data(contentsOf:complete.url) == Data("complete".utf8))
+    }
+
+    @Test func downloadKeepsTransportFailuresDistinctFromAnEmptyFile() async throws {
+        let file = WorkspaceFile(name:"empty.txt",source:.personal(owner:"me",folder:[]))
+        let s = try session()
+        let disconnected = client { _ in throw URLError(.networkConnectionLost) }
+        do {
+            _ = try await disconnected.localFile(s,file:file)
+            Issue.record("Interrupted download returned a file")
+        } catch let error as URLError { #expect(error.code == .networkConnectionLost) }
+        let empty = try await client { _ in (200,"") }.localFile(s,file:file)
+        #expect(empty.size == 0)
+        #expect(try Data(contentsOf:empty.url).isEmpty)
+    }
+
     @Test func diskDownloadPreservesPermissionFailureAndRejectsUnsafeNames() async throws {
         let api = client { request in
             #expect(request.url?.path.contains("/client/v1/") == true)

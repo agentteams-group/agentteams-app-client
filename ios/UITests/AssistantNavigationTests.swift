@@ -541,6 +541,9 @@ final class AssistantNavigationTests: XCTestCase {
         let file = try XCTUnwrap(env["AT_IOS_PERSONAL_IMAGE"])
         XCTAssertFalse(file.isEmpty)
         let app = XCUIApplication()
+        if let size = env["AT_IOS_AX_SIZE"] {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName",size]
+        }
         app.launch()
         XCTAssertTrue(app.buttons["工作台"].waitForExistence(timeout:10))
         app.buttons["工作台"].tap()
@@ -553,7 +556,10 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(result.waitForExistence(timeout:10))
         let title = result.label
         result.tap()
-        XCTAssertTrue(app.buttons["下载或分享"].waitForExistence(timeout:10))
+        let share = app.buttons["下载或分享"]
+        XCTAssertTrue(share.wait(for:\.isHittable,toEqual:true,timeout:10))
+        XCTAssertGreaterThanOrEqual(share.frame.height,44)
+        XCTAssertFalse(app.buttons["重试"].exists)
         capture("workImage")
         edgeBack(app)
         XCTAssertTrue(result.waitForExistence(timeout:5))

@@ -59,7 +59,22 @@ enum PreviewLimit {
     }
 }
 
+enum FilePreviewIssue: Equatable {
+    case denied, dashboard, retry(String)
+
+    init(_ error: Error, team: Bool) {
+        switch error {
+        case APIError.http(401,_) where team: self = .dashboard
+        case APIError.http(403,_): self = .denied
+        case APIError.http(404,_): self = .retry("文件不存在或当前账号不可见。")
+        case APIError.http(200..<300,_): self = .retry("文件下载不完整，请重新下载。")
+        default: self = .retry(connectionMessage(error))
+        }
+    }
+}
+
 private struct FilePreview: View {
+    @Environment(\.dismiss) private var dismiss
     let store: AppStore
     let file: BrowserFile
     var origin: String?
@@ -67,7 +82,7 @@ private struct FilePreview: View {
     @State private var requestedOriginal = false
     @State private var source: String?
     @State private var readable: String?
-    @State private var failure: String?
+    @State private var failure: FilePreviewIssue?
     @State private var state: String?
     @State private var retry = 0
     @State private var saving = false
@@ -91,8 +106,17 @@ private struct FilePreview: View {
                 }
                 if linkDashboard { DashboardConnection(store:store) }
                 if let failure {
-                    ErrorBanner(text: failure)
-                    Button("重试") { retry += 1 }.buttonStyle(ActionStyle(primary: false))
+                    switch failure {
+                    case .denied:
+                        ErrorBanner(text:"当前账号无权查看此文件。")
+                        Button("返回上一页") { dismiss() }.buttonStyle(ActionStyle(primary:false))
+                    case .dashboard:
+                        ErrorBanner(text:"请验证 Dashboard 身份后查看团队文件。")
+                        DashboardConnection(store:store)
+                    case .retry(let message):
+                        ErrorBanner(text:message)
+                        Button("重试") { retry += 1 }.buttonStyle(ActionStyle(primary:false))
+                    }
                 } else if let download {
                     let url = download.url
                     if PreviewLimit.exceeded(ext,size:download.size) {
@@ -130,7 +154,10 @@ private struct FilePreview: View {
                         }
                     } else if let state { Text(state).font(.meta) }
                     HStack {
-                        ShareLink(item:url) { Label("下载或分享",systemImage:"square.and.arrow.up") }.frame(minHeight:44)
+                        ShareLink(item:url) {
+                            Label("下载或分享",systemImage:"square.and.arrow.up")
+                                .frame(minHeight:44).contentShape(Rectangle())
+                        }
                         Spacer()
                         if file.destination != nil {
                             Menu {
@@ -163,7 +190,14 @@ private struct FilePreview: View {
             }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .padding(.horizontal, 14).detailBar((file.displayName as NSString).lastPathComponent)
         }.task(id: retry) { if download == nil { await load() } }
-        .onChange(of:store.session?.dashboardID) { _, _ in linkDashboard = false; if download == nil { retry += 1 } }
+        .onChange(of:store.session?.dashboardID) { _, id in
+            guard id != nil else { return }
+            if linkDashboard {
+                linkDashboard = false
+                state = "已重新验证，请再次选择要保存的团队。"
+            }
+            if failure == .dashboard { retry += 1 }
+        }
     }
 
     private func text(_ value: String) -> some View {
@@ -199,9 +233,8 @@ private struct FilePreview: View {
             download = result
         } catch {
             guard !Task.isCancelled, store.session?.id == s.id else { return }
-            if case .team = file, case APIError.http(401, _) = error { linkDashboard = true }
-            if case APIError.http(404, _) = error { failure = "找不到该文件，请返回列表刷新。" }
-            else { failure = connectionMessage(error) }
+            if case .team = file { failure = FilePreviewIssue(error,team:true) }
+            else { failure = FilePreviewIssue(error,team:false) }
         }
     }
 
@@ -220,8 +253,10 @@ private struct FilePreview: View {
                 saved = .workspace(try await store.api.saveToPersonal(s,human:owner,directory:directory,name:url.lastPathComponent,data:data,mime:mime))
             }
         } catch {
-            if team != nil, case APIError.http(401, _) = error { linkDashboard = true }
-            state = error.localizedDescription
+            if team != nil, case APIError.http(401, _) = error {
+                linkDashboard = true
+                state = "请验证 Dashboard 身份后再保存。"
+            } else { state = error.localizedDescription }
         }
     }
 }

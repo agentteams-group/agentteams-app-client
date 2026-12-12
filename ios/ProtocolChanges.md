@@ -188,3 +188,9 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 - Dashboard 89eda67 的 src/hooks/use-matrix.ts 第 929–965、1110 行处理编辑前后的工具计时。聊天视图 run-process-disclosure.tsx 第 55–88、221–235 行和 toolcalls/tool-call-card.tsx 第 65–78、154–170 行区分执行终态、估算、提示和错误。历史 AgentTeams e5b4cc001 的 shared/lib/run_progress.py 第 7–14 行对预览做字节截断，兼容读取 preview、truncated，不推断新版必发这些字段。
 - Codex Harness d8e658f 的 src/agentteams_codex/tool_progress.py 第 7–12、46–104 行可用同一 tool_call_id 编辑旧事件或另发回执。bridge.py 第 545–552 行审批提示回复启动事件，第 675–682、965、996、1355 行涉及运行及终态。同一房间内按完整发送者、run_id 和线程聚合。独立回执更新最早显示该调用的折叠行，保留中间用户回复、提问和审批的位置。执行状态同步到同轮各折叠行，控制事件定位到最后一行。
 - 仅在 Matrix 校验后的编辑上，给前后版本均为 1、同轮同调用的成功或失败块补齐显示耗时。终稿的有效起止时间优先，其次为原块的有效起止时间。仅原块处在 running 或 pending 且编辑晚于原事件时才以两次事件时间估算，标「约」。派生时间按终稿块序号隔离，避免同一调用的估值覆盖精确计时。原始 content、blocks、网络读写格式和公开 API 不变。ATCore 继续只依赖 Foundation。
+
+## F42 文件原件与访问失败
+
+- AgentTeams ea92bf80d 的 agentteams-controller/internal/server/human_files_handler.go 第 400–418 行对无匹配团队或路径权限的请求可返回 404，部分操作显式返回 403。第 802–814 行通过 ServeContent 处理 Range、206、416 和 Content-Range。Dashboard 96881f2 的 src/lib/human-files-api.ts 第 155–161 行将 404 显示为不存在或不可见，第 339、499–501 行提供续传。团队文件的 src/app/api/agentteams/collaboration-files/route.ts 第 36、95–122 行也使用 404 隐藏受限团队和敏感对象。
+- ATCore 的 APIClient.localFile 发起完整 GET，未发送 Range。仅 HTTP 200 进入原件临时目录，206 片段和 204 无内容响应按原有 APIError.http 返回，避免将片段当成原件分享或保存。重试重新下载整个文件，未实现断点续传。源文件可以是零字节，判断依据是 HTTP 状态而非文件大小。无新增请求参数、公开类型、UIKit 依赖或服务端改动。Matrix 仍然只在 404 时回退旧媒体路径。
+- iOS 将 403 与 404 区分，403 可返回上一页，404 不推断对象是否存在。团队文件 401 提示重新验证 Dashboard。读取操作验证成功后重试，写入需要再次选择团队并确认，避免重复共享。

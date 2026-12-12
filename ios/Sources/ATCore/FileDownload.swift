@@ -27,7 +27,8 @@ extension APIClient {
         defer { try? FileManager.default.removeItem(at:temporary) }
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else {
+        // This GET requests the complete original. A partial response must never be shared as one.
+        guard http.statusCode == 200 else {
             throw APIError.http(http.statusCode,HTTPURLResponse.localizedString(forStatusCode:http.statusCode))
         }
         return try FileDownload(temporary:temporary,name:name)
