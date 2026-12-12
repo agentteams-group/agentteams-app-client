@@ -48,7 +48,7 @@ class ToolStep(val data: JsonObject) {
             else -> "工具调用"
         }
     }
-    val target = listOf("title", "filePath", "path", "file", "query", "command", "value")
+    val target = listOf("title", "filePath", "file_path", "path", "file", "query", "command", "value")
         .firstNotNullOfOrNull { args?.text(it)?.trim()?.takeIf(String::isNotBlank) }?.substringBefore('\n')
         ?: if (task) args?.text("taskId") else null
 

@@ -69,20 +69,33 @@ data class PendingDecision(val label: String, val expiresAt: Long?)
 fun ChatExecution.pendingDecisions(roomId: String, messages: List<ChatMessage>, user: String, submitted: Set<String>): List<PendingDecision> {
     if (status != "running") return emptyList()
     val pending = mutableListOf<PendingDecision>()
+    var lastReceipt = Long.MIN_VALUE
+    var progress = Long.MIN_VALUE
+    fun settled(matches: (ChatMessage) -> String?): Boolean {
+        val receipt = messages.lastOrNull { matches(it) != null } ?: return false
+        lastReceipt = maxOf(lastReceipt, receipt.editedAt ?: receipt.timestamp)
+        return true
+    }
     for (message in messages) {
         if (!appliesTo(message)) continue
+        if (message.blocks.any { it.text("type") in setOf("tool_call", "thinking", "text", "error") } ||
+            (message.streaming && message.runId != null)) {
+            progress = maxOf(progress, message.editedAt ?: message.timestamp)
+        }
         Approval.parse(message, roomId)?.let { request ->
-            if (request.receipt(messages) == null) {
+            if (!settled(request::receiptStatus)) {
                 val sent = request.id in submitted || request.sentBy(user, messages)
                 pending += PendingDecision(if (sent) "等待回执" else "等待审批", request.expiresAt)
             }
         }
         for (request in QuestionRequest.parse(message, roomId)) {
-            if (request.resolved(messages)) continue
+            if (settled(request::receiptStatus)) continue
             val sent = request.id in submitted || request.sentBy(user, messages)
             pending += PendingDecision(if (sent) "等待回执" else "等待答复", request.expiresAt)
         }
     }
+    // A receipt settles the card. Only subsequent Agent output confirms the turn continued.
+    if (pending.isEmpty() && lastReceipt > progress) pending += PendingDecision("等待执行更新", null)
     return pending
 }
 
@@ -142,6 +155,13 @@ private fun collapseSteps(group: List<ChatMessage>): ChatMessage {
         revisionId = group.last().revisionId, sourceIds = group.flatMap { it.sourceIds + it.id + it.revisionId }.toSet())
 }
 
+private val placeholderBody = Regex("处理中[.。…]*")
+
+private val ChatMessage.processMarker: Boolean
+    get() = content["org.agentteams.progress_only"] == JsonPrimitive(true) && content.text("msgtype") == "m.notice" &&
+        blocks.isEmpty() && attachment == null && (placeholderBody.matches(body.trim()) ||
+            (editedAt != null && runId?.startsWith("qwenpaw:") == true && body == "已完成"))
+
 fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet()): List<ChatMessage> {
     data class AnswerKey(val sender: String, val run: String?, val thread: String?, val supplement: String?)
     fun ChatMessage.answerKey() = AnswerKey(sender, runId, threadId, content.obj("org.agentteams.run")?.text("supplement_event_id"))
@@ -155,7 +175,13 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
     val display = mutableListOf<ChatMessage>()
     val steps = mutableListOf<ChatMessage>()
     fun flush() {
-        if (steps.isNotEmpty()) display += collapseSteps(steps)
+        if (steps.isEmpty()) return
+        val row = collapseSteps(steps)
+        val previous = display.lastOrNull()
+        if (previous != null && previous.sender in agents && previous.processMarker &&
+            !row.runId.isNullOrBlank() && previous.answerKey() == row.answerKey()) {
+            display[display.lastIndex] = row.copy(sourceIds = row.sourceIds + previous.id + previous.sourceIds)
+        } else display += row
         steps.clear()
     }
     val stops = mutableMapOf<Pair<String, String>, ChatMessage>()

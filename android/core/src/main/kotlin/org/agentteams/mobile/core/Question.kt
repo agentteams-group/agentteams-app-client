@@ -20,8 +20,10 @@ data class QuestionRequest(val requestId: String, val roomId: String, val eventI
     }.distinctBy { it["responses"] ?: it["answer"] }
 
     fun sentBy(user: String, messages: List<ChatMessage>) = submissions(user, messages).any()
-    fun receipt(messages: List<ChatMessage>): String? = messages.asReversed().firstNotNullOfOrNull { message ->
-        if (message.sender != sender) null else message.blocks.firstNotNullOfOrNull { raw ->
+    fun receipt(messages: List<ChatMessage>) = messages.asReversed().firstNotNullOfOrNull(::receiptStatus)
+    internal fun receiptStatus(message: ChatMessage): String? {
+        if (message.sender != sender) return null
+        return message.blocks.firstNotNullOfOrNull { raw ->
             val block = raw.obj("payload") ?: raw
             block.text("status")?.takeIf {
                 raw.text("type") == "confirmation" && block.text("confirmation_id") == requestId &&

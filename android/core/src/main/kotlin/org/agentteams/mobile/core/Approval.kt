@@ -19,11 +19,12 @@ data class Approval(
             val issue = (args["issue_number"] as? JsonPrimitive)?.longOrNull
             if (issue == null) path else "$path #$issue"
         }
-        return listOfNotNull(params.text("cwd"), params.text("serverName"), repo).joinToString(" · ").ifBlank { null }
+        return listOfNotNull(params.text("cwd"), params.text("serverName"), repo, params.text("file_path")).joinToString(" · ").ifBlank { null }
     }
-    fun receipt(messages: List<ChatMessage>) = messages.asReversed().firstNotNullOfOrNull { other ->
+    fun receipt(messages: List<ChatMessage>) = messages.asReversed().firstNotNullOfOrNull(::receiptStatus)
+    internal fun receiptStatus(other: ChatMessage): String? {
         val data = other.content.obj("org.agentteams.approval")
-        data?.text("status")?.takeIf {
+        return data?.text("status")?.takeIf {
             other.sender == sender && data["version"] == JsonPrimitive(1) && data.text("request_id") == requestId &&
                 data.text("runtime") == runtime && data.text("context_id").orEmpty() == contextId &&
                 it in setOf("approved", "rejected", "cancelled", "expired")

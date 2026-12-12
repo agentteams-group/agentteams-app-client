@@ -68,6 +68,7 @@ data class ChatMessage(val id: String, val sender: String, val timestamp: Long, 
     val sourceIds: Set<String> = emptySet(), val stopped: Boolean = false,
     val revisionId: String = id, val relation: JsonObject? = content.obj("m.relates_to"), val ended: Boolean = false,
     val relatedFiles: List<ChatMessage> = emptyList(),
+    val editedAt: Long? = null,
     val executionNotice: JsonObject? = content.obj("com.agentteams.execution"),
 ) {
     val runId: String? = content.obj("org.agentteams.run")?.text("run_id") ?: content.text("org.agentteams.run_id")
@@ -118,6 +119,7 @@ data class RoomTimeline(val events: Map<String, MatrixEvent> = emptyMap(), priva
         val content = edited?.content?.obj("m.new_content") ?: event.content
         return ChatMessage(event.event_id, event.sender, event.origin_server_ts, content.text("body") ?: "", content,
             sourceIds = revisions.map { it.event_id }.toSet(), revisionId = edited?.event_id ?: event.event_id, relation = event.content.obj("m.relates_to"),
+            editedAt = edited?.origin_server_ts,
             // Execution capabilities belong to the original Matrix notice, never an edited body or a group control.
             executionNotice = if (event.type == "m.room.message") event.content.obj("com.agentteams.execution") else null)
     }

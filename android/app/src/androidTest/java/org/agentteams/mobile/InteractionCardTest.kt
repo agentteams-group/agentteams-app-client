@@ -143,6 +143,12 @@ class InteractionCardTest {
         compose.onNodeWithText("进行中").assertExists()
         compose.onNodeWithText("已完成").assertExists()
         compose.onNodeWithText("已结束").assertDoesNotExist()
+        compose.runOnIdle { pending.value = listOf(PendingDecision("等待执行更新", null)) }
+        compose.onNodeWithText("等待执行更新").assertIsDisplayed()
+        compose.onNodeWithText("进行中").assertDoesNotExist()
+        compose.onNode(hasStateDescription("已展开")).assertExists()
+        compose.runOnIdle { pending.value = emptyList() }
+        compose.onNodeWithText("进行中").assertIsDisplayed()
     }
 
     @Test fun toolDetailsRetainExpansionWhenResultArrivesAndCopyUnabridgedOutput() {

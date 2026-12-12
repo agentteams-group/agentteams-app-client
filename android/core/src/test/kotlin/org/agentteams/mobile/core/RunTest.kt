@@ -173,6 +173,38 @@ class RunTest {
     private fun message(id: String, sender: String = "@bot:a", body: JsonObjectBuilder.() -> Unit) =
         ChatMessage(id, sender, 1, id, buildJsonObject(body))
 
+    @Test fun qwenPlaceholderFoldsOnlyIntoItsOwnAgentStep() {
+        val root = message("root") {
+            put("msgtype", "m.notice"); put("org.agentteams.run_id", "qwenpaw:abc")
+            put("org.agentteams.progress_only", true)
+        }.copy(body = "处理中...")
+        val step = message("step") {
+            putJsonObject("org.agentteams.run") {
+                put("version", "1"); put("run_id", "qwenpaw:abc")
+                putJsonArray("blocks") { addJsonObject {
+                    put("type", "tool_call"); put("tool_name", "read_file")
+                    putJsonObject("arguments") { put("file_path", "/tmp/report.txt") }
+                } }
+            }
+        }
+        val agents = setOf(root.sender)
+        assertEquals(listOf(root), visibleTimeline(listOf(root), agents))
+        val row = visibleTimeline(listOf(root, step), agents).single()
+        assertTrue(row.containsEvent(root.id))
+        assertEquals(step.id, row.id)
+        assertEquals("/tmp/report.txt", ToolStep(row.blocks.single()).target)
+        val marker = root.copy(body = "已完成", editedAt = 9, revisionId = "revision", sourceIds = setOf("revision"))
+        val ended = visibleTimeline(listOf(marker, step), agents).single()
+        assertTrue(ended.containsEvent("revision"))
+        assertEquals(2, visibleTimeline(listOf(marker.copy(body = "已完成，供审核"), step), agents).size)
+        assertEquals(2, visibleTimeline(listOf(root.copy(body = "已完成"), step), agents).size)
+        for (other in listOf(root.copy(sender = "@peer:a"), root.copy(body = "处理中，请稍等"),
+            root.copy(content = buildJsonObject { put("org.agentteams.run_id", "other") }))) {
+            assertEquals(2, visibleTimeline(listOf(other, step), agents).size)
+        }
+        assertEquals(2, visibleTimeline(listOf(root, step)).size)
+    }
+
     @Test fun finalReplacesOnlyItsOwnPreview() {
         val preview = message("a") {
             putJsonObject("org.agentteams.run") { put("run_id", "r") }
