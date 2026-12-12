@@ -163,7 +163,8 @@ struct ChatView: View {
     }
 
     private var timeline: some View {
-        let messages = (room?.timeline ?? []).filter { thread == nil || $0.id == thread || $0.threadID == thread }
+        let agents = Set(store.allAssistants.compactMap(\.matrixUserID))
+        let messages = room?.conversation(agents: agents, thread: thread) ?? []
         let last = room?.latestEventID
         return ScrollViewReader { proxy in
             ScrollView {
@@ -177,37 +178,48 @@ struct ChatView: View {
                             }
                         }.frame(minHeight: 44).disabled(loadingHistory)
                     }
-                    ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+                    ForEach(Array(messages.enumerated()), id: \.element.id) { index, row in
+                        let message = row.message
                         let date = Date(timeIntervalSince1970: message.timestamp / 1000)
-                        if index == 0 || !Calendar.current.isDate(date, inSameDayAs: Date(timeIntervalSince1970: messages[index-1].timestamp / 1000)) {
-                            HStack {
-                                Color.line.frame(height: 1)
-                                Text(date, format: .dateTime.month().day()).fixedSize().font(.meta)
-                                Color.line.frame(height: 1)
-                            }.foregroundStyle(Color.muted)
-                        }
-                        bubble(message).id(message.id)
-                        if initialRead == message.latestID && index < messages.count - 1 {
-                            Text("以下为未读消息").font(.meta).foregroundStyle(Color.muted)
-                        }
+                        VStack(spacing: 9) {
+                            if index == 0 || !Calendar.current.isDate(date, inSameDayAs: Date(timeIntervalSince1970: messages[index-1].message.timestamp / 1000)) {
+                                HStack {
+                                    Color.line.frame(height: 1)
+                                    Text(date, format: .dateTime.month().day()).fixedSize().font(.meta)
+                                    Color.line.frame(height: 1)
+                                }.foregroundStyle(Color.muted)
+                            }
+                            bubble(message, process: row.process)
+                            if let initialRead, row.eventIDs.contains(initialRead) && index < messages.count - 1 {
+                                Text("以下为未读消息").font(.meta).foregroundStyle(Color.muted)
+                            }
+                        }.id(row.id)
                     }
                     Color.clear.frame(height: 1).id("bottom")
-                        .onAppear { following = true; newMessages = false; acknowledge() }
-                        .onDisappear { following = false }
+                        .onAppear {
+                            if #unavailable(iOS 18, macOS 15) { following = true; newMessages = false; acknowledge() }
+                        }
+                        .onDisappear { if #unavailable(iOS 18, macOS 15) { following = false } }
                 }.padding(.horizontal, 12).padding(.vertical, 7)
             }
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(.bottom)
+            .modifier(ChatScroll(following: $following) { newMessages = false; acknowledge() })
             .onChange(of: last) { _, _ in
                 if following && thread == nil {
                     proxy.scrollTo("bottom", anchor: .bottom)
                     acknowledge()
                 } else { newMessages = true }
             }
+            .onChange(of: ready) { _, connected in
+                if connected && following && destination.event == nil { acknowledge() }
+            }
             .onChange(of: scrollTarget) { _, target in
                 guard let target else { return }
-                withAnimation(reduced ? nil : .easeOut(duration: 0.2)) {
-                    proxy.scrollTo(target, anchor: target == "bottom" ? .bottom : .center)
+                if target == "bottom" { following = true }
+                withAnimation(reduced || target == "bottom" ? nil : .easeOut(duration: 0.2)) {
+                    let anchor = messages.first { $0.eventIDs.contains(target) }?.id ?? target
+                    proxy.scrollTo(anchor, anchor: target == "bottom" ? .bottom : .center)
                 }
                 scrollTarget = nil
             }
@@ -225,8 +237,8 @@ struct ChatView: View {
         Task { await store.markRead(destination.id) }
     }
 
-    private func bubble(_ message: ChatMessage) -> some View {
-        MessageBubble(store: store, message: message, roomID: destination.id) { id in
+    private func bubble(_ message: ChatMessage, process: RunProcess?) -> some View {
+        MessageBubble(store: store, message: message, process: process, roomID: destination.id) { id in
             Task { await locate(id) }
         }
         .contextMenu {
@@ -425,14 +437,42 @@ struct ChatView: View {
             ready = true
             initialRead = room?.fullyRead
             if let id = destination.event { await locate(id) }
-            else if following { scrollTarget = "bottom"; acknowledge() }
+            else if following { scrollTarget = "bottom" }
         } catch { if !Task.isCancelled { roomError = error.localizedDescription } }
+    }
+}
+
+private struct ChatScroll: ViewModifier {
+    @Binding var following: Bool
+    let reachedBottom: () -> Void
+    @State private var interacting = false
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 18, macOS 15, *) {
+            content.onScrollPhaseChange { _, phase, context in
+                interacting = phase == .interacting || phase == .decelerating
+                if interacting { following = isNearBottom(context.geometry) }
+            }.onScrollGeometryChange(for: Bool.self) { geometry in
+                isNearBottom(geometry)
+            } action: { _, atBottom in
+                if atBottom { following = true; reachedBottom() }
+                else if interacting { following = false }
+            }
+        } else {
+            content
+        }
+    }
+
+    @available(iOS 18, macOS 15, *)
+    private func isNearBottom(_ geometry: ScrollGeometry) -> Bool {
+        geometry.contentSize.height - geometry.visibleRect.maxY <= 28
     }
 }
 
 private struct MessageBubble: View {
     var store: AppStore
     let message: ChatMessage
+    let process: RunProcess?
     let roomID: String
     let locate: (String) -> Void
     private var mine: Bool { message.sender == store.session?.userID }
@@ -448,14 +488,14 @@ private struct MessageBubble: View {
             VStack(alignment: mine ? .trailing : .leading, spacing: 6) {
                 HStack(spacing: 7) {
                     if !mine { Text(name).fontWeight(.medium) }
-                    if message.streaming { Text("正在输出…").font(.meta).foregroundStyle(Color.running) }
+                    if process == nil && message.streaming { Text("正在输出…").font(.meta).foregroundStyle(Color.running) }
                     Text(Date(timeIntervalSince1970: message.timestamp / 1000), style: .time).font(.meta).foregroundStyle(Color.muted)
                     if mine {
                         Text(read ? "已读" : "已发送").font(.meta).foregroundStyle(Color.muted)
                         Text("你").fontWeight(.medium)
                     }
                 }
-                if let id = message.replyID {
+                if process == nil, let id = message.replyID {
                     Button { locate(id) } label: {
                         Text(room?.messages.first { $0.id == id }?.body ?? "原消息已撤回或尚未加载").lineLimit(2)
                             .font(.meta).foregroundStyle(Color.muted).padding(.leading, 8)
@@ -463,7 +503,9 @@ private struct MessageBubble: View {
                     }
                 }
                 let agent = store.allAssistants.contains { $0.matrixUserID == message.sender }
-                if agent && (message.execution != nil || !message.blocks.isEmpty) {
+                if let process {
+                    ProcessView(process: process)
+                } else if agent && (message.execution != nil || !message.blocks.isEmpty) {
                     RunView(store: store, roomID: roomID, message: message)
                 } else if agent, let id = message.assignment, let task = store.tasks.first(where: { $0.taskID == id && $0.roomID == roomID }) {
                     TaskCard(store: store, task: task, sender: name)

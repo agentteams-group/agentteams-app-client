@@ -30,3 +30,9 @@ ATCore 只使用 Foundation。保留旧的公开方法、模型和项目工作�
 
 - Dashboard src/app/api/matrix/rooms/[roomId]/send/route.ts 第 46–51、84 行确认群聊 transaction_id 仅用于 Matrix 路径中的 agentteams_group_ 前缀事务，事件体使用 version、action、targets、msgtype、body 等。已加请求级断言。ChatRoom.tsx 第 544–550 行确认 Leader 会话未自行选择提及且没有引用时显式提及目标。
 - 个人文件名／路径检索使用 human_files_handler.go 的 recursive=1 和 cursor，返回 nextKey。仅接受 files/ 下的相对路径，拒绝越级。排序使用主任务元数据 completed_at 或 created_at；/tasks/{id}/files 未返回单个产物独立时间。
+
+## F14–F19 执行摘要与终稿
+
+- 增加 ChatRoom.conversation 和 ChatMessage.segments，保留 timeline 和原始事件。依据 Dashboard src/components/dashboard/sections/chat/views/run-process-disclosure.tsx，同一房间、发送人、话题、run 的相邻思考摘要及工具折叠，正文、提问、附件分开。按 tool_call_id 更新，保留原有参数与定位 ID。Codex Harness src/agentteams_codex/tool_progress.py 的 started_at 和 finished_at 是毫秒，工具结果可能通过 m.replace 送达。
+- Dashboard src/lib/chat-ir/assemble.ts 的 isStructuredRunAnswer 和 isPersistedQuotedReply 能识别仍带 progress_only 的团队终稿。实测 dev-team 返回 org.agentteams.reply_txn 以 matrix-reply: 开头，先前只检查 progress_only 导致终稿与预览重复。消息块回合使用 message_run_id 关联执行回执，兼容 Codex 的房间与发起事件组合 ID。
+- Dashboard views/toolcalls/task-tool.ts 通过 structuredContent 或 content 的 text 解析 TeamHarness 任务回执。即使外层成功，内部 ok=false 也独立计入工具失败，保留运行终态。无新增接口或 UIKit 依赖。
