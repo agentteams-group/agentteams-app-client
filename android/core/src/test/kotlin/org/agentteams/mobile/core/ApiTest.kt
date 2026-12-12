@@ -102,6 +102,48 @@ class ApiTest {
         assertNull(api.roomEvent(session(), "!r:a", "e+1"))
     }
 
+    @Test fun workspacePreviewLimitDoesNotChangeOriginalAttachmentBytes() = runBlocking {
+        val bytes = "A".repeat(1024 * 1024 + 1)
+        val path = listOf("工作目录", "log.txt")
+        val account = session()
+        enqueue(bytes)
+        val limit = assertFailsWith<PreviewLimit> { api.workspaceFile(account, "alice", path, preview = true) }
+        val preview = server.takeRequest()
+        assertEquals(bytes.length.toLong(), limit.size)
+        enqueue(bytes)
+        val out = java.io.ByteArrayOutputStream()
+        limit.download(out)
+        assertEquals(preview.requestUrl, server.takeRequest().requestUrl)
+        assertEquals(bytes, out.toString("UTF-8"))
+        enqueue(bytes)
+        assertEquals(bytes, api.workspaceFile(account, "alice", path).bytes.decodeToString())
+    }
+
+    @Test fun previewBudgetMatchesDashboardDocumentAndArtifactRules() {
+        assertEquals(50L shl 20, previewBytes("report.PDF"))
+        assertEquals(50L shl 20, previewBytes("report.pptx", workspace = true))
+        assertEquals(1L shl 20, previewBytes("附件/a.md", workspace = true))
+        assertEquals(5L shl 20, previewBytes("report.md"))
+        assertEquals(64L shl 20, previewBytes("picture.png"))
+    }
+
+    @Test fun brokenExportIsNotAppendedToOrReportedAsComplete() = runBlocking {
+        val payload = "bytes".repeat(8192)
+        enqueue(payload)
+        val limit = assertFailsWith<PreviewLimit> {
+            api.transfer(ServerAddress(session().controller), listOf("file"), "token", file = true, maxBytes = 1024)
+        }
+        server.enqueue(MockResponse().setBody(payload).setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+        val out = java.io.ByteArrayOutputStream()
+        assertFailsWith<java.io.IOException> { limit.download(out) }
+        assertTrue(out.size() < payload.length)
+        assertEquals(2, server.requestCount)
+        enqueue(payload)
+        out.reset()
+        limit.download(out)
+        assertEquals(payload, out.toString("UTF-8"))
+    }
+
     @Test fun oversizedPreviewStreamsOriginalFromSameAuthenticatedUrl() = runBlocking {
         val body = "测试文件".repeat(6000)
         val address = ServerAddress(session().controller)

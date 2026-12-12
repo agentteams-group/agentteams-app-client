@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
@@ -12,6 +13,8 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.KeyboardType
@@ -38,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -47,10 +51,59 @@ import java.util.UUID
 
 internal data class PreviewFile(val name: String, val payload: FilePayload, val limit: PreviewLimit? = null)
 
-internal suspend fun previewFile(name: String, load: suspend () -> FilePayload) = try {
-    PreviewFile(name, load())
-} catch (limit: PreviewLimit) {
-    PreviewFile(name, FilePayload(ByteArray(0), limit.mime), limit)
+internal class PreviewRequest(val name: String, val load: suspend () -> FilePayload)
+
+@Composable internal fun FilePreviewDialog(request: PreviewRequest, close: () -> Unit) {
+    var ready by remember(request) { mutableStateOf<PreviewFile?>(null) }
+    var failed by remember(request) { mutableStateOf<Exception?>(null) }
+    var attempt by remember(request) { mutableIntStateOf(0) }
+    LaunchedEffect(request, attempt) {
+        failed = null
+        try {
+            ready = PreviewFile(request.name, request.load())
+        } catch (limit: PreviewLimit) {
+            ready = PreviewFile(request.name, FilePayload(ByteArray(0), limit.mime), limit)
+        } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            failed = failure
+        }
+    }
+    val busy = remember(request) { mutableStateOf(false) }
+    Dialog(onDismissRequest = { if (!busy.value) close() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Action("返回", !busy.value) { close() }
+                    Text("文件预览", style = MaterialTheme.typography.titleSmall)
+                }
+                HorizontalDivider()
+                Text(safeFilename(request.name), Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleLarge)
+                val file = ready
+                if (file != null) FilePreviewContent(file, busy)
+                else PreviewStatus(failed) { attempt++ }
+            }
+        }
+    }
+}
+
+@Composable private fun PreviewStatus(error: Exception?, retry: () -> Unit) {
+    Column(Modifier.padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val code = (error as? ApiException)?.status
+        if (error == null) {
+            Text("正在加载文件…")
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        } else Text(when {
+            code == 403 -> "没有权限访问此文件"
+            code == 404 -> "文件已移动或删除，请刷新列表"
+            code == 401 || error is StorageLoginRequired -> error.localizedMessage.orEmpty()
+            code != null -> "加载文件失败（$code）"
+            error is java.io.IOException -> "无法加载文件，请检查网络后重试"
+            else -> "无法打开文件"
+        })
+        if (error != null && code !in listOf(401, 403, 404) && error !is StorageLoginRequired) {
+            Action("重试", primary = true) { retry() }
+        }
+    }
 }
 
 @Composable internal fun WorkspaceFilesScreen(model: AppViewModel, select: (suspend (List<String>, String?) -> Unit)? = null) {
@@ -94,7 +147,8 @@ internal suspend fun previewFile(name: String, load: suspend () -> FilePayload) 
     val active = query.trim().length >= 2
     var error by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<String?>(null) }
-    var preview by remember { mutableStateOf<PreviewFile?>(null) }
+    var preview by remember { mutableStateOf<PreviewRequest?>(null) }
+    var selectedPath by rememberSaveable { mutableStateOf<List<String>?>(null) }
     var generation by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     BackHandler((query.isNotEmpty() || directory.isNotEmpty()) && preview == null) {
@@ -135,12 +189,16 @@ internal suspend fun previewFile(name: String, load: suspend () -> FilePayload) 
             else { directory = path; query = "" }
             return
         }
-        pending = entry.name
         error = null
+        selectedPath = path
+        if (select == null) {
+            preview = PreviewRequest(entry.name) { model.workspaceFile(path, team) }
+            return
+        }
+        pending = entry.name
         scope.launch {
             try {
-                if (select == null) preview = previewFile(entry.name) { model.workspaceFile(path, team) }
-                else select(path, team)
+                select(path, team)
             } catch (failure: Exception) {
                 if (failure is CancellationException) throw failure
                 error = failure.localizedMessage
@@ -190,14 +248,17 @@ internal suspend fun previewFile(name: String, load: suspend () -> FilePayload) 
         items(matches, key = { (path, entry) -> path.joinToString("/") + if (entry.isDirectory) "/" else "" }) { (path, entry) ->
             val meta = if (entry.isDirectory) "文件夹" else entry.size?.let { "$it B" } ?: "文件"
             val prefix = if (searching && path.size > 1) path.dropLast(1).joinToString("/") + " · " else ""
-            if (mode == 2) Column(Modifier.clickable { open(entry, path) }.padding(12.dp)) {
+            val activeFile = selectedPath == path && !entry.isDirectory
+            val row = Modifier.semantics { selected = activeFile }.clickable { open(entry, path) }
+                .then(if (activeFile) Modifier.background(MaterialTheme.colorScheme.primaryContainer) else Modifier)
+            if (mode == 2) Column(row.heightIn(min = 48.dp).padding(12.dp)) {
                 Icon(if (entry.isDirectory) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile, null)
                 Text(entry.name)
                 Text(prefix + meta, style = MaterialTheme.typography.bodySmall)
             } else {
                 val depth = if (mode == 1 && !searching) (path.size - directory.size - 1).coerceIn(0, 6) else 0
                 val arrow = if (mode != 1 || searching || !entry.isDirectory) "" else if (path.joinToString("/") in expanded) "▾ " else "▸ "
-                Row(Modifier.fillMaxWidth().clickable { open(entry, path) }.heightIn(min = 52.dp)
+                Row(row.fillMaxWidth().heightIn(min = 52.dp)
                     .padding(start = (depth * 14).dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Icon(if (entry.isDirectory) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile,
@@ -214,11 +275,11 @@ internal suspend fun previewFile(name: String, load: suspend () -> FilePayload) 
     preview?.let { FilePreviewDialog(it) { preview = null } }
 }
 
-@Composable internal fun FilePreviewDialog(file: PreviewFile, close: () -> Unit) {
+@Composable private fun ColumnScope.FilePreviewContent(file: PreviewFile, processing: MutableState<Boolean>) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var status by remember(file) { mutableStateOf<String?>(null) }
-    var busy by remember(file) { mutableStateOf(false) }
+    var busy by processing
     val safe = safeFilename(file.name)
     val mime = file.payload.mime.substringBefore(';')
     val isPdf = mime == "application/pdf" || safe.endsWith(".pdf", ignoreCase = true)
@@ -234,6 +295,7 @@ internal suspend fun previewFile(name: String, load: suspend () -> FilePayload) 
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(file.payload.mime.substringBefore(';'))) { uri ->
         if (uri != null) scope.launch {
             busy = true
+            status = null
             try {
                 withContext(Dispatchers.IO) {
                     val output = context.contentResolver.openOutputStream(uri) ?: error("无法打开目标文件")
@@ -241,58 +303,59 @@ internal suspend fun previewFile(name: String, load: suspend () -> FilePayload) 
                 }
                 status = "文件已导出"
             } catch (failure: Exception) {
+                // Only the fresh document from ACTION_CREATE_DOCUMENT belongs to this attempt.
+                val removed = withContext(NonCancellable + Dispatchers.IO) {
+                    runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }.getOrDefault(false)
+                }
                 if (failure is CancellationException) throw failure
-                status = failure.localizedMessage
+                val reason = when ((failure as? ApiException)?.status) {
+                    401 -> "下载凭据已过期，请重新连接"
+                    403 -> "没有权限下载此文件"
+                    404 -> "原文件已移动或删除"
+                    else -> "导出失败，请检查网络和存储空间后重新下载"
+                }
+                status = if (removed) reason else "$reason。保存位置可能有未完成的文件。"
             } finally { busy = false }
         }
     }
-    Dialog(onDismissRequest = { if (!busy) close() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Action("返回", !busy) { close() }
-                    Text("文件预览", style = MaterialTheme.typography.titleSmall)
+    val size = file.limit?.size ?: file.payload.bytes.size.toLong()
+    Text(if (size >= 0) "$mime · $size B" else mime, style = MaterialTheme.typography.bodySmall)
+    if (file.limit == null && ext in setOf("md", "json", "html", "htm")) Tabs(listOf("预览", "源码"), if (source) 1 else 0) { source = it == 1 }
+    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (file.limit != null) Text("超出预览大小限制，可直接下载原文件。")
+        else if (ext in listOf("pptx", "ppt")) DocumentView(file, true)
+        else if (text != null) when {
+            source -> Text(text, fontFamily = FontFamily.Monospace)
+            ext == "md" -> MarkdownText(text)
+            ext == "html" || ext == "htm" -> DocumentView(file, false)
+            ext == "json" -> Text(runCatching { org.json.JSONObject(text).toString(2) }.getOrDefault(text), fontFamily = FontFamily.Monospace)
+            else -> Text(text, fontFamily = FontFamily.Monospace)
+        }
+        else if (isPdf || isImage) InlinePreview(file, isPdf)
+        else {
+            Text("当前格式不支持直接预览，可用其他应用打开或下载原文件。")
+            Action("用系统应用预览", !busy) {
+                scope.launch {
+                    busy = true
+                    try {
+                        val saved = withContext(Dispatchers.IO) {
+                            val directory = File(context.cacheDir, "previews/${UUID.randomUUID()}")
+                            check(directory.mkdirs()) { "无法创建预览目录" }
+                            File(directory, safe).apply { writeBytes(file.payload.bytes) }
+                        }
+                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", saved)
+                        context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                    } catch (failure: Exception) {
+                        if (failure is CancellationException) throw failure
+                        status = if (failure is android.content.ActivityNotFoundException) "设备没有可打开此文件的应用，可以先导出文件。" else failure.localizedMessage
+                    } finally { busy = false }
                 }
-                HorizontalDivider()
-                Text(safe, Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleLarge)
-                val size = file.limit?.size ?: file.payload.bytes.size.toLong()
-                Text(if (size >= 0) "$mime · $size B" else mime, style = MaterialTheme.typography.bodySmall)
-                if (file.limit == null && ext in setOf("md", "json", "html", "htm")) Tabs(listOf("预览", "源码"), if (source) 1 else 0) { source = it == 1 }
-                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (file.limit != null) Text("超出预览大小限制，可直接下载原文件。")
-                else if (ext in listOf("pptx", "ppt")) DocumentView(file, true)
-                else if (text != null) when {
-                    source -> Text(text, fontFamily = FontFamily.Monospace)
-                    ext == "md" -> MarkdownText(text)
-                    ext == "html" || ext == "htm" -> DocumentView(file, false)
-                    ext == "json" -> Text(runCatching { org.json.JSONObject(text).toString(2) }.getOrDefault(text), fontFamily = FontFamily.Monospace)
-                    else -> Text(text, fontFamily = FontFamily.Monospace)
-                }
-                else if (isPdf || isImage) InlinePreview(file, isPdf)
-                else Button(enabled = !busy, onClick = {
-                    scope.launch {
-                        busy = true
-                        try {
-                            val saved = withContext(Dispatchers.IO) {
-                                val directory = File(context.cacheDir, "previews/${UUID.randomUUID()}")
-                                check(directory.mkdirs()) { "无法创建预览目录" }
-                                File(directory, safe).apply { writeBytes(file.payload.bytes) }
-                            }
-                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", saved)
-                            context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-                        } catch (failure: Exception) {
-                            if (failure is CancellationException) throw failure
-                            status = if (failure is android.content.ActivityNotFoundException) "设备没有可打开此文件的应用，可以先导出文件。" else failure.localizedMessage
-                        } finally { busy = false }
-                    }
-                }) { Text("用系统应用预览") }
-                }
-                status?.let { Text(it) }
-                Action(if (busy) "正在处理…" else "下载原文件", !busy) { save.launch(safe) }
             }
         }
     }
+    status?.let { Text(it) }
+    Action(if (busy) "正在处理…" else "下载原文件", !busy) { save.launch(safe) }
 }
 
 internal fun decodeImage(bytes: ByteArray, size: Int): Bitmap {

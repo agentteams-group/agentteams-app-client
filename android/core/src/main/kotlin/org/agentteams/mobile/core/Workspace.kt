@@ -173,6 +173,18 @@ suspend fun ApiClient.deleteArchived(s: AccountSession, room: String) {
 suspend fun ApiClient.setArchived(s: AccountSession, room: String, archived: Boolean) {
     controller(s, listOf("task-rooms", room, if (archived) "archive" else "unarchive"), method = "POST", body = buildJsonObject {})
 }
+// Dashboard document-preview.ts, preview-limit.ts and files/file-detail.tsx use separate inline limits.
+internal fun previewBytes(name: String, workspace: Boolean = false): Long {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    val mib = when {
+        ext in setOf("pdf", "ppt", "pptx") -> 50L
+        ext in setOf("jpg", "jpeg", "png", "gif", "webp") -> 64L
+        workspace -> 1L
+        else -> 5L
+    }
+    return mib shl 20
+}
+
 suspend fun ApiClient.taskFiles(s: AccountSession, task: BoardTask): List<TaskFile> =
     json.decodeFromString<TaskFiles>(controller(s, listOf("tasks", task.taskId, "files"), task.scope)).files
 suspend fun ApiClient.taskFile(s: AccountSession, task: BoardTask, file: TaskFile): FilePayload =
@@ -181,12 +193,13 @@ suspend fun ApiClient.taskFile(s: AccountSession, task: BoardTask, file: TaskFil
             put("name", file.name)
             file.artifactId?.let { put("artifactId", it) }
             file.version?.let { put("version", it) }
-        }, file = true)
+        }, file = true, maxBytes = previewBytes(file.name))
 suspend fun ApiClient.workspaceFiles(s: AccountSession, human: String, directory: List<String>): List<WorkspaceFile> =
     json.decodeFromString<WorkspaceFiles>(controller(s, listOf("humans", human, "files") + directory,
         if (directory.isEmpty()) emptyMap() else mapOf("list" to "1"))).entries
-suspend fun ApiClient.workspaceFile(s: AccountSession, human: String, path: List<String>): FilePayload =
-    transfer(ServerAddress(s.controller), listOf("api", "v1", "humans", human, "files") + path, s.accessToken, file = true)
+suspend fun ApiClient.workspaceFile(s: AccountSession, human: String, path: List<String>, preview: Boolean = false): FilePayload =
+    transfer(ServerAddress(s.controller), listOf("api", "v1", "humans", human, "files") + path, s.accessToken, file = true,
+        maxBytes = if (preview) previewBytes(path.last(), workspace = true) else 64L shl 20)
 suspend fun ApiClient.attachment(s: AccountSession, mxc: String, thumbnail: Boolean = false): FilePayload {
     val parts = mxc.removePrefix("mxc://").split('/')
     require(mxc.startsWith("mxc://") && parts.size == 2 && parts.none { it.isEmpty() || it == "." || it == ".." }) { "附件地址无效" }

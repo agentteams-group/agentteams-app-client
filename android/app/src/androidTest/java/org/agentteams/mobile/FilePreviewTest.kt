@@ -1,0 +1,47 @@
+package org.agentteams.mobile
+
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import org.agentteams.mobile.core.*
+import org.junit.Rule
+import org.junit.Test
+
+class FilePreviewTest {
+    @get:Rule val compose = createComposeRule()
+
+    @Test fun loadKeepsTheSameWindowAndBackTarget() {
+        val payload = kotlinx.coroutines.CompletableDeferred<FilePayload>()
+        val request = PreviewRequest("probe.py") { payload.await() }
+        compose.setContent { AppTheme { FilePreviewDialog(request) {} } }
+        compose.onNodeWithText("正在加载文件…").assertExists()
+        val dialog = compose.onNode(isDialog()).fetchSemanticsNode().id
+        payload.complete(FilePayload("pass".toByteArray(), "application/octet-stream"))
+        compose.waitUntil(3000) { compose.onAllNodesWithText("pass").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("返回").assertIsEnabled()
+        check(compose.onNode(isDialog()).fetchSemanticsNode().id == dialog)
+    }
+
+    @Test fun retryLoadsSameFileAndKeepsUnsupportedOriginalDownloadable() {
+        var attempts = 0
+        val request = PreviewRequest("data.bin") {
+            if (++attempts == 1) throw java.net.ConnectException("offline")
+            FilePayload(byteArrayOf(0, 1), "application/octet-stream")
+        }
+        compose.setContent { AppTheme { FilePreviewDialog(request) {} } }
+        compose.onNodeWithText("重试").performClick()
+        compose.onNodeWithText("当前格式不支持直接预览，可用其他应用打开或下载原文件。").assertExists()
+        compose.onNodeWithText("下载原文件").assertIsEnabled()
+        check(attempts == 2)
+    }
+
+    @Test fun forbiddenFilesOfferReturnWithoutPretendingToDownload() {
+        var returned = false
+        val request = PreviewRequest("report.md") { throw ApiException(403, "denied") }
+        compose.setContent { AppTheme { FilePreviewDialog(request) { returned = true } } }
+        compose.onNodeWithText("没有权限访问此文件").assertExists()
+        compose.onNodeWithText("下载原文件").assertDoesNotExist()
+        compose.onNodeWithText("重试").assertDoesNotExist()
+        compose.onNodeWithText("返回").performClick()
+        check(returned)
+    }
+}

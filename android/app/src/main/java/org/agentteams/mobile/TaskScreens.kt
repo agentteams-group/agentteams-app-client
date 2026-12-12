@@ -134,7 +134,7 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
     var error by remember { mutableStateOf<String?>(null) }
     var selectedFile by rememberSaveable(task.id) { mutableStateOf<String?>(null) }
     var filesError by remember { mutableStateOf<String?>(null) }
-    var preview by remember { mutableStateOf<PreviewFile?>(null) }
+    var preview by remember { mutableStateOf<PreviewRequest?>(null) }
     var working by remember { mutableStateOf(false) }
     var cancellation by remember { mutableStateOf<String?>(null) }
     var reason by rememberSaveable { mutableStateOf("") }
@@ -243,9 +243,9 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
             if (files?.isEmpty() == true) Text("暂无产物")
             files.orEmpty().forEach { file ->
                 ArtifactRow(file, task.title, selectedFile == file.name) {
-                    if (!working) perform {
+                    if (!working) {
                         selectedFile = file.name
-                        preview = previewFile(file.name) { model.taskFile(task, file) }
+                        preview = PreviewRequest(file.name) { model.taskFile(task, file) }
                     }
                 }
             }

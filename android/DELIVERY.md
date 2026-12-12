@@ -44,8 +44,8 @@
 | F38 | 跨入口跳转 | 仅能跳房间 | 已验收 · 聊天卡、任务、节点、事件与产物能互通。#185 来源跨 433 条原始记录直接高亮，原筛选、节点和滚动位置可恢复 |
 | F39 | 全局产物 | 缺全局产物 | 已验收 · 两团队独立任务分组，按最近活动或名称排序，点击面包屑返回。#1853 实测 result.md 和 36 份子产物，文档、代码和数据可筛选，同名文件按目录区分，预览返回保持选中。单文件无时间字段，保留服务端顺序或按文件名排序 |
 | F40 | 我的文件导航 | 缺个人和团队浏览 | 已验收 · 个人与团队按文件名和路径搜索，列表、目录树、网格、预览和下载已实测。切换到另一团队后回到 dev-team 原目录，搜索结果返回保留。大目录继续加载见下文 |
-| F41 | 预览格式 | 缺文件格式预览 | 待验证 · HTML、Markdown 表格预览和源码切换、图片、本地 PDF 和 PPTX 翻页通过。旧格式 .ppt 待样本验证 |
-| F42 | 文件预览状态 | 缺预览状态 | 待验证 · 系统下载 qa.md 哈希核对通过，超限原件直下载和拒绝访问已测契约，真实大文件待验 |
+| F41 | 预览格式 | 缺文件格式预览 | 已验收 · 图片、文本、Markdown、HTML、JSON 及源码、Python、Shell、PDF、PPTX、旧版 PPT 已走查。旧版 PPT 字号与列表符号存在差异，详见下文 |
+| F42 | 文件预览状态 | 缺预览状态 | 已验收 · 真实大文件下载、断网重试与清理、未知格式、404、加载与返回保留选中已走查。403 通过设备和契约测试，未改真实文件权限 |
 | F43 | 保存到文件区 | 缺保存到文件区 | 待验证 · 个人和 dev-team 保存后按返回路径重新打开，导出比对 SHA-256 相同。普通成员与 iOS 查看同一 PNG，macOS 验收记录确认预览个人区 PNG。Android 回看 iOS 保存的 Markdown，待同一文件三端联调 |
 | F44 | 文件选入会话 | 缺工作区选取 | 已验收 · 从个人文件选择后携带配文实发，收到 FILE_OK |
 | F45 | 取消任务 | 缺取消 | 已验收 · 用独立主任务填写原因取消，Controller 复查主任务和节点均 cancelled |
@@ -222,3 +222,11 @@
 - 02:05 本地 main-dev 的 Controller 为 98d433d68ffd，Manager 为 Codex Harness local-20261213011012，Dashboard local-20261213011936。Android 15 API 35 实测 Team Admin 账号。对照 iOS d0a8525 的 ios/Delivery.md，iPhone 17 Pro 模拟器 iOS 26.3.1 中的 #1853 验证节点包含 36 项产物。同一节点的两个 go-overlay.json 在 Android 分别显示 412 字节（evidence/baseline-e5b4cc00）和 415 字节（evidence/head-57131a44）。GET files 带任务、团队、完整路径、产物 ID 及版本返回的 SHA-256 分别为 c0286cc83ebcb1f40c0749c3873d77795835fd50e70b1e4335acf3a6425893f3 和 53065199fc48f7d2cbd97e6d8f4bbb3f73b5fe7bce72440066ee17fd7bb3eea7，均等于该文件的 version。见 cross-json 至 cross-return。
 - 另核对 macOS 7152f23 的 macos/ACCEPTANCE.md。macOS 27.2.1 上用 Mac 315a7f1、iOS 7102745、Android f0c5fae 核心库同会话对照，19 个房间、199 条合并修订后的消息、21 条任务、4 个个人文件的 SHA-256 一致。数值来自当时同一批样本。三端界面同时运行及各端多角色验证仍待联合验收。本次只读另外两个分支的已有记录。
 - 最终 context-avatars 安装到 Android 15，进入 agentteams-team 助手，展开会话上下文并从 testing.md 定位成功。见 context-owners、context-report 和 context-home。Gradle Debug、AndroidTest 构建通过，85 项 JVM 和 16 项设备测试通过，lintDebug 0 错误、9 警告。
+
+## F41、F42 文件加载、下载和预览窗口
+
+- 12 月 13 日 Android 15 API 35、main-dev 管理员。对照 Dashboard 89eda67 的 src/lib/files-model.ts、preview-limit.ts、document-preview.ts、sections/files/file-detail.tsx 和 Controller e5b4cc00 的 human_files_handler.go。文件区普通文件预览 1 MiB，任务普通文件 5 MiB，PDF、PPT、PPTX 50 MiB。读取附件和原件独立处理。只有流式下载 GET 在收到响应头之前允许传输层重试，已写入部分内容时不拼接重放。
+- 个人文件 1,380,000 字节文本超过预览上限，第一次导出连接中断留有零字节文件。改为失败时清理本次系统新建的文档，无法清理时提示。实测打开系统保存页后切飞行模式，失败返回且下载目录无残件，联网重试成功。SHA-256 与上传前一致，49ad0782e09d924123d3ab35d23efa2de68d7a3a31b57b06dfbec5e708151959。另测 138 字节 ZIP 不支持、404、重试、选中回显。见 f42-list 至 f42-open-normal。403 设备测试确认仅可返回。
+- Dashboard 验收样本 legacy.ppt 为 15,360 字节 OLE 旧格式，另用 LibreOffice 转出 27,826 字节 PDF 作对照。通过个人文件打开，两页标题与正文一致，翻页、放大和适配正常。与 PDF 比，旧版 PPT 在共享解析器中正文字号偏小、项目符号丢失，保留原件下载。31 字节损坏文件显示失败和下载入口。见 f41-legacy 至 f41-clean。以上五个 AndroidQA 临时样本均复核原始字节后移到个人回收站，根列表恢复四项，未清空回收站。
+- 02:20 打开 #1853 的 probe_legacy_deadline.py 时出现一次 5006 ms 焦点分发超时。主线程在 Dialog.dismiss 等待 RenderProxy.destroy，模拟器渲染线程在 dequeueBuffer。旧包窗口标识测试失败。加载、重试、预览改为更新同一窗口。file-window 修复包同一测试通过，四份真实 Python 和 Shell 产物连续打开返回共九次，截图 window-code、window-return、window-case0 至 7、window-end。无新增 data_app_anr，仍需关注长期运行。
+- file-window 的 :core:test、:app:lintDebug、:app:assembleDebug 和 :app:assembleDebugAndroidTest 成功。88 项 JVM 测试，19 项设备测试，lint 0 错误 9 警告。

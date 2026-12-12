@@ -40,7 +40,7 @@ suspend fun ApiClient.dashboardLogout(s: AccountSession, view: DashboardSession)
 class StorageLoginRequired : java.io.IOException("团队文件连接已过期，请在我的文件中重新连接。")
 
 private suspend fun ApiClient.teamRequest(s: AccountSession, view: DashboardSession, team: String,
-                                          path: List<String>, download: Boolean = false, upload: AttachmentDraftFile? = null): FilePayload {
+                                          path: List<String>, download: Boolean = false, preview: Boolean = false, upload: AttachmentDraftFile? = null): FilePayload {
     require(s.userId == view.userId && s.controller == view.controller)
     require((path + team).all { it.isNotBlank() && it != "." && it != ".." && '/' !in it && '\\' !in it })
     val key = path.joinToString("/")
@@ -52,7 +52,7 @@ private suspend fun ApiClient.teamRequest(s: AccountSession, view: DashboardSess
     }
     return try {
         transfer(ServerAddress(s.controller), filesRoute, null, if (body == null) "GET" else "POST",
-            query, body, download, view.cookie)
+            query, body, download, view.cookie, maxBytes = if (preview) previewBytes(path.last(), workspace = true) else 64L shl 20)
     } catch (error: ApiException) {
         if (error.status == 401) throw StorageLoginRequired()
         throw error
@@ -73,8 +73,8 @@ suspend fun ApiClient.teamFiles(s: AccountSession, view: DashboardSession, team:
     }
 }
 
-suspend fun ApiClient.teamFile(s: AccountSession, view: DashboardSession, team: String, path: List<String>) =
-    teamRequest(s, view, team, path, download = true)
+suspend fun ApiClient.teamFile(s: AccountSession, view: DashboardSession, team: String, path: List<String>, preview: Boolean = false) =
+    teamRequest(s, view, team, path, download = true, preview = preview)
 
 suspend fun ApiClient.saveTeamFile(s: AccountSession, view: DashboardSession, team: String, file: AttachmentDraftFile): List<String> {
     val response = teamRequest(s, view, team, listOf("聊天附件"), upload = file)

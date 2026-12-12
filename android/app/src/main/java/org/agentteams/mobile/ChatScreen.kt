@@ -93,7 +93,7 @@ import java.util.UUID
     var attachmentsOpen by remember { mutableStateOf(false) }
     var inputError by remember { mutableStateOf<String?>(null) }
     var sendingFile by remember { mutableStateOf(false) }
-    var draftPreview by remember { mutableStateOf<PreviewFile?>(null) }
+    var draftPreview by remember { mutableStateOf<PreviewRequest?>(null) }
     draftPreview?.let { FilePreviewDialog(it) { draftPreview = null } }
     val attachment = state.attachments[destination.id]
     val execution = remember(room?.events, room?.members, agents, target) { state.execution(destination.id, target) }
@@ -308,7 +308,7 @@ import java.util.UUID
             }
             attachment?.let {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("${it.name} · ${it.file.mime} · ${it.file.bytes.size} B", Modifier.weight(1f).clickable { draftPreview = PreviewFile(it.name, it.file) }, maxLines = 2)
+                    Text("${it.name} · ${it.file.mime} · ${it.file.bytes.size} B", Modifier.weight(1f).clickable { draftPreview = PreviewRequest(it.name) { it.file } }, maxLines = 2)
                     Action("移除", !state.sending) { inputError = null; model.attach(destination.id, null); transaction = UUID.randomUUID().toString() }
                 }
             }
@@ -545,7 +545,7 @@ import java.util.UUID
     }
     if (filesOpen) ModalBottomSheet(onDismissRequest = { filesOpen = false }) {
         WorkspaceFilesScreen(model) { path, team ->
-            model.attach(destination.id, AttachmentDraft(path.last(), model.workspaceFile(path, team)))
+            model.attach(destination.id, AttachmentDraft(path.last(), model.workspaceFile(path, team, preview = false)))
             inputError = null
             transaction = UUID.randomUUID().toString()
             filesOpen = false
@@ -697,7 +697,7 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
 
 @Composable private fun ChatAttachment(message: ChatMessage, state: AppState, model: AppViewModel) {
     val url = message.attachment ?: return
-    var file by remember(message.id) { mutableStateOf<PreviewFile?>(null) }
+    var file by remember(message.id) { mutableStateOf<PreviewRequest?>(null) }
     var saved by remember(message.id, message.attachment) { mutableStateOf<List<String>?>(null) }
     var working by remember(message.id) { mutableStateOf(false) }
     var error by remember(message.id) { mutableStateOf<String?>(null) }
@@ -721,16 +721,16 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
     val savedTeams = remember(message.id, url) { mutableStateMapOf<String, List<String>>() }
     var menu by remember { mutableStateOf(false) }
     val personalLabel = if (saved == null) "保存到我的文件" else "已保存 · 打开个人文件"
-    fun open() = attachmentAction { file = previewFile(filename) { model.attachment(url) } }
+    fun open() { error = null; file = PreviewRequest(filename) { model.attachment(url) } }
     fun personal() = attachmentAction {
         val path = saved
         if (path == null) saved = model.saveAttachment(message)
-        else file = previewFile(path.last()) { model.workspaceFile(path) }
+        else file = PreviewRequest(path.last()) { model.workspaceFile(path) }
     }
     fun teamFile(team: Team) = attachmentAction {
         val path = savedTeams[team.name]
         if (path == null) savedTeams[team.name] = model.saveAttachment(message, team.name)
-        else file = previewFile(path.last()) { model.workspaceFile(path, team.name) }
+        else file = PreviewRequest(path.last()) { model.workspaceFile(path, team.name) }
     }
     if (artifact != null) {
         Row(verticalAlignment = Alignment.CenterVertically) {

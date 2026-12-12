@@ -52,6 +52,9 @@ class ApiClient {
     .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).callTimeout(60, TimeUnit.SECONDS).build()
 
+    // A document picker may outlive a pooled connection. Only retry idempotent downloads before headers.
+    private val downloads = client.newBuilder().retryOnConnectionFailure(true).build()
+
     suspend fun request(server: ServerAddress, path: List<String>, token: String? = null,
                         method: String = "GET", query: Map<String, String> = emptyMap(), body: JsonObject? = null): String {
         val content = body?.toString()?.toRequestBody("application/json; charset=utf-8".toMediaType())
@@ -69,7 +72,7 @@ class ApiClient {
                 if (cookie != null) header("Cookie", cookie)
             }.method(method, content).build()
         val response = suspendCancellableCoroutine { continuation ->
-            val call = client.newCall(request)
+            val call = (if (output != null && method == "GET") downloads else client).newCall(request)
             if (output != null) call.timeout().clearTimeout()
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {

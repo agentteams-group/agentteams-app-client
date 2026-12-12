@@ -400,10 +400,10 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
         if (team != null) return storage(s) { api.teamFiles(s, it, team, directory) }
         return api.workspaceFiles(s, humanName(s), directory)
     }
-    suspend fun workspaceFile(path: List<String>, team: String? = null): FilePayload {
+    suspend fun workspaceFile(path: List<String>, team: String? = null, preview: Boolean = true): FilePayload {
         val s = activeSession()
-        if (team != null) return storage(s) { api.teamFile(s, it, team, path) }
-        return api.workspaceFile(s, humanName(s), path)
+        if (team != null) return storage(s) { api.teamFile(s, it, team, path, preview) }
+        return api.workspaceFile(s, humanName(s), path, preview)
     }
     suspend fun saveAttachment(message: ChatMessage, team: String? = null): List<String> {
         val s = activeSession()

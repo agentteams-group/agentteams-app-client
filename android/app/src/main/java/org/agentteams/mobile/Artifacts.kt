@@ -16,7 +16,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 import org.agentteams.mobile.core.*
 
 @Composable internal fun Artifacts(state: AppState, model: AppViewModel) {
@@ -93,11 +92,9 @@ private fun category(name: String) = when (name.substringAfterLast('.').lowercas
     var entries by remember(tasks) { mutableStateOf<List<Pair<BoardTask, TaskFile>>?>(null) }
     var type by rememberSaveable { mutableIntStateOf(0) }
     var retry by remember { mutableIntStateOf(0) }
-    var preview by remember { mutableStateOf<PreviewFile?>(null) }
-    var busy by remember { mutableStateOf(false) }
+    var preview by remember { mutableStateOf<PreviewRequest?>(null) }
     var selectedFile by rememberSaveable { mutableStateOf<String?>(null) }
     var error by remember(tasks) { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
     val types = listOf("全部", "图片", "文档", "数据", "代码", "其他")
     Tabs(types, type) { type = it }
     LaunchedEffect(tasks, retry) {
@@ -113,22 +110,15 @@ private fun category(name: String) = when (name.substringAfterLast('.').lowercas
         entries = result
     }
     val matches = entries.orEmpty().filter { type == 0 || category(it.second.displayName) == types[type] }
-    if (entries == null || busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (entries == null) LinearProgressIndicator(Modifier.fillMaxWidth())
     error?.let { ErrorBanner(it); Action("重试") { retry++ } }
     if (entries != null && matches.isEmpty() && error == null) Text("暂无匹配产物")
     val sorted = if (byName) matches.sortedBy { it.second.displayName.lowercase() } else matches
     sorted.forEach { (task, file) ->
         val key = "${task.id}/${file.name}"
         ArtifactRow(file, task.title, selectedFile == key) {
-            if (!busy) scope.launch {
-                selectedFile = key
-                busy = true
-                try { preview = previewFile(file.name) { model.taskFile(task, file) } }
-                catch (failure: Exception) {
-                    if (failure is CancellationException) throw failure
-                    error = failure.localizedMessage
-                } finally { busy = false }
-            }
+            selectedFile = key
+            preview = PreviewRequest(file.name) { model.taskFile(task, file) }
         }
     }
     preview?.let { FilePreviewDialog(it) { preview = null } }
