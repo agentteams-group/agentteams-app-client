@@ -26,14 +26,14 @@
 | F20 | 任务派发卡 | 缺任务派发卡 | 待验证 · 真实 Leader 任务派发卡进入对应任务，按任务、执行和来源房间匹配，失效链接有提示 |
 | F21 | 任务与子任务进度 | 缺任务进度卡 | 待验证 · 真实主任务进度及完成状态通过，待验收、阻塞和返工待联调 |
 | F22 | 运行时能力 | 缺运行能力检查 | 待验证 · 实测五人群选择执行中的 tester 有控制，切换 reviewer 后无控制，切回恢复。controller、能力与身份单测，旧版无能力部署待验 |
-| F23 | 当前轮补充 | 缺补充发送 | 待验证 · Manager 私聊 STEER_OK、dev-team Leader 群控 STEER2_OK、五人群 tester 定向补充 GROUP_OK。图片补充已核验协议，待真实运行 |
-| F24 | 排队 | 缺独立队列 | 待验证 · Q1_OK、Q2_OK 顺序发送，不复用完成回执。飞行模式立即发送失败，恢复网络且停止运行后未自动释放，点击重试收到 RETRY_OK。移除与房间切换待走查 |
+| F23 | 当前轮补充 | 缺补充发送 | 待验证 · Manager 私聊、Leader 及团队群定向补充分别收到 STEER_OK、STEER2_OK 和 GROUP_OK。图片实发后出现回复与拒绝回执冲突，见下文 |
+| F24 | 排队 | 缺独立队列 | 已验收 · Q1_OK、Q2_OK 按两轮完成顺序发送。断网立即发送失败，停止后仍保留，点击重试只发一次。实测跨会话隔离及移除后无投递 |
 | F25 | 停止 | 缺停止确认 | 已验收 · Manager 私聊和 dev-team 五人群实测。选 tester、切到无运行的 reviewer、切回 tester，点击后停止中，匹配的 stopped 回执后才显示已停止 |
 | F26 | Ask User | 已有问答协议，需补卡片状态 | 待验证 · 按块位置显示，必答与自填互斥、多选、部分填写、发送中禁用和同事务重试均有测试。当前 Codex 返回 NO_TOOL，未触发真实提问 |
 | F27 | 工具审批 | 已有审批协议，需补回执状态 | 待验证 · 审批卡拒绝后等待回执，确认窗打开时超时失效已在设备上测试，待真实授权运行 |
 | F28 | 等待用户与恢复 | 缺跨端后续处理状态 | 待验证 · 已区分发出、本人另一设备答复和运行时回执，按 Agent、runtime、context_id 和请求 ID 关联。待真实多端同时提交 |
 | F29 | 语音输入 | 缺录音和转写 | 阻塞 · 权限弹窗和拒绝提示实测通过，API 35 AVD 无 RecognitionService |
-| F30 | 文本和附件草稿 | 缺附件草稿与配文 | 待验证 · 已核对真实 m.image 配文为单事件，草稿、缩略图、移除及进度已接，剪贴板粘贴待验 |
+| F30 | 文本和附件草稿 | 缺附件草稿与配文 | 待验证 · 原生选图、我的文件、本地文档、大小、移除和配文同事件实测，历史图片预览及保存通过。粘贴和附件失败重试待查 |
 | F31 | 交付与审查卡 | 缺交付和审查卡 | 待验证 · 附件预览、保存通过，审查报告支持折叠与选择问题引用到草稿，真实报告待联调 |
 | F32 | 助手提醒 | 缺主动提醒配置 | 待验证 · 模拟器读取 dev-team 会话 180 分钟配置，使用真实 lastMessageId 跳转。过期 revision 返回 409，原配置不变。未改动共享间隔，待实时投递与成功保存 |
 | F33 | 状态看板 | 有基础看板，缺搜索与完整状态 | 待验证 · main-dev 20 条任务，标题搜索、状态列表、任务返回后保留关键词通过，Run ID 需有数据的部署 |
@@ -46,14 +46,14 @@
 | F40 | 我的文件导航 | 缺个人和团队浏览 | 待验证 · 个人目录树和跨目录搜索、团队目录实测，递归索引分页有契约测试，团队搜索限当前目录 |
 | F41 | 预览格式 | 缺文件格式预览 | 待验证 · 真实 HTML 切换预览和源码，Markdown、图片、本地 PDF 和 PPTX 翻页通过，旧 PPT 仍需样本验证 |
 | F42 | 文件预览状态 | 缺预览状态 | 待验证 · 系统下载 qa.md 哈希核对通过，超限原件直下载和拒绝访问已测契约，真实大文件待验 |
-| F43 | 保存到文件区 | 缺保存到文件区 | 待验证 · 实际保存历史 Markdown 和图片至个人，测试图保存 dev-team 并由普通成员重新打开，三端互验待测 |
+| F43 | 保存到文件区 | 缺保存到文件区 | 待验证 · 个人与 dev-team 实际保存，普通成员与 iOS 查看同一 PNG，macOS 验收记录确认预览个人区 PNG。Android 回看 iOS 保存的 Markdown，待三端全链路 |
 | F44 | 文件选入会话 | 缺工作区选取 | 已验收 · 从个人文件选择后携带配文实发，收到 FILE_OK |
 | F45 | 取消任务 | 缺取消 | 已验收 · 用独立主任务填写原因取消，Controller 复查主任务和节点均 cancelled |
 | F46 | 归档与恢复 | 缺归档和恢复 | 已验收 · 归档只读、看板隐藏、范围过滤、恢复输入通过，另验证已完成任务归档后主任务和节点产物保留可下载 |
 | F47 | 永久删除 | 缺永久删除 | 已验收 · 两个临时任务房间分别删除后，meta 和文件均不可访问，原有 20 条记录保留 |
 | F48 | 连接恢复与失败 | 有前台同步，需补重连和会话隔离 | 已验收 · 断网保留原内容与草稿，增量补齐 52 次编辑，普通消息和队列重试单次投递。401 重登恢复原任务，跨账号隔离已验证 |
 | F49 | 系统交互与无障碍 | 需重做主题及无障碍适配 | 待验证 · 深色、320dp 宽及 1.3 倍字体、输入法和系统返回实测，点击热区与标签选中通过设备测试，读屏待测 |
-| F50 | 跨端走查 | 待真实账号跨端联调 | 待验证 · 本地 Android 已完成普通成员与 Team Admin 角色对照。未验证 iOS 和 macOS 的实测结果 |
+| F50 | 跨端走查 | 待真实账号跨端联调 | 待验证 · Android 双角色已实测并清理。文件已核对 iOS 真实运行截图及 macOS 验收记录，三端消息与任务状态联动未全量核验 |
 
 ## 阶段 1
 
@@ -143,3 +143,11 @@
 - gstop-queued、gstop-failed、gstop-done、gstop-retry 和 gstop-end。断网立即发送失败，重连后停止，不重复派发，点击重试只写入一条请求并得到 RETRY_OK。
 - main-dev dev-team 团队群只有原管理员与四个 Agent。gctrl-select、gctrl-supp、gctrl-sent、gctrl-terminal、gctrl-ok，选择 tester 后核对实际 targets 及 accepted，终稿 GROUP_OK。再次验证 gctrl-targets、gctrl-no-control、gctrl-back、gctrl-stopping、gctrl-stopped，停止请求 708 ms 后收到 tester 的同运行控制确认，793 ms 后有 stopped 执行事件。没有控制其他 Agent。
 - Gradle :core:test 62 个用例、lintDebug、Debug 和 AndroidTest 构建成功。
+
+## 回执异常、队列和跨端文件
+
+- Android 15 API 35。00:49 本地 main-dev Controller 98d433d68ffd、Dashboard 51b379d29ccd、Manager 和 dev-team tester 使用 Codex Harness 6ec0ccc95577。此处为观察时镜像前缀，并行会话曾更新部署。
+- F23，共享协议差异。qimage-steer、qimage-sent 记录定向图片补充。发出一个 com.agentteams.group_control，含 m.image、mxc、29,553 B、配文和 tester 目标。实际回复 PHOTO_OK，org.agentteams.run.supplement_event_id 对应请求，随后同一请求的 com.agentteams.group_control_ack 返回 rejected、run_ended。见 main-dev codex-harness/src/agentteams_codex/bridge.py:687–698、1406–1418、1705–1711。该实现以 saved_message 检查持久化，终态仍在 pending 的控制会发拒绝回执。未确定这次未确认的底层原因。Android 在原气泡显示拒绝并提示核对回复，不自动重发，见 native-ack-fixed。停止后全部同 Agent 同 run 预览停止输出，仅在关联终态显示已停止，见 native-end-fixed。
+- F24，qimage-isolate、qimage-restored 分别为其他房间和返回群聊。测试队列的“Remove item 01”在点击移除前遇到 completed 而实际发出。立即停止该轮并核对 Matrix 工具，仅两次 ls -la 目录查看，未发现删除写入，dev-team 原六条任务保留。随后改用无副作用的答复测试，见 safe-q-before、safe-q-after，点击移除后等待实际 completed，服务端历史中无 QATEST42 请求。
+- F43、F50，只读查看 iOS 工作区 ios/build/current/team-preview.png，确认 dev-team 中同一张 Android-Avatar-1212.png。macOS 315a7f1 的 macos/ACCEPTANCE.md 记录个人区 Android PNG 预览，未重跑 macOS。iOS 阶段 3 saved.png 的 draft-pr-body.md 在 Android 本人文件根目录重新打开。见 cross-mobile-files、cross-mobile-preview，与 Controller 原文一致，2759 B，SHA-256 为 4699cd93835a9ea45cf50e1dd50b6fcc998a4f341100263bf2f63d8b0af972ec。
+- native-release-check 为 Debug 构建。Gradle、64 项 JVM、9 项设备测试通过。lintDebug 0 错误、3 警告。

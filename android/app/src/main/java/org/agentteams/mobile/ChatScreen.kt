@@ -95,12 +95,15 @@ import java.util.UUID
     val execution = remember(room?.events, room?.members, agents, target) { state.execution(destination.id, target) }
     val queue = state.queues[destination.id].orEmpty()
     var showQueue by rememberSaveable { mutableStateOf(false) }
-    var stopping by rememberSaveable(execution?.runId) { mutableStateOf(false) }
+    val stopRejected = remember(room?.events, execution) {
+        if (execution?.group == true && execution.status == "running") room?.rejectedStop(state.session?.userId, execution) else null
+    }
+    var stopping by rememberSaveable(execution?.runId, stopRejected) { mutableStateOf(false) }
     val running = execution?.status == "running" && !stopping
     val canSteer = running && execution?.steer == true && editing == null && !draft.trimStart().startsWith("/") &&
         (attachment == null || execution.media)
     val valid = ready && (target.isEmpty() || target in members) && !state.sending && !sendingFile && (draft.isNotBlank() || attachment != null)
-    val stopTransaction = rememberSaveable(execution?.runId) { UUID.randomUUID().toString() }
+    val stopTransaction = rememberSaveable(execution?.runId, stopRejected) { UUID.randomUUID().toString() }
     fun pickFile(uri: android.net.Uri?) {
         if (uri != null) {
             sendingFile = true
@@ -286,10 +289,12 @@ import java.util.UUID
                     val status = when {
                         execution.status == "stopped" -> "已停止"
                         !running -> "停止中"
+                        stopRejected != null -> "停止请求被拒绝"
                         else -> "正在执行"
                     }
                     Text("${members[execution.agentId] ?: destination.name} · $status", Modifier.weight(1f),
-                        color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall)
+                        color = if (stopRejected != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
+                        style = MaterialTheme.typography.bodySmall)
                     if (running) {
                         Action("排队", valid && editing == null && reply == null && thread == null) {
                             model.enqueue(destination.id, QueuedMessage(draft.trim(), target.ifBlank { null }, transaction, execution, attachment, buildJsonObject {}))
@@ -569,6 +574,10 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
     val read = mine && remember(room?.events, room?.receipts, room?.members, state.assistants, message.revisionId) {
         room?.readBy(message, state.assistants.map { it.matrixUserID }.toSet()) == true
     }
+    val rejected = if (mine && room?.events?.get(message.id)?.groupSteer == true) {
+        room.groupAck(message.id, state.assistants.map { it.matrixUserID }.toSet())
+            ?.takeIf { it.content.text("status") == "rejected" }
+    } else null
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (!mine) Avatar(name, true, state.avatarKey(message.sender))
         Column(Modifier.weight(1f), horizontalAlignment = if (mine) Alignment.End else Alignment.Start, verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -578,6 +587,15 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
                 Text(when { message.stopped -> "已停止"; message.streaming -> "正在输出…"; mine && read -> "$time 已读"; mine -> "$time 已发送"; else -> time },
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                 if (mine) Text(name, style = MaterialTheme.typography.labelMedium)
+            }
+            rejected?.let {
+                val reason = when (val code = it.content.text("reason")) {
+                    "run_ended", "run_ending" -> "该轮已结束，请先核对回复"
+                    "native_control_rejected" -> "运行时未接受请求"
+                    else -> code.orEmpty()
+                }
+                Text(listOf("运行时拒绝了补充", reason).filter { part -> part.isNotBlank() }.joinToString(" · "),
+                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
             message.replyId?.let { id ->
                 Text("↳ " + (room?.messages?.find { it.containsEvent(id) }?.body ?: "原消息已撤回或尚未加载"),

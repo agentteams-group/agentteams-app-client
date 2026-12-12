@@ -125,6 +125,30 @@ class RunTest {
         assertEquals(3, visibleTimeline(listOf(first, message("text") {}, last)).size)
     }
 
+    @Test fun terminalAckEndsEveryPreviewSegmentButOnlyMarksOneStop() {
+        val first = message("segment1") {
+            put("org.agentteams.run_id", "turn"); put("org.agentteams.streaming", true)
+            put("org.agentteams.answer_preview", true)
+        }
+        val next = first.copy(id = "segment2")
+        val other = first.copy(id = "other", sender = "@bot:b")
+        val stop = message("stop") {
+            putJsonObject("com.agentteams.execution") {
+                put("run_id", "request"); put("message_run_id", "turn"); put("status", "stopped")
+            }
+        }
+        val history = visibleTimeline(listOf(stop, first, next, other), setOf("@bot:a", "@bot:b"))
+        assertEquals(listOf(false, false, true), history.map { it.streaming })
+        assertEquals("segment2", history.single { it.stopped }.id)
+        val end = message("end") {
+            putJsonObject("org.agentteams.run") {
+                put("run_id", "turn")
+                putJsonArray("blocks") { addJsonObject { put("type", "error"); put("kind", "quiet") } }
+            }
+        }
+        assertFalse(visibleTimeline(listOf(first, end), setOf("@bot:a")).single().streaming)
+    }
+
     @Test fun onlyMatchingAgentCanMarkTurnStopped() {
         val live = message("answer") { put("org.agentteams.run_id", "turn"); put("m.streaming", true) }
         val ack = message("stop") {
@@ -153,11 +177,32 @@ class RunTest {
         val message = room.messages.single()
         assertEquals("新增要求", message.body)
         assertFalse(room.readBy(message, agents))
+        assertNull(room.groupAck(message.id, agents))
         val accepted = ack("@bot:a", "turn")
+        val rejected = accepted.copy(content = JsonObject(accepted.content + mapOf(
+            "status" to JsonPrimitive("rejected"), "reason" to JsonPrimitive("run_ended"))))
+        val denied = room.ingest(listOf(rejected))
+        assertEquals("run_ended", denied.groupAck(message.id, agents)?.content?.text("reason"))
+        assertFalse(denied.readBy(message, agents))
+        val removed = MatrixEvent("m.room.redaction", event_id = "remove", redacts = message.id)
+        assertNull(denied.ingest(listOf(removed)).groupAck(message.id, agents))
         val confirmed = room.ingest(listOf(accepted))
         assertTrue(confirmed.readBy(message, agents))
         val redaction = MatrixEvent("m.room.redaction", event_id = "red", redacts = accepted.event_id)
         assertFalse(confirmed.ingest(listOf(redaction)).readBy(message, agents))
+    }
+
+    @Test fun stopRejectionIsScopedToLastRequestRunAndUser() {
+        val run = ChatExecution("run", "@agent:a", "running", group = true)
+        val stop = MatrixEvent(GROUP_CONTROL_EVENT, run.control("stop", "id").obj(GROUP_CONTROL_EVENT)!!, "stop", "@me:a", 10)
+        val ack = MatrixEvent("com.agentteams.group_control_ack", buildJsonObject {
+            put("version", 1); put("status", "rejected"); put("run_id", "run"); put("request_event_id", "stop")
+        }, "ack", "@agent:a", 11)
+        val room = ChatRoom("r").ingest(listOf(stop, ack))
+        assertEquals("ack", room.rejectedStop("@me:a", run))
+        assertNull(room.rejectedStop("@other:a", run))
+        assertNull(room.rejectedStop("@me:a", run.copy(runId = "other")))
+        assertNull(room.ingest(listOf(stop.copy(event_id = "next", origin_server_ts = 12))).rejectedStop("@me:a", run))
     }
 
     @Test fun sessionReceiptMustBeReadAndFromAddressedMember() {

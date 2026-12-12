@@ -101,10 +101,17 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
         steps.clear()
     }
     val stops = mutableMapOf<Pair<String, String>, ChatMessage>()
+    val ended = mutableSetOf<Pair<String, String>>()
     for (message in messages) {
         val execution = message.content.obj("com.agentteams.execution")
         val preview = message.content["org.agentteams.answer_preview"] == JsonPrimitive(true)
         val ending = message.blocks.singleOrNull()?.takeIf { it.text("type") == "error" }?.let { (it.obj("payload") ?: it).text("kind") }
+        if (message.sender in agents) {
+            if (ending in setOf("quiet", "cancelled", "failed")) message.runId?.let { ended += message.sender to it }
+            if (execution != null && execution.text("status") in setOf("completed", "stopped", "failed")) {
+                execution.text("message_run_id")?.let { ended += message.sender to it }
+            }
+        }
         if (execution != null && execution.text("status") in setOf("running", "stopping", "completed")) continue
         if (execution?.text("status") == "stopped" && message.sender in agents) {
             val id = execution.text("run_id") ?: continue
@@ -126,11 +133,17 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
         val data = ack.content.obj("com.agentteams.execution") ?: continue
         val target = data.text("message_id") ?: data.text("message_run_id")
         val index = display.indexOfLast { target != null && it.sender == ack.sender && (it.containsEvent(target) || it.runId == target) }
-        if (index >= 0) display[index] = display[index].copy(stopped = true)
-        else if (data.text("message_run_id") == null) {
+        if (index >= 0) {
+            display[index].runId?.let { ended += ack.sender to it }
+            display[index] = display[index].copy(stopped = true)
+        } else if (data.text("message_run_id") == null) {
             val next = display.indexOfFirst { it.timestamp > ack.timestamp }
             display.add(if (next < 0) display.size else next, ack.copy(body = "已停止", stopped = true))
         }
+    }
+    if (ended.isNotEmpty()) display.forEachIndexed { index, item ->
+        val run = item.runId ?: return@forEachIndexed
+        if (item.sender to run in ended) display[index] = item.copy(ended = true)
     }
     return display
 }

@@ -35,13 +35,13 @@ import kotlinx.serialization.json.*
 data class RoomSearchPage(val events: List<MatrixEvent>, val nextBatch: String?)
 data class ChatMessage(val id: String, val sender: String, val timestamp: Long, val body: String, val content: JsonObject,
     val sourceIds: Set<String> = emptySet(), val stopped: Boolean = false,
-    val revisionId: String = id, val relation: JsonObject? = content.obj("m.relates_to"),
+    val revisionId: String = id, val relation: JsonObject? = content.obj("m.relates_to"), val ended: Boolean = false,
 ) {
     fun containsEvent(event: String) = event == id || event == revisionId || event in sourceIds
     val isReminder get() = content.obj("org.agentteams.assistant_reminder") != null
     val replyId get() = relation?.obj("m.in_reply_to")?.text("event_id")
     val threadId get() = relation?.takeIf { it.text("rel_type") == "m.thread" }?.text("event_id")
-    val streaming get() = !stopped && (content["org.matrix.msc4357.live"]?.let { it != JsonNull } == true ||
+    val streaming get() = !stopped && !ended && (content["org.matrix.msc4357.live"]?.let { it != JsonNull } == true ||
         listOf("org.agentteams.streaming", "m.streaming", "streaming").any { content[it] == JsonPrimitive(true) } ||
         (content.text("org.agentteams.status") ?: content.text("status")) in setOf("streaming", "in_progress"))
 }
@@ -155,19 +155,35 @@ data class ChatRoom(
             (message.content.obj("m.mentions")?.get("user_ids") as? JsonArray).orEmpty()
     }?.id
 
+    fun groupAck(requestId: String, agents: Set<String>): MatrixEvent? {
+        val request = events[requestId] ?: return null
+        if (request.type != GROUP_CONTROL_EVENT || request.content["version"] != JsonPrimitive(1) ||
+            requestId in redacted || request.unsigned?.obj("redacted_because") != null) return null
+        val targets = (request.content["targets"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
+        return events.values.asSequence().filter { ack ->
+            ack.type == "com.agentteams.group_control_ack" && ack.event_id !in redacted &&
+                ack.unsigned?.obj("redacted_because") == null && ack.sender in agents &&
+                ack.content["version"] == JsonPrimitive(1) && ack.content.text("request_event_id") == requestId &&
+                !ack.content.text("run_id").isNullOrBlank() &&
+                targets.any { it.text("agent_id") == ack.sender && it.text("run_id") == ack.content.text("run_id") }
+        }.maxByOrNull { it.origin_server_ts }
+    }
+
+    fun rejectedStop(user: String?, execution: ChatExecution): String? {
+        val request = events.values.asSequence().filter { event ->
+            if (event.type != GROUP_CONTROL_EVENT || event.sender != user || event.content.text("action") != "stop") return@filter false
+            val target = (event.content["targets"] as? JsonArray)?.singleOrNull() as? JsonObject
+            target?.text("agent_id") == execution.agentId && target.text("run_id") == execution.runId
+        }.maxByOrNull { it.origin_server_ts } ?: return null
+        return groupAck(request.event_id, setOf(execution.agentId))?.takeIf { it.content.text("status") == "rejected" }?.event_id
+    }
+
     fun readBy(message: ChatMessage, agents: Set<String>): Boolean {
         val mentioned = message.content.obj("m.mentions")?.get("user_ids") as? JsonArray
         fun addressed(user: String) = user != message.sender && user in members &&
             (mentioned.isNullOrEmpty() || JsonPrimitive(user) in mentioned)
         if (events[message.id]?.groupSteer == true) {
-            val targets = (message.content["targets"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
-            return events.values.any { ack ->
-                ack.type == "com.agentteams.group_control_ack" && ack.event_id !in redacted &&
-                    ack.unsigned?.obj("redacted_because") == null && ack.sender in agents &&
-                    ack.content["version"] == JsonPrimitive(1) && ack.content.text("status") == "accepted" &&
-                    ack.content.text("request_event_id") == message.id && !ack.content.text("run_id").isNullOrBlank() &&
-                    targets.any { it.text("agent_id") == ack.sender && it.text("run_id") == ack.content.text("run_id") }
-            }
+            return groupAck(message.id, agents)?.content?.text("status") == "accepted"
         }
         if (receipts.any { (user, id) -> addressed(user) && user !in agents &&
                 (id == message.revisionId || message.revisionId == message.id && (events[id]?.origin_server_ts ?: -1) > message.timestamp) }) return true
