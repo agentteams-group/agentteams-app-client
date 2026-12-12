@@ -129,14 +129,19 @@ struct Workbench: View {
                                             if let total = progress.total {
                                                 HStack {
                                                     ProgressView(value:Double(progress.done),total:Double(total)).tint(.green)
+                                                        .accessibilityHidden(true)
                                                     Text("\(progress.done)/\(total)").font(.caption).monospacedDigit()
+                                                        .accessibilityLabel("已完成 \(progress.done) 步，共 \(total) 步")
                                                     if progress.awaitingReview { Text("等待验收").font(.caption).fixedSize() }
                                                 }
                                             }
                                         }.padding(9).frame(maxWidth:.infinity,alignment:.leading)
                                         .background(store.work.task == item.id ? Color.chosen : .clear,in:RoundedRectangle(cornerRadius:8))
                                         .contentShape(Rectangle())
-                                    }.buttonStyle(.plain).id(item.id)
+                                    }.buttonStyle(.plain)
+                                    .accessibilityValue(item.stage)
+                                    .accessibilityAddTraits(store.work.task == item.id ? .isSelected : [])
+                                    .id(item.id)
                                 }
                             }
                         }
