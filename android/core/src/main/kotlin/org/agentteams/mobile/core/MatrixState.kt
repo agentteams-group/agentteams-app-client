@@ -177,7 +177,8 @@ data class ChatRoom(
             val status = data.text("status")?.takeIf(phases::containsKey) ?: return@mapNotNull null
             val capabilities = (data["capabilities"] as? JsonArray).orEmpty()
             if (JsonPrimitive("stop") !in capabilities || JsonPrimitive("steer") !in capabilities) return@mapNotNull null
-            ChatExecution(run, agent, status, media = JsonPrimitive("steer_media") in capabilities) to message.timestamp
+            ChatExecution(run, agent, status, media = JsonPrimitive("steer_media") in capabilities,
+                messageRunId = data.text("message_run_id"), startedAt = message.timestamp) to message.timestamp
         }
         val starts = updates.filter { it.first.status == "running" }
         val latest = starts.ifEmpty { updates }.maxByOrNull { it.second }?.first ?: return null

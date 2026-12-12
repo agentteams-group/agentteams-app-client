@@ -19,9 +19,9 @@
 | F13 | 房间上下文 | 缺上下文视图 | 已验收 · dev-team 查看管理员、Leader 与 Worker 头像和角色、关联任务及最近活动，从活动回到原消息。私聊文件保存与回看已通过 |
 | F14 | 消息块合并 | 有基础替换，缺结构块合并 | 待验证 · 合并连续过程块，按 Agent、运行、线程和补充隔离，重复工具事件有单测 |
 | F15 | 首段与流式 | 缺流式标记、阅读锚点及回执 | 待验证 · 连续 4 版、后台 105 版与飞行模式 52 版均合并到终稿，锚点和草稿稳定。模拟器帧耗时波动较大，待低负载真机复测 |
-| F16 | 执行摘要 | 缺执行摘要 | 待验证 · 已验证思考摘要和工具整组折叠展开，跨运行回执待测 |
-| F17 | 工具列表和详情 | 缺工具明细 | 待验证 · 实测成功步骤参数、结果、12008 ms 耗时以及失败计数 |
-| F18 | 工具类别 | 缺工具分类 | 待验证 · 终端及派发标签已实测，其余工具待覆盖 |
+| F16 | 执行摘要 | 缺执行摘要 | 待验证 · 真实多步折叠和展开、独立工具详情、运行时更新保留展开状态，群聊按 message_run_id 匹配。等待用户与运行状态联动待实测 |
+| F17 | 工具列表和详情 | 缺工具明细 | 待验证 · 真实失败 470 ms、成功 2269 ms、参数、原因、长结果展开已测。设备测试核对全文复制，缺终态有单测 |
+| F18 | 工具类别 | 缺工具分类 | 待验证 · 终端和任务动作实测，文件、搜索、目录、外部工具、未知类别及嵌套错误有单测，其他类型待真实样本 |
 | F19 | 可见思考摘要 | 缺可见摘要 | 待验证 · 仅展示运行时投递的 thinking 块，折叠实测通过 |
 | F20 | 任务派发卡 | 缺任务派发卡 | 待验证 · 真实 Leader 任务派发卡进入对应任务，按任务、执行和来源房间匹配，失效链接有提示 |
 | F21 | 任务与子任务进度 | 缺任务进度卡 | 待验证 · 真实主任务进度及完成状态通过，待验收、阻塞和返工待联调 |
@@ -129,3 +129,8 @@
 - 本地 GET /api/v1/assistant/context?team=dev-team 的 context.lastMessageId 对应 Matrix m.room.message，携带 org.agentteams.assistant_reminder、recipient 和 progress_only。对照 Controller assistant_delivery.go:94 和 Dashboard assistant-reminders.ts，列表摘要与最近活动保留这类提醒。截图 digest-context、digest-settings 和 digest-linked。
 - 对照 assistant_handler.go:105–143，使用相同配置及失效 revision 在 manager=default 上检查 PUT 冲突。实际返回 409，GET 复查 owner、roomId、revision、context 完全相同。客户端仅提交 owner、revision、enabled、everySeconds，分钟向最近秒取整。契约覆盖拒绝跨房间配置与保留 summary。
 - 修复较早消息的新编辑造成已读位置回退的问题。新增两项测试，55 项 JVM 通过，Gradle 构建与 lintDebug 通过。
+
+## 工具步骤
+
+- Dashboard toolcalls/tool-call-card.tsx、task-tool.ts 及 main-dev Codex tool_progress.py:321–386。工具名精确匹配，展示目标与首行结果。解析 MCP content 文字和 structuredContent，任务 ok=false 不能标成调用成功。群聊用 message_run_id，私聊使用原请求或运行时间，避免将其他轮次加入当前步骤。
+- 对照原型折叠双行与 48 dp 热区，dev-team 真实派发见 tools-fold、tools-steps、tools-fail、tools-success、tools-full。首个调用失败、第二个完成，失败数与最后一次状态单独显示。Gradle 构建和 lintDebug 通过，58 项 JVM、9 项设备测试通过，含长内容折叠及完整复制。

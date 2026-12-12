@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -12,6 +13,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import kotlin.math.roundToInt
 import kotlinx.serialization.json.*
 import kotlinx.coroutines.CancellationException
@@ -22,9 +25,7 @@ import org.agentteams.mobile.core.*
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val room = state.selectedRoom?.id
         val execution = room?.let { state.execution(it, message.sender) }
-        val active = !message.stopped && (message.streaming || (execution?.agentId == message.sender &&
-            execution.status == "running" && state.matrix.rooms[room]?.events?.get(execution.runId)?.origin_server_ts
-                ?.let { message.timestamp >= it } == true))
+        val active = message.streaming || (execution?.status == "running" && execution.appliesTo(message))
         val pending = mutableListOf<JsonObject>()
         for (block in message.blocks) {
             val type = block.text("type")
@@ -105,58 +106,81 @@ import org.agentteams.mobile.core.*
     }
 }
 
-private fun toolLabel(tool: String) = when {
-    tool.contains("read", true) -> "读取文件"
-    tool.contains("write", true) || tool.contains("edit", true) -> "修改文件"
-    tool.contains("search", true) || tool.contains("grep", true) -> "搜索"
-    tool.contains("exec", true) || tool.contains("shell", true) -> "终端"
-    tool.contains("task", true) || tool.contains("delegate", true) -> "派发任务"
-    tool.contains("mcp", true) -> "外部工具"
-    else -> "工具调用"
-}
-
-@Composable private fun RunSteps(blocks: List<JsonObject>, streaming: Boolean) {
+@Composable internal fun RunSteps(blocks: List<JsonObject>, streaming: Boolean) {
     var expanded by rememberSaveable { mutableStateOf(false) }
-    val calls = blocks.filter { it.text("type") == "tool_call" }.map { it.obj("payload") ?: it }
-    val failed = calls.count { it.text("status") == "failed" }
-    val current = calls.lastOrNull()
-    val title = current?.text("tool_name")?.let { "${toolLabel(it)} · $it" } ?: "思考摘要"
-    val status = when (current?.text("status")) {
-        "succeeded" -> "已完成"
-        "failed" -> "失败"
-        "running", "pending" -> if (streaming) "进行中" else "结果未确认"
-        else -> if (streaming) "正在输出…" else if (current == null) "查看" else "结果未确认"
+    val calls = remember(blocks) {
+        blocks.map { if (it.text("type") == "tool_call") ToolStep(it.obj("payload") ?: it) else null }
     }
+    val tools = calls.filterNotNull()
+    val failed = tools.count { it.failed }
+    val current = tools.lastOrNull { streaming && it.running } ?: tools.lastOrNull()
+    val title = if (current == null) "思考摘要" else listOfNotNull(current.action,
+        current.target ?: current.name.takeIf { it.isNotBlank() }).joinToString(" · ")
+    val status = current?.statusLabel(streaming) ?: if (streaming) "正在输出…" else "查看"
     OutlinedCard(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             Icon(Icons.Outlined.Build, null, Modifier.size(15.dp))
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.labelMedium)
-                if (calls.isNotEmpty()) Text("${calls.size} 次调用 · $failed 次失败", style = MaterialTheme.typography.bodySmall,
+                Text(title, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (tools.isNotEmpty()) Text("${tools.size} 次调用 · $failed 次失败", style = MaterialTheme.typography.bodySmall,
                     color = if (failed > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Text(status, style = MaterialTheme.typography.bodySmall)
-            Icon(Icons.Outlined.ExpandMore, if (expanded) "收起" else "展开", Modifier.size(16.dp))
+            Text(status, style = MaterialTheme.typography.bodySmall,
+                color = if (current?.failed == true) MaterialTheme.colorScheme.error else LocalContentColor.current)
+            Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                if (expanded) "收起" else "展开", Modifier.size(16.dp))
         }
-        if (expanded) blocks.forEach { block ->
-            val data = block.obj("payload") ?: block
+        if (expanded) blocks.forEachIndexed { index, block ->
             HorizontalDivider()
-            if (block.text("type") == "thinking") {
-                SelectionContainer { Text(data.text("content").orEmpty(), Modifier.padding(9.dp)) }
-            } else {
-                var details by rememberSaveable(data.text("tool_call_id")) { mutableStateOf(false) }
-                val start = (data["started_at"] as? JsonPrimitive)?.longOrNull
-                val finish = (data["finished_at"] as? JsonPrimitive)?.longOrNull
-                val duration = if (start != null && finish != null && finish >= start) " · ${finish - start} ms" else ""
-                Text("${data.text("tool_name")} · ${data.text("status") ?: "结果未确认"}$duration",
-                    Modifier.fillMaxWidth().clickable { details = !details }.heightIn(min = 48.dp).padding(10.dp))
-                if (details) SelectionContainer {
-                    Column(Modifier.padding(10.dp)) {
-                        listOf("arguments" to "参数", "result" to "结果", "error" to "错误").forEach { (field, name) ->
-                            data[field]?.let { value -> Text("$name\n" + ((value as? JsonPrimitive)?.content ?: value.toString())) }
-                        }
-                    }
+            val step = calls[index]
+            if (step == null) {
+                val text = (block.obj("payload") ?: block).text("content").orEmpty()
+                SelectionContainer { Text(text, Modifier.padding(9.dp)) }
+            } else key(step.data.text("tool_call_id") ?: index) {
+                ToolDetails(step, streaming)
+            }
+        }
+    }
+}
+
+@Composable private fun ToolDetails(step: ToolStep, active: Boolean) {
+    var details by rememberSaveable { mutableStateOf(false) }
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val tint = when {
+        step.failed -> MaterialTheme.colorScheme.error
+        active && step.running -> MaterialTheme.colorScheme.tertiary
+        else -> muted
+    }
+    Column(Modifier.fillMaxWidth().clickable(onClickLabel = if (details) "收起详情" else "展开详情") { details = !details }
+        .heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(listOfNotNull(step.action, step.name.takeIf { it.isNotBlank() }).joinToString(" · "),
+                Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(step.statusLabel(active) + (step.durationMs?.let { " · $it ms" } ?: ""),
+                style = MaterialTheme.typography.bodySmall, color = tint)
+        }
+        step.target?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        if (!details) step.summary?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = tint, maxLines = if (step.failed) 2 else 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+    if (details) Column(Modifier.padding(horizontal = 10.dp).padding(bottom = 8.dp)) {
+        listOf("参数" to step.arguments, "结果" to step.data["result"], "错误" to step.data["error"],
+            "说明" to step.data["note"]).forEach { (name, field) ->
+            if (field != null && field != JsonNull) key(name) {
+                val value = remember(field) { (field as? JsonPrimitive)?.content ?: field.toString() }
+                var showAll by rememberSaveable { mutableStateOf(false) }
+                val long = value.length > 400 || value.count { it == '\n' } > 8
+                val clipboard = LocalContext.current.getSystemService(android.content.ClipboardManager::class.java)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+                    if (long) Action(if (showAll) "收起内容" else "展开全文") { showAll = !showAll }
+                    Action("复制$name") { clipboard?.setPrimaryClip(android.content.ClipData.newPlainText(name, value)) }
+                }
+                SelectionContainer {
+                    Text(value, style = MaterialTheme.typography.bodySmall,
+                        maxLines = if (long && !showAll) 8 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

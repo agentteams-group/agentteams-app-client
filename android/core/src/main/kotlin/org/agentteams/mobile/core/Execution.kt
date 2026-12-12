@@ -5,7 +5,14 @@ import kotlinx.serialization.json.*
 data class ChatExecution(
     val runId: String, val agentId: String, val status: String,
     val group: Boolean = false, val steer: Boolean = true, val stop: Boolean = true, val media: Boolean = false,
+    val messageRunId: String? = null, val startedAt: Long = 0,
 ) {
+    fun appliesTo(message: ChatMessage): Boolean {
+        if (agentId != message.sender || message.stopped) return false
+        if (messageRunId != null) return message.runId == messageRunId || message.containsEvent(messageRunId)
+        return !group && (message.replyId?.let { it == runId } ?: (message.timestamp >= startedAt))
+    }
+
     fun control(action: String, transaction: String = ""): JsonObject = buildJsonObject {
         require((action == "steer" && steer) || (action == "stop" && stop))
         if (group) putJsonObject("com.agentteams.group_control") {
@@ -33,7 +40,8 @@ fun ChatRoom.groupExecution(user: String, agents: Set<String>, target: String): 
         val stop = JsonPrimitive("group_stop") in caps
         if (!steer && !stop) continue
         when (data.text("status")) {
-            "running" -> latest = ChatExecution(id, target, "running", true, steer, stop, JsonPrimitive("group_steer_media") in caps)
+            "running" -> latest = ChatExecution(id, target, "running", true, steer, stop, JsonPrimitive("group_steer_media") in caps,
+                messageRunId = data.text("message_run_id"))
             "stopping", "stopped", "failed", "completed", "unavailable" -> ended += id
         }
     }
@@ -60,7 +68,7 @@ private fun collapseSteps(group: List<ChatMessage>): ChatMessage {
             steps += block
         } else {
             val prior = steps[index].obj("payload") ?: steps[index]
-            if (prior.text("status") in setOf("failed", "succeeded") && data.text("status") !in setOf("failed", "succeeded")) continue
+            if (prior.toolFinished && !data.toolFinished) continue
             steps[index] = buildJsonObject {
                 put("type", "tool_call")
                 put("payload", JsonObject(prior + data))

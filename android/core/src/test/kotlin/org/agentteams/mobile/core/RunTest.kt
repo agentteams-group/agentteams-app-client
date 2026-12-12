@@ -5,6 +5,59 @@ import org.junit.Test
 import kotlin.test.*
 
 class RunTest {
+    @Test fun taskFailureInsideMcpReceiptOverridesSuccessAndRetainsReason() {
+        val call = ToolStep(buildJsonObject {
+            put("tool_name", "teamharness.task")
+            put("status", "succeeded")
+            putJsonObject("arguments") { put("action", "create"); put("title", "QA") }
+            putJsonObject("result") {
+                putJsonArray("content") { addJsonObject {
+                    put("type", "text")
+                    put("text", """{"ok":false,"message":"invalid input","error":"bad_id"}""")
+                } }
+            }
+        })
+        assertEquals("创建任务", call.action)
+        assertEquals("QA", call.target)
+        assertTrue(call.failed)
+        assertEquals("失败", call.statusLabel(false))
+        assertEquals("invalid input", call.summary)
+    }
+
+    @Test fun toolStatusDoesNotInferCompletionFromOutput() {
+        val step = ToolStep(buildJsonObject {
+            put("tool_name", "bash")
+            put("args", """{"command":"echo ok"}""")
+            put("started_at", 1801); put("finished_at", 2099)
+            putJsonObject("result") { put("output", "ok\nmore details") }
+            put("status", "in_progress")
+        })
+        assertEquals("终端", step.action)
+        assertEquals("echo ok", step.target)
+        assertEquals("ok", step.summary)
+        assertEquals(298L, step.durationMs)
+        assertEquals("进行中", step.statusLabel(true))
+        assertEquals("结果未确认", step.statusLabel(false))
+        val unknown = ToolStep(buildJsonObject { put("tool_name", "thread"); put("result", "ok") })
+        assertEquals("工具调用", unknown.action)
+        assertEquals("ok", unknown.summary)
+    }
+
+    @Test fun toolCategoriesUseExplicitNamesAndReadOnlyKnownTargets() {
+        val cases = mapOf("read_file" to "读取文件", "write_file" to "写入文件", "apply_patch" to "应用补丁",
+            "web-search" to "网页搜索", "github.issue_read" to "外部工具", "list_directory" to "列出目录")
+        for ((name, action) in cases) {
+            val step = ToolStep(buildJsonObject {
+                put("tool_name", name)
+                put("status", "completed")
+                putJsonObject("arguments") { put("path", "a.md"); put("token", "hidden") }
+            })
+            assertEquals(action, step.action)
+            assertEquals("a.md", step.target)
+            assertEquals("已完成", step.statusLabel(false))
+        }
+    }
+
     @Test fun reviewDraftKeepsSelectedIssueOrderAndOriginalEvent() {
         val report = Json.parseToJsonElement("""{"round":2,"issues":[
             {"id":"a","severity":"suggestion","anchor":"test.kt"},
@@ -98,6 +151,10 @@ class RunTest {
         assertNull(room.groupExecution("@me:b", agents, "@bot:a"))
         assertNull(room.groupExecution("@me:a", agents, "@other:a"))
         val run = assertNotNull(room.groupExecution("@me:a", agents, "@bot:a"))
+        val matching = message("progress") { put("org.agentteams.run_id", "m") }
+        assertTrue(run.appliesTo(matching))
+        assertFalse(run.appliesTo(matching.copy(sender = "@other:a")))
+        assertFalse(run.appliesTo(message("old") { put("org.agentteams.run_id", "another") }))
         assertTrue(run.steer)
         assertFalse(run.stop)
         val data = run.control("steer", "123").obj("com.agentteams.group_control")!!

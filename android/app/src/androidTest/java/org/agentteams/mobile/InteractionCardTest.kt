@@ -4,12 +4,49 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import org.agentteams.mobile.core.*
+import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 
 class InteractionCardTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun toolDetailsRetainExpansionWhenResultArrivesAndCopyUnabridgedOutput() {
+        val output = "line\n".repeat(90) + "last"
+        var running by mutableStateOf(true)
+        var clipboard: android.content.ClipboardManager? = null
+        var original: android.content.ClipData? = null
+        compose.setContent {
+            clipboard = androidx.compose.ui.platform.LocalContext.current.getSystemService(android.content.ClipboardManager::class.java)
+            val step = buildJsonObject {
+                put("tool_name", "bash"); put("tool_call_id", "cmd"); put("type", "tool_call")
+                put("status", if (running) "running" else "succeeded")
+                putJsonObject("arguments") { put("command", "echo") }
+                if (!running) put("result", output)
+            }
+            AppTheme {
+                RunSteps(listOf(step), running)
+            }
+        }
+        compose.onNodeWithText("进行中").performClick()
+        compose.onNodeWithText("终端 · bash").performClick()
+        compose.onNodeWithText("复制参数").assertExists()
+        compose.runOnIdle { running = false }
+        compose.onNodeWithText("展开全文").performClick()
+        compose.onNodeWithText("收起内容").performClick()
+        compose.runOnIdle { original = clipboard?.primaryClip }
+        try {
+            compose.onNodeWithText("复制结果").performClick()
+            compose.runOnIdle { assertEquals(output, clipboard?.primaryClip?.getItemAt(0)?.text?.toString()) }
+        } finally {
+            compose.runOnIdle {
+                original?.let { clipboard?.setPrimaryClip(it) } ?: run {
+                    if (android.os.Build.VERSION.SDK_INT >= 28) clipboard?.clearPrimaryClip()
+                }
+            }
+        }
+    }
 
     @Test fun questionRetryKeepsTheTransactionAndOnlySendsCompleteResponses() {
         val request = QuestionRequest("question", "room", "event", "@bot:s", listOf(
