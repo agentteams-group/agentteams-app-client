@@ -16,6 +16,14 @@ data class AvatarKey(val kind: String, val name: String) {
     }
 }
 
+fun Team.memberAvatar(name: String): AvatarKey? {
+    if (name.isBlank() || name == "." || name == ".." || ':' in name || '@' in name) return null
+    val worker = name == leaderName || workerMembers.any { it.name == name }
+    val human = name == admin?.name || humanMembers.any { it.name == name }
+    if (worker == human) return null
+    return AvatarKey(if (worker) "agent" else "human", name)
+}
+
 suspend fun ApiClient.avatar(s: AccountSession, key: AvatarKey, expired: () -> Unit = {}): ByteArray {
     val server = ServerAddress(s.controller)
     val view = s.dashboard

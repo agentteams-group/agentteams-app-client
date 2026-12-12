@@ -583,19 +583,6 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
 
 @Composable private fun MessageBubble(message: ChatMessage, state: AppState, model: AppViewModel, locate: (String) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
     val mine = message.sender == state.session?.userId
-    var file by remember(message.id) { mutableStateOf<PreviewFile?>(null) }
-    var saved by remember(message.id, message.attachment) { mutableStateOf<List<String>?>(null) }
-    var working by remember(message.id) { mutableStateOf(false) }
-    var error by remember(message.id) { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    fun attachmentAction(block: suspend () -> Unit) {
-        working = true; error = null
-        scope.launch {
-            try { block() }
-            catch (failure: Exception) { if (failure is CancellationException) throw failure; error = failure.localizedMessage }
-            finally { working = false }
-        }
-    }
     val room = state.matrix.rooms[state.selectedRoom?.id]
     val name = if (mine) "你" else room?.members?.get(message.sender)?.removePrefix("@")?.substringBefore(':') ?: message.sender
     var menu by remember { mutableStateOf(false) }
@@ -669,62 +656,9 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
                     }
                 }
             }
-            message.attachment?.let { url ->
-                val filename = message.content.text("filename") ?: message.body
-                val info = message.content.obj("info")
-                val size = (info?.get("size") as? JsonPrimitive)?.longOrNull
-                val image = message.content.text("msgtype") == "m.image"
-                fun open() = attachmentAction { file = previewFile(filename) { model.attachment(url) } }
-                if (image && (size == null || size <= 4 * 1024 * 1024)) {
-                    val thumb by produceState<android.graphics.Bitmap?>(null, url) {
-                        value = try {
-                            withContext(Dispatchers.IO) { decodeImage(model.attachment(url, thumbnail = true).bytes, 600) }
-                        } catch (e: Exception) {
-                            if (e is CancellationException) throw e
-                            null
-                        }
-                    }
-                    thumb?.let {
-                        Image(it.asImageBitmap(), filename, Modifier.sizeIn(maxWidth = 196.dp, maxHeight = 160.dp)
-                            .clickable(enabled = !working) { open() })
-                    }
-                }
-                val details = listOfNotNull(filename.takeIf { it != message.body }, info?.text("mimetype"), size?.let { "$it B" })
-                if (details.isNotEmpty()) Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
-                Row {
-                    Action(if (image) "查看图片" else "查看文件", !working) { open() }
-                    TextButton(enabled = !working, onClick = { attachmentAction {
-                        val path = saved
-                        if (path == null) saved = model.saveAttachment(message)
-                        else file = previewFile(path.last()) { model.workspaceFile(path) }
-                    } }) {
-                        Text(if (saved == null) "保存到我的文件" else "已保存 · 打开个人文件")
-                    }
-                }
-                val teams = state.teams.filter { team -> team.isAdmin(state.profile, state.session?.userId) ||
-                    team.humanMembers.any { it.name == state.profile?.name } }
-                var teamMenu by remember { mutableStateOf(false) }
-                val savedTeams = remember(message.id, url) { mutableStateMapOf<String, List<String>>() }
-                teams.forEach { team ->
-                    savedTeams[team.name]?.let { path ->
-                        TextButton(enabled = !working, onClick = { attachmentAction {
-                            file = previewFile(path.last()) { model.workspaceFile(path, team.name) }
-                        } }) { Text("已保存 · 打开 ${team.title} 文件") }
-                    }
-                }
-                if (teams.any { it.name !in savedTeams }) Box {
-                    TextButton(onClick = { teamMenu = true }, enabled = !working) { Text("保存到团队文件区") }
-                    DropdownMenu(expanded = teamMenu, onDismissRequest = { teamMenu = false }) {
-                        teams.filterNot { it.name in savedTeams }.forEach { team ->
-                            DropdownMenuItem(text = { Text(team.title) }, onClick = {
-                                teamMenu = false
-                                attachmentAction { savedTeams[team.name] = model.saveAttachment(message, team.name) }
-                            })
-                        }
-                    }
-                }
-                if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
-                error?.let { ErrorBanner(it) }
+            if (message.attachment != null) ChatAttachment(message, state, model)
+            for (delivery in message.relatedFiles) key(delivery.id) {
+                ChatAttachment(delivery, state, model)
             }
             if (room != null && state.assistants.any { it.matrixUserID == message.sender }) {
                 val request = Approval.parse(message, room.id)
@@ -738,6 +672,100 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
         }
         if (mine) Avatar("我", true, state.avatarKey(message.sender))
     }
+}
+
+@Composable private fun ChatAttachment(message: ChatMessage, state: AppState, model: AppViewModel) {
+    val url = message.attachment ?: return
+    var file by remember(message.id) { mutableStateOf<PreviewFile?>(null) }
+    var saved by remember(message.id, message.attachment) { mutableStateOf<List<String>?>(null) }
+    var working by remember(message.id) { mutableStateOf(false) }
+    var error by remember(message.id) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    fun attachmentAction(block: suspend () -> Unit) {
+        working = true; error = null
+        scope.launch {
+            try { block() }
+            catch (failure: Exception) { if (failure is CancellationException) throw failure; error = failure.localizedMessage }
+            finally { working = false }
+        }
+    }
+    val filename = message.content.text("filename") ?: message.body
+    val info = message.content.obj("info")
+    val size = (info?.get("size") as? JsonPrimitive)?.longOrNull
+    val image = message.content.text("msgtype") == "m.image"
+    val artifact = message.content.obj("org.agentteams.task_artifact")
+    val owner = state.selectedRoom?.let { message.artifactOwner(it.id, state.tasks) }
+    val teams = state.teams.filter { team -> team.isAdmin(state.profile, state.session?.userId) ||
+        team.humanMembers.any { it.name == state.profile?.name } }
+    val savedTeams = remember(message.id, url) { mutableStateMapOf<String, List<String>>() }
+    var menu by remember { mutableStateOf(false) }
+    val personalLabel = if (saved == null) "保存到我的文件" else "已保存 · 打开个人文件"
+    fun open() = attachmentAction { file = previewFile(filename) { model.attachment(url) } }
+    fun personal() = attachmentAction {
+        val path = saved
+        if (path == null) saved = model.saveAttachment(message)
+        else file = previewFile(path.last()) { model.workspaceFile(path) }
+    }
+    fun teamFile(team: Team) = attachmentAction {
+        val path = savedTeams[team.name]
+        if (path == null) savedTeams[team.name] = model.saveAttachment(message, team.name)
+        else file = previewFile(path.last()) { model.workspaceFile(path, team.name) }
+    }
+    if (artifact != null) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                ArtifactRow(TaskFile(artifact.text("name") ?: filename, size = size), owner?.title ?: "任务暂不可访问", working) {
+                    if (!working) open()
+                }
+            }
+            Box {
+                IconButton(enabled = !working, onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "$filename 文件操作") }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    owner?.let { DropdownMenuItem(text = { Text("查看所属任务") }, onClick = { menu = false; model.openRoomTask(it.id) }) }
+                    DropdownMenuItem(text = { Text(personalLabel) }, onClick = { menu = false; personal() })
+                    teams.forEach { team ->
+                        DropdownMenuItem(text = { Text(if (team.name in savedTeams) "打开 ${team.title} 文件" else "保存到 ${team.title}") },
+                            onClick = { menu = false; teamFile(team) })
+                    }
+                }
+            }
+        }
+    } else {
+        if (image && (size == null || size <= 4 * 1024 * 1024)) {
+            val thumb by produceState<android.graphics.Bitmap?>(null, url) {
+                value = try {
+                    withContext(Dispatchers.IO) { decodeImage(model.attachment(url, thumbnail = true).bytes, 600) }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    null
+                }
+            }
+            thumb?.let {
+                Image(it.asImageBitmap(), filename, Modifier.sizeIn(maxWidth = 196.dp, maxHeight = 160.dp)
+                    .clickable(enabled = !working) { open() })
+            }
+        }
+        val details = listOfNotNull(filename.takeIf { it != message.body || message.attachmentTarget != null },
+            info?.text("mimetype"), size?.let { "$it B" })
+        if (details.isNotEmpty()) Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+        Row {
+            Action(if (image) "查看图片" else "查看文件", !working) { open() }
+            TextButton(enabled = !working, onClick = ::personal) { Text(personalLabel) }
+        }
+        teams.filter { it.name in savedTeams }.forEach { team ->
+            TextButton(enabled = !working, onClick = { teamFile(team) }) { Text("已保存 · 打开 ${team.title} 文件") }
+        }
+        if (teams.any { it.name !in savedTeams }) Box {
+            TextButton(onClick = { menu = true }, enabled = !working) { Text("保存到团队文件区") }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                teams.filterNot { it.name in savedTeams }.forEach { team ->
+                    DropdownMenuItem(text = { Text(team.title) }, onClick = { menu = false; teamFile(team) })
+                }
+            }
+        }
+    }
+    if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
+    error?.let { ErrorBanner(it) }
     file?.let { FilePreviewDialog(it) { file = null } }
 }
 

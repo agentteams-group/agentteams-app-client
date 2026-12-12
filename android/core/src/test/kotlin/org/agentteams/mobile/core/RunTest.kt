@@ -5,6 +5,41 @@ import org.junit.Test
 import kotlin.test.*
 
 class RunTest {
+    private fun delivery(id: String, target: String, uri: String) =
+        ChatMessage(id, "@leader:s", 2, "testing.md", buildJsonObject {
+            put("msgtype", "m.file"); put("url", uri); put("filename", "testing.md")
+            putJsonObject("m.relates_to") { put("rel_type", "com.agentteams.attachment"); put("event_id", target) }
+            putJsonObject("org.agentteams.task_artifact") {
+                put("taskId", "exec"); put("kind", "output"); put("name", "reports/testing.md")
+            }
+        })
+
+    @Test fun lateReportGroupsOnlySameSenderFilesAndRetainsLookupAfterEdits() {
+        val report = ChatMessage("report", "@leader:s", 1, "执行完毕", buildJsonObject {}, sourceIds = setOf("edit"))
+        val first = delivery("a", "edit", "mxc://s/a")
+        val second = delivery("b", "report", "mxc://s/b")
+        val duplicate = first.copy(id = "retry")
+        val other = first.copy(id = "external", sender = "@human:s")
+        assertEquals(listOf(first), visibleTimeline(listOf(first)))
+        val shown = visibleTimeline(listOf(first, report, other, second, duplicate))
+        assertEquals(listOf("report", "external"), shown.map { it.id })
+        assertEquals(listOf(first, second), shown.first().relatedFiles)
+        for (id in listOf("a", "b", "retry", "edit")) assertTrue(shown.first().containsEvent(id))
+        assertEquals(listOf(second), visibleTimeline(listOf(report, second)).single().relatedFiles)
+    }
+
+    @Test fun artifactOwnerMustMatchSourceOrExecutionRoomUnambiguously() {
+        val file = delivery("file", "parent", "mxc://s/file")
+        val task = BoardTask("team//exec", "exec", "", "team", "验证", "", "completed", "tester", "!run:s", null,
+            executionRoomId = "!run:s", sourceRoomId = "!dm:s")
+        val duplicate = task.copy(teamId = "blue", id = "blue//exec")
+        assertEquals(task, file.artifactOwner("!run:s", listOf(task)))
+        assertEquals(task, file.artifactOwner("!dm:s", listOf(task)))
+        assertNull(file.artifactOwner("!other:s", listOf(task)))
+        assertNull(file.artifactOwner("!dm:s", listOf(task, duplicate)))
+        assertNull(file.copy(content = buildJsonObject {}).artifactOwner("!dm:s", listOf(task)))
+    }
+
     @Test fun taskFailureInsideMcpReceiptOverridesSuccessAndRetainsReason() {
         val call = ToolStep(buildJsonObject {
             put("tool_name", "teamharness.task")

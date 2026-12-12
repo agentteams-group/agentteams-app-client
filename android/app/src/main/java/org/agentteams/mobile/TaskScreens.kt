@@ -62,7 +62,7 @@ import org.agentteams.mobile.core.*
                     val progress = if (children.isEmpty() || !state.taskIndexComplete) "" else " · ${children.count { it.stage == TaskStage.COMPLETED }}/${children.size}"
                     val owner = task.assignee.removePrefix("@").substringBefore(':')
                     val identifier = task.runId.ifBlank { task.taskId }
-                    SummaryRow(task.title, "$owner$progress · $identifier", task.stage.label, account = state.avatarKey(task.assignee)) {
+                    SummaryRow(task.title, "$owner$progress · $identifier", task.stage.label, account = state.taskAvatar(task)) {
                         model.openTask(task.id)
                     }
                 }
@@ -232,7 +232,11 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
             (meta?.result_summary ?: meta?.summary)?.takeIf(String::isNotBlank)?.let { SectionTitle("执行结果"); MarkdownText(it) }
             if (task.dependencies.isNotEmpty()) Text("前置依赖 · " + task.dependencies.joinToString())
             Text("任务编号 · ${task.taskId}", style = MaterialTheme.typography.bodySmall)
-            children.forEach { child -> SummaryRow(child.title, child.assignee, child.stage.label) { model.openTask(child.id) } }
+            children.forEach { child ->
+                SummaryRow(child.title, child.assignee.removePrefix("@").substringBefore(':'), child.stage.label, account = state.taskAvatar(child)) {
+                    model.openTask(child.id)
+                }
+            }
             SectionTitle("任务产物")
             filesError?.let { ErrorBanner(it) }
             if (files == null && filesError == null) LinearProgressIndicator(Modifier.fillMaxWidth())

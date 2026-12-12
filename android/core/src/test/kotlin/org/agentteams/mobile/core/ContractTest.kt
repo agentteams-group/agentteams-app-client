@@ -5,6 +5,20 @@ import org.junit.Test
 import kotlin.test.*
 
 class ContractTest {
+    @Test fun shortAssigneeNamesMatchOnlyAnUnambiguousMemberOfTheTaskTeam() {
+        val team = Team("dev", leaderName = "lead", admin = Team.Member("alice"),
+            workerMembers = listOf(Team.Member("tester"), Team.Member("shared")),
+            humanMembers = listOf(Team.Member("sam"), Team.Member("shared")))
+        assertEquals(AvatarKey("agent", "tester"), team.memberAvatar("tester"))
+        assertEquals(AvatarKey("agent", "lead"), team.memberAvatar("lead"))
+        assertEquals(AvatarKey("human", "sam"), team.memberAvatar("sam"))
+        assertEquals(AvatarKey("human", "alice"), team.memberAvatar("alice"))
+        assertNull(team.memberAvatar("@tester:other.server"))
+        assertNull(team.memberAvatar("shared"))
+        assertNull(team.memberAvatar("other-tester"))
+        assertNull(team.memberAvatar(""))
+    }
+
     @Test fun taskActivityUsesExecutionRoomsAndKeepsUnknownTimesLast() {
         val first = BoardTask("a", "a", "", "dev", "A", "", "completed", "leader", "!dm:s", null, sourceRoomId = "!dm:s")
         val second = first.copy(id = "b", taskId = "b", executionRoomId = "!room:s")

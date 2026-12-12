@@ -89,6 +89,13 @@ data class TaskLink(val id: String, val room: String, val markdown: String) {
         it.taskId == id && it.executionRoomId == room && (it.sourceRoomId == source || source == room)
     }
 }
+fun ChatMessage.artifactOwner(room: String, tasks: List<BoardTask>): BoardTask? {
+    val artifact = content.obj("org.agentteams.task_artifact") ?: return null
+    val id = artifact.text("taskId") ?: return null
+    if (attachment == null || artifact.text("kind") != "output") return null
+    return tasks.singleOrNull { it.taskId == id && (room == it.sourceRoomId || room == it.executionRoomId) }
+}
+
 fun taskLink(body: String): TaskLink? {
     if ("#workbench/tasks/" !in body) return null
     val match = collaboration.find(body) ?: return null

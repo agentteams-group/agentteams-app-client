@@ -17,7 +17,7 @@
 | F11 | 未读、已读与提醒 | 能发已读，缺对端回执与提醒定位 | 已验收 · 房间未读、@定位、历史不抢已读已核实。01:00 平台助手实发消息，角标出现，点击定位后清除，Matrix m.fully_read 指向原提醒，冷启动不再出现 |
 | F12 | 消息菜单与话题 | 缺主动编辑、撤回、话题和菜单 | 待验证 · 两设备核验引用根 ID、撤回最新修订回退、返回话题和本人编辑，Codex 重复执行见共享协议记录 |
 | F13 | 房间上下文 | 缺上下文视图 | 已验收 · dev-team 管理员、Leader 和 Worker 头像及角色在浅深色均可见，关联任务与最近活动能回到原消息。私聊文件保存和回看通过 |
-| F14 | 消息块合并 | 有基础替换，缺结构块合并 | 待验证 · 合并连续过程块，按 Agent、运行、线程和补充隔离，重复工具事件有单测 |
+| F14 | 消息块合并 | 有基础替换，缺结构块合并 | 待验证 · 原位合并编辑和连续过程，按 Agent、运行、线程和补充隔离。#1853 报告两文件同位置冷启实测。迟到、重复投递有测试，审批交错仍缺实际样本 |
 | F15 | 首段与流式 | 缺流式标记、阅读锚点及回执 | 待验证 · 连续 4 版、后台 105 版与飞行模式 52 版均合并到终稿，锚点和草稿稳定。模拟器帧耗时波动较大，待低负载真机复测 |
 | F16 | 执行摘要 | 缺执行摘要 | 待验证 · 真实多步折叠和展开、独立工具详情、运行时更新保留展开状态，群聊按 message_run_id 匹配。等待用户与运行状态联动待实测 |
 | F17 | 工具列表和详情 | 缺工具明细 | 已验收 · API 35 模拟器。实际失败 470 ms、成功 2269 ms、参数与错误原因和结果均可展开，中断后显示结果未确认。设备测试核对长输出复制 |
@@ -34,7 +34,7 @@
 | F28 | 等待用户与恢复 | 缺跨端后续处理状态 | 待验证 · 已区分发出、本人另一设备答复和运行时回执，按 Agent、runtime、context_id 和请求 ID 关联。待真实多端同时提交 |
 | F29 | 语音输入 | 缺录音和转写 | 已验收 · API 35 模拟器通过系统麦克风输入测试语音，设备上真实模型转写中文。权限拒绝、静音重试、录音计时、取消、追加草稿、手动编辑和断网复测通过，未向聊天发送语音 |
 | F30 | 文本和附件草稿 | 缺附件草稿与配文 | 已验收 · 系统文件、照片、我的文件、粘贴、预览、移除、类型和大小显示、上传进度及重试通过。飞行模式重试后服务端只有一条图片配文消息。历史保存和下载通过 |
-| F31 | 交付与审查卡 | 缺交付和审查卡 | 待验证 · 附件预览、保存通过，审查报告支持折叠与选择问题引用到草稿，真实报告待联调 |
+| F31 | 交付与审查卡 | 缺交付和审查卡 | 待验证 · #1853 最终报告与附件关联，预览 testing.md、analysis.md 并分别定位测试和分析两节点，返回保留位置。审查卡折叠、选中问题并引用到草稿待真实 review.report |
 | F32 | 助手提醒 | 缺主动提醒配置 | 已验收 · 平台助手真实提醒跳转和清除。dev-team 同值保存后回读 180 分钟，过期 revision 返回 409。共享实例保持原开关和周期，未切换实际投递策略 |
 | F33 | 状态看板 | 有基础看板，缺搜索与完整状态 | 已验收 · 21 条任务归为 4 个主任务，含进度和负责人头像。Run ID d2bc264e、节点负责人及标题均能匹配主任务，项目 ID、跨团队同名和缺失父项有测试 |
 | F34 | 项目视图 | 缺项目视图和排序 | 待验证 · 实测跨入口保留按项目视图、负责人筛选、名称与时间排序。部署只有独立主任务，旧项目视图需有数据的环境 |
@@ -194,3 +194,10 @@
 - 核对 Dashboard 89eda67 src/lib/task-hierarchy.ts、src/hooks/use-projects.ts 377 行及 RoomTasksPanel.tsx，Controller main_task_list.go 79–133 行和 task_meta_commit.go 711–718 行。优先使用直接父任务构建层级，Trace 仍使用主任务 ID。按团队、项目隔离，跳过重复、循环和无权限记录。当前步骤优先展示运行中和待处理的节点，未开始节点必须满足前置依赖。只从任务状态计数。索引 complete 为 false 时隐藏比例和进度条。GET /api/v1/tasks 实际为 complete=true，4 主任务、17 执行节点，全部 completed。
 - progress-board、progress-overview 显示 #1853 的 6/6 进度，主任务结果可预览。产物列表已从原先的路径首字母和截断路径调整为类型图标、文件名、所属任务、目录、字节大小。artifacts-all 至 artifacts-root 实测团队和类型筛选、活动及名称排序、面包屑、查看和返回。exec-6f14169d 有 36 份产物，按名称排列后 AC8_repo_regression_pytest.txt 分别位于 evidence/baseline-e5b4cc00 和 evidence/head-57131a44。点开第二份显示 136 passed in 1.38s，返回高亮第二份。契约测试验证 GET files 保留完整 name、team、artifactId 和 version。
 - task-progress Gradle 构建成功，80 项 JVM、13 项设备测试通过，lintDebug 0 错误、3 警告。新增设备测试覆盖隐藏不完整分母及文件选中语义。未伪造活动中任务或修改共享环境的任务状态。
+
+## F14、F31 报告附件和任务负责人头像
+
+- Dashboard 89eda67 src/lib/chat-ir/assemble.ts 41–43、171–181、316–336、527–537 和 690–699 行按 Matrix 目标事件归并文件，无匹配时单独显示。Controller e5b4cc00 internal/server/task_artifact_projection.go 56–63、97–122 行投递 m.file、m.relates_to 和 org.agentteams.task_artifact。Android 仅合并同发送人的关联，保留原文件事件与修订定位，文件投递重复时按 mxc 和文件名合并。任务必须在当前可见列表中按 taskId 和来源或协作房间唯一匹配，缺失时可单独预览文件。
+- 真实 GET /_matrix/client/v3/rooms/{room}/messages 返回 Leader 发出的 testing.md 与 analysis.md，rel_type 均为 com.agentteams.attachment，父事件相同。progress-assistant 是修改前，delivery-after 至 delivery-analysis-node 是 report-compact 实测，点击文件打开，菜单进入对应 exec-6f14169d 和 exec-f274e95c，返回原消息。delivery-final 是 owner-avatars 冷启动后的同一报告。这里是普通验收报告及文件，不能替代结构化 review.report 的验收。
+- GET /api/v1/teams 返回 workerMembers 和 leaderName，GET /api/v1/tasks 的节点 assigned_to 实际为短名。只有任务 team_id 与团队 name 精确匹配且成员类型明确，才会为短名查找头像。完整 Matrix ID 沿用原匹配，不按短名跨域回退。delivery-avatars 和 owner-avatars-list 对比相同任务列表，测试、开发、审查及 Leader 头像均可见。
+- owner-avatars 通过 Gradle 构建、83 项 JVM 和 13 项设备测试。lintDebug 为 0 错误、3 警告。检查报告预览时发现 Markdown 表格仍显示竖线，需继续对照 Dashboard 的 remark-gfm 渲染。

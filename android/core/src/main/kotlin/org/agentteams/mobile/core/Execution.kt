@@ -145,7 +145,29 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
         val run = item.runId ?: return@forEachIndexed
         if (item.sender to run in ended) display[index] = item.copy(ended = true)
     }
-    return display
+    return groupAttachments(display)
+}
+
+private fun groupAttachments(messages: List<ChatMessage>): List<ChatMessage> {
+    val byTarget = mutableMapOf<Pair<String, String>, MutableList<ChatMessage>>()
+    for (file in messages) {
+        val target = file.attachmentTarget ?: continue
+        if (file.attachment == null) continue
+        byTarget.getOrPut(file.sender to target) { mutableListOf() }.add(file)
+    }
+    if (byTarget.isEmpty()) return messages
+    val order = messages.withIndex().associate { it.value.id to it.index }
+    val grouped = mutableSetOf<String>()
+    val rows = messages.map { report ->
+        if (report.attachment != null || (report.body.isBlank() && report.blocks.isEmpty())) return@map report
+        val files = (report.sourceIds + report.id + report.revisionId).flatMap { byTarget[report.sender to it].orEmpty() }
+        if (files.isEmpty()) return@map report
+        val ids = files.flatMap { it.sourceIds + it.id + it.revisionId }
+        grouped.addAll(ids)
+        report.copy(sourceIds = report.sourceIds + ids, relatedFiles = files.sortedBy { order[it.id] }
+            .distinctBy { it.attachment to (it.content.text("filename") ?: it.body) })
+    }
+    return rows.filterNot { it.id in grouped }
 }
 
 val JsonObject.reviewIssues get() = (get("issues") as? JsonArray).orEmpty().filterIsInstance<JsonObject>()

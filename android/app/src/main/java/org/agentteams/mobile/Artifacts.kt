@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -45,7 +46,7 @@ import org.agentteams.mobile.core.*
         when {
             task != null -> TaskFileRows(listOf(task), model, byName)
             tasks.isNotEmpty() -> tasks.forEach { entry ->
-                SummaryRow(entry.title, entry.assignee, entry.stage.label) { selectedTask = entry.id }
+                SummaryRow(entry.title, entry.assignee.removePrefix("@").substringBefore(':'), entry.stage.label, account = state.taskAvatar(entry)) { selectedTask = entry.id }
             }
             projects.isEmpty() -> Text(if (state.loading) "正在加载…" else "暂无可查看的任务")
             else -> projects.forEach { (id, group) ->
@@ -70,7 +71,7 @@ private fun category(name: String) = when (name.substringAfterLast('.').lowercas
         "文档" -> Icons.Outlined.Description
         "数据" -> Icons.Outlined.TableChart
         "代码" -> Icons.Outlined.Code
-        else -> Icons.Outlined.InsertDriveFile
+        else -> Icons.AutoMirrored.Outlined.InsertDriveFile
     }
     val colors = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth().semantics { selected = active }.clickable(onClick = open)

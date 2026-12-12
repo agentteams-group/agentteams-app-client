@@ -36,10 +36,15 @@ data class RoomSearchPage(val events: List<MatrixEvent>, val nextBatch: String?)
 data class ChatMessage(val id: String, val sender: String, val timestamp: Long, val body: String, val content: JsonObject,
     val sourceIds: Set<String> = emptySet(), val stopped: Boolean = false,
     val revisionId: String = id, val relation: JsonObject? = content.obj("m.relates_to"), val ended: Boolean = false,
+    val relatedFiles: List<ChatMessage> = emptyList(),
 ) {
     fun containsEvent(event: String) = event == id || event == revisionId || event in sourceIds
     val isReminder get() = content.obj("org.agentteams.assistant_reminder") != null
     val replyId get() = relation?.obj("m.in_reply_to")?.text("event_id")
+    val attachmentTarget get() = when (relation?.text("rel_type")) {
+        "com.agentteams.attachment", "org.agentteams.attachment" -> relation.text("event_id")
+        else -> null
+    }
     val threadId get() = relation?.takeIf { it.text("rel_type") == "m.thread" }?.text("event_id")
     val streaming get() = !stopped && !ended && (content["org.matrix.msc4357.live"]?.let { it != JsonNull } == true ||
         listOf("org.agentteams.streaming", "m.streaming", "streaming").any { content[it] == JsonPrimitive(true) } ||

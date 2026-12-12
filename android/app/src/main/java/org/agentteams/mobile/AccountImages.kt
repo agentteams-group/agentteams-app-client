@@ -47,3 +47,8 @@ internal fun AppState.avatarKey(user: String?): AvatarKey? {
     val name = if (user == account.userId && profile != null) profile.name else user.removePrefix("@").substringBefore(':')
     return if (name.isBlank() || name == "." || name == "..") null else AvatarKey("human", name)
 }
+
+internal fun AppState.taskAvatar(task: BoardTask): AvatarKey? {
+    if (':' in task.assignee) return avatarKey(task.assignee)
+    return teams.singleOrNull { it.name == task.teamId }?.memberAvatar(task.assignee)
+}
