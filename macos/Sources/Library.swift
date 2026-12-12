@@ -217,7 +217,7 @@ struct FilePreview: View {
                 HStack {
                     Picker("保存到",selection:$destination) {
                         Text("个人文件").tag("")
-                        if store.profile?.permissionLevel == 1 {
+                        if store.profile?.isControllerAdmin == true {
                             ForEach(store.teams.map { $0.text("name") },id:\.self) { Text($0) }
                         }
                     }.frame(maxWidth:240).disabled(saving)

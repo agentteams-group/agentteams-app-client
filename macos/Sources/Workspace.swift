@@ -150,11 +150,10 @@ struct QueuedDraft: Identifiable {
     func openTask(_ item: WorkItemRecord) {
         if section != .work || work.page != .tasks || work.task != item.id { remember() }
         work.page = .tasks
-        work.tab = "概要"
         if !item.matches(work.query) { work.query = "" }
         if !work.project.isEmpty && work.project != item.group { work.project = item.group }
         work.archive = archived.contains { $0.text("room_id") == item.room }
-        work.task = item.id
+        work.select(item)
         section = .work
     }
     var section = SectionID.assistant
@@ -360,25 +359,44 @@ struct QueuedDraft: Identifiable {
             if (error as? APIError)?.isUnauthorized == true { await logout(expired:true); return }
             failures.append(error.localizedDescription)
         }
-        if (profile?.permissionLevel ?? 0) >= 3 {
+        if profile?.isControllerAdmin == true {
             let directory = try? await api.list(s,"humans")
             guard s.id == session?.id else { return }
             humans = directory ?? []
         } else { humans = [] }
         let oldAgents = agentIDs
+        var index: [Object] = []
         for (key,path) in [("managers",\Workspace.managers),("teams",\Workspace.teams),
                            ("workers",\Workspace.workers),("tasks",\Workspace.tasks)] {
             do {
                 let value = try await api.list(s,key)
                 guard session?.id == s.id else { return }
-                self[keyPath:path] = value
+                if key == "tasks" { index = value }
+                else { self[keyPath:path] = value }
             } catch {
                 guard session?.id == s.id else { return }
                 if case APIError.http(403,_) = error {
                     self[keyPath:path] = []
                     if key == "managers" { continue }
                 }
+                if key == "tasks",case APIError.http(403,_) = error { continue }
+                if key == "tasks" { index = tasks.filter { !["workflow","project-summary"].contains($0.text("task_kind")) } }
                 failures.append("\(key) · \(error.localizedDescription)")
+            }
+        }
+        do {
+            let projects = try await api.projectTasks(s)
+            guard session?.id == s.id,!Task.isCancelled else { return }
+            tasks = ProjectTasks.merge(index:index,workflows:projects.rows)
+            if projects.unavailable > 0 { failures.append("\(projects.unavailable) 个项目的工作流暂不可用") }
+        } catch {
+            guard session?.id == s.id,!Task.isCancelled else { return }
+            if (error as? APIError)?.isUnauthorized == true { await logout(expired:true); return }
+            switch error {
+            case APIError.http(403,_),APIError.http(404,_): tasks = index
+            default:
+                tasks = ProjectTasks.merge(index:index,workflows:tasks.filter { ["workflow","project-summary"].contains($0.text("task_kind")) })
+                failures.append("项目 · " + error.localizedDescription)
             }
         }
         if let list = try? await api.controllerJSON(s,["task-rooms","archived"]), session?.id == s.id {

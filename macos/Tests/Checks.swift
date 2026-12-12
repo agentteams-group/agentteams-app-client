@@ -82,6 +82,7 @@ import ATCore
         try await checkWorkspace()
         try checkFeed()
         try checkReads()
+        try checkProjects()
         let task = WorkItemRecord(["task_id":.string("a"),"team_id":.string("x"),"status":.string("submitted")])
         let other = WorkItemRecord(["task_id":.string("a"),"team_id":.string("y")])
         precondition(task.stage == "待验收" && task.id != other.id && !task.related(other))
@@ -123,6 +124,11 @@ import ATCore
             state.apply(initial)
             let teams = try await api.list(s, "teams")
             let tasks = try await api.list(s, "tasks")
+            let projectData = try await api.projectTasks(s)
+            let board = ProjectTasks.merge(index:tasks,workflows:projectData.rows).map(WorkItemRecord.init)
+            let graphs = board.filter(\.main).map { TaskGraph($0,records:board) }
+            precondition(Set(board.map(\.id)).count == board.count)
+            print("PASS · \(projectData.rows.count) workflow entries, \(projectData.unavailable) unavailable, \(graphs.count) main graphs, \(graphs.reduce(0) { $0 + $1.edges.count }) dependency edges, \(graphs.reduce(0) { $0 + $1.unresolved.count }) unresolved")
             let assistants = try await api.list(s, "managers")
             let workers = try await api.list(s,"workers")
             let agents = Set((assistants + workers).compactMap { $0["matrixUserID"]?.string })
@@ -165,7 +171,7 @@ import ATCore
             client.apply(initial)
             client.receipts = batch.receipts
             client.markers = batch.markers
-            if try await api.me(s).permissionLevel >= 3 { client.humans = try await api.list(s,"humans") }
+            if try await api.me(s).isControllerAdmin { client.humans = try await api.list(s,"humans") }
             var messagesWithAudience = 0, readers = 0, relations = 0
             for (id,feed) in client.feeds {
                 guard var room = client.matrix.rooms[id] else { continue }

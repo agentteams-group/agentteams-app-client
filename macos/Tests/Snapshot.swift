@@ -24,7 +24,7 @@ import ATCore
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:1160,height:780),styleMask:[.borderless],backing:.buffered,defer:false)
         window.contentView = view
         window.orderBack(nil)
-        for file in ["chat.png","chat-dark.png","decisions.png","chat-compact.png","board.png","file.png"] {
+        for file in ["chat.png","chat-dark.png","decisions.png","chat-compact.png","board.png","graph.png","file.png"] {
             let dark = file == "chat-dark.png"
             if file == "chat-compact.png" {
                 let reminder = #"""
@@ -52,15 +52,17 @@ import ATCore
             }
             if file == "board.png" {
                 window.setContentSize(NSSize(width:1160,height:780))
-                store.tasks = ["发布客户支持知识库","检查目录与链接","核对开放范围","生成验收报告"].enumerated().map { i,title in
+                store.tasks = ["发布客户支持知识库","检查目录与链接","核对开放范围","检查发布权限","生成验收报告"].enumerated().map { i,title in
                     ["task_id":.string("KB-10\(i)"),"title":.string(title),"team_id":.string("客户支持"),
                      "task_kind":.string(i == 0 ? "main" : "execution"),"parent_task_id":.string(i == 0 ? "" : "KB-100"),
                      "assigned_to":.string("知识库助手"),"room_id":.string("!chat:s"),
-                     "status":.string(["in_progress","completed","submitted","pending"][i]),
+                     "status":.string(["in_progress","completed","submitted","in_progress","pending"][i]),
+                     "depends_on":.array([[],[],["KB-101"],["KB-101"],["KB-102","KB-103"]][i].map(JSONValue.string)),
                      "spec":.string("整理主要条目，确认发布权限和首批开放范围，完成后提交验收报告。")]
                 }
                 store.openTask(store.records[0])
             }
+            if file == "graph.png" { store.work.tab = "拓扑" }
             window.appearance = NSAppearance(named:dark ? .darkAqua : .aqua)
             try await Task.sleep(for:.milliseconds(450))
             view.layoutSubtreeIfNeeded()

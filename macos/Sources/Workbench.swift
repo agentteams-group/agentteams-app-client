@@ -15,6 +15,26 @@ struct WorkSelection {
     var tab = "概要"
     var team = ""
     var directories: [String:String] = [:]
+    var graphNode: String?
+    var graphTab = "节点概要"
+    var graphZoom: Double?
+    private var taskByProject: [String:String] = [:]
+
+    mutating func select(_ item: WorkItemRecord) {
+        if task != item.id { graphNode = nil; graphZoom = nil; graphTab = "节点概要" }
+        task = item.id
+        tab = "概要"
+        taskByProject[item.group] = item.id
+        taskByProject[project] = item.id
+    }
+
+    mutating func switchProject(_ next: String,records: [WorkItemRecord]) {
+        if let task { taskByProject[project] = task }
+        project = next
+        let matches = records.filter { (next.isEmpty || $0.group == next) && $0.matches(query) }
+        if let item = matches.first(where:{ $0.id == taskByProject[next] }) ?? matches.first { select(item) }
+        else { task = nil }
+    }
 }
 
 struct Workbench: View {
@@ -59,10 +79,11 @@ struct Workbench: View {
             VStack(spacing:9) {
                 TextField("搜索任务、负责人、项目或 Run ID",text:$store.work.query).textFieldStyle(.roundedBorder)
                 HStack {
-                    Picker("项目",selection:$store.work.project) {
+                    Picker("项目",selection:Binding(get:{ store.work.project },set:{ store.work.switchProject($0,records:records) })) {
                         Text("所有项目").tag("")
                         ForEach(Set(records.map(\.group)).sorted(),id:\.self) { key in
-                            Text(key.hasSuffix("/") ? key + "独立任务" : key).tag(key)
+                            let task = records.first { $0.group == key }
+                            Text([task?.team,task?.projectName].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator:" · ")).tag(key)
                         }
                     }.labelsHidden()
                     Button("排序",systemImage:"arrow.up.arrow.down") { store.work.descending.toggle() }.labelStyle(.iconOnly)
@@ -74,11 +95,19 @@ struct Workbench: View {
                             if let items = grouped[stage] {
                                 Text("\(stage)  ·  \(items.count)").font(.caption).foregroundStyle(.secondary).padding(8)
                                 ForEach(items) { item in
-                                    Button { store.work.task = item.id; store.work.tab = "概要" } label: {
+                                    Button { store.work.select(item) } label: {
                                         VStack(alignment:.leading,spacing:5) {
                                             Text(item.title).lineLimit(2).multilineTextAlignment(.leading)
                                             Text([item.owner,item.team].filter { !$0.isEmpty }.joined(separator:" · "))
                                                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                            let children = records.filter { $0.group == item.group && $0.parent == item.key }
+                                            if !children.isEmpty {
+                                                let done = children.filter { $0.stage == "已完成" }.count
+                                                HStack {
+                                                    ProgressView(value:Double(done),total:Double(children.count)).tint(.green)
+                                                    Text("\(done)/\(children.count)").font(.caption).monospacedDigit()
+                                                }
+                                            }
                                         }.padding(9).frame(maxWidth:.infinity,alignment:.leading)
                                         .background(store.work.task == item.id ? Color.chosen : .clear,in:RoundedRectangle(cornerRadius:8))
                                         .contentShape(Rectangle())
@@ -102,7 +131,10 @@ struct Workbench: View {
                 ContentUnavailableView("暂无任务",systemImage:"briefcase")
             }
         }.onChange(of:matching.map(\.id),initial:true) { _,ids in
-            if !ids.contains(store.work.task ?? "") { store.work.task = ids.first }
+            if !ids.contains(store.work.task ?? "") {
+                if let item = matching.first { store.work.select(item) }
+                else { store.work.task = nil }
+            }
         }
     }
 }
@@ -117,7 +149,7 @@ struct TaskPanel: View {
     @State private var trace: Object?
     @State private var traceError: String?
     @State private var errors: [String] = []
-    @State private var zoom = 1.0
+    @State private var traceOpen = false
     @State private var reason = ""
     @State private var action = ""
     @State private var busy = false
@@ -145,15 +177,20 @@ struct TaskPanel: View {
             Text([item.team,item.owner,item.key].filter{ !$0.isEmpty }.joined(separator:"  ·  "))
                 .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             Picker("详情",selection:$store.work.tab) {
-                ForEach(["概要","拓扑","事件","Trace"],id:\.self) { Text($0) }
+                ForEach(["概要","拓扑","事件"],id:\.self) { Text($0) }
             }.labelsHidden().pickerStyle(.segmented)
             ScrollView {
                 VStack(alignment:.leading,spacing:14) {
                     ForEach(errors,id:\.self) { Text($0).foregroundStyle(.orange).font(.caption) }
                     switch store.work.tab {
-                    case "拓扑": graph
-                    case "事件": events
-                    case "Trace": traces
+                    case "拓扑": DependencyMap(store:store,graph:TaskGraph(item,records:related),item:item)
+                    case "事件":
+                        events
+                        if !item.projectSummary {
+                            DisclosureGroup("Trace",isExpanded:$traceOpen) {
+                                if traceOpen { traces.padding(.vertical,8) }
+                            }
+                        }
                     default: overview
                     }
                 }.frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,6)
@@ -198,6 +235,19 @@ struct TaskPanel: View {
         #else
         guard let s = store.session else { return }
         errors = []
+        if item.projectSummary { detail = item.raw; return }
+        if item.workflowNode {
+            detail = item.raw
+            meta = item.raw
+            do {
+                let info = try await store.api.controllerJSON(s,item.path,query:item.query)
+                guard info.text("task_id") == item.key,info.text("project_id") == item.project else { throw APIError.invalidResponse }
+                meta.merge(info) { _,value in value }
+                detail = meta
+            } catch { errors.append("项目节点 · " + error.localizedDescription) }
+            files = WorkItemRecord(meta).projectFiles
+            return
+        }
         do {
             let info = try await store.api.controllerJSON(s,item.path,query:item.query)
             detail = info["task"]?.object ?? [:]
@@ -220,18 +270,27 @@ struct TaskPanel: View {
         ViewThatFits {
             HStack {
                 if !item.room.isEmpty { Button("打开协作房间") { store.openRoom(item.room) }.buttonStyle(Primary()) }
-                let source = item.raw.text("source_room_id")
+                let source = item.sourceRoom
                 if !source.isEmpty && source != item.room { Button("来源会话") { store.openRoom(source) } }
             }
         }
-        if let next = children.first(where: { !$0.finished }) {
+        let pending = children.filter { !$0.finished }
+        let next = pending.first { ["待验收","需修订","受阻"].contains($0.stage) }
+            ?? pending.first { $0.stage == "进行中" } ?? pending.first
+        if let next {
             Button("下一步 · " + next.title) { store.openTask(next) }.buttonStyle(.plain)
         }
-        if !item.dependencies.isEmpty { Text("依赖 · " + item.dependencies.joined(separator:"、")) }
+        if !item.dependencies.isEmpty {
+            let names = item.dependencies.map { key in related.first { $0.key == key }?.title ?? key }
+            Text("前置依赖 · " + names.joined(separator:"、"))
+        }
+        if let duration = WorkItemRecord.duration(start:meta.text("created_at"),end:meta.text("completed_at")) {
+            Text("总耗时 · " + duration).font(.callout)
+        }
         ForEach(["spec","summary","resultStatus","handoff"],id:\.self) { key in
-            if let value = detail[key] ?? meta[key], value != .null, !value.formatted.isEmpty {
+            if let value = detail[key] ?? meta[key] ?? (key == "resultStatus" ? meta["result_status"] : nil), value != .null, !value.formatted.isEmpty {
                 Text(["spec":"任务说明","summary":"结果摘要","resultStatus":"结果状态","handoff":"交接"][key] ?? key).fontWeight(.medium)
-                Text(value.formatted).lineSpacing(4).textSelection(.enabled)
+                Text(value.object?["note"]?.string ?? value.formatted).lineSpacing(4).textSelection(.enabled)
             }
         }
         if !meta.text("created_at").isEmpty {
@@ -255,38 +314,13 @@ struct TaskPanel: View {
             }.padding(10).background(Color.canvas,in:RoundedRectangle(cornerRadius:9))
         }.buttonStyle(.plain)
     }
-    var graph: some View {
-        VStack(alignment:.leading,spacing:10) {
-            HStack {
-                Button("适配") { zoom = 1 }
-                Slider(value:$zoom,in:0.75...1.5).frame(width:110)
-                Text("依赖 → 当前节点").font(.caption)
-            }
-            ScrollView(.horizontal) {
-                VStack(alignment:.leading,spacing:7) {
-                    ForEach(related) { task in
-                        HStack {
-                            let upstream = related.filter { task.dependencies.contains($0.key) }
-                            if !upstream.isEmpty {
-                                VStack { ForEach(upstream) { dep in node(dep).frame(width:180 * zoom) } }
-                                Image(systemName:"arrow.right")
-                            }
-                            node(task).frame(width:230 * zoom)
-                        }
-                    }
-                }.font(.system(size:13 * zoom))
-            }
-            Text("全部节点 · \(related.count)").fontWeight(.medium)
-            ForEach(related) { task in node(task) }
-        }
-    }
     @ViewBuilder var events: some View {
-        let history = meta.rows("history")
+        let history = meta.rows("history").sorted { ($0["seq"]?.bytes ?? 0,$0.text("ts")) < ($1["seq"]?.bytes ?? 0,$1.text("ts")) }
         if history.isEmpty { Text("暂无事件").foregroundStyle(.secondary) }
         ForEach(Array(history.enumerated()),id:\.offset) { _,event in
             VStack(alignment:.leading,spacing:6) {
                 Label(event.text("action") + " · " + event.text("actor"),systemImage:"clock")
-                Text([event.text("ts"),event.text("from"),event.text("to"),event.text("reason")].filter{ !$0.isEmpty }.joined(separator:"  "))
+                Text([event.text("ts"),event.text("from"),event.text("to"),event.text("reason"),event.text("note")].filter{ !$0.isEmpty }.joined(separator:"  "))
                     .font(.caption).foregroundStyle(.secondary)
             }.textSelection(.enabled)
             Divider()

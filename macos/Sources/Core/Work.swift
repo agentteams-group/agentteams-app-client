@@ -23,10 +23,13 @@ struct WorkItemRecord: Identifiable {
     var group: String { team + "/" + project }
     var id: String { group + "/" + key }
     var title: String { raw.text("title").isEmpty ? key : raw.text("title") }
-    var main: Bool { raw.text("task_kind") == "main" }
-    var parent: String { raw.text("parent_task_id") }
+    var main: Bool { raw.text("task_kind") == "main" || (!key.isEmpty && raw.text("main_task_id") == key) }
+    var parent: String {
+        let parent = raw.text("parent_task_id")
+        return parent.isEmpty && !main ? raw.text("main_task_id") : parent
+    }
     var root: String { raw.text("main_task_id").isEmpty ? (parent.isEmpty ? key : parent) : raw.text("main_task_id") }
-    var room: String { raw.text("room_id") }
+    var room: String { Self.roomID(raw.text("room_id")) }
     var owner: String { raw.text("assigned_to") }
     var status: String { raw.text("status") }
     var dependencies: [String] { raw["depends_on"]?.strings ?? [] }
@@ -35,13 +38,13 @@ struct WorkItemRecord: Identifiable {
         return exceptions[status] ?? TaskStage(status:status).rawValue
     }
     var finished: Bool { ["已完成","已取消","失败"].contains(stage) }
-    var path: [String] { ["tasks",key] }
+    var path: [String] { workflowNode ? ["projects",project,"tasks",key] : ["tasks",key] }
     var tracePath: [String] { (project.isEmpty ? ["tasks",root] : ["projects",project,"tasks",key]) + ["traces"] }
     var query: [String:String] { team.isEmpty ? [:] : ["team":team] }
 
     func related(_ other: Self) -> Bool { group == other.group && (root == other.root || !project.isEmpty) }
     func matches(_ query: String) -> Bool {
-        query.isEmpty || [title,key,owner,team,project,raw.text("run_id")].contains { $0.localizedCaseInsensitiveContains(query) }
+        query.isEmpty || [title,key,owner,team,project,projectName,raw.text("run_id")].contains { $0.localizedCaseInsensitiveContains(query) }
     }
 }
 
@@ -80,8 +83,13 @@ struct WorkFile: Identifiable {
         switch source {
         case .task(let task,let entry):
             var query = task.query
-            for key in ["name","artifactId","version"] where !entry.text(key).isEmpty { query[key] = entry.text(key) }
-            url = s.controller.url(["api","v1"] + task.path + ["files"],query:query)
+            if task.workflowNode {
+                query["path"] = path
+                url = s.controller.url(["api","v1"] + task.path + ["artifact"],query:query)
+            } else {
+                for key in ["name","artifactId","version"] where !entry.text(key).isEmpty { query[key] = entry.text(key) }
+                url = s.controller.url(["api","v1"] + task.path + ["files"],query:query)
+            }
         case .personal(let owner):
             guard let parts = Self.safePath(path) else { throw APIError.invalidResponse }
             url = s.controller.url(["api","v1","humans",owner,"files"] + parts)
@@ -98,6 +106,7 @@ struct WorkFile: Identifiable {
 
 extension APIClient {
     func outputs(_ session: AccountSession,task: WorkItemRecord) async throws -> [WorkFile] {
+        if task.workflowNode || task.projectSummary { return task.projectFiles }
         let doc = try await controllerJSON(session,task.path + ["files"],query:task.query)
         guard doc.text("taskId") == task.key else { throw APIError.invalidResponse }
         return doc.rows("files").map {
