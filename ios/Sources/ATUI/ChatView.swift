@@ -115,6 +115,11 @@ struct ChatView: View {
                         Button(task.title) { context = false; store.path.append(.task(task.id)) }
                     }
                 }
+                Section("会话文件") {
+                    ForEach((room?.messages ?? []).filter { $0.attachment != nil }) { item in
+                        if let file = item.attachment { FileRow(store: store, file: file) }
+                    }
+                }
                 Section("活动") {
                     ForEach((room?.messages ?? []).suffix(5)) { message in
                         Button(message.body) { context = false; scrollTarget = message.id }.lineLimit(2)
@@ -260,7 +265,7 @@ struct ChatView: View {
             }
             HStack(spacing: 0) {
                 if draft.edit == nil {
-                    AttachButton(attachment: Binding(get: { draft.attachment }, set: { draft.attachment = $0 })).disabled(uploading)
+                    AttachButton(store: store, attachment: Binding(get: { draft.attachment }, set: { draft.attachment = $0 })).disabled(uploading)
                 }
                 Menu {
                     ForEach((room?.members.keys.sorted() ?? []).filter { $0 != store.session?.userID }, id: \.self) { user in
@@ -455,6 +460,7 @@ private struct MessageBubble: View {
                 } else if !message.body.isEmpty {
                     MessageText(text: message.body, mine: mine)
                 }
+                if let file = message.attachment { FileRow(store: store, file: file) }
                 if message.streaming { Label("输出中", systemImage: "ellipsis").font(.meta).foregroundStyle(Color.running) }
                 if agent, let approval = Approval(message: message, roomID: roomID) {
                     if store.approvals.contains(where: { $0.id == approval.id }) {

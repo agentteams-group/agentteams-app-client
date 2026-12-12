@@ -17,6 +17,8 @@ struct Attachment {
 }
 
 struct AttachButton: View {
+    let store: AppStore
+    @State private var selecting = false
     @Binding var attachment: Attachment?
     @State private var importing = false
     @State private var failure: String?
@@ -25,12 +27,28 @@ struct AttachButton: View {
     #endif
     var body: some View {
         Menu {
+            Button("我的文件") { selecting = true }
             Button("选择文件") { importing = true }
             #if os(iOS)
             PhotosPicker(selection: $photo, matching: .images, preferredItemEncoding: .current) { Text("选择照片") }
             #endif
         } label: { Image(systemName: "plus").frame(width: 44, height: 44) }
         .accessibilityLabel("添加附件")
+        .sheet(isPresented: $selecting) {
+            NavigationStack {
+                PersonalFiles(store: store) { file in
+                    selecting = false
+                    guard let session = store.session else { return }
+                    Task {
+                        do {
+                            let data = try await store.api.data(session, file: file)
+                            guard session.id == store.session?.id else { return }
+                            attachment = Attachment(name: file.name, mime: UTType(filenameExtension: (file.name as NSString).pathExtension)?.preferredMIMEType ?? "application/octet-stream", data: data)
+                        } catch { failure = error.localizedDescription }
+                    }
+                }.detailBar("选入当前会话").toolbar { Button("取消") { selecting = false } }
+            }
+        }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
             Task {
                 do {

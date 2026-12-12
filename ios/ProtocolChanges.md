@@ -13,3 +13,9 @@ ATCore 只使用 Foundation。保留旧的公开方法、模型和项目工作�
 - Dashboard src/lib/direct-execution.ts、group-execution.ts 和 Codex Harness d8e658f 的 src/agentteams_codex/bridge.py 确认 com.agentteams.execution。私聊以 m.room.message 携带 com.agentteams.control，群聊以 com.agentteams.group_control 独立事件发送。执行与普通发送共用事务去重。只保留 Matrix 原始事件归并后的视图。使用 org.agentteams.run v1、org.agentteams.answer_preview 及 run_id，不解析模型未公开信息。
 - Matrix 媒体上传使用 /_matrix/media/v3/upload，下载先用 /_matrix/client/v1/media/download，404 时回退旧版。图片配文同一消息。Controller 读取及更新 /api/v1/assistant/context，携带归属与 revision。
 - Matrix 成员及房间头像新增可选 URL。Dashboard 89eda67 的 public/avatars 中 agentteams.png、animal 1–16、open-peeps 1–6 是默认图资源，按 src/lib/avatars.ts 的 FNV-1a 选择。实测 /dashboard/api/agentteams/avatars/agent/default 仅提供 Matrix 令牌返回 401，路由依赖 Dashboard 会话，未伪造身份头。缺少 Matrix 头像时用默认图，独立 Web 自定义头像尚无法同步。头像图像解码及缓存仅在 ATUI。
+
+## 第三阶段
+
+- 依据 Controller internal/server/http.go、human_files_handler.go，Dashboard task-detail-page.tsx、task-tracing.ts、human-files-api.ts。主任务 GET /api/v1/tasks/{id} 的 task.nodes[].dependsOn 实际引用 taskId 而非步骤 id。事件使用 /meta 的 history。/files 支持 team、artifactId、version，节点使用执行 ID。原始字节下载实测成功。
+- /api/v1/tasks/{id}/traces?team=agentteams-team 返回 503，提示 configure observability using the Controller API。任务信息与下载可用，暂缺成功 Trace 证据。
+- 个人区为 /api/v1/humans/{name}/files，目录 ?list=1，写入原始字节。Controller 未注册 /api/v1/teams/{team}/files，实测 404。Dashboard src/app/api/agentteams/teams/[name]/files/route.ts 依赖其服务端身份和对象存储。/dashboard/api/agentteams/teams/dev-team/files 使用 Matrix 凭据实测 401。未接入存储管理员凭据，团队文件待可用授权通道。个人文件目前复制为 Matrix 附件，未伪造团队文件键。

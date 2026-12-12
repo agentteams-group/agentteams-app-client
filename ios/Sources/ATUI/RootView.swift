@@ -91,7 +91,8 @@ public struct RootView: View {
             VStack(spacing: 0) {
                 Tabs(labels: ["任务看板", "产物", "我的文件"], selected: $store.workspace).padding(.horizontal, 16)
                 if store.workspace == 0 { TaskBoardView(store: store) }
-                else { Text("文件服务尚未接入").frame(maxHeight: .infinity) }
+                else if store.workspace == 1 { Artifacts(store: store) }
+                else { PersonalFiles(store: store) }
             }
         } else if index != 2 {
             ScrollView {
