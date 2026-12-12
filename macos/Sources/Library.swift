@@ -10,7 +10,7 @@ struct FileRow: View {
     var body: some View {
         Button(action:action) {
             HStack(spacing:11) {
-                Image(systemName:file.directory ? "folder" : "doc.text").frame(width:31,height:32)
+                Image(systemName:file.icon).frame(width:31,height:32)
                     .background(Color.canvas,in:RoundedRectangle(cornerRadius:7))
                 VStack(alignment:.leading,spacing:3) {
                     Text(file.name).lineLimit(1).truncationMode(.middle)
@@ -27,137 +27,206 @@ struct Library: View {
     @Bindable var store: Workspace
     let outputs: Bool
     var choose: ((WorkFile)->Void)? = nil
+    @State private var picker = FileLocation()
+
+    var body: some View {
+        FileBrowser(store:store,location:choose != nil ? $picker : outputs ? $store.work.outputs : $store.work.files,
+                    outputs:outputs,choose:choose)
+    }
+}
+
+private struct FileBrowser: View {
+    let store: Workspace
+    @Binding var location: FileLocation
+    let outputs: Bool
+    let choose: ((WorkFile)->Void)?
     @State private var files: [WorkFile] = []
-    @State private var loading = false
+    @State private var pages: [String:[WorkFile]] = [:]
+    @State private var loading = true
     @State private var failure: String?
-    @State private var search = ""
-    @State private var format = ""
-    @State private var layout = "列表"
-    @State private var byName = true
-    @State private var teamFilter = ""
-    var team: String { outputs ? teamFilter : store.work.team }
-    var prefix: String { outputs ? "" : store.work.directories[team] ?? "" }
-    var visible: [WorkFile] {
-        var rows = files.filter {
-            (search.isEmpty || $0.path.localizedCaseInsensitiveContains(search)) && (format.isEmpty || $0.type == format)
-        }
-        if !outputs && team.isEmpty && search.isEmpty && layout != "树形" {
-            var seen = Set<String>()
-            rows = rows.compactMap { item in
-                guard item.path.hasPrefix(prefix) else { return nil }
-                let tail = item.path.dropFirst(prefix.count)
-                guard let end = tail.firstIndex(of:"/") else { return item }
-                let dir = prefix + tail[...end]
-                return seen.insert(dir).inserted ? WorkFile(source:item.source,path:dir,size:0,directory:true) : nil
-            }
-        }
-        return rows.sorted {
-            if $0.directory != $1.directory { return $0.directory }
-            if !byName && $0.date != $1.date { return $0.date > $1.date }
-            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
-        }
+    var team: String { location.team }
+    var prefix: String { location.prefix }
+    var tree: Bool { location.layout == "树形" && !location.searching && !outputs }
+    var selectedTask: WorkItemRecord? { store.records.first { $0.id == location.task } }
+    var request: [String] {
+        let refresh = location.refresh
+        if outputs { return [refresh.uuidString,team] + store.records.map { $0.id + "/" + $0.status } }
+        if team.isEmpty { return [refresh.uuidString,store.profile?.name ?? ""] }
+        return [refresh.uuidString,team,prefix,location.searching ? "search" : "browse"] + (tree ? location.expanded.sorted() : [])
     }
 
     var body: some View {
-        VStack(alignment:.leading,spacing:13) {
+        VStack(alignment:.leading,spacing:12) {
             HStack {
-                Picker("范围",selection:outputs ? $teamFilter : $store.work.team) {
+                Picker("范围",selection:Binding(get:{ team },set:{ scope in
+                    location.switchTeam(scope)
+                    files = []; pages = [:]
+                })) {
                     Text(outputs ? "全部团队" : "个人文件").tag("")
                     ForEach(store.teams.map { $0.text("name") },id:\.self) { id in
                         Text(store.teams.first { $0.text("name") == id }?["teamName"]?.string ?? id).tag(id)
                     }
                 }.labelsHidden().frame(maxWidth:160)
-                TextField("搜索文件名或路径",text:$search).textFieldStyle(.roundedBorder)
-                Menu("显示") {
-                    Picker("排序",selection:$byName) { Text("名称").tag(true); Text("最近更新").tag(false) }
-                    if !outputs {
-                        Picker("布局",selection:$layout) { ForEach(["列表","网格","树形"],id:\.self) { Text($0) } }
-                    }
-                    Picker("文件类型",selection:$format) {
-                        Text("全部").tag("")
-                        ForEach(Set(files.map(\.type)).sorted().filter { !$0.isEmpty },id:\.self) { Text($0.uppercased()).tag($0) }
-                    }
+                TextField("搜索文件名或路径",text:$location.search).textFieldStyle(.roundedBorder)
+                if !outputs {
+                    Picker("视图",selection:$location.layout) {
+                        Label("列表",systemImage:"list.bullet").tag("列表")
+                        Label("目录树",systemImage:"list.bullet.indent").tag("树形")
+                        Label("网格",systemImage:"square.grid.2x2").tag("网格")
+                    }.labelsHidden().labelStyle(.iconOnly).pickerStyle(.segmented).frame(width:109)
+                }
+                Menu(location.byName ? "名称" : "最近更新") {
+                    Picker("排序",selection:$location.byName) { Text("名称").tag(true); Text("最近更新").tag(false) }
                 }.fixedSize()
             }
-            if !outputs {
+            HStack(spacing:10) {
                 ScrollView(.horizontal,showsIndicators:false) {
-                    HStack {
-                        Button(team.isEmpty ? "我的文件" : team) { go("") }
-                        let pieces = prefix.split(separator:"/")
-                        ForEach(pieces.indices,id:\.self) { i in
-                            Image(systemName:"chevron.right").font(.caption)
-                            Button(String(pieces[i])) { go(pieces[...i].joined(separator:"/") + "/") }
-                        }
+                    HStack(spacing:6) {
+                        if outputs { outputPath } else { workspacePath }
                     }.buttonStyle(.plain)
                 }
+                if loading { ProgressView().controlSize(.small) }
+                Picker("文件类型",selection:$location.category) {
+                    Text("全部类型").tag("")
+                    ForEach(["图片","文档","数据","代码","其他"],id:\.self) { Text($0) }
+                }.labelsHidden().fixedSize()
             }
             if let failure {
-                HStack { Text(failure).font(.caption).lineLimit(3); Button("重试") { Task { await load() } } }
+                HStack {
+                    Text(failure).font(.caption).lineLimit(3)
+                    Button("重试") { pages = [:]; location.refresh = UUID() }
+                }
             }
-            if loading { ProgressView().controlSize(.small) }
             Divider()
-            let list = visible
-            if !loading && list.isEmpty && failure == nil {
-                ContentUnavailableView(search.isEmpty ? "暂无文件" : "未找到文件",systemImage:"folder")
-            } else {
+            ScrollViewReader { proxy in
                 ScrollView {
-                    if outputs { results(list) }
-                    else if layout == "网格" {
-                        LazyVGrid(columns:[GridItem(.adaptive(minimum:190))],spacing:8) {
-                            ForEach(list) { row($0).padding(8).background(Color.canvas,in:RoundedRectangle(cornerRadius:8)) }
-                        }
-                    } else {
-                        LazyVStack(alignment:.leading,spacing:3) {
-                            ForEach(list) { file in
-                                if layout == "树形" || !search.isEmpty {
-                                    Text(file.path).font(.caption).foregroundStyle(.secondary)
-                                }
-                                row(file)
-                                Divider()
-                            }
-                        }
-                    }
+                    if outputs && location.task.isEmpty { buckets }
+                    else { fileRows }
+                }
+                .onChange(of:loading) { _,value in
+                    if !value,let id = location.selected { proxy.scrollTo(id,anchor:.center) }
                 }
             }
         }.padding(20).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
-        .task(id:team + "/" + prefix) { format = ""; await load() }
+        .onChange(of:location.refresh) { _,_ in pages = [:] }
+        .onChange(of:store.teams.map { $0.text("name") },initial:true) { _,allowed in
+            guard !team.isEmpty,!allowed.contains(team) else { return }
+            location.directories.removeValue(forKey:team)
+            location.switchTeam("")
+            files = []; pages = [:]
+        }
+        .task(id:request) { await load() }
     }
 
-    func results(_ list: [WorkFile]) -> some View {
-        let groups = Dictionary(grouping:list) { file in
-            if case .task(let task,_) = file.source { return task.id }
-            return ""
+    @ViewBuilder var outputPath: some View {
+        Button("全部产物") {
+            location.project = ""; location.task = ""; location.selected = nil
         }
-        return LazyVStack(alignment:.leading,spacing:12) {
-            ForEach(groups.keys.sorted(),id:\.self) { id in
-                if let task = store.records.first(where:{ $0.id == id }) {
-                    HStack {
-                        Button(task.project.isEmpty ? (task.team.isEmpty ? "独立任务" : task.team) : task.project) {
-                            store.work.project = task.group; store.work.page = .tasks
+        if !location.project.isEmpty {
+            let owner = store.records.first { $0.group == location.project }
+            Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
+            Button(owner?.projectName ?? location.project) { location.task = ""; location.selected = nil }
+        }
+        if let selectedTask {
+            Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
+            Button(selectedTask.title) { store.openTask(selectedTask) }
+                .help("打开任务详情")
+        }
+    }
+
+    @ViewBuilder var workspacePath: some View {
+        Button(team.isEmpty ? "我的文件" : team) { location.enter("") }
+        let pieces = prefix.split(separator:"/")
+        ForEach(pieces.indices,id:\.self) { i in
+            Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
+            Button(String(pieces[i])) { location.enter(pieces[...i].joined(separator:"/") + "/") }
+        }
+    }
+
+    @ViewBuilder var buckets: some View {
+        let items = location.buckets(files)
+        if items.isEmpty { empty }
+        LazyVStack(alignment:.leading,spacing:3) {
+            ForEach(items) { group in
+                Button {
+                    if location.project.isEmpty { location.project = group.id }
+                    else { location.task = group.id }
+                    location.selected = nil
+                } label: {
+                    HStack(spacing:11) {
+                        Image(systemName:location.project.isEmpty ? "folder" : "briefcase")
+                            .frame(width:31,height:32).background(Color.canvas,in:RoundedRectangle(cornerRadius:7))
+                        VStack(alignment:.leading,spacing:3) {
+                            Text(group.title).lineLimit(1)
+                            if !group.team.isEmpty { Text(group.team).font(.caption).foregroundStyle(.secondary) }
                         }
+                        Spacer()
+                        Text("\(group.count) 个文件").foregroundStyle(.secondary)
                         Image(systemName:"chevron.right").font(.caption)
-                        Button(task.title) { store.openTask(task) }
-                    }.buttonStyle(.plain).fontWeight(.medium)
-                    ForEach(groups[id] ?? []) { row($0) }
+                    }.padding(.vertical,6).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                Divider()
+            }
+        }
+    }
+
+    @ViewBuilder var fileRows: some View {
+        let items = outputs ? location.results(files).map { FileRowItem(file:$0,depth:0) } : location.rows(files)
+        if items.isEmpty { empty }
+        if location.layout == "网格" && !outputs {
+            LazyVGrid(columns:[GridItem(.adaptive(minimum:192))],spacing:8) {
+                ForEach(items) { entry in row(entry).padding(8).background(Color.canvas,in:RoundedRectangle(cornerRadius:9)) }
+            }
+        } else {
+            LazyVStack(alignment:.leading,spacing:3) {
+                ForEach(items) { entry in
+                    row(entry)
                     Divider()
                 }
             }
         }
     }
 
-    func row(_ file: WorkFile) -> some View {
-        FileRow(file:file) {
-            if file.directory { go(file.path) }
-            else if let choose { choose(file) }
-            else { store.preview = file }
+    @ViewBuilder var empty: some View {
+        if !loading && failure == nil {
+            ContentUnavailableView(location.searching ? "未找到匹配文件" : "暂无文件",systemImage:"folder")
         }
     }
-    func go(_ path: String) { store.work.directories[team] = path; search = "" }
+
+    func row(_ entry: FileRowItem) -> some View {
+        let file = entry.file
+        return VStack(alignment:.leading,spacing:1) {
+            if location.searching && file.path != file.name {
+                Text(file.path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            }
+            HStack(spacing:4) {
+                if tree {
+                    if file.directory {
+                        Button(location.expanded.contains(file.path) ? "折叠" : "展开",
+                               systemImage:location.expanded.contains(file.path) ? "chevron.down" : "chevron.right") {
+                            location.toggle(file.path)
+                        }.labelStyle(.iconOnly).buttonStyle(.plain).frame(width:18)
+                    } else { Color.clear.frame(width:18,height:1) }
+                }
+                FileRow(file:file) {
+                    if file.directory { location.enter(file.path) }
+                    else if let choose { choose(file) }
+                    else { location.selected = file.id; store.preview = file }
+                }
+            }.padding(.leading,CGFloat(entry.depth)*18)
+        }.padding(.horizontal,6)
+            .background(location.selected == file.id ? Color.chosen : .clear,in:RoundedRectangle(cornerRadius:8))
+            .id(file.id)
+    }
 
     func load() async {
         guard let login = store.signed else { return }
-        loading = true; files = []; failure = nil
+        loading = true; failure = nil
         defer { if !Task.isCancelled { loading = false } }
+        #if SNAPSHOT
+        files = store.sampleFiles
+        #else
+        let key = request
         do {
             var loaded: [WorkFile] = []
             if outputs {
@@ -172,10 +241,33 @@ struct Library: View {
                 guard let owner = store.profile?.name else { throw APIError.invalidResponse }
                 loaded = try await store.api.personalFiles(login.account,owner:owner)
             } else {
-                loaded = try await Dashboard.folder(login,team:team,prefix:prefix)
+                if location.searching { try await Task.sleep(for:.milliseconds(300)) }
+                var folders = [prefix]
+                var seen = Set<String>()
+                while let folder = folders.popLast() {
+                    try Task.checkCancellation()
+                    guard request == key,seen.insert(folder).inserted else { continue }
+                    let children: [WorkFile]
+                    if let cached = pages[folder] { children = cached }
+                    else {
+                        children = try await Dashboard.folder(login,team:team,prefix:folder)
+                        guard !Task.isCancelled,request == key,login.account.id == store.session?.id else { return }
+                        pages[folder] = children
+                    }
+                    loaded += children
+                    for child in children where child.directory && (location.searching || (tree && location.expanded.contains(child.path))) {
+                        folders.append(child.path)
+                    }
+                }
             }
-            if !Task.isCancelled && login.account.id == store.session?.id { files = loaded }
-        } catch { if !Task.isCancelled { failure = error.localizedDescription } }
+            if !Task.isCancelled && request == key && login.account.id == store.session?.id { files = loaded }
+        } catch {
+            if !Task.isCancelled {
+                failure = error.localizedDescription
+                if case APIError.http(403,_) = error { files = []; pages = [:] }
+            }
+        }
+        #endif
     }
 }
 
@@ -190,6 +282,9 @@ struct FilePreview: View {
     @State private var saving = false
     @State private var destination = ""
     @State private var saved: String?
+    @State private var copy: WorkFile?
+    @State private var copyID = String(UUID().uuidString.prefix(8))
+    @State private var retryPreview = false
     @State private var local: URL?
     @State private var loading = true
     var body: some View {
@@ -197,22 +292,30 @@ struct FilePreview: View {
             HStack {
                 VStack(alignment:.leading) {
                     Text(file.name).fontWeight(.medium).lineLimit(1)
-                    Text(file.detail).font(.caption).foregroundStyle(.secondary)
+                    Text(file.detail + " · " + file.origin).font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle).help(file.origin)
                 }
                 Spacer()
-                Button("下载原文件") { Task { await download() } }.disabled(loading)
-                Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("下载原文件") { Task { await download() } }.disabled(loading || saving)
+                Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)
             }
             Divider()
             if let data { content(data) }
             else if !loading { ContentUnavailableView("无法预览",systemImage:"doc.questionmark") }
-            if loading || saving { ProgressView().controlSize(.small) }
+            if loading || saving {
+                ProgressView(saving ? "正在保存到 " + (destination.isEmpty ? "个人文件" : destination) : "正在读取文件…").controlSize(.small)
+            }
             if let failure {
                 Text(failure).foregroundStyle(.orange).lineLimit(3)
-                Button("重试") { Task { await load() } }
+                if retryPreview { Button("重试预览") { Task { await load() } }.disabled(loading) }
             }
             Spacer(minLength:0)
-            if let saved { Text(saved).foregroundStyle(.secondary) }
+            if let saved {
+                HStack {
+                    Text(saved).foregroundStyle(.secondary).lineLimit(2)
+                    if let copy { Button("在我的文件中查看") { store.showCopy(copy) } }
+                }
+            }
             if let data {
                 HStack {
                     Picker("保存到",selection:$destination) {
@@ -222,10 +325,11 @@ struct FilePreview: View {
                         }
                     }.frame(maxWidth:240).disabled(saving)
                     Spacer()
-                    Button("保存副本") { Task { await save(data) } }.buttonStyle(Primary()).disabled(saving)
+                    Button("保存副本") { Task { await save(data) } }.buttonStyle(Primary()).disabled(saving || loading)
                 }
             }
         }.padding(20).frame(minWidth:570,idealWidth:760,minHeight:460,idealHeight:620)
+        .interactiveDismissDisabled(saving)
         .task { await load() }
         .onDisappear { if let local { try? FileManager.default.removeItem(at:local.deletingLastPathComponent()) } }
     }
@@ -257,17 +361,17 @@ struct FilePreview: View {
 
     func load() async {
         guard let login = store.signed else { return }
-        failure = nil; loading = true
+        failure = nil; loading = true; retryPreview = false
         defer { loading = false }
         #if SNAPSHOT
         data = Data("# 知识库验收报告\n\n检查范围包含 5 个项目。目录与链接已通过抽查，权限与发布策略等待确认。\n\n**下一步**\n\n1. 核对发布人权限\n2. 确认首批开放范围".utf8)
         return
         #else
-        guard file.size <= 32 * 1024 * 1024 else { failure = "文件超过 32 MB 预览上限，可直接下载。"; return }
+        guard !file.tooLargeToPreview else { failure = "文件超过 32 MB 预览上限，可直接下载。"; return }
         do {
-            let bytes = try await file.read(login)
+            let bytes = try await file.read(login,limit:WorkFile.previewLimit)
             try Task.checkCancellation()
-            guard bytes.count <= 32 * 1024 * 1024 else { failure = "文件超过预览上限，可直接下载。"; return }
+            guard login.account.id == store.session?.id else { return }
             if ["pptx","ppt","docx","xlsx"].contains(file.type) {
                 let folder = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
                 try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
@@ -276,29 +380,43 @@ struct FilePreview: View {
                 try bytes.write(to:url)
             }
             data = bytes
-        } catch { failure = error.localizedDescription }
+        } catch APIError.http(403,_) { failure = "当前账号无权读取这个文件。" }
+        catch APIError.http(404,_) { failure = "文件已移除或当前版本不可用。"; retryPreview = true }
+        catch CocoaError.fileReadTooLarge { failure = "文件超过 32 MB 预览上限，可直接下载。" }
+        catch { failure = error.localizedDescription; retryPreview = true }
         #endif
     }
     func download() async {
         guard let login = store.signed else { return }
+        loading = true
+        defer { loading = false }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = file.name
         guard await panel.begin() == .OK,let url = panel.url else { return }
-        loading = true
-        defer { loading = false }
         do {
-            let bytes: Data
-            if let data { bytes = data } else { bytes = try await file.read(login) }
-            try bytes.write(to:url,options:.atomic)
+            guard login.account.id == store.session?.id else { return }
+            if let data { try data.write(to:url,options:.atomic) }
+            else {
+                let temp = try await Dashboard.download(file.request(login))
+                let manager = FileManager.default
+                defer { try? manager.removeItem(at:temp) }
+                guard login.account.id == store.session?.id else { return }
+                if manager.fileExists(atPath:url.path) { _ = try manager.replaceItemAt(url,withItemAt:temp) }
+                else { try manager.moveItem(at:temp,to:url) }
+            }
+            failure = nil; copy = nil
             saved = "已下载到 " + url.lastPathComponent
         } catch { failure = error.localizedDescription }
     }
     func save(_ bytes: Data) async {
         guard let login = store.signed,let owner = store.profile?.name else { return }
-        saving = true; failure = nil
+        guard !saving,destination.isEmpty || (store.profile?.isControllerAdmin == true &&
+            store.teams.contains { $0.text("name") == destination }) else { return }
+        saving = true; failure = nil; saved = nil; copy = nil
         defer { saving = false }
-        let name = String(UUID().uuidString.prefix(8)) + "-" + file.name
         do {
+            let target = try file.copyTarget(owner:owner,team:destination,prefix:copyID)
+            let name = target.name
             if destination.isEmpty {
                 let url = login.account.controller.url(["api","v1","humans",owner,"files",name])
                 _ = try await Dashboard.fetch(url,token:login.account.accessToken,method:"PUT",body:bytes,type:"application/octet-stream")
@@ -308,8 +426,13 @@ struct FilePreview: View {
                 var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(safe)\"\r\nContent-Type: application/octet-stream\r\n\r\n".utf8)
                 body.append(bytes)
                 body.append(Data("\r\n--\(boundary)--\r\n".utf8))
-                _ = try await Dashboard.teamFiles(login,team:destination,action:"upload",query:[:],data:body,type:"multipart/form-data; boundary=" + boundary)
+                let response = try await Dashboard.teamFiles(login,team:destination,action:"upload",query:[:],data:body,type:"multipart/form-data; boundary=" + boundary)
+                let result = try JSONDecoder().decode(Object.self,from:response)
+                guard result["success"] == .bool(true),result.text("key") == "teams/\(destination)/" + name else { throw APIError.invalidResponse }
             }
+            guard login.account.id == store.session?.id else { return }
+            copy = target
+            copyID = String(UUID().uuidString.prefix(8))
             saved = "已保存至 " + (destination.isEmpty ? "个人文件" : destination) + " / " + name
         } catch { failure = error.localizedDescription }
     }

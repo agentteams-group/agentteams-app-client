@@ -24,7 +24,7 @@ import ATCore
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:1160,height:780),styleMask:[.borderless],backing:.buffered,defer:false)
         window.contentView = view
         window.orderBack(nil)
-        for file in ["chat.png","chat-dark.png","decisions.png","chat-compact.png","board.png","graph.png","file.png"] {
+        for file in ["chat.png","chat-dark.png","decisions.png","chat-compact.png","board.png","graph.png","output.png","tree.png","file.png"] {
             let dark = file == "chat-dark.png"
             if file == "chat-compact.png" {
                 let reminder = #"""
@@ -63,6 +63,24 @@ import ATCore
                 store.openTask(store.records[0])
             }
             if file == "graph.png" { store.work.tab = "拓扑" }
+            if file == "output.png" {
+                let task = store.records[0]
+                store.sampleFiles = ["验收报告.pdf","检查结果.json","知识库目录.md","首批发布范围.xlsx"].enumerated().map { i,name in
+                    WorkFile(source:.task(task,[:]),path:name,size:[1728190,5874,6745,58129][i])
+                }
+                store.work.outputs.project = task.group
+                store.work.outputs.task = task.id
+                store.work.page = .outputs
+            }
+            if file == "tree.png" {
+                store.sampleFiles = ["客户支持/知识库验收报告.pdf","客户支持/发布检查/检查结果.json","客户支持/发布检查/首批发布范围.xlsx",
+                                     "客户支持/知识库目录.md","会议记录/支持组会议.md","工作简报.md"].enumerated().map { i,path in
+                    WorkFile(source:.personal("林晓"),path:path,size:[1728190,5874,58129,6745,2593,936][i])
+                }
+                store.work.files.layout = "树形"
+                store.work.files.expanded = ["客户支持/","客户支持/发布检查/"]
+                store.work.page = .files
+            }
             window.appearance = NSAppearance(named:dark ? .darkAqua : .aqua)
             try await Task.sleep(for:.milliseconds(450))
             view.layoutSubtreeIfNeeded()

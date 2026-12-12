@@ -38,6 +38,16 @@ enum Dashboard {
         return (data,http)
     }
 
+    static func download(_ request: URLRequest) async throws -> URL {
+        let (url,response) = try await transport.download(for:request)
+        guard let http = response as? HTTPURLResponse,(200..<300).contains(http.statusCode) else {
+            try? FileManager.default.removeItem(at:url)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            throw APIError.http(code,HTTPURLResponse.localizedString(forStatusCode:code))
+        }
+        return url
+    }
+
     static func login(_ server: ServerAddress,user: String,password: String) async throws -> LoginSession {
         let url = server.url(["dashboard","api","auth","login",""])
         let body = try JSONEncoder().encode(["username":user,"password":password])

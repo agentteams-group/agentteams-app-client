@@ -13,8 +13,8 @@ struct WorkSelection {
     var descending = false
     var archive = false
     var tab = "概要"
-    var team = ""
-    var directories: [String:String] = [:]
+    var files = FileLocation()
+    var outputs = FileLocation()
     var graphNode: String?
     var graphTab = "节点概要"
     var graphZoom: Double?

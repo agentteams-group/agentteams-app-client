@@ -131,4 +131,11 @@ private final class StubMatrix: URLProtocol {
     location.restore(store)
     precondition(store.selected == nil && store.drafts.isEmpty)
     print("PASS · expired session isolates identity, deployment and removed rooms")
+    store.profile = try JSONDecoder().decode(Profile.self,from:Data(#"{"name":"me","permissionLevel":1}"#.utf8))
+    store.teams = [["name":.string("blue")]]
+    store.showCopy(WorkFile(source:.team("blue"),path:"report.md",size:2))
+    precondition(store.section == .work && store.work.page == .files && store.work.files.selected == "team/blue/report.md")
+    store.showCopy(WorkFile(source:.team("unavailable"),path:"report.md",size:2))
+    precondition(store.work.files.team == "blue")
+    print("PASS · navigate to saved file, reject inaccessible team")
 }

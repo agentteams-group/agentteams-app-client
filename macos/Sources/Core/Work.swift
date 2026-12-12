@@ -63,23 +63,45 @@ struct WorkFile: Identifiable {
     var name: String { String(path.split(separator:"/").last ?? "") }
     var id: String {
         switch source {
-        case .task(let t,let o): return t.id + "/" + o.text("artifactId") + "/" + path
+        case .task(let t,let o): return t.id + "/" + o.text("artifactId") + "/" + o.text("version") + "/" + path
         case .personal(let owner): return "personal/" + owner + "/" + path
         case .team(let team): return "team/" + team + "/" + path
         case .media(let url): return url
         }
     }
     var type: String { (name as NSString).pathExtension.lowercased() }
-    var detail: String { "\(type.uppercased()) · \(ByteCountFormatter.string(fromByteCount:Int64(size),countStyle:.file))" }
+    var detail: String {
+        let label = type.isEmpty ? "文件" : type.uppercased()
+        return size > 0 ? label + " · " + ByteCountFormatter.string(fromByteCount:Int64(size),countStyle:.file) : label
+    }
     static func safePath(_ path: String) -> [String]? {
         let parts = path.split(separator:"/",omittingEmptySubsequences:false).map(String.init)
         guard !parts.contains(where:{ ["",".",".."].contains($0) || $0.contains("\\") || $0.contains("\0") }) else { return nil }
         return parts
     }
 
-    func read(_ login: LoginSession) async throws -> Data {
+    var origin: String {
+        switch source {
+        case .task(let item,_): return [item.team,item.title,path].filter { !$0.isEmpty }.joined(separator:" / ")
+        case .personal: return "个人文件 / " + path
+        case .team(let team): return team + " / " + path
+        case .media: return "会话附件"
+        }
+    }
+    static let previewLimit = 32 * 1024 * 1024
+    var tooLargeToPreview: Bool { size > Self.previewLimit }
+
+    func copyTarget(owner:String,team:String,prefix:String) throws -> WorkFile {
+        let safe = name.replacingOccurrences(of:"[<>:\"/\\\\|?*\\r\\n]",with:"_",options:.regularExpression)
+        guard !safe.isEmpty,!owner.isEmpty else { throw APIError.invalidResponse }
+        return WorkFile(source:team.isEmpty ? .personal(owner) : .team(team),path:prefix + "-" + safe,size:size)
+    }
+
+    func request(_ login: LoginSession) throws -> URLRequest {
         let s = login.account
         let url: URL
+        var cookie: String?
+        guard !directory else { throw APIError.invalidResponse }
         switch source {
         case .task(let task,let entry):
             var query = task.query
@@ -94,13 +116,28 @@ struct WorkFile: Identifiable {
             guard let parts = Self.safePath(path) else { throw APIError.invalidResponse }
             url = s.controller.url(["api","v1","humans",owner,"files"] + parts)
         case .team(let team):
-            let data = try await Dashboard.teamFiles(login,team:team,action:"download",query:["key":"teams/\(team)/" + path])
-            return data
+            guard Self.safePath(path) != nil,Self.safePath(team)?.count == 1 else { throw APIError.invalidResponse }
+            url = s.controller.url(["dashboard","api","agentteams","teams",team,"files","download",""],
+                                   query:["key":"teams/\(team)/" + path])
+            cookie = login.cookie
         case .media(let raw):
             guard let parts = Portrait.media(raw) else { throw APIError.invalidResponse }
             url = s.matrix.url(["_matrix","client","v1","media","download"] + parts)
         }
-        return try await Dashboard.fetch(url,token:s.accessToken).0
+        var request = URLRequest(url:url)
+        if let cookie { request.setValue(cookie,forHTTPHeaderField:"Cookie") }
+        else { request.setValue("Bearer " + s.accessToken,forHTTPHeaderField:"Authorization") }
+        return request
+    }
+
+    func read(_ login: LoginSession,limit: Int? = nil) async throws -> Data {
+        let location = try await Dashboard.download(request(login))
+        defer { try? FileManager.default.removeItem(at:location) }
+        try Task.checkCancellation()
+        if let limit,let size = try location.resourceValues(forKeys:[.fileSizeKey]).fileSize,size > limit {
+            throw CocoaError(.fileReadTooLarge)
+        }
+        return try Data(contentsOf:location,options:.mappedIfSafe)
     }
 }
 
@@ -110,7 +147,8 @@ extension APIClient {
         let doc = try await controllerJSON(session,task.path + ["files"],query:task.query)
         guard doc.text("taskId") == task.key else { throw APIError.invalidResponse }
         return doc.rows("files").map {
-            WorkFile(source:.task(task,$0),path:$0.text("name"),size:$0["size"]?.bytes ?? 0,date:$0.text("updatedAt"))
+            WorkFile(source:.task(task,$0),path:$0.text("name"),size:$0["size"]?.bytes ?? 0,
+                     date:$0["updatedAt"]?.string ?? task.raw.text("created_at"))
         }
     }
 
@@ -141,6 +179,9 @@ extension Dashboard {
     }
 
     static func folder(_ login: LoginSession,team: String,prefix: String) async throws -> [WorkFile] {
+        guard prefix.isEmpty || (prefix.hasSuffix("/") && WorkFile.safePath(String(prefix.dropLast())) != nil) else {
+            throw APIError.invalidResponse
+        }
         let data = try await teamFiles(login,team:team,query:["prefix":prefix])
         let doc = try JSONDecoder().decode(Object.self,from:data)
         let root = "teams/\(team)/"
@@ -148,8 +189,10 @@ extension Dashboard {
         return doc.rows("objects").compactMap { entry in
             guard entry.text("key").hasPrefix(root + prefix) else { return nil }
             let path = String(entry.text("key").dropFirst(root.count))
-            return WorkFile(source:.team(team),path:path,size:entry["size"]?.bytes ?? 0,date:entry.text("lastModified"),
-                            directory:entry["isPrefix"] == .bool(true))
+            let directory = entry["isPrefix"] == .bool(true)
+            guard path != prefix,directory == path.hasSuffix("/"),
+                  WorkFile.safePath(directory ? String(path.dropLast()) : path) != nil else { return nil }
+            return WorkFile(source:.team(team),path:path,size:entry["size"]?.bytes ?? 0,date:entry.text("lastModified"),directory:directory)
         }
     }
 }

@@ -80,9 +80,9 @@ struct QueuedDraft: Identifiable {
             if work.page == .tasks,let task = store.records.first(where:{ $0.id == work.task }) {
                 store.work = work
                 store.work.archive = archived.contains(task.room)
-            } else if work.page == .files,work.team.isEmpty || store.teams.contains(where:{ $0.text("name") == work.team }) {
-                store.work.team = work.team
-                store.work.directories[work.team] = work.directories[work.team]
+            } else if work.page == .files,work.files.team.isEmpty || store.teams.contains(where:{ $0.text("name") == work.files.team }) {
+                store.work.files.switchTeam(work.files.team)
+                store.work.files.enter(work.files.prefix)
             }
         }
     }
@@ -112,6 +112,9 @@ struct QueuedDraft: Identifiable {
     var tasks: [Object] = []
     var archived: [Object] = []
     var work = WorkSelection()
+    #if SNAPSHOT
+    var sampleFiles: [WorkFile] = []
+    #endif
     var preview: WorkFile?
     var records: [WorkItemRecord] { tasks.map(WorkItemRecord.init) }
     private var history: [(section:SectionID,room:String?,search:String,work:WorkSelection)] = []
@@ -154,6 +157,22 @@ struct QueuedDraft: Identifiable {
         if !work.project.isEmpty && work.project != item.group { work.project = item.group }
         work.archive = archived.contains { $0.text("room_id") == item.room }
         work.select(item)
+        section = .work
+    }
+    func showCopy(_ file: WorkFile) {
+        let scope: String
+        switch file.source {
+        case .team(let team) where teams.contains(where:{ $0.text("name") == team }): scope = team
+        case .personal(let owner) where profile?.name == owner: scope = ""
+        default: error = "已保存的文件区目前不可访问。"; return
+        }
+        remember()
+        preview = nil
+        work.files.switchTeam(scope)
+        work.files.enter("")
+        work.files.selected = file.id
+        work.files.refresh = UUID()
+        work.page = .files
         section = .work
     }
     var section = SectionID.assistant

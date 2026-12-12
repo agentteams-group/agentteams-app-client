@@ -64,3 +64,69 @@ func checkProjects() throws {
     precondition(WorkItemRecord.duration(start:"invalid",end:"invalid") == nil)
     print("PASS · dependency ranks and edges, cyclic and missing inputs, project selection and duration")
 }
+
+func checkFiles() throws {
+    let personal = WorkFile.Source.personal("me")
+    let docs = [
+        WorkFile(source:personal,path:"目录/设计/示例.json",size:50,date:"2026-11-21T13:13:00Z"),
+        WorkFile(source:personal,path:"目录/说明.md",size:100,date:"2026-11-21T13:11:00Z"),
+        WorkFile(source:personal,path:"目录2/图片.png",size:30),
+        WorkFile(source:personal,path:"入口.swift",size:20),
+        WorkFile(source:personal,path:"目录/设计/示例.json",size:50)
+    ]
+    var location = FileLocation()
+    precondition(location.rows(docs).filter(\.file.directory).count == 2)
+    location.layout = "树形"
+    location.toggle("目录/")
+    let opened = location.rows(docs)
+    precondition(opened.count == 5 && opened.filter { $0.depth == 1 }.count == 2)
+    location.toggle("目录/设计/")
+    precondition(location.rows(docs).filter { $0.depth == 2 }.count == 1)
+    location.toggle("目录/")
+    precondition(location.rows(docs).allSatisfy { $0.depth == 0 })
+    location.search = "设计/示例"
+    precondition(location.rows(docs).map(\.file.name) == ["示例.json"])
+    location.enter("目录/")
+    location.category = "文档"
+    precondition(location.rows(docs).map(\.file.name) == ["说明.md"])
+    location.switchTeam("blue")
+    precondition(location.prefix.isEmpty && location.category.isEmpty && location.search.isEmpty)
+    location.enter("shared/")
+    location.switchTeam("")
+    precondition(location.prefix == "目录/")
+    location.switchTeam("blue")
+    precondition(location.prefix == "shared/")
+    let team = WorkFile.Source.team("blue")
+    let items = [WorkFile(source:team,path:"shared/a/",size:0,directory:true),WorkFile(source:team,path:"shared/b.md",size:1)]
+    precondition(location.rows(items).count == 2)
+    precondition(location.rows(items + docs).count == 2)
+    let alpha = WorkItemRecord(["task_id":.string("task"),"team_id":.string("alpha"),"project_id":.string("p")])
+    let beta = WorkItemRecord(["task_id":.string("task"),"team_id":.string("beta"),"project_id":.string("p")])
+    let outputs = [alpha,beta].map { WorkFile(source:.task($0,[:]),path:"results/r.md",size:13) }
+    var library = FileLocation()
+    precondition(library.buckets(outputs).count == 2)
+    library.project = alpha.group
+    precondition(library.buckets(outputs).map(\.id) == [alpha.id])
+    library.task = alpha.id
+    precondition(library.results(outputs).map(\.id) == [outputs.first!.id])
+    library.category = "代码"
+    precondition(library.results(outputs).isEmpty)
+    library.switchTeam("beta")
+    precondition(library.project.isEmpty && library.task.isEmpty && library.results(outputs).count == 1)
+    print("PASS · nested and collapsed directories, scoped search, file categories, project and team isolation")
+    let server = try ServerAddress("https://example.invalid/at")
+    let account = AccountSession(matrix:server,controller:server,accessToken:"token",userID:"@me:s")
+    let login = LoginSession(account:account,cookie:"session=test")
+    let teamRequest = try items[1].request(login)
+    precondition(teamRequest.url?.path.hasSuffix("/dashboard/api/agentteams/teams/blue/files/download") == true)
+    precondition(teamRequest.value(forHTTPHeaderField:"Cookie") == login.cookie && teamRequest.value(forHTTPHeaderField:"Authorization") == nil)
+    let directRequest = try docs[0].request(login)
+    precondition(directRequest.value(forHTTPHeaderField:"Authorization") == "Bearer token" && directRequest.value(forHTTPHeaderField:"Cookie") == nil)
+    precondition((try? WorkFile(source:team,path:"../other",size:10).request(login)) == nil)
+    precondition((try? WorkFile(source:.personal("other"),path:"../other",size:10).request(login)) == nil)
+    let copy = try docs[0].copyTarget(owner:"me",team:"blue",prefix:"abc123")
+    precondition(copy.name == "abc123-示例.json" && copy.id == "team/blue/abc123-示例.json")
+    precondition(WorkFile(source:personal,path:"a/b.pdf",size:10).origin.contains("a/b.pdf"))
+    precondition(WorkFile(source:personal,path:"big",size:40_000_000).tooLargeToPreview)
+    print("PASS · scoped file requests, session separation, copy names and preview limits")
+}

@@ -83,6 +83,7 @@ import ATCore
         try checkFeed()
         try checkReads()
         try checkProjects()
+        try checkFiles()
         let task = WorkItemRecord(["task_id":.string("a"),"team_id":.string("x"),"status":.string("submitted")])
         let other = WorkItemRecord(["task_id":.string("a"),"team_id":.string("y")])
         precondition(task.stage == "待验收" && task.id != other.id && !task.related(other))
@@ -209,6 +210,10 @@ import ATCore
                 if let file = try await api.outputs(s,task:task).first, file.size < 4_000_000 {
                     let data = try await file.read(login)
                     precondition(data.count == file.size)
+                    let location = try await Dashboard.download(file.request(login))
+                    defer { try? FileManager.default.removeItem(at:location) }
+                    let downloaded = try Data(contentsOf:location)
+                    guard downloaded == data else { throw APIError.invalidResponse }
                     print("PASS · versioned task file download: \(data.count) bytes")
                     break
                 }
