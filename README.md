@@ -4,7 +4,7 @@ AgentTeams 的多平台客户端。连接已有的 AT 服务，使用现有账�
 
 仓库已有 iOS 和 Android 原生客户端，App 显示名称为 **AgentTeams Mobile**。两个平台分别构建，共用接入约定。鸿蒙尚未实现，后续可在 `harmony/` 中维护 ArkTS 工程。
 
-Mac App 的规划见 [macOS 首版功能清单](docs/macos-feature-scope.md)。
+Android、iOS 和 macOS 的共同实现目标和验收标准见 [App Client 功能清单](docs/app-client-feature-scope.md)。
 
 ```text
 android/
@@ -21,7 +21,7 @@ docs/                         共用接入说明
 scripts/check.sh              本地校验
 ```
 
-## 首期功能
+## 现有 iOS 和 Android 功能
 
 - 登录：Matrix 用户名、密码；使用同一用户 token 访问 Controller。登录状态由 iOS 系统钥匙串或 Android Keystore 加密保护，密码不落盘。
 - 我的助手：查看有权限访问的 Manager 和 Worker，复用已有会话或创建私聊。
@@ -89,7 +89,7 @@ bash scripts/check-android.sh
 
 两个平台都需要使用真实 AT 账号完成模拟器和真机联调。编译和契约测试不等于真机业务流程已经验收。完整验收清单见 [接入说明](docs/integration.md)。
 
-## 使用边界
+## 现有 iOS 和 Android 使用边界
 
 - 首期账号入口是 Matrix 密码登录。企业 SSO、账号注册和密码找回尚未接入。
 - 房间消息只在前台同步；没有系统推送和后台常驻，也没有离线消息数据库。
