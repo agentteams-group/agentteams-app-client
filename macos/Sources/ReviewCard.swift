@@ -51,7 +51,6 @@ extension Workspace {
         draft.text += (draft.text.isEmpty ? "" : "\n\n") + lines.joined(separator:"\n")
         draft.transaction = UUID().uuidString
         drafts[id] = draft
-        failed[id] = nil
     }
 }
 

@@ -193,12 +193,26 @@ private final class StubMatrix: URLProtocol {
     store.drafts[id] = Draft(text:"测试重试")
     let transaction = store.drafts[id]!.transaction
     await store.send(id)
-    precondition(store.failed[id] == transaction && store.drafts[id]?.text == "测试重试")
+    precondition(store.drafts[id]?.attempt != nil && store.drafts[id]?.transaction == transaction && store.drafts[id]?.text == "测试重试")
+    let run = Execution(id:"run",agent:"@bot:s",group:false,capabilities:["stop","steer"])
+    precondition(store.drafts[id]?.changesTarget(run) == true)
+    await store.send(id,run:run)
+    precondition(StubMatrix.requests.count == 1 && store.error?.contains("运行已变化") == true)
     await store.send(id)
     precondition(StubMatrix.requests.count == 2 && StubMatrix.requests[0] == StubMatrix.requests[1])
-    precondition(store.drafts[id]?.text == "" && store.failed[id] == nil)
+    precondition(store.drafts[id]?.text == "" && store.drafts[id]?.attempt == nil)
 
-    let run = Execution(id:"run",agent:"@bot:s",group:false,capabilities:["stop","steer"])
+    let next = Execution(id:"new-run",agent:run.agent,group:false,capabilities:run.capabilities)
+    store.drafts[id] = Draft(text:"补充到原运行",attempt:.supplement(run))
+    let pending = store.drafts[id]!
+    precondition(!pending.changesTarget(run) && pending.changesTarget(next) && pending.changesTarget(nil))
+    await store.send(id)
+    await store.send(id,run:next)
+    store.enqueue(id,run:next)
+    precondition(StubMatrix.requests.count == 2 && store.queues[id] == nil && store.drafts[id]?.transaction == pending.transaction)
+    store.drafts[id]?.transaction = UUID().uuidString
+    precondition(store.drafts[id]?.attempt == nil && store.drafts[id]?.text == pending.text)
+    print("PASS · retry cannot silently switch between a message, a supplement, another run or queue")
     store.drafts["!other:s"] = Draft(text:"其他会话")
     for text in ["first","second"] {
         store.drafts[id] = Draft(text:text,transaction:text)

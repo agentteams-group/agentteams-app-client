@@ -497,7 +497,7 @@ import ATCore
                 let attachment = try Attachment.image(samplePhoto)
                 store.drafts[id] = Draft(file:attachment,text:"自测配图")
                 await store.send(id)
-                guard store.drafts[id]?.file == nil,store.failed[id] == nil else { throw APIError.invalidResponse }
+                guard store.drafts[id]?.file == nil,store.drafts[id]?.attempt == nil else { throw APIError.invalidResponse }
                 let batch = try await api.macSync(s,since:nil)
                 var history = MatrixState()
                 history.apply(batch.sync)

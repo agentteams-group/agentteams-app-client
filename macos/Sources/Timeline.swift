@@ -455,11 +455,12 @@ struct Composer: View {
         if draft.edit != nil { return nil }
         return runs.first { !$0.group || $0.agent == draft.target }
     }
-    var canSend: Bool { !busy && !voice.session.holdsSend && (draft.file != nil || !draft.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty) }
+    var destination: Execution? { run?.steer == true ? run : nil }
+    var canSend: Bool { !busy && !draft.changesTarget(destination) && !voice.session.holdsSend && (draft.file != nil || !draft.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty) }
     func submit() {
         guard canSend else { return }
-        let current = run
-        Task { await store.send(room.id,run:current?.steer == true ? current : nil) }
+        let current = destination
+        Task { await store.send(room.id,run:current) }
     }
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
@@ -497,13 +498,24 @@ struct Composer: View {
                     Label(file.name,systemImage:file.type.hasPrefix("image/") ? "photo" : "paperclip")
                         .lineLimit(1).truncationMode(.middle)
                     Text(file.detail).foregroundStyle(.secondary).fixedSize()
-                    if !busy && store.failed[room.id] == draft.transaction {
+                    if !busy && draft.attempt != nil {
                         Text(file.uri == nil ? "上传失败" : "已上传，发送失败").foregroundStyle(.orange).fixedSize()
                     }
                     if !busy { Button("移除") { attach(nil) } }
                 }.font(.caption)
             }
             if busy && store.uploads[room.id] == nil { ProgressView(reading ? "读取附件…" : "发送中…").controlSize(.small) }
+            if !busy,draft.attempt != nil {
+                HStack {
+                    Text(draft.changesTarget(destination) ? "运行已变化，无法按原目标重试。" : "上次发送未确认。")
+                        .foregroundStyle(Color.pendingTool)
+                    Spacer()
+                    Button("改为新草稿") {
+                        store.drafts[room.id]?.transaction = UUID().uuidString
+                        focusDraft()
+                    }.controlSize(.small)
+                }.font(.caption)
+            }
             if let pending = store.stopping[room.id] {
                 Text(pending.map { room.members[$0.run.agent] ?? $0.run.agent }.joined(separator:"、") + " · 停止中…").font(.caption)
             }
@@ -514,6 +526,7 @@ struct Composer: View {
                     Button("取消") {
                         if draft.edit != nil { store.drafts[room.id]?.text = "" }
                         store.drafts[room.id]?.edit = nil; store.drafts[room.id]?.quote = nil
+                        store.drafts[room.id]?.transaction = UUID().uuidString
                     }
                 }.font(.caption)
             }
@@ -523,7 +536,7 @@ struct Composer: View {
                         .font(.caption).foregroundStyle(.green)
                     Spacer()
                     if let run {
-                        Button("排队") { store.enqueue(room.id,run:run); queueOpen = true }.disabled(!canSend)
+                        Button("排队") { store.enqueue(room.id,run:run); queueOpen = true }.disabled(!canSend || draft.attempt != nil)
                     }
                     if let run,run.stop {
                         Button("停止",systemImage:"stop") { Task { await store.send(room.id,run:run,stop:true) } }
@@ -563,7 +576,7 @@ struct Composer: View {
                     }
                 Button { Task { await voice.start() } } label: { Image(systemName:"mic") }
                     .buttonStyle(.plain).help("语音输入").accessibilityLabel("语音输入").disabled(voice.session.holdsSend || busy)
-                Button(store.failed[room.id] == draft.transaction ? "重试" : draft.edit != nil ? "更新" : run?.steer == true ? "发送补充" : "发送") { submit() }
+                Button(!busy && draft.attempt != nil ? "重试" : draft.edit != nil ? "更新" : run?.steer == true ? "发送补充" : "发送") { submit() }
                     .buttonStyle(Primary()).disabled(!canSend)
             }.padding(8).background(Color.canvas,in:RoundedRectangle(cornerRadius:12))
         }.padding(.horizontal,20).padding(.vertical,12)

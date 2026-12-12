@@ -30,13 +30,23 @@ extension Dictionary where Key == String,Value == JSONValue {
 }
 
 struct Draft {
+    enum Attempt { case message, supplement(Execution) }
     var file: Attachment?
     var text = ""
     var target = ""
     var quote: ChatMessage?
     var edit: ChatMessage?
     var thread: String?
-    var transaction = UUID().uuidString
+    var transaction = UUID().uuidString { didSet { attempt = nil } }
+    var attempt:Attempt?
+
+    func changesTarget(_ run:Execution?) -> Bool {
+        switch attempt {
+        case nil: return false
+        case .message: return run != nil
+        case .supplement(let previous): return run.map(previous.matches) != true
+        }
+    }
 }
 
 struct QueuedDraft: Identifiable {
@@ -218,7 +228,6 @@ struct QueuedDraft: Identifiable {
     var uploads: [String:Progress] = [:]
     var queues: [String:[QueuedDraft]] = [:]
     var stopping: [String:[(run:Execution,event:String)]] = [:]
-    var failed: [String:String] = [:]
     var hydrating: Set<String> = []
     var hydrated: Set<String> = []
     var submitted: [String:(source:String,event:String,answer:Object)] = [:]
@@ -360,7 +369,7 @@ struct QueuedDraft: Identifiable {
         questionDrafts = [:]
         archived = []; work = WorkSelection(); preview = nil; history = []
         changingTask = false; taskNotice = nil
-        queues = [:]; stopping = [:]; failed = [:]
+        queues = [:]; stopping = [:]
         resourceError = nil; syncError = nil; search = ""; section = .assistant
         if expired { error = "登录已失效，请重新登录。" }
         await Dashboard.logout(previous)
@@ -648,7 +657,7 @@ struct QueuedDraft: Identifiable {
     }
 
     func enqueue(_ id: String,run: Execution) {
-        guard canAccessRoom(id),let draft = drafts[id],draft.edit == nil,!isArchived(id) else { return }
+        guard canAccessRoom(id),let draft = drafts[id],draft.edit == nil,draft.attempt == nil,!isArchived(id) else { return }
         queues[id,default:[]].append(QueuedDraft(draft:draft,run:run))
         drafts[id] = nil
     }
@@ -678,6 +687,10 @@ struct QueuedDraft: Identifiable {
         guard let room = matrix.rooms[id], !room.encrypted, let s = session, sending.insert(id).inserted else { return }
         defer { sending.remove(id) }
         let draft = queued?.draft ?? drafts[id] ?? Draft()
+        if !stop && draft.changesTarget(run) {
+            error = "运行已变化，请先确认草稿，再重新发送。"
+            return
+        }
         let transaction = stop ? UUID().uuidString : draft.transaction
         var body = stop ? "停止" : draft.text
         guard draft.file != nil || !body.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return }
@@ -711,6 +724,9 @@ struct QueuedDraft: Identifiable {
                 }
             }
             if !relation.isEmpty { extra["m.relates_to"] = .object(relation) }
+        }
+        if !stop && queued == nil {
+            drafts[id]?.attempt = run.map(Draft.Attempt.supplement) ?? .message
         }
         var sent = false
         await perform { _ in
@@ -762,15 +778,13 @@ struct QueuedDraft: Identifiable {
                 return
             }
             if queued != nil { queues[id]?.removeAll { $0.id == transaction }; return }
-            failed[id] = nil
             guard drafts[id]?.transaction == transaction else { return }
             var next = Draft()
             next.thread = draft.thread
             drafts[id] = next
         }
-        if !sent && session?.id == s.id && !stop {
-            if let index = queues[id]?.firstIndex(where:{$0.id == transaction}) { queues[id]?[index].failed = true }
-            else { failed[id] = transaction }
+        if !sent && session?.id == s.id,queued != nil,let index = queues[id]?.firstIndex(where:{$0.id == transaction}) {
+            queues[id]?[index].failed = true
         }
     }
 }
@@ -799,7 +813,7 @@ extension Workspace {
         matrix.rooms[id] = nil; matrix.invites[id] = nil
         feeds[id] = nil; gaps[id] = nil
         drafts[id] = nil; uploads[id] = nil; hydrated.remove(id)
-        queues[id] = nil; stopping[id] = nil; failed[id] = nil
+        queues[id] = nil; stopping[id] = nil
         receipts[id] = nil; markers[id] = nil; reading[id] = nil; inviters[id] = nil
         func belongsToRoom(_ key:String) -> Bool {
             key.hasPrefix("question/" + id + "/") || key.hasPrefix("approval/" + id + "/")

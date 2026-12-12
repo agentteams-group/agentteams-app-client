@@ -26,7 +26,7 @@ import ATCore
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:1160,height:780),styleMask:[.borderless],backing:.buffered,defer:false)
         window.contentView = view
         window.orderBack(nil)
-        for file in ["chat.png","chat-dark.png","decisions.png","chat-compact.png","attachment.png","report.png","assignment.png","board.png","graph.png","output.png","tree.png","file.png","images.png","inbox-jump.png","inbox.png","answered.png","team-avatars.png","group-control.png"] {
+        for file in ["chat.png","chat-dark.png","decisions.png","chat-compact.png","attachment.png","report.png","assignment.png","board.png","graph.png","output.png","tree.png","file.png","images.png","inbox-jump.png","inbox.png","answered.png","team-avatars.png","group-control.png","retry-target.png"] {
             let dark = file == "chat-dark.png"
             if file == "attachment.png" {
                 store.drafts["!chat:s"] = Draft(file:Attachment(name:"知识库首页.png",bytes:Data(count:286400)),text:"请核对配图。")
@@ -189,6 +189,11 @@ import ATCore
                 ]}}}}}
                 """#
                 store.apply(try JSONDecoder().decode(SyncResponse.self,from:Data(controls.utf8)))
+            }
+            if file == "retry-target.png" {
+                let prior = Execution(id:"check",agent:"@reviewer:s",group:true,capabilities:["group_steer"],messageRunID:"before")
+                store.drafts["!support:s"] = Draft(text:"请再确认外部链接。",target:prior.agent,attempt:.supplement(prior))
+                window.setContentSize(NSSize(width:800,height:540))
             }
             window.appearance = NSAppearance(named:dark ? .darkAqua : .aqua)
             try await Task.sleep(for:.milliseconds(450))
