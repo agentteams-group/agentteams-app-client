@@ -75,6 +75,7 @@ public struct LoginResponse: Decodable, Sendable {
 public struct Profile: Decodable, Sendable {
     public let name: String
     public let permissionLevel: Int
+    public let accessibleTeams: [String]?
 }
 
 public struct Assistant: Decodable, Identifiable, Sendable {

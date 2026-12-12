@@ -9,6 +9,8 @@ public final class AppStore {
     var matrix = MatrixState()
     var managers: [Assistant] = []
     var workers: [Assistant] = []
+    var archived: [ArchivedRoomList.Room] = []
+    var readOnly = Set<String>()
     var taskIndex: [TaskRecord] = []
     var tasks: [BoardTask] = []
     var attention: [WorkItem] = []
@@ -68,18 +70,20 @@ public final class AppStore {
     }
 
     var questions: [QuestionRequest] {
-        rooms.flatMap { room in
+        let agents = Set(allAssistants.compactMap(\.matrixUserID))
+        return rooms.flatMap { room in
             room.messages.filter { message in
-                message.sender != session?.userID && allAssistants.contains { $0.matrixUserID == message.sender }
+                message.sender != session?.userID && agents.contains(message.sender)
             }.flatMap { QuestionRequest.parse($0, roomID: room.id) }
                 .filter { !$0.expired && !$0.resolved(in: room.messages) }
         }
     }
     var approvals: [Approval] {
-        rooms.flatMap { room in
+        let agents = Set(allAssistants.compactMap(\.matrixUserID))
+        return rooms.flatMap { room in
             room.messages.compactMap { message -> Approval? in
                 guard message.sender != session?.userID,
-                      allAssistants.contains(where: { $0.matrixUserID == message.sender }),
+                      agents.contains(message.sender),
                       let approval = Approval(message: message, roomID: room.id),
                       !approval.expired, !submittedApprovals.contains(approval.id) else { return nil }
                 // A terminal event for this exact request supersedes its pending card.
@@ -142,6 +146,7 @@ public final class AppStore {
         teams = []
         managers = []
         workers = []
+        archived = []; readOnly = []
         taskIndex = []
         tasks = []
         attention = []
@@ -187,19 +192,22 @@ public final class AppStore {
     }
 
     private func syncContinuously(_ s: AccountSession) async {
+        var delay = 1
         while !Task.isCancelled && session?.id == s.id {
             do {
                 let response = try await api.sync(s, since: matrix.nextBatch)
                 guard !Task.isCancelled, session?.id == s.id else { return }
                 matrix.apply(response)
-                Task { await drain() }
+                if queues.values.contains(where: { !$0.isEmpty }) { Task { await drain() } }
+                delay = 1
                 syncError = nil
                 restore()
             } catch {
                 guard !Task.isCancelled, session?.id == s.id else { return }
                 syncError = error.localizedDescription
                 if (error as? APIError)?.isUnauthorized == true { expire(s); return }
-                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                delay = min(30, delay * 2)
             }
         }
     }
@@ -243,6 +251,7 @@ public final class AppStore {
             let index = try await api.tasks(s)
             guard session?.id == s.id, !Task.isCancelled else { return }
             taskIndex = index.tasks ?? []
+            tasks = TaskRecord.merge(taskIndex, workflow: tasks.filter { !$0.projectID.isEmpty })
             if index.complete == false { failures.append("部分项目的任务尚未加载") }
         } catch { failures.append("任务列表：\(error.localizedDescription)") }
         do {
@@ -261,11 +270,51 @@ public final class AppStore {
                 guard session?.id == s.id, !Task.isCancelled else { return }
             }
             guard session?.id == s.id, !Task.isCancelled else { return }
-            tasks = TaskRecord.merge(taskIndex, workflow: nextTasks); attention = nextAttention
+            tasks = TaskRecord.merge(taskIndex, workflow: nextTasks)
+            attention = nextAttention
         } catch { failures.append("任务看板：\(error.localizedDescription)") }
         guard session?.id == s.id, !Task.isCancelled else { return }
+        do {
+            let rooms = try await api.archived(s)
+            guard session?.id == s.id, !Task.isCancelled else { return }
+            archived = rooms
+            readOnly = Set(rooms.map(\.id))
+        } catch {
+            guard session?.id == s.id, !Task.isCancelled else { return }
+            failures.append("归档：\(error.localizedDescription)")
+        }
         resourceErrors = failures
         restore()
+    }
+
+    func openArchive(_ room: ArchivedRoomList.Room) async {
+        guard let s = session else { return }
+        do {
+            let page = try await api.archivedHistory(s, room: room.id)
+            guard session?.id == s.id, readOnly.contains(room.id) else { return }
+            var history = matrix.rooms[room.id] ?? ChatRoom(id: room.id, name: room.name)
+            history.ingest((page.chunk ?? []).filter { $0.state_key == nil })
+            history.previousBatch = page.end
+            matrix.rooms[room.id] = history
+            openRoom(room.id, name: room.name)
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func mutate(_ room: String, action: RoomAction) async throws {
+        guard let s = session else { return }
+        try await api.changeArchive(s, room: room, action: action)
+        guard session?.id == s.id else { return }
+        if action == .archive { readOnly.insert(room) }
+        else { readOnly.remove(room); archived.removeAll { $0.id == room } }
+        if action == .delete {
+            matrix.rooms.removeValue(forKey: room)
+            tasks.removeAll { $0.roomID == room }
+            taskIndex.removeAll { $0.room_id == room }
+            queues.removeValue(forKey: room)
+            drafts = drafts.filter { !$0.key.hasPrefix(room + "|") }
+            path = []
+        }
+        await refresh()
     }
 
     func openRoom(_ id: String, name: String? = nil, event: String? = nil) {
@@ -300,7 +349,7 @@ public final class AppStore {
         guard let s = session else { return }
         let state = try await api.roomState(s, room: id)
         guard session?.id == s.id else { return }
-        var room = matrix.rooms[id] ?? ChatRoom(id: id)
+        guard var room = matrix.rooms[id] else { throw APIError.http(403, "房间不可用") }
         room.ingest(state); matrix.rooms[id] = room
     }
 
@@ -315,7 +364,7 @@ public final class AppStore {
     }
 
     func active(_ id: String) -> [Execution] {
-        guard let session, let room = matrix.rooms[id], !room.encrypted else { return [] }
+        guard let session, !readOnly.contains(id), let room = matrix.rooms[id], !room.encrypted else { return [] }
         return room.executions(user: session.userID, agents: Set(allAssistants.compactMap(\.matrixUserID)))
     }
 
@@ -357,7 +406,7 @@ public final class AppStore {
     }
 
     func send(room: String, text: String, target: String?, transactionID: String, extra: [String: JSONValue] = [:]) async -> Bool {
-        guard let s = session, !sending, matrix.rooms[room]?.encrypted == false else { return false }
+        guard let s = session, !sending, !readOnly.contains(room), matrix.rooms[room]?.encrypted == false else { return false }
         sending = true
         defer { sending = false }
         let body = target.map { "@\($0.dropFirst().split(separator: ":").first.map(String.init) ?? $0) \(text)" } ?? text

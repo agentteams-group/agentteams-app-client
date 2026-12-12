@@ -139,13 +139,15 @@ public struct RootView: View {
             }
         }
         let mentions = store.rooms.filter { $0.highlights > 0 }
-        if !store.attention.isEmpty || !store.approvals.isEmpty || !store.questions.isEmpty || !mentions.isEmpty {
+        let questions = store.questions
+        let approvals = store.approvals
+        if !store.attention.isEmpty || !approvals.isEmpty || !questions.isEmpty || !mentions.isEmpty {
             section("待处理与提醒")
             ForEach(store.attention) { work in
                 if let id = work.item.room_id { reminder(work.item.question, id, work.item.event_id) }
             }
-            ForEach(store.questions) { item in reminder(item.questions.first?.text ?? "待回答", item.roomID, item.eventID) }
-            ForEach(store.approvals) { item in reminder("审批 · " + item.tool, item.roomID, item.eventID) }
+            ForEach(questions) { item in reminder(item.questions.first?.text ?? "待回答", item.roomID, item.eventID) }
+            ForEach(approvals) { item in reminder("审批 · " + item.tool, item.roomID, item.eventID) }
             ForEach(mentions) { room in
                 let event = room.messages.last { $0.content["m.mentions"]?.object?["user_ids"]?.strings.contains(store.session?.userID ?? "") == true }
                 reminder("@我 · " + room.name, room.id, event?.id)
@@ -167,7 +169,10 @@ private struct ConversationRow: View {
     var team: Team?
     var body: some View {
         let room = store.matrix.rooms[id]
-        let last = room?.messages.last { !$0.body.isEmpty && $0.content["com.agentteams.execution"] == nil }
+        let last = room?.messages.last {
+            !$0.body.isEmpty && !$0.assistantWake && $0.execution == nil && $0.content["com.agentteams.control"] == nil &&
+            ($0.content["org.agentteams.progress_only"] != .bool(true) || $0.attachment != nil || $0.streaming || $0.content["org.agentteams.assistant_reminder"] != nil)
+        }
         Button {
             if let team { store.path.append(.team(team.id)) }
             else { store.openRoom(id, name: title) }
@@ -215,7 +220,7 @@ private struct TeamPage: View {
                     }
                 }
             }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        }.detailBar("我的团队").task { if let id = team.teamRoomID { try? await store.loadRoom(id) } }
+        }.background(Color.surface).detailBar("我的团队").task { if let id = team.teamRoomID { try? await store.loadRoom(id) } }
     }
 }
 

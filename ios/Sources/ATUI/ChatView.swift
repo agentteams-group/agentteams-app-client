@@ -56,7 +56,8 @@ struct ChatView: View {
         }
         .background(Color.surface)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if room?.encrypted != true { composer }
+            if store.readOnly.contains(destination.id) { Text("已归档 · 只读").frame(minHeight: 44) }
+            else if room?.encrypted != true { composer }
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -133,7 +134,7 @@ struct ChatView: View {
         VStack(alignment: .leading, spacing: 4) {
             TextField("搜索本会话消息", text: Binding(get: { search ?? "" }, set: { search = $0 }))
                 .textFieldStyle(.roundedBorder)
-            let matches = (room?.messages ?? []).filter { $0.body.localizedCaseInsensitiveContains(search ?? "") }
+            let matches = (room?.timeline ?? []).filter { $0.body.localizedCaseInsensitiveContains(search ?? "") }
             Text("已搜索加载的历史 · \(matches.count) 条").font(.meta).foregroundStyle(Color.muted)
             if !matches.isEmpty {
                 ScrollView {
@@ -216,7 +217,7 @@ struct ChatView: View {
     }
 
     private func acknowledge() {
-        guard ready, thread == nil, store.path.last == .room(destination) else { return }
+        guard ready, room?.fullyRead != room?.latestEventID, !store.readOnly.contains(destination.id), thread == nil, store.path.last == .room(destination) else { return }
         Task { await store.markRead(destination.id) }
     }
 
@@ -228,9 +229,11 @@ struct ChatView: View {
             #if os(iOS)
             Button("复制") { UIPasteboard.general.string = message.body }
             #endif
-            Button("引用回复") { draft.reply = message.id; draft.edit = nil }
+            if !store.readOnly.contains(destination.id) {
+                Button("引用回复") { draft.reply = message.id; draft.edit = nil }
+            }
             Button("打开话题") { thread = message.threadID ?? message.id; scrollTarget = thread }
-            if message.sender == store.session?.userID {
+            if message.sender == store.session?.userID && !store.readOnly.contains(destination.id) {
                 if message.content["msgtype"]?.string == "m.text" && message.content["com.agentteams.answer"] == nil {
                     Button("编辑") { draft.text = message.body; draft.edit = message.id; draft.reply = nil }
                 }
@@ -403,7 +406,7 @@ struct ChatView: View {
             await older()
             if cursor == room?.previousBatch { break }
         }
-        if let message = room?.messages.first(where: { $0.id == id || $0.latestID == id }) { scrollTarget = message.id }
+        if let message = room?.timeline.first(where: { $0.id == id || $0.latestID == id }) { scrollTarget = message.id }
         else { roomError = "原消息已撤回或暂不可读。" }
     }
 
@@ -411,7 +414,7 @@ struct ChatView: View {
         ready = false
         roomError = nil
         do {
-            try await store.loadRoom(destination.id)
+            if !store.readOnly.contains(destination.id) { try await store.loadRoom(destination.id) }
             guard !Task.isCancelled else { return }
             ready = true
             initialRead = room?.fullyRead
@@ -439,6 +442,7 @@ private struct MessageBubble: View {
             VStack(alignment: mine ? .trailing : .leading, spacing: 6) {
                 HStack(spacing: 7) {
                     if !mine { Text(name).fontWeight(.medium) }
+                    if message.streaming { Text("正在输出…").font(.meta).foregroundStyle(Color.running) }
                     Text(Date(timeIntervalSince1970: message.timestamp / 1000), style: .time).font(.meta).foregroundStyle(Color.muted)
                     if mine {
                         Text(read ? "已读" : "已发送").font(.meta).foregroundStyle(Color.muted)
@@ -461,7 +465,6 @@ private struct MessageBubble: View {
                     MessageText(text: message.body, mine: mine)
                 }
                 if let file = message.attachment { FileRow(store: store, file: file) }
-                if message.streaming { Label("输出中", systemImage: "ellipsis").font(.meta).foregroundStyle(Color.running) }
                 if agent, let approval = Approval(message: message, roomID: roomID) {
                     if store.approvals.contains(where: { $0.id == approval.id }) {
                         ApprovalActions(store: store, approval: approval)

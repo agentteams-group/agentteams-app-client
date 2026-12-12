@@ -53,13 +53,24 @@ private struct Portrait: View {
         return agent == nil ? "open-peeps-\(hash % 6 + 1)" : "animal-\(hash % 16 + 1)"
     }
 
-    private var portrait: Image {
+    @MainActor private static let defaults = NSCache<NSString, ImageBox>()
+    private final class ImageBox {
+        let image: Image
+        init(_ image: Image) { self.image = image }
+    }
+
+    @MainActor private var portrait: Image {
+        if let cached = Self.defaults.object(forKey: preset as NSString) { return cached.image }
         if let file = Bundle.module.url(forResource: preset, withExtension: "png") {
             #if os(iOS)
-            if let value = UIImage(contentsOfFile: file.path) { return Image(uiImage: value) }
+            let icon = UIImage(contentsOfFile: file.path).map { Image(uiImage: $0) }
             #else
-            if let value = NSImage(contentsOf: file) { return Image(nsImage: value) }
+            let icon = NSImage(contentsOf: file).map { Image(nsImage: $0) }
             #endif
+            if let icon {
+                Self.defaults.setObject(ImageBox(icon), forKey: preset as NSString)
+                return icon
+            }
         }
         return Image(systemName: "person.crop.circle")
     }

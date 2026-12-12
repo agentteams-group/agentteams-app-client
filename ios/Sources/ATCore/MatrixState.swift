@@ -57,6 +57,7 @@ public struct ChatMessage: Identifiable, Sendable {
     public let body: String
     public var latestID: String = ""
     public var updatedAt: Double = 0
+    public var stopped = false
     public var replyID: String? { content["m.relates_to"]?.object?["m.in_reply_to"]?.object?["event_id"]?.string }
     public var threadID: String? {
         let relation = content["m.relates_to"]?.object
@@ -118,11 +119,26 @@ public struct ChatRoom: Identifiable, Sendable {
         if let cachedMessages { return cachedMessages }
         let redacted = Set(events.values.filter { $0.type == "m.room.redaction" }
             .compactMap { $0.redacts ?? $0.content["redacts"]?.string })
+        var stops: [String: Double] = [:]
+        for event in events.values where !redacted.contains(event.event_id ?? "") {
+            guard let execution = event.content["com.agentteams.execution"]?.object,
+                  event.replacementID == nil, execution["status"] == .string("stopped"),
+                  let run = execution["run_id"]?.string, let sender = event.sender else { continue }
+            for key in [run, execution["message_run_id"]?.string, "codex:message:\(id):\(run)"].compactMap({ $0 }) {
+                stops[sender + "/" + key] = min(stops[sender + "/" + key] ?? event.timestamp, event.timestamp)
+            }
+        }
+        func stopTime(_ event: MatrixEvent) -> Double? {
+            let content = event.content["m.new_content"]?.object ?? event.content
+            guard let run = content["org.agentteams.run"]?.object?["run_id"]?.string ?? content["org.agentteams.run_id"]?.string else { return nil }
+            return stops[(event.sender ?? "") + "/" + run]
+        }
         var edits: [String: MatrixEvent] = [:]
         for event in events.values {
             guard let root = event.replacementID, let id = event.event_id, !redacted.contains(id),
                   event.type == "m.room.message", let sender = event.sender, sender == events[root]?.sender,
                   event.content["m.new_content"]?.object != nil else { continue }
+            if let stop = stopTime(event) ?? events[root].flatMap(stopTime), event.timestamp > stop { continue }
             if let prior = edits[root], (prior.timestamp, prior.event_id ?? "") >= (event.timestamp, id) { continue }
             edits[root] = event
         }
@@ -135,7 +151,8 @@ public struct ChatRoom: Identifiable, Sendable {
             content["m.relates_to"] = event.content["m.relates_to"]
             return ChatMessage(id: id, sender: event.sender ?? "", timestamp: event.timestamp,
                                body: content["body"]?.string ?? "", latestID: edit?.event_id ?? id,
-                               updatedAt: edit?.timestamp ?? event.timestamp, content: content)
+                               updatedAt: edit?.timestamp ?? event.timestamp,
+                               stopped: stopTime(edit ?? event) != nil || stopTime(event) != nil, content: content)
         }.sorted { ($0.timestamp, $0.id) < ($1.timestamp, $1.id) }
     }
 
@@ -161,7 +178,12 @@ public struct MatrixState: Sendable {
         }
         for (id, joined) in response.rooms?.join ?? [:] {
             var room = rooms[id] ?? ChatRoom(id: id)
-            if joined.timeline?.limited == true { room.events = [:]; room.previousBatch = joined.timeline?.prev_batch }
+            if joined.timeline?.limited == true {
+                // Keep only roots needed to authenticate replacements across a sync gap.
+                let roots = Set((joined.timeline?.events ?? []).compactMap(\.replacementID))
+                room.events = room.events.filter { roots.contains($0.key) }
+                room.previousBatch = joined.timeline?.prev_batch
+            }
             else if room.previousBatch == nil { room.previousBatch = joined.timeline?.prev_batch }
             room.ingest(joined.state?.events ?? [])
             room.ingest(joined.timeline?.events ?? [])

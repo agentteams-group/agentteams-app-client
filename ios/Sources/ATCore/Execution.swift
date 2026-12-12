@@ -18,6 +18,13 @@ public struct Execution: Equatable, Sendable, Identifiable {
 }
 
 extension ChatMessage {
+    public var assistantWake: Bool {
+        guard content["msgtype"] == .string("m.notice"),
+              let meta = content["org.agentteams.coordination"]?.object?["channel_meta"]?.object else { return false }
+        return meta["sender_id"]?.string == sender && meta["agent_matrix_user_id"]?.string == sender &&
+            meta["teamharness_coordination"]?.object?["kind"] == .string("assistant_digest")
+    }
+
     public var runID: String? { content["org.agentteams.run"]?.object?["run_id"]?.string ?? content["org.agentteams.run_id"]?.string }
     public var blocks: [[String: JSONValue]] {
         guard let run = content["org.agentteams.run"]?.object, run["version"] == .string("1"),
@@ -34,6 +41,7 @@ extension ChatMessage {
     }
 
     public var streaming: Bool {
+        guard !stopped else { return false }
         if ["org.agentteams.streaming", "m.streaming", "streaming"].contains(where: { content[$0] == .bool(true) }) { return true }
         if let live = content["org.matrix.msc4357.live"], live != .null { return true }
         return ["streaming", "in_progress"].contains((content["org.agentteams.status"] ?? content["status"])?.string ?? "")
@@ -63,9 +71,16 @@ extension ChatRoom {
 
     public var timeline: [ChatMessage] {
         let all = messages
+        var wakes: [String: String] = [:]
+        for m in all where m.assistantWake { wakes["codex:message:\(id):\(m.id)"] = m.sender }
         var tools = Set<String>()
         var finals = Set<String>(), previews = Set<String>(), notices = Set<String>()
         let visible = all.reversed().filter { m in
+            if m.assistantWake { return false }
+            if let run = m.runID, wakes[run] == m.sender, m.content["org.agentteams.progress_only"] == .bool(true),
+               m.content["org.agentteams.assistant_reminder"] == nil { return false }
+            if m.body.isEmpty && m.blocks.isEmpty && m.execution == nil && m.attachment == nil &&
+                m.content["org.agentteams.approval"] == nil && m.content["org.agentteams.answer_preview"] == nil { return false }
             if m.content["com.agentteams.control"]?.object?["action"] == .string("stop") { return false }
             if let run = m.execution?["run_id"]?.string { return notices.insert(m.sender + "/" + run).inserted }
             guard let run = m.runID else { return true }

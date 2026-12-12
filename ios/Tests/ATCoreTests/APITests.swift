@@ -16,6 +16,47 @@ struct APITests {
                        accessToken: "test-token", userID: "@alice:example.com")
     }
 
+    @Test func lifecycleChecksRightsAndKeepsReasonAndTeam() async throws {
+        let api = client { request in
+            if request.httpMethod == "GET" {
+                return (200, #"{"is_task_room":true,"archived":false,"can_archive":true,"can_delete":false}"#)
+            }
+            #expect(request.url?.path == "/prefix/api/v1/tasks/main/cancel")
+            #expect(request.url?.query == "team=blue")
+            let body = try JSONDecoder().decode([String:String].self, from: request.bodyData)
+            #expect(body == ["reason":"停止测试"])
+            return (200, #"{"projection":"pending","task":{"status":"cancelled"}}"#)
+        }
+        let status = try await api.archiveStatus(session(), room: "!r:s")
+        #expect(status.permits(.archive))
+        #expect(!status.permits(.unarchive))
+        #expect(!status.permits(.delete))
+        let task = BoardTask(id:"blue//main", taskID:"main", projectID:"", teamID:"blue", title:"T",
+                             projectTitle:"", status:"assigned", assignee:"w", roomID:"!r:s", summary:nil)
+        let reply = try await api.cancel(session(), task: task, main: true, reason: "  停止测试 ")
+        #expect(reply["projection"]?.string == "pending")
+    }
+
+    @Test func imageWithCaptionAndProtectedDownload() async throws {
+        let api = client { request in
+            if request.httpMethod == "GET" {
+                #expect(request.url?.host == "matrix.example.com")
+                #expect(request.url?.path.hasSuffix("/media/download/other.example/id") == true)
+                return (200,"image")
+            }
+            let content = try JSONDecoder().decode([String:JSONValue].self, from: request.bodyData)
+            #expect(content["msgtype"] == .string("m.image"))
+            #expect(content["body"] == .string("配文"))
+            #expect(content["filename"] == .string("图.png"))
+            return (200, #"{"event_id":"$ok"}"#)
+        }
+        _ = try await api.send(session(), room: "!r:s", body: "配文", transactionID: "t",
+            extra: ["msgtype":.string("m.image"),"filename":.string("图.png"),"url":.string("mxc://other.example/id")])
+        let data = try await api.download(session(), mxc: "mxc://other.example/id")
+        #expect(data == Data("image".utf8))
+        await #expect(throws: APIError.self) { try await api.download(session(), mxc: "https://other.example/id") }
+    }
+
     @Test func loginUsesMatrixIdentityForControllerAndDoesNotPersistPassword() async throws {
         var paths: [String] = []
         let api = client { request in

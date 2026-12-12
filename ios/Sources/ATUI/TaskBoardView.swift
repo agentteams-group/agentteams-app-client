@@ -4,13 +4,14 @@ import ATCore
 struct TaskBoardView: View {
     var store: AppStore
     @State private var search = ""
+    @State private var archives = false
     @State private var byProject = false
     @State private var reversed = false
     @State private var project = ""
     private func scope(_ task: BoardTask) -> String { (task.teamID ?? "") + "/" + task.projectID }
     private var filtered: [BoardTask] {
         store.tasks.filter { task in
-            (!byProject || project.isEmpty || scope(task) == project) &&
+            !store.readOnly.contains(task.roomID ?? "") && (!byProject || project.isEmpty || scope(task) == project) &&
             (search.isEmpty || [task.title,task.taskID,task.projectID,task.projectTitle,task.assignee,task.teamID ?? ""]
                 .contains { $0.localizedCaseInsensitiveContains(search) })
         }
@@ -29,6 +30,9 @@ struct TaskBoardView: View {
                     }
                     Button("反转顺序") { reversed.toggle() }
                 } label: { Label(byProject ? "项目" : "状态", systemImage: "line.3.horizontal.decrease").frame(minHeight: 44) }
+                Button { archives = true } label: {
+                    Image(systemName: "archivebox").frame(width: 44,height: 44)
+                }.accessibilityLabel("已归档任务房间")
                 Button { Task { await store.refresh() } } label: {
                     Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
                 }.accessibilityLabel("刷新任务").disabled(store.loading)
@@ -63,7 +67,7 @@ struct TaskBoardView: View {
                     }
                 }.padding(.horizontal, 14).padding(.bottom, 16)
             }.refreshable { await store.refresh() }.background(Color.canvas)
-        }
+        }.sheet(isPresented: $archives) { ArchiveList(store: store) }
     }
 }
 
@@ -152,7 +156,8 @@ struct TaskDetailView: View {
                 nodeList
             }
             if !files.isEmpty { Text("交付文件").font(.bar); fileRows(files) }
-            if let id = task.roomID { Button("进入协作房间") { store.openRoom(id, name: task.title) }.buttonStyle(ActionStyle()) }
+            TaskActions(store: store, task: task, main: record?.task_kind == "main")
+            if let id = task.roomID, !store.readOnly.contains(id) { Button("进入协作房间") { store.openRoom(id, name: task.title) }.buttonStyle(ActionStyle()) }
             if let id = record?.source_room_id, !id.isEmpty {
                 Button("定位来源消息") { store.openRoom(id, event: snapshot?.originEventId) }.buttonStyle(ActionStyle(primary: false))
             }
