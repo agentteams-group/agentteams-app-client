@@ -9,6 +9,7 @@ import okhttp3.RequestBody
 import okio.BufferedSink
 import java.io.IOException
 import java.security.MessageDigest
+import java.text.Collator
 
 @Serializable data class Team(
     val name: String, val teamName: String? = null, val admin: Member? = null,
@@ -165,6 +166,7 @@ val ChatMessage.attachment: String? get() = content.text("url")?.takeIf {
 
 suspend fun ApiClient.teams(s: AccountSession): List<Team> =
     json.decodeFromString<TeamList>(controller(s, listOf("teams"))).teams
+        .sortedWith(compareBy(Collator.getInstance(), Team::title).thenBy(Team::name))
 suspend fun ApiClient.tasks(s: AccountSession): TaskList = json.decodeFromString(controller(s, listOf("tasks")))
 suspend fun ApiClient.taskMeta(s: AccountSession, task: BoardTask): TaskMetadata =
     json.decodeFromString(controller(s, listOf("tasks", task.taskId, "meta"), task.scope))

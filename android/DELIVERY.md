@@ -8,7 +8,7 @@
 | F02 | 登录与会话恢复 | Keystore 已有，401 重新认证和位置恢复缺失 | 已验收 · 普通成员实测 401 过期退出，重新登录恢复到原任务；注销、冷启动及切换账号通过 |
 | F03 | 权限投影 | 助手未按房间及团队角色筛选 | 已验收 · Team Admin 与 L2 成员对照，普通成员只看到 dev-team，Manager 列表 403 按权限隐藏。实时切换发言权限后，输入框、编辑、撤回与引用入口同步变化 |
 | F04 | 三入口与上下文 | 旧导航需调整，缺少跨页返回栈 | 已验收 · 三入口及子页切换保留关键词与视图。实测从任务到来源会话、从时间线到执行节点再返回，文件关闭后保留目录 |
-| F05 | 助手与团队列表 | 旧列表缺少分组、时间、有效摘要 | 已验收 · 按平台和团队分组，摘要跳过原始工具及执行状态，团队行显示角色、房间总数、摘要、时间与未读 |
+| F05 | 助手与团队列表 | 旧列表缺少分组、时间、有效摘要 | 已验收 · 按平台和团队分组，摘要跳过原始工具及执行状态，显示角色、房间总数、时间、未读和头像。连续刷新 6 次，团队次序及头像匹配稳定 |
 | F06 | 房间邀请 | 可接受或拒绝，缺邀请人 | 已验收 · 实测邀请人和房间，拒绝后服务端 membership 为 leave，再次邀请并接受可进入 |
 | F07 | 消息历史与同步 | 有增量、历史与修订，需补乱序和分页竞态 | 已验收 · 同一账号两个设备、跨页历史、增量覆盖和撤回、后台与飞行模式缺失窗口恢复、原位锚点均已核验 |
 | F08 | 输入与发送 | 可发送重试，缺跨房草稿与发送状态 | 已验收 · Markdown 跨房草稿保留，明文保留标记，已发送到已读切换，断网同一事务重试通过 |
@@ -327,3 +327,8 @@
 
 - triple-shared 实际显示 0 B 的 .agentteams-keep。服务端 2676de169 的 agentteams-controller/internal/service/deployer.go 第 1235、1246 行在团队共享区写入大小为零的 .keep 和 .agentteams-keep。与 iOS 92fdce4 的 ATCore/Dashboard.swift 一致，Android 只在团队文件列表和搜索中隐藏这两种零字节文件。不删除远端对象，其他空文件、同名目录、大小未知或有内容的文件均保留。
 - 先复现 ApiTest.teamListingOmitsOnlyEmptyStorageMarkers 失败，修复后 markers 通过 115 项 JVM 和 27 项设备测试，lint 0 错误 9 警告。模拟器实测 dev-team 根目录仍有 5 个目录，knowledge 提示文件夹为空，搜索 keep 到末页无结果。两份聊天附件仍在，重开上面核对的团队图片。见 markers-root 至 markers-search-page4。
+
+## F05、F40 团队头像和次序
+
+- 12 月 13 日 04:18–04:20，markers-teams 和 markers-teams-now 复现刷新颠倒列表。main-dev 连续读取 12 次 GET /api/v1/teams，其中第 8 次 dev-team 排第一，其他 11 次为 agentteams-team。刷新周期 15 秒且可手动触发，原地点击可能进入另一团队。Dashboard 96881f2 的 src/components/dashboard/sections/chat/agent-conversations.ts 第 44–54 行按团队显示名称本地化排序。
+- Android 使用当前语言环境比较团队显示名，同名时用内部名称确定次序。保持同一个团队对象、Leader 和房间的关联，不影响房间活动时间顺序。先用相同显示名、不同 Leader 的正序和逆序响应复现失败。修复后 order-teams、order-reload0 至 5、order-members、order-chat、order-read 在模拟器连接本地服务手动刷新 6 次，第二行一直为 dev-team，打开后看到了对应的 5 名成员和 tester 的定向已读。order 构建通过，116 项 JVM、27 项设备测试，lint 0 错误 9 警告。

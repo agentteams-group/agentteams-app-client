@@ -214,6 +214,19 @@ class ApiTest {
         Unit
     }
 
+    @Test fun teamRefreshKeepsDisplayOrderAndMatchingLeaderForDuplicateTitles() = runBlocking {
+        val teams = listOf(
+            """{"name":"alpha","teamName":"Studio","leaderName":"panda"}""",
+            """{"name":"bravo","teamName":"Studio","leaderName":"otter"}""",
+            """{"name":"charlie","teamName":"Design","leaderName":"fox"}""",
+        )
+        for (rows in listOf(teams, teams.reversed())) {
+            enqueue("""{"teams":[${rows.joinToString(",")}]}""")
+            assertEquals(listOf("charlie/fox", "alpha/panda", "bravo/otter"),
+                api.teams(session()).map { "${it.name}/${it.leaderName}" })
+        }
+    }
+
     @Test fun teamListingOmitsOnlyEmptyStorageMarkers() = runBlocking {
         val s = session()
         val view = DashboardSession(s.userId, s.controller, "at_dash_sess=sample", "device")
