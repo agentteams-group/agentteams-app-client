@@ -45,7 +45,8 @@ struct ChatView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let error = roomError ?? store.syncError {
+            SyncFailure(store:store)
+            if let error = roomError {
                 HStack {
                     ErrorBanner(text: error)
                     Button("重试") { Task { await prepare() } }.buttonStyle(ActionStyle(primary: false))

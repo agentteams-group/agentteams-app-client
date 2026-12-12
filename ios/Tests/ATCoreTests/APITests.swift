@@ -382,6 +382,26 @@ struct APITests {
         #expect(try await api.sync(session(), since: "cursor+&/").next_batch == "next")
     }
 
+    @Test func reconnectUsesLastSuccessfulCursorAndAppliesReplacementWithoutClearingChat() async throws {
+        let account = try session()
+        var state = MatrixState()
+        let json = #"{"next_batch":"saved+&","rooms":{"join":{"!a:s":{"timeline":{"events":[{"type":"m.room.message","event_id":"$root","sender":"@a:s","origin_server_ts":1,"content":{"msgtype":"m.text","body":"开始"}}]}}}}}"#
+        state.apply(try JSONDecoder().decode(SyncResponse.self,from:Data(json.utf8)))
+        let offline = client { _ in throw URLError(.networkConnectionLost) }
+        await #expect(throws:URLError.self) { try await offline.sync(account,since:state.nextBatch) }
+        #expect(state.rooms["!a:s"]?.timeline.map(\.body) == ["开始"])
+        let recovery = client { request in
+            let query = URLComponents(url:request.url!,resolvingAgainstBaseURL:false)!.queryItems!
+            #expect(query.contains(URLQueryItem(name:"since",value:"saved+&")))
+            #expect(query.contains(URLQueryItem(name:"timeout",value:"0")))
+            return (200,#"{"next_batch":"next","rooms":{"join":{"!a:s":{"timeline":{"events":[{"type":"m.room.message","event_id":"$edit","sender":"@a:s","origin_server_ts":2,"content":{"msgtype":"m.text","body":"* 完成","m.relates_to":{"rel_type":"m.replace","event_id":"$root"},"m.new_content":{"msgtype":"m.text","body":"完成"}}}]}}}}}"#)
+        }
+        state.apply(try await recovery.sync(account,since:state.nextBatch,wait:false))
+        #expect(state.nextBatch == "next")
+        #expect(state.rooms["!a:s"]?.timeline.map(\.id) == ["$root"])
+        #expect(state.rooms["!a:s"]?.timeline.map(\.body) == ["完成"])
+    }
+
     @Test func serverFailureIsNotReportedAsEmptyTasks() async throws {
         let api = client { _ in (503, #"{"error":"storage unavailable"}"#) }
         do { _ = try await api.projects(session()); Issue.record("Expected error") }

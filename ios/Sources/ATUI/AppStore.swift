@@ -2,6 +2,17 @@ import Foundation
 import Observation
 import ATCore
 
+func connectionMessage(_ error: Error) -> String {
+    guard let failure = error as? URLError else { return error.localizedDescription }
+    switch failure.code {
+    case .notConnectedToInternet: return "网络不可用，请检查网络连接。"
+    case .networkConnectionLost: return "网络连接已中断。"
+    case .timedOut: return "服务响应超时。"
+    case .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed: return "暂时无法连接服务器，请检查服务地址和网络。"
+    default: return error.localizedDescription
+    }
+}
+
 @MainActor @Observable
 public final class AppStore {
     public private(set) var session: AccountSession?
@@ -19,6 +30,7 @@ public final class AppStore {
     var attention: [WorkItem] = []
     var resourceErrors: [String] = []
     var syncError: String?
+    var syncRetry = UUID()
     var error: String?
     var loading = false
     var authenticating = false
@@ -137,7 +149,7 @@ public final class AppStore {
             expiredSession = nil
             session = s
             return true
-        } catch { self.error = error.localizedDescription; return false }
+        } catch { self.error = connectionMessage(error); return false }
     }
 
     func connectDashboard(password: String) async throws {
@@ -217,18 +229,11 @@ public final class AppStore {
         restorePath = []
     }
 
-    func run() async {
-        guard let s = session else { return }
-        async let sync: Void = syncContinuously(s)
-        async let resources: Void = refreshContinuously(s)
-        _ = await (sync, resources)
-    }
-
-    private func syncContinuously(_ s: AccountSession) async {
+    func syncContinuously(_ s: AccountSession) async {
         var delay = 1
         while !Task.isCancelled && session?.id == s.id {
             do {
-                let response = try await api.sync(s, since: matrix.nextBatch)
+                let response = try await api.sync(s, since: matrix.nextBatch, wait: syncError == nil)
                 guard !Task.isCancelled, session?.id == s.id else { return }
                 matrix.apply(response)
                 for room in response.rooms?.leave?.keys.map({ $0 }) ?? [] {
@@ -245,7 +250,7 @@ public final class AppStore {
                 restore()
             } catch {
                 guard !Task.isCancelled, session?.id == s.id else { return }
-                syncError = error.localizedDescription
+                syncError = connectionMessage(error)
                 if (error as? APIError)?.isUnauthorized == true { expire(s); return }
                 do { try await Task.sleep(for: .seconds(delay)) } catch { return }
                 delay = min(30, delay * 2)
@@ -253,7 +258,7 @@ public final class AppStore {
         }
     }
 
-    private func refreshContinuously(_ s: AccountSession) async {
+    func refreshContinuously(_ s: AccountSession) async {
         while !Task.isCancelled && session?.id == s.id {
             await refresh()
             do { try await Task.sleep(for: .seconds(15)) } catch { return }
@@ -475,7 +480,7 @@ public final class AppStore {
             defer { sending = false }
             content["body"] = .string(text)
             do { try await api.groupControl(s, room: room, transactionID: transaction, content: content) }
-            catch { self.error = error.localizedDescription; return false }
+            catch { self.error = connectionMessage(error); return false }
         } else {
             guard await send(room: room, text: text, target: nil, transactionID: transaction, extra: content) else { return false }
         }
@@ -494,7 +499,7 @@ public final class AppStore {
             _ = try await api.send(s, room: room, body: body, transactionID: transactionID, mention: target, extra: extra)
             guard session?.id == s.id else { return false }
             return true
-        } catch { self.error = error.localizedDescription; return false }
+        } catch { self.error = connectionMessage(error); return false }
     }
 
     func answer(_ question: QuestionRequest, selected: [String: Set<String>], custom: [String: String], transactionID: String) async -> Bool {

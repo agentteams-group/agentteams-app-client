@@ -96,7 +96,10 @@ public final class APIClient: @unchecked Sendable {
                           token: s.accessToken, method: method, query: query, body: body)
     }
     public func sync(_ s: AccountSession, since: String?) async throws -> SyncResponse {
-        var query = ["timeout": since == nil ? "0" : "30000",
+        try await sync(s, since: since, wait: true)
+    }
+    public func sync(_ s: AccountSession, since: String?, wait: Bool) async throws -> SyncResponse {
+        var query = ["timeout": since == nil || !wait ? "0" : "30000",
                      "filter": #"{"room":{"timeline":{"limit":50},"state":{"lazy_load_members":true}},"presence":{"types":[]}}"#]
         if let since { query["since"] = since }
         return try await matrix(SyncResponse.self, s, ["sync"], query: query)

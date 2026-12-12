@@ -25,7 +25,7 @@ public struct RootView: View {
                             }.accessibilityLabel("账号与连接")
                         }.padding(.horizontal, 16)
                         RoomDeletionNotice(store:store)
-                        if let error = store.syncError { ErrorBanner(text: error) }
+                        SyncFailure(store:store)
                         if !store.resourceErrors.isEmpty {
                             DisclosureGroup("部分数据暂不可用") {
                                 ForEach(store.resourceErrors, id: \.self) { Text($0) }
@@ -83,7 +83,10 @@ public struct RootView: View {
         }
         .font(.copy).foregroundStyle(Color.ink).tint(.ink)
         .task(id: scenePhase == .active ? store.session?.id : nil) {
-            if scenePhase == .active { await store.run() }
+            if scenePhase == .active, let session = store.session { await store.refreshContinuously(session) }
+        }
+        .task(id: scenePhase == .active ? store.session.map { [$0.id, store.syncRetry] } : nil) {
+            if scenePhase == .active, let session = store.session { await store.syncContinuously(session) }
         }
     }
 
@@ -206,7 +209,7 @@ private struct TeamPage: View {
                     ConversationRow(store: store, id: id, title: team.title)
                 }
                 Text("任务协作房间").font(.section).padding(.top, 10)
-                ForEach(store.tasks.filter { $0.teamID == team.id && $0.roomID != team.teamRoomID && store.matrix.rooms[$0.roomID ?? ""] != nil }) { task in
+                ForEach(store.tasks.filter { $0.teamID == team.id && $0.roomID != team.teamRoomID && !store.readOnly.contains($0.roomID ?? "") && store.matrix.rooms[$0.roomID ?? ""] != nil }) { task in
                     if let id = task.roomID { ConversationRow(store: store, id: id, title: task.title) }
                 }
                 Text("成员").font(.section).padding(.top, 10)
@@ -317,6 +320,18 @@ private struct InviteRow: View {
     private func perform(_ action: @escaping @MainActor () async -> Void) {
         busy = true
         Task { await action(); busy = false }
+    }
+}
+
+struct SyncFailure: View {
+    let store: AppStore
+    var body: some View {
+        if let error = store.syncError {
+            HStack {
+                ErrorBanner(text:"消息同步中断，正在重连。\n" + error)
+                Button("立即重试") { store.syncRetry = UUID() }.buttonStyle(ActionStyle(primary:false))
+            }.padding(.trailing,12)
+        }
     }
 }
 
