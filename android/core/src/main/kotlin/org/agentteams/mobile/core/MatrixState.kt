@@ -90,6 +90,11 @@ data class ChatRoom(
                     sourceIds = revisions.map { it.event_id }.toSet(), revisionId = edited?.event_id ?: event.event_id, relation = event.content.obj("m.relates_to"))
             }.sortedWith(compareBy<ChatMessage> { it.timestamp }.thenBy { it.id })
     }
+    val latestRevision: String? by lazy {
+        messages.maxWithOrNull(compareBy<ChatMessage> { events[it.revisionId]?.origin_server_ts ?: it.timestamp }
+            .thenBy { it.revisionId })?.revisionId
+    }
+
     private fun unreadMessages(): List<ChatMessage> {
         if (unread <= 0 && highlights <= 0) return emptyList()
         val marker = messages.indexOfLast { fullyRead != null && it.containsEvent(fullyRead) }

@@ -494,10 +494,10 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
 
     suspend fun markRead(id: String) {
         val s = mutable.value.session ?: return
-        val event = mutable.value.matrix.rooms[id]?.messages?.maxByOrNull { mutable.value.matrix.rooms[id]?.events?.get(it.revisionId)?.origin_server_ts ?: it.timestamp }?.revisionId ?: return
+        val event = mutable.value.matrix.rooms[id]?.latestRevision ?: return
         try {
             api.markRead(s, id, event)
-            updateFor(s) { it.copy(matrix = it.matrix.updateRoom(id) { room -> if (room.events.keys.lastOrNull() == event || room.messages.lastOrNull()?.revisionId == event) room.copy(unread = 0, highlights = 0, fullyRead = event) else room }) }
+            updateFor(s) { it.copy(matrix = it.matrix.updateRoom(id) { room -> if (room.latestRevision == event) room.copy(unread = 0, highlights = 0, fullyRead = event) else room }) }
         } catch (error: Exception) { if (error is CancellationException) throw error }
     }
 }

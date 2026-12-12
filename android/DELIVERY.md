@@ -16,7 +16,7 @@
 | F10 | 搜索与定位 | 缺搜索与定位 | 待验证 · 已加载范围搜索、结果定位高亮和话题返回实测，跨页引用可触发自动加载 |
 | F11 | 未读、已读与提醒 | 能发已读，缺对端回执与提醒定位 | 待验证 · 已读、@提醒和助手提醒定位已接，待真实提醒触发 |
 | F12 | 消息菜单与话题 | 缺主动编辑、撤回、话题和菜单 | 待验证 · 本人消息菜单、打开话题、返回、编辑和撤回实测，Codex 重复执行见下方协议记录 |
-| F13 | 房间上下文 | 缺上下文视图 | 开发中 · 已展示成员头像、角色、文件与关联任务，待群聊多角色验证 |
+| F13 | 房间上下文 | 缺上下文视图 | 已验收 · dev-team 查看管理员、Leader 与 Worker 头像和角色、关联任务及最近活动，从活动回到原消息。私聊文件保存与回看已通过 |
 | F14 | 消息块合并 | 有基础替换，缺结构块合并 | 待验证 · 合并连续过程块，按 Agent、运行、线程和补充隔离，重复工具事件有单测 |
 | F15 | 首段与流式 | 缺流式标记、阅读锚点及回执 | 待验证 · 实测首段与终稿，同步取消后抑制重复提示；待连续长输出帧率检查 |
 | F16 | 执行摘要 | 缺执行摘要 | 待验证 · 已验证思考摘要和工具整组折叠展开，跨运行回执待测 |
@@ -102,3 +102,9 @@
 - F41–F42，实测 dev-team 的 18115 B index.html 在 Android WebView 中原先仅有背景色。使用与预览区同高的隔离 iframe，禁脚本、外部资源和跳转，见 current-html 和 current-source。超过 64 MiB 的远端预览改为按原鉴权请求流式下载到系统文档，分块传输与 403 有协议测试。Controller human_files_handler.go 默认个人文件上传上限为 64 MiB，本地无超限实物。
 - F26 本地 Codex 在私聊中返回 NO_TOOL，截图 native-asked。bridge.py:1574–1596 仅接收真实 item/tool/requestUserInput 后发送 confirmation，未修改 Harness 配置或伪造运行事件。
 - 2026-12-13，Gradle :core:test、:app:lintDebug、:app:assembleDebug、:app:assembleDebugAndroidTest 成功。44 项 JVM 测试，4 项 AndroidJUnitRunner 测试通过。lint 保留原 3 个警告。当前账号头像见 current-list、current-teams、current-chat。
+
+## 会话头像和已读回归
+
+- 当前版本的 dev-team 成员表包括本人、Leader 和三位 Worker，按完整 Matrix ID 匹配头像与身份。见 del-list、del-group、del-members、final-activity 和 final-jump。点击活动回到对应气泡，消息全在一屏内时不再误报新消息。
+- 较早气泡收到新编辑且其后已有其他消息时，已读事件跟进最新有效编辑，原消息排序不动。撤回该编辑后重新选择最新可见事件，回归用例 TimelineTest.editingAnEarlierMessageMovesTheReceiptButNotTheBubble。
+- 最终本地回归 45 项 JVM 测试和 4 项 Android 设备测试通过，lintDebug 0 错误、3 警告。分阶段 APK、截图、测试结果及对照页在本机 android/captures/20261213，未提交个人会话内容。

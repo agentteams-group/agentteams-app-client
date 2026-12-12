@@ -166,6 +166,7 @@ import java.util.UUID
                 return@LaunchedEffect
             }
             list.scrollToItem(messages.lastIndex - index)
+            follow = !list.canScrollBackward
             highlight = match.id
             seek = null
             return@LaunchedEffect
@@ -208,7 +209,7 @@ import java.util.UUID
         }
     }
     val atEnd = follow
-    LaunchedEffect(messages.lastOrNull()?.revisionId, atEnd, ready, thread, query, seek) {
+    LaunchedEffect(room?.latestRevision, atEnd, ready, thread, query, seek) {
         if (ready && seek == null && atEnd && thread == null && query == null && messages.isNotEmpty()) {
             list.scrollToItem(0)
             if (!archived) model.markRead(destination.id)
@@ -229,7 +230,7 @@ import java.util.UUID
     }, bottomBar = {
         if (archived) Text("已归档 · 只读", modifier = Modifier.navigationBarsPadding().padding(12.dp))
         else if (room?.encrypted != true) Column(Modifier.navigationBarsPadding().padding(horizontal = 11.dp, vertical = 6.dp)) {
-            if (!atEnd) TextButton(onClick = { follow = true; scope.launch { list.scrollToItem(0) } }, modifier = Modifier.align(Alignment.End)) { Text("↓ 新消息") }
+            if (!atEnd) TextButton(onClick = { follow = true; scope.launch { list.scrollToItem(0) } }, modifier = Modifier.align(Alignment.End)) { Text(if ((room?.unread ?: 0) > 0) "↓ 新消息" else "↓ 回到底部") }
             HorizontalDivider()
             if (reply != null || editing != null) Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(if (editing != null) "正在编辑" else "引用 · " + (timeline.find { it.id == reply }?.body ?: "原消息已撤回"),
@@ -364,7 +365,7 @@ import java.util.UUID
                 OutlinedTextField(term, { query = it }, label = { Text("搜索已加载的 ${messages.size} 条消息") }, modifier = Modifier.fillMaxWidth())
                 if (term.isNotBlank()) LazyColumn(Modifier.heightIn(max = 180.dp)) {
                     items(messages.filter { it.body.contains(term, true) }) { hit ->
-                        SummaryRow(hit.body, Date(hit.timestamp).toString()) { locate(hit.id) }
+                        SummaryRow(hit.body, Date(hit.timestamp).toString(), account = state.avatarKey(hit.sender)) { locate(hit.id) }
                     }
                 }
             }
@@ -441,23 +442,38 @@ import java.util.UUID
         LazyColumn(contentPadding = PaddingValues(16.dp)) {
             item { ReminderPanel(destination.id, state, model) }
             item { SectionTitle("成员") }
-            items(members.entries.toList()) { (id, displayName) ->
+            items(room?.members.orEmpty().entries.toList()) { (id, displayName) ->
                 val agent = state.assistants.find { it.matrixUserID == id }
                 val role = when {
                     (team?.admin?.matrixUserID ?: team?.admin?.matrixUserId) == id -> "管理员"
+                    id == state.session?.userId && team?.isAdmin(state.profile, id) == true -> "管理员"
                     agent == null -> "成员"
                     agent in state.managers -> "Manager"
                     state.teams.any { it.leaderName == agent.name } -> "Leader"
                     else -> "Worker"
                 }
                 ListItem(leadingContent = { Avatar(displayName, true, state.avatarKey(id)) },
-                    headlineContent = { Text(agent?.name ?: displayName) },
+                    headlineContent = { Text(if (id == state.session?.userId) "$displayName（你）" else agent?.name ?: displayName) },
                     supportingContent = { Text(id) }, trailingContent = { Text(role) })
             }
             item { SectionTitle("关联任务") }
             items(relatedTasks) { SummaryRow(it.title, it.stage.label) { contextOpen = false; model.openRoomTask(it.id) } }
             item { SectionTitle("会话文件") }
-            items(messages.filter { it.attachment != null }) { SummaryRow(it.body, it.sender) { contextOpen = false; locate(it.id) } }
+            items(visible.asReversed().filter { it.attachment != null }) { entry ->
+                SummaryRow(entry.content.text("filename") ?: entry.body, entry.sender, account = state.avatarKey(entry.sender)) {
+                    contextOpen = false
+                    locate(entry.id)
+                }
+            }
+            item { SectionTitle("最近活动") }
+            items(visible.asReversed().filter { it.body.isNotBlank() && it.content["org.agentteams.progress_only"] != JsonPrimitive(true) }.take(10)) { entry ->
+                val sender = room?.members?.get(entry.sender) ?: entry.sender
+                val time = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(entry.timestamp))
+                SummaryRow(sender, entry.body, time, account = state.avatarKey(entry.sender)) {
+                    contextOpen = false
+                    locate(entry.id)
+                }
+            }
         }
     }
     if (filesOpen) ModalBottomSheet(onDismissRequest = { filesOpen = false }) {

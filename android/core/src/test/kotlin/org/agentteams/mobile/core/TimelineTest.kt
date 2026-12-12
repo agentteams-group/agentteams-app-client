@@ -38,6 +38,15 @@ class TimelineTest {
         assertEquals("回答20", updated.ingest(listOf(redaction)).messages.single().body)
     }
 
+    @Test fun editingAnEarlierMessageMovesTheReceiptButNotTheBubble() {
+        val between = root.copy(event_id = "between", origin_server_ts = 25)
+        val updated = ChatRoom("r").ingest(listOf(root, edit(20, true), between, edit(30, false)))
+        assertEquals(listOf("root", "between"), updated.messages.map { it.id })
+        assertEquals("edit30", updated.latestRevision)
+        val redaction = MatrixEvent("m.room.redaction", event_id = "red", redacts = "edit30")
+        assertEquals("between", updated.ingest(listOf(redaction)).latestRevision)
+    }
+
     @Test fun remindersMatchFullRecipientAndRespectReadMarker() {
         val prompt = root.copy(content = buildJsonObject {
             put("body", "待查看")
