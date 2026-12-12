@@ -180,7 +180,7 @@ class RunTest {
         }
         val peer = preview.copy(id = "b", sender = "@bot:b")
         val final = message("done") { put("org.agentteams.run_id", "r") }
-        assertEquals(listOf(peer, final), visibleTimeline(listOf(preview, peer, final)))
+        assertEquals(listOf(peer, final.copy(sourceIds = setOf("a"))), visibleTimeline(listOf(preview, peer, final)))
         assertEquals(listOf(preview), visibleTimeline(listOf(preview)))
     }
 
@@ -196,7 +196,33 @@ class RunTest {
                 putJsonArray("blocks") { addJsonObject { put("type", "text"); put("text", "accepted") } }
             }
         }
-        assertEquals(listOf(receipt), visibleTimeline(listOf(preview, receipt)))
+        assertEquals(listOf(receipt.copy(sourceIds = setOf("live"))), visibleTimeline(listOf(preview, receipt)))
+    }
+
+    @Test fun quotedPreviewResolvesToItsOwnFinalAcrossEditsThreadsAndSupplementReplies() {
+        fun event(id: String, supplement: String? = null, preview: Boolean = false, ack: Boolean = false) = message(id) {
+            if (preview) put("org.agentteams.answer_preview", true)
+            putJsonObject("org.agentteams.run") {
+                put("run_id", "same")
+                supplement?.let { put("supplement_event_id", it) }
+                if (ack) put("supplement_ack", true)
+            }
+        }
+        val preview = event("first", preview = true).copy(revisionId = "last-edit", sourceIds = setOf("earlier-edit"))
+        val follow = event("follow", "extra", preview = true)
+        val otherThread = event("thread", preview = true).copy(relation = buildJsonObject {
+            put("rel_type", "m.thread"); put("event_id", "another")
+        })
+        val receipt = event("ack", "extra", ack = true)
+        val final = event("final")
+        val timeline = visibleTimeline(listOf(preview, follow, otherThread, receipt, final))
+        assertEquals(listOf("follow", "thread", "ack", "final"), timeline.map { it.id })
+        for (id in listOf("first", "last-edit", "earlier-edit")) {
+            assertEquals("final", timeline.single { it.containsEvent(id) }.id)
+        }
+        val completed = visibleTimeline(listOf(event("finished", "extra"), follow, preview))
+        assertEquals("finished", completed.single { it.containsEvent("follow") }.id)
+        assertEquals("first", completed.single { it.containsEvent("first") }.id)
     }
 
     private fun step(event: String, status: String) = message(event) {

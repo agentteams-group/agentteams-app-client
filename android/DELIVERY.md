@@ -27,7 +27,7 @@
 | F21 | 任务与子任务进度 | 缺任务进度卡 | 已验收 · 看板、聊天卡和任务概要显示当前步骤和进度。API 35 模拟器验证待验收、阻塞、返工及 0/1 → 0/2 → 1/2，返工历史不重复计数。索引不完整时隐藏分母及进度条 |
 | F22 | 运行时能力 | 缺运行能力检查 | 待验证 · 五人群选择执行中的 tester 有控制，切换 reviewer 后无控制，切回恢复。已验证停止回执、冷启动重放，旧版无能力部署及 unavailable 待实测 |
 | F23 | 当前轮补充 | 缺补充发送 | 待验证 · 三类文本补充、附件与草稿恢复已验。已定位 Codex 图片被处理后仍收到拒绝回执的原因，待 Harness 修复后复测 |
-| F24 | 排队 | 缺独立队列 | 已验收 · Q1_OK、Q2_OK 按两轮完成顺序发送。断网立即发送失败，停止后仍保留，点击重试只发一次。实测跨会话隔离及移除后无投递 |
+| F24 | 排队 | 缺独立队列 | 已验收 · 普通、引用和话题排队均按不同的 completed 回执实发，离开会话继续处理。断网失败、重试只发一次、移除和房间隔离已验。保留原收件人、话题和引用。 |
 | F25 | 停止 | 缺停止确认 | 已验收 · Manager 私聊和 dev-team 五人群实测。选 tester、切到无运行的 reviewer、切回 tester，点击后停止中，匹配的 stopped 回执后才显示已停止 |
 | F26 | Ask User | 已有问答协议，需补卡片状态 | 待验证 · 已保留推荐项、说明和原卡答复，区分提交和回执。多选、自填、失败重试、另一设备答复覆盖草稿均有测试。当前 Codex 返回 NO_TOOL，未触发真实提问 |
 | F27 | 工具审批 | 已有审批协议，需补回执状态 | 待验证 · 实测历史 MCP 审批动作、仓库范围、参数和回执。超时与拒绝有设备测试，新请求原轮恢复待验 |
@@ -390,3 +390,10 @@
 - 12 月 13 日 04:55–04:57，Android 15 API 35，main-dev。沿用团队入口的 Leader 头像标识团队、产物分组和可确认唯一归属的任务房间。来源会话不推断归属。消息和任务负责人仍用各自身份，成员短名识别兼容 members 里的 human、worker 与 team_leader，同名不同角色不猜测。图片组件按会话图像源与身份重新创建加载状态，切换时不沿用前一个人的位图。
 - GET /api/v1/tasks 里四个协作房间分别有 6、7、2、6 条记录，每个房间都先返回执行节点。原先拿第一条做标题，#1853 会显示「按测试结论推进 PR 状态并汇总交付信息」。修复后只取同团队、同执行房间的唯一根任务，否则保留房间名。见 icons-rooms、final-group 和 final-dev。#1853 与 #185 从团队进入的房间标题与看板入口一致。
 - 对照 nav-artifacts、icons-dev-only、icons-team-only 和 final-artifacts，团队头像与对应助手一致。final-members、final-dark 记录同一管理员、Leader 和 3 个 Worker，恢复浅色。avatarfinal 构建、129 项 JVM、32 项设备测试通过，lintDebug 0 错误、9 警告。
+
+## F09、F12、F15、F24 排队引用与流式预览定位
+
+- 12 月 13 日 05:02–05:08，main-dev、Android 15 API 35、本地 Codex dev-team-leader，仅管理员和该 Agent 两名成员。Dashboard 89eda67 ChatRoom.tsx:551–559、useOutboundMessages.ts:164–193、chat-message-queue.ts 在排队时记录引用和目标。Android 复用普通发送的 Matrix 关系字段，展示队列顺序、全文、收件人、话题、引用和失败状态。编辑不参与排队。见 qrel-reply、qrel-both、qrel-left、qrel-result。
+- 从 App 启动 WAIT0501 对话，引用正在输出的预览排入 QUOTE0502，再从本人原消息话题排入 THREAD0502，离开会话。查 Matrix 历史，两条投递均只有一条 m.room.message，均带完整 Leader 提及，无运行控制。前者的 m.in_reply_to 指向 answer_preview，后者 m.thread 和 m.in_reply_to 均指向原消息。服务端时间戳分别比对应 completed 晚 13 和 15 ms，均收到正文完全匹配且引用各自投递的终稿。
+- qrel-locate 实测预览被终稿隐藏后跳转误报不可访问。对照 Dashboard chat-ir/assemble.ts:248–262、840–853 及 Codex tool_progress.py:22–29、141–155。按发送人、run、话题与 supplement_event_id 保留预览及其编辑的定位关系，补充确认不当作终稿。qrel-highlight、topic-quote 确认回点可定位 WAIT0501_OK，不改 Matrix 引用。
+- qrel-thread-old 只展示了两条消息，Agent 用普通引用回复时遗漏上下文。按 Dashboard room-replies.ts 和 ChatRoom.tsx:929–935 合并普通引用链与原生话题。topic-active、topic-peer-open 从两端不同消息进入同一话题，均显示父消息、两条排队消息及三条回复，topic-return 回到原位置。缺失父事件、循环和跨话题隔离有测试。topic 构建、132 个 JVM 与 33 个设备测试通过，lintDebug 0 错误、9 警告。

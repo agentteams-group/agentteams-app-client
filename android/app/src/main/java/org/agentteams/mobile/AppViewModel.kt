@@ -44,6 +44,12 @@ data class AppState(
         val chat = matrix.rooms[room] ?: return null
         return chat.execution(user, agents) ?: chat.groupExecution(user, agents, target)
     }
+    fun queuedExecution(room: String, item: QueuedMessage): ChatExecution? {
+        if (matrix.rooms[room]?.fullMembership != true) return null
+        return execution(room, item.execution.agentId)?.takeIf {
+            it.agentId == item.execution.agentId && it.group == item.execution.group
+        }
+    }
     val assistants: List<Assistant> by lazy { managers + workers }
     val agentIds by lazy { assistants.map { it.matrixUserID }.toSet() }
     val humanIds by lazy {
@@ -255,7 +261,7 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
                         for ((room, queue) in snapshot.queues) {
                             val first = queue.firstOrNull() ?: continue
                             if (!snapshot.archiveLoaded || !snapshot.writable(room) || first.failed) continue
-                            val latest = snapshot.execution(room, first.execution.agentId) ?: continue
+                            val latest = snapshot.queuedExecution(room, first) ?: continue
                             if (latest.canRelease(first.execution, first.lastReleasedRun)) {
                                 dispatchQueued(room, first, automatic = true)
                                 break
@@ -466,8 +472,7 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
         val s = snapshot.session ?: return
         val queue = snapshot.queues[room].orEmpty()
         if (snapshot.sending || !snapshot.writable(room) || item !in queue) return
-        val latest = snapshot.execution(room, item.execution.agentId) ?: return
-        if (latest.agentId != item.execution.agentId || latest.group != item.execution.group) return
+        val latest = snapshot.queuedExecution(room, item) ?: return
         if (automatic && (item != queue.first() || item.failed || !latest.canRelease(item.execution, item.lastReleasedRun))) return
         val sent = send(room, item.text, item.target, item.transaction, item.extra, item.attachment)
         updateFor(s) { state ->

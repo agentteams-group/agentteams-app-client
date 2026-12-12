@@ -14,6 +14,32 @@ import org.junit.Test
 class InteractionCardTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun queueShowsOriginalTargetAndContextWhenAnotherAgentIsSelected() {
+        val run = ChatExecution("run", "@dev:s", "running", group = true)
+        val item = QueuedMessage("核对文件", run.agentId, "one", run, null, messageRelations("reply", "thread"))
+        val failed = item.copy(transaction = "two", text = "补充测试", failed = true, extra = messageRelations(null, null))
+        val available = mutableStateOf(true)
+        var sent: QueuedMessage? = null
+        var removed: QueuedMessage? = null
+        compose.setContent {
+            AppTheme {
+                QueuedMessages(listOf(item, failed), mapOf(run.agentId to "开发", "@qa:s" to "测试"),
+                    canSend = { available.value }, sending = false, dispatch = { sent = it }, remove = { removed = it })
+            }
+        }
+        compose.onNodeWithText("排队的消息 · 2 条").performClick()
+        compose.onNodeWithText("1 · @开发 · 话题 · 引用").assertIsDisplayed()
+        compose.onNodeWithText("2 · @开发 · 发送失败").assertIsDisplayed()
+        compose.onNodeWithText("重试").performClick()
+        compose.runOnIdle {
+            assertEquals(failed, sent)
+            available.value = false
+        }
+        compose.onNodeWithText("立即发送").assertIsNotEnabled()
+        compose.onAllNodesWithText("移除").onFirst().performClick()
+        compose.runOnIdle { assertEquals(item, removed) }
+    }
+
     @Test fun reviewOnlyQuotesSelectedIssuesAndClearsSelectionOnEdit() {
         val data = Json.parseToJsonElement("""{"round":2,"verdict":"revision_needed","issues":[
             {"id":"a","severity":"blocker","anchor":"index.html","repro":"打开白屏"},

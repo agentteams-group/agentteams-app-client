@@ -10,6 +10,27 @@ class TimelineTest {
         putJsonObject("m.relates_to") { putJsonObject("m.in_reply_to") { put("event_id", "parent") } }
     }, "root", "@bot:a", 10)
 
+    @Test fun topicContainsBothNativeMessagesAndAgentQuotesAcrossHiddenPreviews() {
+        fun row(id: String, reply: String? = null, thread: String? = null) =
+            ChatMessage(id, "@user:s", 10, id, messageRelations(reply, thread))
+        val native = row("native", "parent", "parent")
+        val answer = row("answer", "parent").copy(sourceIds = setOf("preview", "edit"))
+        val quoted = row("quote", "preview")
+        val messages = listOf(row("other"), row("parent"), quoted, answer, native,
+            row("response", "native"), row("more", "quote"), row("elsewhere", "answer", "other"))
+        for (entry in listOf("native", "quote", "edit", "parent", "response")) {
+            val topic = messages.topic(entry)
+            assertEquals("parent", topic.root)
+            assertEquals(listOf("parent", "quote", "answer", "native", "response", "more"), topic.messages.map { it.id })
+        }
+        assertEquals(listOf("other", "elsewhere"), messages.topic("other").messages.map { it.id })
+        assertEquals("parent", listOf(native).topic("native").root)
+        assertEquals(listOf(native), listOf(native).topic("parent").messages)
+        assertEquals("quote", listOf(quoted).topic("quote").root)
+        val loop = listOf(row("a", "b"), row("b", "a"))
+        assertEquals(loop, loop.topic("a").messages)
+    }
+
     private fun edit(time: Long, live: Boolean) = root.copy(event_id = "edit$time", origin_server_ts = time, content = buildJsonObject {
         put("body", "* fallback")
         putJsonObject("m.relates_to") { put("rel_type", "m.replace"); put("event_id", root.event_id) }

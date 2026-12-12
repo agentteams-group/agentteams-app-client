@@ -16,6 +16,36 @@ import kotlinx.serialization.json.*
         if (it.text("rel_type") == "m.replace") it.text("event_id") else null
     }
 }
+data class MessageTopic(val root: String, val messages: List<ChatMessage>)
+
+// Harness replies can quote a native thread message without repeating m.thread.
+fun List<ChatMessage>.topic(anchor: String): MessageTopic {
+    val byEvent = buildMap {
+        for (message in this@topic) {
+            put(message.id, message)
+            put(message.revisionId, message)
+            for (id in message.sourceIds) put(id, message)
+        }
+    }
+    fun parent(message: ChatMessage): String? {
+        val thread = message.threadId
+        if (thread != null) return byEvent[thread]?.id ?: thread
+        return byEvent[message.replyId]?.id
+    }
+    val ids = mutableSetOf<String>()
+    var root = byEvent[anchor]?.id ?: anchor
+    while (ids.add(root)) root = byEvent[root]?.let(::parent) ?: break
+    val children = groupBy(::parent)
+    val pending = ArrayDeque(ids)
+    while (pending.isNotEmpty()) {
+        for (child in children[pending.removeFirst()].orEmpty()) {
+            if (ids.add(child.id)) pending.addLast(child.id)
+        }
+    }
+    val rows = listOfNotNull(byEvent[root]) + filter { it.id != root && it.id in ids }
+    return MessageTopic(root, rows)
+}
+
 @Serializable data class EventBatch(val events: List<MatrixEvent> = emptyList())
 @Serializable data class SyncResponse(
     val next_batch: String, val rooms: Rooms = Rooms(), val account_data: EventBatch = EventBatch(),

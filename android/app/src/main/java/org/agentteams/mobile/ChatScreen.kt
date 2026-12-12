@@ -61,13 +61,12 @@ import java.util.UUID
     val teamIcon = remember(state.teams, state.tasks, destination.id) { state.roomAvatar(destination.id) }
     val timeline = remember(room?.events) { room?.messages.orEmpty() }
     val receipt = remember(room?.events) { room?.latestRevision }
-    var thread by rememberSaveable { mutableStateOf<String?>(null) }
+    var topicAnchor by rememberSaveable { mutableStateOf<String?>(null) }
     val agents = state.agentIds
     val visible = room?.timeline?.visibleMessages(agents).orEmpty()
-    val messages = remember(visible, thread) {
-        val root = thread
-        if (root == null) visible else visible.filter { it.containsEvent(root) || it.threadId == root }
-    }
+    val topic = remember(visible, topicAnchor) { topicAnchor?.let { visible.topic(it) } }
+    val thread = topic?.root
+    val messages = topic?.messages ?: visible
     var query by rememberSaveable { mutableStateOf<String?>(null) }
     var contextOpen by remember { mutableStateOf(false) }
     var reply by rememberSaveable { mutableStateOf<String?>(null) }
@@ -103,7 +102,6 @@ import java.util.UUID
     val attachment = state.attachments[destination.id]
     val execution = remember(room?.events, room?.members, agents, target) { state.execution(destination.id, target) }
     val queue = state.queues[destination.id].orEmpty()
-    var showQueue by rememberSaveable { mutableStateOf(false) }
     val stopRejected = remember(room?.events, execution) {
         if (execution?.group == true && execution.status == "running") room?.rejectedStop(state.session?.userId, execution) else null
     }
@@ -198,7 +196,7 @@ import java.util.UUID
                 target = recipient
                 draft = rejected.text
                 reply = message.replyId
-                thread = message.threadId
+                topicAnchor = message.threadId
                 if (file != null) model.attach(id, file)
                 transaction = UUID.randomUUID().toString()
             } catch (failure: Exception) {
@@ -211,7 +209,7 @@ import java.util.UUID
         when {
             query != null -> query = null
             seek != null -> { seek = null; seekError = null }
-            thread != null -> { thread = null; follow = !roomList.canScrollBackward }
+            thread != null -> { topicAnchor = null; follow = !roomList.canScrollBackward }
             else -> model.back()
         }
     }
@@ -230,13 +228,13 @@ import java.util.UUID
         follow = false
         val match = visible.find { it.containsEvent(event) }
         if (match != null) {
-            if (match.threadId != null && thread != match.threadId) {
-                thread = match.threadId
+            if (match.threadId != null && (thread == null || match !in messages)) {
+                topicAnchor = match.threadId
                 return@LaunchedEffect
             }
             val index = messages.indexOf(match)
             if (index < 0) {
-                thread = null
+                topicAnchor = null
                 return@LaunchedEffect
             }
             list.scrollToItem(messages.lastIndex - index)
@@ -372,18 +370,10 @@ import java.util.UUID
                     Action("移除", !state.sending) { inputError = null; model.attach(destination.id, null); transaction = UUID.randomUUID().toString() }
                 }
             }
-            if (queue.isNotEmpty()) {
-                TextButton(onClick = { showQueue = !showQueue }) { Text("排队的消息 · ${queue.size} 条") }
-                if (showQueue) LazyColumn(Modifier.heightIn(max = 180.dp)) {
-                    items(queue, key = { it.transaction }) { entry ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(listOfNotNull(if (entry.failed) "发送失败" else null, entry.attachment?.name, entry.text).joinToString(" "), Modifier.weight(1f))
-                            Action(if (entry.failed) "重试" else "立即发送", !state.sending) { scope.launch { model.dispatchQueued(destination.id, entry) } }
-                            Action("移除", !state.sending) { model.removeQueued(destination.id, entry) }
-                        }
-                    }
-                }
-            }
+            if (queue.isNotEmpty()) QueuedMessages(queue, members,
+                canSend = { ready && state.queuedExecution(destination.id, it) != null }, sending = state.sending,
+                dispatch = { entry -> scope.launch { model.dispatchQueued(destination.id, entry) } },
+                remove = { model.removeQueued(destination.id, it) })
             if (execution != null && execution.status in setOf("running", "stopping", "stopped")) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val status = when {
@@ -396,9 +386,10 @@ import java.util.UUID
                         color = if (stopRejected != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
                         style = MaterialTheme.typography.bodySmall)
                     if (running) {
-                        Action("排队", valid && !failed && editing == null && reply == null && thread == null) {
-                            model.enqueue(destination.id, QueuedMessage(draft.trim(), target.ifBlank { null }, transaction, execution, attachment, buildJsonObject {}))
-                            draft = ""; transaction = UUID.randomUUID().toString()
+                        Action("排队", valid && !failed && editing == null) {
+                            model.enqueue(destination.id, QueuedMessage(draft.trim(), target.ifBlank { null }, transaction,
+                                execution, attachment, messageRelations(reply, thread)))
+                            draft = ""; reply = null; transaction = UUID.randomUUID().toString()
                             model.attach(destination.id, null)
                         }
                         if (execution.stop && controlAllowed) Action("停止", ready && !state.sending, danger = true) {
@@ -460,10 +451,7 @@ import java.util.UUID
                         if (editId != null) {
                             putJsonObject("m.new_content") { put("msgtype", "m.text"); put("body", text) }
                             putJsonObject("m.relates_to") { put("rel_type", "m.replace"); put("event_id", editId) }
-                        } else if (reply != null || thread != null) putJsonObject("m.relates_to") {
-                            thread?.let { put("rel_type", "m.thread"); put("event_id", it) }
-                            putJsonObject("m.in_reply_to") { put("event_id", reply ?: thread) }
-                        }
+                        } else messageRelations(reply, thread).forEach { (key, value) -> put(key, value) }
                     }
                     scope.launch {
                         if (model.state.value.execution(destination.id, target) != execution) {
@@ -541,7 +529,7 @@ import java.util.UUID
                                 when (action) {
                                     "取回草稿" -> return@MessageBubble recover(message)
                                     "引用" -> { reply = message.id; editing = null }
-                                    "话题" -> { thread = message.threadId ?: message.id; follow = false }
+                                    "话题" -> { topicAnchor = message.id; follow = false }
                                     "编辑" -> { editing = message.id; reply = null; draft = message.body }
                                     "撤回" -> redacting = message.id
                                 }
@@ -674,6 +662,35 @@ import java.util.UUID
 }
 
 private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
+
+@Composable internal fun QueuedMessages(queue: List<QueuedMessage>, members: Map<String, String>,
+    canSend: (QueuedMessage) -> Boolean, sending: Boolean, dispatch: (QueuedMessage) -> Unit, remove: (QueuedMessage) -> Unit) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    TextButton(onClick = { expanded = !expanded }) { Text("排队的消息 · ${queue.size} 条") }
+    if (!expanded) return
+    LazyColumn(Modifier.heightIn(max = 180.dp)) {
+        itemsIndexed(queue, key = { _, entry -> entry.transaction }) { index, entry ->
+            val agent = entry.execution.agentId
+            val name = members[agent]?.takeIf { title -> members.values.count { it == title } == 1 } ?: agent
+            val relation = entry.extra.obj("m.relates_to")
+            val thread = relation?.text("event_id")
+            val quote = relation?.obj("m.in_reply_to")?.text("event_id")
+            val enabled = canSend(entry)
+            val label = listOfNotNull("${index + 1}", "@${name.removePrefix("@")}", if (thread != null) "话题" else null,
+                if (quote != null && quote != thread) "引用" else null, if (entry.failed) "发送失败" else null,
+                if (!enabled) "待确认目标" else null).joinToString(" · ")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(label, style = MaterialTheme.typography.bodySmall,
+                        color = if (entry.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(listOfNotNull(entry.attachment?.name, entry.text).joinToString(" "))
+                }
+                Action(if (entry.failed) "重试" else "立即发送", enabled && !sending) { dispatch(entry) }
+                Action("移除", !sending) { remove(entry) }
+            }
+        }
+    }
+}
 
 @Composable private fun MessageBubble(message: ChatMessage, state: AppState, model: AppViewModel, runLabel: String?, focusedCall: String?, locate: (String) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
     val mine = message.sender == state.session?.userId

@@ -36,6 +36,13 @@ fun ChatExecution?.supplementFor(text: String, hasAttachment: Boolean, editing: 
     this?.takeIf { it.status == "running" && it.steer && !editing && !text.trimStart().startsWith("/") &&
         (!hasAttachment || it.media) }
 
+fun messageRelations(reply: String?, thread: String?): JsonObject = buildJsonObject {
+    if (reply != null || thread != null) putJsonObject("m.relates_to") {
+        thread?.let { put("rel_type", "m.thread"); put("event_id", it) }
+        putJsonObject("m.in_reply_to") { put("event_id", reply ?: thread) }
+    }
+}
+
 // Only a retry with the same control, recipient and relations may reuse a Matrix transaction.
 fun JsonObject?.draftRoute(target: String, reply: String?, thread: String?, edit: String?, file: String?) =
     listOf(target, reply, thread, edit, file, this?.toString())
@@ -132,10 +139,14 @@ private fun collapseSteps(group: List<ChatMessage>): ChatMessage {
 }
 
 fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet()): List<ChatMessage> {
-    val finals = messages.filter { it.runId != null &&
+    data class AnswerKey(val sender: String, val run: String?, val thread: String?, val supplement: String?)
+    fun ChatMessage.answerKey() = AnswerKey(sender, runId, threadId, content.obj("org.agentteams.run")?.text("supplement_event_id"))
+    val finals = messages.filter { !it.runId.isNullOrBlank() &&
+        it.content.obj("org.agentteams.run")?.get("supplement_ack") != JsonPrimitive(true) &&
         (it.content["org.agentteams.progress_only"] != JsonPrimitive(true) || it.blocks.any { block -> block.text("type") == "text" }) &&
         it.content["org.agentteams.answer_preview"] != JsonPrimitive(true) && it.body.isNotBlank() &&
-        it.blocks.none { block -> block.text("type") != "text" } }.map { it.sender to it.runId }.toSet()
+        it.blocks.none { block -> block.text("type") != "text" } }.associateBy { it.answerKey() }
+    val folded = mutableMapOf<String, MutableSet<String>>()
     val display = mutableListOf<ChatMessage>()
     val steps = mutableListOf<ChatMessage>()
     fun flush() {
@@ -166,7 +177,15 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
             stops.putIfAbsent(message.sender to id, message)
             continue
         }
-        if (ending == "quiet" || (preview || ending == "cancelled") && (message.sender to message.runId) in finals) continue
+        if (ending == "quiet") continue
+        if (preview || ending == "cancelled") {
+            val final = finals[message.answerKey()]
+            if (final != null) {
+                // Queued replies and search hits may point to a preview or one of its edits.
+                folded.getOrPut(final.id) { mutableSetOf() }.addAll(message.sourceIds + message.id + message.revisionId)
+                continue
+            }
+        }
         val previous = steps.lastOrNull()
         val progress = message.runId != null && message.attachment == null && message.blocks.isNotEmpty() &&
             message.blocks.all { it.text("type") in setOf("tool_call", "thinking") }
@@ -177,6 +196,9 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
         if (progress) steps += message else display += message
     }
     flush()
+    if (folded.isNotEmpty()) display.forEachIndexed { index, item ->
+        folded[item.id]?.let { display[index] = item.copy(sourceIds = item.sourceIds + it) }
+    }
     for (ack in stops.values) {
         val data = ack.content.obj("com.agentteams.execution") ?: continue
         val target = data.text("message_id") ?: data.text("message_run_id")

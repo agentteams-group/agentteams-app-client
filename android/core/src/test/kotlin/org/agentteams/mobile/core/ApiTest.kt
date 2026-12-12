@@ -374,6 +374,24 @@ class ApiTest {
         assertEquals("@worker:s", content.obj("m.mentions")?.get("user_ids")?.jsonArray?.single()?.jsonPrimitive?.content)
     }
 
+    @Test fun queuedReplyAndThreadKeepOriginalMatrixTargetsWithoutSteering() = runBlocking {
+        for ((reply, thread) in listOf("quote" to null, null to "parent", "child" to "parent")) {
+            enqueue("""{"event_id":"posted"}""")
+            val fields = messageRelations(reply, thread)
+            api.send(session(), "!r:s", "@bot next", "txn", "@bot:s", fields)
+            val request = server.takeRequest()
+            assertTrue(request.path!!.endsWith("/send/m.room.message/txn"))
+            val body = json.parseToJsonElement(request.body.readUtf8()).jsonObject
+            val relation = requireNotNull(body.obj("m.relates_to"))
+            assertEquals(reply ?: thread, relation.obj("m.in_reply_to")?.text("event_id"))
+            assertEquals(thread, relation.text("event_id"))
+            assertEquals(thread?.let { "m.thread" }, relation.text("rel_type"))
+            assertEquals("@bot:s", body.obj("m.mentions")?.get("user_ids")?.jsonArray?.single()?.jsonPrimitive?.content)
+            assertFalse("com.agentteams.control" in body || GROUP_CONTROL_EVENT in body)
+        }
+        assertTrue(messageRelations(null, null).isEmpty())
+    }
+
     @Test fun workflowNeverMergesSameIdsFromDifferentTeams() = runBlocking {
         val red = Project("same", "项目", "active", "red")
         val blue = red.copy(team_id = "blue")
