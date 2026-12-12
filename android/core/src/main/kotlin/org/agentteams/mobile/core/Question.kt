@@ -29,7 +29,7 @@ data class QuestionRequest(val requestId: String, val roomId: String, val eventI
         val responses = questions.map { q ->
             val choices = selected[q.id].orEmpty()
             val text = custom[q.id].orEmpty().trim()
-            if ((!q.multiSelect && choices.size > 1) || choices.any { choice -> q.options.none { it.first == choice } } ||
+            if ((choices.isNotEmpty() && text.isNotEmpty()) || (!q.multiSelect && choices.size > 1) || choices.any { choice -> q.options.none { it.first == choice } } ||
                 (choices.isEmpty() && text.isEmpty())) return null
             val ordered = q.options.filter { it.first in choices }
             lines += (ordered.map { it.second } + listOf(text).filter { it.isNotEmpty() }).joinToString("；")
@@ -67,6 +67,7 @@ data class QuestionRequest(val requestId: String, val roomId: String, val eventI
                     }
                     HumanQuestion(q.text("id") ?: index.toString(), text, options, (q["multi_select"] as? JsonPrimitive)?.booleanOrNull == true)
                 }
+                if (questions.any { q -> q.options.map { it.first }.distinct().size != q.options.size }) return@mapNotNull null
                 if (questions.isEmpty() || questions.size != source.size || questions.map { it.id }.distinct().size != questions.size) return@mapNotNull null
                 QuestionRequest(request, roomId, message.id, message.sender, questions, (block["expires_at"] as? JsonPrimitive)?.longOrNull, block.text("requested_of"))
             }

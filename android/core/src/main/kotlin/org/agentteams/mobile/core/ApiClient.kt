@@ -23,6 +23,27 @@ class ApiException(val status: Int, detail: String, val errcode: String? = null)
     else -> "请求失败（$status）：$detail"
 })
 
+enum class LoginField { MATRIX, CONTROLLER, CREDENTIALS }
+
+class LoginFailure(val field: LoginField, reason: String, cause: Exception) : IOException(reason, cause)
+
+private fun loginFailure(service: LoginField, error: Exception): LoginFailure {
+    if (error is kotlinx.coroutines.CancellationException) throw error
+    val status = (error as? ApiException)?.status
+    if (status == 401 || status == 403) {
+        return if (service == LoginField.MATRIX)
+            LoginFailure(LoginField.CREDENTIALS, "登录被拒绝，请核对账号、密码和登录权限", error)
+        else LoginFailure(service, "Controller 未授权，请核对服务地址及当前 Human 的访问权限", error)
+    }
+    val name = if (service == LoginField.MATRIX) "Matrix" else "Controller"
+    val reason = when {
+        status != null -> "$name 请求失败（$status），请检查服务地址和路径前缀"
+        error is IOException -> "无法连接 $name，请检查网络和服务地址"
+        else -> "$name 返回格式异常，请核对服务地址和路径前缀"
+    }
+    return LoginFailure(service, reason, error)
+}
+
 class PreviewLimit internal constructor(val mime: String, val size: Long, val download: suspend (OutputStream) -> Unit) :
     IOException("文件过大，无法直接预览")
 
@@ -98,12 +119,14 @@ class ApiClient {
             putJsonObject("identifier") { put("type", "m.id.user"); put("user", username.trim()) }
             put("password", password); put("initial_device_display_name", "AgentTeams Android")
         }
-        val login = json.decodeFromString<LoginResponse>(request(matrixAddress, listOf("_matrix", "client", "v3", "login"), method = "POST", body = body))
+        val login = try {
+            json.decodeFromString<LoginResponse>(request(matrixAddress, listOf("_matrix", "client", "v3", "login"), method = "POST", body = body))
+        } catch (error: Exception) { throw loginFailure(LoginField.MATRIX, error) }
         val session = AccountSession(matrixAddress.base.toString(), controllerAddress.base.toString(), login.access_token, login.user_id)
         try { me(session) }
         catch (error: Exception) {
             withContext(NonCancellable) { withTimeoutOrNull(3000) { runCatching { logout(session) } } }
-            throw error
+            throw loginFailure(LoginField.CONTROLLER, error)
         }
         return session
     }

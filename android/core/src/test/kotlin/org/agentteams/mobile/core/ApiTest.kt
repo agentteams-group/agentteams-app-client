@@ -151,13 +151,26 @@ class ApiTest {
         assertFalse(json.encodeToString(loggedIn).contains("secret"))
     }
 
+    @Test fun signInLocatesBadCredentialsAndInvalidServiceResponse() = runBlocking {
+        val s = session()
+        enqueue("""{"errcode":"M_FORBIDDEN","error":"invalid credentials"}""", 403)
+        val denied = assertFailsWith<LoginFailure> { api.login(s.matrix, s.controller, "alice", "secret") }
+        assertEquals(LoginField.CREDENTIALS, denied.field)
+        assertFalse(denied.message.orEmpty().contains("secret"))
+        enqueue("<html></html>")
+        val bad = assertFailsWith<LoginFailure> { api.login(s.matrix, s.controller, "alice", "secret") }
+        assertEquals(LoginField.MATRIX, bad.field)
+        assertEquals(2, server.requestCount)
+    }
+
     @Test fun failedControllerAuthorizationRevokesNewToken() = runBlocking {
         enqueue("""{"access_token":"test-token","user_id":"@alice:s"}""")
         enqueue("""{"error":"Human not registered"}""", 403)
         enqueue("{}")
         val s = session()
-        val error = assertFailsWith<ApiException> { api.login(s.matrix, s.controller, "alice", "password") }
-        assertEquals(403, error.status)
+        val error = assertFailsWith<LoginFailure> { api.login(s.matrix, s.controller, "alice", "password") }
+        assertEquals(LoginField.CONTROLLER, error.field)
+        assertEquals(403, assertIs<ApiException>(error.cause).status)
         server.takeRequest(); server.takeRequest()
         assertEquals("/matrix/_matrix/client/v3/logout", server.takeRequest().path)
     }

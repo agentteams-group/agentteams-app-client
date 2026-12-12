@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
@@ -669,19 +670,12 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
                 error?.let { ErrorBanner(it) }
             }
             if (room != null && state.assistants.any { it.matrixUserID == message.sender }) {
-                val user = state.session?.userId.orEmpty()
-                val writable = state.writable(room.id)
                 val request = Approval.parse(message, room.id)
                 if (request != null) {
-                    val status = requestStatus(request.receipt(room.messages), request.expired(),
-                        request.id in state.submitted || request.sentBy(user, room.messages), writable)
-                    ApprovalCard(request, state.sending, model, status)
-                }
-                QuestionRequest.parse(message, room.id).forEach { question ->
-                    val status = if (!question.allows(user)) "等待 ${question.requestedOf} 答复"
-                    else requestStatus(question.receipt(room.messages), question.expired(),
-                        question.id in state.submitted || question.sentBy(user, room.messages), writable)
-                    key(question.id) { QuestionCard(question, state, model, status) }
+                    val status = requestStatus(request.receipt(room.messages), request.expiresAt,
+                        request.id in state.submitted || request.sentBy(state.session?.userId.orEmpty(), room.messages),
+                        state.writable(room.id))
+                    ApprovalCard(request, state.sending, status) { approve, txn -> model.answer(request, approve, txn) }
                 }
             }
         }
@@ -690,46 +684,75 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
     file?.let { FilePreviewDialog(it) { file = null } }
 }
 
-private fun requestStatus(receipt: String?, expired: Boolean, sent: Boolean, writable: Boolean): String? = when {
-    receipt == "answered" -> "已答复"
-    receipt == "approved" -> "已允许"
-    receipt == "rejected" -> "已拒绝"
-    receipt == "cancelled" -> "已取消"
-    receipt == "expired" || expired -> "已超时"
-    sent -> "已提交，等待运行时确认"
-    !writable -> "只读"
-    else -> null
+@Composable internal fun requestStatus(receipt: String?, expiresAt: Long?, sent: Boolean, writable: Boolean): String? {
+    var expired by remember(expiresAt) { mutableStateOf(expiresAt != null && expiresAt <= System.currentTimeMillis()) }
+    if (receipt == null && !expired && expiresAt != null) LaunchedEffect(expiresAt) {
+        kotlinx.coroutines.delay((expiresAt - System.currentTimeMillis()).coerceAtLeast(0))
+        expired = true
+    }
+    return when {
+        receipt == "answered" -> "已答复"
+        receipt == "approved" -> "已允许"
+        receipt == "rejected" -> "已拒绝"
+        receipt == "cancelled" -> "已取消"
+        receipt == "expired" || expired -> "已超时"
+        sent -> "已提交，等待运行时确认"
+        !writable -> "只读"
+        else -> null
+    }
 }
 
-@Composable private fun QuestionCard(request: QuestionRequest, state: AppState, model: AppViewModel, status: String?) {
+@Composable internal fun QuestionCard(request: QuestionRequest, user: String, sending: Boolean, status: String?,
+                                      send: suspend (Map<String, Set<String>>, Map<String, String>, String) -> Boolean) {
     val scope = rememberCoroutineScope()
-    val transaction = rememberSaveable(request.id) { UUID.randomUUID().toString() }
-    var selected by remember(request.id) { mutableStateOf<Map<String, Set<String>>>(emptyMap()) }
-    var custom by remember(request.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
-    val submitted = status != null
+    var transaction by rememberSaveable(request.id) { mutableStateOf(UUID.randomUUID().toString()) }
+    var failed by rememberSaveable(request.id) { mutableStateOf(false) }
+    var submitting by remember(request.id) { mutableStateOf(false) }
+    var selected by rememberSaveable(request.id) { mutableStateOf<Map<String, Set<String>>>(emptyMap()) }
+    var custom by rememberSaveable(request.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val editable = status == null && !sending && !submitting
+    fun changed() {
+        failed = false
+        transaction = UUID.randomUUID().toString()
+    }
     OutlinedCard {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("提问 · ${request.sender}", style = MaterialTheme.typography.titleSmall)
             request.questions.forEach { question ->
-                Text(question.text)
+                Text(if (question.multiSelect) "${question.text}（可多选）" else question.text)
                 question.options.forEach { (id, label) ->
                     val choices = selected[question.id].orEmpty()
-                    FilterChip(selected = id in choices, enabled = !submitted && !state.sending, label = { Text(label) }, onClick = {
+                    FilterChip(selected = id in choices, enabled = editable, label = { Text(label) }, onClick = {
+                        changed()
+                        custom = custom - question.id
                         selected = selected + (question.id to if (id in choices) choices - id else if (question.multiSelect) choices + id else setOf(id))
                     })
                 }
-                OutlinedTextField(custom[question.id].orEmpty(), { custom = custom + (question.id to it) },
-                    enabled = !submitted && !state.sending, label = { Text("补充回答") })
+                OutlinedTextField(custom[question.id].orEmpty(), {
+                    changed()
+                    custom = custom + (question.id to it)
+                    if (it.isNotBlank()) selected = selected - question.id
+                }, enabled = editable, label = { Text(if (question.options.isEmpty()) "输入回答" else "或自行回答") })
             }
             if (status != null) Text(status, style = MaterialTheme.typography.labelSmall)
-            else Action("提交答复", !state.sending && request.response(selected, custom, state.session?.userId.orEmpty()) != null, primary = true) {
-                scope.launch { model.answer(request, selected, custom, transaction) }
+            else {
+                if (failed) ErrorBanner("答复未送达，内容已保留")
+                Action(if (submitting) "正在提交…" else if (failed) "重试答复" else "提交答复",
+                    editable && request.response(selected, custom, user) != null, primary = true) {
+                    submitting = true
+                    scope.launch {
+                        try { failed = !send(selected, custom, transaction) }
+                        finally { submitting = false }
+                    }
+                }
             }
         }
     }
 }
 
-@Composable private fun ApprovalCard(approval: Approval, sending: Boolean, model: AppViewModel, status: String?) {
+@Composable internal fun ApprovalCard(approval: Approval, sending: Boolean, status: String?, send: suspend (Boolean, String) -> Boolean) {
+    var failed by rememberSaveable(approval.id) { mutableStateOf(false) }
+    var submitting by remember(approval.id) { mutableStateOf(false) }
     var choice by remember { mutableStateOf<Boolean?>(null) }
     val approveId = rememberSaveable(approval.id) { UUID.randomUUID().toString() }
     val rejectId = rememberSaveable(approval.id) { UUID.randomUUID().toString() }
@@ -740,8 +763,10 @@ private fun requestStatus(receipt: String?, expired: Boolean, sent: Boolean, wri
             var details by rememberSaveable { mutableStateOf(false) }
             Text("${approval.sender} · ${approval.runtime}", style = MaterialTheme.typography.bodySmall)
             if (approval.parameters.isNotEmpty()) Action(if (details) "收起参数" else "查看工具参数") { details = !details }
-            if (details) Text(approval.parameters, style = MaterialTheme.typography.bodySmall)
-            if (status != null) Text(status, style = MaterialTheme.typography.labelSmall)
+            if (details) SelectionContainer { Text(approval.parameters, style = MaterialTheme.typography.bodySmall) }
+            if (failed && status == null) ErrorBanner("审批未送达，请重试")
+            if (submitting) Text("正在提交…")
+            else if (status != null) Text(status, style = MaterialTheme.typography.labelSmall)
             else Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Action("拒绝", !sending) { choice = false }
                 Action("允许本次", !sending, primary = true) { choice = true }
@@ -751,7 +776,14 @@ private fun requestStatus(receipt: String?, expired: Boolean, sent: Boolean, wri
     if (status == null) choice?.let { approve ->
         AlertDialog(onDismissRequest = { choice = null }, title = { Text(if (approve) "批准这次工具调用？" else "拒绝这次工具调用？") },
             text = { Text("仅处理请求 ${approval.requestId}，结果将发送到当前协作房间。") },
-            confirmButton = { TextButton(onClick = { choice = null; scope.launch { model.answer(approval, approve, if (approve) approveId else rejectId) } }) { Text(if (approve) "批准本次" else "拒绝本次") } },
+            confirmButton = { TextButton(enabled = !sending && !submitting, onClick = {
+                choice = null
+                submitting = true
+                scope.launch {
+                    try { failed = !send(approve, if (approve) approveId else rejectId) }
+                    finally { submitting = false }
+                }
+            }) { Text(if (approve) "批准本次" else "拒绝本次") } },
             dismissButton = { TextButton(onClick = { choice = null }) { Text("取消") } })
     }
 }

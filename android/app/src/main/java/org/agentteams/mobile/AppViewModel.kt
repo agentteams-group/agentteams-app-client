@@ -118,7 +118,7 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
         }
     }
 
-    fun login(matrix: String, controller: String, username: String, password: String, completed: () -> Unit) {
+    fun login(matrix: String, controller: String, username: String, password: String, completed: (LoginFailure?) -> Unit) {
         if (mutable.value.busy) return
         mutable.update { it.copy(busy = true, error = null) }
         viewModelScope.launch {
@@ -131,7 +131,9 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
                 }
                 returnTo = returnTo?.takeIf { it.matches(session) }
                 mutable.value = AppState(session = session, loadingSession = false, selectedTab = returnTo?.tab ?: 0)
-                completed()
+                completed(null)
+            } catch (failure: LoginFailure) {
+                completed(failure)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 mutable.update { it.copy(error = error.localizedMessage ?: "登录失败") }

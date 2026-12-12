@@ -95,12 +95,13 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     }
 }
 
-@Composable internal fun LoginScreen(busy: Boolean, login: (String, String, String, String, () -> Unit) -> Unit) {
+@Composable internal fun LoginScreen(busy: Boolean, login: (String, String, String, String, (LoginFailure?) -> Unit) -> Unit) {
     var matrix by rememberSaveable { mutableStateOf("") }
     var controller by rememberSaveable { mutableStateOf("") }
     var username by rememberSaveable { mutableStateOf("") }
     // Deliberately not saveable: passwords never enter saved instance state.
     var password by remember { mutableStateOf("") }
+    var failure by remember(matrix, controller, username, password) { mutableStateOf<LoginFailure?>(null) }
     val valid = matrix.isNotBlank() && controller.isNotBlank() && username.isNotBlank() && password.isNotEmpty()
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -109,18 +110,24 @@ import kotlinx.coroutines.flow.distinctUntilChanged
         Text("连接已有工作区", style = MaterialTheme.typography.titleMedium)
         val matrixInvalid = matrix.isNotEmpty() && runCatching { ServerAddress(matrix) }.isFailure
         val controllerInvalid = controller.isNotEmpty() && runCatching { ServerAddress(controller) }.isFailure
-        OutlinedTextField(matrix, isError = matrixInvalid, onValueChange = { matrix = it }, label = { Text("Matrix 地址") }, placeholder = { Text("https://matrix.example.com") },
+        OutlinedTextField(matrix, enabled = !busy, isError = matrixInvalid || failure?.field == LoginField.MATRIX, onValueChange = { matrix = it }, label = { Text("Matrix 地址") }, placeholder = { Text("https://matrix.example.com") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
         if (matrixInvalid) ErrorBanner("请填写有效的 Matrix 服务地址")
-        OutlinedTextField(controller, isError = controllerInvalid, onValueChange = { controller = it }, label = { Text("Controller 地址") }, placeholder = { Text("https://at.example.com") },
+        failure?.takeIf { it.field == LoginField.MATRIX }?.let { ErrorBanner(it.message.orEmpty()) }
+        OutlinedTextField(controller, enabled = !busy, isError = controllerInvalid || failure?.field == LoginField.CONTROLLER, onValueChange = { controller = it }, label = { Text("Controller 地址") }, placeholder = { Text("https://at.example.com") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
         if (controllerInvalid) ErrorBanner("请填写有效的 Controller 服务地址")
-        OutlinedTextField(username, { username = it }, label = { Text("用户名或 Matrix ID") },
+        failure?.takeIf { it.field == LoginField.CONTROLLER }?.let { ErrorBanner(it.message.orEmpty()) }
+        OutlinedTextField(username, { username = it }, enabled = !busy, isError = failure?.field == LoginField.CREDENTIALS, label = { Text("用户名或 Matrix ID") },
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(password, { password = it }, label = { Text("密码") }, visualTransformation = PasswordVisualTransformation(),
+        OutlinedTextField(password, { password = it }, enabled = !busy, isError = failure?.field == LoginField.CREDENTIALS, label = { Text("密码") }, visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), singleLine = true, modifier = Modifier.fillMaxWidth())
+        failure?.takeIf { it.field == LoginField.CREDENTIALS }?.let { ErrorBanner(it.message.orEmpty()) }
         Action(if (busy) "连接中…" else "登录", valid && !busy && !matrixInvalid && !controllerInvalid, primary = true) {
-            login(matrix, controller, username, password) { password = "" }
+            failure = null
+            login(matrix, controller, username, password) { result ->
+                if (result == null) password = "" else failure = result
+            }
         }
         Text("填写设备能访问的服务地址，沿用现有 AT 账号。真机的 localhost 指向手机自身；Android 模拟器可用 10.0.2.2 访问开发电脑。",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

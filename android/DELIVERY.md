@@ -4,7 +4,7 @@
 
 | 编号 | 能力 | 基线差距 | Android 状态与证据 |
 | --- | --- | --- | --- |
-| F01 | 配置连接 | 地址校验和连接已有，错误缺少字段定位 | 待验证 · 真实 HTTP 登录通过，错误地址和代理前缀有契约校验 |
+| F01 | 配置连接 | 地址校验和连接已有，错误缺少字段定位 | 待验证 · 地址格式和连接问题定位到 Matrix 或 Controller 字段，凭据拒绝单列。真实登录、错误地址设备测试、代理前缀和授权失败登出契约已通过，HTTPS 部署待验 |
 | F02 | 登录与会话恢复 | Keystore 已有，401 重新认证和位置恢复缺失 | 已验收 · 普通成员实测 401 过期退出，重新登录恢复到原任务；注销、冷启动及切换账号通过 |
 | F03 | 权限投影 | 助手未按房间及团队角色筛选 | 已验收 · Team Admin 与 L2 成员对照，普通成员只看到 dev-team，Manager 列表 403 按权限隐藏 |
 | F04 | 三入口与上下文 | 旧导航需调整，缺少跨页返回栈 | 待验证 · 三入口、任务返回原房间、节点返回原概要和文件返回目录均实测，入口切换后的滚动位置待全量覆盖 |
@@ -29,9 +29,9 @@
 | F23 | 当前轮补充 | 缺补充发送 | 待验证 · Codex 私聊实测发送补充，当前轮收到 STEER_OK；群聊补充待验 |
 | F24 | 排队 | 缺独立队列 | 待验证 · 私聊终态后队列自动发送，收到 QUEUED_OK，待多条及失败重试 |
 | F25 | 停止 | 缺停止确认 | 待验证 · 实际停止私聊执行，已确认 stopped 与 message_id 关联，待群聊 |
-| F26 | Ask User | 已有问答协议，需补卡片状态 | 待验证 · 目标 MXID、必答、部分填写和多选有契约覆盖。实测向 Codex 请求 request_user_input，返回 NO_TOOL，未触发真实结构化提问 |
-| F27 | 工具审批 | 已有审批协议，需补回执状态 | 待验证 · 审批参数、目标与状态卡，回执按 Agent、runtime、context_id 和请求 ID 关联，待真实权限回归 |
-| F28 | 等待用户与恢复 | 缺跨端后续处理状态 | 待验证 · 已区分本地提交、同步自己另一端答复、运行时回执，待多端同时提交 |
+| F26 | Ask User | 已有问答协议，需补卡片状态 | 待验证 · 按块位置显示，必答与自填互斥、多选、部分填写、发送中禁用和同事务重试均有测试。当前 Codex 返回 NO_TOOL，未触发真实提问 |
+| F27 | 工具审批 | 已有审批协议，需补回执状态 | 待验证 · 审批卡拒绝后等待回执，确认窗打开时超时失效已在设备上测试，待真实授权运行 |
+| F28 | 等待用户与恢复 | 缺跨端后续处理状态 | 待验证 · 已区分发出、本人另一设备答复和运行时回执，按 Agent、runtime、context_id 和请求 ID 关联。待真实多端同时提交 |
 | F29 | 语音输入 | 缺录音和转写 | 阻塞 · 权限弹窗和拒绝提示实测通过，API 35 AVD 无 RecognitionService |
 | F30 | 文本和附件草稿 | 缺附件草稿与配文 | 待验证 · 已核对真实 m.image 配文为单事件，草稿、缩略图、移除及进度已接，剪贴板粘贴待验 |
 | F31 | 交付与审查卡 | 缺交付和审查卡 | 待验证 · 附件预览、保存通过，审查报告支持折叠与选择问题引用到草稿，真实报告待联调 |
@@ -117,3 +117,9 @@
 - F10 共享协议差异。Dashboard src/app/api/matrix/search/route.ts 转发 GET /_matrix/client/v3/search?filter=…，main-dev 返回 405 M_UNRECOGNIZED。原生 POST 同路径，search_categories.room_events.filter.rooms 限定当前房间，results[].result 实测有 room_id，翻页参数 next_batch。检索索引含中间修订，已加载消息按当前正文过滤，按根事件去重。截图 search52、search52-all、search-unloaded-thread、search-located-thread、search-thread-return。
 - qa2-pending、qa2-highlight、qa2-mention-menu、qa2-mention-draft、qa2-mention-done、qa2-mention-deleted 分别记录 @提醒、定位、定向引用及撤回。服务端核验 m.mentions.user_ids 与 m.in_reply_to.event_id。qa2-draft3、qa2-draft-other、qa2-draft-self、qa2-draft-md 为 Markdown 草稿隔离及发送。
 - Debug SwiftShader 模拟器的 30 次连续修订间隔约 160 ms。移出主线程解析、避免重复 Markdown 排版后，gfxinfo 首轮 P50 20 ms、P95 105 ms，重复测量 P50 133 ms、P95 250 ms。宿主机并行编译，未达成稳定流畅的性能验收。两轮最后的已读与终稿 ID 相符。JVM 测试 50 项，本轮 Gradle 测试、构建、lint 均通过。
+
+## 登录与交互卡回归
+
+- F01，Matrix 授权失败与 Controller 拒绝访问分别提示。Controller 验证失败后注销本次 Matrix 会话。未将原始服务响应放入表单。
+- F26–F28，对照 Dashboard intervention-card.tsx 的自填与选项互斥规则。提问与其他块按消息内顺序显示，失败保留填写内容，未修改时重试复用原事务 ID。审批打开确认框时同样检查超时和回执。
+- hitl-check 构建、lint 和 53 项 JVM 测试通过。API 35 上 AndroidJUnitRunner 8 项通过，包含 3 项使用测试输入的 Compose 交互卡测试。未用合成消息替代 Harness 实测。

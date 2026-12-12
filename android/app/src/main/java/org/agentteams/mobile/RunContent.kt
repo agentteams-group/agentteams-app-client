@@ -41,12 +41,24 @@ import org.agentteams.mobile.core.*
                     val text = data.text("text") ?: message.body
                     MarkdownText(if (link == null) text else text.replace(link.markdown, if (linked) "" else "（任务已删除或暂不可访问）"))
                 }
-                "confirmation" -> if (QuestionRequest.parse(message, state.selectedRoom?.id.orEmpty()).isEmpty()) {
-                    Text(when (data.text("status")) {
+                "confirmation" -> {
+                    val chat = state.matrix.rooms[room]
+                    val user = state.session?.userId.orEmpty()
+                    val question = QuestionRequest.parse(message, room.orEmpty()).firstOrNull { it.requestId == data.text("confirmation_id") }
+                    if (chat != null && question != null && state.assistants.any { it.matrixUserID == message.sender }) {
+                        key(question.id) {
+                            val status = requestStatus(question.receipt(chat.messages), question.expiresAt,
+                                question.id in state.submitted || question.sentBy(user, chat.messages), state.writable(chat.id))
+                                ?: if (!question.allows(user)) "等待 ${question.requestedOf} 答复" else null
+                            QuestionCard(question, user, state.sending, status) { selected, custom, txn ->
+                                model.answer(question, selected, custom, txn)
+                            }
+                        }
+                    } else Text(when (data.text("status")) {
                         "answered" -> "已答复"
                         "cancelled" -> "已取消"
                         "expired" -> "已失效"
-                        else -> if (QuestionRequest.parse(message, state.selectedRoom?.id.orEmpty()).any { it.id in state.submitted }) "已提交，等待回执" else message.body
+                        else -> message.body
                     })
                 }
                 "error" -> if (data.text("kind") == "failed") ErrorBanner(data.text("title") ?: message.body)

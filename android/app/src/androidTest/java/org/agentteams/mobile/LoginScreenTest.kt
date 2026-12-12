@@ -31,6 +31,19 @@ class LoginScreenTest {
         compose.onNodeWithText("登录").performScrollTo().assertIsNotEnabled()
     }
 
+    @Test fun malformedAddressBlocksLoginUntilCorrected() {
+        compose.setContent { AppTheme { LoginScreen(false) { _, _, _, _, _ -> error("Invalid form") } } }
+        compose.onNodeWithText("Matrix 地址").performTextInput("https://bad.example?token=x")
+        compose.onNodeWithText("请填写有效的 Matrix 服务地址").assertExists()
+        compose.onNodeWithText("Controller 地址").performTextInput("https://at.example/v2")
+        compose.onNodeWithText("用户名或 Matrix ID").performTextInput("alice")
+        compose.onNodeWithText("密码").performScrollTo().performTextInput("pass")
+        compose.onNodeWithText("登录").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithText("Matrix 地址").performScrollTo().performTextReplacement("https://matrix.example/prefix")
+        compose.onNodeWithText("请填写有效的 Matrix 服务地址").assertDoesNotExist()
+        compose.onNodeWithText("登录").performScrollTo().assertIsEnabled()
+    }
+
     @Test fun completeFormPassesPasswordUnmodified() {
         var result: List<String>? = null
         compose.setContent { MaterialTheme { LoginScreen(false) { matrix, controller, user, password, _ -> result = listOf(matrix, controller, user, password) } } }
