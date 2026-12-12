@@ -4,12 +4,27 @@ import ATCore
 // No live room writes. The first request times out so the retry must reuse its transaction.
 private final class StubMatrix: URLProtocol {
     static var requests: [URL] = []
+    static var decisions: [Object] = []
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         let url = request.url!
         precondition(url.host == "example.invalid")
         Self.requests.append(url)
+        if url.path.contains("!decisions:s") {
+            var data = request.httpBody ?? Data()
+            if data.isEmpty,let stream = request.httpBodyStream {
+                stream.open()
+                defer { stream.close() }
+                var bytes = [UInt8](repeating:0,count:1024)
+                while true {
+                    let count = stream.read(&bytes,maxLength:bytes.count)
+                    if count <= 0 { break }
+                    data.append(contentsOf:bytes.prefix(count))
+                }
+            }
+            Self.decisions.append(try! JSONDecoder().decode(Object.self,from:data))
+        }
         if Self.requests.count == 1 || Self.requests.count == 5 {
             client?.urlProtocol(self,didFailWithError:URLError(.timedOut))
             return
@@ -202,6 +217,12 @@ private final class StubMatrix: URLProtocol {
     print("PASS · limited reconnect preserves original, last edit and pagination cursor")
     try await checkDecisions(store)
     precondition(StubMatrix.requests.count == 6 && StubMatrix.requests[4] == StubMatrix.requests[5])
+    precondition(StubMatrix.decisions.count == 2 && StubMatrix.decisions[0] == StubMatrix.decisions[1])
+    let answer = StubMatrix.decisions[0]
+    precondition(answer.text("body").hasPrefix("@bot ") && answer["m.mentions"]?.object?["user_ids"]?.strings == ["@bot:s"])
+    precondition(answer["m.relates_to"]?.object?["m.in_reply_to"]?.object?.text("event_id") == "$retry")
+    precondition(answer["com.agentteams.answer"]?.object?.text("context_id") == "retry")
+    print("PASS · retry preserves decision payload, request reference and exact Matrix mention")
     store.openRoom(id)
     store.reading[id] = "$start"
     let main = WorkItemRecord(["task_id":.string("A"),"room_id":.string(id),"team_id":.string("one")])

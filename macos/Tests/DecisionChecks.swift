@@ -1,6 +1,29 @@
 import ATCore
 import Foundation
 
+// Replay the original Matrix events without publishing a decision or changing the live workspace.
+@MainActor func checkDecisionHistory(_ store: Workspace,history:MatrixState) {
+    var requests = 0, submitted = 0, confirmed = 0
+    for room in history.rooms.values where store.canAccessRoom(room.id) && !room.encrypted {
+        let feed = RoomFeed(room,agents:store.agentIDs)
+        for source in feed.messages where store.agentIDs.contains(source.sender) {
+            var decisions = QuestionRequest.parse(source,roomID:room.id).map(Decision.question)
+            if let approval = Approval(message:source,roomID:room.id) { decisions.append(.approval(approval)) }
+            for item in decisions {
+                requests += 1
+                guard let reply = feed.messages.first(where:{
+                    $0.timestamp >= source.timestamp && item.ownReply($0,user:store.user)
+                }) else { continue }
+                submitted += 1
+                if feed.messages.contains(where:{ $0.timestamp >= reply.timestamp && item.receipt($0) != nil }) {
+                    confirmed += 1
+                }
+            }
+        }
+    }
+    print("Local decisions · \(requests) requests, \(submitted) matched own replies, \(confirmed) owner receipts after reply")
+}
+
 @MainActor func checkDecisions(_ store: Workspace) async throws {
     let roomID = "!decisions:s"
     let bot = "@bot:s"
@@ -24,6 +47,17 @@ import Foundation
     let item = Approval(message:original,roomID:roomID)!
     let decision = Decision.approval(item)
     let reply = item.answerContent(approve:true,actor:store.user)
+    func dashboardReply(_ payload:Object,target:String,relation:String = "m.reference") throws -> ChatMessage {
+        var copy = payload, temp = ChatRoom(id:roomID)
+        copy["m.relates_to"] = .object(["rel_type":.string(relation),"event_id":.string(target)])
+        temp.ingest([try sampleEvent("$dashboard",17,copy,from:store.user)])
+        return temp.messages[0]
+    }
+    let web = try dashboardReply(reply,target:item.eventID)
+    let unrelated = try dashboardReply(reply,target:"$different")
+    let thread = try dashboardReply(reply,target:item.eventID,relation:"m.thread")
+    precondition(decision.ownReply(web,user:store.user) && !decision.ownReply(unrelated,user:store.user))
+    precondition(!decision.ownReply(thread,user:store.user))
     precondition(store.status(decision,source:original) == .pending)
     let spoof = try sampleEvent("$spoof",13,reply,from:"@other:s")
     store.matrix.rooms[roomID]?.ingest([spoof])
@@ -58,6 +92,21 @@ import Foundation
     let answer = result.1["com.agentteams.answer"]!.object!
     precondition(answer.text("agent_id") == bot && answer.rows("responses")[1]["selected"]?.strings == ["c","d"])
     let decisionQ = Decision.question(q)
+    let webAnswer = try dashboardReply(result.1,target:q.eventID)
+    precondition(decisionQ.ownReply(webAnswer,user:store.user))
+    let directed = try JSONDecoder().decode(Object.self,from:Data(question.replacingOccurrences(
+        of:#""confirmation_id":"q""#,with:#""confirmation_id":"other","requested_of":"@me:elsewhere""#).utf8))
+    store.matrix.rooms[roomID]?.ingest([try sampleEvent("$directed",16,directed,from:bot)])
+    store.rebuild(roomID)
+    let target = store.feeds[roomID]!.messages.first { $0.id == "$directed" }!
+    let directedDecision = Decision.question(QuestionRequest.parse(target,roomID:roomID)[0])
+    let profile = store.profile
+    for level in [3,2,1] {
+        store.profile = try JSONDecoder().decode(Profile.self,from:Data("{\"name\":\"me\",\"permissionLevel\":\(level)}".utf8))
+        precondition(store.status(directedDecision,source:target).actionable == (level == 1))
+    }
+    store.profile = profile
+    print("PASS · Dashboard references, unrelated threads and full-ID question recipient with controller admin override")
     precondition(store.status(decisionQ,source:message) == .pending)
     let power = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"{"event_id":"$power","type":"m.room.power_levels","state_key":"","content":{"events_default":20}}"#.utf8))
     store.matrix.rooms[roomID]?.ingestMac([power])
@@ -66,6 +115,11 @@ import Foundation
     precondition(store.status(decisionQ,source:message) == .pending)
     let receipt: Object = ["org.agentteams.run":.object(["version":.string("1"),"blocks":.array([.object([
         "type":.string("confirmation"),"confirmation_id":.string("q"),"status":.string("cancelled")])])])]
+    var invalid = receipt["org.agentteams.run"]!.object!
+    invalid["version"] = .string("2")
+    store.matrix.rooms[roomID]?.ingest([try sampleEvent("$invalid",17,["org.agentteams.run":.object(invalid)],from:bot)])
+    store.rebuild(roomID)
+    precondition(store.status(decisionQ,source:message) == .pending)
     store.matrix.rooms[roomID]?.ingest([try sampleEvent("$cancelled",17,receipt,from:bot)])
     store.rebuild(roomID)
     precondition(store.status(decisionQ,source:message) == .cancelled)

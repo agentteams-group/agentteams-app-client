@@ -23,15 +23,28 @@ enum Decision {
     func ownReply(_ message: ChatMessage,user: String) -> Bool {
         guard message.sender == user,let value = message.content["com.agentteams.answer"]?.object else { return false }
         let id = value.text("confirmation_id")
+        // Dashboard uses m.reference. A thread root by itself does not answer a card.
+        let relation = message.content["m.relates_to"]?.object
+        let target = message.reply ?? (relation?.text("rel_type") == "m.reference" ? relation?.text("event_id") : nil)
         switch self {
         case .approval(let a):
-            guard message.reply == a.eventID,id == a.requestID,["approved","rejected"].contains(value.text("answer")) else { return false }
+            guard target == a.eventID,id == a.requestID,["approved","rejected"].contains(value.text("answer")),
+                  value["agent_id"] == nil || value.text("agent_id") == a.sender else { return false }
             return !a.structuredReply || (value.text("kind") == "tool_approval" &&
                 value.text("agent_id") == a.sender && value.text("context_id") == a.contextID)
         case .question(let q):
-            return message.reply == q.eventID && value.text("kind") == "ask_user" &&
+            return target == q.eventID && value.text("kind") == "ask_user" &&
                 id == q.requestID && value.text("agent_id") == q.sender
         }
+    }
+
+    func recipient(_ source:ChatMessage) -> String? {
+        guard case .question(let q) = self else { return nil }
+        let block = source.content["org.agentteams.run"]?.object?.rows("blocks").first {
+            $0.text("type") == "confirmation" && $0.text("confirmation_id") == q.requestID
+        }
+        guard let target = block?["requested_of"]?.string,!target.isEmpty else { return nil }
+        return target
     }
 
     func receipt(_ message: ChatMessage) -> DecisionStatus? {
@@ -42,8 +55,9 @@ enum Decision {
                   d.text("runtime") == a.runtime,d.text("context_id") == a.contextID else { return nil }
             return ["approved":.approved,"rejected":.rejected,"expired":.expired,"cancelled":.cancelled][d.text("status")]
         case .question(let q):
-            guard message.sender == q.sender else { return nil }
-            for block in message.blocks where block.text("type") == "confirmation" && block.text("confirmation_id") == q.requestID {
+            guard message.sender == q.sender,let run = message.content["org.agentteams.run"]?.object,
+                  run.text("version") == "1" else { return nil }
+            for block in run.rows("blocks") where block.text("type") == "confirmation" && block.text("confirmation_id") == q.requestID {
                 if let result = ["answered":DecisionStatus.answered,"expired":.expired,"cancelled":.cancelled][block.text("status")] {
                     return result
                 }
@@ -58,6 +72,7 @@ enum DecisionStatus: String {
     case approved = "已批准", rejected = "已拒绝", answered = "已答复", expired = "已过期", cancelled = "已取消"
     case archived = "已归档", unavailable = "请求已更新或不可用", retry = "上次提交失败，可重试"
     case readOnly = "只读 · 无法提交"
+    case otherRecipient = "等待指定成员答复"
     var actionable: Bool { self == .pending || self == .retry }
 }
 
@@ -83,6 +98,7 @@ extension Workspace {
         if archived.contains(where:{ $0.text("room_id") == id }) { return .archived }
         if !canAccessRoom(id) || matrix.rooms[id]?.encrypted != false { return .unavailable }
         if !canPost(id) { return .readOnly }
+        if let target = item.recipient(source),target != user,profile?.isControllerAdmin != true { return .otherRecipient }
         return attempts[item.key] != nil ? .retry : .pending
     }
 
@@ -94,7 +110,15 @@ extension Workspace {
         let transaction = attempts[key].flatMap { $0.0 == data ? $0.1 : nil } ?? UUID().uuidString
         attempts[key] = (data,transaction)
         await perform { _ in
-            _ = try await api.send(s,room:decision.roomID,body:body,transactionID:transaction,extra:data)
+            let target = source.sender
+            let prefix = target.prefix { $0 != ":" }
+            var content = data
+            if var answer = content["com.agentteams.answer"]?.object {
+                answer["agent_id"] = .string(target)
+                content["com.agentteams.answer"] = .object(answer)
+            }
+            _ = try await api.send(s,room:decision.roomID,body:"\(prefix) \(body)",transactionID:transaction,
+                                   mention:target,extra:content)
             guard session?.id == sessionID else { return }
             submitted.insert(key)
             attempts[key] = nil
@@ -149,6 +173,10 @@ struct DecisionCard: View {
                     }
                 }
             case .question(let q):
+                if let target = decision.recipient(message) {
+                    Text("指定答复人 · " + (target == store.user ? "你" : target))
+                        .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                }
                 if status.actionable || status == .sending {
                     let draft = Binding(get:{ store.questionDrafts[decision.key] ?? QuestionDraft() },
                                         set:{ store.questionDrafts[decision.key] = $0 })

@@ -178,11 +178,15 @@ import ATCore
             let workers = try await api.list(s,"workers")
             let agents = Set((assistants + workers).compactMap { $0["matrixUserID"]?.string })
             var history = MatrixState()
-            if env["AT_TEST_ASSIGNMENTS"] == "1" || env["AT_TEST_CONTROLS"] == "1" || env["AT_TEST_DELIVERIES"] == "1" {
+            if ["AT_TEST_ASSIGNMENTS","AT_TEST_CONTROLS","AT_TEST_DELIVERIES","AT_TEST_DECISIONS"].contains(where:{ env[$0] == "1" }) {
                 let filter = #"{"room":{"timeline":{"limit":100},"state":{"lazy_load_members":true}},"presence":{"types":[]}}"#
                 let batch = try await api.request(SyncResponse.self,server:s.matrix,path:["_matrix","client","v3","sync"],
                     token:s.accessToken,query:["timeout":"0","filter":filter])
                 history.apply(batch)
+            }
+            if env["AT_TEST_DECISIONS"] == "1" {
+                access.workers = workers
+                checkDecisionHistory(access,history:history)
             }
             if env["AT_TEST_DELIVERIES"] == "1" {
                 access.workers = workers
