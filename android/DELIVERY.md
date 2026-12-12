@@ -53,7 +53,7 @@
 | F47 | 永久删除 | 缺永久删除 | 已验收 · 两个临时任务房间分别删除后，meta 和文件均不可访问，原有 20 条记录保留 |
 | F48 | 连接恢复与失败 | 有前台同步，需补重连和会话隔离 | 已验收 · 断网保留原内容与草稿，补齐 52 次编辑，普通消息和队列重试只发一次。Matrix 401 重登恢复原任务。Dashboard 401 在文件页和账号页分别实测重连，保持 Matrix 登录 |
 | F49 | 系统交互与无障碍 | 需重做主题及无障碍适配 | 待验证 · 320dp、1.3 倍字、深色、关闭动画、输入法、返回、键盘和焦点恢复通过。系统无障碍服务通过焦点、点击和滚动到达节点产物。缺实际 TalkBack 语音 |
-| F50 | 跨端走查 | 待真实账号跨端联调 | 待验证 · Android 双角色验收后已清理普通账号。三端实际协议实现同账号读取的 5 个事件、21 条任务状态及两份图片完全一致。仍缺三端界面联合走查 |
+| F50 | 跨端走查 | 待真实账号跨端联调 | 待验证 · Android 两种角色已验，临时账号已清理。同账号三端核对了消息、21 条任务及文件，已附界面对照。Mac 看板默认包含子任务。其余两端在同一部署的双角色全流程未齐 |
 
 ## 阶段 1
 
@@ -470,3 +470,11 @@
 - FLOW0614 与 FLOW0617 未通过展开检查，FLOW0615 证实位移。更新后 FLOW0619 收到 6 次 m.replace，两个 Agent 同时 running，群补充收到 accepted，历史卡从倒序下标 9 变为 15，起止纵坐标同为 851 像素。查看历史期间已读未前移，点「新消息」后追到最新版本，输入框仍保留 DRAFT0619。最后一条查找 reviewer 的测试断言用子串匹配，误计包含同一文字的思考摘要。保留原失败日志，不计整条探针通过。
 - 随后重新打开真实房间，用完整正文复核同一批 9 行。根事件唯一，工具、reviewer 回复和 tester 带补充标识的终稿顺序正确，无残留输出状态。重新输入草稿后，往返底部与历史仍保持卡片展开和草稿。截图 multi-start 至 multi-bottom 来自实时轮次，multi-review、multi-overlap 与 multi-return 为重开后。原始日志及仅本地运行的探针在交付目录 tests/multi，已从测试包移除。
 - multiFinal 构建、137 项 JVM 和 43 项 Android 测试通过，lint 0 错误、9 警告。实测主包与交付 APK 的 SHA-256 均为 f9b010859c71943ae841962501291b11ed114107f8d2f408c7d2929da9ccaad7。这里验收功能与位置保持，高负载真机性能仍需单独测量。
+
+## F50 三端运行画面对照
+
+- 12 月 13 日 main-dev，Controller 98d433d68ffd、Dashboard local-20261213011936、Manager 和 dev-team 的 Codex Harness local-20261213011012。见交付目录 cross.html。Android 15 模拟器使用先前 end-stop、triple-desk、triple-personal 和 c422b0a 的 multi-bottom，iPhone 17 Pro 模拟器 iOS 26.3.1 取 ios/build/current 下 04:08–04:16 的 live-workImage、live-inboxAssistants、live-inboxBoard、live-inboxTeamRooms。iOS 图未嵌入构建号，04:15 的协议核对使用 92fdce4。
+- macOS 27.2.1 使用 5fa75dc。首轮发现 macos/Sources/Library.swift 第 377–380 行在 SNAPSHOT 下固定显示示例 Markdown，相关图片全部排除。06:24 将应用启动入口替换为只读探针，仅在 Android 临时构建目录编译，未定义 SNAPSHOT 或 SAMPLE_AVATARS。使用实际 RootView、FilePreview 和独立会话离屏渲染。未操作其他客户端窗口。Dashboard 及 Matrix 临时会话注销均为 200。程序、编译命令及摘要见 tests/visual-cross。
+- 对照 04:15 三端核心库数据，本次 Mac 账号、21 条任务状态摘要、29,553 字节个人文件 SHA-256 完全相同。三端可见同一水豚头像文件及 04:09 的平台助手取消结果。iOS 仅看列表摘要。Android 与 Mac 另看到 06:18 的 FLOW0619 和 EXTRA0619_OK，早先的 iOS 团队列表不用于验证这条新消息。
+- GET /api/v1/tasks 按 parent_task_id 区分后，agentteams-team 为 3 个主任务和 12 个子任务，dev-team 为 1 和 5，全部 completed。Android TaskTimeline.kt 的主任务分组和 iOS 均显示 4 个已完成，Mac Workbench.swift 第 83–98 行按所有记录分组显示 21 条，#1853、#1854 节点完成数一致。已记录展示差异，不更改跨端协议。
+- Android 普通成员和 Team Admin 的验证、账号删除及残留权限清理见前文。另两端尚无同一部署下按 feature-scope 六组场景覆盖两种角色的完整证据，F50 保持待验证。
