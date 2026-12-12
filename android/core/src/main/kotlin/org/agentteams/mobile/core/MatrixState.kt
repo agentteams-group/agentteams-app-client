@@ -40,11 +40,6 @@ data class ChatMessage(val id: String, val sender: String, val timestamp: Long, 
         listOf("org.agentteams.streaming", "m.streaming", "streaming").any { content[it] == JsonPrimitive(true) } ||
         (content.text("org.agentteams.status") ?: content.text("status")) in setOf("streaming", "in_progress")
 }
-data class ChatExecution(val runId: String, val agentId: String, val status: String) {
-    fun control(action: String): JsonObject = buildJsonObject {
-        putJsonObject("com.agentteams.control") { put("action", action); put("run_id", runId); put("agent_id", agentId) }
-    }
-}
 data class ChatRoom(
     val id: String, val name: String = id, val members: Map<String, String> = emptyMap(),
     val encrypted: Boolean = false, val unread: Int = 0, val highlights: Int = 0,
@@ -116,7 +111,7 @@ data class ChatRoom(
             val status = data.text("status")?.takeIf(phases::containsKey) ?: return@mapNotNull null
             val capabilities = (data["capabilities"] as? JsonArray).orEmpty()
             if (JsonPrimitive("stop") !in capabilities || JsonPrimitive("steer") !in capabilities) return@mapNotNull null
-            ChatExecution(run, agent, status) to message.timestamp
+            ChatExecution(run, agent, status, media = JsonPrimitive("steer_media") in capabilities) to message.timestamp
         }
         val starts = updates.filter { it.first.status == "running" }
         val latest = starts.ifEmpty { updates }.maxByOrNull { it.second }?.first ?: return null

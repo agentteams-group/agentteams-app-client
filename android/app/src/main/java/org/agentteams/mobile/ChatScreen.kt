@@ -2,12 +2,7 @@
 
 package org.agentteams.mobile
 
-import android.app.Activity
-import android.content.ActivityNotFoundException
-import android.content.Intent
 import android.provider.OpenableColumns
-import android.speech.RecognizerIntent
-import android.text.method.LinkMovementMethod
 import android.widget.TextView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -24,8 +19,6 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import kotlinx.serialization.json.*
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -50,7 +43,7 @@ import java.util.UUID
     val timeline = room?.messages.orEmpty()
     var thread by rememberSaveable { mutableStateOf<String?>(null) }
     val messages = remember(timeline, thread) {
-        timeline.filter { (thread == null || it.id == thread || it.threadId == thread) &&
+        visibleTimeline(timeline).filter { (thread == null || it.id == thread || it.threadId == thread) &&
             (it.body.isNotBlank() || it.attachment != null || it.content.obj("org.agentteams.run") != null || it.content.obj("org.agentteams.approval") != null) }
     }
     var query by rememberSaveable { mutableStateOf<String?>(null) }
@@ -61,9 +54,6 @@ import java.util.UUID
     var failed by rememberSaveable { mutableStateOf(false) }
     val approvals = state.approvals.filter { it.roomId == destination.id }.associateBy { it.eventId }
     val members = room?.members.orEmpty().filterKeys { it != state.session?.userId }
-    val execution = remember(room, state.assistants, state.session?.userId) {
-        room?.execution(state.session?.userId.orEmpty(), state.assistants.map { it.matrixUserID }.toSet())
-    }
     val archived = state.archivedRooms.any { it.room_id == destination.id }
     val relatedTasks = state.tasks.filter { it.roomId == destination.id || it.sourceRoomId == destination.id }
     var ready by remember(destination.id) { mutableStateOf(false) }
@@ -81,13 +71,16 @@ import java.util.UUID
     var filesOpen by rememberSaveable { mutableStateOf(false) }
     var attachmentsOpen by remember { mutableStateOf(false) }
     var sendingFile by remember { mutableStateOf(false) }
+    val attachment = state.attachments[destination.id]
+    val execution = state.execution(destination.id, target)
+    val queue = state.queues[destination.id].orEmpty()
+    var showQueue by rememberSaveable { mutableStateOf(false) }
+    var stopping by rememberSaveable(execution?.runId) { mutableStateOf(false) }
+    val running = execution?.status == "running" && !stopping
+    val canSteer = running && execution?.steer == true && editing == null && !draft.trimStart().startsWith("/") &&
+        (attachment == null || execution.media)
+    val valid = ready && !state.sending && !sendingFile && (draft.isNotBlank() || attachment != null)
     val stopTransaction = rememberSaveable(execution?.runId) { UUID.randomUUID().toString() }
-    val speech = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val text = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-            if (!text.isNullOrBlank()) { draft = listOf(draft, text).filter { it.isNotBlank() }.joinToString(" "); transaction = UUID.randomUUID().toString() }
-        }
-    }
     val document = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             sendingFile = true
@@ -112,7 +105,8 @@ import java.util.UUID
                         }
                         name to FilePayload(bytes, resolver.getType(uri) ?: "application/octet-stream")
                     }
-                    model.sendDeviceFile(name, file, destination.id, target.ifEmpty { null })
+                    model.attach(destination.id, AttachmentDraft(name, file))
+                    transaction = UUID.randomUUID().toString()
                 } catch (failure: Exception) {
                     if (failure is CancellationException) throw failure
                     roomError = failure.localizedMessage
@@ -206,36 +200,79 @@ import java.util.UUID
                     }
                 }
             }
-            if (sendingFile) LinearProgressIndicator(Modifier.fillMaxWidth())
+            attachment?.let {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("${it.name} · ${it.file.mime} · ${it.file.bytes.size} B", Modifier.weight(1f), maxLines = 2)
+                    Action("移除", !state.sending) { model.attach(destination.id, null); transaction = UUID.randomUUID().toString() }
+                }
+            }
+            if (queue.isNotEmpty()) {
+                TextButton(onClick = { showQueue = !showQueue }) { Text("排队的消息 · ${queue.size} 条") }
+                if (showQueue) LazyColumn(Modifier.heightIn(max = 180.dp)) {
+                    items(queue, key = { it.transaction }) { entry ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(listOfNotNull(if (entry.failed) "发送失败" else null, entry.attachment?.name, entry.text).joinToString(" "), Modifier.weight(1f))
+                            Action(if (entry.failed) "重试" else "立即发送", !state.sending) { scope.launch { model.dispatchQueued(destination.id, entry) } }
+                            Action("移除", !state.sending) { model.removeQueued(destination.id, entry) }
+                        }
+                    }
+                }
+            }
+            if (execution != null && execution.status in setOf("running", "stopping", "stopped")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val status = when {
+                        execution.status == "stopped" -> "已停止"
+                        !running -> "停止中"
+                        else -> "正在执行"
+                    }
+                    Text("${members[execution.agentId] ?: destination.name} · $status", Modifier.weight(1f),
+                        color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall)
+                    if (running) {
+                        Action("排队", valid && editing == null && reply == null && thread == null) {
+                            model.enqueue(destination.id, QueuedMessage(draft.trim(), target.ifBlank { null }, transaction, execution, attachment, buildJsonObject {}))
+                            draft = ""; transaction = UUID.randomUUID().toString()
+                            model.attach(destination.id, null)
+                        }
+                        if (execution.stop) Action("停止", ready && !state.sending, danger = true) {
+                            scope.launch {
+                                if (model.state.value.execution(destination.id, target) == execution) {
+                                    stopping = model.send(destination.id, "停止当前执行", null, stopTransaction, execution.control("stop", stopTransaction))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (sendingFile || (attachment != null && state.sending)) LinearProgressIndicator(Modifier.fillMaxWidth())
             Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(13.dp))
                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(13.dp)).padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box {
-                    IconButton(onClick = { attachmentsOpen = true }, enabled = ready && !sendingFile) { Icon(Icons.Outlined.Add, "附件") }
+                    IconButton(onClick = { attachmentsOpen = true }, enabled = ready && !sendingFile && !state.sending && editing == null) { Icon(Icons.Outlined.Add, "附件") }
                     DropdownMenu(expanded = attachmentsOpen, onDismissRequest = { attachmentsOpen = false }) {
                         DropdownMenuItem(text = { Text("从我的文件选择") }, onClick = { attachmentsOpen = false; filesOpen = true })
+                        DropdownMenuItem(text = { Text("照片") }, onClick = { attachmentsOpen = false; document.launch(arrayOf("image/*")) })
                         DropdownMenuItem(text = { Text("上传设备文件") }, onClick = { attachmentsOpen = false; document.launch(arrayOf("*/*")) })
                     }
                 }
                 BasicTextField(draft, { draft = it; failed = false; transaction = UUID.randomUUID().toString() },
-                    Modifier.weight(1f).padding(vertical = 8.dp), maxLines = 6, enabled = !state.sending,
+                    Modifier.weight(1f).padding(vertical = 8.dp), maxLines = 6,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                     decorationBox = { input ->
                         Box {
-                            if (draft.isEmpty()) Text("写消息…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (draft.isEmpty()) Text(if (canSteer) "补充当前任务…" else "写消息…", color = MaterialTheme.colorScheme.onSurfaceVariant)
                             input()
                         }
                     })
-                IconButton(enabled = ready, onClick = {
-                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                        .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                        .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-                    try { speech.launch(intent) }
-                    catch (_: ActivityNotFoundException) { roomError = "设备未安装可用的语音识别服务。" }
-                }) { Icon(Icons.Outlined.MicNone, "语音", Modifier.size(19.dp)) }
-                Action(if (state.sending) "发送中" else if (failed) "重试" else "发送", ready && !state.sending && draft.isNotBlank(), primary = true) {
+                SpeechInput(ready && !state.sending, append = { text ->
+                    draft = listOf(draft, text).filter { it.isNotBlank() }.joinToString(" ")
+                    transaction = UUID.randomUUID().toString()
+                }, error = { roomError = it })
+                Action(if (state.sending) "发送中" else if (failed) "重试" else if (canSteer) "发送补充" else "发送", valid, primary = true) {
                     val text = draft.trim()
+                    val submittedId = transaction
                     val editId = editing
                     val extra = buildJsonObject {
+                        if (canSteer) execution.control("steer", transaction).forEach { (key, value) -> put(key, value) }
                         if (editId != null) {
                             putJsonObject("m.new_content") { put("msgtype", "m.text"); put("body", text) }
                             putJsonObject("m.relates_to") { put("rel_type", "m.replace"); put("event_id", editId) }
@@ -245,12 +282,18 @@ import java.util.UUID
                         }
                     }
                     scope.launch {
+                        if (model.state.value.execution(destination.id, target) != execution) return@launch
                         val sent = model.send(destination.id, if (editId == null) text else "* $text",
-                            target.takeIf { it.isNotEmpty() && editId == null }, transaction, extra)
-                        failed = !sent
+                            target.takeIf { it.isNotEmpty() && editId == null }, transaction, extra, attachment)
+                        failed = !sent && transaction == submittedId
                         if (sent) {
-                            draft = ""; editing = null; reply = null
-                            transaction = UUID.randomUUID().toString()
+                            model.attach(destination.id, null)
+                            if (transaction == submittedId) {
+                                draft = ""
+                                transaction = UUID.randomUUID().toString()
+                            }
+                            editing = null
+                            reply = null
                             follow = true
                             list.scrollToItem(0)
                         }
@@ -318,6 +361,7 @@ import java.util.UUID
     }
     if (contextOpen) ModalBottomSheet(onDismissRequest = { contextOpen = false }) {
         LazyColumn(contentPadding = PaddingValues(16.dp)) {
+            item { ReminderPanel(destination.id, state, model) }
             item { SectionTitle("成员") }
             items(members.entries.toList()) { Text("${it.value} · ${it.key}", Modifier.padding(vertical = 5.dp)) }
             item { SectionTitle("关联任务") }
@@ -328,7 +372,8 @@ import java.util.UUID
     }
     if (filesOpen) ModalBottomSheet(onDismissRequest = { filesOpen = false }) {
         WorkspaceFilesScreen(model) { path ->
-            model.sendWorkspaceFile(path, destination.id, target.ifEmpty { null })
+            model.attach(destination.id, AttachmentDraft(path.last(), model.workspaceFile(path)))
+            transaction = UUID.randomUUID().toString()
             filesOpen = false
         }
     }
@@ -371,7 +416,8 @@ import java.util.UUID
             Box {
                 val shape = if (mine) RoundedCornerShape(11.dp, 0.dp, 11.dp, 11.dp) else RoundedCornerShape(0.dp, 11.dp, 11.dp, 11.dp)
                 val bg = if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer
-                if (message.body.isNotBlank()) Box(Modifier.widthIn(max = 310.dp).background(bg, shape)
+                if (message.blocks.isNotEmpty()) RunContent(message, state, model)
+                else if (message.body.isNotBlank()) Box(Modifier.widthIn(max = 310.dp).background(bg, shape)
                     .combinedClickable(onLongClick = { menu = true }, onClick = { menu = true }).padding(horizontal = 9.dp, vertical = 6.dp)) {
                     if (message.body.contains(Regex("[`*_#\\[]"))) MarkdownText(message.body)
                     else Text(message.body)
@@ -384,16 +430,33 @@ import java.util.UUID
                     actions.forEach { label -> DropdownMenuItem(text = { Text(label) }, onClick = { menu = false; action(label) }) }
                 }
             }
+            val meta = message.content.obj("org.agentteams.coordination")?.obj("channel_meta")?.obj("teamharness_coordination")
+            val taskId = meta?.text("task_id") ?: meta?.text("main_task_id")
+            val task = state.tasks.singleOrNull { it.taskId == taskId && room != null && room.id in listOf(it.sourceRoomId, it.executionRoomId) }
+            if (task != null) {
+                val children = state.tasks.filter { it.parentTaskId == task.taskId && it.teamId == task.teamId && it.projectId == task.projectId }
+                OutlinedCard(onClick = { model.openRoomTask(task.id) }) {
+                    Column(Modifier.fillMaxWidth().padding(9.dp)) {
+                        Text(task.title, style = MaterialTheme.typography.labelMedium)
+                        Text("${task.assignee} · ${task.stage.label}")
+                        if (children.isNotEmpty()) {
+                            val done = children.count { it.stage == TaskStage.COMPLETED }
+                            Text("$done / ${children.size} 个步骤完成")
+                            LinearProgressIndicator({ done.toFloat() / children.size }, Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.tertiary)
+                        }
+                    }
+                }
+            }
             message.attachment?.let { url ->
                 Row {
-                    TextButton(enabled = !working, onClick = { attachmentAction { file = PreviewFile(message.body, model.attachment(url)) } }) { Text("查看文件") }
+                    TextButton(enabled = !working, onClick = { attachmentAction { file = PreviewFile(message.content.text("filename") ?: message.body, model.attachment(url)) } }) { Text("查看文件") }
                     TextButton(enabled = !working && !saved, onClick = { attachmentAction { model.saveAttachment(message); saved = true } }) {
                         Text(if (saved) "已保存" else "保存到我的文件")
                     }
                 }
                 error?.let { ErrorBanner(it) }
             }
-            if (approval != null) ApprovalCard(approval, state.sending, model)
+            if (approval != null && !state.archivedRooms.any { it.room_id == approval.roomId }) ApprovalCard(approval, state.sending, model)
             state.questions.filter { it.eventId == message.id && it.roomId == state.selectedRoom?.id }.forEach {
                 QuestionCard(it, state, model)
             }
@@ -426,8 +489,9 @@ import java.util.UUID
                     enabled = !submitted && !state.sending, label = { Text("补充回答") })
             }
             if (submitted) Text("已提交，等待运行时确认", style = MaterialTheme.typography.labelSmall)
-            else Button(enabled = !state.sending && request.response(selected, custom, state.session?.userId.orEmpty()) != null,
-                onClick = { scope.launch { model.answer(request, selected, custom, transaction) } }) { Text("提交回答") }
+            else Action("提交答复", !state.sending && request.response(selected, custom, state.session?.userId.orEmpty()) != null, primary = true) {
+                scope.launch { model.answer(request, selected, custom, transaction) }
+            }
         }
     }
 }
@@ -439,11 +503,13 @@ import java.util.UUID
     val scope = rememberCoroutineScope()
     OutlinedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("工具审批 · ${approval.tool}", style = MaterialTheme.typography.titleSmall)
-            if (approval.parameters.isNotEmpty()) Text(approval.parameters, style = MaterialTheme.typography.bodySmall)
+            Text("工具审批 · ${approval.tool}", style = MaterialTheme.typography.labelMedium)
+            var details by rememberSaveable { mutableStateOf(false) }
+            if (details) Text(approval.parameters, style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(onClick = { choice = true }, enabled = !sending) { Text("批准本次") }
-                OutlinedButton(onClick = { choice = false }, enabled = !sending) { Text("拒绝") }
+                if (approval.parameters.isNotEmpty()) TextButton(onClick = { details = !details }) { Text(if (details) "收起参数" else "查看工具参数") }
+                Action("拒绝", !sending) { choice = false }
+                Action("允许本次", !sending, primary = true) { choice = true }
             }
         }
     }

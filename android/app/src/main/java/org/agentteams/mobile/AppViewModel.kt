@@ -8,6 +8,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.json.*
 import org.agentteams.mobile.core.*
 
+data class AttachmentDraft(val name: String, val file: FilePayload)
+data class QueuedMessage(
+    val text: String, val target: String?, val transaction: String, val execution: ChatExecution,
+    val attachment: AttachmentDraft?, val extra: JsonObject, val failed: Boolean = false,
+)
+
 data class RoomDestination(val id: String, val name: String, val target: String? = null, val eventId: String? = null)
 data class AppState(
     val session: AccountSession? = null, val loadingSession: Boolean = true, val profile: Profile? = null,
@@ -17,9 +23,17 @@ data class AppState(
     val error: String? = null, val syncError: String? = null, val resourceErrors: List<String> = emptyList(),
     val selectedRoom: RoomDestination? = null, val selectedTask: String? = null,
     val teams: List<Team> = emptyList(), val archivedRooms: List<ArchivedRoom> = emptyList(),
+    val attachments: Map<String, AttachmentDraft> = emptyMap(),
+    val queues: Map<String, List<QueuedMessage>> = emptyMap(),
     val roomBeforeTask: RoomDestination? = null,
     val selectedTab: Int = 0, val taskHistory: List<String> = emptyList(),
 ) {
+    fun execution(room: String, target: String): ChatExecution? {
+        val user = session?.userId ?: return null
+        val agents = assistants.map { it.matrixUserID }.toSet()
+        val chat = matrix.rooms[room] ?: return null
+        return chat.execution(user, agents) ?: chat.groupExecution(user, agents, target)
+    }
     val assistants: List<Assistant> get() = managers + workers
     val rooms: List<ChatRoom> get() = matrix.rooms.values.sortedByDescending { it.messages.lastOrNull()?.timestamp ?: 0 }
     val approvals: List<Approval> get() = pendingApprovals(matrix, assistants, session?.userId.orEmpty(), submitted)
@@ -141,6 +155,18 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
                         }
                     }
                 }
+                launch {
+                    state.collect { snapshot ->
+                        if (snapshot.sending || snapshot.syncError != null || snapshot.session?.id != s.id) return@collect
+                        for ((room, queue) in snapshot.queues) {
+                            val first = queue.firstOrNull() ?: continue
+                            if (!first.failed && snapshot.matrix.rooms[room]?.finished(first.execution) == true) {
+                                dispatchQueued(room, first)
+                                break
+                            }
+                        }
+                    }
+                }
                 launch { while (isActive && current(s)) { refreshNow(); delay(15_000) } }
             }
         }
@@ -200,6 +226,10 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
     private fun activeSession(): AccountSession = mutable.value.session ?: throw ApiException(401, "")
     private suspend fun humanName(s: AccountSession): String = mutable.value.profile?.name ?: api.me(s).name
 
+    suspend fun reminder(scope: Map<String, String>, room: String) = api.reminder(activeSession(), scope, room)
+    suspend fun saveReminder(scope: Map<String, String>, view: ReminderSettings, enabled: Boolean, seconds: Int) =
+        api.saveReminder(activeSession(), scope, view, enabled, seconds)
+
     suspend fun taskMeta(task: BoardTask) = api.taskMeta(activeSession(), task)
     suspend fun taskTraces(task: BoardTask) = api.taskTraces(activeSession(), task)
     suspend fun taskFiles(task: BoardTask) = api.taskFiles(activeSession(), task)
@@ -240,17 +270,32 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
         api.saveAttachment(s, humanName(s), message)
     }
     suspend fun attachment(url: String) = api.attachment(activeSession(), url)
-    suspend fun sendWorkspaceFile(path: List<String>, room: String, mention: String?) {
-        val s = activeSession()
-        check(mutable.value.matrix.rooms[room]?.encrypted == false) { "房间无法发送文件" }
-        val file = api.workspaceFile(s, humanName(s), path)
-        check(current(s) && mutable.value.matrix.rooms[room]?.encrypted == false) { "房间无法发送文件" }
-        api.sendFile(s, room, path.last(), file, java.util.UUID.randomUUID().toString(), mention)
+    fun attach(room: String, file: AttachmentDraft?) {
+        mutable.update { it.copy(attachments = if (file == null) it.attachments - room else it.attachments + (room to file)) }
     }
-    suspend fun sendDeviceFile(name: String, file: FilePayload, room: String, mention: String?) {
+
+    fun enqueue(room: String, item: QueuedMessage) {
+        mutable.update { it.copy(queues = it.queues + (room to (it.queues[room].orEmpty() + item))) }
+    }
+
+    fun removeQueued(room: String, item: QueuedMessage) {
+        mutable.update { it.copy(queues = it.queues + (room to (it.queues[room].orEmpty() - item))) }
+    }
+
+    suspend fun dispatchQueued(room: String, item: QueuedMessage) {
         val s = activeSession()
-        check(mutable.value.matrix.rooms[room]?.encrypted == false) { "房间无法发送文件" }
-        api.sendFile(s, room, name, file, java.util.UUID.randomUUID().toString(), mention)
+        if (mutable.value.sending || item !in mutable.value.queues[room].orEmpty()) return
+        val sent = send(room, item.text, item.target, item.transaction, item.extra, item.attachment)
+        updateFor(s) { state ->
+            val remaining = state.queues[room].orEmpty().mapNotNull {
+                when {
+                    it != item -> it
+                    sent -> null
+                    else -> item.copy(failed = true)
+                }
+            }
+            state.copy(queues = state.queues + (room to remaining))
+        }
     }
 
     fun join(id: String) = operation { s ->
@@ -279,13 +324,15 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
             it.withHistory(from, page)
         }) }
     }
-    suspend fun send(room: String, text: String, target: String?, transactionId: String, extra: JsonObject = buildJsonObject {}): Boolean {
+    suspend fun send(room: String, text: String, target: String?, transactionId: String, extra: JsonObject = buildJsonObject {},
+                     attachment: AttachmentDraft? = null): Boolean {
         val s = mutable.value.session ?: return false
         if (mutable.value.sending || mutable.value.matrix.rooms[room]?.encrypted != false) return false
         mutable.update { it.copy(sending = true) }
         try {
             val body = target?.let { "@${it.removePrefix("@").substringBefore(':')} $text" } ?: text
-            api.send(s, room, body, transactionId, target, extra)
+            if (attachment == null) api.send(s, room, body, transactionId, target, extra)
+            else api.sendFile(s, room, attachment.name, attachment.file, transactionId, target, body, extra)
             return current(s)
         } catch (error: Exception) {
             if (error is CancellationException) throw error

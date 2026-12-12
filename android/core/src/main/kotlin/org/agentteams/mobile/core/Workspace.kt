@@ -149,10 +149,11 @@ suspend fun ApiClient.attachment(s: AccountSession, mxc: String): FilePayload {
 suspend fun ApiClient.saveAttachment(s: AccountSession, human: String, message: ChatMessage) {
     val file = attachment(s, message.attachment ?: throw IOException("附件地址无效"))
     val id = MessageDigest.getInstance("SHA-256").digest(message.id.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
-    val path = listOf("api", "v1", "humans", human, "files", "聊天附件", "$id-${safeFilename(message.body)}")
+    val path = listOf("api", "v1", "humans", human, "files", "聊天附件", "$id-${safeFilename(message.content.text("filename") ?: message.body)}")
     transfer(ServerAddress(s.controller), path, s.accessToken, "PUT", content = file.bytes.toRequestBody(file.mime.toMediaTypeOrNull()))
 }
-suspend fun ApiClient.sendFile(s: AccountSession, room: String, filename: String, file: FilePayload, transactionId: String, mention: String?) {
+suspend fun ApiClient.sendFile(s: AccountSession, room: String, filename: String, file: FilePayload, transactionId: String, mention: String?,
+                               caption: String = "", fields: JsonObject = buildJsonObject {}) {
     require(file.bytes.size <= 64 * 1024 * 1024) { "文件超过 64 MB" }
     val name = safeFilename(filename)
     val response = transfer(ServerAddress(s.matrix), listOf("_matrix", "media", "v3", "upload"), s.accessToken,
@@ -160,8 +161,27 @@ suspend fun ApiClient.sendFile(s: AccountSession, room: String, filename: String
     val uri = (json.parseToJsonElement(response.bytes.toString(Charsets.UTF_8)) as? JsonObject)?.text("content_uri")
         ?.takeIf { it.startsWith("mxc://") } ?: throw IOException("上传响应缺少附件地址")
     val extra = buildJsonObject {
+        fields.forEach { (key, value) -> put(key, value) }
         put("url", uri); put("filename", name)
         putJsonObject("info") { put("size", file.bytes.size); put("mimetype", file.mime) }
     }
-    send(s, room, name, transactionId, mention, extra, if (file.mime.startsWith("image/")) "m.image" else "m.file")
+    send(s, room, caption.ifBlank { name }, transactionId, mention, extra, if (file.mime.startsWith("image/")) "m.image" else "m.file")
+}
+
+@Serializable data class ReminderSettings(val owner: String, val revision: String, val roomId: String, val context: Context) {
+    @Serializable data class Context(val enabled: Boolean, val everySeconds: Int)
+}
+
+suspend fun ApiClient.reminder(s: AccountSession, scope: Map<String, String>, room: String): ReminderSettings {
+    val settings = json.decodeFromString<ReminderSettings>(controller(s, listOf("assistant", "context"), scope))
+    require(settings.roomId == room) { "助手会话已更新，请刷新" }
+    return settings
+}
+
+suspend fun ApiClient.saveReminder(s: AccountSession, scope: Map<String, String>, view: ReminderSettings, enabled: Boolean, seconds: Int) {
+    require(seconds in 30..31536000)
+    controller(s, listOf("assistant", "context"), scope, "PUT", buildJsonObject {
+        put("owner", view.owner); put("revision", view.revision)
+        put("enabled", enabled); put("everySeconds", seconds)
+    })
 }

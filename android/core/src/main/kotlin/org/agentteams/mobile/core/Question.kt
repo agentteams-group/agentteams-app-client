@@ -9,7 +9,8 @@ data class QuestionRequest(val requestId: String, val roomId: String, val eventI
     fun expired(now: Long = System.currentTimeMillis()): Boolean = expiresAt?.let { it <= now } ?: false
     fun resolved(messages: List<ChatMessage>): Boolean = messages.any { message ->
         message.sender == sender && (message.content.obj("org.agentteams.run")?.get("blocks") as? JsonArray)?.any {
-            val block = it as? JsonObject
+            val raw = it as? JsonObject
+            val block = raw?.obj("payload") ?: raw
             block?.text("confirmation_id") == requestId && block.text("status") in listOf("answered", "cancelled", "expired")
         } == true
     }
@@ -41,8 +42,9 @@ data class QuestionRequest(val requestId: String, val roomId: String, val eventI
             val run = message.content.obj("org.agentteams.run") ?: return emptyList()
             if (run.text("version") != "1") return emptyList()
             return (run["blocks"] as? JsonArray).orEmpty().mapNotNull { raw ->
-                val block = raw as? JsonObject ?: return@mapNotNull null
-                if (block.text("type") != "confirmation" || block.text("status") in listOf("answered", "cancelled", "expired")) return@mapNotNull null
+                val itemBlock = raw as? JsonObject ?: return@mapNotNull null
+                val block = itemBlock.obj("payload") ?: itemBlock
+                if (itemBlock.text("type") != "confirmation" || block.text("status") in listOf("answered", "cancelled", "expired")) return@mapNotNull null
                 val request = block.text("confirmation_id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                 val source = (block["questions"] as? JsonArray)?.toList() ?: listOf(block)
                 val questions = source.mapIndexedNotNull { index, item ->
