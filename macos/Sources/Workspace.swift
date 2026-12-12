@@ -66,6 +66,7 @@ struct QueuedDraft: Identifiable {
     private let selections: [SectionID:String]
     private let work: WorkSelection
     private let drafts: [String:Draft]
+    private let otherDrafts: [String:[String:Draft]]
     private let reading: [String:String]
 
     init(_ store: Workspace,account: AccountSession) {
@@ -76,6 +77,7 @@ struct QueuedDraft: Identifiable {
         selections = store.selections
         work = store.work
         drafts = store.drafts
+        otherDrafts = store.otherDrafts
         reading = store.reading
     }
 
@@ -90,6 +92,7 @@ struct QueuedDraft: Identifiable {
         store.drafts = drafts.filter {
             store.matrix.rooms[$0.key]?.encrypted == false && !archived.contains($0.key) && store.canAccessRoom($0.key)
         }
+        store.otherDrafts = otherDrafts.filter { store.drafts[$0.key] != nil }
         store.reading = reading.filter { store.matrix.rooms[$0.key] != nil && store.canAccessRoom($0.key) }
         store.selections = selections.filter { area,id in
             rooms.contains { $0.id == id && $0.assistant == (area == .assistant) }
@@ -224,6 +227,7 @@ struct QueuedDraft: Identifiable {
     var section = SectionID.assistant
     var selections: [SectionID:String] = [:]
     var drafts: [String:Draft] = [:]
+    fileprivate var otherDrafts: [String:[String:Draft]] = [:]
     var sending: Set<String> = []
     var uploads: [String:Progress] = [:]
     var queues: [String:[QueuedDraft]] = [:]
@@ -364,6 +368,7 @@ struct QueuedDraft: Identifiable {
         inboxJump = nil
         profile = nil
         selections = [:]; drafts = [:]; managers = []; workers = []; teams = []; tasks = []; taskIndexComplete = false
+        otherDrafts = [:]
         submitted = [:]; hydrated = []; hydrating = []; sending = []; uploads = [:]
         submitting = []; attempts = [:]
         questionDrafts = [:]
@@ -656,10 +661,19 @@ struct QueuedDraft: Identifiable {
         return feeds[id]?.root(for:event,in:room) != nil
     }
 
+    func switchThread(in id:String,to thread:String?) {
+        guard drafts[id]?.thread != thread,canAccessRoom(id),matrix.rooms[id]?.encrypted == false else { return }
+        // The empty key is the main timeline. A Matrix thread root is a nonempty event ID.
+        if let old = drafts[id],!old.text.isEmpty || old.file != nil || old.edit != nil || old.quote != nil || !old.target.isEmpty {
+            otherDrafts[id,default:[:]][old.thread ?? ""] = old
+        }
+        drafts[id] = otherDrafts[id]?.removeValue(forKey:thread ?? "") ?? Draft(thread:thread)
+    }
+
     func enqueue(_ id: String,run: Execution) {
         guard canAccessRoom(id),let draft = drafts[id],draft.edit == nil,draft.attempt == nil,!isArchived(id) else { return }
         queues[id,default:[]].append(QueuedDraft(draft:draft,run:run))
-        drafts[id] = nil
+        drafts[id] = Draft(thread:draft.thread)
     }
 
     func drain(_ id: String) async {
@@ -755,6 +769,9 @@ struct QueuedDraft: Identifiable {
                 if let index = queues[id]?.firstIndex(where:{$0.id == transaction}) {
                     queues[id]?[index].draft.file?.uri = uri
                 } else if drafts[id]?.transaction == transaction { drafts[id]?.file?.uri = uri }
+                else if otherDrafts[id]?[draft.thread ?? ""]?.transaction == transaction {
+                    otherDrafts[id]?[draft.thread ?? ""]?.file?.uri = uri
+                }
                 guard canPost(id,event:event) else { error = "房间已归档或发送权限已变化，附件未发送。"; return }
                 if let target,current.members[target] == nil { error = "提及的成员已离开，附件未发送。"; return }
                 if let run,gaps[id] != nil || !Execution.active(current,user:user,agents:agentIDs).contains(run) {
@@ -778,10 +795,11 @@ struct QueuedDraft: Identifiable {
                 return
             }
             if queued != nil { queues[id]?.removeAll { $0.id == transaction }; return }
-            guard drafts[id]?.transaction == transaction else { return }
-            var next = Draft()
-            next.thread = draft.thread
-            drafts[id] = next
+            if drafts[id]?.transaction == transaction {
+                drafts[id] = Draft(thread:draft.thread)
+            } else if otherDrafts[id]?[draft.thread ?? ""]?.transaction == transaction {
+                otherDrafts[id]?[draft.thread ?? ""] = nil
+            }
         }
         if !sent && session?.id == s.id,queued != nil,let index = queues[id]?.firstIndex(where:{$0.id == transaction}) {
             queues[id]?[index].failed = true
@@ -812,7 +830,7 @@ extension Workspace {
         if inboxJump?.room == id { inboxJump = nil }
         matrix.rooms[id] = nil; matrix.invites[id] = nil
         feeds[id] = nil; gaps[id] = nil
-        drafts[id] = nil; uploads[id] = nil; hydrated.remove(id)
+        drafts[id] = nil; otherDrafts[id] = nil; uploads[id] = nil; hydrated.remove(id)
         queues[id] = nil; stopping[id] = nil
         receipts[id] = nil; markers[id] = nil; reading[id] = nil; inviters[id] = nil
         func belongsToRoom(_ key:String) -> Bool {

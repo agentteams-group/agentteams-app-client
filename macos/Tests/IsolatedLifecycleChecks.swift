@@ -245,6 +245,27 @@ private struct CheckFailure: LocalizedError {
           let positions = sender.receipts[room],timeline.readers(reply,in:chat,positions:positions,
               agents:[],humans:[]).first?.read == true else { throw CheckFailure("thread read marker or public receipt") }
     print("PASS · thread marker on another device and receipt seen by the original sender")
+    let mainDraft = Draft(text:"保留在主会话 👋")
+    first.drafts[room] = mainDraft
+    first.switchThread(in:room,to:root)
+    first.drafts[room]?.text = "第一行 👋\n第二行"
+    first.switchThread(in:room,to:nil)
+    guard first.drafts[room]?.transaction == mainDraft.transaction else { throw CheckFailure("main draft overwritten") }
+    first.switchThread(in:room,to:root)
+    await first.send(room)
+    guard first.drafts[room]?.thread == root,first.drafts[room]?.text == "" else { throw CheckFailure("thread submit") }
+    first.switchThread(in:room,to:nil)
+    guard first.drafts[room]?.text == mainDraft.text else { throw CheckFailure("lost main draft after thread reply") }
+    await first.send(room)
+    try await sync(second,b)
+    let own = second.feeds[room]?.messages.filter { $0.sender == a.userID && $0.content["com.agentteams.answer"] == nil }
+    guard let inThread = own?.filter({ $0.body == "第一行 👋\n第二行" }),inThread.count == 1,
+          inThread[0].content.thread == root,inThread[0].reply == nil,
+          let relation = inThread[0].content["m.relates_to"]?.object,relation["is_falling_back"] == .bool(true),
+          relation["m.in_reply_to"]?.object?.text("event_id") == root,
+          let inRoom = own?.filter({ $0.body == mainDraft.text }),inRoom.count == 1,
+          inRoom[0].content["m.relates_to"] == nil else { throw CheckFailure("wrong thread destination or multiline body") }
+    print("PASS · second device received one multiline reply in the thread and one separate room message")
 }
 
 private func handler(_ name:String,_ arguments:[String:String]) throws {

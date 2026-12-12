@@ -107,7 +107,7 @@ struct Timeline: View {
                 HStack {
                     Text("话题 · \(visible.count) 条消息")
                     Spacer()
-                    Button("返回会话") { changeDraft { $0.thread = nil } }
+                    Button("返回会话") { store.switchThread(in:room.id,to:nil) }
                 }.padding(10)
             }
             Divider()
@@ -232,7 +232,7 @@ struct Timeline: View {
                     Text("已归档 · 恢复后可继续协作").foregroundStyle(.secondary).padding(12)
                 } else if !writable {
                     Text("只读会话 · 当前账号没有发送权限").foregroundStyle(.secondary).padding(12)
-                } else { Composer(store:store,room:room,focused:$composerFocused,focusDraft:focusDraft) }
+                } else { Composer(store:store,room:room,focused:$composerFocused,focusDraft:focusDraft).id(draft.thread) }
             }
         }
         .task(id:room.id) { await store.loadState(room.id) }
@@ -304,7 +304,9 @@ struct Timeline: View {
             guard located,let target = store.feeds[room.id]?.root(for:id,in:current) else { retry = id; return }
             searchOrigin = nil
             search = ""; searching = false
-            store.drafts[room.id]?.thread = nil
+            if let thread = draft.thread,target != thread,current.events[target]?.content.thread != thread {
+                store.switchThread(in:room.id,to:nil)
+            }
             anchor = target
             await Task.yield()
             proxy.scrollTo(target,anchor:.center)
@@ -391,7 +393,7 @@ struct Timeline: View {
                     let root = item.content.thread ?? room.events[item.id]?.content.thread ?? item.id
                     Task {
                         guard await store.locate(room.id,event:root) else { retry = root; return }
-                        if store.selected == room.id { changeDraft { $0.thread = root } }
+                        if store.selected == room.id { store.switchThread(in:room.id,to:root) }
                     }
                 }
             }
@@ -462,8 +464,11 @@ struct Composer: View {
     var canSend: Bool { !busy && !draft.changesTarget(destination) && !voice.session.holdsSend && (draft.file != nil || !draft.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty) }
     func submit() {
         guard canSend else { return }
-        let current = destination
-        Task { await store.send(room.id,run:current) }
+        let current = destination,transaction = draft.transaction
+        Task {
+            guard store.drafts[room.id]?.transaction == transaction else { return }
+            await store.send(room.id,run:current)
+        }
     }
     static func handleReturn(in editor:NSTextView?,modifiers:EventModifiers,submit:()->Void) -> KeyPress.Result {
         guard let editor,!editor.hasMarkedText() else { return .ignored }
@@ -642,12 +647,13 @@ struct Composer: View {
     }
     func readAttachment(_ read:(LoginSession) async throws -> Attachment) async {
         guard !busy,draft.file == nil,draft.edit == nil,let login = store.signed else { return }
+        let thread = draft.thread
         reading = true
         defer { reading = false }
         do {
             let file = try await read(login)
             guard store.session?.id == login.account.id,store.matrix.rooms[room.id]?.encrypted == false,
-                  !store.isArchived(room.id),draft.file == nil,draft.edit == nil else { return }
+                  !store.isArchived(room.id),draft.thread == thread,draft.file == nil,draft.edit == nil else { return }
             attach(file)
         } catch { if store.session?.id == login.account.id { store.error = error.localizedDescription } }
     }
