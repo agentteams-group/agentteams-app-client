@@ -69,6 +69,11 @@ private struct CheckFailure: LocalizedError {
     let peer = AccountSession(matrix:alice.matrix,controller:alice.controller,accessToken:peerToken,
                               userID:"@peer:mac-lifecycle.invalid")
     try await checkGroupSync(api,fixture:fixture,peer:peer,store:member)
+    if let image = ProcessInfo.processInfo.environment["MAC_TEST_CODEX_IMAGE"],!image.isEmpty {
+        for action in ["steer","stop"] {
+            try await checkNativeDirect(api,fixture:fixture,store:member,image:image,action:action)
+        }
+    }
     let path = ["task-rooms",room,"archive"]
     let rights = try await api.controllerJSON(alice,path), other = try await api.controllerJSON(bob,path)
     guard RoomOperation.archive.allowed(rights,room:room,records:[]),
@@ -380,6 +385,77 @@ private func handler(_ name:String,_ arguments:[String:String]) throws {
           queued.allSatisfy({ $0.type == "m.room.message" && $0.content["m.mentions"]?.object?["user_ids"]?.strings == [target.agent] })
     else { throw CheckFailure("queue count, order or address") }
     print("PASS · stopped receipt alone held queue, recovered terminal after limited sync released once in order and kept peer active")
+}
+
+@MainActor private func checkNativeDirect(_ api:APIClient,fixture:AccountSession,store:Workspace,image:String,action:String) async throws {
+    let env = ProcessInfo.processInfo.environment
+    guard let user = store.session,let container = env["MAC_TEST_MATRIX_CONTAINER"],
+          let dir = env["MAC_TEST_HANDLERS"],let model = env["MAC_TEST_MODEL"] else { throw APIError.invalidResponse }
+    let id = try await api.matrixJSON(fixture,["createRoom"],method:"POST",body:[
+        "preset":.string("private_chat"),"invite":.array([.string(user.userID)])
+    ]).text("room_id")
+    try await api.join(user,room:id)
+    store.apply(try await api.macSync(user,since:store.matrix.nextBatch))
+    await store.loadState(id)
+    store.drafts[id] = Draft(text:"ORIGINAL_TASK")
+    await store.send(id)
+    let process = Process(),pipe = Pipe()
+    process.executableURL = URL(fileURLWithPath:"/usr/bin/env")
+    process.arguments = ["docker","run","--pull=never","--rm","-i","--network","container:" + container,
+                         "-v",dir + "/direct.py:/tmp/direct.py:ro","-v",model + ":/tmp/native_model_fixture.py:ro",
+                         "--entrypoint","timeout",image,"65","python3","-u","/tmp/direct.py"]
+    process.standardInput = pipe
+    try process.run()
+    defer { if process.isRunning { process.terminate() } }
+    let args = ["token":fixture.accessToken,"room":id,"action":action]
+    try pipe.fileHandleForWriting.write(contentsOf:JSONEncoder().encode(args))
+    try pipe.fileHandleForWriting.close()
+    func waitFor(_ label:String,_ done:(ChatRoom)->Bool) async throws {
+        let deadline = Date().addingTimeInterval(40)
+        repeat {
+            let batch = try await api.request(MacSync.self,server:user.matrix,path:["_matrix","client","v3","sync"],
+                token:user.accessToken,query:["since":store.matrix.nextBatch ?? "","timeout":"500"])
+            store.apply(batch)
+            if let room = store.matrix.rooms[id],done(room) { return }
+        } while process.isRunning && Date() < deadline
+        throw CheckFailure("Codex \(action) · \(label)")
+    }
+    func active(_ room:ChatRoom) -> Execution? {
+        Execution.active(room,user:user.userID,agents:store.agentIDs).first
+    }
+    try await waitFor("running") { active($0) != nil }
+    guard let room = store.matrix.rooms[id],let run = active(room),!run.group,run.steer,run.stop,
+          room.events[run.id]?.content.text("body") == "ORIGINAL_TASK" else { throw CheckFailure("direct capabilities") }
+    if action == "stop" {
+        store.drafts[id] = Draft(text:"QUEUED_FOLLOWUP")
+        store.enqueue(id,run:run)
+        await store.send(id,run:run,stop:true)
+        await store.drain(id)
+        guard store.isStopping(run,in:id),store.queues[id]?.count == 1 else { throw CheckFailure("early stop") }
+    } else {
+        store.drafts[id] = Draft(text:"SUPPLEMENT_HANGZHOU")
+        await store.send(id,run:run)
+        guard store.drafts[id]?.text == "" else { throw CheckFailure("steer not sent") }
+    }
+    let expected = action == "stop" ? "stopped" : "completed"
+    try await waitFor(expected) { run.confirmation(in:$0,user:user.userID) == expected && active($0) == nil }
+    let phases = store.matrix.rooms[id]?.events.values.sorted(by:MatrixEvent.earlier).compactMap { event -> String? in
+        guard event.sender == run.agent,let update = event.content["com.agentteams.execution"]?.object,
+              update.text("run_id") == run.id else { return nil }
+        return update.text("status")
+    }
+    guard phases == (action == "stop" ? ["running","stopping","stopped"] : ["running","completed"])
+    else { throw CheckFailure("Codex \(action) execution sequence") }
+    if action == "stop" {
+        await store.drain(id)
+        guard !store.isStopping(run,in:id),store.queues[id]?.isEmpty == true else { throw CheckFailure("queue not released") }
+    }
+    process.waitUntilExit()
+    guard process.terminationStatus == 0 else { throw CheckFailure("Codex \(action) process") }
+    try await waitFor("reply") { room in
+        room.messages.contains { $0.sender == fixture.userID && $0.body.contains("CONTINUED_OK") }
+    }
+    print("PASS · Mac → Matrix → Codex App Server \(action) → \(expected), native tool and follow-up verified")
 }
 
 private func checkPreviewLimits(_ alice:AccountSession) async throws {

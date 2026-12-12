@@ -72,3 +72,12 @@ PDF 和 PowerPoint 均提供页码、上一页、下一页、缩放和适配。P
 同一测试用户会登录两个 Matrix 设备。在独立的私密房间内，用脚本账号发送并发提问和审批，验证两个设备之间的提交去重和回执。随后运行指定源码目录内 TeamHarness 的提问发送、答复消费和回执逻辑，用内存任务替代存储提交，并调用运行时的审批解析函数核对拒绝。此步骤需要可信的服务端源码，不启动模型或执行工具。
 
 群聊联调由两个隔离账号运行指定源码目录里的 `group_matrix.GroupRun`，用同一运行编号验证带图补充和停止只到达目标账号。测试使用临时的运行配置、内存记录和预设处理结果。通过 Matrix 的受限同步刻意跳过一条终态，核对补齐历史后队列只发送一次。
+
+可选的 Codex 私聊联调需要本地 Harness 镜像和匹配的测试源码。
+
+```sh
+MAC_TEST_CODEX_IMAGE=本地镜像名 MAC_TEST_CODEX_TESTS=/path/to/codex-harness/tests \
+  Tests/isolated/run.sh /path/to/AgentTeams
+```
+
+临时容器与测试 Matrix 共用网络，只读挂载两个测试脚本。按上游私聊测试配置，容器内 Codex 使用 `danger-full-access` 运行固定的等待命令。仅使用可信本地测试镜像和源码。模型由容器内的 `native_model_fixture.py` 模拟，整个流程不需要实际模型密钥或现有账号。

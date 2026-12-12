@@ -22,6 +22,11 @@ container=$(docker run -d --pull=never --tmpfs /data -p 127.0.0.1::6167 \
   -e 'CONDUWUIT_DEFAULT_ROOM_VERSION="10"' -e CONDUWUIT_DATABASE__POOL__AFFINITY=false \
   --entrypoint /usr/local/bin/tuwunel "$image")
 export MAC_TEST_MATRIX="http://$(docker port "$container" 6167/tcp)"
+if [[ -n "${MAC_TEST_CODEX_IMAGE:-}" ]]; then
+  export MAC_TEST_MATRIX_CONTAINER="$container"
+  export MAC_TEST_MODEL="${MAC_TEST_CODEX_TESTS:?Pass the matching codex-harness/tests directory}/native_model_fixture.py"
+  test -f "$MAC_TEST_MODEL"
+fi
 curl -fs --retry 10 --retry-all-errors --retry-delay 1 --max-time 3 "$MAC_TEST_MATRIX/_matrix/client/versions" >/dev/null || {
   echo "Test homeserver did not become ready" >&2
   exit 1
