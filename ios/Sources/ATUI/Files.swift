@@ -14,9 +14,8 @@ struct FileRow: View {
         self.store = store; self.file = .workspace(file); self.imageURI = imageURI
     }
     init(store: AppStore, item: BrowserFile) { self.store = store; file = item }
-    @State private var preview = false
     var body: some View {
-        Button { preview = true } label: {
+        NavigationLink { FilePreview(store:store,file:file) } label: {
             if let imageURI {
                 VStack(alignment:.leading,spacing:4) {
                     ImageThumbnail(source:.matrix(store,imageURI)).frame(width:174,height:138)
@@ -24,7 +23,7 @@ struct FileRow: View {
                     Text(file.name).font(.meta).lineLimit(1).truncationMode(.middle).frame(maxWidth:174)
                 }.accessibilityElement(children:.combine).accessibilityLabel("查看原图 " + file.name)
             } else { metadata }
-        }.buttonStyle(.plain).sheet(isPresented: $preview) { FilePreview(store: store, file: file) }
+        }.buttonStyle(.plain)
     }
 
     private var metadata: some View {
@@ -54,6 +53,8 @@ struct Artifacts: View {
     @State private var files: [String: [WorkspaceFile]] = [:]
     @State private var errors: [String: String] = [:]
     @State private var retry = 0
+    @State private var loaded: [String]?
+    private var revision: [String] { store.tasks.flatMap { [$0.id, $0.status] } + [String(retry)] }
 
     private func scope(_ task: BoardTask) -> String { (task.teamID ?? "") + "/" + task.projectID }
     private var filtered: [BoardTask] {
@@ -116,8 +117,9 @@ struct Artifacts: View {
                 }
             }
         }.padding(.horizontal, 14)
-        .task(id: store.tasks.map { $0.id + $0.status } + [String(retry)]) {
-            guard let s = store.session else { return }
+        .task(id: revision) {
+            guard let s = store.session, loaded != revision else { return }
+            loaded = nil
             errors = [:]; files = [:]; dates = [:]
             for task in store.tasks {
                 guard !Task.isCancelled else { return }
@@ -136,6 +138,7 @@ struct Artifacts: View {
                     files[task.id] = artifacts.map { $0.file(task: task.taskID, team: task.teamID) }.filter { seen.insert($0).inserted }
                 } catch { if !Task.isCancelled { errors[task.id] = error.localizedDescription } }
             }
+            if !Task.isCancelled { loaded = revision }
         }
     }
 }
@@ -163,15 +166,13 @@ private struct FilePreview: View {
     @State private var saving = false
     @State private var confirmTeam: Team?
     @State private var saved: BrowserFile?
-    @State private var openSaved: BrowserFile?
     @State private var linkDashboard = false
     private var writable: [Team] { store.teams.filter { $0.includes(human: store.profile?.name ?? "") } }
     @State private var mode = 0
-    @Environment(\.dismiss) private var dismiss
     private var ext: String { (file.name as NSString).pathExtension.lowercased() }
 
     var body: some View {
-        NavigationStack {
+        Group {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text(file.source).lineLimit(2)
@@ -216,7 +217,7 @@ private struct FilePreview: View {
                     }
                     Spacer(minLength:0)
                     if let saved {
-                        Button { openSaved = saved } label: {
+                        NavigationLink { FilePreview(store:store,file:saved) } label: {
                             Label("已保存至 " + saved.source + "，点此打开", systemImage:"checkmark.circle")
                                 .frame(minHeight:44)
                         }
@@ -253,9 +254,8 @@ private struct FilePreview: View {
                         .buttonStyle(ActionStyle(primary:false))
                 } else { ProgressView(requestedOriginal ? "正在下载原件…" : "正在加载…") }
             }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .padding(.horizontal, 14).detailBar((file.displayName as NSString).lastPathComponent).toolbar { Button("完成") { dismiss() } }
-        }.task(id: retry) { await load() }
-        .sheet(item:$openSaved) { item in FilePreview(store:store,file:item) }
+                .padding(.horizontal, 14).detailBar((file.displayName as NSString).lastPathComponent)
+        }.task(id: retry) { if download == nil { await load() } }
         .onChange(of:store.session?.dashboardID) { _, _ in linkDashboard = false; if download == nil { retry += 1 } }
     }
 

@@ -95,6 +95,8 @@ private struct FileListing: View {
     @State private var failure: String?
     @State private var expired = false
     @State private var request = UUID()
+    @State private var loaded: [String]?
+    private var listing: [String] { folder + [search.isEmpty ? "list" : "search"] }
 
     var body: some View {
         VStack(alignment:.leading, spacing:0) {
@@ -145,7 +147,8 @@ private struct FileListing: View {
                     }
                 }
             }.refreshable { await load() }
-        }.task(id:folder + [search.isEmpty ? "list" : "search"]) {
+        }.task(id:listing) {
+            guard loaded != listing else { return }
             expanded = []
             await load()
         }
@@ -216,6 +219,7 @@ private struct FileListing: View {
     private func load() async {
         guard let session = store.session, let owner = store.profile?.name else { return }
         let token = UUID()
+        loaded = nil
         request = token
         failure = nil; expired = false; loading = true
         defer { if token == request { loading = false } }
@@ -224,6 +228,7 @@ private struct FileListing: View {
                 let path = folder
                 let result = try await list(session,path)
                 guard token == request, !Task.isCancelled else { return }
+                loaded = listing
                 entries = [path:result]
                 expanded = []
                 return
@@ -250,6 +255,7 @@ private struct FileListing: View {
                     query["cursor"] = next
                 }
             }
+            if token == request && !Task.isCancelled { loaded = listing }
         } catch { if token == request && !Task.isCancelled { show(error) } }
     }
 }
