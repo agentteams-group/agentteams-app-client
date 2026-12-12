@@ -25,7 +25,7 @@ import ATCore
         var updated = room
         let end = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"{"event_id":"$e","type":"m.room.message","sender":"@bot:s","origin_server_ts":5,"content":{"com.agentteams.execution":{"run_id":"run","status":"completed","capabilities":["stop","steer"]}}}"#.utf8))
         updated.ingest([end])
-        precondition(runs[0].ended(in:updated) && !runs[0].ended(in:room))
+        precondition(runs[0].confirmation(in:updated,user:"@me:s") == "completed" && runs[0].confirmation(in:room,user:"@me:s") == nil)
         precondition(Execution.active(updated,user:"@me:s",agents:["@bot:s"]).isEmpty)
         let image = Attachment(name:"验收.png",bytes:Data([1,2,3]))
         let payload = image.content(uri:"mxc://s/id",caption:"说明")
@@ -81,6 +81,7 @@ import ATCore
         }
         try await checkWorkspace()
         try await checkTeamAccess()
+        try await checkGroupControls()
         try await checkHistory()
         try checkFeed()
         try checkTools()
@@ -169,12 +170,34 @@ import ATCore
             print("PASS · \(verifiedReminders) read-only reminder contexts matched room, recipient and interval")
             let workers = try await api.list(s,"workers")
             let agents = Set((assistants + workers).compactMap { $0["matrixUserID"]?.string })
-            if env["AT_TEST_ASSIGNMENTS"] == "1" {
+            var history = MatrixState()
+            if env["AT_TEST_ASSIGNMENTS"] == "1" || env["AT_TEST_CONTROLS"] == "1" {
                 let filter = #"{"room":{"timeline":{"limit":100},"state":{"lazy_load_members":true}},"presence":{"types":[]}}"#
                 let batch = try await api.request(SyncResponse.self,server:s.matrix,path:["_matrix","client","v3","sync"],
                     token:s.accessToken,query:["timeout":"0","filter":filter])
-                var history = MatrixState()
                 history.apply(batch)
+            }
+            if env["AT_TEST_CONTROLS"] == "1" {
+                var direct = 0,group = 0,stops = 0
+                for var room in history.rooms.values {
+                    let events = room.events.values.filter { $0.content["com.agentteams.execution"] != nil }
+                    guard !events.isEmpty else { continue }
+                    room.ingestMac(try await api.roomState(s,room:room.id))
+                    for event in events {
+                        guard let id = event.event_id,let data = event.content["com.agentteams.execution"]?.object,
+                              data.text("status") == "running" else { continue }
+                        var start = room
+                        start.events = [id:event]
+                        guard let run = Execution.active(start,user:s.userID,agents:agents).first,
+                              let status = run.confirmation(in:room,user:s.userID) else { continue }
+                        precondition(!Execution.active(room,user:s.userID,agents:agents).contains(where:run.matches))
+                        if run.group { group += 1 } else { direct += 1 }
+                        if status == "stopped" { stops += 1 }
+                    }
+                }
+                print("Local execution replay · \(direct) direct and \(group) group start/end pairs including \(stops) stops")
+            }
+            if env["AT_TEST_ASSIGNMENTS"] == "1" {
                 access.workers = workers
                 access.tasks = board.map(\.raw)
                 var linked = 0,waiting = 0

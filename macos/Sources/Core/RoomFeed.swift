@@ -170,6 +170,11 @@ struct RoomFeed {
         lastActivity = latest?.timestamp ?? 0
         messages.removeAll { item in
             if let targets = stopEvents[item.id] { return matched[item.sender]?.isDisjoint(with:targets) == false }
+            if let control = room.events[item.id]?.content["com.agentteams.control"]?.object,
+               control.text("action") == "stop",
+               let confirmed = stopTimes[control.text("agent_id")]?[control.text("run_id")] {
+                return item.timestamp <= confirmed
+            }
             return false
         }
 

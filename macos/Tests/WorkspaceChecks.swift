@@ -21,6 +21,81 @@ private final class StubMatrix: URLProtocol {
     override func stopLoading() {}
 }
 
+@MainActor func checkGroupControls() async throws {
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [StubMatrix.self]
+    let store = Workspace(restore:false,api:APIClient(transport:URLSession(configuration:config)))
+    let server = try ServerAddress("https://example.invalid")
+    let id = "!group:s",user = "@me:s",agent = "@first:s",other = "@second:s"
+    store.signed = LoginSession(account:AccountSession(matrix:server,controller:server,accessToken:"",userID:user),cookie:nil)
+    store.workers = [agent,other].map { ["matrixUserID":.string($0)] }
+    store.hydrated.insert(id)
+    func event(_ name:String,_ state:String,from:String = "@first:s",owner:String = "@me:s",
+               target:String = "turn",edit:Bool = false) throws -> MatrixEvent {
+        var data:Object = ["com.agentteams.execution":.object(["run_id":.string("same"),"message_run_id":.string(target),
+            "controllers":.array([.string(owner)]),"status":.string(state),
+            "capabilities":.array([.string("group_stop"),.string("group_steer")])])]
+        if edit { data["m.relates_to"] = .object(["rel_type":.string("m.replace"),"event_id":.string("$a")]) }
+        return try sampleEvent(name,state == "running" ? 10 : 20,data,from:from)
+    }
+    var room = ChatRoom(id:id)
+    room.members = [agent:"助手甲",other:"助手乙",user:"本人"]
+    room.ingest([try event("$a","running"),try event("$b","running",from:other)])
+    let runs = Execution.active(room,user:user,agents:store.agentIDs)
+    precondition(runs.count == 2 && runs[0].agent == agent)
+    var pair = room
+    pair.members[other] = nil
+    precondition(Execution.active(pair,user:user,agents:store.agentIDs) == [runs[0]])
+    pair.ingest([try sampleEvent("$dm",5,["com.agentteams.execution":.object(["run_id":.string("direct"),
+        "capabilities":.array([.string("stop"),.string("steer")]),"status":.string("running")])],from:agent)])
+    let direct = Execution.active(pair,user:user,agents:store.agentIDs)
+    precondition(direct.count == 1 && !direct[0].group)
+    pair.ingest([try sampleEvent("$done",16,["com.agentteams.execution":.object(["run_id":.string("direct"),
+        "capabilities":.array([.string("stop"),.string("steer")]),"status":.string("completed")])],from:agent)])
+    precondition(Execution.active(pair,user:user,agents:store.agentIDs) == [runs[0]])
+    let run = runs[0],before = StubMatrix.requests.count
+    store.matrix.rooms[id] = room
+    store.drafts[id] = Draft(text:"稍后",target:agent)
+    store.enqueue(id,run:run)
+    room.ingest([try event("$wrong-user","completed",owner:"@else:s"),try event("$wrong-turn","failed",target:"old"),
+        try event("$edit","stopped",edit:true),try event("$gone","completed"),
+        try sampleEvent("$redact",25,["redacts":.string("$gone")],from:agent,type:"m.room.redaction")])
+    store.matrix.rooms[id] = room
+    precondition(Execution.active(room,user:user,agents:store.agentIDs) == runs)
+    await store.drain(id)
+    precondition(StubMatrix.requests.count == before && store.queues[id]?.count == 1)
+    store.drafts[id] = Draft(text:"补充",target:other)
+    await store.send(id,run:run)
+    precondition(StubMatrix.requests.count == before && store.drafts[id]?.text == "补充")
+    await store.send(id,run:runs[1])
+    precondition(StubMatrix.requests.count == before + 1 && StubMatrix.requests.last!.path.contains("/send/com.agentteams.group_control/agentteams_group_"))
+    await store.send(id,run:run,stop:true)
+    await store.send(id,run:runs[1],stop:true)
+    await store.send(id,run:run,stop:true)
+    precondition(StubMatrix.requests.count == before + 3)
+    precondition(store.isStopping(run,in:id) && store.isStopping(runs[1],in:id))
+    room.ingest([try event("$stopping","stopping"),try event("$end-b","stopped",from:other)])
+    store.matrix.rooms[id] = room
+    store.rebuild(id)
+    await store.drain(id)
+    precondition(StubMatrix.requests.count == before + 3 && store.queues[id]?.count == 1)
+    precondition(store.isStopping(run,in:id) && !store.isStopping(runs[1],in:id))
+    room.ingest([try event("$end-a","stopped")])
+    store.matrix.rooms[id] = room
+    store.rebuild(id)
+    await store.drain(id)
+    precondition(StubMatrix.requests.count == before + 4 && store.queues[id]?.isEmpty == true)
+    precondition(store.stopping[id] == nil)
+    room.events["$end-a"] = nil
+    room.ingest([try event("$lost","unavailable")])
+    store.matrix.rooms[id] = room
+    store.drafts[id] = Draft(text:"保留",target:agent)
+    store.enqueue(id,run:run)
+    await store.drain(id)
+    precondition(StubMatrix.requests.count == before + 4 && store.queues[id]?.first?.failed == true)
+    print("PASS · scoped group controls, changed mentions, duplicate stop, concurrent agents and queued release after confirmation")
+}
+
 @MainActor func checkTeamAccess() async throws {
     let config = URLSessionConfiguration.ephemeral
     config.protocolClasses = [StubMatrix.self]

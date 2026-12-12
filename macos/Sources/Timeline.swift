@@ -404,7 +404,8 @@ struct Composer: View {
     var busy: Bool { store.sending.contains(room.id) || reading }
     var draft: Draft { store.drafts[room.id] ?? Draft() }
     var runs: [Execution] {
-        store.hydrated.contains(room.id) ? Execution.active(room,user:store.user,agents:store.agentIDs) : []
+        guard store.hydrated.contains(room.id) else { return [] }
+        return Execution.active(room,user:store.user,agents:store.agentIDs).filter { !store.isStopping($0,in:room.id) }
     }
     var run: Execution? {
         if draft.edit != nil { return nil }
@@ -421,9 +422,12 @@ struct Composer: View {
             if !queue.isEmpty {
                 DisclosureGroup("排队 · \(queue.count)",isExpanded:$queueOpen) {
                     ScrollView {
-                        ForEach(queue) { entry in
+                        ForEach(Array(queue.enumerated()),id:\.element.id) { index,entry in
                             HStack {
-                                Text(entry.draft.text + " " + (entry.draft.file?.name ?? "")).textSelection(.enabled)
+                                Text("\(index + 1)").monospacedDigit().foregroundStyle(.secondary)
+                                if entry.failed { Text("未发送").foregroundStyle(.orange) }
+                                if entry.run.group { Text("@" + (room.members[entry.run.agent] ?? entry.run.agent)).font(.caption) }
+                                Text(entry.draft.text + " " + (entry.draft.file?.name ?? "")).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
                                 Spacer()
                                 Button(entry.failed ? "重试" : "提前发送") {
                                     Task { await store.send(room.id,queued:entry) }
@@ -453,7 +457,9 @@ struct Composer: View {
                 }.font(.caption)
             }
             if busy && store.uploads[room.id] == nil { ProgressView(reading ? "读取附件…" : "发送中…").controlSize(.small) }
-            if let stopping = store.stopping[room.id] { Text("\(room.members[stopping.agent] ?? stopping.agent) · 停止中…").font(.caption) }
+            if let pending = store.stopping[room.id] {
+                Text(pending.map { room.members[$0.agent] ?? $0.agent }.joined(separator:"、") + " · 停止中…").font(.caption)
+            }
             if let source = draft.quote ?? draft.edit {
                 HStack {
                     Text((draft.edit == nil ? "回复 · " : "编辑 · ") + source.body).lineLimit(1)
@@ -472,9 +478,9 @@ struct Composer: View {
                     if let run {
                         Button("排队") { store.enqueue(room.id,run:run); queueOpen = true }.disabled(!canSend)
                     }
-                    if let run,run.stop,store.stopping[room.id] != run {
+                    if let run,run.stop {
                         Button("停止",systemImage:"stop") { Task { await store.send(room.id,run:run,stop:true) } }
-                            .buttonStyle(.plain).foregroundStyle(.red)
+                            .buttonStyle(.plain).foregroundStyle(.red).disabled(busy)
                     }
                 }
             }

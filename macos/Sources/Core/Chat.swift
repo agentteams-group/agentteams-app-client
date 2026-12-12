@@ -146,37 +146,65 @@ struct Execution: Equatable {
     var steer: Bool { capabilities.contains(group ? "group_steer" : "steer") }
     var stop: Bool { capabilities.contains(group ? "group_stop" : "stop") }
     var media: Bool { capabilities.contains(group ? "group_steer_media" : "steer_media") }
-    func ended(in room: ChatRoom) -> Bool {
-        room.events.values.contains { event in
-            guard event.sender == agent, event.type == "m.room.message",
-                  let data = event.content["com.agentteams.execution"]?.object, data.text("run_id") == id else { return false }
-            return ["stopped","completed","failed"].contains(data.text("status"))
-        }
+
+    var messageRunID = ""
+    func matches(_ other:Execution) -> Bool {
+        id == other.id && agent == other.agent && group == other.group && messageRunID == other.messageRunID
+    }
+
+    // A run can share an ID with a different Agent or message. Apply the same
+    // scope checks to stop acknowledgements, queue release and visible controls.
+    private static func updates(_ room:ChatRoom,user:String,agents:Set<String>) -> [(run:Execution,status:String)] {
+        guard room.members[user] != nil else { return [] }
+        let hidden = Set(room.events.values.filter { $0.type == "m.room.redaction" }
+            .compactMap { $0.redacts ?? $0.content["redacts"]?.string })
+        return room.events.values.filter { $0.content["com.agentteams.execution"] != nil }
+            .sorted(by:MatrixEvent.earlier).compactMap { event in
+                guard event.type == "m.room.message",event.replacementID == nil,!hidden.contains(event.event_id ?? ""),
+                      let agent = event.sender,agent != user,room.members[agent] != nil,agents.contains(agent),
+                      let payload = event.content["com.agentteams.execution"]?.object,
+                      let id = payload["run_id"]?.string,!id.isEmpty else { return nil }
+                // Two-member task rooms can still advertise the group protocol.
+                let capabilities = payload["capabilities"]?.strings ?? []
+                let group = room.members.count != 2 || !capabilities.contains("stop") || !capabilities.contains("steer")
+                let run = Execution(id:id,agent:agent,group:group,capabilities:capabilities,
+                                    messageRunID:group ? payload.text("message_run_id") : "")
+                if let wake = room.events[id],wake.sender == agent,wake.content.isDigest(agent) { return nil }
+                if group {
+                    guard payload["controllers"]?.strings.contains(user) == true,
+                          !run.messageRunID.isEmpty,run.stop || run.steer else { return nil }
+                }
+                return (run,payload.text("status"))
+            }
+    }
+
+    func confirmation(in room:ChatRoom,user:String) -> String? {
+        Self.updates(room,user:user,agents:[agent]).first {
+            matches($0.run) && ["stopped","completed","failed","unavailable"].contains($0.status)
+        }?.status
     }
 
     static func active(_ room: ChatRoom, user: String, agents: Set<String>) -> [Execution] {
-        guard room.members[user] != nil else { return [] }
-        let group = room.members.count != 2
+        var direct:Execution?
         var active: [String:Execution] = [:]
-        var ended: [String:Set<String>] = [:]
-        for event in room.events.values.sorted(by: { $0.timestamp < $1.timestamp }) {
-            guard event.type == "m.room.message", let agent = event.sender, agent != user,
-                  room.members[agent] != nil, agents.contains(agent),
-                  let payload = event.content["com.agentteams.execution"]?.object,
-                  let id = payload["run_id"]?.string, !id.isEmpty else { continue }
-            let run = Execution(id: id, agent: agent, group: group, capabilities: payload["capabilities"]?.strings ?? [])
-            if let wake = room.events[id],wake.sender == agent,wake.content.isDigest(agent) { continue }
-            if group {
-                guard payload["controllers"]?.strings.contains(user) == true,
-                      !payload.text("message_run_id").isEmpty, run.stop || run.steer else { continue }
-            } else if !run.stop || !run.steer { continue }
-            switch payload.text("status") {
-            case "running": active[agent] = run
-            case "stopping", "stopped", "completed", "failed", "unavailable": ended[agent,default:[]].insert(id)
+        var ended: [Execution] = []
+        var stopping: [Execution] = []
+        for (run,status) in updates(room,user:user,agents:agents) {
+            switch status {
+            case "running":
+                if run.group { active[run.agent] = run }
+                else { direct = run }
+            case "stopping": stopping.append(run)
+            case "stopped", "completed", "failed", "unavailable": ended.append(run)
             default: break
             }
         }
-        return active.values.filter { ended[$0.agent]?.contains($0.id) != true }.sorted { $0.agent < $1.agent }
+        if let direct,!ended.contains(where:direct.matches) {
+            return stopping.contains(where:direct.matches) ? [] : [direct]
+        }
+        return active.values.filter { run in
+            !ended.contains(where:run.matches) && !stopping.contains(where:run.matches)
+        }.sorted { $0.agent < $1.agent }
     }
 
     func route(_ transaction: String) -> [String] {

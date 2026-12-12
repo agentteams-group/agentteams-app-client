@@ -68,6 +68,15 @@ func checkFeed() throws {
     precondition(feed().process["$t2"]?.first?.text("status") == "failed")
     print("PASS · stopped tool has no inferred result, confirmed and concurrent calls are unchanged")
     print("PASS · interleaved stream and receipts, stop, edit redaction, group steer, scoped tool updates")
+    var direct = ChatRoom(id:"!dm:s")
+    let control = try sampleEvent("$ask",3,["com.agentteams.control":.object([
+        "agent_id":.string("@agent:s"),"run_id":.string("run"),"action":.string("stop")]),"body":.string("停止")],from:"@me:s")
+    direct.ingest([root,control])
+    precondition(RoomFeed(direct,agents:agents).bubbles.map(\.id) == ["$r","$ask"])
+    direct.ingest([stop])
+    let confirmed = RoomFeed(direct,agents:agents)
+    precondition(confirmed.bubbles.map(\.id) == ["$r"] && confirmed.stopped.contains("$r"))
+    print("PASS · a direct stop request remains visible until the matching Agent confirms it")
     var turns = ChatRoom(id:room.id)
     func partial(_ id:String,_ ts:Int,_ text:String,segment:Bool = true) throws -> MatrixEvent {
         try sampleEvent(id,ts,["body":.string(text),"msgtype":.string("m.notice"),

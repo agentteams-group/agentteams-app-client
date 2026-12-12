@@ -203,7 +203,7 @@ struct QueuedDraft: Identifiable {
     var sending: Set<String> = []
     var uploads: [String:Progress] = [:]
     var queues: [String:[QueuedDraft]] = [:]
-    var stopping: [String:Execution] = [:]
+    var stopping: [String:[Execution]] = [:]
     var failed: [String:String] = [:]
     var hydrating: Set<String> = []
     var hydrated: Set<String> = []
@@ -341,6 +341,21 @@ struct QueuedDraft: Identifiable {
 
     func rebuild(_ id: String) {
         feeds[id] = matrix.rooms[id].map { RoomFeed($0,agents:agentIDs) }
+        reconcileStops(id)
+    }
+
+    private func reconcileStops(_ id:String) {
+        guard let requests = stopping[id],let room = matrix.rooms[id],gaps[id] == nil else { return }
+        let pending = requests.filter { run in
+            guard let result = run.confirmation(in:room,user:user) else { return true }
+            if result == "unavailable" { error = "运行已不可用，无法确认是否停止。" }
+            return false
+        }
+        stopping[id] = pending.isEmpty ? nil : pending
+    }
+
+    func isStopping(_ run:Execution,in id:String) -> Bool {
+        stopping[id]?.contains(where:run.matches) == true
     }
 
     func apply(_ sync: SyncResponse) {
@@ -390,10 +405,7 @@ struct QueuedDraft: Identifiable {
                    page.limited == true || page.events?.contains(where:{ feeds[id]?.missing.contains($0.replacementID ?? "") == true }) == true {
                     Task { await self.loadState(id) }
                 }
-                for (id,run) in stopping where matrix.rooms[id].map({run.ended(in:$0)}) == true {
-                    stopping[id] = nil
-                }
-                for id in queues.keys where queues[id]?.isEmpty == false {
+                for id in Set(queues.keys).union(stopping.keys) where queues[id]?.isEmpty == false || stopping[id] != nil {
                     Task {
                         if self.missingHistory(id) { await self.loadState(id) }
                         else { await self.drain(id) }
@@ -546,6 +558,7 @@ struct QueuedDraft: Identifiable {
             if !missing.isEmpty { rebuild(id) }
             guard !Task.isCancelled,s.id == session?.id,matrix.rooms[id] != nil,gaps[id] == nil else { return }
             hydrated.insert(id)
+            reconcileStops(id)
             if queues[id]?.isEmpty == false { await drain(id) }
         }
     }
@@ -599,13 +612,21 @@ struct QueuedDraft: Identifiable {
     func drain(_ id: String) async {
         guard canAccessRoom(id) else { pauseQueue(id); return }
         while !isArchived(id),let entry = queues[id]?.first,!entry.failed,let room = matrix.rooms[id],!sending.contains(id),gaps[id] == nil,
-              entry.run.ended(in:room), !Execution.active(room,user:user,agents:agentIDs).contains(where:{ $0.agent == entry.run.agent }) {
+              agentIDs.contains(entry.run.agent),let result = entry.run.confirmation(in:room,user:user) {
+            if result == "unavailable" {
+                queues[id]?[0].failed = true
+                error = "运行已不可用，排队消息尚未发送。"
+                break
+            }
+            guard !Execution.active(room,user:user,agents:agentIDs).contains(where:{ $0.agent == entry.run.agent }) else { break }
             await send(id,queued:entry)
             if queues[id]?.first?.id == entry.id { break }
         }
     }
 
     func send(_ id: String, run: Execution? = nil, stop: Bool = false,queued: QueuedDraft? = nil) async {
+        guard !stop || run != nil else { return }
+        if let queued,queues[id]?.contains(where:{ $0.id == queued.id }) != true { return }
         guard canAccessRoom(id) else { error = "仅该团队的管理员能使用团队助手私聊。"; return }
         guard !isArchived(id) else { error = "房间已归档，恢复后可继续协作。"; return }
         guard let room = matrix.rooms[id], !room.encrypted, let s = session, sending.insert(id).inserted else { return }
@@ -620,7 +641,9 @@ struct QueuedDraft: Identifiable {
         }
         var extra: Object = [:]
         if let run {
-            guard Execution.active(room,user:user,agents:agentIDs).contains(run),
+            guard !isStopping(run,in:id) else { return }
+            guard hydrated.contains(id),gaps[id] == nil,Execution.active(room,user:user,agents:agentIDs).contains(run),
+                  stop || (draft.edit == nil && (!run.group || draft.target == run.agent)),
                   stop ? run.stop : run.steer else { error = "运行状态已改变，请检查后重试。"; return }
             extra = run.control(stop ? "stop" : "steer")
             if !stop && draft.file != nil && !run.media { error = "当前运行不支持补充附件，请使用排队。"; return }
@@ -672,7 +695,7 @@ struct QueuedDraft: Identifiable {
                 } else if drafts[id]?.transaction == transaction { drafts[id]?.file?.uri = uri }
                 guard !isArchived(id) else { error = "房间已归档，附件未发送。"; return }
                 if let target,current.members[target] == nil { error = "提及的成员已离开，附件未发送。"; return }
-                if let run,!Execution.active(current,user:user,agents:agentIDs).contains(run) {
+                if let run,gaps[id] != nil || !Execution.active(current,user:user,agents:agentIDs).contains(run) {
                     error = "附件已上传，运行已变化，请重新确认。"; return
                 }
                 extra.merge(attachment.content(uri:uri,caption:body)) { _,new in new }
@@ -686,7 +709,12 @@ struct QueuedDraft: Identifiable {
             guard !response.text("event_id").isEmpty else { throw APIError.invalidResponse }
             guard session?.id == s.id else { return }
             sent = true
-            if stop { stopping[id] = run; return }
+            if stop,let run {
+                stopping[id,default:[]].append(run)
+                // Sync may have already delivered the Agent's acknowledgement during the PUT.
+                reconcileStops(id)
+                return
+            }
             if queued != nil { queues[id]?.removeAll { $0.id == transaction }; return }
             failed[id] = nil
             guard drafts[id]?.transaction == transaction else { return }
