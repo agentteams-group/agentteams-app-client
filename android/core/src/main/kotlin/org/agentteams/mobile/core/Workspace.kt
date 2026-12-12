@@ -179,16 +179,21 @@ suspend fun ApiClient.attachment(s: AccountSession, mxc: String, thumbnail: Bool
     return transfer(ServerAddress(s.matrix), listOf("_matrix", "client", "v1", "media", "download") + parts, s.accessToken, file = true,
         maxBytes = (if (thumbnail) 4L else 64L) * 1024 * 1024)
 }
-suspend fun ApiClient.saveAttachment(s: AccountSession, human: String, message: ChatMessage) {
+suspend fun ApiClient.saveAttachment(s: AccountSession, human: String, message: ChatMessage): List<String> {
     val file = attachment(s, message.attachment ?: throw IOException("附件地址无效"))
     val id = MessageDigest.getInstance("SHA-256").digest(message.id.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
     val path = listOf("api", "v1", "humans", human, "files", "聊天附件", "$id-${safeFilename(message.content.text("filename") ?: message.body)}")
     transfer(ServerAddress(s.controller), path, s.accessToken, "PUT", content = file.bytes.toRequestBody(file.mime.toMediaTypeOrNull()))
+    return path.takeLast(2)
 }
-suspend fun ApiClient.sendFile(s: AccountSession, room: String, filename: String, file: FilePayload, transactionId: String, mention: String?,
-                               caption: String = "", fields: JsonObject = buildJsonObject {}, onProgress: (Int) -> Unit = {}) {
+
+class AttachmentDraft(val name: String, val file: FilePayload) {
+    internal data class Upload(val sessionId: String, val room: String, val uri: String)
+    internal var uploaded: Upload? = null
+}
+
+private suspend fun ApiClient.uploadFile(s: AccountSession, name: String, file: FilePayload, onProgress: (Int) -> Unit): String {
     require(file.bytes.size <= 64 * 1024 * 1024) { "文件超过 64 MB" }
-    val name = safeFilename(filename)
     val upload = object : RequestBody() {
         override fun contentType() = file.mime.toMediaTypeOrNull()
         override fun contentLength() = file.bytes.size.toLong()
@@ -207,8 +212,16 @@ suspend fun ApiClient.sendFile(s: AccountSession, room: String, filename: String
     }
     val response = transfer(ServerAddress(s.matrix), listOf("_matrix", "media", "v3", "upload"), s.accessToken,
         "POST", mapOf("filename" to name), upload)
-    val uri = (json.parseToJsonElement(response.bytes.toString(Charsets.UTF_8)) as? JsonObject)?.text("content_uri")
+    return (json.parseToJsonElement(response.bytes.toString(Charsets.UTF_8)) as? JsonObject)?.text("content_uri")
         ?.takeIf { it.startsWith("mxc://") } ?: throw IOException("上传响应缺少附件地址")
+}
+
+suspend fun ApiClient.sendFile(s: AccountSession, room: String, draft: AttachmentDraft, transactionId: String, mention: String?,
+                               caption: String = "", fields: JsonObject = buildJsonObject {}, onProgress: (Int) -> Unit = {}) {
+    val name = safeFilename(draft.name)
+    val file = draft.file
+    val uri = draft.uploaded?.takeIf { it.sessionId == s.id && it.room == room }?.uri
+        ?: uploadFile(s, name, file, onProgress).also { draft.uploaded = AttachmentDraft.Upload(s.id, room, it) }
     val extra = buildJsonObject {
         fields.forEach { (key, value) -> put(key, value) }
         put("url", uri); put("filename", name)

@@ -8,7 +8,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.json.*
 import org.agentteams.mobile.core.*
 
-data class AttachmentDraft(val name: String, val file: FilePayload)
 data class QueuedMessage(
     val text: String, val target: String?, val transaction: String, val execution: ChatExecution,
     val attachment: AttachmentDraft?, val extra: JsonObject, val failed: Boolean = false, val lastReleasedRun: String? = null,
@@ -404,9 +403,9 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
         if (team != null) return storage(s) { api.teamFile(s, it, team, path) }
         return api.workspaceFile(s, humanName(s), path)
     }
-    suspend fun saveAttachment(message: ChatMessage, team: String? = null) {
+    suspend fun saveAttachment(message: ChatMessage, team: String? = null): List<String> {
         val s = activeSession()
-        if (team == null) api.saveAttachment(s, humanName(s), message)
+        return if (team == null) api.saveAttachment(s, humanName(s), message)
         else {
             val file = api.attachment(s, requireNotNull(message.attachment))
             val name = message.content.text("filename") ?: message.body
@@ -507,7 +506,7 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
         try {
             val body = target?.let { "@${it.removePrefix("@").substringBefore(':')} $text" } ?: text
             if (attachment == null) api.send(s, room, body, transactionId, target, extra)
-            else api.sendFile(s, room, attachment.name, attachment.file, transactionId, target, body, extra) { percent ->
+            else api.sendFile(s, room, attachment, transactionId, target, body, extra) { percent ->
                 mutable.update { state ->
                     if (state.session?.id == s.id && state.sending) state.copy(upload = room to percent) else state
                 }

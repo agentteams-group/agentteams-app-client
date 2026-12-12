@@ -9,6 +9,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -43,6 +45,7 @@ import java.text.DateFormat
 import java.util.Date
 import java.util.UUID
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable fun ChatScreen(state: AppState, model: AppViewModel, destination: RoomDestination) {
     val room = state.matrix.rooms[destination.id]
     val team = state.teams.firstOrNull { it.teamRoomID == destination.id }
@@ -66,7 +69,6 @@ import java.util.UUID
     var reply by rememberSaveable { mutableStateOf<String?>(null) }
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
     var redacting by remember { mutableStateOf<String?>(null) }
-    var failed by rememberSaveable { mutableStateOf(false) }
     val members = room?.members.orEmpty().filterKeys { it != state.session?.userId }
     val archived = state.archivedRooms.any { it.room_id == destination.id }
     val relatedTasks = state.tasks.filter { it.roomId == destination.id || it.sourceRoomId == destination.id }
@@ -76,6 +78,7 @@ import java.util.UUID
     var targetInitialized by rememberSaveable(destination.id) { mutableStateOf(false) }
     var draft by rememberSaveable(destination.id) { mutableStateOf("") }
     var transaction by rememberSaveable(destination.id) { mutableStateOf(UUID.randomUUID().toString()) }
+    var failed by rememberSaveable(transaction) { mutableStateOf(false) }
     var loadingHistory by remember { mutableStateOf(false) }
     var seek by remember { mutableStateOf(destination.eventId) }
     var seekError by remember { mutableStateOf<String?>(null) }
@@ -134,7 +137,11 @@ import java.util.UUID
                     transaction = UUID.randomUUID().toString()
                 } catch (failure: Exception) {
                     if (failure is CancellationException) throw failure
-                    inputError = failure.localizedMessage
+                    inputError = when (failure) {
+                        is SecurityException -> "文件读取权限已失效，请重新复制或选择文件"
+                        is IllegalArgumentException -> failure.message ?: "无法读取该文件"
+                        else -> "无法读取附件，请重新选择文件"
+                    }
                 } finally { sendingFile = false }
             }
         }
@@ -231,7 +238,23 @@ import java.util.UUID
             if (!archived && receipt != room?.fullyRead) model.markRead(destination.id)
         }
     }
-    Scaffold(modifier = Modifier.imePadding(), topBar = {
+    val receiveAttachment by rememberUpdatedState<(android.net.Uri) -> Unit> { uri ->
+        if (attachment == null) pickFile(uri) else inputError = "请先发送或移除已有附件"
+    }
+    val receiver = remember {
+        ReceiveContentListener { incoming ->
+            val clip = incoming.clipEntry.clipData
+            val uri = clip.getItemAt(0).uri
+            when {
+                uri?.scheme != "content" -> incoming
+                clip.itemCount > 1 -> { inputError = "请一次拖入一个文件"; incoming }
+                else -> { receiveAttachment(uri); null }
+            }
+        }
+    }
+    val attachable = ready && !archived && room?.encrypted == false && !sendingFile && !state.sending && editing == null
+    val content = if (attachable) Modifier.contentReceiver(receiver) else Modifier
+    Scaffold(modifier = content.imePadding(), topBar = {
         Row(Modifier.statusBarsPadding().fillMaxWidth().heightIn(min = 51.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = ::back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
             Avatar(destination.name, account = state.avatarKey(destination.target) ?: teamIcon)
@@ -272,7 +295,7 @@ import java.util.UUID
             attachment?.let {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("${it.name} · ${it.file.mime} · ${it.file.bytes.size} B", Modifier.weight(1f).clickable { draftPreview = PreviewFile(it.name, it.file) }, maxLines = 2)
-                    Action("移除", !state.sending) { model.attach(destination.id, null); transaction = UUID.randomUUID().toString() }
+                    Action("移除", !state.sending) { inputError = null; model.attach(destination.id, null); transaction = UUID.randomUUID().toString() }
                 }
             }
             if (queue.isNotEmpty()) {
@@ -320,7 +343,7 @@ import java.util.UUID
             Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(13.dp))
                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(13.dp)).padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box {
-                    IconButton(onClick = { attachmentsOpen = true }, enabled = ready && !sendingFile && !state.sending && editing == null) { Icon(Icons.Outlined.Add, "附件") }
+                    IconButton(onClick = { attachmentsOpen = true }, enabled = attachable) { Icon(Icons.Outlined.Add, "附件") }
                     DropdownMenu(expanded = attachmentsOpen, onDismissRequest = { attachmentsOpen = false }) {
                         DropdownMenuItem(text = { Text("从我的文件选择") }, onClick = { attachmentsOpen = false; filesOpen = true })
                         DropdownMenuItem(text = { Text("照片") }, onClick = { attachmentsOpen = false; document.launch(arrayOf("image/*")) })
@@ -349,6 +372,7 @@ import java.util.UUID
                     transaction = UUID.randomUUID().toString()
                 }, error = { inputError = it })
                 Action(if (state.sending) "发送中" else if (failed) "重试" else if (canSteer) "发送补充" else "发送", valid, primary = true) {
+                    inputError = null
                     val text = draft.trim()
                     val submittedId = transaction
                     val editId = editing
@@ -365,7 +389,7 @@ import java.util.UUID
                     scope.launch {
                         if (model.state.value.execution(destination.id, target) != execution) return@launch
                         val sent = model.send(destination.id, if (editId == null) text else "* $text",
-                            target.takeIf { it.isNotEmpty() && editId == null }, transaction, extra, attachment)
+                            target.takeIf { it.isNotEmpty() && editId == null }, submittedId, extra, attachment)
                         failed = !sent && transaction == submittedId
                         if (sent) {
                             model.attach(destination.id, null)
@@ -501,6 +525,7 @@ import java.util.UUID
     if (filesOpen) ModalBottomSheet(onDismissRequest = { filesOpen = false }) {
         WorkspaceFilesScreen(model) { path, team ->
             model.attach(destination.id, AttachmentDraft(path.last(), model.workspaceFile(path, team)))
+            inputError = null
             transaction = UUID.randomUUID().toString()
             filesOpen = false
         }
@@ -559,7 +584,7 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
 @Composable private fun MessageBubble(message: ChatMessage, state: AppState, model: AppViewModel, locate: (String) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
     val mine = message.sender == state.session?.userId
     var file by remember(message.id) { mutableStateOf<PreviewFile?>(null) }
-    var saved by remember(message.id) { mutableStateOf(false) }
+    var saved by remember(message.id, message.attachment) { mutableStateOf<List<String>?>(null) }
     var working by remember(message.id) { mutableStateOf(false) }
     var error by remember(message.id) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -669,21 +694,32 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
                 if (details.isNotEmpty()) Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
                 Row {
                     Action(if (image) "查看图片" else "查看文件", !working) { open() }
-                    TextButton(enabled = !working && !saved, onClick = { attachmentAction { model.saveAttachment(message); saved = true } }) {
-                        Text(if (saved) "已保存" else "保存到我的文件")
+                    TextButton(enabled = !working, onClick = { attachmentAction {
+                        val path = saved
+                        if (path == null) saved = model.saveAttachment(message)
+                        else file = previewFile(path.last()) { model.workspaceFile(path) }
+                    } }) {
+                        Text(if (saved == null) "保存到我的文件" else "已保存 · 打开个人文件")
                     }
                 }
                 val teams = state.teams.filter { team -> team.isAdmin(state.profile, state.session?.userId) ||
                     team.humanMembers.any { it.name == state.profile?.name } }
                 var teamMenu by remember { mutableStateOf(false) }
-                var savedTeam by remember { mutableStateOf<String?>(null) }
-                if (teams.isNotEmpty()) Box {
-                    TextButton(onClick = { teamMenu = true }, enabled = !working) { Text(savedTeam ?: "保存到团队文件区") }
+                val savedTeams = remember(message.id, url) { mutableStateMapOf<String, List<String>>() }
+                teams.forEach { team ->
+                    savedTeams[team.name]?.let { path ->
+                        TextButton(enabled = !working, onClick = { attachmentAction {
+                            file = previewFile(path.last()) { model.workspaceFile(path, team.name) }
+                        } }) { Text("已保存 · 打开 ${team.title} 文件") }
+                    }
+                }
+                if (teams.any { it.name !in savedTeams }) Box {
+                    TextButton(onClick = { teamMenu = true }, enabled = !working) { Text("保存到团队文件区") }
                     DropdownMenu(expanded = teamMenu, onDismissRequest = { teamMenu = false }) {
-                        teams.forEach { team ->
+                        teams.filterNot { it.name in savedTeams }.forEach { team ->
                             DropdownMenuItem(text = { Text(team.title) }, onClick = {
                                 teamMenu = false
-                                attachmentAction { model.saveAttachment(message, team.name); savedTeam = "已保存到 ${team.title}" }
+                                attachmentAction { savedTeams[team.name] = model.saveAttachment(message, team.name) }
                             })
                         }
                     }

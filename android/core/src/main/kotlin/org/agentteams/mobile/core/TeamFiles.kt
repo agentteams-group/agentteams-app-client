@@ -76,6 +76,12 @@ suspend fun ApiClient.teamFiles(s: AccountSession, view: DashboardSession, team:
 suspend fun ApiClient.teamFile(s: AccountSession, view: DashboardSession, team: String, path: List<String>) =
     teamRequest(s, view, team, path, download = true)
 
-suspend fun ApiClient.saveTeamFile(s: AccountSession, view: DashboardSession, team: String, file: AttachmentDraftFile) {
-    teamRequest(s, view, team, listOf("聊天附件"), upload = file)
+suspend fun ApiClient.saveTeamFile(s: AccountSession, view: DashboardSession, team: String, file: AttachmentDraftFile): List<String> {
+    val response = teamRequest(s, view, team, listOf("聊天附件"), upload = file)
+    val path = json.parseToJsonElement(response.bytes.decodeToString()).jsonObject.text("key")?.split('/')
+    if (path == null || path.size != 2 || path.first() != "聊天附件" ||
+        path.last().isBlank() || path.last() in listOf(".", "..") || '\\' in path.last()) {
+        throw java.io.IOException("未能确认保存位置，请在团队文件中核对")
+    }
+    return path
 }

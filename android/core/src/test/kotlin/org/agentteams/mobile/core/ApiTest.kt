@@ -37,7 +37,7 @@ class ApiTest {
         }
         enqueue("""{"content_uri":"mxc://s/file"}""")
         enqueue("""{"event_id":"sent"}""")
-        api.sendFile(session(), "!r:s", "file.png", FilePayload(byteArrayOf(1), "image/png"), txn, "@agent:s", "note", run.control("steer", txn))
+        api.sendFile(session(), "!r:s", AttachmentDraft("file.png", FilePayload(byteArrayOf(1), "image/png")), txn, "@agent:s", "note", run.control("steer", txn))
         server.takeRequest()
         val media = server.takeRequest()
         assertEquals("com.agentteams.group_control", media.requestUrl?.pathSegments?.dropLast(1)?.last())
@@ -321,19 +321,20 @@ class ApiTest {
         val message = ChatMessage("event", "@worker:s", 0, "报告.txt", buildJsonObject {
             put("msgtype", "m.file"); put("url", "mxc://example.com/media-id")
         })
-        api.saveAttachment(session(), "alice", message)
+        val savedPath = api.saveAttachment(session(), "alice", message)
         val media = server.takeRequest()
         assertEquals("/matrix/_matrix/client/v1/media/download/example.com/media-id", media.path)
         assertEquals("Bearer test-token", media.getHeader("Authorization"))
         val save = server.takeRequest()
         assertEquals("PUT", save.method)
         assertTrue(save.requestUrl!!.pathSegments.last().endsWith("-报告.txt"))
+        assertEquals(save.requestUrl!!.pathSegments.takeLast(2), savedPath)
         assertEquals(listOf("alice", "files", "聊天附件"), save.requestUrl!!.pathSegments.dropLast(1).takeLast(3))
         assertContentEquals(file, save.body.readByteArray())
 
         enqueue("""{"content_uri":"mxc://example.com/uploaded"}""")
         enqueue("""{"event_id":"sent"}""")
-        api.sendFile(session(), "!r:s", "报告.txt", FilePayload(file, "text/plain"), "send-report", null)
+        api.sendFile(session(), "!r:s", AttachmentDraft("报告.txt", FilePayload(file, "text/plain")), "send-report", null)
         val upload = server.takeRequest()
         assertEquals("/matrix/_matrix/media/v3/upload", upload.requestUrl!!.encodedPath)
         assertEquals("报告.txt", upload.requestUrl!!.queryParameter("filename"))
@@ -345,12 +346,69 @@ class ApiTest {
         assertEquals("mxc://example.com/uploaded", content.text("url"))
     }
 
+    @Test fun teamSaveReopensOnlyTheReturnedAttachmentKey() = runBlocking {
+        val s = session()
+        val view = DashboardSession(s.userId, s.controller, "at_dash_sess=test", "device")
+        val file = AttachmentDraftFile("pic.png", FilePayload(byteArrayOf(1, 2), "image/png"))
+        enqueue("""{"key":"聊天附件/uuid-pic.png"}""")
+        val path = api.saveTeamFile(s, view, "team", file)
+        assertEquals(listOf("聊天附件", "uuid-pic.png"), path)
+        assertEquals("聊天附件/", server.takeRequest().requestUrl?.queryParameter("prefix"))
+        enqueue("ok")
+        api.teamFile(s, view, "team", path)
+        assertEquals("聊天附件/uuid-pic.png", server.takeRequest().requestUrl?.queryParameter("key"))
+        for (invalid in listOf("聊天附件/../other", "elsewhere/pic.png", "聊天附件/")) {
+            enqueue("""{"key":"$invalid"}""")
+            assertFailsWith<java.io.IOException> { api.saveTeamFile(s, view, "team", file) }
+        }
+    }
+
+    @Test fun failedMessageReusesUploadAndTransactionOnlyInItsRoomAndAccount() = runBlocking {
+        val draft = AttachmentDraft("a.png", FilePayload(byteArrayOf(4, 7), "image/png"))
+        val s = session()
+        enqueue("""{"content_uri":"mxc://s/once"}""")
+        enqueue("{}", 503)
+        assertEquals(503, assertFailsWith<ApiException> { api.sendFile(s, "!a:s", draft, "same", null, "note") }.status)
+        enqueue("""{"event_id":"ok"}""")
+        api.sendFile(s, "!a:s", draft, "same", null, "note")
+        assertEquals("POST", server.takeRequest().method)
+        val failed = server.takeRequest()
+        val retried = server.takeRequest()
+        assertEquals("PUT", retried.method)
+        assertEquals(failed.path, retried.path)
+        assertEquals(failed.body.readUtf8(), retried.body.readUtf8())
+        for (current in listOf(s, session())) {
+            enqueue("""{"content_uri":"mxc://s/other"}""")
+            enqueue("""{"event_id":"sent"}""")
+            api.sendFile(current, "!b:s", draft, "next", null)
+            assertEquals("POST", server.takeRequest().method)
+            assertEquals("PUT", server.takeRequest().method)
+        }
+    }
+
+    @Test fun failedUploadDoesNotLoseDraftOrSendAnEmptyMessage() = runBlocking {
+        val draft = AttachmentDraft("a.png", FilePayload(byteArrayOf(4, 7), "image/png"))
+        val s = session()
+        enqueue("{}", 503)
+        assertFailsWith<ApiException> { api.sendFile(s, "!a:s", draft, "once", null, "note") }
+        enqueue("""{"content_uri":"mxc://s/saved"}""")
+        enqueue("""{"event_id":"ok"}""")
+        api.sendFile(s, "!a:s", draft, "once", null, "note")
+        val first = server.takeRequest()
+        val second = server.takeRequest()
+        assertEquals("POST", first.method)
+        assertEquals("POST", second.method)
+        assertContentEquals(first.body.readByteArray(), second.body.readByteArray())
+        assertEquals("PUT", server.takeRequest().method)
+        assertEquals(3, server.requestCount)
+    }
+
     @Test fun photoCaptionProgressAndMentionUseSingleEvent() = runBlocking {
         enqueue("""{"content_uri":"mxc://s/img"}""")
         enqueue("""{"event_id":"event"}""")
         val progress = mutableListOf<Int>()
         val bytes = ByteArray(180_000)
-        api.sendFile(session(), "!r:s", "pic.png", FilePayload(bytes, "image/png"), "once",
+        api.sendFile(session(), "!r:s", AttachmentDraft("pic.png", FilePayload(bytes, "image/png")), "once",
             "@bot:s", "图片测试", onProgress = { progress.add(it) })
         assertEquals(100, progress.last())
         assertTrue(progress.size > 1 && progress.zipWithNext().all { it.first < it.second })
