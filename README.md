@@ -1,8 +1,8 @@
-# AgentTeams Mobile Client
+# AgentTeams App Client
 
-AgentTeams 的移动接入端。连接已有的 AT 服务，使用现有账号对话、查看任务、参与协作。这里不包含 Agent 运行内核、任务调度器或服务端部署。
+AgentTeams 的多平台客户端。连接已有的 AT 服务，使用现有账号对话、查看任务、参与协作。这里不包含 Agent 运行内核、任务调度器或服务端部署。
 
-首期提供 iOS 和 Android 原生接入端，App 显示名称为 **AgentTeams Mobile**。两个平台分别构建，共用接入约定。鸿蒙尚未实现，后续可在 `harmony/` 中维护 ArkTS 工程。
+仓库已有 iOS 和 Android 原生客户端，App 显示名称为 **AgentTeams Mobile**。两个平台分别构建，共用接入约定。鸿蒙尚未实现，后续可在 `harmony/` 中维护 ArkTS 工程。
 
 Mac App 的规划见 [macOS 首版功能清单](docs/macos-feature-scope.md)。
 
