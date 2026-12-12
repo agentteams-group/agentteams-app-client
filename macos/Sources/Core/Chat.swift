@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import UniformTypeIdentifiers
 import ATCore
 
@@ -191,14 +192,36 @@ struct Attachment {
     let bytes: Data
     var uri: String?
     var type: String { UTType(filenameExtension:(name as NSString).pathExtension)?.preferredMIMEType ?? "application/octet-stream" }
+    var detail: String {
+        let ext = (name as NSString).pathExtension
+        return (ext.isEmpty ? type : ext.uppercased()) + " · " + ByteCountFormatter.string(fromByteCount:Int64(bytes.count),countStyle:.file)
+    }
+    static func image(_ bytes:Data) throws -> Attachment {
+        guard let source = CGImageSourceCreateWithData(bytes as CFData,nil),CGImageSourceGetCount(source) > 0,
+              let identifier = CGImageSourceGetType(source),let type = UTType(identifier as String),
+              type.conforms(to:.image),let ext = type.preferredFilenameExtension else { throw APIError.invalidResponse }
+        return Attachment(name:"图片." + ext,bytes:bytes)
+    }
+    static func pasted(_ provider:NSItemProvider) async throws -> Attachment {
+        guard let type = provider.registeredTypeIdentifiers.first(where:{ UTType($0)?.conforms(to:.image) == true })
+        else { throw APIError.invalidResponse }
+        let data:Data = try await withCheckedThrowingContinuation { continuation in
+            provider.loadDataRepresentation(forTypeIdentifier:type) { bytes,error in
+                if let bytes { continuation.resume(returning:bytes) }
+                else { continuation.resume(throwing:error ?? APIError.invalidResponse) }
+            }
+        }
+        return try image(data)
+    }
     func content(uri: String,caption: String) -> Object {
         ["msgtype":.string(type.hasPrefix("image/") ? "m.image" : "m.file"),
          "filename":.string(name),"body":.string(caption.isEmpty ? name : caption),"url":.string(uri),
          "info":.object(["mimetype":.string(type),"size":.number(Double(bytes.count))])]
     }
-    func upload(_ s: AccountSession) async throws -> String {
+    func upload(_ s: AccountSession,transport:URLSession,progress:Progress) async throws -> String {
         let url = s.matrix.url(["_matrix","media","v3","upload"],query:["filename":name])
-        let response = try await Dashboard.fetch(url,token:s.accessToken,method:"POST",body:bytes,type:type).0
+        let response = try await Dashboard.fetch(url,token:s.accessToken,method:"POST",body:bytes,type:type,
+                                                 progress:progress,transport:transport).0
         let uri = try JSONDecoder().decode(Object.self,from:response).text("content_uri")
         guard Portrait.media(uri) != nil else { throw APIError.invalidResponse }
         return uri

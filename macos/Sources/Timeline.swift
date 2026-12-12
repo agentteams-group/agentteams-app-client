@@ -1,4 +1,6 @@
 import SwiftUI
+import PhotosUI
+import UniformTypeIdentifiers
 import ATCore
 
 struct Timeline: View {
@@ -371,11 +373,24 @@ struct Timeline: View {
     }
 }
 
+private struct UploadStyle: ProgressViewStyle {
+    func makeBody(configuration:Configuration) -> some View {
+        HStack(spacing:6) {
+            ProgressView(value:configuration.fractionCompleted).progressViewStyle(.linear)
+                .tint(.green).frame(minWidth:36,maxWidth:90)
+            Text(configuration.fractionCompleted ?? 0,format:.percent.precision(.fractionLength(0)))
+                .monospacedDigit().fixedSize()
+        }.accessibilityLabel("正在上传附件")
+    }
+}
+
 struct Composer: View {
     @Bindable var store: Workspace
     let room: ChatRoom
     @State private var voice = VoiceInput()
     @State private var selecting = false
+    @State private var choosingPhoto = false
+    @State private var photo: PhotosPickerItem?
     @State private var queueOpen = false
     @State private var reading = false
     var queue: [QueuedDraft] { store.queues[room.id] ?? [] }
@@ -413,14 +428,24 @@ struct Composer: View {
                 }
             }
             voicePanel
-            if let file = draft.file {
+            if let progress = store.uploads[room.id] {
                 HStack {
-                    Label(file.name,systemImage:"paperclip").lineLimit(1)
-                    Text(ByteCountFormatter.string(fromByteCount:Int64(file.bytes.count),countStyle:.file))
-                    Button("移除") { attach(nil) }.disabled(busy)
+                    Label(progress.localizedDescription,systemImage:"arrow.up.circle").lineLimit(1).truncationMode(.middle)
+                    Text(progress.localizedAdditionalDescription).foregroundStyle(.secondary).fixedSize()
+                    ProgressView(progress).progressViewStyle(UploadStyle())
+                }.font(.caption)
+            } else if let file = draft.file {
+                HStack {
+                    Label(file.name,systemImage:file.type.hasPrefix("image/") ? "photo" : "paperclip")
+                        .lineLimit(1).truncationMode(.middle)
+                    Text(file.detail).foregroundStyle(.secondary).fixedSize()
+                    if !busy && store.failed[room.id] == draft.transaction {
+                        Text(file.uri == nil ? "上传失败" : "已上传，发送失败").foregroundStyle(.orange).fixedSize()
+                    }
+                    if !busy { Button("移除") { attach(nil) } }
                 }.font(.caption)
             }
-            if busy { ProgressView(reading ? "读取附件…" : draft.file == nil ? "发送中…" : "上传并发送…").controlSize(.small) }
+            if busy && store.uploads[room.id] == nil { ProgressView(reading ? "读取附件…" : "发送中…").controlSize(.small) }
             if let stopping = store.stopping[room.id] { Text("\(room.members[stopping.agent] ?? stopping.agent) · 停止中…").font(.caption) }
             if let source = draft.quote ?? draft.edit {
                 HStack {
@@ -448,10 +473,11 @@ struct Composer: View {
             }
             HStack(spacing:9) {
                 Menu {
+                    Button("照片图库") { choosingPhoto = true }
                     Button("本机文件或图片") { pick() }
                     Button("我的文件") { selecting = true }
                 } label: { Image(systemName:"plus") }.menuStyle(.borderlessButton).fixedSize().help("添加附件")
-                    .disabled(busy || draft.edit != nil)
+                    .disabled(busy || draft.edit != nil || draft.file != nil)
                 Menu {
                     Button("取消指定") { store.drafts[room.id]?.target = ""; store.drafts[room.id]?.transaction = UUID().uuidString }
                     ForEach(room.members.keys.filter { $0 != store.user }.sorted(),id:\.self) { member in
@@ -467,6 +493,10 @@ struct Composer: View {
                     store.drafts[room.id]?.transaction = UUID().uuidString
                 }),axis:.vertical)
                     .lineLimit(1...6).textFieldStyle(.plain)
+                    .onPasteCommand(of:[.image]) { providers in
+                        guard let item = providers.first else { return }
+                        Task { await readAttachment { _ in try await Attachment.pasted(item) } }
+                    }
                     .onKeyPress(keys:[.return],phases:.down) { key in
                         guard key.modifiers.isEmpty else { return .ignored }
                         submit(); return .handled
@@ -477,6 +507,17 @@ struct Composer: View {
                     .buttonStyle(Primary()).disabled(!canSend)
             }.padding(8).background(Color.canvas,in:RoundedRectangle(cornerRadius:12))
         }.padding(.horizontal,20).padding(.vertical,12)
+        .photosPicker(isPresented:$choosingPhoto,selection:$photo,matching:.images,preferredItemEncoding:.current)
+        .onChange(of:photo) { _,item in
+            guard let item else { return }
+            photo = nil
+            Task {
+                await readAttachment { _ in
+                    guard let data = try await item.loadTransferable(type:Data.self) else { throw APIError.invalidResponse }
+                    return try Attachment.image(data)
+                }
+            }
+        }
         .dropDestination(for:URL.self) { urls,_ in
             guard !busy,draft.edit == nil,draft.file == nil,urls.count == 1,let url = urls.first,url.isFileURL else { return false }
             return attachLocal(url)
@@ -487,15 +528,9 @@ struct Composer: View {
                 HStack { Text("选入会话"); Spacer(); Button("取消") { selecting = false } }.padding()
                 Library(store:store,outputs:false) { file in
                     selecting = false
-                    Task {
-                        reading = true
-                        defer { reading = false }
-                        guard let login = store.signed else { return }
-                        do {
-                            let bytes = try await file.read(login)
-                            if store.session?.id == login.account.id { attach(Attachment(name:file.name,bytes:bytes)) }
-                        } catch { store.error = error.localizedDescription }
-                    }
+                    Task { await readAttachment { login in
+                        Attachment(name:file.name,bytes:try await file.read(login))
+                    } }
                 }
             }.frame(width:620,height:460)
         }
@@ -537,10 +572,25 @@ struct Composer: View {
         _ = attachLocal(url)
     }
     func attachLocal(_ url: URL) -> Bool {
+        guard (try? url.resourceValues(forKeys:[.isRegularFileKey]))?.isRegularFile == true else { return false }
+        Task { await readAttachment { _ in
+            try await Task.detached {
+                let access = url.startAccessingSecurityScopedResource()
+                defer { if access { url.stopAccessingSecurityScopedResource() } }
+                return Attachment(name:url.lastPathComponent,bytes:try Data(contentsOf:url))
+            }.value
+        } }
+        return true
+    }
+    func readAttachment(_ read:(LoginSession) async throws -> Attachment) async {
+        guard !busy,draft.file == nil,draft.edit == nil,let login = store.signed else { return }
+        reading = true
+        defer { reading = false }
         do {
-            guard try url.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile == true else { return false }
-            attach(Attachment(name:url.lastPathComponent,bytes:try Data(contentsOf:url,options:.mappedIfSafe)))
-            return true
-        } catch { store.error = error.localizedDescription; return false }
+            let file = try await read(login)
+            guard store.session?.id == login.account.id,store.matrix.rooms[room.id]?.encrypted == false,
+                  !store.isArchived(room.id),draft.file == nil,draft.edit == nil else { return }
+            attach(file)
+        } catch { if store.session?.id == login.account.id { store.error = error.localizedDescription } }
     }
 }

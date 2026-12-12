@@ -88,6 +88,7 @@ import ATCore
         try await checkLifecycle()
         try checkReview()
         checkVoiceDrafts()
+        try await checkMediaDrafts()
         let task = WorkItemRecord(["task_id":.string("a"),"team_id":.string("x"),"status":.string("submitted")])
         let other = WorkItemRecord(["task_id":.string("a"),"team_id":.string("y")])
         precondition(task.stage == "待验收" && task.id != other.id && !task.related(other))
@@ -261,7 +262,7 @@ import ATCore
         try await api.logout(s)
     }
 
-    static func checkSelfRoom(_ api: APIClient, _ s: AccountSession) async throws {
+    @MainActor static func checkSelfRoom(_ api: APIClient, _ s: AccountSession) async throws {
         let room = try await api.matrixJSON(s,["createRoom"],method:"POST",body:[
             "preset":.string("private_chat"),"visibility":.string("private"),"name":.string("Mac 客户端自测")
         ])
@@ -288,6 +289,24 @@ import ATCore
                 let feed = RoomFeed(current,agents:[])
                 guard feed.messages.count == 1,feed.messages.first?.body == body,feed.receipt == edit else { throw APIError.invalidResponse }
                 try await api.markRead(s,room:id,event:edit)
+            }
+            if ProcessInfo.processInfo.environment["AT_TEST_SELF_MEDIA"] == "1" {
+                let store = Workspace(restore:false,api:api)
+                let login = LoginSession(account:s,cookie:nil)
+                store.signed = login
+                store.matrix = state
+                let attachment = try Attachment.image(samplePhoto)
+                store.drafts[id] = Draft(file:attachment,text:"自测配图")
+                await store.send(id)
+                guard store.drafts[id]?.file == nil,store.failed[id] == nil else { throw APIError.invalidResponse }
+                let batch = try await api.macSync(s,since:nil)
+                var history = MatrixState()
+                history.apply(batch.sync)
+                guard let messages = history.rooms[id]?.messages,messages.count == 2,
+                      messages.first?.body == "最终回复",let photo = messages.last,photo.body == "自测配图",
+                      photo.content.text("msgtype") == "m.image",let media = photo.media,media.name == attachment.name,
+                      media.size == samplePhoto.count,try await media.read(login) == samplePhoto else { throw APIError.invalidResponse }
+                print("PASS · isolated image, caption, filename, size and exact media bytes after fresh sync")
             }
         } catch {
             try? await api.rejectInvite(s,room:id)

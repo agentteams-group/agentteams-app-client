@@ -90,6 +90,7 @@ struct QueuedDraft: Identifiable {
 
 @MainActor @Observable final class Workspace {
     let api: APIClient
+    let mediaTransport: URLSession
     private let vault = SessionVault()
     private var expiredLocation: ExpiredLocation?
     private var resourcesReady = false
@@ -183,6 +184,7 @@ struct QueuedDraft: Identifiable {
     var selections: [SectionID:String] = [:]
     var drafts: [String:Draft] = [:]
     var sending: Set<String> = []
+    var uploads: [String:Progress] = [:]
     var queues: [String:[QueuedDraft]] = [:]
     var stopping: [String:Execution] = [:]
     var failed: [String:String] = [:]
@@ -197,8 +199,9 @@ struct QueuedDraft: Identifiable {
     var error: String?
     var loading = false
     var search = ""
-    init(restore:Bool = true,api:APIClient = APIClient()) {
+    init(restore:Bool = true,api:APIClient = APIClient(),mediaTransport:URLSession = Dashboard.transport) {
         self.api = api
+        self.mediaTransport = mediaTransport
         temporary = !restore
         guard restore else { return }
         do { signed = try vault.load() }
@@ -299,7 +302,7 @@ struct QueuedDraft: Identifiable {
         receipts = [:]; markers = [:]; reading = [:]; inviters = [:]; humans = []
         profile = nil
         selections = [:]; drafts = [:]; managers = []; workers = []; teams = []; tasks = []
-        submitted = []; hydrated = []; hydrating = []; sending = []
+        submitted = []; hydrated = []; hydrating = []; sending = []; uploads = [:]
         submitting = []; attempts = [:]
         questionDrafts = [:]
         archived = []; work = WorkSelection(); preview = nil; history = []
@@ -606,11 +609,20 @@ struct QueuedDraft: Identifiable {
             if !stop,let attachment = draft.file {
                 let uri: String
                 if let existing = attachment.uri { uri = existing }
-                else { uri = try await attachment.upload(s) }
+                else {
+                    let progress = Progress(totalUnitCount:Int64(attachment.bytes.count))
+                    progress.localizedDescription = attachment.name
+                    progress.localizedAdditionalDescription = attachment.detail
+                    uploads[id] = progress
+                    defer { if uploads[id] === progress { uploads[id] = nil } }
+                    uri = try await attachment.upload(s,transport:mediaTransport,progress:progress)
+                }
                 guard session?.id == s.id,let current = matrix.rooms[id],!current.encrypted else { return }
                 if let index = queues[id]?.firstIndex(where:{$0.id == transaction}) {
                     queues[id]?[index].draft.file?.uri = uri
                 } else if drafts[id]?.transaction == transaction { drafts[id]?.file?.uri = uri }
+                guard !isArchived(id) else { error = "房间已归档，附件未发送。"; return }
+                if let target,current.members[target] == nil { error = "提及的成员已离开，附件未发送。"; return }
                 if let run,!Execution.active(current,user:user,agents:agentIDs).contains(run) {
                     error = "附件已上传，运行已变化，请重新确认。"; return
                 }
@@ -653,7 +665,7 @@ extension Workspace {
     private func clearRoom(_ id:String) {
         matrix.rooms[id] = nil; matrix.invites[id] = nil
         feeds[id] = nil; gapCursors[id] = nil
-        drafts[id] = nil; hydrated.remove(id)
+        drafts[id] = nil; uploads[id] = nil; hydrated.remove(id)
         queues[id] = nil; stopping[id] = nil; failed[id] = nil
         receipts[id] = nil; markers[id] = nil; reading[id] = nil; inviters[id] = nil
         questionDrafts = questionDrafts.filter { !$0.key.hasPrefix("question/" + id + "/") }

@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 import ATCore
 
 func checkVoiceDrafts() {
@@ -48,4 +49,65 @@ func checkVoiceDrafts() {
     voice.insert(into:&draft)
     precondition(draft.text == "已有草稿\n正在整理清单")
     print("PASS · denied and silent dictation, interrupted transcription, draft preservation")
+}
+
+// Two simple colour frames, no user files are touched by media tests.
+let samplePhoto = Data(base64Encoded:"R0lGODlhAgACAIAAAExpccjpSiH/C05FVFNDQVBFMi4wAwEAAAAh+QQFDQAAACwAAAAAAgACAAACAoxTACH5BAUXAAAALAAAAAACAAIAgExpcT1Q3gICjFMAOw==")!
+
+private final class MediaService: URLProtocol {
+    static var uploads = 0
+    static var messages: [URL] = []
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let url = request.url!
+        precondition(url.host == "example.invalid" && request.value(forHTTPHeaderField:"Authorization") == "Bearer temporary")
+        var status = 200, json = ""
+        if url.path == "/dev/_matrix/media/v3/upload" {
+            precondition(request.httpMethod == "POST" && request.value(forHTTPHeaderField:"Content-Type") == "image/gif")
+            precondition(URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?.first?.value == "图片.gif")
+            Self.uploads += 1
+            if Self.uploads == 1 { status = 503; json = #"{"error":"unavailable"}"# }
+            else { json = #"{"content_uri":"mxc://s/resource"}"# }
+        } else {
+            precondition(request.httpMethod == "PUT" && url.path.contains("/send/m.room.message/"))
+            Self.messages.append(url)
+            if Self.messages.count == 1 { client?.urlProtocol(self,didFailWithError:URLError(.timedOut)); return }
+            json = #"{"event_id":"$sent"}"#
+        }
+        client?.urlProtocol(self,didReceive:HTTPURLResponse(url:url,statusCode:status,httpVersion:nil,headerFields:nil)!,cacheStoragePolicy:.notAllowed)
+        client?.urlProtocol(self,didLoad:Data(json.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+@MainActor func checkMediaDrafts() async throws {
+    let provider = NSItemProvider(item:samplePhoto as NSData,typeIdentifier:UTType.gif.identifier)
+    let attachment = try await Attachment.pasted(provider)
+    precondition(attachment.type == "image/gif" && attachment.name == "图片.gif" && attachment.bytes == samplePhoto)
+    precondition(attachment.detail.contains("GIF") && attachment.detail.contains(String(samplePhoto.count)))
+    do { _ = try Attachment.image(Data("broken".utf8)); preconditionFailure() } catch {}
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [MediaService.self]
+    let transport = URLSession(configuration:config)
+    let store = Workspace(restore:false,api:APIClient(transport:transport),mediaTransport:transport)
+    let server = try ServerAddress("https://example.invalid/dev")
+    let s = AccountSession(matrix:server,controller:server,accessToken:"temporary",userID:"@me:s")
+    store.signed = LoginSession(account:s,cookie:nil)
+    let id = "!r:s"
+    store.matrix.rooms[id] = ChatRoom(id:id)
+    store.drafts[id] = Draft(file:attachment,text:"配文",thread:"$thread")
+    let token = store.drafts[id]!.transaction
+    await store.send(id)
+    precondition(MediaService.uploads == 1 && MediaService.messages.isEmpty && store.uploads.isEmpty)
+    precondition(store.failed[id] == token && store.drafts[id]?.file?.uri == nil && store.drafts[id]?.file?.bytes == samplePhoto)
+    await store.send(id)
+    precondition(store.drafts[id]?.file?.uri == "mxc://s/resource" && store.drafts[id]?.text == "配文")
+    precondition(store.failed[id] == token && MediaService.messages.count == 1)
+    await store.send(id)
+    precondition(MediaService.uploads == 2 && MediaService.messages.count == 2 && MediaService.messages[0] == MediaService.messages[1])
+    precondition(store.failed[id] == nil && store.drafts[id]?.file == nil && store.drafts[id]?.thread == "$thread")
+    precondition(store.uploads.isEmpty && store.sending.isEmpty)
+    print("PASS · clipboard image type and size, failed upload, retry after lost send response and no repeat media upload")
 }

@@ -24,9 +24,21 @@ import ATCore
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:1160,height:780),styleMask:[.borderless],backing:.buffered,defer:false)
         window.contentView = view
         window.orderBack(nil)
-        for file in ["chat.png","chat-dark.png","decisions.png","chat-compact.png","report.png","board.png","graph.png","output.png","tree.png","file.png"] {
+        for file in ["chat.png","chat-dark.png","decisions.png","chat-compact.png","attachment.png","report.png","board.png","graph.png","output.png","tree.png","file.png"] {
             let dark = file == "chat-dark.png"
+            if file == "attachment.png" {
+                store.drafts["!chat:s"] = Draft(file:Attachment(name:"知识库首页.png",bytes:Data(count:286400)),text:"请核对配图。")
+                let progress = Progress(totalUnitCount:286400)
+                progress.localizedDescription = store.drafts["!chat:s"]?.file?.name
+                progress.localizedAdditionalDescription = store.drafts["!chat:s"]?.file?.detail
+                progress.completedUnitCount = 126000
+                store.uploads["!chat:s"] = progress
+                store.sending.insert("!chat:s")
+            }
             if file == "report.png" {
+                store.drafts["!chat:s"] = nil
+                store.uploads["!chat:s"] = nil
+                store.sending.remove("!chat:s")
                 let report = #"""
                 {"next_batch":"report","rooms":{"join":{"!chat:s":{"timeline":{"events":[
                   {"event_id":"$report","type":"m.room.message","sender":"@bot:s","origin_server_ts":1770000160000,"content":{"msgtype":"m.text","body":"发布前复核完成，还有两项需要处理。","org.agentteams.run":{"blocks":[{"type":"review.report","payload":{"title":"知识库验收报告","round":2,"verdict":"revision_needed","issues":[{"id":"A","severity":"blocker","anchor":"用户手册 · 访问权限","repro":"从支持群打开手册，首次访问会要求单独授权。","owner_node":"权限检查"},{"id":"B","severity":"suggestion","anchor":"附录 · 常用链接","repro":"给旧版用户补充迁移说明。","owner_node":"文档校对"}]}}]}}}

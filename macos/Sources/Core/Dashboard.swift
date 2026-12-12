@@ -8,13 +8,19 @@ struct LoginSession: Codable {
 }
 
 private final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    let progress: Progress?
+    init(progress:Progress? = nil) { self.progress = progress }
+    func urlSession(_ session: URLSession,task: URLSessionTask,didSendBodyData bytesSent:Int64,
+                    totalBytesSent:Int64,totalBytesExpectedToSend:Int64) {
+        progress?.completedUnitCount = totalBytesSent
+    }
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
                     completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
 }
 
 enum Dashboard {
-    private static let transport: URLSession = {
+    static let transport: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.urlCache = nil
@@ -23,14 +29,20 @@ enum Dashboard {
     }()
 
     static func fetch(_ url: URL, token: String? = nil, cookie: String? = nil, method: String = "GET",
-                      body: Data? = nil, type: String = "application/json") async throws -> (Data,HTTPURLResponse) {
+                      body: Data? = nil, type: String = "application/json",progress:Progress? = nil,
+                      transport:URLSession = Dashboard.transport) async throws -> (Data,HTTPURLResponse) {
         var request = URLRequest(url:url)
         request.httpMethod = method
-        request.httpBody = body
         if body != nil { request.setValue(type,forHTTPHeaderField:"Content-Type") }
         if let token { request.setValue("Bearer \(token)",forHTTPHeaderField:"Authorization") }
         if let cookie { request.setValue(cookie,forHTTPHeaderField:"Cookie") }
-        let (data,response) = try await transport.data(for:request)
+        let (data,response): (Data, URLResponse)
+        if let progress,let body {
+            (data,response) = try await transport.upload(for:request,from:body,delegate:NoRedirect(progress:progress))
+        } else {
+            request.httpBody = body
+            (data,response) = try await transport.data(for:request)
+        }
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
             throw APIError.http(http.statusCode,HTTPURLResponse.localizedString(forStatusCode:http.statusCode))
