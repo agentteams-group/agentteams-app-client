@@ -80,6 +80,13 @@ body[data-palette="dashboard"] .avatar.team{background:var(--selected);color:var
 .app:not(.mac) .message{margin-bottom:9px;grid-template-columns:28px minmax(0,1fr)}
 .app:not(.mac) .message .avatar{width:28px;height:28px;border-radius:8px;font-size:12px}
 .app:not(.mac) .message .bubble{padding:6px 9px}
+.app .message.mine{grid-template-columns:minmax(0,1fr) auto}
+.message.mine .avatar{order:1}
+.message.mine .sender{flex-direction:row-reverse}
+.message .bubble{width:fit-content;max-width:90%;white-space:pre-wrap}
+.message.mine .bubble{margin-left:auto;border-radius:11px 0 11px 11px}
+.latest{position:absolute;right:16px;bottom:calc(100% + 6px);padding:6px 12px;background:var(--surface);border:1px solid var(--line);box-shadow:0 3px 12px var(--shadow)}
+.composer-wrap{position:relative}
 .app:not(.mac) .card:not(.run){padding:7px 10px}
 .app:not(.mac) .card-title svg{width:15px;height:15px}
 .app:not(.mac) .badge{padding:1px 6px;gap:4px}
@@ -177,7 +184,8 @@ const tasks=[
   {id:'template',name:'更新工单回复模板',team:'客户支持团队',agent:'平台助手',done:4,total:4,status:'已完成',tone:'success'},
 ];
 const files={report:{name:'知识库验收报告.pdf',info:'PDF · 2.4 MB',content:'验证范围包含 5 项检查。已通过目录、链接与内容检查，权限与发布策略等待人工确认。'},summary:{name:'发布检查清单.md',info:'Markdown · 18 KB',content:'目录结构、链接完整性和访问权限已验证。发布前确认可访问范围。'},access:{name:'访问权限检查.json',info:'JSON · 8 KB',content:'已检查现有团队成员范围。对外发布权限尚未应用。'}};
-const state={mode:'phone',theme:'light',area:'assistant',work:'tasks',route:'home',history:[],room:'leader',task:'kb',detail:'overview',node:'validate',file:'report',fileScope:'personal',filePage:1,board:'status',filter:'',drafts:{},sent:{},queued:[],approval:'pending',answer:'',answerSent:false,run:'active',voice:'idle',context:'',queryOpen:false,attachment:false,historyOpen:false};
+const state={mode:'phone',theme:'light',area:'assistant',work:'tasks',route:'home',history:[],room:'leader',task:'kb',detail:'overview',node:'validate',file:'report',fileScope:'personal',filePage:1,board:'status',filter:'',drafts:{},sent:{},queues:{},approval:'pending',answer:'',answerSent:false,stopped:new Set(),voice:'idle',context:'',queryOpen:false,attachment:false,historyOpen:false};
+const roomQueue=()=>state.queues[state.room]??=[];
 const personalFiles=new Set(['summary']);
 const escapeText=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const btn=(label,action,kind='',glyph='')=>`<button class="btn ${kind}" data-action="${action}">${glyph?icon(glyph):''}${label}</button>`;
@@ -218,9 +226,15 @@ function filesView(){
 }
 function teamView(){return `<div class="content"><div class="details-head">${badge('成员')}<h1>客户支持团队</h1><p class="sub">1 位 Leader · 3 位 Agent · 2 位人类成员</p></div><section class="group"><h2>协作房间</h2>${roomRow('team','周五发布窗口已同步','10:38','2')}${roomRow('release','知识库发布 · 等待确认发布范围','10:42')}</section><section class="group"><h2>成员</h2>${row('知识库助手','Leader · 在线','room:leader',avatar('知'))}${row('内容审查助手','Worker · 正在执行','task:faq',avatar('审','team'))}</section></div>`;}
 function step(iconName,text,status,tone,info,open=false){return `<details class="step ${tone}" ${open?'open':''}><summary>${icon(iconName)}<span>${text}</span><small>${status}</small></summary><div class="step-data">${info}</div></details>`;}
+function messageRow(message,index,agent,initial){
+  return `<article class="message ${message.agent?'':'mine'}" data-message="${index}">
+    ${message.agent?avatar(initial):avatar('我','you')}
+    <div><div class="sender"><b>${message.agent?agent:'你'}</b><small>${message.label}</small></div><div class="bubble"><p>${escapeText(message.text)}</p></div></div>
+  </article>`;
+}
 function chat(){
   const [agent,initial,role]=rooms[state.room];
-  const active=state.run==='active';
+  const active=!state.stopped.has(state.room);
   const pending=state.approval==='pending';
   const result={submitted:'已提交 · 等待 Agent 回执',approved:'已允许本次操作',rejected:'已拒绝本次操作'}[state.approval];
   const permission={
@@ -267,16 +281,13 @@ function chat(){
   const flow=runSteps+progress+approval+question+row('知识库验收报告.pdf','任务产物 · PDF · 2.4 MB','file:report',avatar(icon('file'),'file-icon'));
   const header=bar(agent,role,`${tool('搜索会话','chat-search','search')}${tool('会话上下文','context','more')}`,avatar(initial));
   const context=state.context==='room'?`<section class="card"><h3>会话上下文</h3><div class="actions">${btn('成员','team-page','outline')}${btn('任务','task:kb','outline')}${btn('文件','file:report','outline')}</div></section>`:state.context==='attachments'?`<section class="card"><h3>从工作区选取附件</h3>${row('发布检查清单.md','个人文件 · 18 KB','select-attachment',avatar(icon('file'),'file-icon'))}</section>`:'';
-  const history=(state.sent[state.room]||[]).map((message,index)=>`<article class="message ${message.agent?'':'mine'}" data-message="${index}">
-    ${message.agent?avatar(initial):avatar('我','you')}
-    <div><div class="sender"><b>${message.agent?agent:'你'}</b><small>${message.label}</small></div><div class="bubble"><p>${escapeText(message.text)}</p></div></div>
-  </article>`).join('');
+  const history=(state.sent[state.room]||[]).map((message,index)=>messageRow(message,index,agent,initial)).join('');
   const search=state.queryOpen?`<label class="search">${icon('search')}<input id="chat-search" placeholder="搜索本会话消息" aria-label="搜索本会话消息"></label><p class="sub" id="chat-search-result"></p>`:'';
   return {header,body:`<div class="chat">${search}${context}<div class="day">今天</div><article class="message mine">${avatar('我','you')}<div><div class="sender"><b>你</b><small>10:36</small></div><div class="bubble"><p>请检查客户支持知识库，准备发布验收报告。</p></div></div></article><article class="message">${avatar(initial)}<div><div class="sender"><b>${agent}</b><small>10:42</small></div><div class="bubble"><p>目录和链接已核对。准备检查发布权限，再确认首批开放范围。</p></div><div class="chat-flow">${flow}</div></div></article>${history}</div>`,footer:composer(active)};
 }
 function composer(active){
   const voiceLabel={recording:'正在录音 · 点击麦克风完成',transcribing:'正在转写…',ready:'语音已转写，可编辑后发送'}[state.voice];
-  return `<div class="composer-wrap">${state.attachment?`<div class="notice">发布检查清单.md ${btn('移除','remove-attachment')}</div>`:''}${voiceLabel?`<div class="notice" role="status">${voiceLabel} ${state.voice==='recording'||state.voice==='transcribing'?btn('取消','voice-cancel'):''}</div>`:''}${state.queued.length?`<details class="params"><summary>排队的消息 · ${state.queued.length} 条</summary>${state.queued.map((msg,i)=>`<div class="progress-row"><span>${escapeText(msg)}</span>${btn('立即发送',`queue-send:${i}`)}${btn('移除',`queue-remove:${i}`)}</div>`).join('')}</details>`:''}<div class="composer-row">${badge(active?'知识库助手 · 正在执行':'本轮已停止',active?'running':'')}<div>${active?`${btn('排队','queue','outline')}${btn('停止','stop','danger','stop')}`:''}</div></div><div class="composer">${tool('添加附件','attachment','plus')}<label for="draft" class="offscreen">消息</label><textarea id="draft" rows="1" placeholder="${active?'补充当前任务…':'写消息…'}">${escapeText(state.drafts[state.room]||'')}</textarea>${tool(state.voice==='recording'?'完成录音':'开始录音','voice','mic')}${btn(active?'发送补充':'发送','send','primary')}</div></div>`;
+  return `<div class="composer-wrap">${state.attachment?`<div class="notice">发布检查清单.md ${btn('移除','remove-attachment')}</div>`:''}${voiceLabel?`<div class="notice" role="status">${voiceLabel} ${state.voice==='recording'||state.voice==='transcribing'?btn('取消','voice-cancel'):''}</div>`:''}${roomQueue().length?`<details class="params"><summary>排队的消息 · ${roomQueue().length} 条</summary>${roomQueue().map((msg,i)=>`<div class="progress-row"><span>${escapeText(msg)}</span>${btn('立即发送',`queue-send:${i}`)}${btn('移除',`queue-remove:${i}`)}</div>`).join('')}</details>`:''}<div class="composer-row">${badge(active?'知识库助手 · 正在执行':'本轮已停止',active?'running':'')}<div>${active?`${btn('排队','queue','outline')}${btn('停止','stop','danger','stop')}`:''}</div></div><div class="composer">${tool('添加附件','attachment','plus')}<label for="draft" class="offscreen">消息</label><textarea id="draft" rows="1" placeholder="${active?'补充当前任务…':'写消息…'}">${escapeText(state.drafts[state.room]||'')}</textarea>${tool(state.voice==='recording'?'完成录音':'开始录音','voice','mic')}${btn(active?'发送补充':'发送','send','primary')}</div></div>`;
 }
 function taskView(){
   const t=tasks.find(item=>item.id===state.task);
@@ -298,7 +309,14 @@ function render(){
   const header=core.header||(headers[state.route]?bar(...headers[state.route]):'');
   app.className=`app ${state.mode==='mac'?'mac':''} ${state.theme==='dark'?'dark':''}`;
   app.innerHTML=`<nav class="desktop-nav" aria-label="主导航"><div class="product">${mark}<span class="brand-name">AgentTeams</span></div>${nav()}<button class="nav-button account" data-action="account" aria-label="账号与连接">${icon('account')}<span>账号与连接</span></button></nav>${left()}<section class="page">${header}<div class="body" id="page-body">${page}</div>${core.footer||''}${state.route==='home'?`<nav class="nav" aria-label="主导航">${nav()}</nav>`:''}<div class="flash hide" id="announcement" role="status"></div></section>`;
-  if(state.route==='chat')syncComposerActions();
+  if(state.route==='chat'){
+    syncComposerActions();
+    app.querySelector('.composer-wrap').insertAdjacentHTML('afterbegin','<button class="latest hide" data-action="latest">↓ 新消息</button>');
+    const timeline=app.querySelector('#page-body');
+    timeline.onscroll=()=>{
+      if(atEnd(timeline))app.querySelector('.latest')?.classList.add('hide');
+    };
+  }
 }
 function syncComposerActions(){
   const empty=!state.attachment&&!app.querySelector('#draft').value.trim();
@@ -320,6 +338,9 @@ function say(text){
   target.classList.remove('hide');
   setTimeout(()=>target.classList.add('hide'),2100);
 }
+function atEnd(timeline){
+  return timeline.scrollHeight-timeline.scrollTop-timeline.clientHeight<16;
+}
 function send(text,label){
   const room=state.room;
   const history=state.sent[room]??=[];
@@ -330,28 +351,43 @@ function send(text,label){
   render();
   const body=app.querySelector('#page-body');
   body.scrollTop=body.scrollHeight;
-  if(state.run!=='active')return;
-  setTimeout(()=>{
-    if(state.run!=='active')return;
-    const reply={agent:true,text:'收到补充。',label:'正在更新'};
-    const index=history.push(reply)-1;
-    if(state.route==='chat'&&state.room===room){
-      update();
-      const timeline=app.querySelector('#page-body');
-      timeline.scrollTop=timeline.scrollHeight;
+  if(state.stopped.has(room))return;
+  // Sample arrival times only. Each revision is a complete snapshot of one reply.
+  const snapshots=[
+    [100,'收到补充。'],
+    [600,'收到补充。我会把它加入当前的发布检查。'],
+    [2600,'收到补充。我会把它加入当前的发布检查。\n接下来会核对知识库的访问权限，'],
+    [4600,'收到补充。我会把它加入当前的发布检查。\n接下来会核对知识库的访问权限，确认首批开放范围后再生成验收报告。']
+  ];
+  let index;
+  snapshots.forEach(([delay,bodyText],revision)=>setTimeout(()=>{
+    if(state.stopped.has(room))return;
+    const first=revision===0;
+    if(first)index=history.push({agent:true})-1;
+    const reply=history[index];
+    reply.text=bodyText;
+    reply.label=revision===snapshots.length-1?'刚刚':'正在输出…';
+    if(state.route!=='chat'||state.room!==room)return;
+    const timeline=app.querySelector('#page-body');
+    const follow=atEnd(timeline);
+    if(first){
+      const [name,initial]=rooms[room];
+      timeline.querySelector('.chat').insertAdjacentHTML('beforeend',messageRow(reply,index,name,initial));
+    }else{
+      const message=timeline.querySelector(`[data-message="${index}"]`);
+      message.querySelector('p').textContent=reply.text;
+      message.querySelector('small').textContent=reply.label;
     }
-    setTimeout(()=>{
-      reply.text=state.run==='active'?'收到补充。我会把它加入当前的发布检查。':'收到补充。当前执行已停止。';
-      reply.label='刚刚';
-      if(state.route!=='chat'||state.room!==room)return;
-      const message=app.querySelector(`[data-message="${index}"]`);
-      if(message){message.querySelector('p').textContent=reply.text;message.querySelector('small').textContent=reply.label;}
-    },650);
-  },330);
+    if(follow)timeline.scrollTop=timeline.scrollHeight;
+    else app.querySelector('.latest').classList.remove('hide');
+  },delay));
 }
 function change(action){
   const [key,value]=action.split(':');
-  if(key==='mode'){
+  if(key==='latest'){
+    const timeline=app.querySelector('#page-body');
+    timeline.scrollTop=timeline.scrollHeight;
+  }else if(key==='mode'){
     state.mode=value;
     document.querySelectorAll('[data-action^="mode:"]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.action===action)));
     update();
@@ -401,14 +437,17 @@ function change(action){
     const text=state.attachment?`${draft}${draft?' · ':''}发布检查清单.md`:draft;
     if(!text){app.querySelector('#draft').focus();return}
     if(key==='queue'){
-      state.queued.push(text);state.drafts[state.room]='';state.attachment=false;update();say('已加入排队');
-    }else send(text,state.run==='active'?'已补充到当前轮':'已发送');
+      roomQueue().push(text);state.drafts[state.room]='';state.attachment=false;update();say('已加入排队');
+    }else send(text,!state.stopped.has(state.room)?'已补充到当前轮':'已发送');
   }else if(key==='queue-remove'||key==='queue-send'){
-    const [text]=state.queued.splice(Number(value),1);
-    if(key==='queue-send')send(text,state.run==='active'?'已补充到当前轮':'已发送'); else update();
+    const [text]=roomQueue().splice(Number(value),1);
+    if(key==='queue-send')send(text,!state.stopped.has(state.room)?'已补充到当前轮':'已发送'); else update();
   }else if(key==='stop'){
-    state.run='stopped';
-    for(const message of state.queued.splice(0)) (state.sent[state.room]??=[]).push({text:message,label:'上轮停止后已发送'});
+    state.stopped.add(state.room);
+    for(const message of state.sent[state.room]||[]){
+      if(message.agent&&message.label==='正在输出…')message.label='已停止';
+    }
+    for(const message of roomQueue().splice(0)) (state.sent[state.room]??=[]).push({text:message,label:'上轮停止后已发送'});
     update();say('本轮已停止');
   }else if(key==='voice-cancel'){
     state.voice='idle';update();
