@@ -14,6 +14,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -36,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.agentteams.mobile.core.*
@@ -53,23 +56,29 @@ internal suspend fun previewFile(name: String, load: suspend () -> FilePayload) 
 @Composable internal fun WorkspaceFilesScreen(model: AppViewModel, select: (suspend (List<String>, String?) -> Unit)? = null) {
     val state by model.state.collectAsStateWithLifecycle()
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
-    val team = state.teams.find { it.name == selected }
+    val teams = state.teams.sortedBy { it.name }
+    val team = teams.find { it.name == selected }
     val holder = rememberSaveableStateHolder()
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-        Tabs(listOf("个人文件") + state.teams.map { it.title }, state.teams.indexOf(team) + 1) {
-            selected = state.teams.getOrNull(it - 1)?.name
+        Tabs(listOf("个人文件") + teams.map { it.title }, teams.indexOf(team) + 1) {
+            selected = teams.getOrNull(it - 1)?.name
         }
-        if (team != null && state.session?.dashboard == null) {
-            var password by remember { mutableStateOf("") }
-            Text("使用当前账号连接团队文件区", Modifier.padding(vertical = 12.dp))
-            Text("${state.session?.controller}dashboard/ · ${state.session?.userId}", style = MaterialTheme.typography.bodySmall)
-            OutlinedTextField(password, { password = it }, label = { Text("Dashboard 密码") },
-                singleLine = true, visualTransformation = PasswordVisualTransformation())
-            Action("连接", password.isNotEmpty() && !state.busy, primary = true) { model.loginStorage(password); password = "" }
+        if (team != null && (state.session?.dashboard == null || state.storageExpired)) {
+            Column(Modifier.verticalScroll(rememberScrollState())) { StorageConnection(state, model::loginStorage) }
         } else holder.SaveableStateProvider(team?.name ?: "") {
             Directory(model, team?.name, select)
         }
     }
+}
+
+@Composable internal fun StorageConnection(state: AppState, login: (String) -> Unit) {
+    var password by remember { mutableStateOf("") }
+    Text(if (state.storageExpired) "Dashboard 连接已过期，请重新连接" else "连接 Dashboard，显示账号头像并访问团队文件", Modifier.padding(vertical = 12.dp))
+    Text("${state.session?.controller}dashboard/ · ${state.session?.userId}", style = MaterialTheme.typography.bodySmall)
+    OutlinedTextField(password, { password = it }, label = { Text("Dashboard 密码") },
+        singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        visualTransformation = PasswordVisualTransformation())
+    Action(if (state.storageExpired) "重新连接" else "连接", password.isNotEmpty() && !state.busy, primary = true) { login(password); password = "" }
 }
 
 @Composable private fun Directory(model: AppViewModel, team: String?, select: (suspend (List<String>, String?) -> Unit)?) {
@@ -78,8 +87,11 @@ internal suspend fun previewFile(name: String, load: suspend () -> FilePayload) 
     var mode by rememberSaveable { mutableIntStateOf(0) }
     val folders = remember { mutableStateMapOf<List<String>, List<WorkspaceFile>>() }
     var expanded by rememberSaveable { mutableStateOf(emptyList<String>()) }
-    var index by remember { mutableStateOf<List<Pair<List<String>, WorkspaceFile>>?>(null) }
-    val searching = team == null && query.isNotBlank()
+    var index by remember { mutableStateOf<FileIndex?>(null) }
+    var batch by remember { mutableIntStateOf(0) }
+    var fetching by remember { mutableStateOf(false) }
+    val searching = query.isNotBlank()
+    val active = query.trim().length >= 2
     var error by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf<PreviewFile?>(null) }
@@ -88,18 +100,26 @@ internal suspend fun previewFile(name: String, load: suspend () -> FilePayload) 
     BackHandler((query.isNotEmpty() || directory.isNotEmpty()) && preview == null) {
         if (query.isNotEmpty()) query = "" else directory = directory.dropLast(1)
     }
-    LaunchedEffect(directory, generation) {
+    LaunchedEffect(directory, generation, searching) {
+        if (searching) return@LaunchedEffect
         error = null
         try { folders[directory] = model.workspaceFiles(directory, team) }
         catch (failure: Exception) { if (failure is CancellationException) throw failure; error = failure.localizedMessage }
     }
-    LaunchedEffect(searching, generation) {
-        if (!searching) { index = null; return@LaunchedEffect }
-        try { index = model.personalIndex() }
-        catch (failure: Exception) { if (failure is CancellationException) throw failure; error = failure.localizedMessage }
+    LaunchedEffect(active, generation, batch) {
+        error = null
+        if (!active) { index = null; return@LaunchedEffect }
+        fetching = true
+        try {
+            if (index == null) delay(250)
+            index = model.fileIndex(team, index)
+        } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            error = failure.localizedMessage
+        } finally { fetching = false }
     }
-    LaunchedEffect(directory, expanded, mode, generation) {
-        if (mode != 1) return@LaunchedEffect
+    LaunchedEffect(directory, expanded, mode, generation, searching) {
+        if (searching || mode != 1) return@LaunchedEffect
         try {
             for (key in expanded) {
                 val path = key.split('/')
@@ -111,7 +131,7 @@ internal suspend fun previewFile(name: String, load: suspend () -> FilePayload) 
         if (pending != null || entry.name in listOf("", ".", "..") || '/' in entry.name) return
         if (entry.isDirectory) {
             val key = path.joinToString("/")
-            if (mode == 1) expanded = if (key in expanded) expanded - key else expanded + key
+            if (mode == 1 && !searching) expanded = if (key in expanded) expanded - key else expanded + key
             else { directory = path; query = "" }
             return
         }
@@ -129,34 +149,45 @@ internal suspend fun previewFile(name: String, load: suspend () -> FilePayload) 
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
-            TextButton(onClick = { directory = emptyList() }) { Text("根目录") }
+            TextButton(onClick = { query = ""; directory = emptyList() }) { Text("根目录") }
             directory.forEachIndexed { index, part ->
-                TextButton(onClick = { directory = directory.take(index + 1) }) { Text("/ $part") }
+                TextButton(onClick = { query = ""; directory = directory.take(index + 1) }) { Text("/ $part") }
             }
         }
-        Action("刷新", pending == null) { folders.clear(); index = null; generation++ }
+        Action("刷新", pending == null && !fetching) { folders.clear(); index = null; generation++ }
     }
-    OutlinedTextField(query, { query = it }, label = { Text(if (team == null) "搜索个人文件名或路径" else "搜索当前目录名称或路径") },
+    OutlinedTextField(query, { query = it }, label = { Text(if (team == null) "搜索个人文件名或路径" else "搜索团队文件名或路径") },
         singleLine = true, modifier = Modifier.fillMaxWidth())
     Tabs(listOf("列表", "目录树", "网格"), mode) { mode = it }
-    val loading = if (searching) index == null else directory !in folders
+    val loading = if (searching) fetching else directory !in folders
     if ((loading && error == null) || pending != null) LinearProgressIndicator(Modifier.fillMaxWidth())
     error?.let { ErrorBanner(it) }
-    val matches = if (searching) index.orEmpty().filter { it.first.joinToString("/").contains(query.trim(), true) }
-    else buildList {
+    val results = remember(query, index) { if (active) index?.matches(query).orEmpty() else emptyList() }
+    val more = active && index?.hasMore == true
+    if (searching && !active) Text("请至少输入 2 个字符", Modifier.padding(12.dp))
+    if (active && (more || results.size > 200 || error != null)) Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(if (results.size > 200) "仅显示前 200 项，请缩小范围" else "已找到 ${results.size} 项",
+            Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+        if (more || index == null) Action(if (error == null) "继续搜索" else "重试", !fetching) { batch++ }
+    }
+    val matches = if (searching) results.take(200) else buildList {
         fun addFolder(parent: List<String>) {
             for (entry in folders[parent].orEmpty()) {
                 val path = parent + entry.name
                 val key = path.joinToString("/")
-                if (key.contains(query.trim(), true)) add(path to entry)
+                add(path to entry)
                 if (mode == 1 && entry.isDirectory && key in expanded) addFolder(path)
             }
         }
         addFolder(directory)
     }
-    if (!loading && matches.isEmpty()) Text(if (query.isEmpty()) "文件夹为空" else "没有匹配文件", Modifier.padding(12.dp))
-    LazyVerticalGrid(columns = GridCells.Fixed(if (mode == 2) 2 else 1), modifier = Modifier.fillMaxWidth()) {
-        items(matches, key = { it.first.joinToString("/") }) { (path, entry) ->
+    if (!loading && error == null && matches.isEmpty() && (!searching || active && index != null && !more)) Text(if (!searching) "文件夹为空" else "没有匹配文件", Modifier.padding(12.dp))
+    val browsingGrid = rememberLazyGridState()
+    val searchGrid = rememberLazyGridState()
+    LaunchedEffect(query) { if (searching) searchGrid.scrollToItem(0) }
+    LazyVerticalGrid(columns = GridCells.Fixed(if (mode == 2) 2 else 1), modifier = Modifier.fillMaxWidth(),
+        state = if (searching) searchGrid else browsingGrid) {
+        items(matches, key = { (path, entry) -> path.joinToString("/") + if (entry.isDirectory) "/" else "" }) { (path, entry) ->
             val meta = if (entry.isDirectory) "文件夹" else entry.size?.let { "$it B" } ?: "文件"
             val prefix = if (searching && path.size > 1) path.dropLast(1).joinToString("/") + " · " else ""
             if (mode == 2) Column(Modifier.clickable { open(entry, path) }.padding(12.dp)) {
@@ -165,10 +196,18 @@ internal suspend fun previewFile(name: String, load: suspend () -> FilePayload) 
                 Text(prefix + meta, style = MaterialTheme.typography.bodySmall)
             } else {
                 val depth = if (mode == 1 && !searching) (path.size - directory.size - 1).coerceIn(0, 6) else 0
-                val arrow = if (mode != 1 || !entry.isDirectory) "" else if (path.joinToString("/") in expanded) "▾ " else "▸ "
-                Box(Modifier.padding(start = (depth * 14).dp)) {
-                    SummaryRow(arrow + entry.name, prefix + meta) { open(entry, path) }
+                val arrow = if (mode != 1 || searching || !entry.isDirectory) "" else if (path.joinToString("/") in expanded) "▾ " else "▸ "
+                Row(Modifier.fillMaxWidth().clickable { open(entry, path) }.heightIn(min = 52.dp)
+                    .padding(start = (depth * 14).dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(if (entry.isDirectory) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile,
+                        null, Modifier.size(21.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Column {
+                        Text(arrow + entry.name)
+                        Text(prefix + meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
+                HorizontalDivider()
             }
         }
     }

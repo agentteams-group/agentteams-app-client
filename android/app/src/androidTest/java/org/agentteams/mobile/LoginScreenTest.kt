@@ -26,6 +26,22 @@ class LoginScreenTest {
         compose.onNodeWithText("产物").assertIsNotSelected()
     }
 
+    @Test fun expiredDashboardCanReconnectIndependentlyAndClearsPassword() {
+        var value: String? = null
+        compose.setContent {
+            AppTheme {
+                androidx.compose.foundation.layout.Column {
+                    StorageConnection(AppState(storageExpired = true)) { value = it }
+                }
+            }
+        }
+        compose.onNodeWithText("重新连接").assertIsNotEnabled()
+        compose.onNodeWithText("Dashboard 密码").performTextInput(" test ")
+        compose.onNodeWithText("重新连接").assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(" test ", value) }
+        compose.onNodeWithText("重新连接").assertIsNotEnabled()
+    }
+
     @Test fun missingFieldsCannotSubmit() {
         compose.setContent { MaterialTheme { LoginScreen(false) { _, _, _, _, _ -> error("Must not submit empty login") } } }
         compose.onNodeWithText("登录").performScrollTo().assertIsNotEnabled()

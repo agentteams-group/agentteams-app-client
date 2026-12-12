@@ -37,6 +37,8 @@ suspend fun ApiClient.dashboardLogout(s: AccountSession, view: DashboardSession)
     }
 }
 
+class StorageLoginRequired : java.io.IOException("团队文件连接已过期，请在我的文件中重新连接。")
+
 private suspend fun ApiClient.teamRequest(s: AccountSession, view: DashboardSession, team: String,
                                           path: List<String>, download: Boolean = false, upload: AttachmentDraftFile? = null): FilePayload {
     require(s.userId == view.userId && s.controller == view.controller)
@@ -48,8 +50,13 @@ private suspend fun ApiClient.teamRequest(s: AccountSession, view: DashboardSess
         MultipartBody.Builder().setType(MultipartBody.FORM).addFormDataPart("file", safeFilename(it.name),
             it.payload.bytes.toRequestBody(it.payload.mime.toMediaTypeOrNull())).build()
     }
-    return transfer(ServerAddress(s.controller), filesRoute, null, if (body == null) "GET" else "POST",
-        query, body, download, view.cookie)
+    return try {
+        transfer(ServerAddress(s.controller), filesRoute, null, if (body == null) "GET" else "POST",
+            query, body, download, view.cookie)
+    } catch (error: ApiException) {
+        if (error.status == 401) throw StorageLoginRequired()
+        throw error
+    }
 }
 
 data class AttachmentDraftFile(val name: String, val payload: FilePayload)
@@ -60,7 +67,7 @@ suspend fun ApiClient.teamFiles(s: AccountSession, view: DashboardSession, team:
     return objects.mapNotNull { entry ->
         val row = entry.jsonObject
         val parts = row.text("key")?.trimEnd('/')?.split('/') ?: return@mapNotNull null
-        if (parts.dropLast(1) != directory) return@mapNotNull null
+        if (parts.dropLast(1) != directory || parts.last().let { it.isBlank() || it == "." || it == ".." || '\\' in it }) return@mapNotNull null
         WorkspaceFile(parts.last(), if (row["isPrefix"] == JsonPrimitive(true)) "directory" else "file",
             (row["size"] as? JsonPrimitive)?.longOrNull)
     }

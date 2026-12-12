@@ -73,7 +73,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                         taskId != null -> "task:$taskId"
                         else -> "home"
                     }
-                    val images = remember(state.session) { model.images(requireNotNull(state.session)) }
+                    val images = remember(state.session, state.storageExpired) {
+                        val session = requireNotNull(state.session)
+                        model.images(if (state.storageExpired) session.copy(dashboard = null) else session)
+                    }
                     CompositionLocalProvider(LocalImages provides images) {
                         key(route) {
                             holder.SaveableStateProvider(route) {
@@ -193,7 +196,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable private fun AccountSheet(state: AppState, model: AppViewModel, close: () -> Unit) {
     var confirm by remember { mutableStateOf(false) }
-    ModalBottomSheet(onDismissRequest = close) {
+    ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.padding(24.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("账号与连接", style = MaterialTheme.typography.titleLarge)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -207,6 +210,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
             Text(state.session?.matrix.orEmpty())
             Text("Controller", style = MaterialTheme.typography.labelLarge)
             Text(state.session?.controller.orEmpty())
+            if (state.session?.dashboard == null || state.storageExpired) {
+                Column { StorageConnection(state, model::loginStorage) }
+            } else Text("Dashboard 已连接 · 账号头像和团队文件", style = MaterialTheme.typography.bodySmall)
             Text("登录凭据由 Android Keystore 加密保护，密码不会保存。", style = MaterialTheme.typography.bodySmall)
             OutlinedButton(onClick = { confirm = true }, enabled = !state.busy) { Text("退出登录") }
             Spacer(Modifier.height(16.dp))

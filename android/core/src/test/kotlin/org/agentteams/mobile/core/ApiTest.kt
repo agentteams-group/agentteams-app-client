@@ -139,6 +139,19 @@ class ApiTest {
         Unit
     }
 
+    @Test fun onlyTeamCookieExpiryRequiresStorageReauthentication() = runBlocking {
+        val s = session()
+        val view = DashboardSession(s.userId, s.controller, "at_dash_sess=expired", "old-device")
+        enqueue("{}", 401)
+        assertFailsWith<StorageLoginRequired> { api.teamFiles(s, view, "blue", emptyList()) }
+        enqueue("{}", 401)
+        assertFailsWith<StorageLoginRequired> { api.teamFile(s, view, "blue", listOf("qa.md")) }
+        enqueue("{}", 403)
+        assertEquals(403, assertFailsWith<ApiException> { api.teamFiles(s, view, "blue", emptyList()) }.status)
+        enqueue("{}", 401)
+        assertEquals(401, assertFailsWith<ApiException> { api.workspaceFiles(s, "alice", emptyList()) }.status)
+    }
+
     @Test fun avatarUsesDashboardIdentityAndPublicPresetFallback() = runBlocking {
         val s = session()
         val view = DashboardSession(s.userId, s.controller, "at_dash_sess=test", "device")
@@ -153,6 +166,25 @@ class ApiTest {
         assertEquals("/controller/dashboard/avatars/agentteams.png", fallback.path)
         assertNull(fallback.getHeader("Cookie"))
         assertNull(fallback.getHeader("Authorization"))
+    }
+
+    @Test fun privateAvatarExpiryOffersReconnectWithoutSendingCookieToPresets() = runBlocking {
+        val s = session()
+        val view = DashboardSession(s.userId, s.controller, "at_dash_sess=expired", "device")
+        val key = AvatarKey("human", "alice")
+        for (status in listOf(401, 403, 503)) {
+            enqueue("{}", status)
+            enqueue("public")
+            var expired = false
+            val image = api.avatar(s.copy(dashboard = view), key) { expired = true }
+            assertEquals("public", image.decodeToString())
+            assertEquals(status == 401, expired)
+            assertEquals(view.cookie, server.takeRequest().getHeader("Cookie"))
+            val preset = server.takeRequest()
+            assertEquals("/controller/dashboard/avatars/${key.preset()}.png", preset.path)
+            assertNull(preset.getHeader("Cookie"))
+            assertNull(preset.getHeader("Authorization"))
+        }
     }
 
     @Test fun deletionRequiresFreshRoomRightsAndArchivedState() = runBlocking {
@@ -341,10 +373,52 @@ class ApiTest {
     @Test fun recursiveFileListingFollowsOpaqueCursorsAndKeepsFullPaths() = runBlocking {
         enqueue("""{"entries":[{"path":"files/one/doc.md","size":7}],"nextKey":"me/files/a+b"}""")
         enqueue("""{"entries":[{"path":"files/two/doc.md","size":8},{"path":"files/../private"},{"path":"elsewhere"}],"nextKey":null}""")
-        val files = api.personalIndex(session(), "alice")
-        assertEquals(listOf("one/doc.md", "two/doc.md"), files.map { it.first.joinToString("/") })
+        val first = api.personalIndex(session(), "alice")
+        assertTrue(first.hasMore)
+        assertEquals(1, server.requestCount)
+        assertEquals("one", first.matches("one").first().second.name)
+        assertTrue(first.matches("one").first().second.isDirectory)
+        val files = api.personalIndex(session(), "alice", first)
+        assertFalse(files.hasMore)
+        assertEquals(listOf("one/doc.md", "two/doc.md"), files.matches("DOC").map { it.first.joinToString("/") })
+        assertEquals(8L, files.matches("two/doc").single().second.size)
         assertEquals("1", server.takeRequest().requestUrl?.queryParameter("recursive"))
         assertEquals("me/files/a+b", server.takeRequest().requestUrl?.queryParameter("cursor"))
+    }
+
+    @Test fun teamSearchPaginatesDirectoriesAndSkipsInvalidPrefixes() = runBlocking {
+        val s = session()
+        val view = DashboardSession(s.userId, s.controller, "at_dash_sess=test", "device")
+        val roots = (1..9).joinToString(",") { """{"key":"docs$it/","isPrefix":true}""" }
+        enqueue("""{"objects":[$roots,{"key":"docs1/","isPrefix":true},{"key":"../","isPrefix":true}]}""")
+        for (i in 1..9) enqueue("""{"objects":[{"key":"docs$i/page.md","size":$i},{"key":"other/root"}]}""")
+        val first = api.teamIndex(s, view, "blue")
+        assertTrue(first.hasMore)
+        assertEquals(8, server.requestCount)
+        assertEquals(7, first.matches("page").size)
+        val all = api.teamIndex(s, view, "blue", first)
+        assertFalse(all.hasMore)
+        assertEquals(9L, all.matches("docs9/page").single().second.size)
+        assertTrue(all.matches("docs1").first().second.isDirectory)
+        assertTrue(all.matches("other").isEmpty())
+        assertEquals(10, server.requestCount)
+        for (i in 0..9) {
+            val request = server.takeRequest()
+            assertEquals("blue", request.requestUrl?.queryParameter("team"))
+            assertEquals(if (i == 0) "" else "docs$i/", request.requestUrl?.queryParameter("prefix"))
+            assertEquals("at_dash_sess=test", request.getHeader("Cookie"))
+            assertNull(request.getHeader("Authorization"))
+        }
+    }
+
+    @Test fun searchStopsOnUnchangedCursorAndPropagatesAccessDenials() = runBlocking {
+        val s = session()
+        repeat(2) { enqueue("""{"entries":[],"nextKey":"repeat"}""") }
+        val first = api.personalIndex(s, "alice")
+        assertFailsWith<IllegalStateException> { api.personalIndex(s, "alice", first) }
+        val view = DashboardSession(s.userId, s.controller, "at_dash_sess=test", "device")
+        enqueue("{}", 403)
+        assertEquals(403, assertFailsWith<ApiException> { api.teamIndex(s, view, "blue") }.status)
     }
 
     @Test fun serverFailuresDoNotTurnIntoEmptyTaskLists() = runBlocking {

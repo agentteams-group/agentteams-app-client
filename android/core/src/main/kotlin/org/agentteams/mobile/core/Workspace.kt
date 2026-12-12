@@ -168,23 +168,6 @@ suspend fun ApiClient.taskFile(s: AccountSession, task: BoardTask, file: TaskFil
             file.artifactId?.let { put("artifactId", it) }
             file.version?.let { put("version", it) }
         }, file = true)
-suspend fun ApiClient.personalIndex(s: AccountSession, human: String): List<Pair<List<String>, WorkspaceFile>> {
-    val results = mutableListOf<Pair<List<String>, WorkspaceFile>>()
-    val query = mutableMapOf("recursive" to "1")
-    while (true) {
-        val page = json.parseToJsonElement(controller(s, listOf("humans", human, "files"), query)).jsonObject
-        for (item in page.getValue("entries").jsonArray) {
-            val entry = item.jsonObject
-            val path = entry.text("path")?.takeIf { it.startsWith("files/") }?.removePrefix("files/")?.split('/') ?: continue
-            if (path.any { it.isBlank() || it == "." || it == ".." }) continue
-            results += path to WorkspaceFile(path.last(), size = (entry["size"] as? JsonPrimitive)?.longOrNull)
-        }
-        val next = page.text("nextKey")?.takeIf { it.isNotEmpty() } ?: break
-        check(next != query["cursor"]) { "文件列表分页未前进，请刷新" }
-        query["cursor"] = next
-    }
-    return results
-}
 suspend fun ApiClient.workspaceFiles(s: AccountSession, human: String, directory: List<String>): List<WorkspaceFile> =
     json.decodeFromString<WorkspaceFiles>(controller(s, listOf("humans", human, "files") + directory,
         if (directory.isEmpty()) emptyMap() else mapOf("list" to "1"))).entries

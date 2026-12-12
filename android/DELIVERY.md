@@ -43,7 +43,7 @@
 | F37 | 事件和 Trace | 缺时间线与 Trace | 阻塞 · 真实 29 条时间线逐项计数及跳节点通过，Trace 仍返回 503，保留重试与时间线 |
 | F38 | 跨入口跳转 | 仅能跳房间 | 已验收 · 聊天卡、任务、节点、事件与产物能互通。#185 来源跨 433 条原始记录直接高亮，原筛选、节点和滚动位置可恢复 |
 | F39 | 全局产物 | 缺全局产物 | 待验证 · 按团队区分独立任务分组，活动时间或名称排序，真实项目→任务→两个产物。单文件没有时间字段，保留响应顺序或按名称 |
-| F40 | 我的文件导航 | 缺个人和团队浏览 | 待验证 · 个人目录树和跨目录搜索、团队目录实测，递归索引分页有契约测试，团队搜索限当前目录 |
+| F40 | 我的文件导航 | 缺个人和团队浏览 | 已验收 · 个人与团队按文件名和路径搜索，列表、目录树、网格、预览和下载已实测。切换到另一团队后回到 dev-team 原目录，搜索结果返回保留。大目录继续加载见下文 |
 | F41 | 预览格式 | 缺文件格式预览 | 待验证 · 真实 HTML 切换预览和源码，Markdown、图片、本地 PDF 和 PPTX 翻页通过，旧 PPT 仍需样本验证 |
 | F42 | 文件预览状态 | 缺预览状态 | 待验证 · 系统下载 qa.md 哈希核对通过，超限原件直下载和拒绝访问已测契约，真实大文件待验 |
 | F43 | 保存到文件区 | 缺保存到文件区 | 待验证 · 个人与 dev-team 实际保存，普通成员与 iOS 查看同一 PNG，macOS 验收记录确认预览个人区 PNG。Android 回看 iOS 保存的 Markdown，待三端全链路 |
@@ -51,7 +51,7 @@
 | F45 | 取消任务 | 缺取消 | 已验收 · 用独立主任务填写原因取消，Controller 复查主任务和节点均 cancelled |
 | F46 | 归档与恢复 | 缺归档和恢复 | 已验收 · 归档只读、看板隐藏、范围过滤、恢复输入通过，另验证已完成任务归档后主任务和节点产物保留可下载 |
 | F47 | 永久删除 | 缺永久删除 | 已验收 · 两个临时任务房间分别删除后，meta 和文件均不可访问，原有 20 条记录保留 |
-| F48 | 连接恢复与失败 | 有前台同步，需补重连和会话隔离 | 已验收 · 断网保留原内容与草稿，增量补齐 52 次编辑，普通消息和队列重试单次投递。401 重登恢复原任务，跨账号隔离已验证 |
+| F48 | 连接恢复与失败 | 有前台同步，需补重连和会话隔离 | 已验收 · 断网保留原内容与草稿，补齐 52 次编辑，普通消息和队列重试只发一次。Matrix 401 重登恢复原任务。Dashboard 401 在文件页和账号页分别实测重连，保持 Matrix 登录 |
 | F49 | 系统交互与无障碍 | 需重做主题及无障碍适配 | 待验证 · 深色、320dp 宽及 1.3 倍字体、输入法和系统返回实测，点击热区与标签选中通过设备测试，读屏待测 |
 | F50 | 跨端走查 | 待真实账号跨端联调 | 待验证 · Android 双角色已实测并清理。对照 iOS 真实截图核验来源消息、任务、事件及同一文件，macOS 文件预览有验收记录，仍缺三端同步走查 |
 
@@ -165,3 +165,11 @@
 - F11、F32，12 月 13 日 01:00:03（本地时间）收到 Manager 定时提醒，见 notify-badge、notify-list、notify-live、notify-read、notify-cleared、notify-after-restart。消息 origin_server_ts 为 1797094803320，Controller 的 lastMessageId 与 Matrix /sync 中该房间 m.fully_read 的 event_id 一致。与会话未读、@ 提醒分开展示。
 - 对照 Controller assistant_handler.go:94–146，dev-team 设置读取得到启用、10800 秒。将分钟文本 180.0 补为等值的 180.00，点击保存，在 PUT 成功后 GET 回读为 180.0。独立再次读取 context，操作前后规范化 JSON 的 SHA-256 前缀同为 141fcc3b6979。见 rr-current、rr-unchanged、rr-completed。实际启停和改频会影响共享用户，本轮没有更改。
 - team-roles 构建及 AndroidTest APK 成功，67 项 JVM、10 项设备测试通过，lintDebug 0 错误、3 警告。
+
+## Dashboard 头像与文件区重连
+
+- F13、F40、F48，本地 main-dev 在走查期间更换 Dashboard（local-20261213010727）。Dashboard src/lib/dashboard-session.ts:230–245 需要 Cookie 对应的服务器会话仍在，src/app/api/agentteams/avatars/[kind]/[name]/route.ts 的 GET 需要 Dashboard 身份。原有 Matrix 同步仍正常，旧团队文件请求返回 401，见 search-dev-root。此时旧版头像回退到公开预设，roles-light、roles-dark 是预设图。修复后仅在对应 Dashboard 会话失效时提示重连，403 保留权限错误，不记录密码。实测先通过「我的文件」重新连接，后遇到服务重新部署，从头像进入账号页重新连接。见 fs-dev、fs-reconnected、fs-account-recover、fs-account-online。
+- auth-avatars、auth-dark 和 auth-members 是已连接时实际账号头像，auth-test-run、auth-targets 是同一 dev-team 的本人消息、Agent 消息与提及菜单。当前账号显示粉色背景的人物头像。头像按完整账号和 Dashboard 会话隔离，未连接或连接过期时使用部署的公开预设。未更改服务器头像。
+- F40，对照 Dashboard src/lib/files-search.ts、src/app/api/agentteams/collaboration-files/route.ts:83–123，Controller human_files_handler.go:973–1032。个人递归搜索首批限 1000 条，按服务端 nextKey 继续，目录由各文件的相对路径推导。团队接口只返回直接子项，按 prefix 逐层遍历，每批请求最多 8 个目录，用户点击后继续。搜索同时保留全路径，展示最多 200 条，尚未读完时显示继续搜索。单测验证重复前缀、非法路径、游标停滞和拒绝访问。
+- fs-my-search、fs-my-grid 从个人根目录按 avatar 找到两个不同路径条目。fs-auth-results、fs-dev-image、fs-dev-return 从团队根目录找到「聊天附件」中的 29,553 字节 PNG 并原位返回。fs-folder1、fs-folder2、fs-restored 在 dev-team 与 agentteams-team 之间切换并恢复单独路径。服务返回的团队顺序曾随刷新变化，文件页按团队名固定排序。
+- account-final 通过 Gradle Debug、AndroidTest 构建及 71 项 JVM 测试、11 项设备测试。lintDebug 为 0 错误、3 警告。账号弹窗保持展开，避免收起键盘后重连按钮处于屏幕外。auth-latest-home、auth-latest-account、auth-roles-final 为最终安装包在模拟器冷启动后截图。重新连接已通过前一构建实际验证，最终构建对密码清除及重连按钮有设备测试。

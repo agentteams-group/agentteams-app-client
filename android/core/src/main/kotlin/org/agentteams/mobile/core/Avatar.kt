@@ -16,15 +16,15 @@ data class AvatarKey(val kind: String, val name: String) {
     }
 }
 
-suspend fun ApiClient.avatar(s: AccountSession, key: AvatarKey): ByteArray {
+suspend fun ApiClient.avatar(s: AccountSession, key: AvatarKey, expired: () -> Unit = {}): ByteArray {
     val server = ServerAddress(s.controller)
     val view = s.dashboard
     if (view != null && view.userId == s.userId && view.controller == s.controller) {
         try {
             val route = listOf("dashboard", "api", "agentteams", "avatars", key.kind, key.name, "")
             return transfer(server, route, null, file = true, cookie = view.cookie).bytes
-        } catch (_: IOException) {
-            // An expired Dashboard session can still use the deployment's public presets.
+        } catch (failure: IOException) {
+            if (failure is ApiException && failure.status == 401) expired()
         }
     }
     return transfer(server, listOf("dashboard", "avatars", key.preset() + ".png"), null, file = true).bytes

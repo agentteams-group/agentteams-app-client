@@ -13,7 +13,7 @@ import org.agentteams.mobile.core.*
 
 internal val LocalImages = compositionLocalOf<AccountImages?> { null }
 
-internal class AccountImages(val session: AccountSession, private val api: ApiClient) {
+internal class AccountImages(private val session: AccountSession, private val api: ApiClient, private val expired: () -> Unit) {
     private data class Cached(val loaded: Long, val bitmap: ImageBitmap?)
     private val images = LruCache<AvatarKey, Cached>(64)
     private val locks = Array(8) { Mutex() }
@@ -22,7 +22,7 @@ internal class AccountImages(val session: AccountSession, private val api: ApiCl
         val cached = images[key]
         if (cached != null && SystemClock.elapsedRealtime() - cached.loaded < 60_000) return@withLock cached.bitmap
         val bitmap = try {
-            val bytes = api.avatar(session, key)
+            val bytes = api.avatar(session, key, expired)
             withContext(Dispatchers.Default) {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
