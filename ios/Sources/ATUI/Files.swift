@@ -10,7 +10,9 @@ struct FileRow: View {
     let store: AppStore
     let file: BrowserFile
     private var imageURI: String?
-    init(store: AppStore, file: WorkspaceFile, imageURI: String? = nil) {
+    private var inList = false
+    init(store: AppStore, file: WorkspaceFile, imageURI: String? = nil, inList: Bool = false) {
+        self.inList = inList
         self.store = store; self.file = .workspace(file); self.imageURI = imageURI
     }
     init(store: AppStore, item: BrowserFile) { self.store = store; file = item }
@@ -38,7 +40,7 @@ struct FileRow: View {
                 }.foregroundStyle(Color.muted).font(.meta)
             }
             Spacer()
-            Image(systemName: "chevron.right").font(.meta)
+            if !inList { Image(systemName: "chevron.right").font(.meta) }
         }.frame(minHeight: 44).padding(.horizontal, 8).background(Color.canvas, in: RoundedRectangle(cornerRadius: 8))
     }
 }

@@ -136,6 +136,19 @@ public final class AppStore {
         return team.isAdmin(name: profile.name, userID: session.userID)
     }
 
+    func memberRole(_ userID: String, room: String) -> String {
+        let team = teams.first { $0.teamRoomID == room || $0.leaderDMRoomID == room }
+            ?? tasks.first { $0.roomID == room }.flatMap { task in teams.first { $0.name == task.teamID } }
+        if let team, team.admin?.matrixUserId == userID || (session?.userID == userID && isAdmin(team)) {
+            return "团队管理员"
+        }
+        guard let agent = allAssistants.first(where: { $0.matrixUserID == userID }) else { return "成员" }
+        if agent.role == "team_leader" || (agent.name == team?.leaderName && (agent.team == nil || agent.team == team?.name)) {
+            return "团队负责人"
+        }
+        return managers.contains { $0.matrixUserID == userID } ? "Manager" : "Worker"
+    }
+
     var assistantRooms: [RoomDestination] {
         guard let profile, let session else { return [] }
         var result: [RoomDestination] = []

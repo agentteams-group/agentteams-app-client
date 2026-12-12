@@ -4,6 +4,23 @@ import Testing
 @testable import ATUI
 
 struct RoomContextTests {
+    @Test func oneLinePreviewRetainsLabelsAndShowsAttachments() throws {
+        let events = try JSONDecoder().decode([MatrixEvent].self,from:Data(#"""
+        [
+          {"type":"m.room.message","event_id":"$a","sender":"@a:s","origin_server_ts":1,
+           "content":{"body":"## 任务验收\n\n**通过**","msgtype":"m.text"}},
+          {"type":"m.room.message","event_id":"$b","sender":"@a:s","origin_server_ts":2,
+           "content":{"body":"新进展 [Draft PR #1855](https://example.org/pr/1855)","msgtype":"m.text"}},
+          {"type":"m.room.message","event_id":"$c","sender":"@a:s","origin_server_ts":3,
+           "content":{"body":"图片说明","msgtype":"m.image","filename":"photo.png","url":"mxc://s/photo"}}
+        ]
+        """#.utf8))
+        var room = ChatRoom(id:"!room:s")
+        room.ingest(events)
+        #expect(room.conversation(agents:["@a:s"]).first?.activityTitle == "任务验收")
+        #expect(room.messages.map(\.listSummary) == ["任务验收","新进展 Draft PR #1855","图片说明"])
+    }
+
     @Test func replyToEditShowsCurrentExcerptWithoutTaskURL() throws {
         var room = ChatRoom(id:"!room:s")
         let edit = ChatMessage.editContent(event:"$1",text:"已受理 [查看任务](#workbench/tasks/t/collaboration?room=!t:s)")

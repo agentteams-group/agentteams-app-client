@@ -141,11 +141,9 @@ struct ChatView: View {
                 }
                 Section("成员") {
                     ForEach(room?.members.keys.sorted() ?? [], id: \.self) { id in
-                        let agent = store.allAssistants.first { $0.matrixUserID == id }
-                        let role = agent?.role == "team_leader" ? "团队负责人" : agent?.role ?? (agent == nil ? "成员" : "Manager")
                         HStack {
                             Avatar(store: store, roomID: destination.id, userID: id, side: 26)
-                            LabeledContent(room?.members[id] ?? id, value: role)
+                            LabeledContent(room?.members[id] ?? id, value: store.memberRole(id,room:destination.id))
                         }
                     }
                 }
@@ -159,7 +157,7 @@ struct ChatView: View {
                 if !files.isEmpty {
                     Section("会话文件") {
                         ForEach(files) { row in
-                            if let file = row.message.attachment { FileRow(store:store,file:file) }
+                            if let file = row.message.attachment { FileRow(store:store,file:file,inList:true) }
                         }
                     }
                 }
@@ -176,7 +174,7 @@ struct ChatView: View {
                                     Spacer()
                                     Text(Date(timeIntervalSince1970:row.message.timestamp / 1000),style:.time)
                                 }.font(.meta).foregroundStyle(Color.muted)
-                                Text(row.activityTitle.isEmpty ? "查看消息" : row.activityTitle).lineLimit(2)
+                                Text(row.activityTitle).lineLimit(2)
                             }.frame(minHeight:44)
                         }
                     }

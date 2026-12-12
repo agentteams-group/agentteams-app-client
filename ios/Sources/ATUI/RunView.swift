@@ -88,7 +88,7 @@ private extension RunProcess {
 extension ATCore.ConversationRow {
     var activityTitle: String {
         if let process { return process.statusTitle + " · " + process.actionTitle }
-        return message.excerpt
+        return message.listSummary
     }
 }
 
@@ -99,8 +99,16 @@ extension ChatRoom {
     }
 }
 
-private extension ChatMessage {
-    var excerpt: String {
+extension ChatMessage {
+    var listSummary: String {
+        let source = attachment != nil && !captionOrText.isEmpty ? captionOrText : excerpt
+        let line = source.prefix(512).split(whereSeparator:\.isNewline).first.map(String.init) ?? ""
+        guard !line.isEmpty else { return "查看消息" }
+        guard let preview = try? AttributedString(markdown:line), !preview.characters.isEmpty else { return line }
+        return String(preview.characters)
+    }
+
+    fileprivate var excerpt: String {
         if let status = execution?["status"]?.string { return runStatus[status] ?? "执行状态" }
         if let file = attachment { return file.name }
         let text = blocks.first(where: { $0["type"] == .string("text") })?["text"]?.string ?? body

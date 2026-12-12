@@ -184,7 +184,7 @@ private struct ConversationRow: View {
                 Avatar(store: store, roomID: id)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title).fontWeight(.medium)
-                    Text(last.flatMap { TaskLink($0.body)?.text ?? $0.body } ?? "暂无消息").font(.meta).foregroundStyle(Color.muted).lineLimit(1)
+                    Text(last?.listSummary ?? "暂无消息").font(.meta).foregroundStyle(Color.muted).lineLimit(1)
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 VStack(alignment: .trailing, spacing: 3) {
                     if let last { Text(Date(timeIntervalSince1970: last.updatedAt / 1000), style: .time).foregroundStyle(Color.muted) }
@@ -218,11 +218,15 @@ private struct TeamPage: View {
                     if let id = task.roomID { ConversationRow(store: store, id: id, title: task.title) }
                 }
                 Text("成员").font(.section).padding(.top, 10)
-                ForEach((store.matrix.rooms[team.teamRoomID ?? ""]?.members.keys.sorted() ?? []), id: \.self) { id in
-                    let agent = store.allAssistants.first { $0.matrixUserID == id }
-                    HStack {
-                        Avatar(store: store, roomID: team.teamRoomID, userID: id, side: 26)
-                        Text((agent?.name ?? id) + " · " + (agent == nil ? "成员" : agent?.name == team.leaderName ? "Leader" : "Worker"))
+                if let roomID = team.teamRoomID, let room = store.matrix.rooms[roomID] {
+                    ForEach(room.members.keys.sorted(), id: \.self) { id in
+                        let agent = store.allAssistants.first { $0.matrixUserID == id }
+                        HStack {
+                            Avatar(store: store, roomID: roomID, userID: id, side: 26)
+                            Text(agent?.name ?? room.members[id] ?? id).lineLimit(1)
+                            Spacer()
+                            Text(store.memberRole(id,room:roomID)).font(.meta).foregroundStyle(Color.muted)
+                        }
                     }
                 }
             }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
