@@ -11,6 +11,7 @@ private final class TaskService: URLProtocol {
         let (method,expected,status,json) = Self.steps.removeFirst()
         precondition(request.httpMethod == method && url.path == expected)
         if expected.contains("/tasks/") { precondition(url.query == "team=support") }
+        if expected.contains("/assistant/") { precondition(url.query == "team=support") }
         client?.urlProtocol(self,didReceive:HTTPURLResponse(url:url,statusCode:status,httpVersion:nil,headerFields:nil)!,cacheStoragePolicy:.notAllowed)
         client?.urlProtocol(self,didLoad:Data(json.utf8))
         client?.urlProtocolDidFinishLoading(self)
@@ -107,4 +108,27 @@ private final class TaskService: URLProtocol {
     precondition(store.records.map(\.id) == [other.id] && store.drafts["!o:s"]?.text == "safe" && store.work.outputs.task.isEmpty)
     precondition(TaskService.steps.isEmpty)
     print("PASS · isolated archive and history, restore, conflict and unverifiable delete, confirmed room cleanup")
+
+    let scope = ReminderScope.team("support")
+    let contextPath = "/api/v1/assistant/context"
+    let values = #"{"owner":"worker:A","roomId":"!r:s","recipient":"@me:s","revision":"","context":{"enabled":true,"everySeconds":30}}"#
+    let updated = #"{"owner":"worker:A","roomId":"!r:s","recipient":"@me:s","revision":"v2","context":{"enabled":false,"everySeconds":90}}"#
+    TaskService.steps = [("GET",contextPath,200,values),("PUT",contextPath,409,"{}"),
+                         ("GET",contextPath,200,updated),("GET",contextPath,200,values),("PUT",contextPath,200,updated)]
+    let current = try await api.reminders(s,scope:scope,room:id)
+    precondition(current.enabled && current.seconds == 30 && current.revision.isEmpty)
+    precondition(current.changes(enabled:false,minutes:0.1) == nil && current.changes(enabled:false,minutes:525601) == nil)
+    let body = current.changes(enabled:false,minutes:1.5)!
+    precondition(body == ["enabled":.bool(false),"everySeconds":.number(90),"owner":.string("worker:A"),"revision":.string("")])
+    do { _ = try await api.reminders(s,scope:scope,room:id,changes:body); preconditionFailure() }
+    catch APIError.http(409,_) {}
+    let latest = try await api.reminders(s,scope:scope,room:id)
+    precondition(latest.revision == "v2" && !latest.enabled && latest.seconds == 90)
+    do { _ = try await api.reminders(s,scope:scope,room:"!other:s"); preconditionFailure() }
+    catch APIError.invalidResponse {}
+    let wrong = body.merging(["owner":.string("other")]) { _,next in next }
+    do { _ = try await api.reminders(s,scope:scope,room:id,changes:wrong); preconditionFailure() }
+    catch APIError.invalidResponse {}
+    precondition(TaskService.steps.isEmpty)
+    print("PASS · scoped reminder update, interval limits, version conflict, reload and mismatched owner or room")
 }

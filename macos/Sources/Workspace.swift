@@ -214,6 +214,18 @@ struct QueuedDraft: Identifiable {
     }
     var room: ChatRoom? { selected.flatMap { matrix.rooms[$0] } }
 
+    func reminderScope(_ id:String) -> ReminderScope? {
+        guard !isArchived(id),matrix.rooms[id]?.encrypted == false else { return nil }
+        if let team = teams.first(where:{ $0.text("leaderDMRoomID") == id }),
+           let name = profile?.name,team["admin"]?.object?.text("name") == name,!team.text("name").isEmpty {
+            return .team(team.text("name"))
+        }
+        if let manager = managers.first(where:{ $0.text("roomID") == id }),!manager.text("name").isEmpty {
+            return .manager(manager.text("name"))
+        }
+        return nil
+    }
+
     var conversations: [Conversation] {
         var result: [Conversation] = []
         var used: Set<String> = []

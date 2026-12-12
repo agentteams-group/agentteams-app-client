@@ -47,9 +47,9 @@ struct RoomInfo: View {
                 Text(role(id)).font(.caption).foregroundStyle(.secondary)
             }
         }
-        if row.assistant {
+        if row.assistant,let scope = store.reminderScope(room.id) {
             Divider()
-            ReminderSettings(store:store,roomID:room.id)
+            ReminderSettings(store:store,roomID:room.id,scope:scope).id(scope)
         }
     }
 

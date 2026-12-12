@@ -44,3 +44,43 @@ extension RoomFeed {
         return nil
     }
 }
+
+enum ReminderScope: Hashable {
+    case manager(String), team(String)
+    var query: [String:String] {
+        switch self {
+        case .manager(let name): return ["manager":name]
+        case .team(let name): return ["team":name]
+        }
+    }
+}
+
+struct ReminderContext {
+    let owner:String
+    let revision:String
+    let enabled:Bool
+    let seconds:Int
+
+    func changes(enabled:Bool,minutes:Double) -> Object? {
+        guard (0.5...525600).contains(minutes) else { return nil }
+        return ["owner":.string(owner),"revision":.string(revision),"enabled":.bool(enabled),
+                "everySeconds":.number((minutes * 60).rounded())]
+    }
+}
+
+extension APIClient {
+    func reminders(_ s:AccountSession,scope:ReminderScope,room:String,changes:Object? = nil) async throws -> ReminderContext {
+        let info = try await controllerJSON(s,["assistant","context"],query:scope.query,
+                                            method:changes == nil ? "GET" : "PUT",body:changes)
+        guard !room.isEmpty,info.text("roomId") == room,info.text("recipient") == s.userID,
+              !info.text("owner").isEmpty,let revision = info["revision"]?.string,
+              let context = info["context"]?.object,case .bool(let enabled) = context["enabled"],
+              let seconds = context["everySeconds"]?.bytes,(30...31536000).contains(seconds)
+        else { throw APIError.invalidResponse }
+        if let changes {
+            guard changes["owner"] == info["owner"],changes["enabled"] == context["enabled"],
+                  changes["everySeconds"] == context["everySeconds"] else { throw APIError.invalidResponse }
+        }
+        return ReminderContext(owner:info.text("owner"),revision:revision,enabled:enabled,seconds:seconds)
+    }
+}

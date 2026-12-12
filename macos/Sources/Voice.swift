@@ -72,53 +72,55 @@ import Speech
 }
 
 struct ReminderSettings: View {
-    @Bindable var store: Workspace
+    let store: Workspace
     let roomID: String
-    @State private var view: Object?
-    @State private var minutes = 180.0
+    let scope: ReminderScope
+    @State private var view: ReminderContext?
+    @State private var minutes = ""
     @State private var enabled = false
     @State private var busy = false
     @State private var message = ""
-    var scope: [String:String] {
-        if let team = store.teams.first(where:{ $0.text("leaderDMRoomID") == roomID }) {
-            return ["team":team.text("name")]
-        }
-        return ["manager":store.managers.first(where:{ $0.text("roomID") == roomID })?["name"]?.string ?? "default"]
+
+    var changes: Object? {
+        guard let value = Double(minutes) else { return nil }
+        return view?.changes(enabled:enabled,minutes:value)
     }
     var body: some View {
-        VStack(alignment:.leading) {
+        VStack(alignment:.leading,spacing:7) {
             if view != nil {
-                Toggle("主动提醒",isOn:$enabled)
+                Toggle("主动提醒",isOn:$enabled).toggleStyle(.switch).controlSize(.small)
                 HStack {
-                    TextField("分钟",value:$minutes,format:.number).frame(width:78)
+                    TextField("分钟",text:$minutes).frame(width:78).disabled(!enabled)
                     Text("分钟")
-                    Button("保存") { Task { await update(write:true) } }
-                        .disabled(busy || !(0.5...525600).contains(minutes))
+                    Button("保存") { if let changes { Task { await update(changes) } } }
+                        .disabled(changes == nil)
                 }
+                if changes == nil { Text("请输入 0.5 至 525600 分钟").font(.caption).foregroundStyle(.orange) }
             }
+            if busy { ProgressView(view == nil ? "读取提醒设置…" : "保存中…").controlSize(.small) }
             if !message.isEmpty { Text(message).font(.caption) }
-            Button("重新读取提醒设置") { Task { await update(write:false) } }.disabled(busy)
-        }.task { await update(write:false) }
+            Button("重新读取提醒设置") { Task { await update() } }
+        }.disabled(busy).task { await update() }
     }
-    func update(write: Bool) async {
-        guard let s = store.session,!busy else { return }
-        busy = true
+
+    func update(_ changes:Object? = nil) async {
+        guard let s = store.session,!busy,store.reminderScope(roomID) == scope else { return }
+        busy = true; message = ""
+        if changes == nil { view = nil }
         defer { busy = false }
         do {
-            var body: Object?
-            if write,let view {
-                body = ["owner":.string(view.text("owner")),"revision":.string(view.text("revision")),
-                        "enabled":.bool(enabled),"everySeconds":.number((minutes * 60).rounded())]
-            }
-            let info = try await store.api.controllerJSON(s,["assistant","context"],query:scope,method:write ? "PUT" : "GET",body:body)
-            guard info.text("roomId") == roomID,let context = info["context"]?.object else {
-                view = nil; message = "当前会话暂不支持提醒设置"; return
-            }
-            view = info
-            minutes = Double(context["everySeconds"]?.bytes ?? 0) / 60
-            enabled = context["enabled"] == .bool(true)
-            message = write ? "已保存" : ""
-        } catch APIError.http(409,_) { message = "设置已在其他端更新，请重新读取。" }
-        catch { message = error.localizedDescription }
+            let current = try await store.api.reminders(s,scope:scope,room:roomID,changes:changes)
+            guard !Task.isCancelled,store.session?.id == s.id else { return }
+            view = current
+            minutes = current.seconds % 60 == 0 ? String(current.seconds / 60) : String(Double(current.seconds) / 60)
+            enabled = current.enabled
+            message = changes == nil ? "" : "已保存"
+        } catch APIError.http(409,_) {
+            view = nil; message = "其他端已更新提醒或助手已更换，请重新读取后再修改。"
+        } catch APIError.http(403,_) {
+            view = nil; message = "只有该会话的管理员可调整提醒。"
+        } catch APIError.invalidResponse {
+            view = nil; message = "会话或设置已变化，请重新读取。"
+        } catch { if !Task.isCancelled { message = error.localizedDescription } }
     }
 }

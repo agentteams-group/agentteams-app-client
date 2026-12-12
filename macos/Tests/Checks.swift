@@ -133,6 +133,16 @@ import ATCore
             precondition(Set(board.map(\.id)).count == board.count)
             print("PASS · \(projectData.rows.count) workflow entries, \(projectData.unavailable) unavailable, \(graphs.count) main graphs, \(graphs.reduce(0) { $0 + $1.edges.count }) dependency edges, \(graphs.reduce(0) { $0 + $1.unresolved.count }) unresolved")
             let assistants = try await api.list(s, "managers")
+            var verifiedReminders = 0
+            let reminderRooms = assistants.map { ($0.text("roomID"),ReminderScope.manager($0.text("name"))) }
+                + teams.map { ($0.text("leaderDMRoomID"),ReminderScope.team($0.text("name"))) }
+            for (id,scope) in reminderRooms where !id.isEmpty && state.rooms[id] != nil {
+                do {
+                    _ = try await api.reminders(s,scope:scope,room:id)
+                    verifiedReminders += 1
+                } catch APIError.http(403,_) { continue }
+            }
+            print("PASS · \(verifiedReminders) read-only reminder contexts matched room, recipient and interval")
             let workers = try await api.list(s,"workers")
             let agents = Set((assistants + workers).compactMap { $0["matrixUserID"]?.string })
             let feeds = state.rooms.values.map { RoomFeed($0,agents:agents) }
