@@ -53,6 +53,23 @@ struct ChatView: View {
         }
     }
 
+    private var showsReturn: Bool {
+        readPosition == .unavailable || ((highlighted != nil || readPosition.target != nil) && !following && thread == nil)
+    }
+
+    private var latestButton: some View {
+        Button(newMessages ? "↓ 新消息" : "↓ 回到最新") {
+            thread = nil
+            if readPosition == .unavailable {
+                readPosition = .latest
+                roomError = nil
+            }
+            scrollTarget = "bottom"
+            newMessages = false
+        }.buttonStyle(ActionStyle(primary:false))
+            .frame(maxWidth:.infinity,alignment:.trailing).padding(.trailing,12).background(Color.surface)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             SyncFailure(store:store)
@@ -68,19 +85,11 @@ struct ChatView: View {
                 if let thread {
                     Button("返回完整会话") { self.thread = nil; scrollTarget = threadOrigin ?? thread; threadOrigin = nil }.frame(minHeight: 44)
                 }
-                timeline
-                if newMessages || readPosition == .unavailable || ((highlighted != nil || readPosition.target != nil) && !following && thread == nil) {
-                    Button(newMessages ? "↓ 新消息" : "↓ 回到最新") {
-                        thread = nil
-                        if readPosition == .unavailable {
-                            readPosition = .latest
-                            roomError = nil
-                        }
-                        scrollTarget = "bottom"
-                        newMessages = false
-                    }.buttonStyle(ActionStyle(primary:false))
-                        .frame(maxWidth:.infinity,alignment:.trailing).padding(.trailing,12)
+                // Reserve space for an explicit jump. A live update must not resize the lazy list mid-edit.
+                timeline.safeAreaInset(edge:.bottom, spacing:0) {
+                    if newMessages && !showsReturn { latestButton }
                 }
+                if showsReturn { latestButton }
                 if !ready && roomError == nil { ProgressView("正在连接房间…").padding() }
             }
         }
@@ -689,6 +698,11 @@ extension ChatRoom {
 
 // Keep geometry out of observable view state while the user scrolls.
 final class HistoryFrames {
+    static func isNearBottom(contentHeight: CGFloat, visibleEnd: CGFloat, bottomInset: CGFloat) -> Bool {
+        // SwiftUI includes the area under the composer and keyboard in visibleRect.
+        contentHeight + bottomInset - visibleEnd <= 28
+    }
+
     struct Anchor: Equatable {
         let id: String
         let screenY, alignment: CGFloat
@@ -769,7 +783,8 @@ private struct ChatScroll: ViewModifier {
 
     @available(iOS 18, macOS 15, *)
     private func isNearBottom(_ geometry: ScrollGeometry) -> Bool {
-        geometry.contentSize.height - geometry.visibleRect.maxY <= 28
+        HistoryFrames.isNearBottom(contentHeight:geometry.contentSize.height, visibleEnd:geometry.visibleRect.maxY,
+                                   bottomInset:geometry.contentInsets.bottom)
     }
 }
 

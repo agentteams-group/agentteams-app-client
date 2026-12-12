@@ -4,6 +4,16 @@ import ATCore
 @testable import ATUI
 
 struct HistoryAnchorTests {
+    @Test func keyboardAndComposerDoNotCountAsVisibleMessages() {
+        // iPhone 17 Pro, with a focused composer and 242 pt of the history below the reader.
+        #expect(!HistoryFrames.isNearBottom(contentHeight:1794, visibleEnd:1943, bottomInset:391.33))
+        #expect(HistoryFrames.isNearBottom(contentHeight:1794, visibleEnd:2178, bottomInset:391.33))
+        #expect(!HistoryFrames.isNearBottom(contentHeight:1794, visibleEnd:1840, bottomInset:90))
+        #expect(HistoryFrames.isNearBottom(contentHeight:1794, visibleEnd:1856, bottomInset:90))
+        #expect(HistoryFrames.isNearBottom(contentHeight:300, visibleEnd:800, bottomInset:90))
+        #expect(!HistoryFrames.isNearBottom(contentHeight:900, visibleEnd:871, bottomInset:0))
+    }
+
     @Test func keepsBubbleOffsetAndAvoidsOffscreenSearchMatch() {
         let frames = HistoryFrames()
         frames.record("a",frame:CGRect(x:0,y:80,width:300,height:44),viewport:600,screenY:80)

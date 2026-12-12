@@ -99,6 +99,30 @@ func localMatrixEditsAndReceipts() async throws {
         try await waitFor { $0.timeline.last?.id == reply && $0.timeline.last?.replyID == root }
         try await api.markRead(session, room: room, event: reply)
         try await waitFor { $0.fullyRead == reply }
+
+        // Replace the first bubble while its reply remains below it. The read marker must track the edit.
+        let partial = "收到补充。正在核对"
+        var live = ChatMessage.editContent(event:root,text:partial)
+        live["m.new_content"] = .object(["msgtype":.string("m.text"),"body":.string(partial),"org.agentteams.streaming":.bool(true)])
+        let progress = try await api.send(session,room:room,body:"* fallback",transactionID:UUID().uuidString,extra:live)
+        try await waitFor { $0.latestEventID == progress }
+        #expect(state.rooms[room]?.timeline.first?.streaming == true)
+        #expect(state.rooms[room]?.timeline.first?.body == partial)
+        #expect(state.rooms[room]?.fullyRead == reply)
+        let final = try await api.send(session,room:room,body:"* fallback",transactionID:UUID().uuidString,
+                                       extra:ChatMessage.editContent(event:root,text:"已完成核对"))
+        try await waitFor { $0.latestEventID == final }
+        let updated = try #require(state.rooms[room])
+        #expect(updated.timeline.map(\.id) == [root,reply])
+        #expect(updated.timeline.map(\.body) == ["已完成核对","引用修订"])
+        #expect(updated.timeline.last?.replyID == root)
+        #expect(updated.timeline.first?.streaming == false)
+        #expect(updated.receiptEventID == final)
+        try await api.markRead(session,room:room,event:final)
+        try await waitFor { $0.fullyRead == final }
+        try await api.redact(session,room:room,event:final,transactionID:UUID().uuidString)
+        try await waitFor { $0.timeline.first?.latestID == progress }
+        #expect(state.rooms[room]?.timeline.first?.body == partial)
         try await api.redact(session, room: room, event: root, transactionID: UUID().uuidString)
         try await waitFor { $0.timeline.map(\.id) == [reply] }
         try await api.redact(session, room: room, event: reply, transactionID: UUID().uuidString)
