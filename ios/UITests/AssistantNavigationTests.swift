@@ -180,6 +180,55 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testBoardViewRestoration() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_BOARD_TEAM"] != nil && env["AT_IOS_BOARD_SEARCH"] != nil,
+                          "Requires a team with standalone tasks and an existing task in another team.")
+        let team = try XCTUnwrap(env["AT_IOS_BOARD_TEAM"])
+        let query = try XCTUnwrap(env["AT_IOS_BOARD_SEARCH"])
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.buttons["工作台"].waitForExistence(timeout:10))
+        app.buttons["工作台"].tap()
+        let search = app.textFields["board.search"]
+        let view = app.buttons["board.view"]
+        let project = app.buttons["board.project"]
+        let order = app.buttons["board.order"]
+        XCTAssertTrue(search.waitForExistence(timeout:10))
+        search.tap()
+        search.typeText(query)
+        let result = app.buttons.matching(NSPredicate(format:"label CONTAINS %@",query)).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout:8))
+        view.tap()
+        app.buttons["按项目"].tap()
+        XCTAssertTrue(project.waitForExistence(timeout:5))
+        XCTAssertNotEqual(search.value as? String,query)
+        order.tap()
+        app.buttons["按名称"].tap()
+        XCTAssertTrue(order.wait(for:\.label,toEqual:"按名称",timeout:5))
+        capture("projects")
+        project.tap()
+        let name = "独立任务 · " + team
+        app.buttons[name].firstMatch.tap()
+        XCTAssertTrue(project.wait(for:\.label,toEqual:name,timeout:5))
+        XCTAssertFalse(result.exists)
+        capture("projectTeam")
+        view.tap()
+        app.buttons["按状态"].tap()
+        XCTAssertTrue(result.waitForExistence(timeout:5))
+        XCTAssertEqual(search.value as? String,query)
+        view.tap()
+        app.buttons["按项目"].tap()
+        XCTAssertTrue(project.wait(for:\.label,toEqual:name,timeout:5))
+        app.buttons["助手"].tap()
+        app.buttons["工作台"].tap()
+        XCTAssertTrue(project.wait(for:\.label,toEqual:name,timeout:5))
+        XCTAssertEqual(order.label,"按名称")
+        capture("projectBack")
+    }
+
+    @MainActor
     func testPinchTaskGraph() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_GRAPH_TASK"] != nil,

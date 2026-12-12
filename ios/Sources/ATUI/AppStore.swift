@@ -77,9 +77,9 @@ public final class AppStore {
     var workspace = 0
     var fileFolders: [String:[String]] = [:]
     var fileTeam = ""
-    var boardSearch = ""
-    var project = ""
-    var byProject = false
+    var board = TaskBoardFilter()
+    private(set) var projects: [Project] = []
+    private(set) var boardError: String?
     var reversed = false
     var drafts: [String: Draft] = [:]
     private var expiredSession: (userID: String, matrix: ServerAddress, controller: ServerAddress)?
@@ -262,7 +262,7 @@ public final class AppStore {
 
     private func reset() {
         refreshing = nil; refreshed = false; loading = false
-        fileFolders = [:]; fileTeam = ""; boardSearch = ""; project = ""; byProject = false; reversed = false
+        fileFolders = [:]; fileTeam = ""; board = TaskBoardFilter(); projects = []; boardError = nil; reversed = false
         avatarImages.removeAllObjects()
         thumbnails.removeAllObjects()
         session = nil
@@ -413,6 +413,11 @@ public final class AppStore {
             guard session?.id == s.id, !Task.isCancelled else { return }
             workers = value.workers ?? []
         } catch { failures.append("助手：\(error.localizedDescription)") }
+        var boardFailure: String?
+        func boardMessage(_ error: Error) -> String {
+            if case APIError.http(403,_) = error { return "没有查看任务的权限" }
+            return "任务加载失败，请刷新重试"
+        }
         do {
             let index = try await api.tasks(s)
             guard session?.id == s.id, !Task.isCancelled else { return }
@@ -420,8 +425,18 @@ public final class AppStore {
             taskIndexComplete = index.complete == true
             taskProgress = TaskProgress.index(taskIndex,complete:taskIndexComplete)
             tasks = TaskRecord.merge(taskIndex, workflow: tasks.filter { !$0.projectID.isEmpty })
-            if index.complete == false { failures.append("部分项目的任务尚未加载") }
-        } catch { failures.append("任务列表：\(error.localizedDescription)") }
+            if index.complete == false {
+                boardFailure = "部分项目的任务尚未加载"
+                failures.append("部分项目的任务尚未加载")
+            }
+        } catch {
+            guard session?.id == s.id, !Task.isCancelled else { return }
+            boardFailure = boardMessage(error)
+            if case APIError.http(403,_) = error {
+                taskIndex = []; taskProgress = [:]; taskIndexComplete = false; tasks = []
+            }
+            failures.append("任务列表：\(error.localizedDescription)")
+        }
         do {
             let projects = try await api.projects(s).projects ?? []
             var nextTasks: [BoardTask] = []
@@ -430,7 +445,13 @@ public final class AppStore {
                 do {
                     let workflow = try await api.workflow(s, project: project)
                     nextTasks += workflow.boardTasks
-                } catch { failures.append("任务 \(project.title)：\(error.localizedDescription)") }
+                } catch {
+                    boardFailure = boardMessage(error)
+                    if TaskBoardFilter.mayUseCachedWorkflow(after:error) {
+                        nextTasks += tasks.filter { $0.projectID == project.project_id && $0.teamID == project.team_id }
+                    }
+                    failures.append("任务 \(project.title)：\(error.localizedDescription)")
+                }
                 do {
                     let response = try await api.attention(s, project: project)
                     nextAttention += (response.items ?? []).filter { !$0.resolved }.map { WorkItem(project: project, item: $0) }
@@ -438,10 +459,19 @@ public final class AppStore {
                 guard session?.id == s.id, !Task.isCancelled else { return }
             }
             guard session?.id == s.id, !Task.isCancelled else { return }
+            self.projects = projects
             tasks = TaskRecord.merge(taskIndex, workflow: nextTasks)
             attention = nextAttention
-        } catch { failures.append("任务看板：\(error.localizedDescription)") }
+        } catch {
+            guard session?.id == s.id, !Task.isCancelled else { return }
+            boardFailure = boardMessage(error)
+            if case APIError.http(403,_) = error {
+                projects = []; attention = []; tasks = TaskRecord.merge(taskIndex,workflow:[])
+            }
+            failures.append("任务看板：\(error.localizedDescription)")
+        }
         guard session?.id == s.id, !Task.isCancelled else { return }
+        boardError = boardFailure
         do {
             let rooms = try await api.archived(s)
             guard session?.id == s.id, !Task.isCancelled else { return }

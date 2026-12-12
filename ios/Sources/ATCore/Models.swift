@@ -103,6 +103,7 @@ public struct Project: Decodable, Identifiable, Sendable {
     public let title: String
     public let status: String
     public let team_id: String?
+    package let updated_at: JSONValue?
     public var id: String { "\(team_id ?? "")/\(project_id)" }
 }
 

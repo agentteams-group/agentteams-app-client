@@ -56,8 +56,18 @@ func localTaskProgress() async throws {
         try #require(index.complete == true)
         let records = try #require(index.tasks)
         let summaries = TaskProgress.index(records,complete:true)
+        let projects = try await api.projects(session).projects ?? []
+        let rows = TaskRecord.merge(records,workflow:[])
+        var filter = TaskBoardFilter()
+        filter.byProject = true
+        let board = TaskBoardListing(filter:filter,tasks:rows,records:records,projects:projects,rooms:[:],archived:[])
+        #expect(board.groups.flatMap(\.rows).count == rows.count)
+        for group in board.groups {
+            #expect(group.rows.allSatisfy { ($0.teamID ?? "") + "/" + $0.projectID == group.id })
+        }
+        print("Controller projects: \(projects.count), board groups including standalone tasks: \(board.groups.count)")
         var checked = 0
-        for task in TaskRecord.merge(records,workflow:[]) {
+        for task in rows {
             guard let parent = records.first(where: {
                 $0.task_id == task.taskID && $0.team_id == task.teamID && ($0.project_id ?? "") == task.projectID
             }), parent.task_kind == "main" else { continue }

@@ -11,6 +11,7 @@ public struct TaskRecord: Decodable, Sendable {
     public let title, status, assigned_to: String?
     public let team_id, project_id, room_id, source_room_id: String?
     public let depends_on: [String]?
+    package let created_at: JSONValue?
 
     public static func merge(_ index: [Self], workflow: [BoardTask]) -> [BoardTask] {
         var result = workflow

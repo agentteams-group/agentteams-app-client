@@ -31,6 +31,29 @@ struct SessionTests {
         return (store,vault)
     }
 
+    @Test func failedProjectRefreshUsesOnlyAuthorizedCachedScopeAndResetsOnLogout() async throws {
+        for (deployment,keep) in [("slow",true),("lost",false)] {
+            let url = try ServerAddress(address + "/" + deployment)
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [LoginProtocol.self]
+            let session = AccountSession(matrix:url,controller:url,accessToken:"test",userID:"@alice:s")
+            let store = AppStore(session:session,api:APIClient(transport:URLSession(configuration:config)),vault:MemoryVault())
+            let rows = try JSONDecoder().decode([TaskRecord].self,from:Data(#"""
+            [{"task_id":"same","team_id":"dev","project_id":"p","room_id":"!kept:s"},
+             {"task_id":"same","team_id":"else","project_id":"p","room_id":"!other:s"}]
+            """#.utf8))
+            store.tasks = TaskRecord.merge(rows,workflow:[])
+            store.board.byProject = true
+            store.board.selected = "dev/p"
+            await store.refresh()
+            #expect(store.projects.map(\.id) == ["dev/p"])
+            #expect(store.tasks.compactMap(\.roomID) == (keep ? ["!kept:s"] : []))
+            #expect(store.boardError == (keep ? "任务加载失败，请刷新重试" : "没有查看任务的权限"))
+            await store.logout()
+            #expect(store.board.selected == nil && store.projects.isEmpty && store.boardError == nil)
+        }
+    }
+
     @Test func sameAccountReopensOnlyCurrentAuthorizedDestinations() async throws {
         let (store,vault) = try setup()
         await store.refresh()
@@ -220,6 +243,11 @@ private final class LoginProtocol: URLProtocol, @unchecked Sendable {
         let url = request.url!
         var status = 200, body = "{}"
         switch url.lastPathComponent {
+        case "projects" where url.path.contains("/slow/") || url.path.contains("/lost/"):
+            body = #"{"projects":[{"team_id":"dev","project_id":"p","title":"研发","status":"active"}]}"#
+        case "workflow":
+            #expect(url.query?.contains("team=dev") == true)
+            status = url.path.contains("/lost/") ? 403 : 503
         case "context":
             #expect(url.path == "/base/api/v1/assistant/context")
             let room = url.query == "team=moved" ? "!other:s" : "!private:s"

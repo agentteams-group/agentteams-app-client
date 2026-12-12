@@ -6,28 +6,28 @@ struct TaskBoardView: View {
     let items: [InboxItem]
     @State private var archives = false
     @State private var collapsed = Set<String>()
-    private func scope(_ task: BoardTask) -> String { (task.teamID ?? "") + "/" + task.projectID }
-    private var filtered: [BoardTask] {
-        store.tasks.filter { task in
-            !store.readOnly.contains(task.roomID ?? "") && (!store.byProject || store.project.isEmpty || scope(task) == store.project) &&
-            (store.boardSearch.isEmpty || [task.title,task.taskID,task.projectID,task.projectTitle,task.assignee,task.teamID ?? ""]
-                .contains { $0.localizedCaseInsensitiveContains(store.boardSearch) })
-        }
+    private var emptyMessage: String {
+        if let error = store.boardError { return error }
+        if store.loading && store.tasks.isEmpty { return "加载中…" }
+        if !store.board.search.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { return "暂无匹配任务" }
+        if store.board.byProject && store.board.selected != nil { return "该项目暂无任务" }
+        return "暂无任务"
     }
 
     var body: some View {
+        let listing = TaskBoardListing(filter:store.board,tasks:store.tasks,records:store.taskIndex,
+                                       projects:store.projects,rooms:store.matrix.rooms,archived:store.readOnly)
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
-                TextField("搜索任务、Run ID、项目、负责人", text: $store.boardSearch).textFieldStyle(.plain)
+                TextField("搜索任务、Run ID、项目、负责人", text: $store.board.search).textFieldStyle(.plain)
+                    .accessibilityIdentifier("board.search")
                 Menu {
-                    Button("按状态") { store.byProject = false }
-                    Button("全部项目") { store.byProject = true; store.project = "" }
-                    ForEach(Set(store.tasks.map(scope)).sorted(), id: \.self) { key in
-                        Button(key) { store.byProject = true; store.project = key }
-                    }
+                    Button("按状态") { store.board.byProject = false }
+                    Button("按项目") { store.board.byProject = true }
                     Button("反转顺序") { store.reversed.toggle() }
-                } label: { Label(store.byProject ? "项目" : "状态", systemImage: "line.3.horizontal.decrease").frame(minHeight: 44) }
+                } label: { Label(store.board.byProject ? "项目" : "状态", systemImage: "line.3.horizontal.decrease").frame(minHeight: 44) }
+                    .accessibilityIdentifier("board.view")
                 Button { archives = true } label: {
                     Image(systemName: "archivebox").frame(width: 44,height: 44)
                 }.accessibilityLabel("已归档任务房间")
@@ -35,54 +35,77 @@ struct TaskBoardView: View {
                     Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
                 }.accessibilityLabel("刷新任务").disabled(store.loading)
             }.padding(.leading, 14)
+            if store.board.byProject {
+                HStack {
+                    Menu {
+                        Button("全部项目") { store.board.selected = nil }
+                        ForEach(listing.projects) { project in
+                            Button(project.title) { store.board.selected = project.id }
+                        }
+                    } label: {
+                        let selection = listing.projects.first { $0.id == store.board.selected }
+                        Label(selection?.title ?? (store.board.selected == nil ? "全部项目" : "项目已不可用"),
+                              systemImage:"folder").lineLimit(1).frame(minHeight:44)
+                    }.accessibilityIdentifier("board.project")
+                    Spacer()
+                    Menu {
+                        ForEach(TaskBoardFilter.Order.allCases,id:\.self) { order in
+                            Button(order.rawValue) { store.board.order = order }
+                        }
+                    } label: {
+                        Label(store.board.order.rawValue,systemImage:"arrow.up.arrow.down").frame(minHeight:44)
+                    }.accessibilityIdentifier("board.order")
+                }.padding(.horizontal,14)
+            }
             Divider()
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     InboxPanel(store:store,items:items)
-                    let rows = filtered
-                    let groups = store.byProject ? Set(rows.map(scope)).sorted() : TaskStage.allCases.map(\.rawValue)
-                    if rows.isEmpty { Text(store.loading ? "加载中…" : "暂无匹配任务").foregroundStyle(Color.muted).padding() }
-                    ForEach(groups, id: \.self) { key in
-                        let items = rows.filter { (store.byProject ? scope($0) : $0.stage.rawValue) == key }
-                        if !items.isEmpty {
-                            let hidden = collapsed.contains(key)
+                    if listing.groups.isEmpty { Text(emptyMessage).foregroundStyle(Color.muted).padding() }
+                    ForEach(listing.groups) { group in
+                        let key = group.id
+                        let items = group.rows
+                        let singleProject = store.board.byProject && store.board.selected != nil
+                        let hidden = !singleProject && collapsed.contains(key)
+                        if !singleProject {
                             Button {
                                 if hidden { collapsed.remove(key) } else { collapsed.insert(key) }
                             } label: {
                                 HStack {
                                     Image(systemName:hidden ? "chevron.right" : "chevron.down").font(.meta)
-                                    Text("\(key)   \(items.count)").font(.bar)
+                                    Text("\(group.title)   \(items.count)").font(.bar)
                                     Spacer()
                                 }.frame(minHeight:44).contentShape(Rectangle())
                             }.buttonStyle(.plain).accessibilityValue(hidden ? "已折叠" : "已展开")
-                            ForEach(hidden ? [] : store.reversed ? Array(items.reversed()) : items) { task in
-                                Button { store.path.append(.task(task.id)) } label: {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        HStack(alignment: .top) {
-                                            Text(task.title).font(.copy.weight(.medium)).lineLimit(2).multilineTextAlignment(.leading)
-                                            Spacer()
-                                            Status(value: task.status)
-                                        }
-                                        if let progress = store.taskProgress[task.id] {
-                                            HStack {
-                                                Text("\(progress.completed) / \(progress.total) 个节点完成")
-                                                if let step = progress.step(parent:task.status) { Text(step).lineLimit(1) }
-                                            }.font(.meta).foregroundStyle(Color.muted)
-                                        }
+                        }
+                        ForEach(hidden ? [] : store.reversed ? Array(items.reversed()) : items) { task in
+                            Button { store.path.append(.task(task.id)) } label: {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack(alignment: .top) {
+                                        Text(task.title).font(.copy.weight(.medium)).lineLimit(2).multilineTextAlignment(.leading)
+                                        Spacer()
+                                        Status(value: task.status)
+                                    }
+                                    if let progress = store.taskProgress[task.id] {
                                         HStack {
-                                            if !task.projectTitle.isEmpty { Text(task.projectTitle) }
-                                            Spacer()
-                                            Text(task.assignee.components(separatedBy: ":").first ?? task.assignee)
-                                        }.font(.meta).foregroundStyle(Color.muted).lineLimit(1)
-                                    }.panel()
-                                }.buttonStyle(.plain)
-                            }
+                                            Text("\(progress.completed) / \(progress.total) 个节点完成")
+                                            if let step = progress.step(parent:task.status) { Text(step).lineLimit(1) }
+                                        }.font(.meta).foregroundStyle(Color.muted)
+                                    }
+                                    HStack {
+                                        if !task.projectTitle.isEmpty { Text(task.projectTitle) }
+                                        Spacer()
+                                        Text(task.assignee.components(separatedBy: ":").first ?? task.assignee)
+                                    }.font(.meta).foregroundStyle(Color.muted).lineLimit(1)
+                                }.panel()
+                            }.buttonStyle(.plain)
                         }
                     }
                 }.padding(.horizontal, 14).padding(.bottom, 16)
             }.refreshable { await store.refresh() }.background(Color.canvas)
-        }.onChange(of:store.boardSearch) { _, _ in collapsed.removeAll() }
-        .onChange(of:store.byProject) { _, _ in collapsed.removeAll() }
+        }.onChange(of:store.board.search) { _, _ in collapsed.removeAll() }
+        .onChange(of:store.board.byProject) { _, _ in collapsed.removeAll() }
+        .onChange(of:store.board.selected) { _, _ in collapsed.removeAll() }
         .sheet(isPresented: $archives) { ArchiveList(store: store) }
     }
 }
@@ -119,11 +142,11 @@ struct TaskDetailView: View {
     @State private var tracing = false
     @State private var loading = true
     private var revision: [String] {
-        let records = store.taskIndex.filter { $0.team_id == task.teamID && $0.main_task_id == task.taskID }
+        let records = store.taskIndex.filter { task.belongsToSameProject(as:$0) && $0.main_task_id == task.taskID }
         return [String(refresh),task.status] + records.map { $0.task_id + "/" + ($0.status ?? "") }.sorted()
     }
     private var nodes: [TaskNode] { snapshot?.nodes ?? [] }
-    private var record: TaskRecord? { store.taskIndex.first { $0.team_id == task.teamID && $0.task_id == task.taskID } }
+    private var record: TaskRecord? { store.taskIndex.first { task.belongsToSameProject(as:$0) && $0.task_id == task.taskID } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -167,10 +190,11 @@ struct TaskDetailView: View {
             }
             Text(task.taskID).font(.meta.monospaced()).textSelection(.enabled)
             LabeledContent("负责人", value: snapshot?.assignedTo ?? task.assignee)
-            if !task.projectTitle.isEmpty { LabeledContent("所属项目", value: task.projectTitle) }
+            if !task.projectID.isEmpty { LabeledContent("所属项目", value: task.projectTitle) }
+            else if let team = task.teamID, !team.isEmpty { LabeledContent("所属团队",value:team) }
             if let dependencies = record?.depends_on, !dependencies.isEmpty {
                 let names = dependencies.map { id in
-                    store.taskIndex.first { $0.task_id == id && $0.team_id == task.teamID }?.title ?? id
+                    store.taskIndex.first { $0.task_id == id && task.belongsToSameProject(as:$0) }?.title ?? id
                 }
                 LabeledContent("前置依赖",value:names.joined(separator:"、"))
             }
@@ -192,6 +216,7 @@ struct TaskDetailView: View {
             if !files.isEmpty { Text("交付文件").font(.bar); fileRows(files) }
             TaskActions(store: store, task: task, main: record?.task_kind == "main")
             if let id = task.roomID, !store.readOnly.contains(id) { Button("进入协作房间") { store.openRoom(id, name: task.title) }.buttonStyle(ActionStyle()) }
+            if task.roomID == nil { Text("此任务尚未关联协作房间。").font(.meta).foregroundStyle(Color.muted) }
             if let source = record?.source_room_id ?? meta["source_room_id"]?.string, !source.isEmpty {
                 let id = source.hasPrefix("room:") ? String(source.dropFirst(5)) : source
                 Button(snapshot?.originEventId == nil ? "进入来源会话" : "定位来源消息") {

@@ -164,3 +164,9 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 
 - AgentTeams e5b4cc001 的 agentteams-controller/internal/server/attention_read.go 第 15–72、145–161、190–198 行确认 GET /api/v1/projects/{id}/attention 默认仅返回未解决项，room_id 和 event_id 可选。Dashboard 89eda67 的 src/lib/agentteams-projects-api.ts 第 541–558 行和 src/components/dashboard/sections/project-attention-panel.tsx 第 42–72 行区分已超时和已处理。ATCore.AttentionItem 仅读取可选的包内 expires_at，复用 TaskEvent.date 解析。未更改公开调用、请求或回执。
 - 同版 Controller 的 assistant_delivery.go 第 94 行以路由名作为 title。Dashboard 的 src/lib/assistant-reminders.ts 取第一段正文并去掉 Markdown 链接地址。ATUI 按已加入会话、权限和收件人筛选，原房间和原事件定位。没有 room_id 或无权查看的任务不计入可跳转列表。聚合入口不会提交决定，跳转后回到末尾才沿用现有已读逻辑。
+
+## F33 至 F35 看板项目和任务时间
+
+- AgentTeams e5b4cc001 的 agentteams-controller/internal/server/project_handler.go 第 752–789、905–919、1224–1264 行说明 GET /api/v1/projects 可返回可选 updated_at，workflow 使用项目和团队限定，tasks_detail 仍优先。task_tracing.go 第 21–29 行给出 GET /api/v1/tasks 的 created_at。ATCore 只增加 Project.updated_at 与 TaskRecord.created_at 两个可选包内字段，复用 TaskEvent.date，缺失或不识别时仍能解码。公开方法和请求未变。
+- Dashboard 89eda67 的 src/components/dashboard/sections/tasks-section.tsx 第 573–603、675–683、897–924 行使用项目时间排序、房间时间兜底、缺时间置后、标题及子任务筛选。iOS 优先采用项目 updated_at，缺失时按组内任务创建时间或已同步房间末条消息时间，无可用日期按名称排序。无项目编号的独立任务按团队单列。
+- 任务进度、子任务搜索、详情刷新、依赖名称和来源会话使用团队、项目和任务编号匹配本地索引。服务端 task_resource.go 第 103–122 行按 task id 和服务端解析的团队定位，保留现有 GET /api/v1/tasks/{id}?team=...，未追加未核实的项目参数。工作流临时断线、429 或服务端错误仅沿用同项目同团队的已加载记录。权限拒绝或项目移除不复用该工作流缓存。
