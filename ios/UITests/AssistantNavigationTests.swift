@@ -113,6 +113,64 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testMentionPickerDraft() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_MENTION_ROOM"] != nil,
+                          "Requires a read assistant conversation. Only edits the local draft.")
+        let name = try XCTUnwrap(env["AT_IOS_MENTION_ROOM"])
+        let target = try XCTUnwrap(env["AT_IOS_MENTION_LOCALPART"])
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        if let size = env["AT_IOS_AX_SIZE"] {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName",size]
+        }
+        app.launch()
+        let room = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",name + "、")).firstMatch
+        XCTAssertTrue(room.waitForExistence(timeout:15))
+        room.tap()
+        let at = app.buttons["提及成员"]
+        XCTAssertTrue(at.wait(for:\.isEnabled,toEqual:true,timeout:10))
+        at.tap()
+        let choice = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@", "mention.@" + target + ":")).firstMatch
+        XCTAssertTrue(choice.wait(for:\.isHittable,toEqual:true,timeout:6))
+        XCTAssertTrue(choice.label.contains("@" + target + ":"))
+        XCTAssertGreaterThanOrEqual(choice.frame.height + 0.001,44)
+        capture("mentionList")
+        app.buttons["关闭成员选择"].tap()
+        XCTAssertTrue(choice.waitForNonExistence(timeout:3))
+        let field = app.textFields["chat.composer"]
+        field.tap()
+        field.typeText("hi @zzzz")
+        XCTAssertTrue(app.staticTexts["没有匹配的成员"].waitForExistence(timeout:4))
+        field.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:4) + String(target.prefix(4)))
+        XCTAssertTrue(choice.wait(for:\.isHittable,toEqual:true,timeout:5))
+        capture("mentionMatch")
+        choice.tap()
+        XCTAssertTrue(choice.waitForNonExistence(timeout:4))
+        field.typeText("ok")
+        let inserted = "hi @" + target + " ok"
+        XCTAssertEqual(field.value as? String,inserted)
+        capture("mentionSelected")
+        field.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:inserted.count) + "a@b")
+        XCTAssertFalse(app.buttons["关闭成员选择"].exists)
+        field.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:3))
+        XCTAssertFalse(app.buttons["发送"].isEnabled)
+        if #available(iOS 18.0, *) {
+            field.typeText("hi end")
+            for _ in 0..<3 { field.typeKey(.leftArrow,modifierFlags:[]) }
+            field.typeText("@ag")
+            XCTAssertTrue(choice.wait(for:\.isHittable,toEqual:true,timeout:5))
+            choice.tap()
+            field.typeText("ok ")
+            XCTAssertEqual(field.value as? String,inserted + " end")
+            capture("mentionCursor")
+            for _ in 0..<3 { field.typeKey(.rightArrow,modifierFlags:[]) }
+            field.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:inserted.count + 4))
+            XCTAssertFalse(app.buttons["发送"].isEnabled)
+        }
+    }
+
+    @MainActor
     func testResolvedCodexApproval() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_APPROVAL_ROOM"] != nil,

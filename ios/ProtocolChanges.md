@@ -201,3 +201,10 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 - Controller 对查询后端设置 90 秒超时。Dashboard 89eda67 的 src/app/api/agentteams/traces/tasks/[taskId]/route.ts 也采用 90000 ms。包内 APIClient.taskTraces 为该次查询单独使用 90 秒请求、95 秒资源上限，保留拒绝重定向策略，完成后关闭该会话。其他请求仍为 45 秒和 60 秒。observability_config.go 第 327–344 行表明配置记录缺失时返回 configure observability using the Controller API，由 writeTaskTraces 映射到 503。
 - task_meta_commit.go 第 292–315 行按任务和团队读取元信息。新增包内 taskMetadata 和 nodeHistory，校验返回的任务、团队、项目和节点 main_task_id，兼容旧版缺省字段。节点 ID 去重后最多并发 4 个请求。Dashboard 的 task-event-timeline.tsx 并发读取节点，404 不计为网络错误。iOS 在事件页提示未读到记录的节点数，不据此推断未授权或文件不存在，只重新查询尚无结果的节点。
 - Dashboard 的 src/lib/task-tracing.ts 与 tracing-types.ts 对同一 Trace 内的 observation 去重，仅 GENERATION 计入模型用量，usageDetails 分字段优先于 usage，total 优先于输入输出合计。iOS 保留真实 0 与部分上报的区别，工具调用不累加 Token。Controller 标记的 HTTP 失败、嵌套元数据、内容截断均在详情中区分。以上改动不增加公开模型，不更改服务器，ATCore 仅用 Foundation。
+
+## F09、F12、F23、F24 提及、引用和定向补充
+
+- 对照 Dashboard 89eda67 的 src/components/dashboard/sections/chat 下 ChatRoom.tsx 383–405、545–575，chat-composer.tsx 152–166、192–203、349–363，room-replies.ts 4–7，hooks/useOutboundMessages.ts 160–193。仅展示已加入房间的其他成员，按完整 Matrix ID 区分同名账号。普通回复保留 m.in_reply_to，并将仍在房间的非本人原作者加入 m.mentions.user_ids。显式提及或回复存在时不额外指定团队 Leader。附件和排队使用同一正文和结构化收件人。
+- AgentTeams ea92bf80d 的 plugins/agentteams-matrix/core/mentions.py 32–50、plugins/teamharness/mcp/room/mention.py 27–30、249 以及 Codex Harness d8e658f 的 src/agentteams_codex/managed_matrix.py 395、bridge.py 1350 均涉及完整 Matrix 身份。iOS 直连 Matrix，正文采用 @短名，冲突时用全 ID，通知使用完整 ID，不生成 Dashboard 的 matrix.to 富文本链接。编辑的 m.new_content 保留当前收件人，外层只列新增账号。请求前检查两层成员资格。
+- Dashboard src/lib/group-execution.ts 57–65、75–96 及 src/app/api/matrix/rooms/[roomId]/send/route.ts 84、125。只有全部选中对象各自具备运行中的 group_steer 权限，且附件匹配媒体能力时才提交多目标 com.agentteams.group_control。targets 逐项携带 agent_id 和 run_id。停止始终仅指定一个目标。混合能力下走普通消息。多目标请求通过拦截 URLRequest 验证，未向真实执行发送控制指令。
+- ATCore 仅增加包内 ChatRoom.wasRedacted，用已收到的撤回和空消息内容区分撤回与未加载。未变更公开模型、接口路径、服务端或其他平台依赖。

@@ -45,6 +45,64 @@ struct QueueTests {
         """.utf8))
     }
 
+    @Test func multipleMentionsTravelWithTheExactGroupTargetsAndMembershipIsRechecked() async throws {
+        let store = try setup()
+        store.workers = [try JSONDecoder().decode(Assistant.self,from:Data(#"{"name":"b","matrixUserID":"@b:s"}"#.utf8))]
+        store.matrix.rooms[room]?.members["@b:s"] = "B"
+        let event = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"""
+        {"type":"m.room.message","event_id":"$b","origin_server_ts":2,"sender":"@b:s",
+         "content":{"com.agentteams.execution":{"run_id":"second","message_run_id":"msg-b",
+         "controllers":["@u:s"],"capabilities":["group_steer","group_stop"],"status":"running"}}}
+        """#.utf8))
+        store.matrix.rooms[room]?.ingest([event])
+        let runs = store.active(room)
+        try #require(runs.count == 2)
+        let chat = try #require(store.matrix.rooms[room])
+        var draft = Draft()
+        for member in chat.mentionCandidates(excluding:"@u:s",query:"") { draft.insertMention(member) }
+        #expect(store.sendRoute(draft,room:room,selected:nil) == .supplement(runs[0],others:[runs[1]]))
+        draft.attachment = Attachment(name:"demo.png",mime:"image/png",data:Data())
+        #expect(store.sendRoute(draft,room:room,selected:nil) == .message)
+        draft.attachment = nil
+        draft.mention = "@idle:s"
+        #expect(store.sendRoute(draft,room:room,selected:nil) == .message)
+        draft.mention = nil
+        var text = draft.text + "继续"
+        var extra = [String:JSONValue]()
+        draft.address(&text,extra:&extra,room:chat,user:"@u:s",leader:nil)
+        var calls = 0
+        QueueProtocol.handle = { request in
+            calls += 1
+            #expect(request.url?.path.hasSuffix("/send/com.agentteams.group_control/agentteams_group_tx") == true)
+            var data = request.httpBody ?? Data()
+            if let stream = request.httpBodyStream {
+                stream.open()
+                defer { stream.close() }
+                var buffer = [UInt8](repeating:0,count:4096)
+                let length = stream.read(&buffer,maxLength:buffer.count)
+                if length > 0 { data = Data(buffer.prefix(length)) }
+            }
+            let body = try? JSONDecoder().decode([String:JSONValue].self,from:data)
+            #expect(body?["m.mentions"]?.object?["user_ids"]?.strings == ["@a:s","@b:s"])
+            #expect(body?["body"] == .string("@a @b 继续"))
+            #expect(body?["targets"] == .array([
+                .object(["agent_id":.string("@a:s"),"run_id":.string("first")]),
+                .object(["agent_id":.string("@b:s"),"run_id":.string("second")])]))
+            return 200
+        }
+        defer { QueueProtocol.handle = nil }
+        let sent = await store.control(runs[0],room:room,stop:false,text:text,transaction:"tx",extra:extra,others:[runs[1]])
+        #expect(sent)
+        let stopped = await store.control(runs[0],room:room,stop:true,text:"",transaction:"stop",others:[runs[1]])
+        #expect(!stopped)
+        store.matrix.rooms[room]?.members["@b:s"] = nil
+        let retry = await store.send(room:room,text:text,target:nil,transactionID:"retry",extra:extra)
+        #expect(!retry && calls == 1)
+        let edit: [String:JSONValue] = ["m.mentions":.object(["user_ids":.array([])]),"m.new_content":.object(extra)]
+        let staleEdit = await store.send(room:room,text:"* 修改",target:nil,transactionID:"edit",extra:edit)
+        #expect(!staleEdit && calls == 1)
+    }
+
     @Test func confirmedSendSurvivesTimelineResetBeforeHTTPReturns() async throws {
         let store = try setup()
         let event = try echo("tx")

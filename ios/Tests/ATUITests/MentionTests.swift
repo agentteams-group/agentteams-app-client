@@ -1,0 +1,150 @@
+import Foundation
+import Testing
+@testable import ATCore
+@testable import ATUI
+
+struct MentionTests {
+    private var room: ChatRoom {
+        var room = ChatRoom(id:"!r:s")
+        room.members = ["@me:s":"Me","@lee:a":"Lee","@lee:b":"Lee","@bot:s":"Agent","broken":"Not a user"]
+        room.ingest([MatrixEvent(event_id:"$q",sender:"@bot:s",type:"m.room.message",origin_server_ts:1,
+                                 state_key:nil,redacts:nil,content:["body":.string("请确认")])])
+        return room
+    }
+
+    @Test func onlyJoinedMembersCanBePickedAndSameNamesRemainDistinct() throws {
+        var chat = room
+        let members = chat.mentionCandidates(excluding:"@me:s",query:"lee")
+        #expect(members.map(\.id) == ["@lee:a","@lee:b"])
+        #expect(members.map(\.token) == ["@lee:a","@lee:b"])
+        #expect(chat.mentionCandidates(excluding:"@me:s",query:"").count == 3)
+        #expect(chat.mentionCandidates(excluding:"@me:s",query:"age").first?.id == "@bot:s")
+        chat.members["@lee:b"] = nil
+        #expect(chat.mentionCandidates(excluding:"@me:s",query:"lee:b").isEmpty)
+    }
+
+    @Test func typingSelectingAndDeletingMentionPreservesOtherText() throws {
+        let candidates = room.mentionCandidates(excluding:"@me:s",query:"Lee")
+        var draft = Draft(text:"user@lee")
+        #expect(draft.mentionQuery() == nil)
+        draft.text = "hi\n@le"
+        #expect(draft.mentionQuery() == "le")
+        draft.insertMention(try #require(candidates.last))
+        #expect(draft.text == "hi\n@lee:b ")
+        draft.insertMention(try #require(candidates.first))
+        #expect(draft.text == "hi\n@lee:b @lee:a ")
+        #expect(draft.targets == ["@lee:b","@lee:a"])
+        draft.text = "@lee:bad @lee:a，收到"
+        #expect(draft.targets == ["@lee:a"])
+        draft.text = ""
+        draft.text = "@lee:a pasted"
+        #expect(draft.targets.isEmpty)
+    }
+
+    @Test func insertingAtCursorPreservesUnicodeAndFollowingWords() throws {
+        let member = try #require(room.mentionCandidates(excluding:"@me:s",query:"bot").first)
+        var draft = Draft(text:"你好👋🏽 @bo结尾")
+        #expect(draft.mentionQuery(at:7) == "bo")
+        let next = draft.insertMention(member,at:7)
+        #expect(draft.text == "你好👋🏽 @bot 结尾")
+        #expect(next == 9)
+        #expect(draft.targets == ["@bot:s"])
+        draft.insertMention(member,at:0)
+        #expect(draft.text == "@bot 你好👋🏽 @bot 结尾")
+        #expect(draft.targets == ["@bot:s"])
+    }
+
+    @Test func replyIncludesAuthorAndExplicitAccountsWithoutRetargetingLeader() throws {
+        var draft = Draft(text:"@le",reply:"$q")
+        draft.insertMention(try #require(room.mentionCandidates(excluding:"@me:s",query:"lee").first))
+        draft.text += "收到"
+        let out = draft.addressed(draft.text,in:room,user:"@me:s",leader:"@leader:s")
+        #expect(out.text == "@bot @lee:a 收到")
+        #expect(out.ids == ["@lee:a","@bot:s"])
+        #expect(draft.addressed(draft.text,in:room,user:"@bot:s",leader:nil).ids == ["@lee:a"])
+        draft.mention = "@bot:s"
+        #expect(draft.addressed(draft.text,in:room,user:"@me:s",leader:nil).ids == out.ids)
+        var removed = room
+        removed.ingest([MatrixEvent(event_id:"$r",sender:"@bot:s",type:"m.room.redaction",origin_server_ts:2,
+                                    state_key:nil,redacts:"$q",content:[:])])
+        draft.mention = nil
+        #expect(draft.addressed(draft.text,in:removed,user:"@me:s",leader:"@leader:s").ids == ["@lee:a"])
+        #expect(removed.quote("$q") == "原消息已撤回")
+        #expect(removed.quote("$not-loaded") == "原消息尚未加载")
+    }
+
+    @Test func editsKeepCurrentMentionsAndNotifyOnlyAddedAccounts() throws {
+        var chat = room
+        let original: [String:JSONValue] = ["body":.string("@bot hi"),"m.mentions":.object(["user_ids":.array([.string("@bot:s")])])]
+        chat.ingest([MatrixEvent(event_id:"$edit",sender:"@me:s",type:"m.room.message",origin_server_ts:3,
+                                 state_key:nil,redacts:nil,content:original)])
+        var draft = Draft(mention:"@old:s")
+        draft.beginEditing(try #require(chat.messages.last),in:chat,user:"@me:s")
+        draft.insertMention(try #require(chat.mentionCandidates(excluding:"@me:s",query:"lee").last))
+        var body = draft.text
+        var extra = [String:JSONValue]()
+        draft.address(&body,extra:&extra,room:chat,user:"@me:s",leader:"@bot:s")
+        #expect(extra["m.new_content"]?.object?["m.mentions"]?.object?["user_ids"]?.strings == ["@bot:s","@lee:b"])
+        #expect(extra["m.mentions"]?.object?["user_ids"]?.strings == ["@lee:b"])
+        #expect(extra["m.relates_to"]?.object?["event_id"] == .string("$edit"))
+        draft.text = "替换"
+        body = draft.text
+        draft.address(&body,extra:&extra,room:chat,user:"@me:s",leader:"@bot:s")
+        #expect(extra["m.new_content"]?.object?["m.mentions"]?.object?["user_ids"]?.strings == [])
+        #expect(body == "* 替换")
+    }
+
+    @Test func recipientsWithoutVisibleTokensRemainVisibleAndEditable() throws {
+        var chat = room
+        let content: [String:JSONValue] = ["body":.string("@bot hi"),
+            "m.mentions":.object(["user_ids":.array([.string("@bot:s"),.string("@lee:b"),.string("@lee:b")])])]
+        chat.ingest([MatrixEvent(event_id:"$hidden",sender:"@me:s",type:"m.room.message",origin_server_ts:5,
+                                 state_key:nil,redacts:nil,content:content)])
+        let message = try #require(chat.messages.last)
+        #expect(message.missingMentions(in:chat) == ["@lee:b"])
+        var draft = Draft()
+        draft.beginEditing(message,in:chat,user:"@me:s")
+        #expect(draft.text == "@lee:b @bot hi")
+        #expect(Set(draft.targets) == ["@lee:b","@bot:s"])
+    }
+}
+
+@Test(.enabled(if:ProcessInfo.processInfo.environment["AT_IOS_MENTIONS"] == "1"))
+func localMentionDirectory() async throws {
+    let env = ProcessInfo.processInfo.environment
+    let address = try ServerAddress("http://127.0.0.1:18080")
+    let api = APIClient()
+    let s = try await api.login(matrix:address,controller:address,username:#require(env["AT_IOS_USER"]),
+                                password:#require(env["AT_IOS_PASSWORD"]))
+    do {
+        let snapshot = try await api.sync(s,since:nil)
+        var rooms = 0, choices = 0, structured = 0, missing = 0
+        for (id,joined) in snapshot.rooms?.join ?? [:] {
+            var chat = ChatRoom(id:id)
+            chat.ingest(joined.timeline?.events ?? [])
+            chat.ingest(try await api.roomState(s,room:id))
+            guard !chat.encrypted else { continue }
+            rooms += 1
+            let members = chat.mentionCandidates(excluding:s.userID,query:"")
+            try #require(Set(members.map(\.id)) == Set(chat.members.keys).subtracting([s.userID]))
+            for member in members {
+                var draft = Draft(text:"@")
+                draft.insertMention(member)
+                var body = draft.text, extra = [String:JSONValue]()
+                draft.address(&body,extra:&extra,room:chat,user:s.userID,leader:nil)
+                try #require(extra["m.mentions"]?.object?["user_ids"]?.strings == [member.id])
+                choices += 1
+            }
+            for message in chat.messages where !message.mentionedUsers.isEmpty {
+                structured += 1
+                if !message.missingMentions(in:chat).isEmpty { missing += 1 }
+            }
+        }
+        print("Mention checks: \(rooms) rooms, \(choices) candidates, \(structured) structured messages, \(missing) without all tokens")
+        try #require(choices > 0)
+    } catch {
+        try? await api.logout(s)
+        throw error
+    }
+    try await api.logout(s)
+}

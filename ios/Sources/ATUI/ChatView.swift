@@ -7,6 +7,12 @@ struct ChatView: View {
     let destination: RoomDestination
     @FocusState private var composerFocused: Bool
     @State private var showQueue = false
+    @State private var showMentions = false
+    @State private var selection: Range<String.Index>?
+    private var cursor: Int? {
+        guard let range = selection, range.isEmpty, range.upperBound <= draft.text.endIndex, let index = range.lowerBound.samePosition(in:draft.text) else { return nil }
+        return draft.text.distance(from:draft.text.startIndex,to:index)
+    }
     @State private var expandedItem: String?
     @State private var ready = false
     @State private var roomError: String?
@@ -26,6 +32,7 @@ struct ChatView: View {
     @State private var readPosition = AppStore.ReadPosition.latest
     @State private var marking: String?
     @State private var visible = false
+    @Environment(\.dynamicTypeSize) private var size
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduced
 
@@ -33,14 +40,10 @@ struct ChatView: View {
     private var runs: [Execution] { store.active(destination.id) }
     private var selectedRun: Execution? {
         let single = destination.team != nil || store.tasks.contains { $0.roomID == destination.id }
-        return room?.controlTarget(runs,mention:draft.mention,reply:draft.reply ?? thread,single:single)
+        guard draft.targets.count <= 1 else { return nil }
+        return room?.controlTarget(runs,mention:draft.targets.first,reply:draft.reply ?? thread,single:single)
     }
-    private var route: SendRoute {
-        guard let run = selectedRun, run.steer, !store.stopping(run,room:destination.id), draft.edit == nil,
-              draft.attachment == nil || run.media,
-              !draft.text.trimmingCharacters(in:.whitespacesAndNewlines).hasPrefix("/") else { return .message }
-        return .supplement(run)
-    }
+    private var route: SendRoute { store.sendRoute(draft,room:destination.id,selected:selectedRun) }
     private var sending: Bool { store.sending(in:destination.id) }
     private var changedTarget: Bool { draft.changedTarget(route, selected:selectedRun) }
     private var key: String { destination.id + "|" + (thread ?? "") }
@@ -127,7 +130,8 @@ struct ChatView: View {
         #endif
         .sheet(isPresented: $context) { roomContext }
         .onAppear { visible = true; acknowledge() }
-        .onDisappear { visible = false }
+        .onDisappear { visible = false; showMentions = false }
+        .onChange(of:key) { showMentions = false; selection = nil }
         .onChange(of:phase) { _, active in if active == .active { acknowledge() } }
         .task { if !ready { await prepare() } }
         .task(id:room?.missingEditRoots) {
@@ -401,7 +405,9 @@ struct ChatView: View {
                 if message.content["msgtype"]?.string == "m.text", message.attachment == nil,
                    message.content["com.agentteams.answer"] == nil, message.content[TeamFile.contentKey] == nil,
                    draft.attachment == nil, draft.references.isEmpty, !draft.busy, !sending {
-                    Button("编辑") { draft.text = message.body; draft.edit = message.id; draft.reply = nil }
+                    Button("编辑") {
+                        if let room { draft.beginEditing(message,in:room,user:message.sender) }
+                    }
                 }
                 Button("撤回", role: .destructive) { retract = message }
             }
@@ -457,30 +463,43 @@ struct ChatView: View {
             }
             if let id = draft.edit ?? draft.reply {
                 HStack {
-                    Text(draft.edit != nil ? "编辑消息" : room?.excerpt(id) ?? "原消息已撤回或尚未加载").lineLimit(1)
+                    Text(draft.edit != nil ? "编辑消息" : room?.quote(id) ?? "原消息尚未加载").lineLimit(1)
                     Spacer()
                     Button("取消") { draft.edit = nil; draft.reply = nil }.frame(minHeight: 44)
                 }
             }
             if let user = draft.mention {
-                Button("@\(room?.members[user] ?? user) ×") { draft.mention = nil }.frame(minHeight: 44)
+                Button((room?.mentionToken(user) ?? user) + " ×") { draft.mention = nil }.frame(minHeight:44)
+            }
+            if let room, let user = store.session?.userID, room.canPostMessage(user:user),
+               showMentions || (composerFocused && draft.mentionQuery(at:cursor) != nil) {
+                MentionChoices(store:store,room:room,user:user,query:draft.mentionQuery(at:cursor) ?? "") { choice in
+                    showMentions = false
+                    if let choice {
+                        let next = draft.insertMention(choice,at:cursor)
+                        if #available(iOS 18, macOS 15, *) {
+                            let index = draft.text.prefix(next).endIndex
+                            selection = index..<index
+                        }
+                        composerFocused = true
+                    } else { composerFocused = false }
+                }
+            }
+            if size.isAccessibilitySize {
+                messageField.padding(.horizontal,10).background(Color.canvas,in:RoundedRectangle(cornerRadius:13))
             }
             HStack(spacing: 0) {
                 if draft.edit == nil {
                     AttachButton(store:store, target:destination.name, draftKey:key,
                                  references:Binding(get:{ draft.references },set:{ draft.references = $0 })).id(key).disabled(draft.busy || sending)
                 }
-                Menu {
-                    ForEach((room?.members.keys.sorted() ?? []).filter { $0 != store.session?.userID }, id: \.self) { user in
-                        Button(room?.members[user] ?? user) { draft.mention = user }
-                    }
-                } label: { Image(systemName: "at").frame(width: 44, height: 44) }.accessibilityLabel("提及成员")
-                TextField("写消息…", text: Binding(get: { draft.text }, set: { if draft.text != $0 { draft.text = $0 } }), axis: .vertical)
-                    .lineLimit(1...6).textFieldStyle(.plain).autocorrectionDisabled()
-                    .focused($composerFocused)
-                    .frame(minHeight:44).contentShape(Rectangle())
-                    .onTapGesture { composerFocused = true }
-                    .accessibilityIdentifier("chat.composer")
+                Button {
+                    showMentions.toggle()
+                } label: {
+                    Image(systemName:"at").frame(width:44,height:44).contentShape(Rectangle())
+                }.accessibilityLabel("提及成员")
+                    .disabled(room?.canPostMessage(user:store.session?.userID ?? "") != true || draft.busy || sending)
+                if size.isAccessibilitySize { Spacer(minLength:0) } else { messageField }
                 #if os(iOS)
                 VoiceButton(draft: Binding(get: { draft.text }, set: { draft.text = $0 }))
                     .id("voice/" + key).disabled(!ready || draft.busy || sending || draft.edit != nil)
@@ -502,6 +521,29 @@ struct ChatView: View {
         }
     }
 
+    private var messageField: some View {
+        let text = Binding(get:{ draft.text },set:{ if draft.text != $0 { draft.text = $0 } })
+        return Group {
+            if #available(iOS 18, macOS 15, *) {
+                TextField("写消息…",text:text,selection:Binding(get:{
+                    guard let range = selection, range.upperBound <= draft.text.endIndex,
+                          range.lowerBound.samePosition(in:draft.text) != nil, range.upperBound.samePosition(in:draft.text) != nil
+                    else { return nil }
+                    return TextSelection(range:range)
+                },set:{ value in
+                    if case .selection(let range) = value?.indices { selection = range } else { selection = nil }
+                }),axis:.vertical)
+            } else {
+                TextField("写消息…",text:text,axis:.vertical)
+            }
+        }
+            .lineLimit(1...(size.isAccessibilitySize ? 3 : 6)).textFieldStyle(.plain).autocorrectionDisabled()
+            .focused($composerFocused)
+            .frame(minHeight:44).contentShape(Rectangle())
+            .onTapGesture { composerFocused = true }
+            .accessibilityIdentifier("chat.composer")
+    }
+
     @ViewBuilder private var controls: some View {
         let items = store.queues[destination.id] ?? []
         if !runs.isEmpty || !items.isEmpty {
@@ -519,7 +561,20 @@ struct ChatView: View {
                             Task { _ = await store.control(run, room: destination.id, stop: true, text: "停止当前执行", transaction: UUID().uuidString) }
                         }.buttonStyle(ActionStyle(primary: false)).disabled(sending)
                     }
-                } else if !runs.isEmpty {
+                } else if case .supplement(let first,let others) = route {
+                    Text("补充给 \(others.count + 1) 个 Agent").foregroundStyle(Color.running)
+                    Spacer()
+                    let stoppable = ([first] + others).filter(\.stop)
+                    if !stoppable.isEmpty {
+                        Menu("停止") {
+                            ForEach(stoppable) { run in
+                                Button(run.agent) {
+                                    Task { _ = await store.control(run,room:destination.id,stop:true,text:"停止当前执行",transaction:UUID().uuidString) }
+                                }
+                            }
+                        }.frame(minHeight:44).disabled(sending)
+                    }
+                } else if !runs.isEmpty && draft.targets.isEmpty && draft.edit == nil {
                     Menu("选择执行中的 Agent") {
                         ForEach(runs) { run in Button(room?.members[run.agent] ?? run.agent) { draft.mention = run.agent } }
                     }.frame(minHeight: 44)
@@ -563,7 +618,6 @@ struct ChatView: View {
             store.error = "执行状态已变化，请重新确认排队。"
             return
         }
-        let mention = outgoing.mention ?? (destination.team != nil && outgoing.reply == nil ? destination.target : nil)
         if let attachment = outgoing.attachment {
             guard outgoing.edit == nil else { roomError = "编辑消息时请先移除附件。"; return }
             do {
@@ -590,10 +644,9 @@ struct ChatView: View {
             extra[TeamFile.contentKey] = payload
             text = TeamFile.body(text,references:outgoing.references)
         }
-        if let edit = outgoing.edit {
-            extra = ChatMessage.editContent(event: edit, text: text)
-            text = "* " + text
-        } else if let parent = outgoing.reply ?? thread {
+        guard let room, let user = store.session?.userID else { return }
+        outgoing.address(&text,extra:&extra,room:room,user:user,leader:destination.team != nil ? destination.target : nil)
+        if outgoing.edit == nil, let parent = outgoing.reply ?? thread {
             var relation: [String: JSONValue] = ["m.in_reply_to": .object(["event_id": .string(parent)])]
             if let thread { relation["rel_type"] = .string("m.thread"); relation["event_id"] = .string(thread) }
             extra["m.relates_to"] = .object(relation)
@@ -605,16 +658,16 @@ struct ChatView: View {
                 return
             }
             store.queues[destination.id, default: []].append(QueuedMessage(id: outgoing.transaction, waitingFor:run,
-                text: text, mention: mention, extra: extra))
+                text: text, mention: nil, extra: extra))
             success = true
-        } else if case .supplement(let run) = target {
-            success = await store.control(run, room: destination.id, stop: false, text: text, transaction: outgoing.transaction, extra: extra)
+        } else if case .supplement(let run,let others) = target {
+            success = await store.control(run,room:destination.id,stop:false,text:text,transaction:outgoing.transaction,extra:extra,others:others)
         } else {
-            success = await store.send(room: destination.id, text: text, target: outgoing.edit == nil ? mention : nil,
+            success = await store.send(room: destination.id, text: text, target: nil,
                                        transactionID: outgoing.transaction, extra: extra)
         }
         guard sessionID == store.session?.id, store.drafts[originalKey]?.transaction == outgoing.transaction else { return }
-        if success { store.drafts[originalKey] = nil; scrollTarget = "bottom" }
+        if success { store.drafts[originalKey] = nil; showMentions = false; scrollTarget = "bottom" }
         else {
             store.drafts[originalKey]?.failed = true
             store.drafts[originalKey]?.failedRoute = target
@@ -824,9 +877,16 @@ private struct MessageBubble: View {
                 }
                 if process == nil, let id = message.replyID {
                     Button { locate(id) } label: {
-                        Text(room?.excerpt(id) ?? "原消息已撤回或尚未加载").lineLimit(2)
+                        Text(room?.quote(id) ?? "原消息尚未加载").lineLimit(2)
                             .font(.meta).foregroundStyle(Color.muted).padding(.leading, 8)
                             .overlay(alignment: .leading) { Color.line.frame(width: 2) }
+                            .frame(minHeight:44).contentShape(Rectangle())
+                    }.disabled(room?.wasRedacted(id) == true)
+                }
+                if process == nil, let room {
+                    let missing = message.missingMentions(in:room)
+                    if !missing.isEmpty {
+                        Text("提及 " + missing.joined(separator:"、")).font(.meta).foregroundStyle(Color.muted)
                     }
                 }
                 let references = TeamFile.references(message.content[TeamFile.contentKey], teams:store.teams)

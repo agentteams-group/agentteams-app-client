@@ -703,7 +703,7 @@ public final class AppStore {
         guard !automatic || fresh else { return }
         let sent: Bool
         switch route {
-        case .supplement(let target):
+        case .supplement(let target, _):
             guard target.steer && (item.extra["url"] == nil || target.media) else {
                 error = "当前执行不支持这条补充。"
                 return
@@ -755,7 +755,7 @@ public final class AppStore {
             let group: Bool
             switch route {
             case .message: group = false
-            case .supplement(let run): group = run.group
+            case .supplement(let run, _): group = run.group
             }
             return events.contains { $0.confirmsSend(transaction,in:room,sender:user,group:group) }
         }
@@ -768,12 +768,47 @@ public final class AppStore {
         }
     }
 
+    func sendRoute(_ draft: Draft, room: String, selected: Execution?) -> SendRoute {
+        guard draft.edit == nil, !draft.text.trimmingCharacters(in:.whitespacesAndNewlines).hasPrefix("/") else { return .message }
+        let runs: [Execution]
+        if draft.targets.count > 1 {
+            let current = active(room)
+            runs = draft.targets.compactMap { id in current.first { $0.agent == id && $0.group } }
+            guard runs.count == draft.targets.count else { return .message }
+        } else if let selected {
+            runs = [selected]
+        } else { return .message }
+        guard let first = runs.first,
+              runs.allSatisfy({ $0.steer && !stopping($0,room:room) && (draft.attachment == nil || $0.media) })
+        else { return .message }
+        return .supplement(first,others:Array(runs.dropFirst()))
+    }
+
+    private func validRecipients(_ extra: [String:JSONValue], room: String) -> Bool {
+        let ids = (extra["m.mentions"]?.object?["user_ids"]?.strings ?? []) +
+            (extra["m.new_content"]?.object?["m.mentions"]?.object?["user_ids"]?.strings ?? [])
+        guard ids.allSatisfy({ matrix.rooms[room]?.members[$0] != nil }) else {
+            error = "提及的成员已不在房间。"
+            return false
+        }
+        return true
+    }
+
     func control(_ run: Execution, room: String, stop: Bool, text: String, transaction: String,
-                 extra: [String: JSONValue] = [:]) async -> Bool {
-        guard let s = session, !sending(in:room), active(room).contains(run), !stopping(run, room: room),
-              stop ? run.stop : (run.steer && (extra["url"] == nil || run.media)) else { error = "执行状态已更新，请重新确认目标。"; return false }
+                 extra: [String: JSONValue] = [:], others: [Execution] = []) async -> Bool {
+        let targets = [run] + others
+        let current = active(room)
+        guard let s = session, !sending(in:room),
+              others.isEmpty || (!stop && targets.allSatisfy(\.group) && Set(targets.map(\.agent)).count == targets.count),
+              targets.allSatisfy({ current.contains($0) && !stopping($0,room:room) &&
+                  (stop ? $0.stop : $0.steer && (extra["url"] == nil || $0.media)) })
+        else { error = "执行状态已更新，请重新确认目标。"; return false }
+        guard validRecipients(extra,room:room) else { return false }
         var content = extra.merging(run.control(stop: stop, transaction: transaction)) { _, new in new }
         if run.group {
+            if !others.isEmpty {
+                content["targets"] = .array(targets.map { .object(["agent_id":.string($0.agent),"run_id":.string($0.run)]) })
+            }
             content["body"] = .string(text)
             let sent = await submit(s,room:room,transaction:transaction,group:true) { [api, content] in
                 try await api.groupControl(s, room: room, transactionID: transaction, content: content)
@@ -789,6 +824,7 @@ public final class AppStore {
 
     func send(room: String, text: String, target: String?, transactionID: String, extra: [String: JSONValue] = [:]) async -> Bool {
         guard let s = session, allowsRoom(room), !sending(in:room), !readOnly.contains(room), let current = matrix.rooms[room], !current.encrypted else { return false }
+        guard validRecipients(extra,room:room) else { return false }
         if let target, current.members[target] == nil { error = "提及的成员已不在房间。"; return false }
         let body = target.map { "@\($0.dropFirst().split(separator: ":").first.map(String.init) ?? $0) \(text)" } ?? text
         return await submit(s,room:room,transaction:transactionID,group:false) { [api] in
@@ -839,7 +875,7 @@ enum Route: Hashable {
 
 enum SendRoute: Equatable {
     case message
-    case supplement(Execution)
+    case supplement(Execution, others: [Execution] = [])
 }
 
 struct QueuedMessage: Identifiable {
@@ -855,7 +891,10 @@ struct QueuedMessage: Identifiable {
 struct Draft {
     var references: [TeamFile] = []
     var attachment: Attachment?
-    var text = ""
+    var text = "" {
+        didSet { inlineMentions.removeAll { !ChatMention.contains($0.token,in:text) } }
+    }
+    var inlineMentions = [ChatMention]()
     var mention: String?
     var reply: String?
     var edit: String?

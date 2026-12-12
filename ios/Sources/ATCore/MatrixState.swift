@@ -162,6 +162,10 @@ public struct ChatRoom: Identifiable, Sendable {
             .compactMap { $0.redacts ?? $0.content["redacts"]?.string })
     }
 
+    package func wasRedacted(_ id: String) -> Bool {
+        removedIDs.contains(id) || (events[id]?.type == "m.room.message" && events[id]?.content.isEmpty == true)
+    }
+
     private var missingOriginals: [String:Set<String>] {
         let removed = removedIDs
         var roots = [String:Set<String>]()
