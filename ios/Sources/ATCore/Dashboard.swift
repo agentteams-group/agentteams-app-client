@@ -25,8 +25,7 @@ public struct TeamFile: Identifiable, Hashable, Sendable {
 }
 
 extension APIClient {
-    private func dashboardRequest(_ session: AccountSession, route: [String], query: [String:String] = [:],
-                                  data: Data? = nil, mime: String = "application/json") async throws -> (Data, HTTPURLResponse) {
+    func dashboardURLRequest(_ session: AccountSession, route: [String], query: [String:String]) throws -> URLRequest {
         guard route.allSatisfy(TeamFile.valid) else { throw APIError.invalidAddress }
         let url = session.controller.url(["dashboard","api"] + route + [""], query: query)
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
@@ -35,6 +34,12 @@ extension APIClient {
             guard let access = session.dashboard else { throw APIError.http(401,"Dashboard") }
             request.setValue(access.cookie, forHTTPHeaderField: "Cookie")
         }
+        return request
+    }
+
+    private func dashboardRequest(_ session: AccountSession, route: [String], query: [String:String] = [:],
+                                  data: Data? = nil, mime: String = "application/json") async throws -> (Data, HTTPURLResponse) {
+        var request = try dashboardURLRequest(session,route:route,query:query)
         if let data {
             request.httpMethod = "POST"
             request.httpBody = data

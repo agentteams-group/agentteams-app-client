@@ -59,7 +59,17 @@ public final class AppStore {
     @ObservationIgnored private let vault = SessionVault()
     @ObservationIgnored private var refreshing = false
 
+    #if os(iOS)
+    // A force quit can bypass FileDownload.deinit. Clear only this app's preview cache once per launch.
+    private static let clearStalePreviews: Void = {
+        try? FileManager.default.removeItem(at:FileDownload.previewDirectory)
+    }()
+    #endif
+
     public init() {
+        #if os(iOS)
+        _ = Self.clearStalePreviews
+        #endif
         thumbnails.totalCostLimit = 12 * 1024 * 1024
         avatarImages.totalCostLimit = 8 * 1024 * 1024
         do { session = try vault.load() }

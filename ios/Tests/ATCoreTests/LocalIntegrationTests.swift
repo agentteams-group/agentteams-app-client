@@ -165,6 +165,9 @@ func localDashboardFilesAndAvatars() async throws {
             }
             if let small = files.first(where: { !$0.directory && ($0.size ?? 0) > 0 && ($0.size ?? 0) < 100_000 }) {
                 let data = try await api.teamData(session, file:small)
+                let local = try await api.localFile(session,file:small)
+                #expect(try Data(contentsOf:local.url) == data)
+                #expect(local.size == small.size)
                 #expect(Int64(data.count) == small.size)
                 verifiedDownload = true
             }

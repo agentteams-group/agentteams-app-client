@@ -140,10 +140,21 @@ struct Artifacts: View {
     }
 }
 
+enum PreviewLimit {
+    static func megabytes(_ ext: String) -> Int64 {
+        ["pdf","ppt","pptx"].contains(ext.lowercased()) ? 50 : 5
+    }
+
+    static func exceeded(_ ext: String, size: Int64?) -> Bool {
+        (size ?? 0) > megabytes(ext) * 1024 * 1024
+    }
+}
+
 private struct FilePreview: View {
     let store: AppStore
     let file: BrowserFile
-    @State private var url: URL?
+    @State private var download: FileDownload?
+    @State private var requestedOriginal = false
     @State private var source: String?
     @State private var readable: String?
     @State private var failure: String?
@@ -174,8 +185,11 @@ private struct FilePreview: View {
                 if let failure {
                     ErrorBanner(text: failure)
                     Button("重试") { retry += 1 }.buttonStyle(ActionStyle(primary: false))
-                } else if let url {
-                    if let source {
+                } else if let download {
+                    let url = download.url
+                    if PreviewLimit.exceeded(ext,size:download.size) {
+                        Label("已下载原件，文件超过预览上限。",systemImage:"arrow.down.doc")
+                    } else if let source {
                         let html = ["html","htm"].contains(ext)
                         Tabs(labels: html ? ["网页","正文","源码"] : ["预览","源码"], selected: $mode)
                         #if os(iOS)
@@ -191,7 +205,10 @@ private struct FilePreview: View {
                         #endif
                     } else {
                         #if os(iOS)
-                        if QLPreviewController.canPreview(url as NSURL) { QuickPreview(url: url) }
+                        if ext == "pdf" { PDFPages(url:url) }
+                        else if ["ppt","pptx"].contains(ext) { SlidesPreview(url:url) }
+                        else if ["html","htm"].contains(ext) { Text("网页过大或编码不支持，请下载后打开。") }
+                        else if QLPreviewController.canPreview(url as NSURL) { QuickPreview(url: url) }
                         else { Text("此格式无法预览，请下载后打开。") }
                         #else
                         Text("请下载后打开")
@@ -230,13 +247,16 @@ private struct FilePreview: View {
                             }
                         }
                     }
-                } else { ProgressView("正在加载…") }
+                } else if PreviewLimit.exceeded(ext,size:file.size) && !requestedOriginal {
+                    Label("文件超过 \(PreviewLimit.megabytes(ext)) MiB 预览上限",systemImage:"doc")
+                    Button("下载原件") { requestedOriginal = true; retry += 1 }
+                        .buttonStyle(ActionStyle(primary:false))
+                } else { ProgressView(requestedOriginal ? "正在下载原件…" : "正在加载…") }
             }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .padding(.horizontal, 14).detailBar((file.displayName as NSString).lastPathComponent).toolbar { Button("完成") { dismiss() } }
         }.task(id: retry) { await load() }
         .sheet(item:$openSaved) { item in FilePreview(store:store,file:item) }
-        .onChange(of:store.session?.dashboardID) { _, _ in linkDashboard = false; if url == nil { retry += 1 } }
-        .onDisappear { if let url { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) } }
+        .onChange(of:store.session?.dashboardID) { _, _ in linkDashboard = false; if download == nil { retry += 1 } }
     }
 
     private func text(_ value: String) -> some View {
@@ -255,32 +275,26 @@ private struct FilePreview: View {
     private func load() async {
         guard let s = store.session else { return }
         failure = nil
+        guard requestedOriginal || !PreviewLimit.exceeded(ext,size:file.size) else { return }
         do {
-            let data: Data
-            let localName: String
+            let result: FileDownload
             switch file {
-            case let .workspace(entry):
-                guard let name = entry.localName else { throw APIError.invalidAddress }
-                localName = name
-                data = try await store.api.data(s,file:entry)
-            case let .team(entry):
-                guard WorkspaceFile.safeName(entry.name) else { throw APIError.invalidAddress }
-                localName = entry.name
-                data = try await store.api.teamData(s,file:entry)
+            case let .workspace(entry): result = try await store.api.localFile(s,file:entry)
+            case let .team(entry): result = try await store.api.localFile(s,file:entry)
             }
             guard !Task.isCancelled, store.session?.id == s.id else { return }
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let local = directory.appendingPathComponent(localName)
-            try data.write(to: local, options: .atomic)
-            if ["md","markdown","txt","html","htm","json","yaml","yml","py","swift","js","ts","log","csv","sh","go","xml"].contains(ext) {
-                if data.count <= 2_000_000 { source = String(data: data, encoding: .utf8) }
-                else { state = "文件较大，已关闭源码模式。" }
+            if !PreviewLimit.exceeded(ext,size:result.size),
+               ["md","markdown","txt","html","htm","json","yaml","yml","py","swift","js","ts","log","csv","sh","go","xml","patch","diff"].contains(ext) {
+                if result.size <= 2_000_000 {
+                    source = try? String(contentsOf:result.url,encoding:.utf8)
+                } else { state = "文件较大，已关闭源码模式。" }
             }
-            url = local
+            download = result
         } catch {
+            guard !Task.isCancelled, store.session?.id == s.id else { return }
             if case .team = file, case APIError.http(401, _) = error { linkDashboard = true }
-            failure = connectionMessage(error)
+            if case APIError.http(404, _) = error { failure = "找不到该文件，请返回列表刷新。" }
+            else { failure = connectionMessage(error) }
         }
     }
 
@@ -306,7 +320,7 @@ private struct FilePreview: View {
 }
 
 #if os(iOS)
-private struct QuickPreview: UIViewControllerRepresentable {
+struct QuickPreview: UIViewControllerRepresentable {
     let url: URL
     final class Coordinator: NSObject, QLPreviewControllerDataSource {
         let url: URL

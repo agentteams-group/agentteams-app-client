@@ -98,3 +98,9 @@ Dashboard 89eda67 的 src/app/api/matrix/sync/route.ts 使用 /_matrix/client/v3
 ## F41、F42 多层目录中的任务产物
 
 AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish.go 中 validTaskFileName 支持清理后不变的相对路径。task_files.go 按 artifactId 和 version 校验产物，旧格式按 name 取文件。原 iOS 将服务器路径整体当作单个文件名校验，误拒绝了带目录的 JSON。WorkspaceFile 新增只读 localName，仅对任务产物逐段校验，拒绝空段、绝对路径、点段、反斜线和 NUL，只在独立临时目录落盘或另存时使用末段。远程身份、原始路径、版本参数、个人文件和 Matrix 的单文件名规则不变。
+
+## F41、F42 下载原件与预览上限
+
+- ATCore 新增 APIClient.localFile 的 WorkspaceFile 和 TeamFile 重载，返回 FileDownload，在使用结束时释放临时副本。原 data、bytes、teamData 及模型不变。复用版本化任务产物、个人文件、Matrix Bearer 和 Dashboard 团队 Cookie 请求，Matrix 仅在 404 时尝试 media/v3。原件使用 URLSession 下载到磁盘，网络错误与非 2xx 不作为文件打开。iOS 启动时只清理自己的预览缓存。ATCore 仅用 Foundation。
+- Dashboard 89eda67 的 src/lib/preview-limit.ts、src/lib/document-preview.ts 和 src/components/dashboard/document-preview.tsx 为依据。普通文件用默认 5 MiB，PDF、PPT、PPTX 50 MiB。未发现向移动端下发 Dashboard 环境覆盖值的协议。已知超限先询问下载，未知大小下载后检查实际长度。PDFKit 和 WebKit 仅用于 iOS，演示文稿禁用页面脚本、远程 HTTP(S) 和外部导航。WebKit 生成的幻灯片结构可能随系统变化，识别不到页面时交给 Quick Look，届时不能保证自定义分页。
+- AgentTeams e5b4cc001 的 agentteams-controller/internal/server/human_files_handler.go 第 1058–1110、1373–1379、1516–1521 行。DELETE 单文件会留下零字节删除标记，递归 GET /api/v1/humans/{name}/files?recursive=1 过滤标记，非递归 GET 仍可返回空前缀。真实服务复现，影响目录展示。目录删除不受支持，未绕过 Controller 操作存储，未在客户端隐藏空目录。

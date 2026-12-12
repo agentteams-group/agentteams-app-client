@@ -154,12 +154,17 @@ public final class APIClient: @unchecked Sendable {
         _ = try await matrix([String: JSONValue].self, s, ["rooms", room, "read_markers"], method: "POST",
                              body: ["m.fully_read": .string(event), "m.read": .string(event)])
     }
-    public func bytes(_ s: AccountSession, path: [String], query: [String: String] = [:],
-                      matrix: Bool = false, data: Data? = nil, mime: String = "application/octet-stream",
-                      createOnly: Bool = false) async throws -> Data {
+    func fileRequest(_ s: AccountSession, path: [String], query: [String:String], matrix: Bool) throws -> URLRequest {
         guard path.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("/") }) else { throw APIError.invalidAddress }
         var request = URLRequest(url: (matrix ? s.matrix : s.controller).url((matrix ? ["_matrix"] : ["api","v1"]) + path, query: query))
         request.setValue("Bearer \(s.accessToken)", forHTTPHeaderField: "Authorization")
+        return request
+    }
+
+    public func bytes(_ s: AccountSession, path: [String], query: [String: String] = [:],
+                      matrix: Bool = false, data: Data? = nil, mime: String = "application/octet-stream",
+                      createOnly: Bool = false) async throws -> Data {
+        var request = try fileRequest(s,path:path,query:query,matrix:matrix)
         if let data {
             request.httpMethod = matrix ? "POST" : "PUT"
             request.setValue(mime, forHTTPHeaderField: "Content-Type")
@@ -190,11 +195,17 @@ public final class APIClient: @unchecked Sendable {
     }
 
     private func media(_ s: AccountSession, mxc: String, operation: String, query: [String:String] = [:]) async throws -> Data {
+        try await media(mxc:mxc,operation:operation) { path in
+            try await bytes(s,path:path,query:query,matrix:true)
+        }
+    }
+
+    func media<T>(mxc: String, operation: String, fetch: ([String]) async throws -> T) async throws -> T {
         guard mxc.hasPrefix("mxc://") else { throw APIError.invalidAddress }
         let parts = mxc.dropFirst(6).split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard parts.count == 2 else { throw APIError.invalidAddress }
-        do { return try await bytes(s, path: ["client","v1","media",operation] + parts, query:query, matrix:true) }
-        catch APIError.http(404, _) { return try await bytes(s, path: ["media","v3",operation] + parts, query:query, matrix:true) }
+        do { return try await fetch(["client","v1","media",operation] + parts) }
+        catch APIError.http(404, _) { return try await fetch(["media","v3",operation] + parts) }
     }
 
     public func logout(_ s: AccountSession) async throws {

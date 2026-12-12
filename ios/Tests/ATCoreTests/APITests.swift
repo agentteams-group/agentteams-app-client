@@ -16,6 +16,61 @@ struct APITests {
                        accessToken: "test-token", userID: "@alice:example.com")
     }
 
+    @Test func diskDownloadsKeepCredentialsAndArtifactVersionScoped() async throws {
+        let api = client { request in
+            let url = try #require(request.url)
+            #expect(request.httpMethod == "GET")
+            if url.path.contains("/dashboard/") {
+                #expect(request.value(forHTTPHeaderField:"Cookie") == "at_dash_sess=example")
+                #expect(request.value(forHTTPHeaderField:"Authorization") == nil)
+                #expect(url.query == "key=folder/item.pdf&team=dev")
+            } else {
+                #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
+                #expect(request.value(forHTTPHeaderField:"Cookie") == nil)
+                if url.host == "matrix.example.com" {
+                    if url.path.contains("/client/v1/") { return (404,"{}") }
+                    #expect(url.path == "/_matrix/media/v3/download/host/blob")
+                } else {
+                    #expect(url.path == "/prefix/api/v1/tasks/exec/files")
+                    #expect(url.query == "artifactId=a&team=dev&version=v")
+                }
+            }
+            return (200,"payload")
+        }
+        var s = try session()
+        s.dashboard = DashboardAccess(id:UUID(),cookie:"at_dash_sess=example",matrixToken:"other")
+        let artifact = WorkspaceFile(name:"folder/item.pdf",source:.artifact(task:"exec",team:"dev",id:"a",version:"v"))
+        let chat = WorkspaceFile(name:"item.pdf",source:.matrix("mxc://host/blob"))
+        let team = TeamFile(team:"dev",root:"teams/dev/shared/",components:["folder","item.pdf"],directory:false,size:nil)
+        var paths = [URL]()
+        for file in [try await api.localFile(s,file:artifact),try await api.localFile(s,file:chat),try await api.localFile(s,file:team)] {
+            #expect(file.url.lastPathComponent == "item.pdf")
+            #expect(try Data(contentsOf:file.url) == Data("payload".utf8))
+            #expect(file.size == 7)
+            #expect(file.url.deletingLastPathComponent().deletingLastPathComponent() == FileDownload.previewDirectory)
+            paths.append(file.url)
+        }
+        #expect(Set(paths).count == 3)
+        #expect(paths.allSatisfy { !FileManager.default.fileExists(atPath:$0.path) })
+    }
+
+    @Test func diskDownloadPreservesPermissionFailureAndRejectsUnsafeNames() async throws {
+        let api = client { request in
+            #expect(request.url?.path.contains("/client/v1/") == true)
+            return (403,"denied")
+        }
+        do {
+            _ = try await api.localFile(session(),file:WorkspaceFile(name:"file",source:.matrix("mxc://host/blob")))
+            Issue.record("HTTP error treated as file")
+        } catch APIError.http(let code,_) { #expect(code == 403) }
+        for name in ["../bad.pdf","/unsafe",".."] {
+            do {
+                _ = try await api.localFile(session(),file:WorkspaceFile(name:name,source:.matrix("mxc://host/blob")))
+                Issue.record("Unsafe file path accepted")
+            } catch APIError.invalidAddress {}
+        }
+    }
+
     @Test func dashboardKeepsCookieSeparateAndVerifiesMatrixIdentity() async throws {
         let api = client { request in
             let path = request.url?.path ?? ""
