@@ -694,6 +694,12 @@ public final class AppStore {
                 if let event = room.events[marker], event.replacementID.map({ room.events[$0] != nil }) ?? true {
                     if let first = room.firstUnreadRow(agents:agents) { return .divider(first) }
                     if marker == room.latestEventID || (room.unread == 0 && room.highlights == 0) { return .latest }
+                    // Streaming edits and tool results can update a row above or at the marker.
+                    // Scroll to the affected row without inventing an unread boundary.
+                    let updated = Set(room.messages.lazy.filter { $0.updatedAt > event.timestamp }.map(\.id))
+                    if let row = room.conversation(agents:agents).first(where:{ !$0.eventIDs.isDisjoint(with:updated) }) {
+                        return .unmarked(row.id)
+                    }
                     return .unavailable
                 }
             } else {

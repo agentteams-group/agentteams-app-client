@@ -134,6 +134,23 @@ struct SessionTests {
         #expect(try await store.readPosition(for:leader) == .latest)
     }
 
+    @Test func unreadEditInsideAnExistingBubbleUsesThatRowWithoutAdvancingReadMarker() async throws {
+        let (store,_) = try setup()
+        let events = try JSONDecoder().decode([MatrixEvent].self,from:Data(#"""
+        [
+          {"type":"m.room.message","event_id":"$root","origin_server_ts":1,"sender":"@agent:s","content":{"body":"处理中"}},
+          {"type":"m.room.message","event_id":"$marker","origin_server_ts":2,"sender":"@agent:s","content":{"m.relates_to":{"rel_type":"m.replace","event_id":"$root"},"m.new_content":{"body":"正在整理"}}},
+          {"type":"m.room.message","event_id":"$final","origin_server_ts":3,"sender":"@agent:s","content":{"m.relates_to":{"rel_type":"m.replace","event_id":"$root"},"m.new_content":{"body":"已完成"}}}
+        ]
+        """#.utf8))
+        store.matrix.rooms[leader.id]?.ingest(events)
+        store.matrix.rooms[leader.id]?.fullyRead = "$marker"
+        store.matrix.rooms[leader.id]?.unread = 1
+        #expect(try await store.readPosition(for:leader) == .unmarked("$root"))
+        #expect(store.matrix.rooms[leader.id]?.fullyRead == "$marker")
+        #expect(store.matrix.rooms[leader.id]?.unread == 1)
+    }
+
     @Test func readMarkerOnAnEditBeforeTheRootWasLoaded() async throws {
         let (store,_) = try setup()
         let edit = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"""
