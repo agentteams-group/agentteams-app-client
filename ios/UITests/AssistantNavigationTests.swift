@@ -1809,6 +1809,7 @@ final class AssistantNavigationTests: XCTestCase {
         let name = try XCTUnwrap(env["AT_IOS_HISTORY_ROOM"])
         continueAfterFailure = false
         let app = XCUIApplication()
+        if let size = env["AT_IOS_AX_SIZE"] { app.launchArguments += ["-UIPreferredContentSizeCategoryName",size] }
         app.launch()
         let room = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",name + "、")).firstMatch
         XCTAssertTrue(room.waitForExistence(timeout:15))

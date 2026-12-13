@@ -900,3 +900,11 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - HistRetry27a 发现重试按钮仅文字区域可点，高度 13.33 pt。将 44 pt 最小高度移到按钮标签内并设置矩形触控区。HistRetry27b 重试后加载到更早的工具步骤，原时间标签新增耗时。复测保留原事件 ID、姓名时间和坐标断言，允许正常补全耗时。
 - HistRetry27c 在按钮高度 10% 处点按，按钮实测高 44 pt。失败时保留 16 行，恢复后显示 28 行，原消息时间位置从 253.67 pt 变为 253.75 pt。实图见 build/current/HistRetry27c-historyOffline.png 和 HistRetry27c-historyRecovered.png。
 - 新增 503 重试契约测试，验证沿用失败游标、保留当前消息、历史到底不再发请求。SwiftPM 共 287 项通过、21 项跳过。未覆盖整机断网及 iOS 17 真机。
+
+### F07、F48、F49 · 12 月 13 日连续翻过没有可见消息的页面
+
+- Dashboard 的 ScrollPanel.tsx 在 startReached 时按还有上一页且无在途请求的条件加载。iOS 上翻时按当前会话或话题的首条可见消息判断进展。整页表情反应、编辑等事件没有带来更早消息时，沿用任务上下文的 8 页上限继续取，合并后一次刷新。失败保留已取的事件和新游标，从中断处重试。ATCore、Matrix 请求及搜索定位逻辑不变。
+- 新测试在旧代码上复现只取到表情页。修复后连续读取表情、编辑和原消息，显示编辑后的正文。另一测试验证 8 页停止、下次继续及中途 503 后的重试游标。SwiftPM 共 289 项通过、21 项按需跳过。
+- iPhone 17 Pro 模拟器，iOS 26.3，本机真实 agentteams-team助手。HistAX27a 用深色最大辅助字号验证原有翻页行为。修改后 HistRows27a 浅色常规字号复测，连续四页均从 16 行增至 28、43、49、65 行，每页加载后的两次测量中可见标记位置一致。截图位于 build/current/HistRows27a-historyAfter1.png 至 historyAfter4.png。
+- HistPartial27a 独立测试工程注入一页表情和随后一次网络失败，首屏与重试数据来自本机服务。失败仍有 16 行，点按 44 pt 重试按钮上沿后为 28 行，原时间标签从 253.67 pt 到 253.75 pt。见 build/current/HistPartial27a-historyOffline.png 和 HistPartial27a-historyRecovered.png。未断开整机网络。
+- Xcode 27.2、Swift 6.4.2、模拟器 SDK 27.2。build/current/AgentTeamsMobile-simulator-rows27.zip 解压验签通过，模拟器已恢复常规构建。真机 Debug 构建及签名检查通过，未覆盖安装。iOS 17 手势和真机上翻待测。

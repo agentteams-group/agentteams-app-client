@@ -363,7 +363,8 @@ struct ChatView: View {
         }
         let last = room?.latestEventID
         let firstIDs = HistoryFrames.candidates(messages)
-        let loadHistory = { pageBack(firstIDs) }
+        let first = messages.first?.id
+        let loadHistory = { pageBack(firstIDs,before:first) }
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 7) {
@@ -372,7 +373,7 @@ struct ChatView: View {
                             if loadingHistory {
                                 HStack(spacing:6) { ProgressView().controlSize(.small); Text("加载中…") }
                             } else if failedHistoryCursor == cursor {
-                                Button { pageBack(firstIDs,retry:true) } label: {
+                                Button { pageBack(firstIDs,before:first,retry:true) } label: {
                                     Text("加载失败，点按重试").frame(minHeight:44).contentShape(Rectangle())
                                 }.buttonStyle(.plain)
                             } else {
@@ -1000,7 +1001,7 @@ struct ChatView: View {
             scrollTarget == nil && restoreAnchor == nil && store.path.last == .room(destination)
     }
 
-    private func pageBack(_ firstIDs: [String], retry: Bool = false) {
+    private func pageBack(_ firstIDs: [String], before first: String?, retry: Bool = false) {
         guard canPageBack, !loadingHistory, let cursor = room?.previousBatch,
               retry || failedHistoryCursor != cursor else { return }
         let scope = key
@@ -1008,9 +1009,9 @@ struct ChatView: View {
         failedHistoryCursor = nil
         Task {
             defer { loadingHistory = false }
-            do { try await store.olderMessages(destination.id) }
+            do { try await store.loadEarlierRows(destination.id,before:first,thread:thread) }
             catch {
-                if key == scope { failedHistoryCursor = cursor }
+                if key == scope { failedHistoryCursor = room?.previousBatch }
                 return
             }
             // The final spring-back layout can arrive after the idle phase. Read the
