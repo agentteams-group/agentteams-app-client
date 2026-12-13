@@ -3,11 +3,22 @@ import PhotosUI
 import UniformTypeIdentifiers
 import ATCore
 
+struct ReadingSpot: Equatable {
+    let id: String
+    var anchor: CGFloat = 0
+}
+
+// Avoid invalidating the whole timeline on every pixel of a scroll.
+private final class ReadingTracker {
+    var top: ReadingSpot?
+}
+
 struct Timeline: View {
     @Bindable var store: Workspace
     let room: ChatRoom
     let row: Conversation
     var compact = false
+    @Binding var listHidden:Bool
     @State private var roomsOpen = false
     @State private var search = ""
     @State private var searching = false
@@ -22,7 +33,7 @@ struct Timeline: View {
     @State private var destination: String?
     @State private var retry: String?
     @State private var boundary: String?
-    @State private var topID: String?
+    @State private var tracker = ReadingTracker()
     @State private var returnID: String?
     @State private var atEdge = true
     @State private var lastVisible = false
@@ -55,11 +66,15 @@ struct Timeline: View {
                                 roomsOpen = false
                             }.frame(width:285,height:395)
                         }
+                } else {
+                    let label = listHidden ? "显示会话列表" : "隐藏会话列表"
+                    Button { listHidden.toggle() } label: { Image(systemName:"sidebar.left") }
+                        .help(label).accessibilityLabel(label)
                 }
                 Avatar(store:store,name:title,pictures:store.pictures(room))
                 VStack(alignment:.leading,spacing:3) {
                     Text(title).font(.system(size:15,weight:.medium)).lineLimit(1).help(title)
-                    Text(row.subtitle).font(.caption).foregroundStyle(.secondary)
+                    Text(row.subtitle).font(.system(size:12)).foregroundStyle(Color.muted).lineLimit(1)
                 }
                 Spacer()
                 if !room.encrypted {
@@ -79,13 +94,13 @@ struct Timeline: View {
                 if !room.encrypted {
                     Button {
                         if searching { searchFocused = true }
-                        else { searchOrigin = bottom ? "end" : topID; searching = true }
+                        else { searchOrigin = bottom ? "end" : tracker.top?.id; searching = true }
                     } label: { Image(systemName:"magnifyingglass") }
                         .keyboardShortcut("f").help("搜索当前房间").accessibilityLabel("搜索当前房间")
                 }
                 Button { members.toggle() } label: { Image(systemName:"ellipsis.circle") }
                     .help("会话详情").accessibilityLabel("会话详情").popover(isPresented:$members) { context }
-            }.buttonStyle(.plain).padding(.horizontal,20).frame(height:62)
+            }.buttonStyle(.plain).padding(.horizontal,16).frame(height:54)
             if searching {
                 HStack {
                     TextField("搜索当前房间",text:$search).textFieldStyle(.roundedBorder)
@@ -135,7 +150,7 @@ struct Timeline: View {
                         searchResults(proxy)
                     }
                     ScrollView {
-                        LazyVStack(alignment:.leading,spacing:15) {
+                        LazyVStack(alignment:.leading,spacing:0) {
                             if room.previousBatch != nil {
                                 Button(older ? "加载中…" : "加载更早消息") {
                                     Task {
@@ -150,8 +165,19 @@ struct Timeline: View {
                             if visible.isEmpty {
                                 Text(search.isEmpty ? "暂无消息" : "未找到匹配消息").foregroundStyle(.secondary).frame(maxWidth:.infinity)
                             }
-                            ForEach(visible) { item in
-                                bubble(item,feed:feed,proxy:proxy,canWrite:writable,canRedact:canRedact)
+                            ForEach(Array(visible.enumerated()),id:\.element.id) { index,item in
+                                let grouped = !searching && index > 0 && feed.groups(item,after:visible[index-1],user:store.user)
+                                bubble(item,grouped:grouped,feed:feed,proxy:proxy,canWrite:writable,canRedact:canRedact)
+                                    .padding(.top,grouped ? 5 : 10)
+                                    .onGeometryChange(for:CGFloat?.self) { row in
+                                        guard let viewport = row.bounds(of:.scrollView),
+                                              viewport.minY >= 0,viewport.minY < row.size.height else { return nil }
+                                        // scrollTo aligns the same fraction of the row and viewport.
+                                        let difference = row.size.height - viewport.height
+                                        return abs(difference) < 1 ? 0 : viewport.minY / difference
+                                    } action: { fraction in
+                                        if let fraction { tracker.top = ReadingSpot(id:item.id,anchor:fraction) }
+                                    }
                                     .background(anchor == item.id ? Color.lime.opacity(0.14) : .clear,in:RoundedRectangle(cornerRadius:9))
                                     .background(alignment:.bottom) {
                                         if item.id == visible.last?.id {
@@ -168,7 +194,7 @@ struct Timeline: View {
                                     }
                                     .id(item.id)
                             }
-                        }.scrollTargetLayout().padding(.horizontal,24).padding(.vertical,14).frame(maxWidth:820)
+                        }.padding(.horizontal,16).padding(.bottom,10).frame(maxWidth:820)
                         .frame(maxWidth:.infinity)
                         .onGeometryChange(for:Bool.self) { stack in
                             guard let viewport = stack.bounds(of:.scrollView) else { return false }
@@ -179,7 +205,6 @@ struct Timeline: View {
                         }
                     }
                     .onChange(of:bottom) { _,visible in if visible { newContent = false } }
-                    .scrollPosition(id:$topID,anchor:.top)
                     .defaultScrollAnchor(.bottom)
                     .onChange(of:searching) { _,open in
                         guard !open,let saved = searchOrigin else { return }
@@ -190,13 +215,17 @@ struct Timeline: View {
                     }
                     .onAppear {
                         if room.unread > 0 { boundary = store.markers[room.id] }
-                        if draft.thread == nil,let saved = store.reading[room.id],visible.contains(where:{ $0.id == saved }) {
-                            proxy.scrollTo(saved,anchor:.top)
-                        }
+                    }
+                    .task {
+                        guard let saved = store.reading[room.id]?[draft.thread ?? ""],
+                              store.inboxJump == nil,visible.contains(where:{ $0.id == saved.id }) else { return }
+                        await Task.yield()
+                        guard !Task.isCancelled else { return }
+                        proxy.scrollTo(saved.id,anchor:UnitPoint(x:0.5,y:saved.anchor))
                     }
                     .onDisappear {
-                        if search.isEmpty,draft.thread == nil,store.matrix.rooms[room.id] != nil {
-                            store.reading[room.id] = bottom ? nil : topID
+                        if search.isEmpty,store.matrix.rooms[room.id] != nil {
+                            store.reading[room.id,default:[:]][draft.thread ?? ""] = bottom ? nil : tracker.top
                         }
                     }
                     .onChange(of:store.inboxJump,initial:true) { _,jump in
@@ -216,6 +245,16 @@ struct Timeline: View {
                         if let thread { proxy.scrollTo(thread,anchor:.top) }
                         else if let saved = returnID { proxy.scrollTo(saved,anchor:.top); returnID = nil }
                         else if let last = visible.last { proxy.scrollTo(last.id,anchor:.bottom) }
+                    }
+                    .onChange(of:draft.file?.name) { _,_ in
+                        guard search.isEmpty,let last = visible.last else { return }
+                        let saved = bottom ? ReadingSpot(id:last.id,anchor:1) : tracker.top
+                        guard let saved else { return }
+                        Task { @MainActor in
+                            await Task.yield()
+                            guard store.selected == room.id else { return }
+                            proxy.scrollTo(saved.id,anchor:UnitPoint(x:0.5,y:saved.anchor))
+                        }
                     }
                     .onChange(of:receipt) { _,_ in
                         if bottom && search.isEmpty && draft.thread == nil,let last = visible.last {
@@ -317,7 +356,7 @@ struct Timeline: View {
         RoomInfo(store:store,room:room,row:row,open:$members,destination:$destination)
     }
 
-    func bubble(_ entry: ChatBubble, feed: RoomFeed, proxy: ScrollViewProxy,canWrite:Bool,canRedact:Bool) -> some View {
+    func bubble(_ entry: ChatBubble, grouped:Bool, feed: RoomFeed, proxy: ScrollViewProxy,canWrite:Bool,canRedact:Bool) -> some View {
         let item = entry.message
         let file = store.chatFile(item,in:room.id)
         let all = feed.messages
@@ -326,26 +365,29 @@ struct Timeline: View {
         let time = Date(timeIntervalSince1970:item.timestamp/1000)
         return HStack(alignment:.top,spacing:9) {
             if mine { Spacer(minLength:32) }
-            else { Avatar(store:store,name:name,pictures:[store.portrait(item.sender,in:room)]) }
-            VStack(alignment:mine ? .trailing : .leading,spacing:6) {
-                HStack(spacing:9) {
-                    if !mine { Text(name).fontWeight(.medium) }
-                    Text(time,format:.dateTime.hour().minute()).foregroundStyle(.secondary)
-                        .help(time.formatted())
-                    if feed.stopped.contains(item.id) || feed.stopped.contains(entry.id) { Text("已停止").foregroundStyle(.secondary) }
-                    else if feed.phases[item.id] == .unavailable && feed.process[item.id] == nil {
-                        Text("运行不可用").foregroundStyle(Color.pendingTool)
-                    }
-                    else if entry.streaming { Text("正在输出…").foregroundStyle(.secondary) }
-                    if let notice = item.notice(for:store.user) {
-                        if notice.reminder != nil { Label("主动提醒",systemImage:"bell") }
-                        if notice.isMention { Text("@你") }
-                    }
-                    if mine {
-                        ReadStatus(store:store,room:room,feed:feed,item:item)
-                        Text("你")
-                    }
-                }.font(.system(size:13))
+            else if grouped { Color.clear.frame(width:30,height:1) }
+            else { Avatar(store:store,name:name,pictures:[store.portrait(item.sender,in:room)],size:30) }
+            VStack(alignment:mine ? .trailing : .leading,spacing:4) {
+                if !grouped {
+                    HStack(spacing:9) {
+                        if !mine { Text(name).fontWeight(.medium) }
+                        Text(time,format:.dateTime.hour().minute()).font(.system(size:12)).foregroundStyle(Color.muted)
+                            .help(time.formatted())
+                        if feed.stopped.contains(item.id) || feed.stopped.contains(entry.id) { Text("已停止").foregroundStyle(.secondary) }
+                        else if feed.phases[item.id] == .unavailable && feed.process[item.id] == nil {
+                            Text("运行不可用").foregroundStyle(Color.pendingTool)
+                        }
+                        else if entry.streaming { Text("正在输出…").foregroundStyle(.secondary) }
+                        if let notice = item.notice(for:store.user) {
+                            if notice.reminder != nil { Label("主动提醒",systemImage:"bell") }
+                            if notice.isMention { Text("@你") }
+                        }
+                        if mine {
+                            ReadStatus(store:store,room:room,feed:feed,item:item)
+                            Text("你")
+                        }
+                    }.font(.system(size:13))
+                }
                 if let ref = item.reply {
                     Button("↪ " + (all.first { $0.id == ref }?.body ?? "原消息暂不可用")) {
                         jump(ref,proxy:proxy)
@@ -366,7 +408,8 @@ struct Timeline: View {
                 if !entry.text.isEmpty && file?.name != entry.text && file?.path != entry.text && !(item.processOnly && feed.process[item.id] != nil)
                     && item.content["com.agentteams.execution"] == nil {
                     Text((try? AttributedString(markdown:entry.text,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(entry.text)).textSelection(.enabled).lineSpacing(4)
-                        .fixedSize(horizontal:false,vertical:true).padding(.horizontal,12).padding(.vertical,9)
+                        .fixedSize(horizontal:false,vertical:true).padding(.horizontal,10).padding(.vertical,6)
+                        .help(time.formatted())
                         .background(mine ? Color.chosen : Color.canvas,in:RoundedRectangle(cornerRadius:11))
                         .environment(\.openURL,OpenURLAction { url in
                             if let link = CollaborationLink(url.absoluteString) {
@@ -381,7 +424,7 @@ struct Timeline: View {
                     AgentCards(store:store,room:room,message:item,tools:feed.process[item.id] ?? [])
                 }
             }
-            if mine { Avatar(store:store,name:"我",pictures:[store.portrait(item.sender,in:room)]) }
+            if mine { Avatar(store:store,name:"我",pictures:[store.portrait(item.sender,in:room)],size:30) }
             else { Spacer(minLength:0) }
         }.contextMenu {
             Button("复制") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(entry.text,forType:.string) }
@@ -395,7 +438,7 @@ struct Timeline: View {
             }
             if draft.thread == nil {
                 Button("查看话题") {
-                    returnID = bottom ? nil : topID
+                    returnID = bottom ? nil : tracker.top?.id
                     let root = item.content.thread ?? room.events[item.id]?.content.thread ?? item.id
                     Task {
                         guard await store.locate(room.id,event:root) else { retry = root; return }
@@ -429,7 +472,7 @@ private struct UploadStyle: ProgressViewStyle {
     func makeBody(configuration:Configuration) -> some View {
         HStack(spacing:6) {
             ProgressView(value:configuration.fractionCompleted).progressViewStyle(.linear)
-                .tint(.green).frame(minWidth:36,maxWidth:90)
+                .tint(Color.running).frame(minWidth:36,maxWidth:90)
             Text(configuration.fractionCompleted ?? 0,format:.percent.precision(.fractionLength(0)))
                 .monospacedDigit().fixedSize()
         }.accessibilityLabel("正在上传附件")
@@ -488,7 +531,7 @@ struct Composer: View {
                         ForEach(Array(queue.enumerated()),id:\.element.id) { index,entry in
                             HStack {
                                 Text("\(index + 1)").monospacedDigit().foregroundStyle(.secondary)
-                                if entry.failed { Text("未发送").foregroundStyle(.orange) }
+                                if entry.failed { Text("未发送").foregroundStyle(Color.danger) }
                                 if entry.run.group { Text("@" + (room.members[entry.run.agent] ?? entry.run.agent)).font(.caption) }
                                 Text(entry.draft.text + " " + (entry.draft.file?.name ?? "")).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
                                 Spacer()
@@ -517,7 +560,7 @@ struct Composer: View {
                         .lineLimit(1).truncationMode(.middle)
                     Text(file.detail).foregroundStyle(.secondary).fixedSize()
                     if !busy && draft.attempt != nil {
-                        Text(file.uri == nil ? "上传失败" : "已上传，发送失败").foregroundStyle(.orange).fixedSize()
+                        Text(file.uri == nil ? "上传失败" : "已上传，发送失败").foregroundStyle(Color.danger).fixedSize()
                     }
                     if !busy { Button("移除") { attach(nil) } }
                 }.font(.caption)
@@ -547,14 +590,14 @@ struct Composer: View {
             if !runs.isEmpty && draft.edit == nil {
                 HStack {
                     Text(run.map { (room.members[$0.agent] ?? $0.agent) + " · 正在执行" } ?? "选择 @ 对象以控制运行")
-                        .font(.caption).foregroundStyle(.green)
+                        .font(.caption).foregroundStyle(Color.running)
                     Spacer()
                     if let run {
                         Button("排队") { store.enqueue(room.id,run:run); queueOpen = true }.disabled(!canSend || draft.attempt != nil)
                     }
                     if let run,run.stop {
                         Button("停止",systemImage:"stop") { Task { await store.send(room.id,run:run,stop:true) } }
-                            .buttonStyle(.plain).foregroundStyle(.red).disabled(busy)
+                            .buttonStyle(.plain).foregroundStyle(Color.danger).disabled(busy)
                     }
                 }
             }
@@ -592,8 +635,8 @@ struct Composer: View {
                     .buttonStyle(.plain).help("语音输入").accessibilityLabel("语音输入").disabled(voice.session.holdsSend || busy)
                 Button(!busy && draft.attempt != nil ? "重试" : draft.edit != nil ? "更新" : run?.steer == true ? "发送补充" : "发送") { submit() }
                     .buttonStyle(Primary()).disabled(!canSend)
-            }.padding(8).background(Color.canvas,in:RoundedRectangle(cornerRadius:12))
-        }.padding(.horizontal,20).padding(.vertical,12)
+            }.padding(6).background(Color.canvas,in:RoundedRectangle(cornerRadius:10))
+        }.padding(.horizontal,16).padding(.vertical,8).frame(maxWidth:820).frame(maxWidth:.infinity)
         .photosPicker(isPresented:$choosingPhoto,selection:$photo,matching:.images,preferredItemEncoding:.current)
         .onChange(of:photo) { _,item in
             guard let item else { return }

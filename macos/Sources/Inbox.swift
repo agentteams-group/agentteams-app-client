@@ -79,7 +79,7 @@ struct InboxButton: View {
         Button { open.toggle() } label: {
             HStack(spacing:4) {
                 Image(systemName:aggregate ? (unread > 0 ? "tray.full" : "tray") : (unread > 0 ? "bell.badge.fill" : "bell"))
-                if pending > 0 { Text("\(pending)").monospacedDigit().font(.caption).foregroundStyle(.orange) }
+                if pending > 0 { Text("\(pending)").monospacedDigit().font(.caption).foregroundStyle(Color.pendingTool) }
             }
         }.help(label).accessibilityLabel("\(label)，\(pending) 项待处理，\(unread) 条未读提醒")
             .popover(isPresented:$open) {
@@ -121,7 +121,7 @@ struct InboxList: View {
                                             HStack {
                                                 Text(entry.title).lineLimit(1)
                                                 Spacer(minLength:4)
-                                                if entry.pending { Text("待处理").foregroundStyle(.orange).font(.caption) }
+                                                if entry.pending { Text("待处理").foregroundStyle(Color.pendingTool).font(.caption) }
                                                 if entry.unread { Text("未读").font(.caption) }
                                             }
                                             if !entry.detail.isEmpty { Text(entry.detail).font(.callout).lineLimit(2) }

@@ -75,7 +75,7 @@ struct ReviewCard: View {
                                 if value { chosen.insert(issue.id) } else { chosen.remove(issue.id) }
                             })).labelsHidden().accessibilityLabel(issue.title)
                         }
-                        Text(issue.label).font(.caption).foregroundStyle(issue.blocker ? Color.red : .secondary)
+                        Text(issue.label).font(.caption).foregroundStyle(issue.blocker ? Color.danger : .secondary)
                         VStack(alignment:.leading,spacing:4) {
                             Text(issue.title)
                             if !issue.repro.isEmpty { Text(issue.repro).font(.callout) }

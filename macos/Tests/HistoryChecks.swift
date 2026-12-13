@@ -54,7 +54,7 @@ private final class HistoryPages:URLProtocol {
     try sync(1,"一","older",limited:false)
     try sync(3,"三","second",limited:true)
     try sync(4,"四","third",limited:true)
-    store.reading[id] = "$1"
+    store.reading[id] = ["":ReadingSpot(id:"$1")]
     store.drafts[id] = Draft(text:"未发送")
     await store.loadState(id)
     precondition(HistoryPages.requests == ["sync1","between"])
@@ -65,6 +65,6 @@ private final class HistoryPages:URLProtocol {
     precondition(HistoryPages.requests == ["sync1","between","between","edge"])
     precondition(store.feeds[id]?.bubbles.map(\.text) == ["一","二","三","四","五"])
     precondition(store.hydrated.contains(id) && store.matrix.rooms[id]?.previousBatch == "older")
-    precondition(store.reading[id] == "$1" && store.drafts[id]?.text == "未发送")
+    precondition(store.reading[id]?[""]?.id == "$1" && store.drafts[id]?.text == "未发送")
     print("PASS · repeated sync gaps, overlapping pages, failed history retry and concurrent live updates")
 }

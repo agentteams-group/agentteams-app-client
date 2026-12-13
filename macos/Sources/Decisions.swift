@@ -171,7 +171,7 @@ struct DecisionCard: View {
 
     var card: some View {
         let status = store.status(decision,source:message)
-        return VStack(alignment:.leading,spacing:8) {
+        return VStack(alignment:.leading,spacing:5) {
             HStack {
                 switch decision {
                 case .approval(let a):
@@ -180,7 +180,11 @@ struct DecisionCard: View {
                     Label("请确认",systemImage:"bubble.left")
                 }
                 Spacer()
-                Text(status.rawValue).font(.system(size:12)).foregroundStyle(status.actionable ? Color.orange : .secondary)
+                if status == .answered || status == .approved {
+                    Label(status.rawValue,systemImage:"checkmark.circle").font(.system(size:12)).foregroundStyle(Color.running)
+                } else {
+                    Text(status.rawValue).font(.system(size:12)).foregroundStyle(status.actionable ? Color.pendingTool : .muted)
+                }
             }
             .font(.system(size:13,weight:.medium))
             switch decision {
@@ -197,7 +201,7 @@ struct DecisionCard: View {
                             if !a.contextID.isEmpty { Text("上下文 " + a.contextID) }
                             if let value = details["parameters"] { Text(verbatim:value.formatted).monospaced() }
                         }.textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading).fixedSize(horizontal:false,vertical:true)
-                    }.font(.system(size:12))
+                    }.font(.system(size:12)).disclosureGroupStyle(CompactDisclosure())
                     if status.actionable && !expanded { actions(a) }
                 }
                 if status.actionable && expanded {
@@ -220,20 +224,29 @@ struct DecisionCard: View {
                     }.disabled(status == .sending)
                 } else {
                     let lines = q.summary(store.answer(decision,source:message) ?? [:])
-                    ForEach(q.questions) { question in
-                        VStack(alignment:.leading,spacing:3) {
-                            Text(question.text).foregroundStyle(.secondary)
-                            if let line = lines[question.id] {
-                                Text("你的答复 · " + line).textSelection(.enabled)
+                    let answers = Group {
+                        ForEach(q.questions) { question in
+                            VStack(alignment:.leading,spacing:3) {
+                                Text(question.text).foregroundStyle(.secondary)
+                                if let line = lines[question.id] {
+                                    Text("你的答复 · " + line).textSelection(.enabled)
+                                }
                             }
                         }
                     }
+                    let summary = q.questions.compactMap { lines[$0.id] }.joined(separator:" · ")
+                    if status == .answered && !summary.isEmpty {
+                        DisclosureGroup { answers } label: {
+                            Text("你的答复 · " + summary).lineLimit(1)
+                        }.disclosureGroupStyle(CompactDisclosure())
+                    } else { answers }
                 }
             }
             if status.actionable,let deadline = decision.deadline {
                 Text("截止 \(deadline.formatted())").font(.caption).foregroundStyle(.secondary)
             }
-        }.padding(10).background(Color.orange.opacity(0.06),in:RoundedRectangle(cornerRadius:10))
+        }.padding(.horizontal,10).padding(.vertical,7)
+            .background(status.actionable ? Color.pendingTool.opacity(0.07) : .canvas,in:RoundedRectangle(cornerRadius:9))
     }
 
     func actions(_ a:Approval) -> some View {

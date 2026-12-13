@@ -91,6 +91,7 @@ import ATCore
         try await checkTeamAccess()
         try await checkGroupControls()
         try await checkHistory()
+        try await checkReadingPosition()
         try checkFeed()
         try checkTools()
         try await checkOfficePreview()
@@ -500,7 +501,7 @@ import ATCore
                 let resumed = Workspace(restore:false,api:api)
                 resumed.signed = login
                 resumed.apply(initial)
-                resumed.reading[id] = first
+                resumed.reading[id] = ["":ReadingSpot(id:first)]
                 resumed.drafts[id] = Draft(text:"保留草稿")
                 let filter = #"{"room":{"timeline":{"limit":1,"types":["m.room.message"]}},"presence":{"types":[]}}"#
                 let limited = try await api.request(SyncResponse.self,server:s.matrix,path:["_matrix","client","v3","sync"],
@@ -515,7 +516,7 @@ import ATCore
                 guard !resumed.missingHistory(id),resumed.hydrated.contains(id),
                       resumed.matrix.rooms[id]?.events[edits[0]] != nil,resumed.feeds[id]?.bubbles.count == 1,
                       resumed.feeds[id]?.bubbles.first?.text == "最终回复",resumed.feeds[id]?.receipt == edits[1],
-                      resumed.reading[id] == first,resumed.drafts[id]?.text == "保留草稿" else { throw APIError.invalidResponse }
+                      resumed.reading[id]?[""]?.id == first,resumed.drafts[id]?.text == "保留草稿" else { throw APIError.invalidResponse }
                 print("PASS · real limited sync, backfilled skipped edit and retained final bubble, read anchor and draft")
             }
             if ProcessInfo.processInfo.environment["AT_TEST_SELF_MEDIA"] == "1" {

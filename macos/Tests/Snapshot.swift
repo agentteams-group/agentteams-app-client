@@ -255,9 +255,11 @@ import ATCore
         let tools = try JSONDecoder().decode([Object].self,from:Data(samples.utf8))
         let steps = tools.enumerated().map { ToolActivity($0.element,index:$0.offset) }
         for width in [320,680] {
-            let card = NSHostingView(rootView:ToolProcess(steps:steps,phase:.running,expanded:true)
+            let card = NSHostingView(rootView:ToolProcess(steps:steps,phase:.running,expanded:.constant(true))
                 .padding(12).frame(width:CGFloat(width)).background(Color.surface))
             window.contentView = card
+            print("Tool process \(width) pt · \(card.fittingSize.height - 24) pt")
+            if width == 680 { precondition(card.fittingSize.height <= 244) }
             window.setContentSize(card.fittingSize)
             card.layoutSubtreeIfNeeded()
             let image = card.bitmapImageRepForCachingDisplay(in:card.bounds)!
@@ -271,7 +273,7 @@ import ATCore
             let title = String(format:"发布检查 %02d",number)
             return ["title":.string(title),"task_id":.string("task-\(number)"),"team_id":.string("客户支持"),
                     "spec":.string("核对知识库条目，检查链接和访问权限。"),
-                    "summary":.string(number <= 20 ? "" : "已确认链接可访问，权限配置符合发布范围。"),
+                    "summary":.string(number <= 20 ? "" : "## 发布检查通过\n- 已确认 **15 个链接** 可访问。\n- 权限范围为 \u{60}客户支持团队\u{60}。"),
                     "status":.string(number <= 20 ? "in_progress" : "completed")]
         }
         board.openTask(board.records[41])

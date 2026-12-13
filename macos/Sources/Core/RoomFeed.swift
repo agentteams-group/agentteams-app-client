@@ -96,6 +96,20 @@ struct RoomFeed {
     private(set) var lastActivity: Double = 0
     private(set) var missing: Set<String> = []
 
+    func groups(_ next:ChatBubble,after previous:ChatBubble,user:String) -> Bool {
+        let a = previous.message,b = next.message
+        guard a.sender == b.sender,b.sender != user,a.runKey == b.runKey,
+              a.content.thread == b.content.thread,(0..<120000).contains(b.timestamp - a.timestamp) else { return false }
+        return [previous,next].allSatisfy { bubble in
+            let item = bubble.message
+            return !bubble.streaming && !bubble.text.isEmpty && item.reply == nil && item.media == nil &&
+                process[item.id] == nil && phases[item.id] == nil && !stopped.contains(bubble.id) &&
+                item.blocks.isEmpty && item.notice(for:user) == nil &&
+                item.content.keys.allSatisfy { ["body","msgtype","formatted_body","format","m.relates_to",
+                                               "org.agentteams.run_id","org.agentteams.run"].contains($0) }
+        }
+    }
+
     init(_ room: ChatRoom,agents: Set<String>) {
         let hidden = Set(room.events.values.filter { $0.type == "m.room.redaction" }
             .compactMap { $0.redacts ?? $0.content["redacts"]?.string })

@@ -19,12 +19,12 @@ private struct MapLayout {
     }
 }
 
-private func stageColor(_ stage: String) -> Color {
+func stageColor(_ stage: String) -> Color {
     switch stage {
-    case "已完成": return .green
+    case "已完成": return .running
     case "进行中": return .blue
-    case "待验收","需修订": return .orange
-    case "受阻","失败": return .red
+    case "待验收","需修订": return .pendingTool
+    case "受阻","失败": return .danger
     default: return .secondary
     }
 }
@@ -81,7 +81,7 @@ struct DependencyMap: View {
                     Text("箭头指向后续节点").foregroundStyle(.secondary)
                 }.font(.caption)
             }
-            if !graph.cyclic.isEmpty { Text("部分节点受循环依赖影响，仍可从列表查看。").font(.caption).foregroundStyle(.orange) }
+            if !graph.cyclic.isEmpty { Text("部分节点受循环依赖影响，仍可从列表查看。").font(.caption).foregroundStyle(Color.pendingTool) }
             if !graph.unresolved.isEmpty {
                 Text("未加载的依赖 · " + graph.unresolved.sorted().joined(separator:"、")).font(.caption).foregroundStyle(.secondary)
             }

@@ -9,7 +9,12 @@ struct AgentCards: View {
     var body: some View {
         if !tools.isEmpty {
             ToolProcess(steps:tools.enumerated().map { ToolActivity($0.element,index:$0.offset) },
-                        phase:store.feeds[room.id]?.phases[message.id])
+                        phase:store.feeds[room.id]?.phases[message.id],expanded:Binding(get:{
+                            store.expandedTools[room.id]?.contains(message.id) == true
+                        },set:{ open in
+                            if open { store.expandedTools[room.id,default:[]].insert(message.id) }
+                            else { store.expandedTools[room.id]?.remove(message.id) }
+                        }))
         }
         if message.taskArtifact == nil,let task = store.linkedTask(message,in:room.id) {
             AssignmentCard(store:store,task:task,room:room,message:message)
@@ -78,7 +83,7 @@ private struct AssignmentCard:View {
             }
             if let total = progress.total {
                 HStack {
-                    ProgressView(value:Double(progress.done),total:Double(total)).tint(.green)
+                    ProgressView(value:Double(progress.done),total:Double(total)).tint(Color.running)
                     Text("\(progress.done) / \(total) 步已完成").monospacedDigit().fixedSize()
                 }.font(.caption)
             }

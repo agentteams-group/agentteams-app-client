@@ -121,24 +121,35 @@ struct Workbench: View {
                                 Text("\(stage)  ·  \(items.count)").font(.caption).foregroundStyle(.secondary).padding(8)
                                 ForEach(items) { item in
                                     Button { store.work.select(item) } label: {
-                                        VStack(alignment:.leading,spacing:5) {
+                                        VStack(alignment:.leading,spacing:3) {
                                             Text(item.title).lineLimit(2).multilineTextAlignment(.leading)
-                                            Text([item.owner,item.team].filter { !$0.isEmpty }.joined(separator:" · "))
-                                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                             let progress = AssignmentProgress(task:item,records:records,complete:store.taskIndexComplete)
-                                            if let total = progress.total {
+                                            let owner = store.matrix.rooms[item.room]?.members[item.owner] ?? item.owner
+                                            let name = owner.hasPrefix("@") ? String(owner.dropFirst().prefix { $0 != ":" }) : owner
+                                            HStack(spacing:5) {
+                                                Text([item.team,name].filter { !$0.isEmpty }.joined(separator:" · ")).lineLimit(1)
+                                                if item.stage == "已完成" {
+                                                    Spacer(minLength:0)
+                                                    Image(systemName:"checkmark.circle").foregroundStyle(Color.running)
+                                                    if let total = progress.total {
+                                                        Text("\(progress.done)/\(total)").monospacedDigit().fixedSize()
+                                                    }
+                                                }
+                                            }.font(.system(size:12)).foregroundStyle(Color.muted)
+                                            if item.stage != "已完成",let total = progress.total {
                                                 HStack {
-                                                    ProgressView(value:Double(progress.done),total:Double(total)).tint(.green)
+                                                    ProgressView(value:Double(progress.done),total:Double(total)).tint(Color.running)
                                                         .accessibilityHidden(true)
                                                     Text("\(progress.done)/\(total)").font(.caption).monospacedDigit()
                                                         .accessibilityLabel("已完成 \(progress.done) 步，共 \(total) 步")
                                                     if progress.awaitingReview { Text("等待验收").font(.caption).fixedSize() }
                                                 }
                                             }
-                                        }.padding(9).frame(maxWidth:.infinity,alignment:.leading)
+                                        }.padding(7).frame(maxWidth:.infinity,alignment:.leading)
                                         .background(store.work.task == item.id ? Color.chosen : .clear,in:RoundedRectangle(cornerRadius:8))
                                         .contentShape(Rectangle())
                                     }.buttonStyle(.plain)
+                                    .help([item.title,item.owner].joined(separator:" · "))
                                     .accessibilityValue(item.stage)
                                     .accessibilityAddTraits(store.work.task == item.id ? .isSelected : [])
                                     .id(item.id)
@@ -200,11 +211,11 @@ struct TaskPanel: View {
         return item.canCancel(detail,level:store.profile?.permissionLevel,teams:store.teams) ? [item] : []
     }
     var body: some View {
-        VStack(alignment:.leading,spacing:12) {
+        VStack(alignment:.leading,spacing:9) {
             HStack {
                 Text(item.title).font(.system(size:19,weight:.medium)).lineLimit(2)
                 Spacer()
-                Text(item.stage).foregroundStyle(.secondary)
+                Text(item.stage).font(.system(size:13)).foregroundStyle(stageColor(item.stage))
                 TaskActions(store:store,room:item.room,title:item.title,permissions:permissions,targets:targets,reload:load)
             }
             Text([item.team,item.owner,item.key].filter{ !$0.isEmpty }.joined(separator:"  ·  "))
@@ -213,8 +224,8 @@ struct TaskPanel: View {
                 ForEach(["概要","拓扑","事件"],id:\.self) { Text($0) }
             }.labelsHidden().pickerStyle(.segmented)
             ScrollView {
-                VStack(alignment:.leading,spacing:14) {
-                    ForEach(errors,id:\.self) { Text($0).foregroundStyle(.orange).font(.caption) }
+                VStack(alignment:.leading,spacing:10) {
+                    ForEach(errors,id:\.self) { Text($0).foregroundStyle(Color.danger).font(.caption) }
                     switch store.work.tab {
                     case "拓扑": DependencyMap(store:store,graph:TaskGraph(item,records:related),item:item)
                     case "事件":
@@ -308,7 +319,13 @@ struct TaskPanel: View {
         ForEach(["spec","summary","resultStatus","handoff"],id:\.self) { key in
             if let value = detail[key] ?? meta[key] ?? (key == "resultStatus" ? meta["result_status"] : nil), value != .null, !value.formatted.isEmpty {
                 Text(["spec":"任务说明","summary":"结果摘要","resultStatus":"结果状态","handoff":"交接"][key] ?? key).fontWeight(.medium)
-                Text(value.object?["note"]?.string ?? value.formatted).lineSpacing(4).textSelection(.enabled)
+                let text = value.object?["note"]?.string ?? value.formatted
+                if key == "summary" || key == "spec" {
+                    MarkdownDocument(text:text).textSelection(.enabled)
+                        .environment(\.openURL,OpenURLAction { url in
+                            ["https","http","mailto"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
+                        })
+                } else { Text(text).lineSpacing(4).textSelection(.enabled) }
             }
         }
         if !meta.text("created_at").isEmpty {

@@ -1,0 +1,66 @@
+import SwiftUI
+import ATCore
+
+@MainActor func checkReadingPosition() async throws {
+    _ = NSApplication.shared
+    let store = Workspace(restore:false)
+    let server = try ServerAddress("https://example.invalid")
+    store.signed = LoginSession(account:AccountSession(matrix:server,controller:server,accessToken:"",userID:"@me:s"),cookie:nil)
+    let id = "!test:s"
+    store.managers = [["name":.string("default"),"roomID":.string(id),"matrixUserID":.string("@bot:s")]]
+    var room = ChatRoom(id:id)
+    room.ingest(try (0..<60).map { index in
+        try sampleEvent("$\(index)",index*60000,["body":.string("第 \(index) 条历史消息")],from:"@bot:s")
+    })
+    let feed = RoomFeed(room,agents:store.agentIDs)
+    precondition(feed.groups(feed.bubbles[1],after:feed.bubbles[0],user:"@me:s"))
+    precondition(!feed.groups(feed.bubbles[2],after:feed.bubbles[0],user:"@me:s"))
+    precondition(!feed.groups(feed.bubbles[1],after:feed.bubbles[0],user:"@bot:s"))
+    store.matrix.rooms[id] = room
+    store.feeds[id] = feed
+    store.hydrated = [id]
+    store.selectInitial()
+    let view = NSHostingView(rootView:RootView(store:store))
+    let window = NSWindow(contentRect:NSRect(x:0,y:0,width:1160,height:780),styleMask:.borderless,backing:.buffered,defer:false)
+    window.alphaValue = 0
+    window.contentView = view
+    window.orderBack(nil)
+    defer { window.orderOut(nil) }
+    func timeline(_ view:NSView) -> NSScrollView? {
+        if let scroll = view as? NSScrollView,scroll.bounds.width > 400,scroll.bounds.height > 300 { return scroll }
+        for child in view.subviews {
+            if let found = timeline(child) { return found }
+        }
+        return nil
+    }
+    try await Task.sleep(for:.milliseconds(300))
+    let scroll = timeline(view)!
+    let clip = scroll.contentView
+    precondition(clip.bounds.minY > 1000)
+    for position in stride(from:clip.bounds.minY,through:517,by:-110) {
+        clip.scroll(to:NSPoint(x:0,y:position))
+        scroll.reflectScrolledClipView(clip)
+        try await Task.sleep(for:.milliseconds(35))
+    }
+    try await Task.sleep(for:.milliseconds(250))
+    let start = clip.bounds.minY
+    precondition(start > 0 && start < 1000,"Initial scroll failed: \(start), document \(scroll.documentView!.bounds)")
+    store.drafts[id] = Draft(file:Attachment(name:"预览.png",bytes:Data(count:1024)))
+    try await Task.sleep(for:.milliseconds(200))
+    precondition(abs(clip.bounds.minY - start) < 3,"Adding an attachment moved the reading position \(start) → \(clip.bounds.minY)")
+    var original:ReadingSpot?
+    for _ in 0..<5 {
+        store.switchSection(.work)
+        try await Task.sleep(for:.milliseconds(130))
+        guard let saved = store.reading[id]?[""] else { preconditionFailure("Missing reading position") }
+        if let original {
+            precondition(saved.id == original.id && abs(saved.anchor - original.anchor) < 0.003)
+        } else { original = saved }
+        store.switchSection(.assistant)
+        try await Task.sleep(for:.milliseconds(300))
+        let end = timeline(view)!.contentView.bounds.minY
+        // LazyVStack refines the estimated heights of offscreen rows as the view is rebuilt.
+        precondition(abs(end - start) < 5,"Lost reading position \(start) → \(end)")
+    }
+    print("PASS · five workbench round trips retain the chat reading offset")
+}

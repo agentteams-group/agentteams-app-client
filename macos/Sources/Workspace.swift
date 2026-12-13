@@ -82,7 +82,7 @@ struct QueuedDraft: Identifiable {
     private let work: WorkSelection
     private let drafts: [String:Draft]
     private let otherDrafts: [String:[String:Draft]]
-    private let reading: [String:String]
+    private let reading: [String:[String:ReadingSpot]]
 
     init(_ store: Workspace,account: AccountSession) {
         user = account.userID
@@ -149,7 +149,8 @@ struct QueuedDraft: Identifiable {
     func missingHistory(_ id:String) -> Bool { gaps[id] != nil }
     var receipts: [String:ReadPositions] = [:]
     var markers: [String:String] = [:]
-    var reading: [String:String] = [:]
+    var expandedTools:[String:Set<String>] = [:]
+    var reading: [String:[String:ReadingSpot]] = [:]
     var inboxJump: InboxJump?
     var humans: [Object] = []
     var inviters: [String:String] = [:]
@@ -379,7 +380,7 @@ struct QueuedDraft: Identifiable {
         messageImages.removeAllObjects()
         matrix = MatrixState()
         feeds = [:]; gaps = [:]
-        receipts = [:]; markers = [:]; reading = [:]; inviters = [:]; humans = []
+        receipts = [:]; markers = [:]; reading = [:]; expandedTools = [:]; inviters = [:]; humans = []
         invitationPictures = [:]
         inboxJump = nil
         profile = nil
@@ -849,7 +850,7 @@ extension Workspace {
         feeds[id] = nil; gaps[id] = nil
         drafts[id] = nil; otherDrafts[id] = nil; uploads[id] = nil; hydrated.remove(id)
         queues[id] = nil; stopping[id] = nil
-        receipts[id] = nil; markers[id] = nil; reading[id] = nil; inviters[id] = nil
+        receipts[id] = nil; markers[id] = nil; reading[id] = nil; expandedTools[id] = nil; inviters[id] = nil
         func belongsToRoom(_ key:String) -> Bool {
             key.hasPrefix("question/" + id + "/") || key.hasPrefix("approval/" + id + "/")
         }

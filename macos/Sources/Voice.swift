@@ -199,13 +199,13 @@ struct VoicePanel: View {
                         ProgressView()
                         Text("等待授权…")
                     case .recording(let start):
-                        Label("正在录音",systemImage:"waveform").foregroundStyle(.red)
+                        Label("正在录音",systemImage:"waveform").foregroundStyle(Color.danger)
                         Text(start,style:.timer).monospacedDigit().fixedSize()
                     case .transcribing:
                         ProgressView()
                         Text("正在本地转写…")
                     case .ready: Text("转写完成").foregroundStyle(.secondary)
-                    case .failed(let message): Text(message).foregroundStyle(.orange)
+                    case .failed(let message): Text(message).foregroundStyle(Color.danger)
                     }
                     Spacer(minLength:0)
                     Button(state.holdsSend ? "取消" : "关闭",action:cancel)
@@ -245,7 +245,7 @@ struct ReminderSettings: View {
                     Button("保存") { if let changes { Task { await update(changes) } } }
                         .disabled(changes == nil)
                 }
-                if changes == nil { Text("请输入 0.5 至 525600 分钟").font(.caption).foregroundStyle(.orange) }
+                if changes == nil { Text("请输入 0.5 至 525600 分钟").font(.caption).foregroundStyle(Color.danger) }
             }
             if busy { ProgressView(view == nil ? "读取提醒设置…" : "保存中…").controlSize(.small) }
             if !message.isEmpty { Text(message).font(.caption) }

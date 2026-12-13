@@ -254,7 +254,7 @@ private final class StubMatrix: URLProtocol {
     precondition(answer["com.agentteams.answer"]?.object?.text("context_id") == "retry")
     print("PASS · retry preserves decision payload, request reference and exact Matrix mention")
     store.openRoom(id)
-    store.reading[id] = "$start"
+    store.reading[id] = ["":ReadingSpot(id:"$start")]
     let main = WorkItemRecord(["task_id":.string("A"),"room_id":.string(id),"team_id":.string("one")])
     let child = WorkItemRecord(["task_id":.string("B"),"room_id":.string(id),"team_id":.string("one")])
     store.tasks = [main.raw,child.raw]
@@ -274,7 +274,7 @@ private final class StubMatrix: URLProtocol {
     precondition(store.work.query == "A" && store.work.tab == "拓扑" && store.work.task == main.id)
     precondition(store.work.boardTop == main.id)
     store.goBack()
-    precondition(store.selected == id && store.section == .assistant && store.reading[id] == "$start")
+    precondition(store.selected == id && store.section == .assistant && store.reading[id]?[""]?.id == "$start")
     store.humans = [["matrixUserID":.string("@person:s"),"name":.string("name")]]
     precondition(store.portrait("@person:s",in:room).name == "name")
     precondition(store.portrait("@person:foreign",in:room).kind == nil)

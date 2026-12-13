@@ -48,6 +48,15 @@ extension Color {
     }
     static let lime = Color(rgb:0xdaee7b)
     static let ink = Color(rgb:0x22252a)
+    static func adaptive(_ light:Int,_ dark:Int) -> Color {
+        Color(nsColor:NSColor(name:nil) { mode in
+            NSColor(Color(rgb:mode.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua ? dark : light))
+        })
+    }
+    static let muted = adaptive(0x5e646d,0xa5aab4)
+    static let pendingTool = adaptive(0x92530b,0xffc775)
+    static let danger = adaptive(0xb42318,0xff9088)
+    static let running = adaptive(0x007833,0x62e89a)
     static let canvas = Color(nsColor:NSColor(name:nil) { mode in
         mode.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua ? NSColor(Color(rgb:0x1b1d22)) : NSColor(Color(rgb:0xf1f2f4))
     })
@@ -65,26 +74,31 @@ struct Primary: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.system(size:13,weight:.medium))
             .foregroundStyle(enabled ? Color.ink : Color.secondary)
-            .padding(.horizontal,size == .small ? 10 : 13).frame(minHeight:size == .small ? 26 : 32)
+            .padding(.horizontal,size == .small ? 10 : 12).frame(minHeight:size == .small ? 26 : 29)
             .background(enabled ? (configuration.isPressed ? Color(rgb:0xcee36e) : .lime) : .chosen,
                         in:RoundedRectangle(cornerRadius:8))
     }
 }
 
 struct Brand: View {
+    var narrow = false
     var body: some View {
         HStack(spacing:10) {
             Image(systemName:"point.3.connected.trianglepath.dotted")
                 .font(.system(size:18)).frame(width:32,height:32).foregroundStyle(Color.ink)
                 .background(Color.lime,in:RoundedRectangle(cornerRadius:10))
-            Text("AgentTeams").font(.system(size:15,weight:.medium)).lineLimit(1).minimumScaleFactor(0.85)
+            if !narrow { Text("AgentTeams").font(.system(size:15,weight:.medium)).lineLimit(1).minimumScaleFactor(0.85) }
         }
     }
 }
 
 struct RootView: View {
     @Bindable var store: Workspace
-    @State private var compact = false
+    private enum Layout { case compact, narrow, regular }
+    @State private var layout = Layout.regular
+    @State private var listHidden = false
+    private var narrow:Bool { layout != .regular }
+    private var compact:Bool { layout == .compact }
     var body: some View {
         Group {
             if let s = store.session {
@@ -96,12 +110,12 @@ struct RootView: View {
                     } else {
                         let conversations = store.conversations.filter { $0.assistant == (store.section == .assistant) }
                         let row = conversations.first { $0.id == store.selected }
-                        if !compact || row == nil {
+                        if (!compact && !listHidden) || row == nil {
                             RoomList(store:store, rooms:conversations).frame(width:242)
                             Divider()
                         }
                         if let room = store.room,let row {
-                            Timeline(store:store,room:room,row:row,compact:compact).id(room.id)
+                            Timeline(store:store,room:room,row:row,compact:compact,listHidden:$listHidden).id(room.id)
                         } else {
                             ContentUnavailableView("选择会话",systemImage:"bubble.left.and.bubble.right",
                                 description:Text(store.matrix.nextBatch == nil ? "正在同步…" : "从左侧打开一个已加入的会话"))
@@ -111,7 +125,9 @@ struct RootView: View {
             } else { Login(store:store) }
         }
         .font(.system(size:14)).frame(maxWidth:.infinity,maxHeight:.infinity)
-        .onGeometryChange(for:Bool.self) { $0.size.width < 920 } action: { compact = $0 }
+        .onGeometryChange(for:Layout.self) { view in
+            view.size.width < 906 ? .compact : view.size.width < 1030 ? .narrow : .regular
+        } action: { layout = $0 }
         .background(Color.surface)
         .sheet(item:$store.preview) { file in FilePreview(store:store,file:file) }
         .alert("操作未完成",isPresented:Binding(get:{store.error != nil},set:{if !$0 { store.error = nil }})) {
@@ -120,33 +136,41 @@ struct RootView: View {
     }
 
     func sidebar(_ session: AccountSession) -> some View {
-        VStack(alignment:.leading,spacing:6) {
-            Brand().padding(.horizontal,4).padding(.vertical,19)
+        VStack(alignment:narrow ? .center : .leading,spacing:4) {
+            Brand(narrow:narrow).padding(.horizontal,4).frame(height:46)
             ForEach(SectionID.allCases,id:\.self) { item in
                 Button {
                     store.switchSection(item)
                 } label: {
                     HStack(spacing:11) {
                         Image(systemName:item.symbol).frame(width:19)
-                        Text(item.rawValue)
-                        Spacer()
-                        if item == .teams && !store.visibleInvites.isEmpty {
+                        if !narrow { Text(item.rawValue); Spacer() }
+                        if !narrow && item == .teams && !store.visibleInvites.isEmpty {
                             Text("\(store.visibleInvites.count)").font(.caption)
                         }
-                    }.padding(.horizontal,12).frame(height:41)
+                    }.padding(.horizontal,10).frame(height:36)
+                    .overlay(alignment:.topTrailing) {
+                        if narrow && item == .teams && !store.visibleInvites.isEmpty {
+                            Circle().fill(Color.pendingTool).frame(width:6,height:6)
+                        }
+                    }
+                    .foregroundStyle(store.section == item ? Color.primary : .muted)
                     .background(store.section == item ? Color.chosen : .clear,in:RoundedRectangle(cornerRadius:9))
                     .contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                }.buttonStyle(.plain).help(item.rawValue).accessibilityLabel(item.rawValue)
+                    .accessibilityAddTraits(store.section == item ? .isSelected : [])
             }
             Spacer()
             if let warning = store.syncError ?? store.resourceError {
                 Button { store.error = warning } label: {
-                    Label(store.syncError == nil ? "部分内容未加载" : "正在重新连接",systemImage:"exclamationmark.circle")
-                }.buttonStyle(.plain).font(.caption).foregroundStyle(.orange).help(warning)
+                    HStack {
+                        Image(systemName:"exclamationmark.circle")
+                        if !narrow { Text(store.syncError == nil ? "部分内容未加载" : "正在重新连接") }
+                    }
+                }.buttonStyle(.plain).font(.caption).foregroundStyle(Color.pendingTool).help(warning).accessibilityLabel(warning)
             }
             Divider()
             HStack(spacing:6) {
-                Avatar(store:store,name:store.accountPortrait.name,pictures:[store.accountPortrait],size:24)
                 Menu {
                     Text(session.userID)
                     Text(session.matrix.base.absoluteString)
@@ -154,10 +178,13 @@ struct RootView: View {
                     Button("刷新数据") { Task { await store.refresh(session) } }
                     Button("退出登录",role:.destructive) { Task { await store.logout() } }
                 } label: {
-                    Text(store.profile?.name ?? "账号与连接").lineLimit(1)
-                }.menuStyle(.borderlessButton)
-            }.padding(7)
-        }.padding(12).frame(width:176).background(Color.canvas.opacity(0.55))
+                    HStack(spacing:6) {
+                        Avatar(store:store,name:store.accountPortrait.name,pictures:[store.accountPortrait],size:26)
+                        if !narrow { Text(store.profile?.name ?? "账号与连接").lineLimit(1) }
+                    }
+                }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).accessibilityLabel(store.profile?.name ?? "账号与连接")
+            }.padding(narrow ? 0 : 7)
+        }.padding(9).frame(width:narrow ? 60 : 160).background(Color.canvas.opacity(0.55))
     }
 }
 
@@ -175,7 +202,7 @@ struct Login: View {
             field("Controller 地址",placeholder:"默认与 Matrix 相同",value:$controller)
             field("账号",placeholder:"用户名或 Matrix ID",value:$name)
             VStack(alignment:.leading,spacing:6) {
-                Text("密码").font(.subheadline).foregroundStyle(.secondary)
+                Text("密码").font(.subheadline).foregroundStyle(Color.muted)
                 SecureField("密码",text:$password)
             }
             Button {
@@ -190,7 +217,7 @@ struct Login: View {
     }
     func field(_ label:String,placeholder:String,value:Binding<String>) -> some View {
         VStack(alignment:.leading,spacing:6) {
-            Text(label).font(.subheadline).foregroundStyle(.secondary)
+            Text(label).font(.subheadline).foregroundStyle(Color.muted)
             TextField(placeholder,text:value)
         }
     }
@@ -217,7 +244,7 @@ struct RoomList: View {
                 Text(store.section.rawValue).font(.system(size:18,weight:.medium))
                 Spacer()
                 InboxButton(store:store,rooms:rooms,aggregate:true,onSelect:onSelect)
-            }.padding(.top,20).padding(.horizontal,16)
+            }.padding(.top,14).padding(.horizontal,16)
             TextField("搜索会话",text:$store.search).textFieldStyle(.roundedBorder).padding(.horizontal,12)
             ScrollView {
                 LazyVStack(alignment:.leading,spacing:3) {
@@ -230,11 +257,11 @@ struct RoomList: View {
                     let groups = Dictionary(grouping:filtered) { $0.subtitle.components(separatedBy:" · ").first ?? "协作房间" }
                     ForEach(["平台助手","团队助手","团队群聊","任务协作","协作房间"],id:\.self) { group in
                         if let items = groups[group] {
-                            Text(group).font(.system(size:12)).foregroundStyle(.secondary).padding(.horizontal,8).padding(.top,9)
+                            Text(group).font(.system(size:12)).foregroundStyle(Color.muted).padding(.horizontal,8).padding(.top,9)
                             ForEach(items) { item in roomButton(item) }
                         }
                     }
-                    if filtered.isEmpty { Text(store.matrix.nextBatch == nil ? "同步中…" : "暂无匹配会话").foregroundStyle(.secondary).padding() }
+                    if filtered.isEmpty { Text(store.matrix.nextBatch == nil ? "同步中…" : "暂无匹配会话").foregroundStyle(Color.muted).padding() }
                 }.padding(.horizontal,8)
             }
         }
@@ -254,7 +281,7 @@ struct RoomList: View {
                             if let recent {
                                 let date = Date(timeIntervalSince1970:recent.message.timestamp/1000)
                                 Text(Calendar.current.isDateInToday(date) ? date.formatted(.dateTime.hour().minute()) : date.formatted(.dateTime.month(.twoDigits).day()))
-                                    .font(.system(size:11)).foregroundStyle(.secondary).fixedSize()
+                                    .font(.system(size:11)).foregroundStyle(Color.muted).fixedSize()
                             }
                         }
                         HStack(spacing:4) {
@@ -264,15 +291,16 @@ struct RoomList: View {
                                 else if room.highlights > 0 { Image(systemName:"bell.badge").accessibilityLabel("有重点通知") }
                             }
                             Text(room.encrypted ? "加密房间" : recent?.text ?? item.subtitle).lineLimit(1)
-                        }.font(.system(size:12)).foregroundStyle(.secondary)
+                            Spacer(minLength:0)
+                            if room.unread > 0 {
+                                Text(room.unread > 99 ? "99+" : "\(room.unread)").font(.system(size:11))
+                                    .padding(.horizontal,5).frame(minWidth:17,minHeight:17).fixedSize()
+                                    .foregroundStyle(Color.ink).background(Color.lime,in:Capsule())
+                                    .accessibilityLabel("\(room.unread) 条未读")
+                            }
+                        }.font(.system(size:12)).foregroundStyle(Color.muted)
                     }
-                    Spacer(minLength:2)
-                    if room.unread > 0 {
-                        Text(room.unread > 99 ? "99+" : "\(room.unread)").font(.caption).padding(5)
-                            .foregroundStyle(Color.ink).background(Color.lime,in:Capsule())
-                            .accessibilityLabel("\(room.unread) 条未读")
-                    }
-                }.padding(9).frame(height:60)
+                }.padding(.horizontal,9).frame(height:52)
                 .background(store.selected == item.id ? Color.chosen : .clear,in:RoundedRectangle(cornerRadius:10))
                 .contentShape(Rectangle())
             }.buttonStyle(.plain)

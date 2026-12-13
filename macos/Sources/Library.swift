@@ -6,20 +6,42 @@ import WebKit
 
 struct FileRow: View {
     let file: WorkFile
+    var columns = false
     let action: ()->Void
+
+    private var origin:String {
+        if case .task(let task,let data) = file.source {
+            let version = data.text("version")
+            return [task.title,version.isEmpty ? "" : "v" + version].filter { !$0.isEmpty }.joined(separator:" · ")
+        }
+        if file.displayName != file.name { return String(file.name.prefix(8)) }
+        return file.path.split(separator:"/").dropLast().joined(separator:"/")
+    }
+
     var body: some View {
         Button(action:action) {
-            HStack(spacing:11) {
-                Image(systemName:file.sensitive ? "exclamationmark.shield" : file.icon).frame(width:31,height:32)
-                    .background(Color.canvas,in:RoundedRectangle(cornerRadius:7))
-                VStack(alignment:.leading,spacing:3) {
+            HStack(spacing:9) {
+                Image(systemName:file.sensitive ? "exclamationmark.shield" : file.icon)
+                    .frame(width:columns ? 20 : 28,height:columns ? 20 : 28)
+                    .background(columns ? Color.clear : .canvas,in:RoundedRectangle(cornerRadius:6))
+                VStack(alignment:.leading,spacing:2) {
                     Text(file.displayName).lineLimit(1).truncationMode(.middle)
-                    if !file.directory { Text(file.detail).font(.caption).foregroundStyle(.secondary) }
+                    if !columns && !file.directory {
+                        Text(file.detail).font(.system(size:12)).foregroundStyle(Color.muted)
+                    }
+                }.frame(maxWidth:.infinity,alignment:.leading)
+                if columns {
+                    Group {
+                        Text(origin).truncationMode(.middle).frame(maxWidth:.infinity,alignment:.leading)
+                        Text(String(file.date.prefix(10))).frame(width:88,alignment:.trailing)
+                        Text(file.directory ? "" : file.detail).frame(width:118,alignment:.trailing)
+                    }.font(.system(size:12)).foregroundStyle(Color.muted).lineLimit(1)
                 }
-                Spacer()
-                Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
-            }.padding(.vertical,5).contentShape(Rectangle())
+                Image(systemName:"chevron.right").font(.caption).foregroundStyle(Color.muted)
+            }.padding(.vertical,columns ? 0 : 4).frame(minHeight:32).contentShape(Rectangle())
         }.buttonStyle(.plain).help(file.path)
+            .accessibilityLabel([file.path,origin,file.date,file.directory ? "文件夹" : file.detail]
+                .filter { !$0.isEmpty }.joined(separator:"，"))
     }
 }
 
@@ -40,6 +62,7 @@ private struct FileBrowser: View {
     @Binding var location: FileLocation
     let outputs: Bool
     let choose: ((WorkFile)->Void)?
+    @State private var wide = false
     @State private var files: [WorkFile] = []
     @State private var pages: [String:[WorkFile]] = [:]
     @State private var loading = true
@@ -108,6 +131,7 @@ private struct FileBrowser: View {
                 }
             }
         }.padding(20).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+        .onGeometryChange(for:Bool.self) { $0.size.width >= 680 } action: { wide = $0 }
         .onChange(of:location.refresh) { _,_ in pages = [:] }
         .onChange(of:store.teams.map { $0.text("name") },initial:true) { _,allowed in
             guard !team.isEmpty,!allowed.contains(team) else { return }
@@ -146,7 +170,7 @@ private struct FileBrowser: View {
     @ViewBuilder var buckets: some View {
         let items = location.buckets(files)
         if items.isEmpty { empty }
-        LazyVStack(alignment:.leading,spacing:3) {
+        LazyVStack(alignment:.leading,spacing:0) {
             ForEach(items) { group in
                 Button {
                     if location.project.isEmpty { location.project = group.id }
@@ -155,15 +179,13 @@ private struct FileBrowser: View {
                 } label: {
                     HStack(spacing:11) {
                         Image(systemName:location.project.isEmpty ? "folder" : "briefcase")
-                            .frame(width:31,height:32).background(Color.canvas,in:RoundedRectangle(cornerRadius:7))
-                        VStack(alignment:.leading,spacing:3) {
-                            Text(group.title).lineLimit(1)
-                            if !group.team.isEmpty { Text(group.team).font(.caption).foregroundStyle(.secondary) }
-                        }
+                            .frame(width:20,height:20)
+                        Text(group.title).lineLimit(1)
+                        if !group.team.isEmpty { Text(group.team).font(.system(size:12)).foregroundStyle(Color.muted).lineLimit(1) }
                         Spacer()
                         Text("\(group.count) 个文件").foregroundStyle(.secondary)
                         Image(systemName:"chevron.right").font(.caption)
-                    }.padding(.vertical,6).contentShape(Rectangle())
+                    }.frame(minHeight:32).contentShape(Rectangle())
                 }.buttonStyle(.plain)
                 Divider()
             }
@@ -178,7 +200,7 @@ private struct FileBrowser: View {
                 ForEach(items) { entry in row(entry).padding(8).background(Color.canvas,in:RoundedRectangle(cornerRadius:9)) }
             }
         } else {
-            LazyVStack(alignment:.leading,spacing:3) {
+            LazyVStack(alignment:.leading,spacing:0) {
                 ForEach(items) { entry in
                     row(entry)
                     Divider()
@@ -195,8 +217,9 @@ private struct FileBrowser: View {
 
     func row(_ entry: FileRowItem) -> some View {
         let file = entry.file
+        let columns = wide && (outputs || location.layout != "网格") && entry.depth < 9
         return VStack(alignment:.leading,spacing:1) {
-            if location.searching && file.path != file.name {
+            if !columns && (location.searching || outputs) && file.path != file.name {
                 Text(file.path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
             HStack(spacing:4) {
@@ -208,7 +231,7 @@ private struct FileBrowser: View {
                         }.labelStyle(.iconOnly).buttonStyle(.plain).frame(width:18)
                     } else { Color.clear.frame(width:18,height:1) }
                 }
-                FileRow(file:file) {
+                FileRow(file:file,columns:columns) {
                     if file.directory { location.enter(file.path) }
                     else if let choose { choose(file) }
                     else { location.selected = file.id; store.preview = file }
@@ -317,7 +340,7 @@ struct FilePreview: View {
                 Text("正在保存到 " + (destination.isEmpty ? "个人文件" : destination) + " / " + file.copyDirectory).font(.caption)
             } else if loading { ProgressView("正在读取文件…").controlSize(.small) }
             if let failure {
-                Text(failure).foregroundStyle(.orange).lineLimit(3)
+                Text(failure).foregroundStyle(Color.danger).lineLimit(3)
                 if retryPreview { Button("重试预览") { attempt += 1 }.disabled(loading) }
             }
             Spacer(minLength:0)
@@ -464,7 +487,7 @@ private struct ImageReader: View {
     }
 }
 
-private struct MarkdownDocument: View {
+struct MarkdownDocument: View {
     let text: String
     var body: some View {
         let lines = text.components(separatedBy:"\n")
@@ -473,7 +496,7 @@ private struct MarkdownDocument: View {
                 let line = lines[index]
                 let marks = line.prefix { $0 == "#" }.count
                 let heading = (1...6).contains(marks) && line.dropFirst(marks).first == " "
-                let content = heading ? String(line.dropFirst(marks + 1)) : line
+                let content = heading ? String(line.dropFirst(marks + 1)) : line.hasPrefix("- ") ? "• " + line.dropFirst(2) : line
                 if line.isEmpty { Color.clear.frame(height:7) }
                 else {
                     Text((try? AttributedString(markdown:content,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(content))
