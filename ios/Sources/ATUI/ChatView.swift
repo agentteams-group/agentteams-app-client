@@ -20,7 +20,6 @@ struct ChatView: View {
         guard let range = selection, range.isEmpty, range.upperBound <= draft.text.endIndex, let index = range.lowerBound.samePosition(in:draft.text) else { return nil }
         return draft.text.distance(from:draft.text.startIndex,to:index)
     }
-    @State private var expandedItem: String?
     @State private var ready = false
     @State private var roomError: String?
     @State private var loadingHistory = false
@@ -159,6 +158,9 @@ struct ChatView: View {
         #endif
         .navigationDestination(item:$previewReference) { file in
             FilePreview(store:store,file:.team(file))
+        }
+        .onChange(of:store.queues[destination.id]?.isEmpty != false) { _, empty in
+            if empty { showQueue = false }
         }
         .sheet(isPresented: $context) { roomContext }
         .sheet(item:$reading) { selected in
@@ -663,7 +665,7 @@ struct ChatView: View {
                     if !size.isAccessibilitySize { Spacer() }
                     if stop != .waiting {
                         HStack(spacing:6) {
-                            if store.canQueue(run,room:destination.id) {
+                            if room?.canPostMessage(user:store.session?.userID ?? "") == true, store.canQueue(run,room:destination.id) {
                                 Button("排队") { Task { await send(route,queue:run) } }.buttonStyle(ActionStyle(primary: false))
                                     .disabled((draft.attachment == nil && draft.references.isEmpty && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || draft.edit != nil || draft.failedRoute != nil || sending || draft.busy || voiceBusy)
                             }
@@ -695,30 +697,34 @@ struct ChatView: View {
                     }.frame(minHeight: 44)
                 }
                 if !items.isEmpty {
-                    Button("\(items.count) 条排队中") { showQueue.toggle() }.buttonStyle(ActionStyle(primary: false))
+                    let pending = items.contains { store.sending($0,room:destination.id) }
+                    let failed = items.filter { $0.failed && !store.sending($0,room:destination.id) }.count
+                    Button {
+                        composerFocused = false
+                        showQueue.toggle()
+                    } label: {
+                        HStack(spacing:3) {
+                            if failed > 0 {
+                                Image(systemName:"exclamationmark.circle").foregroundStyle(Color.waiting)
+                                Text("排队 \(items.count) · 失败 \(failed)")
+                            } else if pending {
+                                Text("排队 \(items.count) · 发送中")
+                            } else { Text("\(items.count) 条排队中") }
+                        }.frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityIdentifier("queue.toggle")
+                        .accessibilityHint(showQueue ? "收起消息队列" : "查看消息队列")
                 }
             }.font(.meta)
-            if showQueue && !items.isEmpty {
-                ScrollView {
-                    VStack(spacing: 0) {
-                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                            HStack {
-                                Button {
-                                    expandedItem = expandedItem == item.id ? nil : item.id
-                                } label: {
-                                    Text("\(index + 1). " + (item.failed ? "发送失败 · " : "") + item.text)
-                                        .lineLimit(expandedItem == item.id ? nil : 2)
-                                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                                }.buttonStyle(.plain)
-                                Button(item.failed ? "重试" : "提前发送") {
-                                    Task { await store.sendQueued(item, room: destination.id) }
-                                }.frame(minHeight: 44)
-                                Button("移除", role: .destructive) { store.removeQueued(item, room: destination.id) }
-                                    .frame(minWidth: 44, minHeight: 44)
-                            }.disabled(sending)
-                        }
-                    }
-                }.frame(maxHeight: expandedItem == nil ? min(160, CGFloat(items.count) * 44) : 160)
+            .sheet(isPresented:Binding(get:{ showQueue && size.isAccessibilitySize && !items.isEmpty },
+                                       set:{ showQueue = $0 })) {
+                NavigationStack {
+                    QueuedMessages(store:store,room:destination.id)
+                        .padding(.horizontal,14).detailBar("待发送消息")
+                        .toolbar { Button("关闭") { showQueue = false } }
+                }
+            }
+            if showQueue && !size.isAccessibilitySize && !items.isEmpty {
+                QueuedMessages(store:store,room:destination.id)
             }
         }
     }
@@ -1287,5 +1293,56 @@ private struct ApprovalActions: View {
                 choice = nil
             }
         } message: { Text("\(approval.sender) · \(approval.tool)\n仅处理请求 \(approval.requestID)，结果将发送到当前协作房间。") }
+    }
+}
+
+private struct QueuedMessages: View {
+    let store: AppStore
+    let room: String
+    @State private var expanded: String?
+    @Environment(\.dynamicTypeSize) private var size
+
+    var body: some View {
+        let items = store.queues[room] ?? []
+        let busy = store.sending(in:room)
+        ScrollView {
+            VStack(spacing:0) {
+                ForEach(Array(items.enumerated()),id:\.element.id) { index,item in
+                    let sending = store.sending(item,room:room)
+                    let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:0)) : AnyLayout(HStackLayout(spacing:6))
+                    layout {
+                        Button {
+                            expanded = expanded == item.id ? nil : item.id
+                        } label: {
+                            VStack(alignment:.leading,spacing:2) {
+                                Text("\(index + 1). " + item.text)
+                                    .lineLimit(expanded == item.id ? nil : 2)
+                                if let name = item.extra["filename"]?.string, name != item.text {
+                                    Label(name,systemImage:"paperclip").foregroundStyle(Color.muted)
+                                        .lineLimit(expanded == item.id ? nil : 1)
+                                }
+                                if sending { Text("发送中…").foregroundStyle(Color.muted) }
+                                else if item.failed {
+                                    Text(item.deliveryError ?? "发送失败，内容已保留。")
+                                        .foregroundStyle(Color.waiting).lineLimit(expanded == item.id ? nil : 2)
+                                }
+                            }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityIdentifier("queue.item.\(index)")
+                            .accessibilityHint(expanded == item.id ? "收起全文" : "查看全文")
+                        HStack(spacing:size.isAccessibilitySize ? 24 : 4) {
+                            Button { Task { await store.sendQueued(item,room:room) } } label: {
+                                Text(item.failed ? "重试" : "提前发送").frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                            }.accessibilityIdentifier("queue.send.\(index)")
+                                .accessibilityLabel((item.failed ? "重试" : "提前发送") + "第\(index + 1)条排队消息")
+                            Button(role:.destructive) { store.removeQueued(item,room:room) } label: {
+                                Text("移除").foregroundStyle(.red).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                            }.accessibilityIdentifier("queue.remove.\(index)")
+                                .accessibilityLabel("移除第\(index + 1)条排队消息")
+                        }.fixedSize(horizontal:true,vertical:false).disabled(busy).opacity(busy ? 0.45 : 1)
+                    }.padding(.vertical,size.isAccessibilitySize ? 6 : 0)
+                    if index + 1 < items.count { Divider() }
+                }
+            }
+        }.frame(maxHeight:size.isAccessibilitySize ? .infinity : expanded != nil || items.contains(where:\.failed) ? 160 : min(160,CGFloat(items.count) * 50))
     }
 }

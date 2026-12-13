@@ -612,6 +612,7 @@ struct QueueTests {
             await store.sendQueued(item,room:room,automatic:automatic)
             #expect(calls == prior)
             #expect(store.queues[room]?.first?.failed == true)
+            #expect(store.queues[room]?.first?.deliveryError?.contains("团队文件区") == true)
             store.teams = [renamed]
             await store.sendQueued(item,room:room)
             #expect(calls == prior)
@@ -656,6 +657,104 @@ struct QueueTests {
         await store.sendQueued(item,room:room)
         #expect(count == 1)
         #expect(store.queues[room]?.first?.failed == true)
+        #expect(store.queues[room]?.first?.deliveryError?.contains("目标已变化") == true)
+    }
+
+    @Test func completionWhileOrdinarySendIsPendingReleasesOnce() async throws {
+        let store = try setup()
+        let first = try enqueue(store,"queued")
+        let next = try enqueue(store,"later")
+        var ids = [String]()
+        QueueProtocol.handle = { request in
+            ids.append(request.url!.lastPathComponent)
+            if ids.count == 1 {
+                try? self.ingest(store,"completed","first",2)
+                store.checkQueue(in:self.room)
+                store.checkQueue(in:self.room)
+            }
+            return 200
+        }
+        defer { QueueProtocol.handle = nil }
+        let success = await store.send(room:room,text:"manual",target:nil,transactionID:"manual")
+        #expect(success)
+        for _ in 0..<100 where store.queues[room]?.count != 1 {
+            try await Task.sleep(for:.milliseconds(10))
+        }
+        #expect(ids == ["manual",first.id])
+        #expect(store.queues[room]?.map(\.id) == [next.id])
+    }
+
+    @Test func completionDuringAnInFlightSendRechecksQueueWithoutAnotherSync() async throws {
+        let store = try setup()
+        let first = try enqueue(store,"first")
+        let second = try enqueue(store,"second")
+        let third = try enqueue(store,"third")
+        try ingest(store,"completed","first",2)
+        var ids = [String]()
+        QueueProtocol.handle = { request in
+            ids.append(request.url!.lastPathComponent)
+            if ids.count == 1 {
+                #expect(store.sending(first,room:self.room))
+                #expect(!store.sending(second,room:self.room))
+                try? self.ingest(store,"running","next",3)
+                try? self.ingest(store,"completed","next",4)
+                store.checkQueue(in:self.room)
+                store.checkQueue(in:self.room)
+            }
+            return 200
+        }
+        defer { QueueProtocol.handle = nil }
+        await store.sendQueued(first,room:room,automatic:true)
+        for _ in 0..<100 where store.queues[room]?.count != 1 {
+            try await Task.sleep(for:.milliseconds(10))
+        }
+        #expect(ids == [first.id,second.id])
+        #expect(store.queues[room]?.map(\.id) == [third.id])
+    }
+
+    @Test func failedQueueKeepsReasonAndBlocksTheNextEntryUntilResolved() async throws {
+        let store = try setup()
+        let first = try enqueue(store,"first")
+        let second = try enqueue(store,"second")
+        var ids = [String]()
+        QueueProtocol.handle = { request in
+            ids.append(request.url!.lastPathComponent)
+            return ids.count == 1 ? 503 : 200
+        }
+        defer { QueueProtocol.handle = nil }
+        try ingest(store,"completed","first",2)
+        await store.sendQueued(first,room:room,automatic:true)
+        let failed = try #require(store.queues[room]?.first)
+        #expect(failed.deliveryError?.contains("503") == true)
+        #expect(store.queues[room]?.last?.deliveryError == nil)
+        try ingest(store,"running","next",3)
+        try ingest(store,"completed","next",4)
+        await store.sendQueued(failed,room:room,automatic:true)
+        await store.sendQueued(second,room:room,automatic:true)
+        #expect(ids == [first.id])
+        store.removeQueued(failed,room:room)
+        for _ in 0..<100 where store.queues[room] != nil {
+            try await Task.sleep(for:.milliseconds(10))
+        }
+        #expect(ids == [first.id,second.id])
+        #expect(store.queues[room] == nil)
+    }
+
+    @Test func revokedPostingPermissionPreventsQueueDeliveryEvenAfterCompletion() async throws {
+        let store = try setup()
+        let first = try enqueue(store,"first")
+        try ingest(store,"completed","first",2)
+        let power = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"""
+        {"type":"m.room.power_levels","state_key":"","content":{"events":{"m.room.message":50}}}
+        """#.utf8))
+        store.matrix.rooms[room]?.ingest([power])
+        var calls = 0
+        QueueProtocol.handle = { _ in calls += 1; return 200 }
+        defer { QueueProtocol.handle = nil }
+        await store.sendQueued(first,room:room,automatic:true)
+        await store.sendQueued(first,room:room)
+        #expect(calls == 0)
+        #expect(store.queues[room]?.first?.deliveryError?.contains("权限") == true)
     }
 
     @Test func releaseRequiresVerifiedTwoMemberRoomAndDistinctCompletions() async throws {

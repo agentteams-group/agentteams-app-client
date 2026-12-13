@@ -74,10 +74,12 @@ public final class AppStore {
         let group: Bool
         let request: Task<Void,Error>
         var confirmed = false
+        var recheckQueue = false
     }
     private var sendingRooms = [String:PendingSend]()
     var sending: Bool { !sendingRooms.isEmpty }
     func sending(in room: String) -> Bool { sendingRooms[room] != nil }
+    func sending(_ item: QueuedMessage, room: String) -> Bool { sendingRooms[room]?.transaction == item.id }
     var teams: [Team] = []
     var path: [Route] = []
     var workspace = 0
@@ -384,7 +386,7 @@ public final class AppStore {
                     pendingStops[room] = pendingStops[room]?.filter { current.contains($0.key) }
                     if pendingStops[room]?.isEmpty == true { pendingStops[room] = nil }
                 }
-                if !queues.isEmpty { Task { await drain() } }
+                for room in queues.keys { checkQueue(in:room) }
                 delay = 1
                 syncError = nil
                 restore()
@@ -711,16 +713,23 @@ public final class AppStore {
 
     func removeQueued(_ item: QueuedMessage, room: String) {
         guard !sending(in:room) else { return }
+        let wasFirst = queues[room]?.first?.id == item.id
         queues[room]?.removeAll { $0.id == item.id }
         if queues[room]?.isEmpty == true { queues[room] = nil }
+        else if wasFirst { checkQueue(in:room) }
     }
 
-    private func drain() async {
-        guard let s = session else { return }
-        for room in Array(queues.keys) where session?.id == s.id && !sending(in:room) {
-            if let first = queues[room]?.first, !first.failed {
-                await sendQueued(first, room: room, automatic: true)
-            }
+    func checkQueue(in room: String) {
+        guard let id = session?.id, let first = queues[room]?.first else { return }
+        // A sync may contain the next completion while this room still awaits its HTTP response.
+        if sending(in:room) {
+            sendingRooms[room]?.recheckQueue = true
+            return
+        }
+        guard !first.failed else { return }
+        Task {
+            guard session?.id == id else { return }
+            await sendQueued(first,room:room,automatic:true)
         }
     }
 
@@ -741,13 +750,20 @@ public final class AppStore {
         }
         let route: SendRoute = run.status == "running" ? .supplement(run) : .message
         if let previous = item.failedRoute, previous != route {
-            error = "原执行目标已变化，未重发排队消息。"
+            deliveryFailure("原执行目标已变化，未重发排队消息。",room:room,transaction:item.id)
             return
         }
         let peer = assistantRooms.first { $0.id == room }?.target
         let fresh = releases[room,default:QueueRelease()].consume(run,waitingFor:item.waitingFor,
                                                                   room:chat,user:s.userID,assistant:peer)
         guard !automatic || fresh else { return }
+        guard chat.canPostMessage(user:s.userID) else {
+            if let index = queues[room]?.firstIndex(where:{ $0.id == item.id }) {
+                queues[room]?[index].failedRoute = route
+                queues[room]?[index].deliveryError = "当前账号没有发言权限。"
+            }
+            return
+        }
         let sent: Bool
         switch route {
         case .supplement(let target, _):
@@ -769,7 +785,11 @@ public final class AppStore {
                         operation: @escaping @MainActor () async throws -> Void) async -> Bool {
         let request = Task { try await operation() }
         sendingRooms[room] = PendingSend(transaction:transaction,group:group,request:request)
-        defer { if session?.id == s.id { sendingRooms[room] = nil } }
+        defer {
+            if session?.id == s.id, sendingRooms.removeValue(forKey:room)?.recheckQueue == true {
+                checkQueue(in:room)
+            }
+        }
         do {
             try await withTaskCancellationHandler {
                 try await request.value
@@ -782,8 +802,8 @@ public final class AppStore {
             }) == true { return true }
             if let key = drafts.first(where: { $0.key.hasPrefix(room + "|") && $0.value.transaction == transaction })?.key {
                 drafts[key]?.deliveryError = connectionMessage(error)
-            } else if queues[room]?.contains(where: { $0.id == transaction }) != true {
-                self.error = connectionMessage(error)
+            } else {
+                deliveryFailure(connectionMessage(error),room:room,transaction:transaction)
             }
             return false
         }
@@ -836,19 +856,25 @@ public final class AppStore {
         return .supplement(first,others:Array(runs.dropFirst()))
     }
 
-    private func validDelivery(_ extra: [String:JSONValue], room: String) -> Bool {
+    private func deliveryFailure(_ reason: String, room: String, transaction: String) {
+        if let index = queues[room]?.firstIndex(where:{ $0.id == transaction }) {
+            queues[room]?[index].deliveryError = reason
+        } else { error = reason }
+    }
+
+    private func validDelivery(_ extra: [String:JSONValue], room: String, transaction: String) -> Bool {
         // A queued message can outlive the sender's access to a referenced workspace.
         if let payload = extra[TeamFile.contentKey] {
             let files = TeamFile.references(payload,teams:teams)
             guard !files.isEmpty, TeamFile.payload(files) == payload else {
-                error = "团队文件区已变更，未发送文件引用。"
+                deliveryFailure("团队文件区已变更，未发送文件引用。",room:room,transaction:transaction)
                 return false
             }
         }
         let ids = (extra["m.mentions"]?.object?["user_ids"]?.strings ?? []) +
             (extra["m.new_content"]?.object?["m.mentions"]?.object?["user_ids"]?.strings ?? [])
         guard ids.allSatisfy({ matrix.rooms[room]?.members[$0] != nil }) else {
-            error = "提及的成员已不在房间。"
+            deliveryFailure("提及的成员已不在房间。",room:room,transaction:transaction)
             return false
         }
         return true
@@ -885,7 +911,7 @@ public final class AppStore {
               targets.allSatisfy({ current.contains($0) && !stopping($0,room:room) &&
                   (stop ? $0.stop : $0.steer && (extra["url"] == nil || $0.media)) })
         else { error = "执行状态已更新，请重新确认目标。"; return false }
-        guard validDelivery(extra,room:room) else { return false }
+        guard validDelivery(extra,room:room,transaction:transaction) else { return false }
         var requestID: String?
         var content = extra.merging(run.control(stop: stop, transaction: transaction)) { _, new in new }
         if run.group {
@@ -914,7 +940,7 @@ public final class AppStore {
 
     func send(room: String, text: String, target: String?, transactionID: String, extra: [String: JSONValue] = [:]) async -> Bool {
         guard let s = session, allowsRoom(room), !sending(in:room), !readOnly.contains(room), let current = matrix.rooms[room], !current.encrypted else { return false }
-        guard validDelivery(extra,room:room) else { return false }
+        guard validDelivery(extra,room:room,transaction:transactionID) else { return false }
         if let target, current.members[target] == nil { error = "提及的成员已不在房间。"; return false }
         let body = target.map { "@\($0.dropFirst().split(separator: ":").first.map(String.init) ?? $0) \(text)" } ?? text
         var content = extra
@@ -977,6 +1003,7 @@ struct QueuedMessage: Identifiable {
     let mention: String?
     let extra: [String: JSONValue]
     var failedRoute: SendRoute?
+    var deliveryError: String?
     var failed: Bool { failedRoute != nil }
 }
 
