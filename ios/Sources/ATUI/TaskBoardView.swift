@@ -196,7 +196,7 @@ struct TaskDetailView: View {
         .task(id:traceRequest) { if traceRequest != 0 { await loadTrace() } }
         .onChange(of:selected?.taskId) { _, id in if let id { focusedNode = id } }
         .sheet(item: $selected) { node in
-            NodePage(store: store, task: task, node: node, nodes: nodes, root:meta)
+            NodePage(store: store, task: task, node: node, nodes: nodes, root:meta, focused:$focusedNode)
         }
     }
 
@@ -419,6 +419,7 @@ private struct NodePage: View {
     let node: TaskNode
     let nodes: [TaskNode]
     let root: [String:JSONValue]
+    @Binding var focused: String?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -430,7 +431,7 @@ private struct NodePage: View {
     }
 
     private func page(_ item: TaskNode) -> some View {
-        NodeDetails(store:store,task:task,node:item,nodes:nodes,attempts:TaskAttempt.history(root:root,current:[item.taskId]))
+        NodeDetails(store:store,task:task,node:item,nodes:nodes,root:root,focused:$focused,scope:item.taskId)
             .detailBar("节点详情").toolbar { Button("完成") { dismiss() } }
     }
 }
@@ -440,11 +441,37 @@ private struct NodeDetails: View {
     let task: BoardTask
     let node: TaskNode
     let nodes: [TaskNode]
+    let root: [String:JSONValue]
+    @Binding var focused: String?
+    @State var scope: String?
+    @State private var tab = 0
+    @State private var catalog = NodeOutputCatalog()
+
+    var body: some View {
+        let current = nodes.first { $0.taskId == scope } ?? node
+        VStack(spacing:0) {
+            Tabs(labels:["子任务概要","节点产物"],selected:$tab).padding(.horizontal,14)
+            if tab == 0 {
+                NodeSummary(store:store,task:task,node:current,nodes:nodes,
+                            attempts:TaskAttempt.history(root:root,current:[current.taskId]))
+                    .id(current.taskId)
+            } else {
+                NodeOutputs(store:store,task:task,nodes:nodes,scope:$scope,catalog:$catalog)
+            }
+        }.onAppear { focused = current.taskId }
+        .onChange(of:current.taskId) { _,id in focused = id }
+    }
+}
+
+private struct NodeSummary: View {
+    let store: AppStore
+    let task: BoardTask
+    let node: TaskNode
+    let nodes: [TaskNode]
     let attempts: [TaskAttempt]
-    @State private var files: [WorkspaceFile] = []
+    @Environment(\.dynamicTypeSize) private var size
     @State private var summary: String?
     @State private var summaryError: String?
-    @State private var failure: String?
     @State private var loading = true
     @State private var retry = 0
 
@@ -452,7 +479,8 @@ private struct NodeDetails: View {
         ScrollView {
             VStack(alignment:.leading,spacing:8) {
                 Text(node.title ?? node.id).font(.bar)
-                HStack {
+                let line = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading)) : AnyLayout(HStackLayout())
+                line {
                     Status(value:node.status ?? "")
                     Text(node.assignedTo ?? "未分配").foregroundStyle(Color.muted)
                 }
@@ -475,25 +503,12 @@ private struct NodeDetails: View {
                 PriorAttempts(store:store,task:task,attempts:attempts,history:[:])
                 dependencies("上游",ids:node.dependsOn ?? [])
                 dependencies("下游",ids:nodes.filter { $0.dependsOn?.contains(node.taskId) == true }.map(\.taskId))
-                Divider()
-                Text("节点产物 · \(files.count)").font(.bar)
-                if loading { ProgressView() }
-                if let failure {
-                    ErrorBanner(text:failure)
-                    Button("重试") { retry += 1 }.buttonStyle(ActionStyle(primary:false))
-                } else if files.isEmpty && !loading { Text("暂无节点产物").foregroundStyle(Color.muted) }
-                ForEach(files) { file in FileRow(store:store,file:file) }
+                if loading { ProgressView().controlSize(.small) }
             }.frame(maxWidth:.infinity,alignment:.leading).padding(14)
         }.task(id:[node.taskId,node.status ?? "",String(retry)]) {
             guard let s = store.session else { return }
-            loading = true; failure = nil; summaryError = nil
+            loading = true; summaryError = nil
             defer { if !Task.isCancelled { loading = false } }
-            do {
-                let list = try await store.api.detail(ArtifactList.self,s,task:task,part:"files",node:node.taskId)
-                guard !Task.isCancelled, s.id == store.session?.id else { return }
-                files = (list.files ?? []).map { $0.file(task:node.taskId,team:task.teamID) }
-            } catch { if !Task.isCancelled { failure = error.localizedDescription } }
-            guard !Task.isCancelled, s.id == store.session?.id else { return }
             do {
                 let meta = try await store.api.taskMetadata(s,task:task,node:node.taskId)
                 guard !Task.isCancelled, s.id == store.session?.id else { return }

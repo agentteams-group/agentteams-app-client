@@ -4,6 +4,31 @@ import Testing
 @testable import ATUI
 
 struct ArtifactBrowserTests {
+    @Test func allNodeOutputsKeepPlanOrderAndRetryOnlyUnavailableSources() throws {
+        let task = BoardTask(id:"dev//main",taskID:"main",projectID:"",teamID:"dev",title:"Task",
+                             projectTitle:"",status:"running",assignee:"",roomID:nil,summary:nil)
+        let nodes = try JSONDecoder().decode([TaskNode].self,from:Data(#"""
+        [{"id":"a","taskId":"exec-z","title":"相同标题","status":"completed"},
+         {"id":"b","taskId":"exec-a","title":"相同标题","status":"pending"}]
+        """#.utf8))
+        let sources = NodeOutputSource.plan(task:task,nodes:nodes)
+        #expect(sources.map(\.id) == ["main","exec-z","exec-a"])
+        var catalog = NodeOutputCatalog()
+        #expect(catalog.pending(sources,scope:"exec-a").map(\.id) == ["exec-a"])
+        #expect(catalog.pending(sources,scope:"retired").isEmpty)
+        catalog.results[sources[2]] = .success([])
+        catalog.results[sources[1]] = .failure(APIError.http(403,""))
+        #expect(catalog.pending(sources,scope:nil).map(\.id) == ["main","exec-z"])
+        catalog.results[sources[0]] = .success([])
+        #expect(catalog.pending(sources,scope:nil) == [sources[1]])
+        let revised = try JSONDecoder().decode([TaskNode].self,from:Data(#"""
+        [{"id":"b","taskId":"exec-a","status":"running"}]
+        """#.utf8))
+        #expect(catalog.pending(NodeOutputSource.plan(task:task,nodes:revised),scope:nil).map(\.id) == ["exec-a"])
+        let root = try JSONDecoder().decode(TaskNode.self,from:Data(#"{"id":"root","taskId":"main"}"#.utf8))
+        #expect(NodeOutputSource.plan(task:task,nodes:[root]+nodes).map(\.id) == ["main","exec-z","exec-a"])
+    }
+
     @Test func dashboardKindsAndSpecificFormatsKeepDistinctFiles() {
         let samples: [(String,ArtifactKind)] = [
             ("photo.HEIC",.image),("chart.svg",.image),("report.pptx",.document),("index.HTML",.document),
@@ -85,4 +110,60 @@ struct ArtifactBrowserTests {
             #expect(sorted.map { $0.0 } == names)
         }
     }
+}
+
+@Test(.enabled(if:ProcessInfo.processInfo.environment["AT_IOS_NODE_OUTPUTS"] == "1"))
+func localNodeOutputScopes() async throws {
+    let env = ProcessInfo.processInfo.environment
+    let server = try ServerAddress("http://127.0.0.1:18080")
+    let api = APIClient()
+    let s = try await api.login(matrix:server,controller:server,username:#require(env["AT_IOS_USER"]),
+                                password:#require(env["AT_IOS_PASSWORD"]))
+    do {
+        let records = try await api.tasks(s).tasks ?? []
+        var directories = 0, count = 0, inputs = 0, multiple = 0
+        for task in TaskRecord.merge(records,workflow:[]) {
+            let snapshot = try await api.detail(TaskSnapshot.self,s,task:task).task
+            try #require(snapshot.matches(task))
+            guard let nodes = snapshot.nodes, !nodes.isEmpty else { continue }
+            let sources = NodeOutputSource.plan(task:task,nodes:nodes)
+            let results = await NodeOutputCatalog.load(sources,api:api,session:s,task:task)
+            #expect(Set(sources.map(\.id)) == Set(nodes.map(\.taskId)).union([task.taskID]))
+            var counts = [Int]()
+            for source in sources {
+                let files = try #require(results[source]).get()
+                directories += 1
+                let response: [String:JSONValue]
+                do { response = try await api.detail([String:JSONValue].self,s,task:task,part:"files",node:source.id) }
+                catch APIError.http(404,_) where source.status == "pending" {
+                    #expect(files.isEmpty)
+                    continue
+                }
+                #expect(response["taskId"]?.string == source.id)
+                var expected = [WorkspaceFile]()
+                if case .array(let items) = response["files"] {
+                    for item in items {
+                        let fields = try #require(item.object)
+                        if fields["kind"]?.string == "input" { inputs += 1; continue }
+                        let name = try #require(fields["name"]?.string)
+                        let identity = WorkspaceFile.Source.artifact(task:source.id,team:task.teamID,
+                                                                    id:fields["artifactId"]?.string,version:fields["version"]?.string)
+                        expected.append(WorkspaceFile(name:name,source:identity))
+                    }
+                }
+                #expect(files.map(\.source) == expected.map(\.source))
+                #expect(files.map(\.name) == expected.map(\.name))
+                if files.count > 1 { multiple += 1 }
+                count += files.count
+                counts.append(files.count)
+            }
+            if task.title.contains("#1854") { print("Observed #1854 counts=\(counts)") }
+        }
+        print("Observed directories=\(directories) outputs=\(count) inputs=\(inputs) multiple=\(multiple)")
+        try #require(multiple > 0)
+    } catch {
+        try? await api.logout(s)
+        throw error
+    }
+    try await api.logout(s)
 }

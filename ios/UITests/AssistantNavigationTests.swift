@@ -983,6 +983,77 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testNodeOutputScopes() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_GRAPH_TASK"] != nil && env["AT_IOS_NODE_FILE"] != nil && env["AT_IOS_NODE_TOTAL"] != nil,
+                          "Requires an existing graph, a Markdown output and the independently checked total.")
+        let title = try XCTUnwrap(env["AT_IOS_GRAPH_TASK"])
+        let filename = try XCTUnwrap(env["AT_IOS_NODE_FILE"])
+        let total = try XCTUnwrap(env["AT_IOS_NODE_TOTAL"])
+        let app = XCUIApplication()
+        if let size = env["AT_IOS_AX_SIZE"] { app.launchArguments += ["-UIPreferredContentSizeCategoryName",size] }
+        continueAfterFailure = false
+        app.launch()
+        func button(_ name: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format:"label CONTAINS %@",name)).firstMatch
+        }
+        func reveal(_ row: XCUIElement) {
+            for _ in 0..<8 where !row.isHittable { app.swipeUp(velocity:.slow) }
+            XCTAssertTrue(row.wait(for:\.isHittable,toEqual:true,timeout:5))
+        }
+        XCTAssertTrue(app.buttons["工作台"].waitForExistence(timeout:12))
+        app.buttons["工作台"].tap()
+        XCTAssertTrue(button(title).waitForExistence(timeout:10))
+        button(title).tap()
+        XCTAssertTrue(app.buttons["拓扑"].waitForExistence(timeout:8))
+        app.buttons["拓扑"].tap()
+        let diagram = app.scrollViews["task.topology"]
+        XCTAssertTrue(diagram.waitForExistence(timeout:10))
+        let first = diagram.buttons.firstMatch
+        reveal(first)
+        first.tap()
+        let summary = app.buttons["子任务概要"]
+        let outputs = app.buttons["节点产物"]
+        XCTAssertTrue(summary.waitForExistence(timeout:8))
+        XCTAssertTrue(summary.isSelected)
+        XCTAssertGreaterThanOrEqual(outputs.frame.height,44)
+        capture("summary")
+        outputs.tap()
+        let scope = app.buttons["node.scope"]
+        XCTAssertTrue(scope.waitForExistence(timeout:5))
+        let initial = scope.label
+        XCTAssertNotEqual(initial,"全部节点")
+        let count = app.staticTexts.matching(NSPredicate(format:"label ENDSWITH ' 个文件'")).firstMatch
+        XCTAssertTrue(count.waitForExistence(timeout:8))
+        capture("single")
+        app.buttons["查看全部"].tap()
+        XCTAssertTrue(count.wait(for:\.label,toEqual:total + " 个文件",timeout:10))
+        XCTAssertEqual(scope.label,"全部节点")
+        capture("all")
+        let row = button(filename)
+        reveal(row)
+        let y = row.frame.midY
+        row.tap()
+        XCTAssertTrue(app.buttons["源码"].waitForExistence(timeout:10))
+        capture("preview")
+        edgeBack(app)
+        XCTAssertTrue(row.wait(for:\.isHittable,toEqual:true,timeout:6))
+        XCTAssertEqual(scope.label,"全部节点")
+        XCTAssertEqual(row.frame.midY,y,accuracy:2)
+        capture("back")
+        scope.tap()
+        let option = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH 'node.source.' AND label BEGINSWITH %@",initial)).firstMatch
+        XCTAssertTrue(option.wait(for:\.isHittable,toEqual:true,timeout:5))
+        option.tap()
+        XCTAssertTrue(scope.wait(for:\.label,toEqual:initial,timeout:5))
+        summary.tap()
+        XCTAssertTrue(summary.isSelected)
+        app.buttons["完成"].tap()
+        XCTAssertTrue(diagram.waitForExistence(timeout:6))
+        capture("returnGraph")
+    }
+
+    @MainActor
     func testInboxAcrossTabs() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_TEAM"] != nil,
@@ -1131,10 +1202,14 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["节点详情"].waitForExistence(timeout:10))
         let history = app.buttons["历史执行 · " + count]
         XCTAssertTrue(history.waitForExistence(timeout:8))
+        app.buttons["节点产物"].tap()
         XCTAssertTrue(button(name).waitForExistence(timeout:8))
+        app.buttons["子任务概要"].tap()
+        XCTAssertTrue(history.waitForExistence(timeout:8))
         capture("currentNode")
         for label in ["节点说明","执行结果"] {
             let control = app.buttons[label]
+            XCTAssertTrue(control.waitForExistence(timeout:6))
             XCTAssertGreaterThanOrEqual(control.frame.height + 0.001,44,label)
         }
         history.tap()

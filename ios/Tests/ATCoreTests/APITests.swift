@@ -16,6 +16,45 @@ struct APITests {
                        accessToken: "test-token", userID: "@alice:example.com")
     }
 
+    @Test func nodeOutputCatalogRespectsExecutionOwnerVersionAndPendingState() async throws {
+        let task = BoardTask(id:"dev//root",taskID:"root",projectID:"",teamID:"dev",title:"Task",
+                             projectTitle:"",status:"running",assignee:"",roomID:nil,summary:nil)
+        let s = try session()
+        let api = client { request in
+            let url = try #require(request.url)
+            #expect(request.httpMethod == "GET" && url.query == "team=dev")
+            switch url.path {
+            case "/prefix/api/v1/tasks/exec/files":
+                return (200,#"""
+                {"taskId":"exec","files":[{"name":"brief.md","kind":"input"},
+                   {"artifactId":"first","kind":"output","name":"report.md","version":"1"},
+                   {"artifactId":"second","kind":"intermediate","name":"report.md","version":"2"}]}
+                """#)
+            case "/prefix/api/v1/tasks/old/files":
+                return (200,#"{"files":[{"name":"legacy.md"}]}"#)
+            case "/prefix/api/v1/tasks/wrong/files":
+                return (200,#"{"taskId":"other","files":[{"name":"wrong.md"}]}"#)
+            case "/prefix/api/v1/tasks/mixed/files":
+                return (200,#"{"taskId":"mixed","files":[{"taskId":"other","name":"mixed.md"}]}"#)
+            case "/prefix/api/v1/tasks/locked/files": return (403,"{}")
+            default: return (404,"{}")
+            }
+        }
+        let files = try await api.nodeOutputs(s,task:task,id:"exec",pending:false)
+        #expect(files.map(\.name) == ["report.md","report.md"])
+        #expect(files.map(\.source) == [.artifact(task:"exec",team:"dev",id:"first",version:"1"),
+                                        .artifact(task:"exec",team:"dev",id:"second",version:"2")])
+        let legacy = try await api.nodeOutputs(s,task:task,id:"old",pending:false)
+        #expect(legacy.first?.source == .artifact(task:"old",team:"dev",id:nil,version:nil))
+        let absent = try await api.nodeOutputs(s,task:task,id:"not-started",pending:true)
+        #expect(absent.isEmpty)
+        for id in ["wrong","mixed","missing","locked"] {
+            await #expect(throws:APIError.self) {
+                _ = try await api.nodeOutputs(s,task:task,id:id,pending:id == "locked")
+            }
+        }
+    }
+
     @Test func rateLimitPreservesPublicErrorAndExposesSyncDelayOnlyToApp() async throws {
         var requests = 0
         let api = client { request in

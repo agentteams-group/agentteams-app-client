@@ -269,3 +269,9 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 - Dashboard 89eda67 的 src/components/dashboard/sections/home-assistant-composer.tsx 按完整 Matrix ID 和 m.room.power_levels 计算发言门槛，兼容旧房间的整数字符串。src/lib/group-execution.ts 及 AgentTeams 74de68f38 的 shared/lib/runtime_control.py、shared/lib/group_matrix.py 确认群聊控制事件、目标和能力。Matrix 发言权限与执行控制人、run 和能力是独立条件。
 - ChatRoom 保留公开 canPostMessage(user:)，在包内增加 canSendEvent(_:user:) 和 accessRevision。沿用 users / users_default 与 events / events_default，分别检查 m.room.message、com.agentteams.group_control、m.room.redaction。只给本人消息提供撤回，服务端仍做最终鉴权。成员资格或权限发生变化时，iOS 放弃并重取一次并发返回的旧 /state，持续冲突时提示重试。
 - ATCore 只依赖 Foundation。未增加服务端接口、修改事件载荷或改变公共初始化方法。accessRevision 只在内存中使用，无跨客户端同步字段。以前已开始的媒体上传可能在权限收回后完成，提交房间事件前会重新检查权限。
+
+### F36、F38、F39 节点文件目录与作用域
+
+- 对照 agentteams-dashboard 89eda67 的 src/components/dashboard/sections/task-detail-page.tsx 和 task-node-artifacts.tsx。选中节点默认查看子任务概要。文件范围可选当前任务、当前计划中的执行或全部节点。按执行 ID 查询，保留同名文件的来源、artifactId 和 version，排除 kind 为 input 的记录。仅当节点为 pending 且目录返回 404 时显示空目录。
+- 对照 AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_files.go，GetTaskFiles 在 GET /api/v1/tasks/{id}/files?team={team} 返回 taskId、files；下载仍使用原先的 artifactId 或 name 及 version。iOS 复用 APIClient.detail，不增加协议字段。上层概览仍使用快照和目录合并，节点页独立读取实际目录，避免仅依赖最终交付清单漏掉中间文件。
+- ATCore 的 ArtifactList 增加包内可选 taskId，APIClient 增加包内 nodeOutputs，原公开接口不变。旧响应省略 taskId 时沿用请求 ID，目录或文件明确属于其他执行时拒绝整个目录。任务概览和全局产物的 outputFiles、历史执行目录同样不展示 input。仅依赖 Foundation。新旧版本和失败路径均有契约测试。

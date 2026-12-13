@@ -112,6 +112,7 @@ struct WorkspaceTests {
         #expect(task.projectFiles.map(\.name) == ["result.md","out.txt"])
         let raw = #"""
         [{"name":"result.md","artifactId":"result","version":"v","size":21},
+         {"name":"request.txt","version":"input-v","kind":"input","size":24},
          {"name":"out.txt","version":"v","size":24},
          {"name":"out.txt","version":"w","size":42,"taskId":"exec"}]
         """#
@@ -120,7 +121,9 @@ struct WorkspaceTests {
         #expect(all.count == 3)
         #expect(all.first?.query == ["team":"blue","artifactId":"result","version":"v"])
         #expect(all.last?.path == ["tasks","exec","files"])
-        #expect(task.outputFiles([outputs[2]]).count == 3)
+        #expect(!all.contains { $0.name == "request.txt" })
+        let child = try #require(outputs.first { $0.taskId == "exec" })
+        #expect(task.outputFiles([child]).count == 3)
         let versioned = try JSONDecoder().decode([Artifact].self,from:Data("""
         [{"name":"result.md","version":"\(digest)"},{"name":"result.md","taskId":"other","version":"\(digest)"}]
         """.utf8))

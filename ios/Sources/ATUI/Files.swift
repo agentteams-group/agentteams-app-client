@@ -10,11 +10,13 @@ struct FileRow: View {
     let store: AppStore
     let file: BrowserFile
     private var origin: String?
+    private var showOrigin = true
     private var target: ArtifactTarget?
     private var imageURI: String?
     private var inList = false
     init(store: AppStore, file: WorkspaceFile, imageURI: String? = nil, inList: Bool = false,
-         origin: String? = nil, target: ArtifactTarget? = nil) {
+         origin: String? = nil, target: ArtifactTarget? = nil, showOrigin: Bool = true) {
+        self.showOrigin = showOrigin
         self.target = target
         self.origin = origin
         self.inList = inList
@@ -43,7 +45,7 @@ struct FileRow: View {
                     if case let .workspace(entry) = file, entry.isResult { Text("结果文件") }
                     Text((file.name as NSString).pathExtension.uppercased())
                     if let size = file.size { Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)) }
-                    if let origin { Text(origin).lineLimit(1).multilineTextAlignment(.leading) }
+                    if showOrigin, let origin { Text(origin).lineLimit(1).multilineTextAlignment(.leading) }
                 }.foregroundStyle(Color.muted).font(.meta)
             }
             Spacer()

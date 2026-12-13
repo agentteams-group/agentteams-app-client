@@ -126,11 +126,9 @@ private struct AttemptDetails: View {
                 guard !Task.isCancelled, s.id == store.session?.id else { return }
                 guard attempt.matches(fields,task:task) else { throw APIError.invalidResponse }
                 meta = fields
-                let list = try await store.api.detail(ArtifactList.self,s,task:task,part:"files",node:attempt.id)
+                let outputs = try await store.api.nodeOutputs(s,task:task,id:attempt.id,pending:false)
                 guard !Task.isCancelled, s.id == store.session?.id else { return }
-                let artifacts = list.files ?? []
-                guard artifacts.allSatisfy({ ($0.taskId ?? attempt.id) == attempt.id }) else { throw APIError.invalidResponse }
-                files = artifacts.map { $0.file(task:attempt.id,team:task.teamID) }
+                files = outputs
             } catch {
                 if !Task.isCancelled, s.id == store.session?.id { failure = connectionMessage(error) }
             }

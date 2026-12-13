@@ -45,7 +45,10 @@ public struct Artifact: Decodable, Sendable {
     }
 }
 
-public struct ArtifactList: Decodable, Sendable { public let files: [Artifact]? }
+public struct ArtifactList: Decodable, Sendable {
+    package let taskId: String?
+    public let files: [Artifact]?
+}
 public struct FilePage: Decodable, Sendable {
     public struct Item: Decodable, Sendable {
         public let path: String
@@ -148,7 +151,7 @@ extension BoardTask {
     package func outputFiles(_ artifacts: [Artifact], resultPath: String? = nil) -> [WorkspaceFile] {
         var seen = Set<WorkspaceFile>()
         let result = resultPath ?? projectFiles.first(where:\.isResult)?.declaredPath
-        let files = artifacts.map { artifact -> WorkspaceFile in
+        let files = artifacts.filter { $0.kind != "input" }.map { artifact -> WorkspaceFile in
             var file = artifact.file(task:taskID,team:teamID)
             if (artifact.taskId ?? taskID) == taskID, let result {
                 let root = "shared/tasks/\(taskID)/"
@@ -168,6 +171,17 @@ extension APIClient {
     public func data(_ session: AccountSession, file: WorkspaceFile) async throws -> Data {
         if case .matrix(let mxc) = file.source { return try await download(session, mxc: mxc) }
         return try await bytes(session, path: file.path, query: file.query)
+    }
+
+    package func nodeOutputs(_ session: AccountSession, task: BoardTask, id: String, pending: Bool) async throws -> [WorkspaceFile] {
+        let list: ArtifactList
+        do { list = try await detail(ArtifactList.self,session,task:task,part:"files",node:id) }
+        catch APIError.http(404,_) where pending { return [] }
+        let items = list.files ?? []
+        guard (list.taskId ?? id) == id, items.allSatisfy({ ($0.taskId ?? id) == id }) else {
+            throw APIError.invalidResponse
+        }
+        return items.filter { $0.kind != "input" }.map { $0.file(task:id,team:task.teamID) }
     }
 
     public func detail<T: Decodable>(_ type: T.Type, _ session: AccountSession, task: BoardTask,
