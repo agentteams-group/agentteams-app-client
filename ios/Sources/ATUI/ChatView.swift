@@ -63,6 +63,9 @@ struct ChatView: View {
 
     private var room: ChatRoom? { store.matrix.rooms[destination.id] }
     private var isAssistant: Bool { store.assistantRooms.contains { $0.id == destination.id } }
+    private var groupReadStatus: Bool {
+        store.matrix.usesGroupReadStatus(room:destination.id,assistant:isAssistant)
+    }
     private var runs: [Execution] { store.active(destination.id) }
     private var selectedRun: Execution? {
         let single = destination.team != nil || store.tasks.contains { $0.roomID == destination.id }
@@ -280,30 +283,32 @@ struct ChatView: View {
     private func receiptList(_ selected: ChatMessage) -> some View {
         let agents = Set(store.allAssistants.compactMap(\.matrixUserID))
         let current = room?.messages.first { $0.id == selected.id }
-        let readers = current.flatMap { room?.readers(of:$0,agents:agents,humans:store.humanIDs) } ?? []
+        let readers = current.flatMap { room?.readers(of:$0,agents:agents,humans:store.humanIDs,
+                                                     includeUnconfirmed:groupReadStatus) } ?? []
         let results = current.flatMap { room?.supplementReceipts(for:$0) } ?? []
-        let others = readers.filter { reader in !results.contains { $0.id == reader.id } }
+        let readersFirst = (readers.filter(\.read) + readers.filter { !$0.read }).map(\.id)
+        let supplementUsers = results.map(\.id)
+        let ids = groupReadStatus ? readersFirst + supplementUsers.filter { !readersFirst.contains($0) }
+            : supplementUsers + readersFirst.filter { !supplementUsers.contains($0) }
         return List {
-            ForEach(results) { result in
-                let reader = readers.first { $0.id == result.id }
-                let name = reader?.name ?? room?.members[result.id] ?? result.id
-                let read = reader.map { $0.read ? " · 已读" : " · 未读" } ?? ""
+            ForEach(ids,id:\.self) { id in
+                let reader = readers.first { $0.id == id }
+                let result = results.first { $0.id == id }
+                let name = reader?.name ?? room?.members[id] ?? id
                 HStack {
-                    Avatar(store:store,roomID:destination.id,userID:result.id,side:26)
+                    Avatar(store:store,roomID:destination.id,userID:id,side:26)
                     VStack(alignment:.leading,spacing:3) {
                         Text(name).font(.copy)
-                        if name != result.id {
-                            Text(result.id).font(.meta).foregroundStyle(Color.muted)
+                        if name != id && (groupReadStatus || result != nil) {
+                            Text(id).font(.meta).foregroundStyle(Color.muted)
                         }
-                        Text(result.detail + read).font(.meta)
-                            .foregroundStyle(result.status == .accepted ? Color.running : Color.waiting)
+                        if let result {
+                            Text(result.detail).font(.meta)
+                                .foregroundStyle(result.status == .accepted ? Color.running : Color.waiting)
+                        }
                     }
-                }
-            }
-            ForEach(others) { reader in
-                HStack {
-                    Avatar(store:store,roomID:destination.id,userID:reader.id,side:26)
-                    LabeledContent(reader.name,value:reader.read ? "已读" : "未读")
+                    Spacer()
+                    if let reader { Text(reader.read ? "已读" : "未读").font(.meta).foregroundStyle(Color.muted) }
                 }
             }
         }
@@ -380,6 +385,7 @@ struct ChatView: View {
         let agents = Set(store.allAssistants.compactMap(\.matrixUserID))
         let humans = store.humanIDs
         let messages = timelineCache.rows(in:room,agents:agents,thread:thread)
+        let pendingReply = store.session.flatMap { room?.awaitingAssistantReply(in:messages.map(\.message),user:$0.userID,agents:agents) }
         let turnDurations = timelineCache.turnDurations
         let selected = thread == nil ? selectedRun : nil
         let actionRow = selected.flatMap { run in
@@ -468,6 +474,16 @@ struct ChatView: View {
                                             .padding(-3)
                                     }
                                 }
+                            if pendingReply?.id == message.id {
+                                TimelineView(.explicit([.distantPast,message.assistantWaitDeadline])) { clock in
+                                    if clock.date < message.assistantWaitDeadline {
+                                        ProgressView().controlSize(.small)
+                                            .frame(maxWidth:.infinity,alignment:.leading).padding(.leading,assistantWaitIndent)
+                                            .accessibilityLabel("助手已读，等待回复")
+                                            .accessibilityIdentifier("chat.awaitingReply")
+                                    }
+                                }
+                            }
                         }.id(row.id)
                     }
                     Color.clear.frame(height: 1).id("bottom")
@@ -591,6 +607,8 @@ struct ChatView: View {
         }
     }
 
+    private var assistantWaitIndent: CGFloat { isAssistant ? 0 : 36 }
+
     private func acknowledge() {
         guard visible, ready, following, !timelineCovered, searchTarget == nil, scrollTarget == nil, !locating,
               readPosition != .unavailable, phase == .active, thread == nil,
@@ -610,14 +628,20 @@ struct ChatView: View {
     private func bubble(_ message: ChatMessage, process: RunProcess?, agents: Set<String>, humans: Set<String>,
                         searchSummary: String?, elapsed: String?, control: Execution?) -> some View {
         let mine = message.sender == store.session?.userID
-        let readers = mine ? room?.readers(of:message,agents:agents,humans:humans) ?? [] : []
+        let readers = mine ? room?.readers(of:message,agents:agents,humans:humans,includeUnconfirmed:groupReadStatus) ?? [] : []
         let results = mine ? room?.supplementReceipts(for:message) ?? [] : []
+        let peer = store.assistantRooms.first { $0.id == destination.id }.flatMap { assistant in
+            let candidates = room?.members.keys.filter { agents.contains($0) } ?? []
+            return assistant.target ?? (candidates.count == 1 ? candidates.first : nil)
+        }
         return MessageBubble(store: store, message: message, process: process, roomID: destination.id,
                       searchSummary:searchSummary,elapsed:elapsed,
                       assistant:destination.target == message.sender,
+                      assistantPeer:peer,
                       progressive:following && ready && !loadingHistory && timelineCache.progressiveID == message.id,
                       actions:control.map { AnyView(executionActions($0)) },
-                      receipt:mine ? results.supplementSummary ?? readers.summary : nil,
+                      receipt:mine ? (groupReadStatus ? readers.groupSummary : results.supplementSummary ?? readers.summary) : nil,
+                      openReading:mine && groupReadStatus && !readers.isEmpty ? { reading = message } : nil,
                       dismissKeyboard:{ composerFocused = false },
                       previewAttachment:{ file in
                           // A rotation during preview can move a history card out of the viewport.
@@ -817,7 +841,7 @@ struct ChatView: View {
                     }
                 }
                 #endif
-                Button(sending ? "发送中" : retryQueue != nil ? "重试排队" : draft.failed ? "重试" : target == .message ? "发送" : "发送补充") {
+                Button(sending ? "发送中" : retryQueue != nil ? "重试排队" : draft.failed ? "重试" : "发送") {
                     #if os(iOS)
                     if canSendVoice {
                         voice.stop(send:.init(route:target,transaction:store.drafts[key]?.transaction))
@@ -1453,6 +1477,8 @@ extension Array where Element == SupplementReceipt {
 }
 
 extension Array where Element == MessageReader {
+    var groupSummary: String { isEmpty ? "已发送" : "已读 \(filter(\.read).count)" }
+
     var summary: String {
         guard let first else { return "已发送" }
         if count == 1 {
@@ -1471,6 +1497,7 @@ struct MessageHeader: View {
     let receipt: String?
     var elapsed: String? = nil
     var hideName = false
+    var openReading: (() -> Void)? = nil
     @Environment(\.dynamicTypeSize) private var size
 
     private var date: Date { Date(timeIntervalSince1970:(elapsed == nil ? message.timestamp : message.updatedAt) / 1000) }
@@ -1491,7 +1518,19 @@ struct MessageHeader: View {
         let layout = size.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment:mine ? .trailing : .leading,spacing:2))
             : AnyLayout(HStackLayout(spacing:7))
-        layout {
+        if let openReading, let status {
+            layout {
+                Text(date,style:.time).font(.meta).foregroundStyle(Color.muted).fixedSize()
+                    .accessibilityIdentifier("chat.time." + message.id)
+                Button(action:openReading) {
+                    Text(status).font(.meta).foregroundStyle(Color.muted)
+                        .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .accessibilityHint("查看已读和未读成员")
+                    .accessibilityIdentifier("chat.readers." + message.id)
+            }
+        } else {
+            layout {
             if !mine && !hideName && elapsed == nil { Text(name).font(.bar) }
             if !mine, let status { Text(status).font(.meta).foregroundStyle(message.streaming ? Color.running : .muted) }
             Text(date,style:.time).font(.meta).foregroundStyle(Color.muted).fixedSize()
@@ -1504,7 +1543,8 @@ struct MessageHeader: View {
         .accessibilityElement(children:.ignore)
         .accessibilityAddTraits(.isStaticText)
         .accessibilityLabel(spoken)
-        .accessibilityIdentifier((process ? "chat.process.time." : "chat.time.") + message.id)
+            .accessibilityIdentifier((process ? "chat.process.time." : "chat.time.") + message.id)
+        }
     }
 }
 
@@ -1517,9 +1557,11 @@ private struct MessageBubble: View {
     let searchSummary: String?
     let elapsed: String?
     let assistant: Bool
+    var assistantPeer: String? = nil
     let progressive: Bool
     let actions: AnyView?
     let receipt: String?
+    var openReading: (() -> Void)? = nil
     let dismissKeyboard: () -> Void
     let previewAttachment: (WorkspaceFile) -> Void
     @Environment(\.dynamicTypeSize) private var size
@@ -1529,7 +1571,8 @@ private struct MessageBubble: View {
     private var room: ChatRoom? { store.matrix.rooms[roomID] }
     var body: some View {
         let name = mine ? "你" : room?.members[message.sender] ?? message.sender.components(separatedBy: ":").first ?? message.sender
-        let mentions = MessageMentions(members:room?.members ?? [:],explicit:message.mentionedUsers)
+        let recipient = message.redundantAssistantRecipient(user:store.session?.userID,peer:assistantPeer)
+        let mentions = MessageMentions(members:room?.members ?? [:],explicit:message.mentionedUsers.filter { $0 != recipient })
         HStack(alignment: .top, spacing: 8) {
             if mine { Spacer(minLength: 28) } else if !assistant { Avatar(store: store, roomID: roomID, userID: message.sender, side: 28) }
             VStack(alignment: mine ? .trailing : .leading, spacing: 3) {
@@ -1540,7 +1583,10 @@ private struct MessageBubble: View {
                 }
                 let agent = store.allAssistants.contains { $0.matrixUserID == message.sender }
                 if process == nil, let id = message.visibleQuoteID(isAgent:agent) {
-                    let quote = room?.quote(id,teams:store.teams) ?? "原消息尚未加载"
+                    let excerpt = room?.quote(id,teams:store.teams) ?? "原消息尚未加载"
+                    let original = room?.messages.first { $0.id == id || $0.latestID == id }
+                    let quote = original?.hidingAssistantAddress(in:excerpt,
+                        recipient:original?.redundantAssistantRecipient(user:store.session?.userID,peer:assistantPeer)) ?? excerpt
                     Button { locate(id) } label: {
                         Text(quote).lineLimit(2).fixedSize(horizontal:false,vertical:true)
                             .font(.meta).foregroundStyle(Color.muted).padding(.leading, 8)
@@ -1563,11 +1609,13 @@ private struct MessageBubble: View {
                 }
                 let approval = agent ? Approval(message:message,roomID:roomID) : nil
                 let prompt = approval?.codexPrompt(message.body)
-                let displayText = prompt == nil ? TeamFile.displayBody(message.captionOrText, references:references) : ""
+                let displayText = prompt == nil
+                    ? message.hidingAssistantAddress(in:TeamFile.displayBody(message.captionOrText, references:references),recipient:recipient) : ""
                 if let process {
                     ProcessView(process:process,store:store,roomID:roomID,message:message,searchSummary:searchSummary,actions:actions)
                 } else if agent && (message.execution != nil || !message.blocks.isEmpty) {
-                    RunView(store: store, roomID: roomID, message: message, draft:$draft,searchSummary:searchSummary,actions:actions,progressive:progressive)
+                    RunView(store: store, roomID: roomID, message: message, draft:$draft,searchSummary:searchSummary,
+                            actions:actions,progressive:progressive,hiddenRecipient:recipient)
                 } else if agent, let id = message.assignment, let task = store.tasks.first(where: { $0.taskID == id && $0.roomID == roomID }) {
                     TaskCard(store: store, task: task, sender: name)
                 } else if agent && !displayText.isEmpty {
@@ -1610,7 +1658,7 @@ private struct MessageBubble: View {
                     }
                 }
                 if mine || elapsed != nil || (assistant && process == nil && message.execution == nil) {
-                    MessageHeader(message:message,name:name,process:false,receipt:receipt,elapsed:elapsed,hideName:assistant)
+                    MessageHeader(message:message,name:name,process:false,receipt:receipt,elapsed:elapsed,hideName:assistant,openReading:openReading)
                 }
                 if let approval {
                     TimelineView(.explicit(decisionDates(approval.expiresAt))) { _ in

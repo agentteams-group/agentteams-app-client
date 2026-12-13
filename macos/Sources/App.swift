@@ -8,7 +8,7 @@ import ATCore
         Window("AgentTeams", id:"main") {
             RootView(store:workspace)
                 .frame(minWidth:800,minHeight:540)
-                .task(id:workspace.session?.id) {
+                .task(id:[workspace.session?.id,workspace.cacheEpoch]) {
                     if let s = workspace.session { await workspace.connect(s) }
                 }
                 .task {
@@ -192,6 +192,7 @@ struct RootView: View {
                     Text(session.matrix.base.absoluteString)
                     Text(session.controller.base.absoluteString)
                     Button("刷新数据") { Task { await store.refresh(session) } }
+                    Button("清除消息缓存") { Task { await store.clearMessageCache() } }
                     Button("退出登录",role:.destructive) { Task { await store.logout() } }
                 } label: {
                     HStack(spacing:6) {

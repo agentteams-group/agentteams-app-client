@@ -64,12 +64,16 @@ public struct RootView: View {
                                     VStack(spacing: 4) {
                                         Image(systemName: icons[index]).font(.body).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                                         Text(labels[index])
-                                    }.frame(maxWidth: .infinity, minHeight: 51)
-                                        .background(index == store.selectedTab ? Color.selected : .clear, in: RoundedRectangle(cornerRadius: 8))
+                                    }.frame(maxWidth: .infinity, minHeight: 54)
+                                        .background {
+                                            if index == store.selectedTab {
+                                                RoundedRectangle(cornerRadius: 8).fill(Color.selected).aspectRatio(1, contentMode: .fit)
+                                            }
+                                        }
                                         .contentShape(Rectangle())
                                 }.buttonStyle(.plain).accessibilityAddTraits(store.selectedTab == index ? .isSelected : [])
                             }
-                        }.padding(.horizontal, 9).padding(.vertical, 4)
+                        }.padding(.horizontal, 27).padding(.top, 8)
                     }
                     .background(Color.surface)
                     #if os(iOS)

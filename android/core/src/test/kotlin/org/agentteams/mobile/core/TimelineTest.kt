@@ -40,6 +40,26 @@ class TimelineTest {
         }
     })
 
+    @Test fun cachedHistoryKeepsTheWindowAndRequiresMatchingLiveRoom() {
+        val events = (1..1002).map { index -> root.copy(event_id = "m$index", origin_server_ts = index.toLong()) }
+        val room = ChatRoom("room", previousBatch = "before-all")
+            .ingest(events).copy(historyCursors = mapOf("m20" to "page-overlapping-window"))
+        val history = assertNotNull(room.cachedHistory())
+        assertEquals(1000, history.events.size)
+        assertEquals("page-overlapping-window", history.previous)
+        assertEquals("m3", room.trimHistory(history).messages.first().id)
+        val current = ChatRoom("room").ingest(events.takeLast(1))
+        assertEquals(1000, current.restoreHistory(history).messages.size)
+        assertEquals("page-overlapping-window", current.restoreHistory(history).previousBatch)
+        val unrelated = ChatRoom("room").ingest(listOf(root))
+        assertEquals(unrelated, unrelated.restoreHistory(history))
+        val encrypted = current.copy(encrypted = true)
+        assertEquals(encrypted, encrypted.restoreHistory(history))
+        assertNull(encrypted.cachedHistory())
+        val newest = events.last().copy(content = buildJsonObject { put("body", "服务端内容") })
+        assertEquals("服务端内容", current.ingest(listOf(newest)).restoreHistory(history).messages.last().body)
+    }
+
     @Test fun onlyRoomMessageEnvelopesCanAdvertiseControls() {
         val me = "@me:a"
         val agents = setOf(root.sender)

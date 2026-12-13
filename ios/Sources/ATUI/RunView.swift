@@ -9,6 +9,7 @@ struct RunView: View {
     let searchSummary: String?
     var actions: AnyView?
     var progressive = false
+    var hiddenRecipient: String? = nil
     var body: some View {
         if let execution = message.execution {
             let reported = execution["status"]?.string ?? ""
@@ -31,7 +32,7 @@ struct RunView: View {
                 } else {
                     switch block["type"]?.string {
                     case "text":
-                        AgentText(store: store, text: block["text"]?.string ?? message.body,
+                        AgentText(store: store, text: message.hidingAssistantAddress(in:block["text"]?.string ?? message.body,recipient:hiddenRecipient),
                                   sender: store.matrix.rooms[roomID]?.members[message.sender] ?? message.sender,
                                   streaming:message.streaming,progressive:progressive)
                     case "review.report":

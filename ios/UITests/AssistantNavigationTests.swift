@@ -130,6 +130,29 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testBottomNavigationHitTargets() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["AT_IOS_LIVE_UI"] == "1",
+                          "Requires an already signed-in simulator.")
+        let app = XCUIApplication()
+        app.launch()
+        let tabs = ["助手","我的团队","工作台"].map { app.buttons[$0] }
+        XCTAssertTrue(tabs[0].waitForExistence(timeout:12))
+        let frames = tabs.map(\.frame)
+        for index in tabs.indices {
+            let frame = frames[index]
+            XCTAssertEqual(frame.width,frames[0].width,accuracy:1)
+            XCTAssertEqual(frame.midY,frames[0].midY,accuracy:1)
+            XCTAssertGreaterThanOrEqual(frame.height,44)
+            XCTAssertGreaterThanOrEqual(frame.width,44)
+            if index > 0 { XCTAssertGreaterThanOrEqual(frame.minX,frames[index-1].maxX) }
+            tabs[index].coordinate(withNormalizedOffset:CGVector(dx:0.15,dy:0.5)).tap()
+            XCTAssertTrue(tabs[index].isSelected)
+            capture("bottom-tab-\(index)")
+        }
+        tabs[0].tap()
+    }
+
+    @MainActor
     func testNavigationAccessibility() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_TEAM"] != nil,
@@ -513,18 +536,15 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertFalse(id.isEmpty)
         capture("history")
         result.tap()
-        let header = app.staticTexts["chat.time." + id]
-        XCTAssertTrue(header.wait(for:\.isHittable,toEqual:true,timeout:15))
+        let details = app.buttons["chat.readers." + id]
+        XCTAssertTrue(details.wait(for:\.isHittable,toEqual:true,timeout:15))
         capture("located")
-        XCTAssertTrue(header.label.hasPrefix("你、"))
-        XCTAssertTrue(header.label.hasSuffix("、已补充到当前轮"))
-        header.press(forDuration:0.8)
-        let details = app.buttons["阅读状态"]
-        XCTAssertTrue(details.waitForExistence(timeout:5))
+        XCTAssertTrue(details.label.hasPrefix("已读 "))
+        XCTAssertFalse(details.label.contains("未读"))
         details.tap()
         XCTAssertTrue(app.buttons["返回会话"].waitForExistence(timeout:5))
-        let accepted = app.staticTexts.matching(NSPredicate(format:"label CONTAINS '已接受补充' AND label CONTAINS '已读'")).firstMatch
-        XCTAssertTrue(accepted.waitForExistence(timeout:5))
+        XCTAssertTrue(app.staticTexts["已接受补充"].firstMatch.waitForExistence(timeout:5))
+        XCTAssertTrue(app.staticTexts["已读"].firstMatch.exists)
         capture("readers")
         let back = app.buttons["返回会话"]
         back.tap()
@@ -536,6 +556,47 @@ final class AssistantNavigationTests: XCTestCase {
         file.tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH 'FILE_'")).firstMatch.waitForExistence(timeout:8))
         capture("attachment")
+    }
+
+    @MainActor
+    func testGroupReadCountOpensOrderedReaders() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_GROUP_READ_TEAM"] != nil,"Requires an already read group with an outgoing message.")
+        let team = try XCTUnwrap(env["AT_IOS_GROUP_READ_TEAM"])
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        app.launch()
+        openReadTeamRoom(app,team:team)
+        let receipts = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH 'chat.readers.'"))
+        XCTAssertTrue(receipts.firstMatch.waitForExistence(timeout:10))
+        let last = try XCTUnwrap(receipts.allElementsBoundByIndex.last { $0.isHittable })
+        XCTAssertTrue(last.label.hasPrefix("已读 "))
+        XCTAssertFalse(last.label.contains("未读"))
+        capture("groupReadCount")
+        last.tap()
+        XCTAssertTrue(app.buttons["返回会话"].waitForExistence(timeout:6))
+        let read = app.staticTexts["已读"].firstMatch
+        let unread = app.staticTexts["未读"].firstMatch
+        XCTAssertTrue(read.exists)
+        XCTAssertTrue(unread.exists)
+        XCTAssertLessThan(read.frame.minY,unread.frame.minY)
+        capture("groupReaders")
+    }
+
+    @MainActor
+    func testAssistantPrivateAddressIsHiddenInTheBubble() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_PRIVATE_ASSISTANT"] != nil,"Requires a signed-in assistant room with a stored addressed message.")
+        let name = try XCTUnwrap(env["AT_IOS_PRIVATE_ASSISTANT"])
+        let text = try XCTUnwrap(env["AT_IOS_PRIVATE_TEXT"])
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        app.launch()
+        try openAssistant(app,name:name,throughReminder:false)
+        let bubble = app.staticTexts[text].firstMatch
+        XCTAssertTrue(bubble.wait(for:\.isHittable,toEqual:true,timeout:10))
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH '@' AND label ENDSWITH %@", text)).firstMatch.exists)
+        capture("assistantPrivateAddress")
     }
 
     @MainActor

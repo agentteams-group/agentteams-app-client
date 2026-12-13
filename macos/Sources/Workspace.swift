@@ -155,12 +155,24 @@ struct QueuedDraft: Identifiable {
     var humans: [Object] = []
     var inviters: [String:String] = [:]
     var invitationPictures: [String:Portrait] = [:]
-    var managers: [Object] = []
+    private var knownPrivateRooms: Set<String> = []
+    var managers: [Object] = [] {
+        didSet { knownPrivateRooms.formUnion((oldValue + managers).flatMap(managerRoomIDs)) }
+    }
     var workers: [Object] = []
-    var teams: [Object] = []
+    var teams: [Object] = [] {
+        didSet { knownPrivateRooms.formUnion((oldValue + teams).map { $0.text("leaderDMRoomID") }.filter { !$0.isEmpty }) }
+    }
     var tasks: [Object] = []
     var taskIndexComplete = false
     var taskUpdates = RoomTaskUpdates()
+    private var historyRequests: [String: UUID] = [:]
+    private let messageCache = MessageCache(directory:URL.cachesDirectory.appendingPathComponent("org.agentteams.desktop/RoomMessages"))
+    private var cacheLoaded = false
+    private var clearingCache = false
+    private(set) var cacheEpoch = UUID()
+    private var cacheWrites: [String:Task<Void,Never>] = [:]
+    private var archiveLoaded = false
     var archived: [Object] = []
     var taskNotice: String?
     var changingTask = false
@@ -283,8 +295,30 @@ struct QueuedDraft: Identifiable {
     // A previous Team Admin may still be joined in Matrix after reassignment.
     func canAccessRoom(_ id:String) -> Bool {
         guard !checkingRoomAccess else { return false }
-        guard let team = teams.first(where:{ $0.text("leaderDMRoomID") == id }) else { return true }
-        return team.administered(by:user,account:profile?.name)
+        if let team = teams.first(where:{ $0.text("leaderDMRoomID") == id }) {
+            return team.administered(by:user,account:profile?.name)
+        }
+        if managers.contains(where:{ managerRoomIDs($0).contains(id) }) { return profile?.isControllerAdmin == true }
+        return !knownPrivateRooms.contains(id)
+    }
+
+    private func managerRoomIDs(_ manager:Object) -> [String] {
+        ([manager.text("roomID"),manager.text("leaderDMRoomID")] + (matrix.directRooms[manager.text("matrixUserID")] ?? []))
+            .filter { !$0.isEmpty }
+    }
+
+    func assistantPeer(in room:ChatRoom) -> String? {
+        if let team = teams.first(where:{ $0.text("leaderDMRoomID") == room.id }) {
+            let leaders = workers.filter {
+                $0.text("name") == team.text("leaderName") && room.members[$0.text("matrixUserID")] != nil
+            }
+            if leaders.count == 1 { return leaders.first?["matrixUserID"]?.string }
+        }
+        if let manager = managers.first(where:{ managerRoomIDs($0).contains(room.id) }) {
+            return manager["matrixUserID"]?.string
+        }
+        let agents = room.members.keys.filter { $0 != user && agentIDs.contains($0) }
+        return agents.count == 1 ? agents.first : nil
     }
 
     var visibleInvites:[String] { matrix.invites.keys.filter(canAccessRoom).sorted() }
@@ -382,6 +416,9 @@ struct QueuedDraft: Identifiable {
             guard session?.id == id else { throw CancellationError() }
             if !temporary { try vault.save(fresh) }
             profile = me
+            cancelCacheWrites()
+            messageCache.removeAccount(old.account.id)
+            cacheLoaded = false
             signed = fresh
         } catch {
             await Dashboard.logout(fresh)
@@ -397,6 +434,10 @@ struct QueuedDraft: Identifiable {
         resourcesReady = false
         checkingRoomAccess = false
         signed = nil
+        cancelCacheWrites()
+        messageCache.removeAccount(previous.account.id)
+        cacheLoaded = false
+        archiveLoaded = false
         portraits.clear()
         messageImages.removeAllObjects()
         matrix = MatrixState()
@@ -406,6 +447,7 @@ struct QueuedDraft: Identifiable {
         inboxJump = nil
         profile = nil
         selections = [:]; drafts = [:]; managers = []; workers = []; teams = []; tasks = []; taskIndexComplete = false
+        knownPrivateRooms = []
         otherDrafts = [:]
         submitted = [:]; hydrated = []; hydrating = []; sending = []; uploads = [:]
         submitting = []; attempts = [:]
@@ -462,6 +504,8 @@ struct QueuedDraft: Identifiable {
             if change.timeline?.limited == true,let before = old[id] {
                 matrix.rooms[id]?.events.merge(before.events) { current,_ in current }
                 matrix.rooms[id]?.previousBatch = before.previousBatch
+                matrix.rooms[id]?.historyCursors.merge(before.historyCursors) { current,_ in current }
+                matrix.rooms[id]?.historyExhausted = before.historyExhausted
                 // Several limited batches can arrive before the first one is repaired.
                 // Preserve the earliest unread cursor and extend only the upper bound.
                 if let cursor = gaps[id]?.cursor ?? since {
@@ -472,6 +516,78 @@ struct QueuedDraft: Identifiable {
             if feeds[id] == nil || change.timeline?.events?.isEmpty == false { rebuild(id) }
         }
         for id in sync.rooms?.leave?.keys.map({$0}) ?? [] { clearRoom(id) }
+    }
+
+    private func cancelCacheWrites() {
+        cacheEpoch = UUID()
+        for task in cacheWrites.values { task.cancel() }
+        cacheWrites.removeAll()
+    }
+
+    private func discardCache(_ id:String) {
+        cacheWrites.removeValue(forKey:id)?.cancel()
+        if let account = session?.id { messageCache.remove(id,account:account) }
+    }
+
+    private func cacheEligible(_ id:String) -> Bool {
+        !temporary && !clearingCache && archiveLoaded && !checkingRoomAccess && canAccessRoom(id) && !isArchived(id) &&
+            matrix.rooms[id]?.encrypted == false && gaps[id] == nil
+    }
+
+    private func restoreCache(_ s:AccountSession) async {
+        guard !temporary,!clearingCache,!cacheLoaded,archiveLoaded,!checkingRoomAccess,matrix.nextBatch != nil else { return }
+        cacheLoaded = true
+        let revision = cacheEpoch
+        let histories = await messageCache.read(account:s.id,joined:Set(matrix.rooms.keys.filter(cacheEligible)))
+        guard s.id == session?.id,revision == cacheEpoch else { return }
+        knownPrivateRooms.formUnion(histories.values.filter { $0.requiresDirectory == true }.map(\.roomID))
+        for id in knownPrivateRooms where !canAccessRoom(id) { clearRoom(id,keepMembership:true) }
+        for (id,history) in histories where cacheEligible(id) {
+            matrix.rooms[id]?.restoreHistory(history)
+            cacheRoom(id,trim:id != selected)
+        }
+        for id in matrix.rooms.keys where histories[id] == nil { scheduleCacheWrite(id) }
+    }
+
+    func cacheRoom(_ id:String,trim:Bool = false) {
+        cacheWrites.removeValue(forKey:id)?.cancel()
+        guard cacheLoaded,cacheEligible(id),let s = session,var room = matrix.rooms[id] else { return }
+        if trim,room.messages.count > ChatRoom.cacheLimit {
+            let state = room.events.values.filter { $0.state_key != nil }
+            room.trimHistory()
+            room.retainRoomDetails(Array(state))
+            matrix.rooms[id] = room
+        }
+        messageCache.save(room,account:s.id,requiresDirectory:knownPrivateRooms.contains(id))
+        if trim { rebuild(id) }
+    }
+
+    private func scheduleCacheWrite(_ id:String) {
+        guard cacheLoaded,cacheEligible(id),cacheWrites[id] == nil else { return }
+        cacheWrites[id] = Task { [weak self] in
+            do { try await Task.sleep(for:.seconds(1)) } catch { return }
+            guard let self else { return }
+            self.cacheRoom(id,trim:id != self.selected)
+        }
+    }
+
+    func clearMessageCache() async {
+        guard !clearingCache else { return }
+        clearingCache = true
+        defer { clearingCache = false }
+        let account = session?.id
+        for task in cacheWrites.values { task.cancel() }
+        cacheWrites.removeAll()
+        do {
+            try await messageCache.clear()
+            guard session?.id == account else { return }
+            cancelCacheWrites()
+            cacheLoaded = false
+            matrix = MatrixState()
+            feeds = [:]; gaps = [:]; receipts = [:]; markers = [:]; reading = [:]
+            hydrated = []; hydrating = []
+        }
+        catch { self.error = error.localizedDescription }
     }
 
     func apply(_ packet:MacSync) {
@@ -487,10 +603,17 @@ struct QueuedDraft: Identifiable {
         async let resources: Void = refreshLoop(s)
         while !Task.isCancelled && s.id == session?.id {
             do {
+                let generation = cacheEpoch
                 let packet = try await api.macSync(s,since:matrix.nextBatch)
                 let sync = packet.sync
                 guard !Task.isCancelled, s.id == session?.id else { break }
+                guard generation == cacheEpoch else { continue }
                 apply(packet)
+                await restoreCache(s)
+                for (id,change) in sync.rooms?.join ?? [:] {
+                    if matrix.rooms[id]?.encrypted == true { discardCache(id) }
+                    else if change.timeline?.events?.isEmpty == false { scheduleCacheWrite(id) }
+                }
                 syncError = nil
                 selectInitial()
                 if let id = selected,let page = sync.rooms?.join?[id]?.timeline,
@@ -539,10 +662,12 @@ struct QueuedDraft: Identifiable {
             humans = directory ?? []
         } else { humans = [] }
         let oldAgents = agentIDs
+        if profile?.isControllerAdmin != true { managers = [] }
         var index: [Object] = []
         var complete = false
         for (key,path) in [("managers",\Workspace.managers),("teams",\Workspace.teams),
                            ("workers",\Workspace.workers),("tasks",\Workspace.tasks)] {
+            if key == "managers",profile?.isControllerAdmin != true { continue }
             do {
                 let result = try await api.controllerJSON(s,[key])
                 guard case .array = result[key] else { throw APIError.invalidResponse }
@@ -563,7 +688,6 @@ struct QueuedDraft: Identifiable {
             }
             if key == "teams" {
                 checkingRoomAccess = false
-                for id in queues.keys where !canAccessRoom(id) { pauseQueue(id) }
             }
         }
         // The task index does not cover separately loaded project workflows.
@@ -591,15 +715,21 @@ struct QueuedDraft: Identifiable {
             let list = try await api.controllerJSON(s,["task-rooms","archived"])
             guard session?.id == s.id,revision == resourceRevision else { return }
             archived = list.rows("rooms")
-            for row in archived { pauseQueue(row.text("room_id")) }
+            archiveLoaded = true
+            for row in archived {
+                pauseQueue(row.text("room_id"))
+                discardCache(row.text("room_id"))
+            }
         } catch {
             failures.append("归档列表 · " + error.localizedDescription)
         }
         guard session?.id == s.id,revision == resourceRevision else { return }
+        for id in knownPrivateRooms where !canAccessRoom(id) { clearRoom(id,keepMembership:true) }
         if complete { taskUpdates.refresh(records.filter { !isArchived($0.room) }) }
         if oldAgents != agentIDs { for id in matrix.rooms.keys { rebuild(id) } }
         resourceError = failures.isEmpty ? nil : failures.joined(separator:"\n")
         resourcesReady = true
+        await restoreCache(s)
         selectInitial()
     }
 
@@ -661,14 +791,38 @@ struct QueuedDraft: Identifiable {
         }
     }
 
-    func older(_ id: String) async {
-        guard let cursor = matrix.rooms[id]?.previousBatch else { return }
-        await perform { s in
-            let page = try await api.messages(s,room:id,from:cursor)
-            guard s.id == session?.id, cursor == matrix.rooms[id]?.previousBatch else { return }
-            matrix.rooms[id]?.ingestMac((page.chunk ?? []).filter { $0.isTimelineEvent })
-            rebuild(id)
-            matrix.rooms[id]?.previousBatch = page.end == cursor ? nil : page.end
+    @discardableResult
+    func older(_ id: String, thread: String? = nil, skipInvisiblePages: Bool = false) async -> Bool {
+        guard let s = session,canAccessRoom(id),historyRequests[id] == nil else { return true }
+        let request = UUID()
+        historyRequests[id] = request
+        defer { if historyRequests[id] == request { historyRequests[id] = nil } }
+        func visibleIDs() -> Set<String> {
+            Set((feeds[id]?.bubbles ?? []).filter {
+                guard let thread else { return true }
+                return $0.message.id == thread || ($0.message.content.thread ?? matrix.rooms[id]?.events[$0.message.id]?.content.thread) == thread
+            }.map(\.id))
+        }
+        let visible = skipInvisiblePages ? visibleIDs() : []
+        do {
+            for _ in 0..<(skipInvisiblePages ? 8 : 1) {
+                guard let cursor = matrix.rooms[id]?.previousBatch else { return true }
+                let page = try await api.messages(s,room:id,from:cursor)
+                guard !Task.isCancelled,s.id == session?.id,canAccessRoom(id),
+                      cursor == matrix.rooms[id]?.previousBatch else { return true }
+                let events = (page.chunk ?? []).filter { $0.isTimelineEvent }
+                matrix.rooms[id]?.prepend(events,end:page.end,from:cursor)
+                matrix.rooms[id]?.retainRoomDetails(events)
+                rebuild(id)
+                scheduleCacheWrite(id)
+                if skipInvisiblePages,!visibleIDs().isSubset(of:visible) { return true }
+            }
+            return true
+        } catch {
+            guard !Task.isCancelled,s.id == session?.id else { return true }
+            if (error as? APIError)?.isUnauthorized == true { await logout(expired:true); return true }
+            if !skipInvisiblePages { self.error = error.localizedDescription }
+            return false
         }
     }
 
@@ -866,10 +1020,11 @@ extension Workspace {
         history.removeAll { removed.contains($0.work.outputs.task) || removed.contains($0.work.task ?? "") }
     }
 
-    private func clearRoom(_ id:String) {
+    private func clearRoom(_ id:String,keepMembership:Bool = false) {
+        discardCache(id)
         history.removeAll { $0.section != .work && $0.room == id }
         if inboxJump?.room == id { inboxJump = nil }
-        matrix.rooms[id] = nil; matrix.invites[id] = nil
+        if !keepMembership { matrix.rooms[id] = nil; matrix.invites[id] = nil }
         feeds[id] = nil; gaps[id] = nil
         drafts[id] = nil; otherDrafts[id] = nil; uploads[id] = nil; hydrated.remove(id)
         queues[id] = nil; stopping[id] = nil
@@ -931,6 +1086,7 @@ extension Workspace {
         resourceRevision += 1
         if change == .archive {
             if !isArchived(id) { archived.append(["room_id":.string(id)]) }
+            discardCache(id)
             pauseQueue(id)
             taskNotice = "协作房间已归档。历史消息和产物已保留。"
         } else {

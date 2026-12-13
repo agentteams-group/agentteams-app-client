@@ -8,6 +8,7 @@ struct CachedHistory: Codable, Sendable {
     let cursors: [String:String]
     let previous: String?
     let exhausted: Bool
+    var requiresDirectory: Bool?
 }
 
 extension ChatRoom {
@@ -62,13 +63,20 @@ final class MessageCache: Sendable {
         return directory.appendingPathComponent(account.uuidString).appendingPathComponent(key)
     }
 
-    func save(_ room:ChatRoom, account:UUID) {
+    func save(_ room:ChatRoom, account:UUID, requiresDirectory:Bool = false) {
         queue.async { [self] in
             let url = file(room.id,account:account)
-            guard let history = room.cachedHistory() else { try? FileManager.default.removeItem(at:url); return }
+            guard var history = room.cachedHistory() else { try? FileManager.default.removeItem(at:url); return }
+            if requiresDirectory { history.requiresDirectory = true }
             do {
-                try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
-                try JSONEncoder().encode(history).write(to:url,options:[.atomic,.completeFileProtection])
+                try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true,
+                                                        attributes:[.posixPermissions:0o700])
+                #if os(iOS)
+                let options: Data.WritingOptions = [.atomic,.completeFileProtection]
+                #else
+                let options: Data.WritingOptions = .atomic
+                #endif
+                try JSONEncoder().encode(history).write(to:url,options:options)
             } catch { try? FileManager.default.removeItem(at:url) }
         }
     }

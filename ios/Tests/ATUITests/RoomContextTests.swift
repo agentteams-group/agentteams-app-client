@@ -32,6 +32,8 @@ struct RoomContextTests {
         #expect([accepted].summary == "已补充到当前轮")
         #expect([accepted,unread].summary == "已读 1 · 未读 1")
         #expect([read,unread].summary == "已读 1 · 未读 1")
+        #expect([unread,read].groupSummary == "已读 1")
+        #expect([unread].groupSummary == "已读 0")
     }
 
     @Test @MainActor func messageHeadingReadsSenderDateAndReceiptBeforeBody() {

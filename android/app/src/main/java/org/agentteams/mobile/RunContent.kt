@@ -47,7 +47,7 @@ import org.agentteams.mobile.core.*
     return (pending.firstOrNull { it.label != "等待回执" } ?: pending.firstOrNull())?.label
 }
 
-@Composable internal fun RunContent(message: ChatMessage, state: AppState, model: AppViewModel, link: TaskLink?, linked: Boolean, runLabel: String?, focusedCall: String?, review: (String) -> Unit, focusedActivity: String? = null, stop: (() -> Unit)? = null, onMessage: () -> Unit) {
+@Composable internal fun RunContent(message: ChatMessage, state: AppState, model: AppViewModel, link: TaskLink?, linked: Boolean, runLabel: String?, focusedCall: String?, review: (String) -> Unit, focusedActivity: String? = null, stop: (() -> Unit)? = null, hiddenRecipient: String? = null, onMessage: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val room = state.selectedRoom?.id
         val pending = mutableListOf<JsonObject>()
@@ -70,7 +70,7 @@ import org.agentteams.mobile.core.*
             val data = block.obj("payload") ?: block
             when (type) {
                 "text" -> {
-                    val text = message.withoutQuote(data.text("text") ?: message.body)
+                    val text = message.hidingAssistantAddress(message.withoutQuote(data.text("text") ?: message.body), hiddenRecipient)
                     val label = when {
                         linked -> ""
                         link?.room in state.deletedRooms -> "（任务已删除）"
@@ -318,7 +318,7 @@ import org.agentteams.mobile.core.*
             Icon(Icons.Outlined.Build, null, Modifier.padding(end = 4.dp).size(12.dp), tint = muted)
             Text(listOfNotNull(step.action, if (details) step.name.takeIf { it.isNotBlank() } else step.shortName).joinToString(" · "),
                 Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
-                color = if (active && step.running) tint else LocalContentColor.current)
+                color = if (active && step.running) tint else LocalContentColor.current, style = MaterialTheme.typography.titleSmall)
             Text(step.statusLabel(active) + (step.durationMs?.let { " · $it ms" } ?: ""),
                 style = MaterialTheme.typography.bodySmall, color = tint)
             Icon(if (details) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,

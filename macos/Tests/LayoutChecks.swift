@@ -30,6 +30,7 @@ import ATCore
     let server = try ServerAddress("https://example.invalid")
     store.signed = LoginSession(account:AccountSession(matrix:server,controller:server,accessToken:"",userID:"@me:s"),cookie:nil)
     let id = "!test:s"
+    store.profile = try JSONDecoder().decode(Profile.self,from:Data(#"{"name":"me","permissionLevel":1}"#.utf8))
     store.managers = [["name":.string("default"),"roomID":.string(id),"matrixUserID":.string("@bot:s")]]
     var room = ChatRoom(id:id)
     room.ingest(try (0..<60).map { index in

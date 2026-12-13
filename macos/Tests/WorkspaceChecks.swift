@@ -189,6 +189,7 @@ private final class StubMatrix: URLProtocol {
     var room = ChatRoom(id:id)
     room.members = ["@me:s":"用户","@bot:s":"助手"]
     store.matrix.rooms[id] = room
+    store.profile = try JSONDecoder().decode(Profile.self,from:Data(#"{"name":"me","permissionLevel":1}"#.utf8))
     store.managers = [["name":.string("default"),"roomID":.string(id),"matrixUserID":.string("@bot:s")]]
     store.drafts[id] = Draft(text:"测试重试")
     let transaction = store.drafts[id]!.transaction

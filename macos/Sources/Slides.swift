@@ -5,13 +5,15 @@ import WebKit
 final class OfficePreview {
     private let folder:URL
     let url:URL
+    let original: URL
 
-    init(_ bytes:Data,type:String) async throws {
+    init(_ bytes:Data,type:String,name:String? = nil) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
         do {
             guard ["ppt","pptx","docx","xlsx"].contains(type) else { throw CocoaError(.fileReadUnknown) }
-            let original = root.appending(path:"preview." + type)
+            let filename = name.flatMap { WorkFile.safePath($0)?.count == 1 ? $0 : nil } ?? "preview." + type
+            let original = root.appending(path:filename)
             try bytes.write(to:original)
             if ["ppt","pptx"].contains(type) {
                 do { url = try await Self.slides(original,in:root) }
@@ -24,6 +26,7 @@ final class OfficePreview {
                     url = try await Self.slides(retry,in:root)
                 }
             } else { url = original }
+            self.original = original
             folder = root
         } catch {
             try? FileManager.default.removeItem(at:root)
@@ -63,6 +66,8 @@ struct SlideReader:View {
     @State private var page = 1
     @State private var count = 0
     @State private var zoom = 1.0
+    @State private var pageText = ""
+    @State private var showText = false
 
     var body:some View {
         if count < 0 {
@@ -70,7 +75,14 @@ struct SlideReader:View {
         } else {
             if count > 0 {
                 HStack {
-                    Text("第 \(page) / \(count) 页").monospacedDigit()
+                    Menu("第 \(page) / \(count) 页") {
+                        Picker("跳转到页",selection:$page) {
+                            ForEach(1...count,id:\.self) { Text("第 \($0) 页").tag($0) }
+                        }
+                        Divider()
+                        Button("适配窗口") { zoom = 1 }
+                        Button("查看本页文字") { showText = true }.disabled(pageText.isEmpty)
+                    }.fixedSize()
                     Button("上一页") { page -= 1 }.disabled(page <= 1)
                     Button("下一页") { page += 1 }.disabled(page >= count)
                     Spacer()
@@ -79,8 +91,18 @@ struct SlideReader:View {
                     Button("放大") { zoom *= 1.25 }.disabled(zoom >= 4)
                 }
             }
-            SlidePane(url:url,page:page,zoom:zoom,count:$count)
+            SlidePane(url:url,page:page,zoom:zoom,count:$count,pageText:$pageText)
                 .overlay { if count == 0 { ProgressView("正在排版…") } }
+                .sheet(isPresented:$showText) {
+                    VStack(alignment:.leading,spacing:12) {
+                        HStack {
+                            Text("第 \(page) 页文字").font(.headline)
+                            Spacer()
+                            Button("完成") { showText = false }.keyboardShortcut(.defaultAction)
+                        }
+                        ScrollView { Text(pageText).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading) }
+                    }.padding(20).frame(minWidth:420,minHeight:260)
+                }
         }
     }
 }
@@ -90,6 +112,7 @@ private struct SlidePane:NSViewRepresentable {
     let page:Int
     let zoom:Double
     @Binding var count:Int
+    @Binding var pageText:String
 
     final class Delegate:NSObject,WKNavigationDelegate {
         let url:URL
@@ -134,16 +157,22 @@ private struct SlidePane:NSViewRepresentable {
             const slides = document.querySelectorAll('body > div.slide');
             const active = slides[index];
             slides.forEach(s => s.style.display = s === active ? 'block' : 'none');
-            Object.assign(document.body.style,{margin:'0',background:'#eceef1'});
-            Object.assign(active.style,{margin:'auto',boxShadow:'none'});
+            Object.assign(document.body.style,{margin:'0',minHeight:'100vh',display:'flex',background:'#eceef1'});
+            Object.assign(active.style,{flex:'none',margin:'auto',boxShadow:'none'});
             window.onresize = () => {
                 const fit = Math.min(innerWidth / active.offsetWidth, innerHeight / active.offsetHeight);
                 active.style.zoom = fit * scale;
             };
             window.onresize();
             window.scrollTo(0,0);
+            return active.innerText;
             """,arguments:["index":page-1,"scale":zoom],in:nil,in:.defaultClient) { result in
-                if case .failure = result { context.coordinator.count = -1 }
+                switch result {
+                case .success(let text):
+                    let content = (text as? String ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
+                    if pageText != content { pageText = content }
+                case .failure: context.coordinator.count = -1
+                }
             }
     }
 }

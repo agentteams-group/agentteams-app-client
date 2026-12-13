@@ -2,6 +2,10 @@
 
 package org.agentteams.mobile
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
@@ -32,11 +36,23 @@ import java.text.DateFormat
 import java.util.Date
 import kotlin.math.roundToInt
 
-@Composable internal fun ConversationHandle(unread: Boolean, open: (String) -> Unit) {
+@Composable internal fun ConversationHandle(unread: Boolean, newTasks: List<BoardTask> = emptyList(), open: (String) -> Unit) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     var position by rememberSaveable { mutableFloatStateOf(.45f) }
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopEnd) {
         val travel = with(LocalDensity.current) { (maxHeight - 144.dp).toPx().coerceAtLeast(1f) }
+        AnimatedVisibility(newTasks.isNotEmpty(),
+            modifier = Modifier.offset { IntOffset(0, (travel * position).roundToInt()) }.padding(end = 54.dp),
+            enter = slideInHorizontally(tween(520)) { -it / 2 } + fadeIn(tween(520))) {
+            Surface(onClick = { open("任务") }, shape = RoundedCornerShape(9.dp),
+                color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.widthIn(max = 220.dp)) {
+                Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp).heightIn(min = 48.dp),
+                    verticalArrangement = Arrangement.Center) {
+                    Text(if (newTasks.size > 1) "${newTasks.size} 个任务已创建" else "任务已创建", style = MaterialTheme.typography.labelMedium)
+                    Text(newTasks.firstOrNull()?.title.orEmpty(), maxLines = 2, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
         Column(Modifier.offset { IntOffset(0, (travel * position).roundToInt()) }
             .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp))) {
             IconButton(modifier = Modifier.draggable(rememberDraggableState { delta ->

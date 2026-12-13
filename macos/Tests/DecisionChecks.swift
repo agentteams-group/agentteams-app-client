@@ -41,6 +41,9 @@ import Foundation
 }
 
 @MainActor func checkDecisions(_ store: Workspace) async throws {
+    let previousProfile = store.profile
+    defer { store.profile = previousProfile }
+    store.profile = try JSONDecoder().decode(Profile.self,from:Data(#"{"name":"me","permissionLevel":2}"#.utf8))
     let cmd = ApprovalSummary(tool:"exec",data:[
         "parameters":.string(#"{"command":"check-access --scope support","cwd":"/docs"}"#),
         "severity":.string("warn"),"risk_details":.string("检查发布权限"),

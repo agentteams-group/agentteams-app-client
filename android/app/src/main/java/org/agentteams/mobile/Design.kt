@@ -34,7 +34,7 @@ private val lime = Color(0xffdaee7b)
 private val ink = Color(0xff22252a)
 private val compact = TextStyle(fontSize = 12.sp, lineHeight = 18.sp)
 private val caption = TextStyle(fontSize = 11.sp, lineHeight = 16.sp)
-internal val chatBody = TextStyle(fontSize = 14.sp, lineHeight = 21.sp)
+internal val chatBody = TextStyle(fontSize = 16.sp, lineHeight = 23.sp)
 private val label = compact.copy(fontWeight = FontWeight.Medium)
 private val title = TextStyle(fontSize = 19.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold)
 private val type = Typography(

@@ -98,8 +98,8 @@ import org.agentteams.mobile.core.deletionTasks
                 }
             }
             if (selected == null && byTeam.isEmpty() && !state.loading) item { Text("暂无已加入的团队") }
-            if (state.matrix.invites.isNotEmpty()) item { SectionTitle("房间邀请") }
-            items(state.matrix.invites.entries.sortedBy { it.key }, key = { "invite:${it.key}" }) { (id, name) ->
+            if (state.invites.isNotEmpty()) item { SectionTitle("房间邀请") }
+            items(state.invites.entries.sortedBy { it.key }, key = { "invite:${it.key}" }) { (id, name) ->
                 ListItem(headlineContent = { Text(name) }, supportingContent = {
                     Row {
                         TextButton(onClick = { model.join(id) }, enabled = !state.busy) { Text("加入") }
