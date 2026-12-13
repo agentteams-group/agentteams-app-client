@@ -825,3 +825,9 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - Dashboard 89eda67 的 powerpoint-slides.tsx 使用 ReactPptxViewer。真机反馈的 nacos-introduction.pptx 在原版模拟器仅显示 33 KB 的文件信息。21 个幻灯片 XML 都有重复的命名空间声明，文字节点命名空间不正确，单一空白版式直接关联主题，缺少母版。独立副本只修 XML 仍无法加载，补全母版后可以显示。
 - ATUI 引入 ZIPFoundation 0.9.21。仅在系统导入失败后，识别这类单一空白版式、缺母版、只含 XML 的 PPTX。内存中按条目校验路径、类型、校验和及解压大小，最多 512 项、16 MiB。预览副本随视图退出清理。其他文件继续使用原有系统路径，下载、保存、分享始终指向原件。没有改动任务交付文件或协议。
 - SwiftPM 278 项通过、21 项跳过。iPhone 17 Pro 模拟器从本机服务的任务详情、产物和助手消息打开实际文件，识别 21 页，验证前进、缩放、适配、返回。对照网页第 3 页「什么是 Nacos」。见 build/current/Deck27base-turnDeckFirst.png、Deck27live-turnDeckFirst.png、Deck27chat-turnDeckThird.png 和 Deck27artifacts-turnDeckThird.png。未逐页验收全部内容。
+
+### F16–F19、F24、F25 执行栏与连续工具
+
+- 正在执行的过程按转圈、执行中、停止、当前工具显示，已结束的过程仍保留标题和计数。执行行不再常驻排队按钮。支持排队的会话输入内容后从「＋」进入「排队发送」，默认发送补充。未修改后端能力判断、队列或停止协议。
+- 默认字号的连续工具行最小高度由 44 pt 收到 26 pt，思考与首个工具共用 44 pt，辅助字号保留更高的操作区。iPhone 17 Pro 模拟器独立预览 Active27b 使用本地测试事件，已检查三个工具展开、连续两行中心距不超过 27 pt、失败详情开合、停止可点和输入后菜单出现。未发送控制指令。见 build/current/Active27b-turnSteps.png、Active27b-turnMenu.png。真实执行中的停止、排队仍需在获准的任务上复验。
+- 同一版本的正式应用从本机助手聊天打开 Nacos 附件，复查第 3 页白色画布、缩放和侧滑返回通过。见 build/current/Deck27final-turnDeckThird.png。SwiftPM 278 项通过、21 项跳过。真机 Debug 构建签名通过，已覆盖安装至 iPhone 17 并核实应用名。真机屏幕未直接查看。模拟器包 build/current/AgentTeamsMobile-simulator-preview27.zip 已解压核签。

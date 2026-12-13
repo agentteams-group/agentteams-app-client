@@ -206,6 +206,7 @@ struct AttachButton: View {
     let target: String
     let draftKey: String
     @Binding var references: [TeamFile]
+    var enqueue: (() -> Void)?
     @State private var failure: String?
     #if os(iOS)
     @State private var photo: PhotosPickerItem?
@@ -220,6 +221,10 @@ struct AttachButton: View {
 
     var body: some View {
         Menu {
+            if let enqueue {
+                Button("排队发送", systemImage:"text.append", action:enqueue)
+                Divider()
+            }
             Button("我的文件") { picker = .workspace }
             Button("选择文件") { picker = .file }
             #if os(iOS)

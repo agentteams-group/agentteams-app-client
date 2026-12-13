@@ -709,7 +709,8 @@ struct ChatView: View {
                 HStack(spacing: 0) {
                     if draft.edit == nil {
                         AttachButton(store:store, picker:$attachmentPicker, target:destination.name, draftKey:key,
-                                     references:Binding(get:{ draft.references },set:{ draft.references = $0 })).id(key).disabled(!canCompose || draft.busy || sending)
+                                     references:Binding(get:{ draft.references },set:{ draft.references = $0 }),
+                                     enqueue:queueAction).id(key).disabled(!canCompose || draft.busy || sending)
                     }
                     Button {
                         showMentions.toggle()
@@ -782,6 +783,16 @@ struct ChatView: View {
             .accessibilityIdentifier("chat.composer")
     }
 
+    private var queueAction: (() -> Void)? {
+        guard ready, writable, !voiceBusy, !sending, !draft.busy, !changedTarget,
+              draft.edit == nil, draft.failedRoute == nil,
+              draft.attachment != nil || !draft.references.isEmpty || !draft.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+              let run = selectedRun, !store.stopping(run,room:destination.id),
+              store.canQueue(run,room:destination.id) else { return nil }
+        let target = route
+        return { Task { await send(target,queue:run) } }
+    }
+
     private func requestStop(_ run: Execution) {
         Task { _ = await store.control(run,room:destination.id,stop:true,text:"停止当前执行",transaction:UUID().uuidString) }
     }
@@ -798,16 +809,8 @@ struct ChatView: View {
     @ViewBuilder private func executionActions(_ run: Execution) -> some View {
         let stop = store.stopRequest(run,room:destination.id)
         if stop == .rejected && thread == nil { Text("停止被拒绝").font(.meta).foregroundStyle(Color.danger) }
-        if stop != .waiting {
-            HStack(spacing:6) {
-                if writable, store.canQueue(run,room:destination.id) {
-                    Button("排队") { Task { await send(route,queue:run) } }.buttonStyle(ActionStyle(primary: false))
-                        .disabled((draft.attachment == nil && draft.references.isEmpty && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || draft.edit != nil || draft.failedRoute != nil || sending || draft.busy || voiceBusy)
-                }
-                if run.stop, store.canPost(destination.id,event:SendRoute.supplement(run).eventType) {
-                    Button { requestStop(run) } label: { stopLabel }.buttonStyle(.plain).disabled(sending)
-                }
-            }
+        if stop != .waiting, run.stop, store.canPost(destination.id,event:SendRoute.supplement(run).eventType) {
+            Button { requestStop(run) } label: { stopLabel }.buttonStyle(.plain).disabled(sending)
         }
     }
 
@@ -822,7 +825,6 @@ struct ChatView: View {
                     Text(status + " · " + (room?.members[run.agent] ?? run.agent))
                         .foregroundStyle(stop == .rejected ? Color.danger : Color.running)
                         .lineLimit(size.isAccessibilitySize ? nil : 2)
-                    if !size.isAccessibilitySize { Spacer() }
                     executionActions(run)
                 } else if draft.targets.count > 1 && draft.edit == nil {
                     let stoppable = store.stoppableTargets(draft,room:destination.id)
