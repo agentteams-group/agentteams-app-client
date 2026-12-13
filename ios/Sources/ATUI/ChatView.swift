@@ -1232,7 +1232,7 @@ final class TimelineCache {
             if seconds >= 3600 { parts.append("\(seconds / 3600 % 24) 小时") }
             if seconds >= 60 { parts.append("\(seconds / 60 % 60) 分") }
             parts.append(String(format:seconds >= 60 ? "%02d 秒" : "%d 秒",seconds % 60))
-            labels[row.id] = "耗时 " + parts.joined(separator:" ")
+            labels[row.id] = "用时 " + parts.joined(separator:" ")
         }
         return labels
     }

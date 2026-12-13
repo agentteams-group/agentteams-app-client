@@ -478,7 +478,7 @@ struct Timeline: View {
                     HStack(spacing:6) {
                         Text(Date(timeIntervalSince1970:max(item.timestamp,item.updatedAt)/1000),format:.dateTime.hour().minute())
                         if mine { ReadStatus(store:store,room:room,feed:feed,item:item) }
-                        else if let seconds = feed.elapsed[item.id] { Text("· 耗时 \(seconds) 秒") }
+                        else if let seconds = feed.elapsed[item.id] { Text("· 用时 \(seconds) 秒") }
                     }.font(.system(size:11)).foregroundStyle(Color.muted)
                 }
             }
