@@ -161,7 +161,7 @@ struct ChatView: View {
                 }
                 if !searching && showsReturn { latestButton }
                 if searchTarget != nil && loadingHistory { ProgressView("正在定位历史消息…").font(.meta) }
-                if !ready && roomError == nil { ProgressView("正在连接房间…").padding() }
+                if !ready && roomError == nil && room?.messages.isEmpty != false { ProgressView("正在连接房间…").padding() }
             }
         }
         .background(Color.surface)
@@ -1353,7 +1353,8 @@ private struct BottomEdge: ViewModifier {
     @State private var position = ScrollPosition()
 
     func body(content: Content) -> some View {
-        content.defaultScrollAnchor(.top,for:.alignment)
+        content.defaultScrollAnchor(.bottom,for:.initialOffset)
+            .defaultScrollAnchor(.top,for:.alignment)
             .scrollPosition($position)
             .onChange(of:jump) { _, requested in
                 if requested { position.scrollTo(edge:.bottom) }

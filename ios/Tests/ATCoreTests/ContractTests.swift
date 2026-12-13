@@ -35,6 +35,7 @@ struct ContractTests {
         #expect(state.rooms["!r:s"]?.name == "协作")
         #expect(state.rooms["!r:s"]?.messages.map(\.body) == ["新稿"])
         #expect(state.rooms["!r:s"]?.previousBatch == "old")
+        #expect(state.rooms["!r:s"]?.historyCursors == ["$one":"old"])
         try apply(#"{"next_batch":"3","rooms":{"join":{"!r:s":{"timeline":{"events":[{"event_id":"$redact","type":"m.room.redaction","redacts":"$one","content":{}}]}}}}}"#, to: &state)
         #expect(state.rooms["!r:s"]?.messages.isEmpty == true)
         try apply(#"{"next_batch":"4","rooms":{"leave":{"!r:s":{}}}}"#, to: &state)
@@ -47,6 +48,7 @@ struct ContractTests {
         try apply(#"{"next_batch":"2","rooms":{"join":{"!r:s":{"state":{"events":[{"type":"m.room.encryption","content":{"algorithm":"m.megolm.v1.aes-sha2"}}]},"timeline":{"limited":true,"prev_batch":"gap","events":[{"event_id":"$new","type":"m.room.message","content":{"body":"new"}}]}}}}}"#, to: &state)
         #expect(state.rooms["!r:s"]?.messages.map(\.body) == ["new"])
         #expect(state.rooms["!r:s"]?.previousBatch == "gap")
+        #expect(state.rooms["!r:s"]?.historyCursors == ["$new":"gap"])
         #expect(state.rooms["!r:s"]?.encrypted == true)
     }
 

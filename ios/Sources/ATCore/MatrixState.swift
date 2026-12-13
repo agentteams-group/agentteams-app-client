@@ -146,7 +146,9 @@ public struct ChatRoom: Identifiable, Sendable {
     public var unread = 0
     public var highlights = 0
     public var previousBatch: String?
-    fileprivate var historyExhausted = false
+    package var historyExhausted = false
+    // A page may straddle the local history limit. Replay it from its opaque Matrix cursor.
+    package var historyCursors = [String:String]()
 
     public mutating func prepend(_ page: MessagePage, from cursor: String) {
         prepend(page.chunk ?? [],end:page.end,from:cursor)
@@ -154,6 +156,9 @@ public struct ChatRoom: Identifiable, Sendable {
 
     package mutating func prepend(_ chunk: [MatrixEvent], end: String?, from cursor: String) {
         guard previousBatch == cursor else { return }
+        if let first = chunk.first(where:{ $0.type == "m.room.message" && $0.replacementID == nil })?.event_id {
+            historyCursors[first] = cursor
+        }
         ingest(chunk.filter { $0.state_key == nil })
         previousBatch = end == cursor || chunk.isEmpty ? nil : end
         historyExhausted = previousBatch == nil
@@ -398,11 +403,16 @@ public struct MatrixState: Sendable {
                 room.hasMemberState = false
                 room.messageReceipts = MessageReceipts()
                 room.historyExhausted = false
+                room.historyCursors = [:]
                 room.previousBatch = joined.timeline?.prev_batch
             }
             else if !room.historyExhausted && room.previousBatch == nil { room.previousBatch = joined.timeline?.prev_batch }
             room.ingest(joined.state?.events ?? [])
             room.ingest(joined.timeline?.events ?? [])
+            if let cursor = joined.timeline?.prev_batch,
+               let first = joined.timeline?.events?.first(where:{ $0.type == "m.room.message" && $0.replacementID == nil })?.event_id {
+                room.historyCursors[first] = cursor
+            }
             room.ingest(joined.ephemeral?.events ?? [])
             room.ingest(joined.account_data?.events ?? [])
             if let count = joined.unread_notifications?.notification_count { room.unread = count }
