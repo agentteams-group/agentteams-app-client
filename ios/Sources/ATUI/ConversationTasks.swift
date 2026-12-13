@@ -1,7 +1,22 @@
 import Foundation
 import ATCore
 
+struct TaskActivity {
+    struct Creation: Equatable {
+        let id, title: String
+        let date: Date
+    }
+
+    var enteredAt = Date()
+    private(set) var seen = Set<String>()
+
+    mutating func receive(_ tasks: [Creation]) -> [Creation] {
+        tasks.filter { $0.date >= enteredAt && seen.insert($0.id).inserted }
+    }
+}
+
 struct ConversationTasks {
+    private(set) var creations = [String:[TaskActivity.Creation]]()
     private struct Progress: Equatable {
         let status: String
         var nodes: [String:String] = [:]
@@ -64,6 +79,7 @@ struct ConversationTasks {
         workflowRooms = sources
         // The execution room can differ from the assistant that created the task.
         dates = [:]
+        var roots = [String:[TaskActivity.Creation]]()
         for record in records {
             let prefix = "\(record.team_id ?? "")/\(record.project_id ?? "")/"
             if record.task_kind == "execution", let parent = record.main_task_id ?? record.parent_task_id {
@@ -72,10 +88,15 @@ struct ConversationTasks {
                 let id = prefix + record.task_id
                 link(id,record.source_room_id)
                 dates[id] = TaskEvent.date(record.created_at)
+                if progress[id] != nil, (record.parent_task_id ?? "").isEmpty,
+                   let source = record.source_room_id, !source.isEmpty, let date = dates[id] {
+                    roots[roomID(source),default:[]].append(.init(id:id,title:record.title ?? record.task_id,date:date))
+                }
             }
         }
         byRoom = sources
         guard complete else { return }
+        creations = roots
         for (room,ids) in pending {
             let remaining = ids.intersection(sources[room] ?? [])
             pending[room] = remaining.isEmpty ? nil : remaining

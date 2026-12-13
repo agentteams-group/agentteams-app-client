@@ -114,7 +114,7 @@ struct RecordingControls: View {
                 Image(systemName:"xmark").font(.system(size:14))
                     .frame(width:44,height:44).contentShape(Rectangle())
             }.accessibilityLabel("取消语音输入")
-            Text(transcript).modifier(ChatBodyFont()).lineLimit(1).truncationMode(.head)
+            Text(transcript).font(.chatBody).lineLimit(1).truncationMode(.head)
                 .frame(maxWidth:.infinity,alignment:.leading).padding(.trailing,6)
             if let started {
                 Text(started,style:.timer).font(.meta).monospacedDigit().fixedSize()

@@ -176,8 +176,8 @@ private struct ConversationRow: View {
                 Avatar(store: store, roomID: id)
                 content {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(title).fontWeight(.medium)
-                        Text(last?.listSummary ?? "暂无消息").font(.meta).foregroundStyle(Color.muted).lineLimit(size.isAccessibilitySize ? 2 : 1)
+                        Text(title).font(.section)
+                        Text(last?.listSummary ?? "暂无消息").font(.copy).foregroundStyle(Color.muted).lineLimit(size.isAccessibilitySize ? 2 : 1)
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     details {
                         if let last { Text(Date(timeIntervalSince1970: last.updatedAt / 1000), style: .time).foregroundStyle(Color.muted) }
@@ -310,6 +310,8 @@ private struct AccountView: View {
     var store: AppStore
     @Environment(\.dismiss) private var dismiss
     @State private var confirmLogout = false
+    @State private var confirmClear = false
+    @State private var cacheResult: String?
     var body: some View {
         NavigationStack {
             Form {
@@ -324,6 +326,21 @@ private struct AccountView: View {
                     LabeledContent("Matrix") { Text(store.session?.matrix.base.absoluteString ?? "").textSelection(.enabled) }
                     LabeledContent("Controller") { Text(store.session?.controller.base.absoluteString ?? "").textSelection(.enabled) }
                 }
+                Section {
+                    Button("清除消息缓存") { confirmClear = true }
+                        .accessibilityIdentifier("account.clearMessages")
+                        .confirmationDialog("清除所有房间的本地消息缓存？",isPresented:$confirmClear,titleVisibility:.visible) {
+                            Button("清除缓存",role:.destructive) {
+                                Task {
+                                    do {
+                                        try await store.clearMessageCache()
+                                        cacheResult = "消息缓存已清除"
+                                    } catch { cacheResult = "清除失败，请重试" }
+                                }
+                            }
+                        } message: { Text("保留登录状态和服务端消息，最近消息会重新同步。") }
+                    if let cacheResult { Text(cacheResult).font(.meta).foregroundStyle(Color.muted) }
+                } footer: { Text("每个房间最多缓存最近 1,000 条消息。上滑可加载更早的消息。") }
                 Section {
                     Button("退出登录", role: .destructive) { confirmLogout = true }
                 } footer: { Text("登录凭据保存在系统钥匙串，密码不会保存。") }

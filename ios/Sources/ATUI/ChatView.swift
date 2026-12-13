@@ -141,10 +141,12 @@ struct ChatView: View {
                 .accessibilityHidden(searching)
                 .overlay(alignment:.trailing) {
                     if ready, isAssistant, !searching, thread == nil {
-                        ConversationTools(unread:store.conversationTasks.unread.contains(destination.id)) { item in
+                        ConversationTools(unread:store.conversationTasks.unread.contains(destination.id),
+                                          creations:store.conversationTasks.creations[destination.id] ?? [],
+                                          active:visible && phase == .active && !timelineCovered) { item in
                             composerFocused = false
                             shelf = item
-                        }
+                        }.id(destination.id)
                     }
                 }
                 .overlay(alignment:.top) {
@@ -159,7 +161,7 @@ struct ChatView: View {
                 }
                 if !searching && showsReturn { latestButton }
                 if searchTarget != nil && loadingHistory { ProgressView("正在定位历史消息…").font(.meta) }
-                if !ready && roomError == nil { ProgressView("正在连接房间…").padding() }
+                if !ready && roomError == nil && room?.messages.isEmpty != false { ProgressView("正在连接房间…").padding() }
             }
         }
         .background(Color.surface)
@@ -227,6 +229,11 @@ struct ChatView: View {
             }.presentationDetents([.medium,.large])
         }
         .onAppear { visible = true; acknowledge() }
+        .onChange(of:runs.isEmpty) { _,finished in
+            if finished, visible, phase == .active, isAssistant {
+                Task { await store.refresh() }
+            }
+        }
         .onChange(of:previewFile) { _, file in
             guard file == nil, let previewAnchor else { return }
             self.previewAnchor = nil
@@ -848,7 +855,7 @@ struct ChatView: View {
                 TextField("写消息…",text:text,prompt:prompt,axis:.vertical)
             }
         }
-            .modifier(ChatBodyFont())
+            .font(.chatBody)
             .lineLimit(size.isAccessibilitySize ? 1...3 : 1...6).textFieldStyle(.plain).autocorrectionDisabled()
             .focused($composerFocused)
             .frame(minHeight:44).contentShape(Rectangle())
@@ -1346,7 +1353,8 @@ private struct BottomEdge: ViewModifier {
     @State private var position = ScrollPosition()
 
     func body(content: Content) -> some View {
-        content.defaultScrollAnchor(.top,for:.alignment)
+        content.defaultScrollAnchor(.bottom,for:.initialOffset)
+            .defaultScrollAnchor(.top,for:.alignment)
             .scrollPosition($position)
             .onChange(of:jump) { _, requested in
                 if requested { position.scrollTo(edge:.bottom) }
@@ -1482,7 +1490,7 @@ struct MessageHeader: View {
             ? AnyLayout(VStackLayout(alignment:mine ? .trailing : .leading,spacing:2))
             : AnyLayout(HStackLayout(spacing:7))
         layout {
-            if !mine && !hideName && elapsed == nil { Text(name).fontWeight(.medium) }
+            if !mine && !hideName && elapsed == nil { Text(name).font(.bar) }
             if !mine, let status { Text(status).font(.meta).foregroundStyle(message.streaming ? Color.running : .muted) }
             Text(date,style:.time).font(.meta).foregroundStyle(Color.muted).fixedSize()
             if let elapsed { Text("· " + elapsed).font(.meta).monospacedDigit().foregroundStyle(Color.muted) }
@@ -1499,6 +1507,7 @@ struct MessageHeader: View {
 }
 
 private struct MessageBubble: View {
+    @State private var member: ChatMention?
     var store: AppStore
     let message: ChatMessage
     let process: RunProcess?
@@ -1518,11 +1527,12 @@ private struct MessageBubble: View {
     private var room: ChatRoom? { store.matrix.rooms[roomID] }
     var body: some View {
         let name = mine ? "你" : room?.members[message.sender] ?? message.sender.components(separatedBy: ":").first ?? message.sender
+        let mentions = MessageMentions(members:room?.members ?? [:],explicit:message.mentionedUsers)
         HStack(alignment: .top, spacing: 8) {
             if mine { Spacer(minLength: 28) } else if !assistant { Avatar(store: store, roomID: roomID, userID: message.sender, side: 28) }
             VStack(alignment: mine ? .trailing : .leading, spacing: 3) {
                 if !assistant && elapsed != nil {
-                    Text(name).fontWeight(.medium)
+                    Text(name).font(.bar)
                 } else if !assistant && !mine {
                     MessageHeader(message:message,name:name,process:process != nil,receipt:nil)
                 }
@@ -1537,10 +1547,10 @@ private struct MessageBubble: View {
                     }.accessibilityLabel("引用，" + quote).accessibilityHint("定位原消息")
                         .disabled(room?.wasRedacted(id) == true)
                 }
-                if process == nil, let room {
-                    let missing = message.missingMentions(in:room)
+                if process == nil {
+                    let missing = mentions.missing(in:message.body)
                     if !missing.isEmpty {
-                        Text("提及 " + missing.joined(separator:"、")).font(.meta).foregroundStyle(Color.muted)
+                        Text(mentions.render(AttributedString(missing.joined(separator:"、")))).font(.chatBody)
                     }
                 }
                 let references = TeamFile.references(in:message,teams:store.teams)
@@ -1608,6 +1618,22 @@ private struct MessageBubble: View {
                 }
             }
             if mine { Avatar(store: store, roomID: roomID, userID: message.sender, side: 28) } else { Spacer(minLength: 0) }
+        }
+        .environment(\.messageMentions,mentions)
+        .environment(\.openURL,OpenURLAction { url in
+            guard url.scheme == "agentteams-mention" else { return .systemAction }
+            guard let person = mentions.member(url) else { return .discarded }
+            member = person
+            return .handled
+        })
+        .popover(item:$member) { person in
+            HStack(spacing:10) {
+                Avatar(store:store,roomID:roomID,userID:person.id,side:34)
+                VStack(alignment:.leading,spacing:3) {
+                    Text(person.name).font(.bar)
+                    Text(person.id).font(.meta).foregroundStyle(Color.muted).textSelection(.enabled)
+                }
+            }.padding(14).frame(maxWidth:300).presentationCompactAdaptation(.popover)
         }
     }
 }

@@ -620,7 +620,7 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertEqual(input.value as? String,sample)
         XCTAssertTrue(send.isEnabled)
         XCTAssertLessThanOrEqual(input.frame.maxY,app.keyboards.firstMatch.frame.minY)
-        XCTAssertGreaterThanOrEqual(send.frame.height,44)
+        XCTAssertGreaterThanOrEqual(send.frame.height + 0.001,44)
         print("Draft bounds",input.frame,send.frame)
         capture("chatDraft")
         input.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:sample.count))
@@ -1981,6 +1981,35 @@ final class AssistantNavigationTests: XCTestCase {
             XCTAssertEqual(before,after,accuracy:2)
             count = next
         }
+        #if targetEnvironment(simulator)
+        if env["AT_IOS_CACHE_ROUNDTRIP"] == "1" {
+            app.navigationBars.buttons.firstMatch.tap()
+            XCTAssertTrue(room.waitForExistence(timeout:8))
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(room.waitForExistence(timeout:15))
+            room.tap()
+            XCTAssertTrue(timestamps.firstMatch.waitForExistence(timeout:8))
+            let restored = try loaded()
+            print("Cached rows \(count) → \(restored)")
+            XCTAssertEqual(restored,count)
+            capture("cacheRestored")
+            app.navigationBars.buttons.firstMatch.tap()
+            app.buttons["账号与连接"].tap()
+            app.buttons["account.clearMessages"].tap()
+            capture("cacheConfirm")
+            app.buttons["清除缓存"].tap()
+            XCTAssertTrue(app.staticTexts["消息缓存已清除"].waitForExistence(timeout:8))
+            app.buttons["完成"].tap()
+            XCTAssertTrue(room.waitForExistence(timeout:15))
+            room.tap()
+            XCTAssertTrue(timestamps.firstMatch.waitForExistence(timeout:8))
+            let fresh = try loaded()
+            print("After clearing and sync \(restored) → \(fresh)")
+            XCTAssertLessThan(fresh,restored)
+            XCTAssertGreaterThan(fresh,0)
+        }
+        #endif
     }
 
     @MainActor

@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum MarkdownBlock: Equatable {
-    case text(AttributedString), heading(AttributedString), code(String), table([[AttributedString]])
+    case text(AttributedString), heading(AttributedString), listItem(String,AttributedString), code(String), table([[AttributedString]])
 
     static func parse(_ source: String) -> [Self] {
         func inline() -> [Self] {
@@ -38,16 +38,17 @@ enum MarkdownBlock: Equatable {
             case .header: blocks.append(.heading(text)); formatted = true
             case .codeBlock: blocks.append(.code(String(text.characters))); formatted = true
             default:
-                var prefix = ""
+                var marker: String?
                 for item in parts {
                     if case .listItem(let number) = item.kind {
                         let ordered = parts.contains { $0.kind == .orderedList }
-                        prefix = ordered ? "\(number). " : "• "
+                        marker = ordered ? "\(number)." : "•"
                         formatted = true
                         break
                     }
                 }
-                blocks.append(.text(AttributedString(prefix) + text))
+                if let marker { blocks.append(.listItem(marker,text)) }
+                else { blocks.append(.text(text)) }
             }
         }
         if !table.isEmpty { blocks.append(.table(table)) }
@@ -57,6 +58,7 @@ enum MarkdownBlock: Equatable {
 
 struct MarkdownContent: View {
     let source: String
+    @Environment(\.messageMentions) private var mentions
     @ScaledMetric(relativeTo:.caption) private var cellWidth = 152.0
 
     private func rendered(_ text: AttributedString) -> Text {
@@ -65,13 +67,19 @@ struct MarkdownContent: View {
             visible[range].backgroundColor = Color.canvas
         }
         // A simulator without Apple Color Emoji otherwise paints an empty box.
-        guard text.characters.contains("✅") else { return Text(visible) }
+        visible = mentions.render(visible)
+        let hasCheck = text.characters.contains("✅")
+        let hasURL = text.range(of:"https://") != nil || text.range(of:"http://") != nil
+        guard hasCheck || hasURL else { return Text(visible) }
         while let range = visible.range(of:"✅") {
             var mark = AttributedString("✓")
             mark.foregroundColor = Color.running
             visible.replaceSubrange(range,with:mark)
         }
-        return Text(visible).accessibilityLabel(Text(text))
+        let spoken = String(mentions.render(text).characters)
+            .replacingOccurrences(of:"https://",with:" HTTPS ")
+            .replacingOccurrences(of:"http://",with:" HTTP ")
+        return Text(visible).accessibilityLabel(Text(verbatim:spoken))
     }
 
     var body: some View {
@@ -80,12 +88,19 @@ struct MarkdownContent: View {
             ForEach(blocks.indices,id:\.self) { index in
                 switch blocks[index] {
                 case .text(let content): rendered(content)
+                case .listItem(let marker,let content):
+                    HStack(alignment:.firstTextBaseline,spacing:5) {
+                        Text(verbatim:marker).fixedSize().accessibilityHidden(marker == "•")
+                        rendered(content).fixedSize(horizontal:false,vertical:true)
+                            .frame(maxWidth:.infinity,alignment:.leading)
+                    }
+                    .accessibilityElement(children:.combine)
                 case .heading(let title):
-                    Text(title).font(.bar.weight(.semibold)).padding(.top,index == 0 ? 0 : 4)
+                    rendered(title).font(.headline).padding(.top,index == 0 ? 0 : 4)
                         .accessibilityAddTraits(.isHeader)
                 case .code(let code):
                     ScrollView(.horizontal) {
-                        Text(verbatim:code).font(.copy.monospaced()).textSelection(.enabled)
+                        Text(verbatim:code).font(.subheadline.monospaced()).textSelection(.enabled)
                             .fixedSize(horizontal:true,vertical:false).padding(7)
                     }.background(Color.line.opacity(0.6),in:RoundedRectangle(cornerRadius:6))
                 case .table(let rows):

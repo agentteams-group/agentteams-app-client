@@ -4,6 +4,31 @@ import Testing
 @testable import ATUI
 
 struct TaskProgressTests {
+    @Test func creationRequiresANewRootInTheOpenSourceConversation() throws {
+        var shelf = ConversationTasks()
+        var activity = TaskActivity(enteredAt:Date(timeIntervalSince1970:100))
+        let records = try JSONDecoder().decode([TaskRecord].self,from:Data(#"""
+        [
+          {"task_id":"old","main_task_id":"old","source_room_id":"!chat:s","created_at":99000},
+          {"task_id":"a","title":"制作演示文稿","main_task_id":"a","source_room_id":"room:!chat:s","room_id":"!work:s","created_at":101000},
+          {"task_id":"x","task_kind":"execution","main_task_id":"a","source_room_id":"!chat:s","created_at":102000},
+          {"task_id":"b","main_task_id":"b","source_room_id":"!other:s","created_at":103000},
+          {"task_id":"c","main_task_id":"c","source_room_id":"!chat:s","created_at":104000}
+        ]
+        """#.utf8))
+        func refresh(_ rows:[TaskRecord], complete:Bool = true) -> [String] {
+            shelf.update(tasks:TaskRecord.merge(rows,workflow:[]),records:rows,workflows:[],archived:[],complete:complete)
+            return activity.receive(shelf.creations["!chat:s"] ?? []).map(\.title)
+        }
+        #expect(refresh([records[0]]).isEmpty)
+        #expect(refresh(records,complete:false).isEmpty)
+        #expect(refresh(Array(records.dropLast())) == ["制作演示文稿"])
+        #expect(shelf.creations["!work:s"] == nil)
+        #expect(refresh(records) == ["c"])
+        #expect(refresh([]).isEmpty)
+        #expect(refresh(records.reversed()).isEmpty)
+    }
+
     @Test func onlySourceConversationGetsNewTaskAndNodeUpdates() throws {
         func records(_ status: String) throws -> [TaskRecord] {
             try JSONDecoder().decode([TaskRecord].self,from:Data("""

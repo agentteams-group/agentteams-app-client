@@ -120,7 +120,13 @@ public final class AppStore {
     var teams: [Team] = [] {
         didSet { knownAssistantRooms.formUnion(teams.compactMap(\.leaderDMRoomID)) }
     }
-    var path: [Route] = []
+    var path: [Route] = [] {
+        didSet {
+            for case .room(let room) in oldValue where !path.contains(.room(room)) {
+                saveHistory(room.id)
+            }
+        }
+    }
     var workspace = 0
     var fileFolders: [String:[String]] = [:]
     var fileTeam = ""
@@ -144,6 +150,8 @@ public final class AppStore {
     @ObservationIgnored let avatarImages = NSCache<NSString, NSData>()
     @ObservationIgnored let api: APIClient
     @ObservationIgnored private let vault: any SessionStorage
+    @ObservationIgnored private let messageCache: MessageCache?
+    @ObservationIgnored private var pendingHistory = [String:Task<Void,Never>]()
     @ObservationIgnored private var refreshing: UUID?
     private var refreshed = false
 
@@ -154,13 +162,15 @@ public final class AppStore {
     }()
     #endif
 
-    init(session: AccountSession, api: APIClient, vault: any SessionStorage = SessionVault()) {
+    init(session: AccountSession, api: APIClient, vault: any SessionStorage = SessionVault(), messageCache:MessageCache? = nil) {
+        self.messageCache = messageCache
         self.vault = vault
         self.session = session
         self.api = api
     }
 
     public init() {
+        messageCache = MessageCache()
         let vault = SessionVault()
         self.vault = vault
         api = APIClient()
@@ -318,6 +328,8 @@ public final class AppStore {
     }
 
     private func reset() {
+        cancelHistoryWrites()
+        if let session { messageCache?.removeAccount(session.id) }
         refreshing = nil; refreshed = false; loading = false
         fileFolders = [:]; fileTeam = ""; artifacts = ArtifactSelection()
         board = TaskBoardFilter(); projects = []; boardError = nil; reversed = false
@@ -359,6 +371,7 @@ public final class AppStore {
     }
 
     private func revokeRoomAccess(_ id: String) {
+        discardHistory(id)
         clearQueue(id)
         drafts = drafts.filter { !$0.key.hasPrefix(id + "|") }
         if let index = path.firstIndex(where: { route in
@@ -407,7 +420,47 @@ public final class AppStore {
         if profile == nil || !resourceErrors.isEmpty { await refresh() }
     }
 
+    private func cancelHistoryWrites() {
+        for task in pendingHistory.values { task.cancel() }
+        pendingHistory.removeAll()
+    }
+
+    private func discardHistory(_ id:String) {
+        pendingHistory.removeValue(forKey:id)?.cancel()
+        if let session { messageCache?.remove(id,account:session.id) }
+    }
+
+    private func saveHistory(_ id:String) {
+        pendingHistory.removeValue(forKey:id)?.cancel()
+        guard let session, let messageCache, allowsRoom(id), !readOnly.contains(id), var room = matrix.rooms[id] else { return }
+        if room.messages.count > ChatRoom.cacheLimit, !path.contains(where:{ route in
+            if case .room(let destination) = route { return destination.id == id }
+            return false
+        }) {
+            room.trimHistory()
+            matrix.rooms[id] = room
+        }
+        messageCache.save(room,account:session.id)
+    }
+
+    private func scheduleHistory(_ id:String) {
+        guard messageCache != nil, pendingHistory[id] == nil else { return }
+        pendingHistory[id] = Task { [weak self] in
+            do { try await Task.sleep(for:.seconds(1)) } catch { return }
+            self?.saveHistory(id)
+        }
+    }
+
+    func clearMessageCache() async throws {
+        cancelHistoryWrites()
+        executionSnapshot = nil
+        matrix = MatrixState()
+        syncRetry = UUID()
+        try await messageCache?.clear()
+    }
+
     func syncContinuously(_ s: AccountSession) async {
+        let generation = syncRetry
         var delay = 1
         while !Task.isCancelled && session?.id == s.id {
             do {
@@ -418,9 +471,24 @@ public final class AppStore {
                     }
                     syncLimitedUntil = nil
                 }
-                let response = try await api.syncUpdates(s, since: matrix.nextBatch, wait: syncError == nil)
-                guard !Task.isCancelled, session?.id == s.id else { return }
+                let since = matrix.nextBatch
+                let response = try await api.syncUpdates(s, since: since, wait: syncError == nil)
+                guard !Task.isCancelled, session?.id == s.id, syncRetry == generation else { return }
+                let joined = response.rooms?.join ?? [:]
+                let histories = since == nil ? await messageCache?.read(account:s.id,joined:Set(joined.keys)) : nil
+                guard !Task.isCancelled, session?.id == s.id, syncRetry == generation else { return }
                 matrix.apply(response,userID:s.userID)
+                for (id,update) in joined {
+                    guard allowsRoom(id), !readOnly.contains(id), matrix.rooms[id]?.encrypted == false else {
+                        discardHistory(id)
+                        continue
+                    }
+                    if let history = histories?[id] {
+                        matrix.rooms[id]?.restoreHistory(history)
+                        matrix.rooms[id]?.trimHistory()
+                    }
+                    if since != nil, update.timeline?.events?.isEmpty == false { scheduleHistory(id) }
+                }
                 if sending || !drafts.isEmpty || !queues.isEmpty {
                     for (room, joined) in response.rooms?.join ?? [:] {
                         if let events = joined.timeline?.events { reconcileDeliveries(in:room, events:events) }
@@ -428,6 +496,7 @@ public final class AppStore {
                 }
                 if !inviteErrors.isEmpty { inviteErrors = inviteErrors.filter { matrix.invites[$0.key] != nil } }
                 for room in response.rooms?.leave?.keys.map({ $0 }) ?? [] {
+                    discardHistory(room)
                     if readOnly.contains(room) { clearQueue(room) }
                     else { revokeRoomAccess(room) }
                 }
@@ -573,6 +642,7 @@ public final class AppStore {
             guard session?.id == s.id, !Task.isCancelled else { return }
             archiveError = nil
             archived = rooms
+            for room in rooms where !readOnly.contains(room.id) { discardHistory(room.id) }
             readOnly = Set(rooms.map(\.id))
         } catch {
             guard session?.id == s.id, !Task.isCancelled else { return }
@@ -604,6 +674,7 @@ public final class AppStore {
         guard let s = session else { return }
         try await api.changeArchive(s, room: room, action: action)
         guard session?.id == s.id else { return }
+        if action != .unarchive { discardHistory(room) }
         if action == .archive { readOnly.insert(room) }
         else { readOnly.remove(room); archived.removeAll { $0.id == room } }
         if action == .delete {
@@ -694,6 +765,7 @@ public final class AppStore {
         guard !Task.isCancelled, session?.id == s.id, matrix.rooms[id]?.encrypted == false,
               !readOnly.contains(id), !originals.isEmpty else { return }
         matrix.rooms[id]?.restoreOriginals(originals)
+        scheduleHistory(id)
     }
 
     enum ReadPosition: Equatable {
@@ -797,6 +869,7 @@ public final class AppStore {
             if cursor != start, !Task.isCancelled, session?.id == s.id, allowsRoom(id),
                matrix.rooms[id]?.previousBatch == start, matrix.rooms[id]?.encrypted == false {
                 matrix.rooms[id]?.prepend(events,end:cursor,from:start)
+                scheduleHistory(id)
             }
         }
         while let from = cursor {

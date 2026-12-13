@@ -313,3 +313,9 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 
 - main-dev 的 Codex Harness 镜像 cac8f6dec9b6 在 tool_progress.py 第 141–155、265–272 行标出 answer_preview 和 answer_segment。client.py 的 final_answer 以换行连接各段。本机 Dashboard 镜像 4c1d87324696 的 src/lib/chat-ir/assemble.ts 第 266–279、314–320、838–844 行按补充事件分组，在 Matrix 编辑归并后连接明确标记的正文段。
 - ATCore 只在展示层合并同发送人、运行、话题和补充目标的流式单文本块。正文和文本块同步更新，保留分段原事件与生效编辑的定位标识。同话题的持久终稿收起该轮各次补充的预览。原始消息、公开签名、收发格式和依赖未变。macOS 若复用 timeline 或 conversation，可直接读取合并后的预览。自行处理分段的客户端应继续以原始 messages 为输入。
+
+### F07 · 消息缓存与 Matrix 分页
+
+- ATCore 的 ChatRoom 新增包内 historyCursors，记录 Matrix 下发的历史页游标与该页消息的关联。historyExhausted 从文件内可见改为包内可见。遇到 limited 同步缺口时丢弃旧游标。公开签名、线上的请求参数和模型解码均不变，ATCore 不依赖 UIKit 或磁盘缓存。
+- iOS 保留单条前台账号级 /sync。重新启动后只为本次同步中已加入、允许访问、未加密且时间线连续的房间合并本地历史。服务端事件优先。历史窗口截断时从覆盖边界的 Matrix 游标按房间向前分页，按事件 ID 去重。
+- 本地 Tuwunel f60e115 的 src/api/client/sync/v3/sync_events.rs 在加入、邀请和敲门房间列表排除已归档任务房间。src/service/rooms/state_accessor/archive.rs 以任务房间类型和归档标记共同判定。归档列表和只读历史仍按需请求。
