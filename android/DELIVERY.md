@@ -658,3 +658,10 @@
 - 构建、165 项核心测试、61 项设备测试通过，lint 0 错误、9 警告。三项新测试在原实现上均失败。Android 15 两台模拟器安装摘要一致。5556 最终包加载 dev-team 历史后用 gfxinfo 复核，每轮三次往返、单程 742px / 510ms，间隔 350ms。三轮 P95 为 48/34/44ms，卡顿帧 36/280、20/297、26/294。另存 7 秒录屏。比上一轮后半组更慢，仍有掉帧风险，未做真机 Release 性能验收。沿用此前 TalkBack_TfP + eSpeak 中文语音走查记录，新布局未重录。
 - F23 只读复核已有 dev-team 图片补充。Matrix 事件摘要 5430ca9f7fd3b8db，com.agentteams.group_control / steer / m.image，29553 字节，单目标 dev-team-tester。使用 Matrix 事件与 context 接口核对，同一发送者在 19504 和 19520ms 后返回含相同 supplement_event_id 的回复事件，在 19934ms 后返回匹配 request_event_id、run_id 的 com.agentteams.group_control_ack，状态 rejected / run_ended。日志仅保留类型、摘要和时序。
 - 本地 Codex Harness local-20261213011012 的 src/agentteams_codex/bridge.py:1406–1418 入组，687–698 依赖 saved_message 判定已接收，1705–1711 在轮次结束时拒绝剩余项。已确认同一原生记录文件的 user 消息含 input_text、input_text、input_image、input_text 四段，native_input.py:40–52 与仅含一段文本的列表做全等比较，直接调用原函数未命中。上游 76da995 的 bridge.py:687–698、1423–1440、1729–1732 和 native_input.py:40–52 仍有这一群聊路径。检查结果与源码节选见 tests/space/checked.log 和 contract.txt。未代替 Harness 改写回执。F23 仍需修复后复测，F31 缺真实 review.report，F50 缺同部署结构化问答及回执，未变更共享审批策略。
+
+## F15、F30、F48 群聊图片返回屏幕时复用已解码缩略图
+
+- 12 月 13 日 10:57–11:02，main-dev，Android 15 API 35。原逻辑在 LazyColumn 回收图片行后再次进入时，从空状态重新请求 Matrix 原件并解码。改为在当前会话按 Matrix 媒体地址复用成功解码的位图，按分配字节数限制为 8 MiB，最近最少使用的优先淘汰。切换账号、房间或离开聊天页面不共享缓存，不写文件。保留敏感产物确认、下载和原图预览路径。首次加载仍取决于网络，未合并同时发起的请求。
+- 旧逻辑下设备断言在图片重新进入时失败，修复后同一地址仅加载一次，换地址或缓存需要重新加载。新增协议测试覆盖 4 MiB + 1 字节时缩略图超过限制、原件仍可下载，校验两次 Matrix 媒体路径和登录凭据。核心测试 166 项、设备测试 62 项通过，构建通过，lint 0 错误 9 警告，两个模拟器交付包摘要前缀 c5d8c975d306。
+- emulator-5556，dev-team 加载历史后，滑过 Mac 和 iOS 发来的两张图片。每组由最新消息开始，x=537、y=648 到 1650，反向返回，单程 500ms，间隔 450ms，三次往返。每组前后用 dumpsys netstats --poll 刷新，累加该 UID 前台 tag=0 的接收字节，gfxinfo 单独重置。预热旧版 287804、新版 193398 字节。随后三组旧版 e3f8c29606ca 接收 94320/102815/94320 字节，新版 0/10071/0 字节，合计减少约 96.5%。此统计含同步等流量，不推断每种会话的节省比例。P95 从 42/42/57ms 到 42/34/40ms，仍有掉帧，未做真机 Release 验收。见本机 density.html 第 20 组和 tests/thumb 的 8 份采样及录屏。录屏单独沿用上一轮 742px 滑动。
+- 复测从群聊打开照片.png 原图 29553 B，系统返回后聊天区域像素摘要相同（1080 × 2000，左上角 0,260），回到底部正常。应用仓库、Dashboard、Codex Harness 远端 HEAD 分别为 01d3ab8、1e6a960、76da995，部署仍为 local-20261213011012，F23、F31、F50 待验条件未变。

@@ -31,6 +31,30 @@ class InteractionCardTest {
         return AppViewModel(SessionVault(context))
     }
 
+    @Test fun thumbnailSurvivesRowDisposalButNotRoomOrMediaChanges() {
+        var cache by mutableStateOf(ChatThumbnails())
+        var url by mutableStateOf<String?>("mxc://s/one")
+        var loads = 0
+        compose.setContent {
+            url?.let { media ->
+                val image = cache.image(media) {
+                    loads++
+                    android.graphics.Bitmap.createBitmap(loads, 1, android.graphics.Bitmap.Config.ARGB_8888)
+                }
+                Text(image?.width?.toString() ?: "loading")
+            }
+        }
+        compose.onNodeWithText("1").assertExists()
+        compose.runOnIdle { url = null }
+        compose.onNodeWithText("1").assertDoesNotExist()
+        compose.runOnIdle { url = "mxc://s/one" }
+        compose.onNodeWithText("1").assertExists()
+        compose.runOnIdle { url = "mxc://s/two" }
+        compose.onNodeWithText("2").assertExists()
+        compose.runOnIdle { cache = ChatThumbnails() }
+        compose.onNodeWithText("3").assertExists()
+    }
+
     @Test fun chatWarningAllowsOnlyAgentAndMatchingTaskToOfferDownload() {
         val model = offlineModel()
         val bot = Assistant("bot", matrixUserID = "@bot:s")
@@ -43,7 +67,7 @@ class InteractionCardTest {
             }
         })
         var sender by mutableStateOf("@user:s")
-        compose.setContent { ChatAttachment(notice.copy(sender = sender), state, model) }
+        compose.setContent { ChatAttachment(notice.copy(sender = sender), state, model, remember { ChatThumbnails() }) }
         compose.onNodeWithText("确认下载").assertDoesNotExist()
         compose.runOnIdle { sender = bot.matrixUserID }
         compose.onNodeWithText("确认下载").assertIsEnabled()

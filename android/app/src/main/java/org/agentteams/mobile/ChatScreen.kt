@@ -6,7 +6,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
 import android.provider.OpenableColumns
+import android.util.LruCache
 import android.widget.TextView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -141,6 +143,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     val focus = LocalFocusManager.current
     val room = state.matrix.rooms[destination.id]
     val team = state.teams.firstOrNull { it.teamRoomID == destination.id }
+    val thumbnails = remember(state.session, destination.id) { ChatThumbnails() }
     val teamIcon = remember(state.teams, state.tasks, destination.id) { state.roomAvatar(destination.id) }
     val timeline = remember(room?.events) { room?.messages.orEmpty() }
     val receipt = remember(room?.events) { room?.latestRevision }
@@ -654,7 +657,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                         val previous = messages.getOrNull(messages.lastIndex - index - 1)?.displayTime()
                         TimelineEntry(message.displayTime(), previous, today, zone, Modifier.background(bg).semantics { isTraversalGroup = true }) { time ->
                             val waitingForDecision = waiting != null && execution?.appliesTo(message) == true
-                            MessageBubble(message, time, state, model, waitingForDecision, runLabel.takeIf { message.id == summaryId }, focusedCall, ::locate, preview = { referencePreview = it }, review = { text ->
+                            MessageBubble(message, time, state, model, thumbnails, waitingForDecision, runLabel.takeIf { message.id == summaryId }, focusedCall, ::locate, preview = { referencePreview = it }, review = { text ->
                                 if (!canReplaceDraft()) {
                                     inputError = "请先处理当前草稿或引用，再选择审查问题"
                                 } else {
@@ -872,7 +875,7 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
     }
 }
 
-@Composable private fun MessageBubble(message: ChatMessage, time: String, state: AppState, model: AppViewModel, waitingForDecision: Boolean, runLabel: String?, focusedCall: String?, locate: (String) -> Unit, preview: (FileReference) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
+@Composable private fun MessageBubble(message: ChatMessage, time: String, state: AppState, model: AppViewModel, thumbnails: ChatThumbnails, waitingForDecision: Boolean, runLabel: String?, focusedCall: String?, locate: (String) -> Unit, preview: (FileReference) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
     val mine = message.sender == state.session?.userId
     val room = state.matrix.rooms[state.selectedRoom?.id]
     val name = if (mine) "你" else room?.members?.get(message.sender)?.removePrefix("@")?.substringBefore(':') ?: message.sender
@@ -977,9 +980,9 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
                 val owner = room?.let { state.referenceTeam(it.id) }
                 message.fileRefs.forEach { ReferencedFile(it, owner, preview) }
             }
-            if (message.hasFile) ChatAttachment(message, state, model)
+            if (message.hasFile) ChatAttachment(message, state, model, thumbnails)
             for (delivery in message.relatedFiles) key(delivery.id) {
-                ChatAttachment(delivery, state, model)
+                ChatAttachment(delivery, state, model, thumbnails)
             }
             if (request != null && room != null) {
                 val status = requestStatus(request.receipt(room.messages), request.expiresAt,
@@ -1033,8 +1036,27 @@ internal fun List<ReadMember>.readSummary(): String {
         confirmButton = { Action("完成") { close() } })
 }
 
+internal class ChatThumbnails {
+    private val cache = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
+    }
+
+    @Composable fun image(url: String, load: suspend () -> Bitmap): Bitmap? = key(this, url) {
+        val cached = remember { cache[url] }
+        val thumb by produceState(cached) {
+            if (value == null) value = try {
+                load().also { cache.put(url, it) }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                null
+            }
+        }
+        thumb
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
-@Composable internal fun ChatAttachment(message: ChatMessage, state: AppState, model: AppViewModel) {
+@Composable internal fun ChatAttachment(message: ChatMessage, state: AppState, model: AppViewModel, thumbnails: ChatThumbnails) {
     val owner = state.selectedRoom?.let { message.artifactOwner(it.id, state.tasks) }
     val warning = message.flaggedArtifact
     if (warning != null) {
@@ -1124,13 +1146,8 @@ internal fun List<ReadMember>.readSummary(): String {
         }
     } else {
         if (image && (size == null || size <= 4 * 1024 * 1024)) {
-            val thumb by produceState<android.graphics.Bitmap?>(null, url) {
-                value = try {
-                    withContext(Dispatchers.IO) { decodeImage(model.attachment(url, thumbnail = true).bytes, 600) }
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    null
-                }
+            val thumb = thumbnails.image(url) {
+                withContext(Dispatchers.IO) { decodeImage(model.attachment(url, thumbnail = true).bytes, 600) }
             }
             thumb?.let {
                 Image(it.asImageBitmap(), filename, Modifier.sizeIn(maxWidth = 196.dp, maxHeight = 160.dp)

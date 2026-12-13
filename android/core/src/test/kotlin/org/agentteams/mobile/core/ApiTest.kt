@@ -666,6 +666,19 @@ class ApiTest {
         }
     }
 
+    @Test fun inlineImageLimitStillAllowsOpeningTheOriginal() = runBlocking {
+        val url = "mxc://example.com/picture"
+        val bytes = ByteArray(4 * 1024 * 1024 + 1) { 42 }
+        repeat(2) { server.enqueue(MockResponse().setBody(okio.Buffer().write(bytes)).setHeader("Content-Type", "image/png")) }
+        assertFailsWith<PreviewLimit> { api.attachment(session(), url, thumbnail = true) }
+        assertContentEquals(bytes, api.attachment(session(), url).bytes)
+        repeat(2) {
+            val request = server.takeRequest()
+            assertEquals("/matrix/_matrix/client/v1/media/download/example.com/picture", request.path)
+            assertEquals("Bearer test-token", request.getHeader("Authorization"))
+        }
+    }
+
     @Test fun attachmentCanRoundTripThroughPersonalWorkspace() = runBlocking {
         val file = "报告".encodeToByteArray()
         server.enqueue(MockResponse().setBody("报告").addHeader("Content-Type", "text/plain"))
