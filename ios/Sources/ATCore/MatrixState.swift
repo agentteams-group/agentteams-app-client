@@ -149,10 +149,13 @@ public struct ChatRoom: Identifiable, Sendable {
     fileprivate var historyExhausted = false
 
     public mutating func prepend(_ page: MessagePage, from cursor: String) {
+        prepend(page.chunk ?? [],end:page.end,from:cursor)
+    }
+
+    package mutating func prepend(_ chunk: [MatrixEvent], end: String?, from cursor: String) {
         guard previousBatch == cursor else { return }
-        let chunk = page.chunk ?? []
         ingest(chunk.filter { $0.state_key == nil })
-        previousBatch = page.end == cursor || chunk.isEmpty ? nil : page.end
+        previousBatch = end == cursor || chunk.isEmpty ? nil : end
         historyExhausted = previousBatch == nil
     }
     package fileprivate(set) var hasMemberState = false

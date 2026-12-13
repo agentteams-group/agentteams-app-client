@@ -56,6 +56,29 @@ struct ConversationTests {
         #expect(room.firstUnreadRow(agents:[]) == "$other")
     }
 
+    @Test func mergedHistoryKeepsTheSameEditsRedactionsAndMembershipAsSeparatePages() throws {
+        let events = try JSONDecoder().decode([MatrixEvent].self,from:Data(#"""
+        [
+          {"type":"m.room.message","event_id":"$edit","sender":"@a:s","origin_server_ts":4,"content":{"m.relates_to":{"rel_type":"m.replace","event_id":"$root"},"m.new_content":{"body":"final"}}},
+          {"type":"m.room.redaction","event_id":"$rm","redacts":"$old","content":{}},
+          {"type":"m.room.member","state_key":"@a:s","content":{"membership":"leave"}},
+          {"type":"m.room.message","event_id":"$root","sender":"@a:s","origin_server_ts":1,"content":{"body":"draft"}},
+          {"type":"m.room.message","event_id":"$old","sender":"@a:s","origin_server_ts":2,"content":{"body":"removed"}}
+        ]
+        """#.utf8))
+        var batch = ChatRoom(id:"!r:s")
+        batch.members["@a:s"] = "Agent"
+        batch.previousBatch = "a"
+        var paged = batch
+        paged.prepend(MessagePage(chunk:Array(events.prefix(2)),end:"b",state:nil),from:"a")
+        paged.prepend(MessagePage(chunk:Array(events.dropFirst(2)),end:"c",state:nil),from:"b")
+        batch.prepend(events,end:"c",from:"a")
+        #expect(batch.timeline.map(\.body) == ["final"])
+        #expect(batch.timeline.map(\.latestID) == paged.timeline.map(\.latestID))
+        #expect(batch.members["@a:s"] == "Agent" && batch.members == paged.members)
+        #expect(batch.previousBatch == "c" && batch.canonicalID("$edit") == "$root")
+    }
+
     @Test func exhaustedHistoryOnlyReopensForASyncGap() throws {
         var state = MatrixState()
         var room = ChatRoom(id:"r")

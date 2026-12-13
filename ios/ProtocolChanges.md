@@ -281,3 +281,10 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 - 对照 Dashboard 89eda67 的 src/app/api/matrix/rooms/[roomId]/send/route.ts 第 54–81 行与 src/hooks/use-matrix.ts 第 861–876 行。AgentTeams e5b4cc001 的 agentteams-controller/internal/server/assistant_delivery.go 第 91–98 行写入 org.agentteams.assistant_reminder。shared/lib/qwenpaw_matrix_sync.py 第 125–168 行、shared/lib/worker_matrix_raw.py 第 47–77 行读取消息正文。只发 m.in_reply_to 时，仅消费 body 的运行时会缺少被引用的提醒内容。
 - ATCore 新增包内 APIClient.reminderPrefix、MatrixEvent.reminderPrefix 和 explicitReply，保留原公开接口。显式文字引用本人收到的提醒时，以登录获得的完整 Matrix 用户 ID 核对 recipient，使用同一会话 GET /_matrix/client/v3/rooms/{roomId}/event/{eventId}，超时 3.5 秒。核对房间、事件、发送者、requestId、撤回状态及本地摘录。验证通过才在 body 前逐行引用原文，最多 12000 个 UTF-16 单元，避免切断代理对。核验不可用时保留正常的 m.in_reply_to 和用户输入。普通回复、话题自动回退、编辑、问答和附件不请求提醒正文。权限或补充目标变化会中止本次提交。
 - ChatMessage 在存在显式回复关系时去掉 Matrix 纯文本引用前缀，原始事件和 content 仍保留，避免与原消息卡片重复显示。ATUI 的 markRead 向界面传递写入错误，重试仍用既有 read_markers 与 receipt 逻辑。未新增服务端接口、字段或平台专用 ATCore 依赖。
+
+### F07、F10、F19 · 跨页定位与执行摘要
+
+- 对照 Dashboard 89eda67 的 src/components/dashboard/sections/chat/room-search-bar.tsx 第 109–170、261–265 行，保留已加载结果、服务端搜索、命中列表和跳到原会话的语义。iOS 适配软键盘下的可见高度。
+- 搜索及群聊补充继续使用原接口。向前补历史沿用 GET /_matrix/client/v3/rooms/{roomId}/messages，每次 dir=b、limit=50，以 from 串联返回的 end。定位指定事件时连续请求到命中页，再合并到当时的房间。普通向前翻页仍只请求单页。未修改服务端游标、事件结构、已读标记或通知计数。搜索结果本身不改历史。
+- ATCore 增加包内 ChatRoom.prepend(_:end:from:) 用于一次接收多页事件，原公开 prepend(_:from:) 签名与行为保留。合并前校验起始游标，过滤历史状态事件，编辑与撤回仍由既有 ingest 处理。iOS 侧处理游标循环与失败重试。账号、访问权限、加密状态及同步游标变化时阻止陈旧写入。ATCore 无新平台依赖。
+- 自动展开仅匹配已有 thinking 块中可显示的 content 或 text，使用消息原始事件 ID 与块序号标识，不搜索其他内部数据。审批与工具调用沿用折叠状态及权限规则，不触发工具执行。
