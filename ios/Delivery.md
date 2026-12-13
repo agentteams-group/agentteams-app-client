@@ -981,3 +981,9 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - iPhone 17 Pro 模拟器 iOS 26.3，平台助手真实会话。Dots27b 浅色 27 KB、DotsAX27b 深色最大辅助字号 33 KB。第 2 页旋转后检查画布和文字边界，直接跳末页、回首页、逐页点到第 21 页。第 13 页打开文字核对内容后返回。两次均从第 20 页转回竖屏后侧滑回到聊天附件。42 张截图逐张检查选中圆点位置一致。同一修订版第 2 页标题蓝条从 913 px 增至 1192 px，宽度增加约 31%。仅对比同一台模拟器同一页。
 - build/current/AgentTeams-PPTX-Dots.html 使用实测截图，Chrome 已验证两套圆点、拖选、文字截图和窄屏宽度。build/current/AgentTeams-PPT-dots-iPhone.zip 和 AgentTeams-PPT-dots-simulator.zip 已校验签名和压缩包。Xcode 27.2，SwiftPM 297 项通过、21 项按条件跳过。配对 iPhone 17 不在线，未安装。仍有工程方向警告。更长文稿的滚动列和实际 VoiceOver 操作待验。
 - DotsFinal27 在横屏点选第 3 页并拖回第 2 页，展开和收起文件操作，转回竖屏、打开系统分享面板、返回聊天均通过。截图 build/current/DotsFinal27-turnDeckWide.png、DotsFinal27-turnDeckActions.png。
+
+### F30、F41、F49 · 12 月 13 日横屏草稿与长文稿
+
+- iPhone SE 第三代模拟器 iOS 26.3，最大辅助字号。独立测试入口直接打开 DraftPreview，Sources 与客户端逐文件相同。IndexSE27base 的 375 pt 高屏幕只有 243 pt 供预览。“待发送”移到横屏顶栏并保留“待发送附件”读屏标签，竖屏和其他文件不变。IndexSE27c 可用高度 295 pt。真实修订版副本从目录点到第 13 页、检查文字入口、点末页并转回竖屏。48 页本地测试文稿单独验证滚动圆点、末页选中和返回竖屏。实图 build/current/IndexSE27c-turnDeckSEOverlap.png、IndexSE27c-turnDeckSEEnd48.png。已删除临时模拟器。
+- iPhone 17 Pro 模拟器，DotsScroll27a 把 33 KB 原版在深色最大字号下打开文件操作，使圆点进入滚动模式。从第 2 页滚到第 21 页、收起再展开、回到第 2 页、回聊天通过。DotsScroll27b 重测时选页通过，侧滑返回后文件卡片移到屏外，另行跟踪。
+- IndexLong27c 在正式应用的系统选择器选入 Index48QA.pptx，用 testDocumentDraft 配置 AT_IOS_LOCAL_DOCUMENT=Index48QA、AT_IOS_DRAFT_SLIDE_COUNT=48。横屏画布 706 × 304 pt，滚到末页，两次旋转后仍选中末页，返回移除附件。测试文稿只用于本地预览，未发送。

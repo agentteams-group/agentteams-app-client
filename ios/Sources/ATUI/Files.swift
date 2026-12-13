@@ -140,14 +140,19 @@ private struct PreviewContent: View {
 
 #if os(iOS)
 struct DraftPreview: View {
+    @Environment(\.verticalSizeClass) private var heightClass
     let file: Attachment
     @State private var local: FileDownload?
     @State private var failed = false
     private var tooLarge: Bool { PreviewLimit.exceeded(file.ext,size:Int64(file.data.count)) }
 
+    private var wideSlides: Bool {
+        heightClass == .compact && ["ppt","pptx"].contains(file.ext) && local != nil
+    }
+
     var body: some View {
         VStack(alignment:.leading,spacing:6) {
-            Text("待发送附件").font(.meta).foregroundStyle(Color.muted)
+            if !wideSlides { Text("待发送附件").font(.meta).foregroundStyle(Color.muted) }
             if tooLarge {
                 Text("文件超过 \(PreviewLimit.megabytes(file.ext)) MiB 预览上限。")
             } else if failed {
@@ -156,7 +161,17 @@ struct DraftPreview: View {
                 PreviewContent(url:local.url,source:source)
             } else { ProgressView("正在打开附件…") }
         }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
-            .padding(.horizontal,14).detailBar(file.name)
+            .padding(.horizontal,wideSlides ? 0 : 14)
+            .background { if wideSlides { Color.canvas.ignoresSafeArea() } }
+            .detailBar(file.name)
+            .toolbar {
+                if wideSlides {
+                    ToolbarItem(placement:.topBarTrailing) {
+                        Text("待发送").font(.meta).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                            .foregroundStyle(Color.muted).accessibilityLabel("待发送附件")
+                    }
+                }
+            }
             .task(id:file.id) {
                 guard !tooLarge else { return }
                 do { local = try await file.localPreview() }

@@ -1178,11 +1178,29 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    private func selectLastSlide(_ app: XCUIApplication, total: Int) {
+        let canvas = app.webViews.firstMatch
+        let current = app.buttons["第 2 页"]
+        XCTAssertTrue(current.wait(for:\.isHittable,toEqual:true,timeout:4))
+        XCTAssertTrue(current.isSelected)
+        let last = app.buttons["第 \(total) 页"]
+        for _ in 0..<5 where !last.exists || !last.isHittable {
+            let start = canvas.coordinate(withNormalizedOffset:CGVector(dx:1,dy:0.8))
+                .withOffset(CGVector(dx:22,dy:0))
+            start.press(forDuration:0.05,thenDragTo:start.withOffset(CGVector(dx:0,dy:-canvas.frame.height * 0.6)))
+        }
+        XCTAssertTrue(last.isHittable)
+        last.tap()
+        XCTAssertTrue(last.wait(for:\.isSelected,toEqual:true,timeout:4))
+        capture("turnDeckIndexLast")
+    }
+
+    @MainActor
     func testDocumentDraft() throws {
         let env = ProcessInfo.processInfo.environment
         let file = env["AT_IOS_LOCAL_DOCUMENT"] ?? env["AT_IOS_LOCAL_PDF"]
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && file != nil,
-                          "Requires a three-page PDF or presentation in the simulator Files picker. No send.")
+                          "Requires a local three-page document or a long presentation in the simulator Files picker. No send.")
         continueAfterFailure = false
         let name = try XCTUnwrap(file)
         XCTAssertFalse(name.isEmpty)
@@ -1210,6 +1228,36 @@ final class AssistantNavigationTests: XCTestCase {
         for button in [preview,remove] {
             XCTAssertGreaterThanOrEqual(button.frame.width,44)
             XCTAssertGreaterThanOrEqual(button.frame.height,44)
+        }
+        if let pages = env["AT_IOS_DRAFT_SLIDE_COUNT"] {
+            let total = try XCTUnwrap(Int(pages))
+            let device = XCUIDevice.shared
+            addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+            preview.tap()
+            XCTAssertTrue(app.staticTexts["1 / " + pages].waitForExistence(timeout:10))
+            app.buttons["下一页"].tap()
+            XCTAssertTrue(app.staticTexts["2 / " + pages].waitForExistence(timeout:4))
+            device.orientation = .landscapeLeft
+            let canvas = app.webViews.firstMatch
+            XCTAssertTrue(app.staticTexts["待发送附件"].waitForExistence(timeout:4))
+            XCTAssertGreaterThan(canvas.frame.height,app.frame.height * 0.72)
+            capture("turnDeckIndexStart")
+            selectLastSlide(app,total:total)
+            device.orientation = .portrait
+            XCTAssertTrue(app.staticTexts[pages + " / " + pages].waitForExistence(timeout:5))
+            XCTAssertFalse(app.buttons["下一页"].isEnabled)
+            device.orientation = .landscapeLeft
+            let last = app.buttons["第 \(total) 页"]
+            XCTAssertTrue(last.wait(for:\.isHittable,toEqual:true,timeout:5))
+            XCTAssertTrue(last.isSelected)
+            capture("turnDeckIndexRotated")
+            device.orientation = .portrait
+            edgeBack(app)
+            XCTAssertTrue(remove.wait(for:\.isHittable,toEqual:true,timeout:5))
+            remove.tap()
+            XCTAssertTrue(preview.waitForNonExistence(timeout:5))
+            XCTAssertFalse(app.buttons["发送"].isEnabled)
+            return
         }
         caption.tap()
         caption.typeText("Document draft")
@@ -2479,7 +2527,21 @@ final class AssistantNavigationTests: XCTestCase {
             app.buttons["文件操作"].tap()
             XCTAssertTrue(app.buttons["下载或分享"].wait(for:\.isHittable,toEqual:true,timeout:5))
             capture("turnDeckActions")
-            app.buttons["文件操作"].tap()
+            if env["AT_IOS_SLIDE_INDEX_SCROLL"] == "1" {
+                selectLastSlide(app,total:total)
+                let last = app.buttons["第 \(total) 页"]
+                app.buttons["文件操作"].tap()
+                XCTAssertTrue(rail.wait(for:\.label,toEqual:"\(total) / " + pages,timeout:4))
+                app.buttons["文件操作"].tap()
+                XCTAssertTrue(last.wait(for:\.isHittable,toEqual:true,timeout:4))
+                capture("turnDeckIndexReopened")
+                app.buttons["文件操作"].tap()
+                XCTAssertTrue(rail.waitForExistence(timeout:4))
+                second.tap()
+                XCTAssertTrue(rail.wait(for:\.label,toEqual:"2 / " + pages,timeout:4))
+            } else {
+                app.buttons["文件操作"].tap()
+            }
             device.orientation = .portrait
             XCTAssertLessThan(app.frame.width,app.frame.height)
         }
