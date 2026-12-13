@@ -4,6 +4,32 @@ import ATCore
 @testable import ATUI
 
 struct HistoryAnchorTests {
+    @Test func automaticAgentLinksDoNotBecomeVisibleQuotes() throws {
+        let events = try JSONDecoder().decode([MatrixEvent].self,from:Data(#"""
+        [
+          {"type":"m.room.message","event_id":"$q","sender":"@u:s","origin_server_ts":1,
+           "content":{"body":"有哪些成员","msgtype":"m.text"}},
+          {"type":"m.room.message","event_id":"$auto","sender":"@leader:s","origin_server_ts":2,
+           "content":{"body":"四位","msgtype":"m.text","org.agentteams.run_id":"r","org.agentteams.reply_txn":"matrix-reply:1","m.relates_to":{"m.in_reply_to":{"event_id":"$q"}}}},
+          {"type":"m.room.message","event_id":"$manual","sender":"@u:s","origin_server_ts":3,
+           "content":{"body":"详细介绍","msgtype":"m.text","m.relates_to":{"m.in_reply_to":{"event_id":"$auto"}}}},
+          {"type":"m.room.message","event_id":"$fallback","sender":"@u:s","origin_server_ts":4,
+           "content":{"body":"话题","msgtype":"m.text","m.relates_to":{"rel_type":"m.thread","event_id":"$q","is_falling_back":true,"m.in_reply_to":{"event_id":"$q"}}}},
+          {"type":"m.room.message","event_id":"$quoted","sender":"@leader:s","origin_server_ts":5,
+           "content":{"body":"> <@u:s> 有哪些成员\n\n补充","msgtype":"m.text","org.agentteams.run_id":"r2","m.relates_to":{"m.in_reply_to":{"event_id":"$q"}}}}
+        ]
+        """#.utf8))
+        var room = ChatRoom(id:"!team:s")
+        room.ingest(events)
+        let messages = Dictionary(uniqueKeysWithValues:room.messages.map { ($0.id,$0) })
+        let automatic = try #require(messages["$auto"])
+        #expect(automatic.replyID == "$q")
+        #expect(automatic.visibleQuoteID(isAgent:true) == nil)
+        #expect(messages["$manual"]?.visibleQuoteID(isAgent:false) == "$auto")
+        #expect(messages["$fallback"]?.visibleQuoteID(isAgent:false) == nil)
+        #expect(messages["$quoted"]?.visibleQuoteID(isAgent:true) == "$q")
+    }
+
     @Test func elapsedUsesFirstVisibleRunStepAndFinalRevisionOnly() throws {
         let events = try JSONDecoder().decode([MatrixEvent].self,from:Data(#"""
         [

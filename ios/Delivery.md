@@ -777,3 +777,10 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - iOS 26.3 模拟器用正式客户端在本机平台助手「现在有哪些团队」原会话复测。Timeline27a 复现长结果展开时自动滚到底部，参数行和操作按钮移出屏幕。用户展开执行过程或工具时暂停自动跟随，返回底部后恢复。保留原先历史与搜索的定位。
 - Timeline27d 通过，用时 14.837 秒。分别点击说明和命令位置可打开和收起同一段详情，验证摘要与步骤无额外行距，合并按钮高 44pt，详情展开前后操作行位置差不超过 2pt。build/current/Timeline27d-turnFolded.png、Timeline27d-turnOpen.png、Timeline27d-turnDetail.png 分别为折叠、展开和详情。SwiftPM 271 项通过，21 项跳过。
 - Xcode 27.2 已签名并在配对的 iPhone 17 上安装和启动 0.1.0 (1)，该次安装在本次滚动修复之前。个人团队和签名配置仅保存在本机。
+
+### F09、F14、F16–F19 主动引用和团队执行过程
+
+- 核对本机 agentteams-team 在 14:27:46、14:27:59、14:28:17 发起的三轮问答。Matrix 房间历史含文本预览、原位修订和终稿，三轮均没有 tool_call、thinking 或独立执行步骤。实际 Codex 容器 agentteams_codex/bridge.py 第 1890–1892 行为终稿添加触发事件关系，tool_progress.py 第 378–385 行单独发布工具及更新。Dashboard 89eda67 的 use-matrix.ts 第 861–872 行解析话题回退关系，chat-ir/assemble.ts 第 296–300 行识别 matrix-reply:。
+- 仅在 ATUI 判断是否显示引用卡。Agent 的普通轮次关联没有显式引用正文时隐藏，仍保留底层 replyID。手动回复、带引用正文的回复仍可点回原文，话题回退不显示。未更改 ATCore、发送载荷、审批或回执。
+- Xcode 27.2，SwiftPM 272 项通过、21 项跳过。iPhone 17 Pro 模拟器的 TeamQuote27a 通过。真实群聊 8.922 秒，平台助手 15.813 秒。见 build/current/TeamQuote27a-turnTeam.png、TeamQuote27a-turnFolded.png、TeamQuote27a-turnOpen.png、TeamQuote27a-turnDetail.png。后一条真实执行有 2 步、1 次工具调用，分别点击说明及命令可展开和收起参数与结果。
+- iPhone 17 真机已签名覆盖安装并由 devicectl 确认启动成功，未读取手机屏幕。截图来自模拟器。按用户要求临时开放 Mac 当前 Wi-Fi 网段至本地服务，同一地址验证 Matrix 登录、Controller 账号、房间同步和退出成功，未修改路由器和原服务配置。

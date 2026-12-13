@@ -965,6 +965,18 @@ struct ChatView: View {
     }
 }
 
+extension ChatMessage {
+    func visibleQuoteID(isAgent: Bool) -> String? {
+        guard let target = content.explicitReply else { return nil }
+        // A harness also links ordinary answers to the triggering event for routing.
+        let automatic = runID?.isEmpty == false || content["org.agentteams.reply_txn"]?.string?.hasPrefix("matrix-reply:") == true
+        if isAgent && automatic && threadID == nil,
+           content["body"]?.string?.hasPrefix("> <@") != true,
+           content["formatted_body"]?.string?.hasPrefix("<mx-reply>") != true { return nil }
+        return target
+    }
+}
+
 extension ChatRoom {
     func latestMessageAdvanced(from prior: String?, to latest: String?) -> Bool {
         guard let latest, latest != prior, let event = events[latest] else { return false }
@@ -1244,7 +1256,8 @@ private struct MessageBubble: View {
                 } else if !mine {
                     MessageHeader(message:message,name:name,process:process != nil,receipt:nil)
                 }
-                if process == nil, let id = message.replyID {
+                let agent = store.allAssistants.contains { $0.matrixUserID == message.sender }
+                if process == nil, let id = message.visibleQuoteID(isAgent:agent) {
                     let quote = room?.quote(id,teams:store.teams) ?? "原消息尚未加载"
                     Button { locate(id) } label: {
                         Text(quote).lineLimit(2).fixedSize(horizontal:false,vertical:true)
@@ -1266,7 +1279,6 @@ private struct MessageBubble: View {
                     ChatImageGallery(store:store,files:gallery).id(store.session?.dashboardID)
                         .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
                 }
-                let agent = store.allAssistants.contains { $0.matrixUserID == message.sender }
                 let approval = agent ? Approval(message:message,roomID:roomID) : nil
                 let prompt = approval?.codexPrompt(message.body)
                 let displayText = prompt == nil ? TeamFile.displayBody(message.captionOrText, references:references) : ""

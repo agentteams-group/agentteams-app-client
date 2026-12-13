@@ -282,6 +282,25 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testAutomaticTeamReplyOmitsQuote() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_AUTO_REPLY"] != nil,
+                          "Requires a previously read team conversation with a recent automatic agent reply.")
+        let question = try XCTUnwrap(env["AT_IOS_AUTO_REPLY"])
+        let team = try XCTUnwrap(env["AT_IOS_TEAM"])
+        let answer = try XCTUnwrap(env["AT_IOS_AUTO_ANSWER"])
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        app.launch()
+        openReadTeamRoom(app,team:team)
+        let response = app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@",answer)).firstMatch
+        XCTAssertTrue(response.wait(for:\.isHittable,toEqual:true,timeout:10))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@",question)).firstMatch.exists)
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format:"label BEGINSWITH '引用，' AND label CONTAINS %@",question)).firstMatch.exists)
+        capture("turnTeam")
+    }
+
+    @MainActor
     func testTeamFileReply() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_REPLY_REFERENCE"] != nil,
