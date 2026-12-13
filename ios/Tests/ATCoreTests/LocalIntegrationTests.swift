@@ -423,7 +423,7 @@ func localArtifactCatalog() async throws {
         for task in tasks {
             let listing = try await api.detail(ArtifactList.self,session,task:task,part:"files")
             let snapshot = try await api.detail(TaskSnapshot.self,session,task:task).task
-            #expect(snapshot.id == task.taskID)
+            #expect(snapshot.matches(task))
             let files = task.outputFiles((listing.files ?? []) + (snapshot.artifacts ?? []))
             count += files.count
             for file in files {
@@ -432,7 +432,10 @@ func localArtifactCatalog() async throws {
                     continue
                 }
                 #expect(team == task.teamID)
-                if owner != task.taskID { nodes += 1 }
+                if owner != task.taskID {
+                    #expect(snapshot.nodes?.filter { $0.taskId == owner }.count == 1)
+                    nodes += 1
+                }
                 guard let size = file.size, size <= 2_000_000, downloaded < 24 else { continue }
                 let local = try await api.localFile(session,file:file)
                 #expect(local.size == size)

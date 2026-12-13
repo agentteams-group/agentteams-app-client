@@ -41,7 +41,7 @@
 |F35|任务概要|基础详情缺依赖、进度、交付|实测待验收更新为阻塞、缺少输入的执行说明及空产物，旧执行的验收未通过、阻塞和产物已实测，返工状态待验|
 |F36|依赖拓扑|拓扑|实测五节点连线、放大、适配、选中、上游跳转和双文件。五节点双指缩放连续通过两次。16 个平行节点分层单测通过，真实宽图待验|
 |F37|事件和 Trace|事件与 Trace|含替换前的两次执行，五节点主任务 39 条、六节点主任务 41 条与独立请求核对通过。缺节点时保留 24 条，仅重试缺失节点。Trace 真实 503 可重试，成功查询受部署阻塞，项目路由及用量为契约测试|
-|F38|跨入口跳转|双向跳转|看板到节点、历史执行、历史文件及来源原消息高亮通过，回到最新通过|
+|F38|跨入口跳转|双向跳转|看板到节点、历史执行、历史文件、来源原消息高亮及回到最新通过。产物预览到主任务、当前节点、历史执行及原位置往返通过|
 |F39|全局产物|全局产物|按团队、文档、扩展名筛选，名称排序、独立任务分组、节点名、结果标识与返回实测通过。24 个文件哈希匹配。真实项目待验，时间排序采用项目或任务日期|
 |F40|我的文件导航|文件目录|已实测个人列表、团队树、网格、跨团队返回、搜索与 PNG 预览，文件区菜单及搜索框下沿点击通过|
 |F41|预览格式|多格式预览|实测 Markdown 表格和长文本、HTML 中文及两份同名节点 JSON 的预览和源码。中文 PDF 和 PPTX 已实测翻页及缩放，旧版 .ppt 待验|
@@ -479,6 +479,16 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 
 ### F21、F35、F37、F38、F41、F49 历史执行回归
 
-- 本机恢复后，重复两次独立登录，localTaskEventHistory 校验 #1854 和 #1853 的事件总数、三个历史执行及文件归属，通过时间分别为 0.237 和 0.274 秒。attemptUX2 的 Trace 返回 503，点击重试后 39 条时间线和当前节点仍可打开。返回历史列表曾导致展开状态丢失，改为沿用节点半屏弹层，长验收意见折叠至五行，保留展开操作。当前节点专属分支、事件行直接打开旧执行和意见展开后的读屏顺序仍需走查。
+- 本机恢复后，重复两次独立登录，localTaskEventHistory 校验 #1854 和 #1853 的事件总数、三个历史执行及文件归属，通过时间分别为 0.237 和 0.274 秒。attemptUX2 的 Trace 返回 503，点击重试后 39 条时间线和当前节点仍可打开。返回历史列表曾导致展开状态丢失，改为沿用节点半屏弹层，长验收意见折叠至五行，保留展开操作。当前节点专属分支、事件行直接打开旧执行见后续复测。意见展开后的真实读屏顺序待验。
 - iPhone 17 Pro 模拟器 26.3.1，attemptUX4 浅色 35.559 秒，#1854 连续打开两条不同执行，分别 0 和 4 个文件。从旧执行预览 17 KB development-report.md 并返回，概要仍为 5/5。attemptUX5 深色 20.581 秒，#1853 有 41 个事件、1 个旧执行、9 个历史产物，概要仍为 6/6。已还原浅色。对照 lime-mobile.png 与 lime-dark.png 核对页签、标题、右侧状态、时间、文件行和返回位置。截图在 build/current/ 下，浅色为 attempt-previous.png、attempt-prior0.png、attempt-prior1.png、attempt-priorFile.png、attempt-active.png、attempt-traceRetry.png，深色为 night-attempt-previous.png、night-attempt-prior0.png、night-attempt-active.png。
 - scripts/check.sh 通过，常规测试 208 项通过，17 项按环境跳过，真实服务结果单列。Xcode 26.3、Swift 6.2.4、iOS Simulator SDK 26.2，arm64 及 x86_64 模拟器包二次解压、验签、动态库比对、确认没有中断注入标记。重新安装启动后真实账号和头像见 avatars-attempt-final.png。AgentTeamsMobile-simulator.zip 的 SHA-256 为 3538ac42ab68079876c4fa4d99bc3046b468fbff8e8642f2c39dcb42fa239e7d。
+
+### F35 至 F39、F41、F42、F49 从产物返回所属执行
+
+- 对照 lime-mobile.png 中间任务详情、右侧文件预览，以及设计第 96、101 和 160 行。复用预览顶部的来源行，保留文件大小、系统返回和底部保存操作。主任务文件进入概要，节点文件进入拓扑并展开当前执行。关闭后高亮对应节点。没有对聊天附件、个人文件或团队文件猜测来源。
+- 2026-12-13，本机 127.0.0.1:18080。localArtifactCatalog 只读复核 4 个主任务、24 个文件、20 个节点产物，各节点执行 ID 在所属任务快照内唯一，24 份实际下载大小和 SHA-256 全部相符。更新快照校验后复测用时 0.436 秒。对照的是现有独立任务，真实项目仍未覆盖。
+- iPhone 17 Pro 26.3.1。originUX1 的 draft-pr-body.md 往返通过，53.936 秒。补触控尺寸断言后，originUX2 在节点说明上测得 22.33 pt，改为原生折叠标签最小高度 44 pt。originUX3 用 development-report.md 复测 69.348 秒通过。预览来源、节点说明、执行结果、原执行结果、执行事件和验收意见均达到 44 pt 高度。验证打开开发节点、展开并收起验收全文、展开五条旧执行事件、关闭后拓扑高亮、时间线入口与当前节点历史入口指向同一完整执行 ID。
+- 在 26 KB Markdown 中先切到源码并上滑，进入节点，再从任务页侧滑两次，回到原源码位置和文档筛选。时间线链接及文件行位置偏差均在 2 pt 内。排除顶部 185 px 后前后截图 SSIM 为 0.999397 和 1.000000，前者有滚动条差异。随后 result.md 打开主任务 5/5 概要，未打开节点。原始截图在 build/current/，文件名前缀为 scope-，扩展名为 png，后缀为 catalog、fileOrigin、currentNode、fullReview、nodeHistory、focused、eventOrigin、sameAttempt、returnPreview、returnCatalog、rootOrigin、rootOverview。
+- originAX1 在深色最大辅助字号实测 dev-team 的 index.html 时，来源标题被截断。改为辅助字号可见「所属节点」或「所属任务」，读屏标签保留完整名称。普通字号的主任务入口显示任务名。originAX2 在 UICTContentSizeCategoryAccessibilityXXXL 下 31.259 秒通过，来源热区至少 44 pt，辅助功能树返回节点名。切换工作台子页、文档和按名称筛选、HTML 预览、侧滑及面包屑逐层返回通过。对照 build/current/scope-dark-artifactHTML.png、scope-large-artifactHTML.png。未验证 VoiceOver 实际朗读。已还原浅色。
+- 最终 originUX4 复测通过，69.618 秒。主任务标题和 8 KB 文件大小同时可见，节点预览与返回画面 SSIM 为 0.999412，目录 1.000000。截图在 build/current/，文件名前缀为 origin-final-。testArtifactExecutionOrigin 以 AT_IOS_NODE_FILE=development-report.md、AT_IOS_ATTEMPT_TASK=1854、AT_IOS_ARTIFACT_TEAM=agentteams-team、AT_IOS_ATTEMPT_COUNT=2、AT_IOS_ROOT_FILE=result.md 运行。未发消息、写入任务或保存团队文件。
+- Xcode 26.3、Swift 6.2.4、Simulator SDK 26.2。scripts/check.sh 通过，210 项常规测试通过，17 项默认跳过。另执行上述本机目录检查和 UI 测试。模拟器双架构 arm64、x86_64，ZIP 解压后验签，动态库与构建目录、模拟器安装目录逐字节一致。重启恢复账号与头像，见 avatars-origin-final.png。AgentTeamsMobile-simulator.zip 的 SHA-256 为 ace227047ec6cd1ee2b0ec79022a7151af75fb97a5ea877338af261a3cbe9c60。

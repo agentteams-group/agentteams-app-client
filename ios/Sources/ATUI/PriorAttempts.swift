@@ -90,10 +90,11 @@ private struct AttemptDetails: View {
                         }
                     }
                     if let summary = meta["summary"]?.string, !summary.isEmpty {
-                        DisclosureGroup("原执行结果") { MarkdownContent(source:summary).textSelection(.enabled) }
+                        DisclosureGroup { MarkdownContent(source:summary).textSelection(.enabled) }
+                        label: { Text("原执行结果").frame(minHeight:44) }
                     }
                     let events = TaskEvent.timeline(root:meta,nodes:[:])
-                    DisclosureGroup("执行事件 · \(events.count)") {
+                    DisclosureGroup {
                         ForEach(events) { event in
                             VStack(alignment:.leading,spacing:3) {
                                 Text(event.label).font(.bar)
@@ -102,7 +103,7 @@ private struct AttemptDetails: View {
                                 if let note = event.note { Text(note).textSelection(.enabled) }
                             }.frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,4)
                         }
-                    }
+                    } label: { Text("执行事件 · \(events.count)").frame(minHeight:44) }
                 }
                 if let files {
                     Divider()

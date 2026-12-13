@@ -42,8 +42,29 @@ struct ArtifactSelection {
     var order = TaskBoardFilter.Order.newest
 }
 
+struct ArtifactTarget {
+    let boardID: String
+    let nodeID: String?
+
+    func task(in tasks: [BoardTask]) -> BoardTask? {
+        tasks.first { $0.id == boardID }
+    }
+
+    func node(in nodes: [TaskNode]) -> TaskNode? {
+        guard let nodeID else { return nil }
+        let matches = nodes.filter { $0.taskId == nodeID }
+        return matches.count == 1 ? matches.first : nil
+    }
+}
+
 struct ArtifactOrigins {
     let nodes: [TaskNode]
+
+    func target(_ file: WorkspaceFile, in task: BoardTask) -> ArtifactTarget? {
+        guard case let .artifact(owner,team,_,_) = file.source, team == task.teamID, !owner.isEmpty else { return nil }
+        let link = ArtifactTarget(boardID:task.id,nodeID:owner == task.taskID ? nil : owner)
+        return link.nodeID == nil || link.node(in:nodes) != nil ? link : nil
+    }
 
     func title(_ file: WorkspaceFile) -> String? {
         guard case let .artifact(owner,_,_,_) = file.source else { return nil }
@@ -237,7 +258,9 @@ struct Artifacts: View {
             Button("重试") { retry += 1 }.frame(minHeight:44)
         } else if entries[task.id] == nil { ProgressView() }
         ForEach(files(task)) { file in
-            FileRow(store:store,file:file,origin:entries[task.id]?.origins.title(file)).padding(.vertical,3)
+            let origins = entries[task.id]?.origins
+            FileRow(store:store,file:file,origin:origins?.title(file),target:origins?.target(file,in:task))
+                .padding(.vertical,3)
         }
     }
 
@@ -256,6 +279,7 @@ struct Artifacts: View {
             var nodes: [TaskNode] = []
             do {
                 let snapshot = try await store.api.detail(TaskSnapshot.self,session,task:task).task
+                guard snapshot.matches(task) else { throw APIError.invalidResponse }
                 artifacts += snapshot.artifacts ?? []
                 nodes = snapshot.nodes ?? []
             } catch { errors.append("交付清单 · " + connectionMessage(error)) }

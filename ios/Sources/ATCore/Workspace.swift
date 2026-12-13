@@ -7,6 +7,12 @@ public struct TaskSnapshot: Decodable, Sendable {
         public let title, team, roomId, status, spec, summary, assignedTo, originEventId, resultStatus: String?
         public let nodes: [TaskNode]?
         public let artifacts: [Artifact]?
+        private let projectId: String?
+
+        package func matches(_ task: BoardTask) -> Bool {
+            id == task.taskID && (team == nil || team == (task.teamID ?? "")) &&
+                (projectId == nil || projectId == task.projectID)
+        }
     }
 }
 

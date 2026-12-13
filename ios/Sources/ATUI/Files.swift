@@ -10,16 +10,19 @@ struct FileRow: View {
     let store: AppStore
     let file: BrowserFile
     private var origin: String?
+    private var target: ArtifactTarget?
     private var imageURI: String?
     private var inList = false
-    init(store: AppStore, file: WorkspaceFile, imageURI: String? = nil, inList: Bool = false, origin: String? = nil) {
+    init(store: AppStore, file: WorkspaceFile, imageURI: String? = nil, inList: Bool = false,
+         origin: String? = nil, target: ArtifactTarget? = nil) {
+        self.target = target
         self.origin = origin
         self.inList = inList
         self.store = store; self.file = .workspace(file); self.imageURI = imageURI
     }
     init(store: AppStore, item: BrowserFile) { self.store = store; file = item }
     var body: some View {
-        NavigationLink { FilePreview(store:store,file:file,origin:origin) } label: {
+        NavigationLink { FilePreview(store:store,file:file,origin:origin,target:target) } label: {
             if let imageURI {
                 VStack(alignment:.leading,spacing:4) {
                     ImageThumbnail(source:.matrix(store,imageURI)).frame(width:174,height:138)
@@ -74,10 +77,12 @@ enum FilePreviewIssue: Equatable {
 }
 
 struct FilePreview: View {
+    @Environment(\.dynamicTypeSize) private var size
     @Environment(\.dismiss) private var dismiss
     let store: AppStore
     let file: BrowserFile
     var origin: String?
+    var target: ArtifactTarget?
     @State private var download: FileDownload?
     @State private var requestedOriginal = false
     @State private var source: String?
@@ -97,7 +102,22 @@ struct FilePreview: View {
         Group {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text(origin.map { "节点 / " + $0 } ?? file.source).lineLimit(2)
+                    let label = origin.map { "节点 / " + $0 } ?? file.source
+                    if let target, let parent = target.task(in:store.tasks) {
+                        let short = target.nodeID == nil ? "所属任务" : "所属节点"
+                        let title = target.nodeID == nil ? "任务 / " + parent.title : label
+                        NavigationLink {
+                            if let task = target.task(in:store.tasks) {
+                                TaskDetailView(store:store,task:task,entry:target)
+                            } else { Text("任务已不可访问") }
+                        } label: {
+                            HStack(spacing:4) {
+                                Text(size.isAccessibilitySize ? short : title).lineLimit(2).multilineTextAlignment(.leading)
+                                Image(systemName:"chevron.right").dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                            }.frame(minHeight:44).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityIdentifier("artifact.origin")
+                        .accessibilityLabel(title).accessibilityHint("打开" + short)
+                    } else { Text(label).lineLimit(2) }
                     Spacer()
                     if let size = file.size { Text(ByteCountFormatter.string(fromByteCount:size,countStyle:.file)) }
                 }.font(.meta).foregroundStyle(Color.muted)

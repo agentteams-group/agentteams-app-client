@@ -233,3 +233,9 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 
 - Controller 74de68f38 的 internal/server/task_replacement.go 第 17–27、64–97、123–187 行在主任务 task_attempts 按旧 task_id 存档，替换节点通过 revision_of 关联，多个新节点可以共享一个旧执行。task_review.go 第 187–217 行将拒绝的结果区分为 blocked 和 revision。Dashboard 89eda67 的 src/components/dashboard/sections/task-event-timeline.tsx 提供当前节点的时间排序和返工语义。iOS 在原有时间线上补读可追溯的旧执行。
 - ATCore 增加包内 TaskAttempt，nodeHistory 增加默认空数组参数。继续使用 GET /api/v1/tasks/{id}/meta 和 files 的团队作用域。只从当前计划回溯，过滤当前 ID、非法路径、循环、孤立项与重复分支。合并前复核主任务、团队、项目、执行人、状态、提交和验收 ID。校验失败的记录不混入时间线，可单独重试。未改公共模型、进度、拓扑、服务端或共享写入约定，无 UIKit 依赖。
+
+### F38、F39 产物预览定位执行节点
+
+- 对照 docs/integration.md 的任务复合主键、Dashboard 89eda67 的 task-detail-page.tsx 中 selectedNode 按 runId 选取的行为。Controller 74de68f38 的 internal/server/task_resource.go 第 23–33、91–102、166–188 行，GET /api/v1/tasks/{id} 的 task.id、team、projectId 对应任务、团队和项目。nodes[].id 表示计划步骤，nodes[].taskId 表示具体执行。替换前后可共用步骤，不能按步骤或文件名定位。
+- ATCore 的 TaskSnapshot.Detail 增加私有可选 projectId 和包内 matches。任务 ID 必须相同，返回团队和项目时必须与当前选择一致。旧响应可缺少团队或项目。保持已有公开接口、团队查询参数和文件下载契约，未增加 UIKit 依赖。
+- iOS 的产物目录按团队、项目与任务组成的看板 ID 重新确认可见范围。主任务文件进入概要，节点文件在最新快照中仅匹配唯一的执行 ID。离开计划的节点显示原地提示。未知归属和普通附件维持预览，不推断任务。

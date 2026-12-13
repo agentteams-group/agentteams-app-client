@@ -971,6 +971,125 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testArtifactExecutionOrigin() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_NODE_FILE"] != nil,"Requires a node artifact with previous executions.")
+        let name = try XCTUnwrap(env["AT_IOS_NODE_FILE"])
+        let title = try XCTUnwrap(env["AT_IOS_ATTEMPT_TASK"])
+        let team = try XCTUnwrap(env["AT_IOS_ARTIFACT_TEAM"])
+        let count = try XCTUnwrap(env["AT_IOS_ATTEMPT_COUNT"])
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        func button(_ text: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format:"label CONTAINS %@",text)).firstMatch
+        }
+        func reveal(_ item: XCUIElement, limit: Int = 5) {
+            for _ in 0..<limit where !item.isHittable { app.swipeUp(velocity:.slow) }
+            XCTAssertTrue(item.wait(for:\.isHittable,toEqual:true,timeout:6))
+        }
+        XCTAssertTrue(app.buttons["工作台"].waitForExistence(timeout:12))
+        app.buttons["工作台"].tap()
+        app.buttons["产物"].tap()
+        let filter = app.buttons["artifacts.type"]
+        XCTAssertTrue(filter.waitForExistence(timeout:8))
+        filter.tap()
+        app.buttons["文档"].tap()
+        let group = button("独立任务 · " + team)
+        XCTAssertTrue(group.waitForExistence(timeout:10))
+        group.tap()
+        let task = button(title)
+        XCTAssertTrue(task.waitForExistence(timeout:12))
+        task.tap()
+        let row = button(name)
+        XCTAssertTrue(row.waitForExistence(timeout:10))
+        reveal(row)
+        let start = row.frame.midY
+        capture("catalog")
+        row.tap()
+        let origin = app.buttons["artifact.origin"]
+        XCTAssertTrue(origin.waitForExistence(timeout:8))
+        XCTAssertTrue(app.buttons["源码"].waitForExistence(timeout:8))
+        XCTAssertGreaterThanOrEqual(origin.frame.height + 0.001,44)
+        app.buttons["源码"].tap()
+        app.swipeUp(velocity:.slow)
+        XCTAssertTrue(app.buttons["源码"].isSelected)
+        capture("fileOrigin")
+        origin.tap()
+        XCTAssertTrue(app.staticTexts["节点详情"].waitForExistence(timeout:10))
+        let history = app.buttons["历史执行 · " + count]
+        XCTAssertTrue(history.waitForExistence(timeout:8))
+        XCTAssertTrue(button(name).waitForExistence(timeout:8))
+        capture("currentNode")
+        for label in ["节点说明","执行结果"] {
+            let control = app.buttons[label]
+            XCTAssertGreaterThanOrEqual(control.frame.height + 0.001,44,label)
+        }
+        history.tap()
+        let prior = app.buttons.matching(identifier:"attempt.link").firstMatch
+        XCTAssertTrue(prior.waitForExistence(timeout:5))
+        prior.tap()
+        let full = app.buttons["展开验收意见"]
+        XCTAssertTrue(full.waitForExistence(timeout:8))
+        let id = app.staticTexts["attempt.id"].label
+        for control in [full,app.buttons["原执行结果"],button("执行事件 · ")] {
+            XCTAssertGreaterThanOrEqual(control.frame.height + 0.001,44,control.label)
+        }
+        full.tap()
+        let less = app.buttons["收起"]
+        reveal(less)
+        capture("fullReview")
+        less.tap()
+        let events = button("执行事件 · ")
+        reveal(events)
+        events.tap()
+        XCTAssertTrue(app.staticTexts["提交结果"].waitForExistence(timeout:5))
+        capture("nodeHistory")
+        app.buttons["完成"].firstMatch.tap()
+        XCTAssertTrue(prior.waitForExistence(timeout:6))
+        app.buttons["完成"].firstMatch.tap()
+        XCTAssertTrue(app.scrollViews["task.topology"].waitForExistence(timeout:6))
+        capture("focused")
+        app.buttons["事件"].tap()
+        let link = app.buttons.matching(NSPredicate(format:"identifier == %@ AND label CONTAINS %@", "event.attempt",String(id.prefix(13)))).firstMatch
+        reveal(link,limit:12)
+        let position = link.frame.midY
+        capture("eventOrigin")
+        link.tap()
+        XCTAssertTrue(app.staticTexts["attempt.id"].waitForExistence(timeout:6))
+        XCTAssertEqual(app.staticTexts["attempt.id"].label,id)
+        capture("sameAttempt")
+        app.buttons["完成"].tap()
+        XCTAssertTrue(link.wait(for:\.isHittable,toEqual:true,timeout:6))
+        XCTAssertEqual(link.frame.midY,position,accuracy:2)
+        edgeBack(app)
+        XCTAssertTrue(origin.waitForExistence(timeout:8))
+        XCTAssertTrue(app.buttons["源码"].isSelected)
+        capture("returnPreview")
+        edgeBack(app)
+        XCTAssertTrue(row.waitForExistence(timeout:8))
+        XCTAssertEqual(row.frame.midY,start,accuracy:2)
+        XCTAssertEqual(filter.label,"文档")
+        capture("returnCatalog")
+        if let result = env["AT_IOS_ROOT_FILE"] {
+            button(result).tap()
+            XCTAssertTrue(origin.waitForExistence(timeout:8))
+            XCTAssertTrue(app.buttons["源码"].waitForExistence(timeout:8))
+            capture("rootOrigin")
+            origin.tap()
+            XCTAssertTrue(app.staticTexts["任务详情"].waitForExistence(timeout:8))
+            XCTAssertTrue(app.staticTexts["任务结果"].waitForExistence(timeout:8))
+            XCTAssertFalse(app.staticTexts["节点详情"].exists)
+            capture("rootOverview")
+            edgeBack(app)
+            XCTAssertTrue(origin.waitForExistence(timeout:6))
+            edgeBack(app)
+            XCTAssertTrue(row.waitForExistence(timeout:6))
+            XCTAssertEqual(filter.label,"文档")
+        }
+    }
+
+    @MainActor
     func testArtifactHierarchy() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_ARTIFACT_TEAM"] != nil && env["AT_IOS_ARTIFACT_HTML"] != nil,
@@ -1011,6 +1130,13 @@ final class AssistantNavigationTests: XCTestCase {
         capture("artifactFiles")
         row.tap()
         XCTAssertTrue(app.buttons["下载或分享"].waitForExistence(timeout:12))
+        if env["AT_IOS_EXPECT_NODE_LINK"] == "1" {
+            let origin = app.buttons["artifact.origin"]
+            XCTAssertTrue(origin.waitForExistence(timeout:5))
+            XCTAssertTrue(origin.label.hasPrefix("节点 / "))
+            XCTAssertGreaterThanOrEqual(origin.frame.height + 0.001,44)
+            XCTAssertTrue(origin.isHittable)
+        }
         capture("artifactHTML")
         edgeBack(app)
         XCTAssertTrue(row.waitForExistence(timeout:8))

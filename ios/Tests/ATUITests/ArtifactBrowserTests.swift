@@ -27,6 +27,37 @@ struct ArtifactBrowserTests {
         #expect(titles.title(file("plan")) == nil)
     }
 
+    @Test func artifactLinksResolveOnlyTheCurrentScopedTaskAndExecution() throws {
+        let nodes = try JSONDecoder().decode([TaskNode].self,from:Data(#"""
+        [{"id":"step","taskId":"exec-A","title":"开发"},{"id":"exec-A","taskId":"exec-B","title":"开发"}]
+        """#.utf8))
+        func task(_ team: String, _ project: String) -> BoardTask {
+            BoardTask(id:"\(team)/\(project)/root",taskID:"root",projectID:project,teamID:team,title:"相同任务",
+                      projectTitle:"",status:"completed",assignee:"",roomID:nil,summary:nil)
+        }
+        let root = task("dev","p")
+        let origins = ArtifactOrigins(nodes:nodes)
+        func link(_ id: String, team: String = "dev") -> ArtifactTarget? {
+            let file = WorkspaceFile(name:"result.md",source:.artifact(task:id,team:team,id:"report",version:"1"))
+            return origins.target(file,in:root)
+        }
+        let parent = try #require(link("root"))
+        #expect(parent.nodeID == nil)
+        #expect(parent.boardID == root.id)
+        let child = try #require(link("exec-A"))
+        #expect(child.nodeID == "exec-A")
+        #expect(child.node(in:nodes)?.id == "step")
+        #expect(child.node(in:[nodes[1]]) == nil)
+        #expect(child.node(in:[nodes[0],nodes[0]]) == nil)
+        #expect(child.task(in:[task("other","p"),task("dev","q")]) == nil)
+        #expect(child.task(in:[task("other","p"),root])?.id == root.id)
+        #expect(link("exec-B")?.nodeID == "exec-B")
+        #expect(link("step") == nil)
+        #expect(link("exec-A",team:"other") == nil)
+        #expect(link("missing") == nil)
+        #expect(origins.target(WorkspaceFile(name:"result.md",source:.matrix("mxc://m/file")),in:root) == nil)
+    }
+
     @Test func breadcrumbsAndTeamChangesKeepTypeAndOrder() {
         var selection = ArtifactSelection()
         selection.order = .name

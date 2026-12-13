@@ -3,6 +3,19 @@ import Foundation
 @testable import ATCore
 
 struct WorkspaceTests {
+    @Test func taskSnapshotRejectsExplicitScopeDriftAndAcceptsLegacyResponses() throws {
+        let task = BoardTask(id:"dev/p/main",taskID:"main",projectID:"p",teamID:"dev",title:"Test",
+                             projectTitle:"",status:"completed",assignee:"",roomID:nil,summary:nil)
+        func matches(_ body: String) throws -> Bool {
+            try JSONDecoder().decode(TaskSnapshot.Detail.self,from:Data(body.utf8)).matches(task)
+        }
+        #expect(try matches(#"{"id":"main","team":"dev","projectId":"p"}"#))
+        #expect(try matches(#"{"id":"main"}"#))
+        #expect(try !matches(#"{"id":"main","team":"qa","projectId":"p"}"#))
+        #expect(try !matches(#"{"id":"main","team":"dev","projectId":"other"}"#))
+        #expect(try !matches(#"{"id":"other","team":"dev","projectId":"p"}"#))
+    }
+
     @Test func nestedArtifactUsesSafeLeafLocallyAndRetainsRemoteIdentity() {
         let path = "evidence/baseline/go-overlay.json"
         let legacy = WorkspaceFile(name:path,source:.artifact(task:"task",team:"test",id:nil,version:nil))

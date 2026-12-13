@@ -133,6 +133,8 @@ struct TaskDetailView: View {
     @Environment(\.dynamicTypeSize) private var size
     var store: AppStore
     let task: BoardTask
+    var entry: ArtifactTarget?
+    @State private var openedEntry = false
     @State private var tab = 0
     @State private var snapshot: TaskSnapshot.Detail?
     @State private var meta: [String: JSONValue] = [:]
@@ -175,6 +177,9 @@ struct TaskDetailView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if size.isAccessibilitySize { title }
                     if loading { ProgressView() }
+                    if !loading, let entry, entry.nodeID != nil, snapshot != nil, entry.node(in:nodes) == nil {
+                        ErrorBanner(text:"原执行节点已不在当前计划中。")
+                    }
                     if !failures.isEmpty {
                         ForEach(failures, id: \.self) { ErrorBanner(text: $0) }
                         Button("重新加载") { refresh += 1 }.buttonStyle(ActionStyle(primary: false))
@@ -226,7 +231,7 @@ struct TaskDetailView: View {
                 LabeledContent("耗时", value: Duration.seconds(b.timeIntervalSince(a)).formatted(.time(pattern: .hourMinuteSecond)))
             }
             if let spec = snapshot?.spec ?? meta["spec"]?.string, !spec.isEmpty {
-                DisclosureGroup("任务说明") { Text(spec).textSelection(.enabled) }
+                DisclosureGroup { Text(spec).textSelection(.enabled) } label: { Text("任务说明").frame(minHeight:44) }
             }
             if let summary = snapshot?.summary ?? meta["summary"]?.string ?? task.summary, !summary.isEmpty {
                 Text("任务结果").font(.bar)
@@ -379,8 +384,17 @@ struct TaskDetailView: View {
         guard let s = store.session else { return }
         loading = true; failures = []
         defer { if !Task.isCancelled { loading = false } }
-        do { snapshot = try await store.api.detail(TaskSnapshot.self, s, task: task).task }
-        catch { if !Task.isCancelled { failures.append("概要 · " + error.localizedDescription) } }
+        do {
+            let value = try await store.api.detail(TaskSnapshot.self, s, task: task).task
+            guard !Task.isCancelled, store.session?.id == s.id else { return }
+            guard value.matches(task) else { throw APIError.invalidResponse }
+            snapshot = value
+            if !openedEntry, let entry, let node = entry.node(in:nodes) {
+                openedEntry = true
+                tab = 1
+                selected = node
+            }
+        } catch { if !Task.isCancelled { failures.append("概要 · " + error.localizedDescription) } }
         guard !Task.isCancelled else { return }
         do { meta = try await store.api.taskMetadata(s,task:task) }
         catch { if !Task.isCancelled { failures.append("事件 · " + error.localizedDescription) } }
@@ -444,14 +458,14 @@ private struct NodeDetails: View {
                 }
                 Text(node.taskId).font(.meta.monospaced()).textSelection(.enabled)
                 if let spec = node.spec, !spec.isEmpty {
-                    DisclosureGroup("节点说明") { Text(spec).textSelection(.enabled) }
+                    DisclosureGroup { Text(spec).textSelection(.enabled) } label: { Text("节点说明").frame(minHeight:44) }
                 }
                 if let summary, !summary.isEmpty {
                     if TaskStage(status:node.status ?? "") == .blocked || node.status == "revision" {
                         Text(node.status == "revision" ? "修订说明" : "执行说明").font(.bar)
                         MarkdownContent(source:summary).textSelection(.enabled)
                     } else {
-                        DisclosureGroup("执行结果") { MarkdownContent(source:summary).textSelection(.enabled) }
+                        DisclosureGroup { MarkdownContent(source:summary).textSelection(.enabled) } label: { Text("执行结果").frame(minHeight:44) }
                     }
                 }
                 if let summaryError {
