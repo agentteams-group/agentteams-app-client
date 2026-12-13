@@ -700,3 +700,23 @@
 
 - 11:56–11:58，emulator-5556，Android 15，已安装的 486d76098fd0，TalkBack_TfP 和 eSpeak。回到 dev-team 上述 46 次调用的真实群聊。Tab 从「查看思考」进入首项，回听录音确认读出「获取任务上下文」、失败、63 ms、HTTP 404 和错误内容开头。回车展开详情，回车收起，再用 Shift + Tab 经「查看思考」回到摘要，焦点提示包含 46 次调用、10 次失败。再次回车收起列表，Shift + Tab 回到最终回复，听到已收起及英文正文开头。未验证全部 46 个条目的完整朗读。
 - 本机 chat.html 可播放 tests/tools-window 中的 tb-longtool、tb-longback 两段模拟器 WebM 及增益 22 dB 后限幅的试听 WAV。结束后已将该模拟器常驻读屏服务、无障碍总开关和触摸探索恢复为 null、0、0，保留已安装应用与中文语音引擎。
+
+## 2026-12-13 移动端界面对齐复测
+
+Android 15 API 35，AgentTeams_TalkBack_API35，main-dev 本机既有登录。自 5e104b1 起的改动仅在 android/，协议与投影 2f2f516，客户端 0d08a58。对照 12 月 13 日指南 14 页及 iOS 9d42823 的 ConversationTasks.swift、ChatView.swift。Controller 的 project_handler.go 在 source_room_id 为空时取 reply_route.target_session。保留现有 15 秒前台刷新，任务更新按 team、project、task 和来源房间隔离。未改 Controller、Harness 或部署策略。
+
+本地证据在 captures/20261213/aligned/，保留原批次交付件。截图来自本次多轮构建，final 前缀为最终安装版本。最终 Debug 包 SHA-256 为 7dba91abd4152a343a4bb02bf113c7d61053c5803f511f3fa57fae3dc68aa2d3，与设备回读一致。
+
+| 编号 | 本轮结果 | 证据与尚未验证的场景 |
+| --- | --- | --- |
+| F01–F06、F11 | 已实测冷启动、助手与团队组合头像。Debug 和未签名 Release 的应用名及图标资源已核对 | groups。未安装未签名 Release，普通成员与管理员切换沿用前轮结果 |
+| F07–F12、F14–F15、F19 | 私聊正文无重复身份栏，本人回执在下，执行耗时匹配轮次，保留 0 秒。引用去重、取消编辑恢复草稿、历史位置有测试 | finalChat、ConversationTest、InteractionCardTest。新一轮首段时延、断线重发和面板遮挡时远端已读变化待实测 |
+| F16–F19、F22–F25 | 已实测一行统计、查看思考、展开工具。运行中停止和摘要分开响应，排队移入加号。失败仅在展开单步时显示原因 | dmdetail 与设备测试。未向运行中的共享任务发停止或补充，待在专用轮次联调。此前 F23 图片回执差异仍保留 |
+| F08–F09、F29、F49 | 输入区原位录音、取消还原已有草稿，输入栏与末条消息未跳动 | vDraft、vBusy、vCancel。设备端识别和本地转写均接入主动发送，真机语音、连续点击与接收端仅一条仍待验证 |
+| F13、F20–F21、F31 | 实测灯泡拖动、收展、任务列表、文件分页、详情返回。进度提醒已覆盖首次基准、子任务更新、不同房间清除与归档 | panelNew、roomfileslive、TaskTimelineTest。未观察到同进程真实任务进度变化，review.report 仍缺真实事件 |
+| F26–F28、F30–F32 | 关联图片支持缩略图选择，原图适配时可横滑切换。预览增加系统分享原件 | 多图和跨端并发决策待真实样本复测。草稿沿用单附件选择 |
+| F33–F39、F45–F47 | 任务操作固定在三个标签旁。完成样例仅见归档。定位来源曾被原任务面板遮挡，现已独立保存跳转状态。修复切标签时旧内容残留，连续轮换六次并核对截图 | finalTask、more、run1 至 run6、finalEvent、finalLocate、finalBack、finalRoomReturn。未对共享任务执行取消、归档或删除 |
+| F39–F44 | 复用现有 PPTX 渲染器。两份文件分别在模拟器中翻至第 21 页，检查首页、目录、第 3 页、末页、放大、适配及回退。实际会话文件列表翻页找到两份，预览并下载原件后分别与本机样本比对 SHA-256 一致 | 27115、33036 系列为设备端渲染检查。decklive2、deckoriginal、decks.txt 为真实会话文件入口。其余入口逐份复测、外部分享接收方和权限变化待验证 |
+| F48–F50 | 约 316 dp 宽、深色、2 倍字号下图标移至第二行右侧，已恢复原系统设置 | smallBig。尚缺本轮读屏、弱网及同部署三端联合回归 |
+
+最终回归通过 172 项核心测试和 76 项 Android 设备测试。Gradle 的 :app:testDebugUnitTest、:app:assembleDebug、:app:assembleDebugAndroidTest、:app:assembleRelease 和 :app:lintDebug 成功。设备用 adb 覆盖安装并直接运行 AndroidJUnitRunner，保留既有登录。lint 0 错误、9 警告，涉及依赖版本、调试明文连接、allowBackup 和位图 API。apksigner verify 通过。构建与设备记录见 b10、lastcheck、devFinal、lint-results-debug.txt。
