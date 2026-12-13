@@ -53,7 +53,7 @@ struct TaskActions: View {
         HStack(spacing:0) {
             if let room, !store.readOnly.contains(room) {
                 Button { store.openRoom(room,name:name) } label: {
-                    shortcut("进入协作房间","bubble.left.and.bubble.right")
+                    shortcut("进入任务房间","text.bubble")
                 }
             }
             if let source, !source.isEmpty {
@@ -61,7 +61,7 @@ struct TaskActions: View {
                     let id = source.hasPrefix("room:") ? String(source.dropFirst(5)) : source
                     store.openRoom(id,event:originEvent)
                 } label: {
-                    shortcut(originEvent == nil ? "进入来源会话" : "定位来源消息","scope")
+                    shortcut(originEvent == nil ? "进入来源会话" : "进入来源会话并定位来源消息","arrowshape.turn.up.left")
                 }
             }
             if allowed || !roomActions.isEmpty {

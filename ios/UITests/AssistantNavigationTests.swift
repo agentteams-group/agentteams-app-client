@@ -1556,9 +1556,9 @@ final class AssistantNavigationTests: XCTestCase {
         let task = app.buttons.matching(NSPredicate(format:"label CONTAINS %@",title)).firstMatch
         XCTAssertTrue(task.waitForExistence(timeout:10))
         task.tap()
-        let source = app.buttons["定位来源消息"]
+        let source = app.buttons["进入来源会话并定位来源消息"]
         let more = app.buttons["更多任务操作"]
-        let room = app.buttons["进入协作房间"]
+        let room = app.buttons["进入任务房间"]
         XCTAssertTrue(source.wait(for:\.isHittable,toEqual:true,timeout:10))
         XCTAssertTrue(more.wait(for:\.isHittable,toEqual:true,timeout:6))
         capture("turnOverview")
@@ -1571,6 +1571,7 @@ final class AssistantNavigationTests: XCTestCase {
             if env["AT_IOS_AX_SIZE"] == nil {
                 XCTAssertEqual(action.frame.midY,events.frame.midY,accuracy:1)
                 XCTAssertGreaterThanOrEqual(action.frame.minX,events.frame.maxX)
+                XCTAssertEqual(action.frame.width,44,accuracy:0.01)
             }
         }
         XCTAssertLessThanOrEqual(room.frame.maxX,source.frame.minX + 0.1)
@@ -1618,9 +1619,9 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(task.waitForExistence(timeout:10))
         task.tap()
         XCTAssertTrue(app.staticTexts["任务结果"].waitForExistence(timeout:12))
-        let room = app.buttons["进入协作房间"]
+        let room = app.buttons["进入任务房间"]
         XCTAssertTrue(room.wait(for:\.isHittable,toEqual:true,timeout:5))
-        XCTAssertFalse(app.navigationBars.buttons["进入协作房间"].exists)
+        XCTAssertFalse(app.navigationBars.buttons["进入任务房间"].exists)
         capture("turnTaskTop")
         let top = room.frame.midY
         app.swipeUp()
