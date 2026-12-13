@@ -25,6 +25,7 @@ struct ChatView: View {
     @State private var roomError: String?
     @State private var loadingHistory = false
     @State private var frames = HistoryFrames()
+    @State private var timelineCache = TimelineCache()
     @State private var restoreAnchor: HistoryFrames.Anchor?
     @State private var searching = false
     @State private var searchTarget: String?
@@ -330,7 +331,7 @@ struct ChatView: View {
     private var timeline: some View {
         let agents = Set(store.allAssistants.compactMap(\.matrixUserID))
         let humans = store.humanIDs
-        let messages = room?.conversation(agents: agents, thread: thread) ?? []
+        let messages = timelineCache.rows(in:room,agents:agents,thread:thread)
         let last = room?.latestEventID
         return ScrollViewReader { proxy in
             ScrollView {
@@ -959,6 +960,24 @@ extension ChatRoom {
         guard let latest, latest != prior, let event = events[latest] else { return false }
         guard let prior, let previous = events[prior] else { return true }
         return event.timestamp >= previous.timestamp
+    }
+}
+
+// A composer edit can redraw ChatView without changing any timeline inputs.
+final class TimelineCache {
+    private var snapshot: (revision:UUID, agents:Set<String>, thread:String?, rows:[ConversationRow])?
+
+    func rows(in room: ChatRoom?, agents: Set<String>, thread: String?) -> [ConversationRow] {
+        guard let room, let revision = room.messageRevision else {
+            snapshot = nil
+            return room?.conversation(agents:agents,thread:thread) ?? []
+        }
+        if let snapshot, snapshot.revision == revision, snapshot.agents == agents, snapshot.thread == thread {
+            return snapshot.rows
+        }
+        let rows = room.conversation(agents:agents,thread:thread)
+        snapshot = (revision,agents,thread,rows)
+        return rows
     }
 }
 

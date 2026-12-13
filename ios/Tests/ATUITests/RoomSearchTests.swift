@@ -125,7 +125,8 @@ struct RoomSearchTests {
         let term = "execute_command"
         let commands = try await store.searchMessages(id,term:term,next:nil,previous:[])
         let results = state.rooms[id]?.searchMatches(term,remote:commands.events) ?? []
-        let rows = room.conversation(agents:Set(results.map(\.sender)))
+        let agents = Set(results.map(\.sender))
+        let rows = room.conversation(agents:agents)
         var checked = 0, failed = 0
         for hit in results {
             guard let raw = current[hit.id]?.blocks.first(where:{ $0["tool_name"] == .string(term) }),
@@ -146,8 +147,18 @@ struct RoomSearchTests {
         // Seek the oldest indexed row and compare with independently paged, live history.
         let oldest = try #require(matches.last { outside.contains($0.id) })
         let initial = try #require(state.rooms[id])
+        let cache = TimelineCache()
+        let before = cache.rows(in:initial,agents:agents,thread:nil)
         try await store.olderMessages(id,until:oldest.id)
         let located = try #require(store.matrix.rooms[id])
+        let expected = located.conversation(agents:agents)
+        let after = cache.rows(in:located,agents:agents,thread:nil)
+        let repeated = cache.rows(in:located,agents:agents,thread:nil)
+        #expect(after.count > before.count)
+        #expect(after.map(\.eventIDs) == expected.map(\.eventIDs))
+        #expect(repeated.map(\.message.latestID) == expected.map(\.message.latestID))
+        #expect(repeated.map(\.message.body) == expected.map(\.message.body))
+        print("Timeline before seek \(before.count), after \(after.count), repeated \(repeated.count)")
         let row = try #require(located.timeline.first { $0.id == oldest.id })
         #expect(row.body == current[oldest.id]?.body && row.sender == current[oldest.id]?.sender)
         #expect(located.previousBatch != initial.previousBatch)

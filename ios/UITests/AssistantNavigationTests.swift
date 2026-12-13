@@ -485,6 +485,25 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(app.buttons["复制参数"].waitForNonExistence(timeout:4))
         XCTAssertEqual(step.value as? String,"已折叠")
         XCTAssertEqual(step.frame.minY,beforeCollapse,accuracy:2)
+        if env["AT_IOS_HISTORY_DRAFT"] == "1" {
+            let input = app.textFields["chat.composer"]
+            XCTAssertTrue(input.waitForExistence(timeout:4))
+            let send = app.buttons["发送"]
+            XCTAssertTrue(send.exists && !send.isEnabled)
+            XCTAssertTrue(["","写消息…"].contains(input.value as? String ?? ""))
+            input.tap()
+            let sample = "12345678901234567890"
+            input.typeText(sample)
+            XCTAssertEqual(input.value as? String,sample)
+            XCTAssertTrue(send.isEnabled)
+            XCTAssertEqual(step.frame.minY,beforeCollapse,accuracy:2)
+            capture("historyText")
+            input.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:sample.count))
+            XCTAssertFalse(send.isEnabled)
+            XCTAssertEqual(step.value as? String,"已折叠")
+            XCTAssertEqual(step.frame.minY,beforeCollapse,accuracy:2)
+            capture("historyClear")
+        }
         edgeBack(app)
         XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label BEGINSWITH '待处理与提醒'")).firstMatch.waitForExistence(timeout:5))
     }

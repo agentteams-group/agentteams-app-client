@@ -174,7 +174,9 @@ public struct ChatRoom: Identifiable, Sendable {
     public var receivedBy: [String: Set<String>] = [:]
     public var fullyRead: String?
     public var events: [String: MatrixEvent] = [:] { didSet { cachedMessages = nil } }
-    private var cachedMessages: [ChatMessage]?
+    private var cachedMessages: (revision:UUID, messages:[ChatMessage])?
+    // Room copies can ingest different pages or edits independently.
+    package var messageRevision: UUID? { cachedMessages?.revision }
 
     public init(id: String, name: String? = nil) { self.id = id; self.name = name ?? id }
 
@@ -213,7 +215,7 @@ public struct ChatRoom: Identifiable, Sendable {
                 events[key] = event
             }
         }
-        if cachedMessages == nil { cachedMessages = messages }
+        if cachedMessages == nil { cachedMessages = (UUID(),messages) }
     }
 
     private var removedIDs: Set<String> {
@@ -263,7 +265,7 @@ public struct ChatRoom: Identifiable, Sendable {
     }
 
     public var messages: [ChatMessage] {
-        if let cachedMessages { return cachedMessages }
+        if let cachedMessages { return cachedMessages.messages }
         let redacted = removedIDs
         var stops: [String: Double] = [:]
         var stoppedEvents: [String: Double] = [:]

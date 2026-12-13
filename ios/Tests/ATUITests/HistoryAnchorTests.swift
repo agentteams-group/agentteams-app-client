@@ -4,6 +4,61 @@ import ATCore
 @testable import ATUI
 
 struct HistoryAnchorTests {
+    @Test func timelineReusesOnlyUnchangedMessages() throws {
+        let events = try JSONDecoder().decode([MatrixEvent].self,from:Data(#"""
+        [
+          {"type":"m.room.message","event_id":"$root","sender":"@agent:s","origin_server_ts":10,"content":{"body":"开始"}},
+          {"type":"m.room.message","event_id":"$reply","sender":"@a:s","origin_server_ts":20,"content":{"body":"回复","m.relates_to":{"rel_type":"m.thread","event_id":"$root"}}},
+          {"type":"m.room.message","event_id":"$prior","sender":"@a:s","origin_server_ts":5,"content":{"body":"历史"}},
+          {"type":"m.room.message","event_id":"$edit","sender":"@agent:s","origin_server_ts":30,"content":{"m.relates_to":{"rel_type":"m.replace","event_id":"$root"},"m.new_content":{"body":"结束"}}},
+          {"type":"m.room.redaction","event_id":"$redact","redacts":"$edit","origin_server_ts":40,"content":{}},
+          {"type":"m.fully_read","content":{"event_id":"$root"}}
+        ]
+        """#.utf8))
+        var room = ChatRoom(id:"!r:s")
+        let cache = TimelineCache()
+        func rows(_ thread:String? = nil) -> [ConversationRow] {
+            cache.rows(in:room,agents:["@agent:s"],thread:thread)
+        }
+        room.ingest([events[0],events[1]])
+        let original = try #require(room.messageRevision)
+        #expect(rows().map(\.id) == ["$root","$reply"])
+        room.ingest([events[5]])
+        #expect(room.messageRevision == original)
+        room.previousBatch = "page"
+        room.prepend([events[2]],end:nil,from:"page")
+        #expect(room.messageRevision != original)
+        #expect(rows().map(\.id) == ["$prior","$root","$reply"])
+        #expect(rows("$root").map(\.id) == ["$root","$reply"])
+        var other = room
+        room.ingest([events[3]])
+        other.ingest([events[4]])
+        #expect(room.messageRevision != other.messageRevision)
+        #expect(rows().map(\.message.body) == ["历史","结束","回复"])
+        room.ingest([events[4]])
+        #expect(rows().map(\.message.body) == ["历史","开始","回复"])
+        room.events.removeValue(forKey:"$prior")
+        #expect(rows().map(\.id) == ["$root","$reply"])
+        room.events.removeValue(forKey:"$reply")
+        #expect(rows().map(\.id) == ["$root"])
+        #expect(cache.rows(in:nil,agents:[],thread:nil).isEmpty)
+    }
+
+    @Test func timelineUpdatesForAgentChangesAndRoomReplacement() throws {
+        let event = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"""
+        {"type":"m.room.message","event_id":"$step","sender":"@agent:s","origin_server_ts":1,
+         "content":{"org.agentteams.run":{"version":"1","run_id":"r","blocks":[{"type":"tool_call","tool_name":"execute_command","tool_call_id":"a","status":"running"}]}}}
+        """#.utf8))
+        let cache = TimelineCache()
+        var room = ChatRoom(id:"!r:s")
+        room.ingest([event])
+        #expect(cache.rows(in:room,agents:["@agent:s"],thread:nil).first?.process?.calls == 1)
+        #expect(cache.rows(in:room,agents:["@agent:other"],thread:nil).first?.process == nil)
+        room = ChatRoom(id:room.id)
+        room.ingest([])
+        #expect(cache.rows(in:room,agents:["@agent:other"],thread:nil).isEmpty)
+    }
+
     @Test func keyboardAndComposerDoNotCountAsVisibleMessages() {
         // iPhone 17 Pro, with a focused composer and 242 pt of the history below the reader.
         #expect(!HistoryFrames.isNearBottom(contentHeight:1794, visibleEnd:1943, bottomInset:391.33))

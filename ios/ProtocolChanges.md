@@ -288,3 +288,8 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 - 搜索及群聊补充继续使用原接口。向前补历史沿用 GET /_matrix/client/v3/rooms/{roomId}/messages，每次 dir=b、limit=50，以 from 串联返回的 end。定位指定事件时连续请求到命中页，再合并到当时的房间。普通向前翻页仍只请求单页。未修改服务端游标、事件结构、已读标记或通知计数。搜索结果本身不改历史。
 - ATCore 增加包内 ChatRoom.prepend(_:end:from:) 用于一次接收多页事件，原公开 prepend(_:from:) 签名与行为保留。合并前校验起始游标，过滤历史状态事件，编辑与撤回仍由既有 ingest 处理。iOS 侧处理游标循环与失败重试。账号、访问权限、加密状态及同步游标变化时阻止陈旧写入。ATCore 无新平台依赖。
 - 自动展开仅匹配已有 thinking 块中可显示的 content 或 text，使用消息原始事件 ID 与块序号标识，不搜索其他内部数据。审批与工具调用沿用折叠状态及权限规则，不触发工具执行。
+
+### F07、F15、F49 · 输入时复用会话分组
+
+- ATCore 的 ChatRoom.messageRevision 仅包内可见。每批事件更新并生成消息数组时附带一个本地 UUID。同一房间的两个副本可能分别接收历史和增量消息，因此用独立标记区分。直接修改 events 会同时清除消息数组和标记。已读位置、未读数或成员名变化不改变消息内容。
+- ATUI 在当前聊天页内按消息版本、完整 Agent ID 集合和话题 ID 复用最近一次 conversation 结果。缺少标记时直接读取，不复用旧值。标记不入库，不发往服务端。公开 Swift 签名、Matrix 载荷、Controller 和 Harness 接口均未改变，ATCore 继续只依赖 Foundation 等跨平台能力。
