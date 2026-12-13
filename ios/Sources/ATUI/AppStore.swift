@@ -727,7 +727,12 @@ public final class AppStore {
         return (combined,page.next)
     }
 
-    func olderMessages(_ id: String, until target: String? = nil) async throws {
+    func loadTaskContext(_ id: String) async throws {
+        guard tasks.contains(where:{ $0.roomID == id }), !readOnly.contains(id) else { return }
+        try await olderMessages(id,contextAgents:Set(allAssistants.compactMap(\.matrixUserID)))
+    }
+
+    func olderMessages(_ id: String, until target: String? = nil, contextAgents: Set<String>? = nil) async throws {
         guard let s = session, let start = matrix.rooms[id]?.previousBatch else { return }
         var cursor: String? = start
         var seen = Set<String>()
@@ -743,12 +748,21 @@ public final class AppStore {
             try Task.checkCancellation()
             guard session?.id == s.id, allowsRoom(id), matrix.rooms[id]?.previousBatch == start,
                   matrix.rooms[id]?.encrypted == false else { return }
+            if let contextAgents {
+                // Reactions and tool edits can fill a whole sync page without a single chat turn.
+                guard seen.count < 8, !readOnly.contains(id), var combined = matrix.rooms[id] else { return }
+                if !events.isEmpty { combined.prepend(events,end:cursor,from:start) }
+                guard combined.conversation(agents:contextAgents).allSatisfy({
+                    $0.process != nil || $0.message.execution != nil
+                }) else { return }
+            }
             if let target, matrix.rooms[id]?.events[target] != nil { return }
             seen.insert(from)
             let page = try await api.messages(s,room:id,from:from)
             let chunk = page.chunk ?? []
             events += chunk
             cursor = chunk.isEmpty || page.end.map(seen.contains) == true ? nil : page.end
+            if contextAgents != nil { continue }
             guard let target, !chunk.contains(where:{ $0.event_id == target && $0.state_key == nil }) else { return }
         }
     }

@@ -850,6 +850,35 @@ struct QueueTests {
         store.matrix.rooms[room]?.ingest([event])
     }
 
+    @Test func taskWithOnlyToolUpdatesRecoversControlsAndStopsAtContext() async throws {
+        let store = try setup()
+        let records = try JSONDecoder().decode([TaskRecord].self,from:Data(#"[{"task_id":"t","room_id":"!dm:s"}]"#.utf8))
+        store.tasks = TaskRecord.merge(records,workflow:[])
+        store.matrix.rooms[room]?.events = [:]
+        store.matrix.rooms[room]?.previousBatch = "a"
+        let tool = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"""
+        {"type":"m.room.message","event_id":"$tool","origin_server_ts":30,"sender":"@a:s",
+         "content":{"org.agentteams.run":{"version":"1","run_id":"msg-first","blocks":[{"type":"tool_call","tool_name":"read","status":"running"}]}}}
+        """#.utf8))
+        store.matrix.rooms[room]?.ingest([tool])
+        var calls = 0
+        QueueProtocol.handle = { _ in
+            calls += 1
+            QueueProtocol.state = calls == 1
+                ? #"{"chunk":[{"type":"m.reaction","event_id":"$reaction","content":{}}],"end":"b"}"#
+                : #"{"chunk":[{"type":"m.room.message","event_id":"$notice","origin_server_ts":20,"sender":"@a:s","content":{"com.agentteams.execution":{"run_id":"first","message_run_id":"msg-first","capabilities":["group_stop","group_steer"],"controllers":["@u:s"],"status":"running"}}},{"type":"m.room.message","event_id":"$goal","origin_server_ts":10,"sender":"@u:s","content":{"msgtype":"m.text","body":"任务目标"}}],"end":"c"}"#
+            return 200
+        }
+        defer { QueueProtocol.handle = nil; QueueProtocol.state = nil }
+        #expect(store.active(room).isEmpty)
+        try await store.loadTaskContext(room)
+        try await store.loadTaskContext(room)
+        #expect(calls == 2)
+        #expect(store.matrix.rooms[room]?.previousBatch == "c")
+        #expect(store.active(room).first?.stop == true)
+        #expect(store.matrix.rooms[room]?.conversation(agents:["@a:s"]).map(\.id) == ["$goal","$tool"])
+    }
+
     @Test func locatePublishesOnlyOnceAndRetainsConcurrentSync() async throws {
         let store = try setup()
         store.matrix.rooms[room]?.previousBatch = "a"

@@ -993,6 +993,11 @@ struct ChatView: View {
         do {
             if !store.readOnly.contains(destination.id) { try await store.loadRoom(destination.id) }
             guard !Task.isCancelled else { return }
+            if destination.event == nil && !destination.mention {
+                // Keep the available timeline and manual pagination if the optional backfill fails.
+                try? await store.loadTaskContext(destination.id)
+                try Task.checkCancellation()
+            }
             do { readPosition = try await store.readPosition(for:destination) }
             catch is CancellationError { return }
             catch {

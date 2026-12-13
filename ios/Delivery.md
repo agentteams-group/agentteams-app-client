@@ -807,3 +807,8 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - iPhone 17 Pro 模拟器 26.3，隔离应用回放本机 Nacos 任务的 Matrix 历史，最初 4 个事件后继续注入工具与修订事件。Nacos27a 通过，连续 12 次采样首条正文均为 162.67 pt，过程入口可点。见 build/current/Nacos27a-turnNacosBefore.png、Nacos27a-turnNacosAfter.png。仅用历史发言人重建房间，成员数和操作权限以正式应用为准。
 - #1854 实际 14:38:31.961 发问，36.951 预览 134 字，37.768 原位修订至 245 字，39.007 终稿。Replay27final 在隔离应用拦截发送后按此相对时序回放，键盘下拉、发送和回复期间未见白屏，原始真机白屏未复现。RunCompact27c 在正式应用连本机服务展开和收起过程、参数与结果通过。修正了同一房间两个同名过程时测试点到导航栏背后旧按钮的问题。
 - Xcode 27.2、Swift 6.4.2、模拟器 SDK 27.2，SwiftPM 276 项通过、21 项跳过。模拟器包 build/current/AgentTeamsMobile-simulator-taskroom27.zip 已解压核签。iPhone 17 已验证签名、覆盖安装、启动和进程，未查看手机屏幕。真机语音发出、连续新消息与长记录滚动需进一步验证。
+
+### F07、F15、F19 任务房间首次打开只有工具事件
+
+- 正式应用在 Nacos 任务房间的 NacosLive27 走查中，最近一页只够显示工具过程，未包含本轮启动事件。14:56 查询的原始历史中，启动事件在从新往旧第 200 个位置。仅打开任务会话且当前数据全部为执行通知、步骤或无可见消息时，复用每页 50 个事件的 /messages，最多再向前 8 页，遇正文、历史末尾或重复游标停止。分页结果一次合并，失败时保留手动加载，显式跳转仍走原定位路径。无新增协议或 ATCore 修改。
+- SwiftPM 277 项通过，21 项跳过。正式模拟器应用连接本机服务的 NacosLive27b 通过，任务详情进入 5 人房间后可见上轮说明、当前过程、停止和发送补充。未点击停止。截图 build/current/NacosLive27b-turnLiveTask.png 和 NacosLive27b-turnLiveRoom.png。模拟器包 build/current/AgentTeamsMobile-simulator-context27.zip 已解压验签。iPhone 17 已签名覆盖安装，本次更新时手机锁屏，未再次启动。
