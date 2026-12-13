@@ -38,7 +38,8 @@ final class AssistantNavigationTests: XCTestCase {
             let own = markers.matching(NSPredicate(format:"label BEGINSWITH '你、'")).firstMatch
             for _ in 0..<5 where !own.exists || !own.isHittable { timeline.swipeDown() }
             XCTAssertTrue(own.isHittable)
-            XCTAssertTrue(own.label.hasSuffix("、已读") || own.label.hasSuffix("、已发送"))
+            XCTAssertTrue(own.label.hasSuffix("、已读") || own.label.hasSuffix("、已发送") ||
+                          own.label.hasSuffix("、未读") || own.label.hasSuffix("、已补充到当前轮") || own.label.contains(" · 未读 "))
             capture("ownHeader")
             own.press(forDuration:0.8)
             XCTAssertTrue(app.buttons["引用回复"].waitForExistence(timeout:4))
@@ -226,6 +227,58 @@ final class AssistantNavigationTests: XCTestCase {
             field.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:inserted.count + 4))
             XCTAssertFalse(app.buttons["发送"].isEnabled)
         }
+    }
+
+    @MainActor
+    func testGroupFileReceipt() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_RECEIPT_FILE"] != nil,
+                          "Requires an already read group with a unique file supplement caption containing the filename.")
+        let name = try XCTUnwrap(env["AT_IOS_RECEIPT_FILE"])
+        let team = try XCTUnwrap(env["AT_IOS_TEAM"])
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.buttons["我的团队"].waitForExistence(timeout:15))
+        app.buttons["我的团队"].tap()
+        let row = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",team)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout:8))
+        row.tap()
+        XCTAssertTrue(app.staticTexts["团队群聊"].waitForExistence(timeout:5))
+        XCTAssertFalse(row.label.contains("条未读消息"))
+        capture("members")
+        row.tap()
+        let open = app.buttons["搜索会话"]
+        XCTAssertTrue(open.wait(for:\.isEnabled,toEqual:true,timeout:10))
+        open.tap()
+        let field = app.textFields["搜索本会话消息"]
+        XCTAssertTrue(field.waitForExistence(timeout:4))
+        field.tap()
+        field.typeText(name)
+        let result = app.scrollViews["search.results"].buttons.matching(NSPredicate(format:"label CONTAINS %@",name)).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout:12))
+        let id = String(result.identifier.drop(while:{ $0 != "$" }))
+        XCTAssertFalse(id.isEmpty)
+        capture("history")
+        result.tap()
+        let header = app.staticTexts["chat.time." + id]
+        XCTAssertTrue(header.wait(for:\.isHittable,toEqual:true,timeout:15))
+        capture("located")
+        XCTAssertTrue(header.label.hasPrefix("你、"))
+        XCTAssertTrue(header.label.hasSuffix("、已补充到当前轮"))
+        header.press(forDuration:0.8)
+        let details = app.buttons["阅读状态"]
+        XCTAssertTrue(details.waitForExistence(timeout:5))
+        details.tap()
+        XCTAssertTrue(app.buttons["返回会话"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS '已读'")).firstMatch.exists)
+        capture("readers")
+        app.buttons["返回会话"].tap()
+        let file = app.buttons.matching(NSPredicate(format:"label CONTAINS %@",name)).firstMatch
+        XCTAssertTrue(file.wait(for:\.isHittable,toEqual:true,timeout:5))
+        file.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH 'FILE_'")).firstMatch.waitForExistence(timeout:8))
+        capture("attachment")
     }
 
     @MainActor

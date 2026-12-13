@@ -31,6 +31,7 @@ struct ChatView: View {
     @State private var thread: String?
     @State private var threadOrigin: String?
     @State private var context = false
+    @State private var reading: ChatMessage?
     @State private var following = true
     @State private var newMessages = false
     @State private var scrollTarget: String?
@@ -152,6 +153,21 @@ struct ChatView: View {
         .toolbarBackground(.visible, for: .navigationBar)
         #endif
         .sheet(isPresented: $context) { roomContext }
+        .sheet(item:$reading) { selected in
+            NavigationStack {
+                let agents = Set(store.allAssistants.compactMap(\.matrixUserID))
+                let current = room?.messages.first { $0.id == selected.id }
+                let readers = current.flatMap { room?.readers(of:$0,agents:agents,humans:store.humanIDs) } ?? []
+                List(readers) { reader in
+                    HStack {
+                        Avatar(store:store,roomID:destination.id,userID:reader.id,side:26)
+                        LabeledContent(reader.name,value:reader.read ? "已读" : "未读")
+                    }
+                }
+                .overlay { if readers.isEmpty { Text("暂无阅读状态").foregroundStyle(Color.muted) } }
+                .detailBar("阅读状态").toolbar { Button("返回会话") { reading = nil } }
+            }.presentationDetents([.medium,.large])
+        }
         .onAppear { visible = true; acknowledge() }
         .onDisappear { visible = false; showMentions = false }
         .onChange(of:key) { showMentions = false; selection = nil }
@@ -244,6 +260,7 @@ struct ChatView: View {
 
     private var timeline: some View {
         let agents = Set(store.allAssistants.compactMap(\.matrixUserID))
+        let humans = store.humanIDs
         let messages = room?.conversation(agents: agents, thread: thread) ?? []
         let last = room?.latestEventID
         return ScrollViewReader { proxy in
@@ -280,7 +297,7 @@ struct ChatView: View {
                                     Color.line.frame(height:1)
                                 }
                             }
-                            bubble(message, process: row.process)
+                            bubble(message, process: row.process, agents: agents, humans: humans)
                                 .background {
                                     if index < 3 {
                                         GeometryReader { geometry in
@@ -361,9 +378,15 @@ struct ChatView: View {
                 highlighted = following || openingHistory ? nil : anchor
                 await Task.yield()
                 guard !Task.isCancelled, target == scrollTarget else { return }
-                withAnimation(reduced || following || locating ? nil : .easeOut(duration:0.2)) {
-                    let startAtTop = searchTarget != nil && size.isAccessibilitySize
-                    proxy.scrollTo(anchor,anchor:following ? .bottom : (startAtTop ? .top : .center))
+                let search = searchTarget != nil
+                let alignment: UnitPoint = following ? .bottom : (search && size.isAccessibilitySize ? .top : .center)
+                withAnimation(reduced || following || locating ? nil : .easeOut(duration:0.2),completionCriteria:.removed) {
+                    proxy.scrollTo(anchor,anchor:alignment)
+                } completion: {
+                    // Paging can replace lazy row height estimates during the first scroll.
+                    guard search, highlighted == anchor, !following,
+                          frames.anchor([anchor],highlighted:anchor) == nil else { return }
+                    proxy.scrollTo(anchor,anchor:alignment)
                 }
                 if locating { following = false; locating = false; newMessages = false }
                 scrollTarget = nil
@@ -385,8 +408,11 @@ struct ChatView: View {
         }
     }
 
-    private func bubble(_ message: ChatMessage, process: RunProcess?) -> some View {
-        MessageBubble(store: store, message: message, process: process, roomID: destination.id,
+    private func bubble(_ message: ChatMessage, process: RunProcess?, agents: Set<String>, humans: Set<String>) -> some View {
+        let mine = message.sender == store.session?.userID
+        let readers = mine ? room?.readers(of:message,agents:agents,humans:humans) ?? [] : []
+        return MessageBubble(store: store, message: message, process: process, roomID: destination.id,
+                      receipt:mine ? readers.summary : nil,
                       draft: Binding(get: { draft }, set: { draft = $0 })) { id in
             Task { await locate(id) }
         }
@@ -404,7 +430,7 @@ struct ChatView: View {
                     scrollTarget = thread
                 }
             }
-            if message.sender == store.session?.userID && !store.readOnly.contains(destination.id) {
+            if mine && !store.readOnly.contains(destination.id) {
                 if message.content["msgtype"]?.string == "m.text", message.attachment == nil,
                    message.content["com.agentteams.answer"] == nil, message.content[TeamFile.contentKey] == nil,
                    draft.canBeginEditing, !voiceBusy, !sending {
@@ -414,6 +440,7 @@ struct ChatView: View {
                 }
                 Button("撤回", role: .destructive) { retract = message }
             }
+            if !readers.isEmpty { Button("阅读状态") { reading = message } }
         }
     }
 
@@ -858,16 +885,28 @@ private struct ChatScroll: ViewModifier {
     }
 }
 
+extension Array where Element == MessageReader {
+    var summary: String {
+        guard let first else { return "已发送" }
+        if count == 1 {
+            if first.acceptedSupplement { return "已补充到当前轮" }
+            return first.read ? "已读" : "未读"
+        }
+        let read = filter(\.read).count
+        return "已读 \(read) · 未读 \(count - read)"
+    }
+}
+
 struct MessageHeader: View {
     let message: ChatMessage
     let name: String
     let process: Bool
-    let receipt: Bool?
+    let receipt: String?
     @Environment(\.dynamicTypeSize) private var size
 
     private var date: Date { Date(timeIntervalSince1970:message.timestamp / 1000) }
     var status: String? {
-        if let receipt { return receipt ? "已读" : "已发送" }
+        if let receipt { return receipt }
         guard !process else { return nil }
         if message.streaming { return "正在输出…" }
         if message.stopped, message.execution == nil,
@@ -904,20 +943,17 @@ private struct MessageBubble: View {
     let message: ChatMessage
     let process: RunProcess?
     let roomID: String
+    let receipt: String?
     @Binding var draft: Draft
     let locate: (String) -> Void
     private var mine: Bool { message.sender == store.session?.userID }
     private var room: ChatRoom? { store.matrix.rooms[roomID] }
-    private var read: Bool {
-        room?.receivedBy[message.latestID]?.contains(where: { $0 != message.sender && room?.members[$0] != nil }) == true ||
-        room?.receipts.contains { user, id in user != message.sender && (room?.events[id]?.timestamp ?? 0) >= message.updatedAt } == true
-    }
     var body: some View {
         let name = mine ? "你" : room?.members[message.sender] ?? message.sender.components(separatedBy: ":").first ?? message.sender
         HStack(alignment: .top, spacing: 8) {
             if mine { Spacer(minLength: 28) } else { Avatar(store: store, roomID: roomID, userID: message.sender, side: 28) }
             VStack(alignment: mine ? .trailing : .leading, spacing: 6) {
-                MessageHeader(message:message,name:name,process:process != nil,receipt:mine ? read : nil)
+                MessageHeader(message:message,name:name,process:process != nil,receipt:receipt)
                 if process == nil, let id = message.replyID {
                     let quote = room?.quote(id) ?? "原消息尚未加载"
                     Button { locate(id) } label: {

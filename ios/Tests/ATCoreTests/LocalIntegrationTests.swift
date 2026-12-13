@@ -491,3 +491,60 @@ func localTaskEventHistory() async throws {
     }
     try await api.logout(session)
 }
+
+// Read a previously sent group supplement. Do not send a command, join a room or advance a marker.
+@Test(.enabled(if:ProcessInfo.processInfo.environment["AT_IOS_STEER_FILE"] != nil))
+func localFileSupplementHistory() async throws {
+    let env = ProcessInfo.processInfo.environment
+    let name = try #require(env["AT_IOS_STEER_FILE"])
+    let team = try #require(env["AT_IOS_TEAM"])
+    let address = try ServerAddress("http://127.0.0.1:18080")
+    let api = APIClient()
+    let session = try await api.login(matrix:address,controller:address,username:#require(env["AT_IOS_USER"]),
+                                      password:#require(env["AT_IOS_PASSWORD"]))
+    func hash(_ bytes: Data) -> String { SHA256.hash(data:bytes).map { String(format:"%02x",$0) }.joined() }
+    func digest(_ fields: String...) -> String { hash(Data(fields.sorted().joined(separator:"\n").utf8)) }
+    do {
+        let teams = try await api.teams(session).teams ?? []
+        let id = try #require(teams.first { $0.name == team }?.teamRoomID)
+        var matrix = MatrixState()
+        matrix.apply(try await api.sync(session,since:nil))
+        var room = try #require(matrix.rooms[id])
+        let unread = room.unread
+        var pages = 0
+        room.ingest(try await api.roomState(session,room:id))
+        func requests() -> [ChatMessage] {
+            room.messages.filter { $0.sender == session.userID && $0.content["filename"] == .string(name) &&
+                room.events[$0.id]?.type == "com.agentteams.group_control" }
+        }
+        while requests().isEmpty, let cursor = room.previousBatch, pages < 10 {
+            let page = try await api.messages(session,room:id,from:cursor)
+            room.prepend(page,from:cursor)
+            pages += 1
+        }
+        try #require(requests().count == 1)
+        let request = try #require(requests().first)
+        let mxc = try #require(request.content["url"]?.string)
+        let data = try await api.download(session,mxc:mxc)
+        let marker = String(decoding:data,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)
+        try #require(!marker.isEmpty && !request.body.contains(marker))
+        let answers = room.messages.filter {
+            $0.replyID == request.id && $0.content["org.agentteams.run"]?.object?["supplement_event_id"] == .string(request.id)
+            && $0.body.contains(marker)
+        }
+        try #require(answers.count == 1)
+        let reply = try #require(answers.first)
+        print("F50 history pages \(pages), unread \(unread), bytes \(data.count)")
+        print("F50 account",digest(session.userID))
+        print("F50 request",digest(id,request.id,request.body,mxc))
+        print("F50 attachment",data.count,hash(data))
+        print("F50 reply",digest(reply.id,reply.sender,reply.body))
+        let reader = try #require(room.readers(of:request).first { $0.id == reply.sender })
+        #expect(reader.read)
+        print("F50 accepted",digest(try #require(reader.receiptID)))
+    } catch {
+        try? await api.logout(session)
+        throw error
+    }
+    try await api.logout(session)
+}

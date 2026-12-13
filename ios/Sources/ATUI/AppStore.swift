@@ -582,7 +582,7 @@ public final class AppStore {
         let state = try await api.roomState(s, room: id)
         guard session?.id == s.id else { return }
         guard var room = matrix.rooms[id] else { throw APIError.http(403, "房间不可用") }
-        room.ingest(state); matrix.rooms[id] = room
+        room.ingestRoomState(state); matrix.rooms[id] = room
     }
 
     func recoverEdits(_ id: String) async throws {
@@ -825,6 +825,28 @@ public final class AppStore {
         return true
     }
 
+    var humanIDs: Set<String> {
+        var ids = Set(teams.compactMap { $0.admin?.matrixUserId })
+        for team in teams {
+            ids.formUnion((team.humanMembers ?? []).compactMap { $0.object?["matrixUserId"]?.string })
+        }
+        if let user = session?.userID { ids.insert(user) }
+        return ids
+    }
+
+    func readAudience(_ room: ChatRoom, extra: [String:JSONValue]) -> JSONValue? {
+        guard room.hasMemberState, let user = session?.userID, room.members[user] != nil,
+              extra["m.relates_to"]?.object?["rel_type"] != .string("m.replace"),
+              extra["com.agentteams.control"]?.object?["action"] != .string("stop") else { return nil }
+        let agents = Set(allAssistants.compactMap(\.matrixUserID))
+        let humans = humanIDs
+        let members = room.members.keys.sorted().map { id -> JSONValue in
+            let kind = agents.contains(id) ? "agent" : humans.contains(id) ? "human" : "member"
+            return .object(["user_id":.string(id),"display_name":.string(room.members[id] ?? id),"kind":.string(kind)])
+        }
+        return .object(["version":.number(1),"members":.array(members)])
+    }
+
     func control(_ run: Execution, room: String, stop: Bool, text: String, transaction: String,
                  extra: [String: JSONValue] = [:], others: [Execution] = []) async -> Bool {
         let targets = [run] + others
@@ -841,6 +863,9 @@ public final class AppStore {
                 content["targets"] = .array(targets.map { .object(["agent_id":.string($0.agent),"run_id":.string($0.run)]) })
             }
             content["body"] = .string(text)
+            if !stop, let chat = matrix.rooms[room] {
+                content["com.agentteams.read_audience"] = readAudience(chat,extra:content)
+            }
             let sent = await submit(s,room:room,transaction:transaction,group:true) { [api, content] in
                 try await api.groupControl(s, room: room, transactionID: transaction, content: content)
             }
@@ -858,8 +883,10 @@ public final class AppStore {
         guard validRecipients(extra,room:room) else { return false }
         if let target, current.members[target] == nil { error = "提及的成员已不在房间。"; return false }
         let body = target.map { "@\($0.dropFirst().split(separator: ":").first.map(String.init) ?? $0) \(text)" } ?? text
-        return await submit(s,room:room,transaction:transactionID,group:false) { [api] in
-            _ = try await api.send(s, room: room, body: body, transactionID: transactionID, mention: target, extra: extra)
+        var content = extra
+        content["com.agentteams.read_audience"] = readAudience(current,extra:extra)
+        return await submit(s,room:room,transaction:transactionID,group:false) { [api, content] in
+            _ = try await api.send(s, room: room, body: body, transactionID: transactionID, mention: target, extra: content)
         }
     }
 

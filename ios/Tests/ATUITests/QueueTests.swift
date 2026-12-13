@@ -45,6 +45,28 @@ struct QueueTests {
         """.utf8))
     }
 
+    @Test func readAudienceRequiresFullStateAndUsesExactMemberIDs() throws {
+        let store = try setup()
+        store.teams = try JSONDecoder().decode([Team].self,from:Data(#"""
+        [{"name":"team","humanMembers":[{"matrixUserId":"@h:s"},{"matrixUserId":"@absent:s"}]}]
+        """#.utf8))
+        var chat = try #require(store.matrix.rooms[room])
+        #expect(store.readAudience(chat,extra:[:]) == nil)
+        let state = try ["@h:s","@h:other","@u:s","@a:s"].map { id in
+            try JSONDecoder().decode(MatrixEvent.self,from:Data("""
+            {"type":"m.room.member","state_key":"\(id)","content":{"membership":"join","displayname":"Same"}}
+            """.utf8))
+        }
+        chat.ingestRoomState(state)
+        #expect(store.readAudience(chat,extra:ChatMessage.editContent(event:"$q",text:"new")) == nil)
+        #expect(store.readAudience(chat,extra:["com.agentteams.control":.object(["action":.string("stop")])]) == nil)
+        let snapshot = try #require(store.readAudience(chat,extra:[:])?.object)
+        #expect(snapshot["version"] == .number(1))
+        guard case .array(let members) = snapshot["members"] else { Issue.record("Missing audience"); return }
+        #expect(members.compactMap { $0.object?["user_id"]?.string } == ["@a:s","@h:other","@h:s","@u:s"])
+        #expect(members.compactMap { $0.object?["kind"]?.string } == ["agent","member","human","human"])
+    }
+
     @Test func multipleMentionsTravelWithTheExactGroupTargetsAndMembershipIsRechecked() async throws {
         let store = try setup()
         store.workers = [try JSONDecoder().decode(Assistant.self,from:Data(#"{"name":"b","matrixUserID":"@b:s"}"#.utf8))]
@@ -55,6 +77,12 @@ struct QueueTests {
          "controllers":["@u:s"],"capabilities":["group_steer","group_stop"],"status":"running"}}}
         """#.utf8))
         store.matrix.rooms[room]?.ingest([event])
+        let state = try ["@a:s","@b:s","@u:s"].map { id in
+            try JSONDecoder().decode(MatrixEvent.self,from:Data("""
+            {"type":"m.room.member","state_key":"\(id)","content":{"membership":"join"}}
+            """.utf8))
+        }
+        store.matrix.rooms[room]?.ingestRoomState(state)
         let runs = store.active(room)
         try #require(runs.count == 2)
         let chat = try #require(store.matrix.rooms[room])
@@ -85,6 +113,7 @@ struct QueueTests {
             let body = try? JSONDecoder().decode([String:JSONValue].self,from:data)
             #expect(body?["m.mentions"]?.object?["user_ids"]?.strings == ["@a:s","@b:s"])
             #expect(body?["body"] == .string("@a @b 继续"))
+            #expect(body?["com.agentteams.read_audience"]?.object?["version"] == .number(1))
             #expect(body?["targets"] == .array([
                 .object(["agent_id":.string("@a:s"),"run_id":.string("first")]),
                 .object(["agent_id":.string("@b:s"),"run_id":.string("second")])]))

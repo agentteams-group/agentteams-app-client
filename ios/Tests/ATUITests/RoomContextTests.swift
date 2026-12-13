@@ -4,12 +4,25 @@ import Testing
 @testable import ATUI
 
 struct RoomContextTests {
+    @Test func receiptCounts() {
+        let read = MessageReader(id:"@a:x",name:"甲",read:true,receiptID:nil)
+        let unread = MessageReader(id:"@b:x",name:"乙",read:false,receiptID:nil)
+        #expect([MessageReader]().summary == "已发送")
+        #expect([read].summary == "已读")
+        #expect([unread].summary == "未读")
+        var accepted = read
+        accepted.acceptedSupplement = true
+        #expect([accepted].summary == "已补充到当前轮")
+        #expect([accepted,unread].summary == "已读 1 · 未读 1")
+        #expect([read,unread].summary == "已读 1 · 未读 1")
+    }
+
     @Test @MainActor func messageHeadingReadsSenderDateAndReceiptBeforeBody() {
         let event = ChatMessage(id:"$m",sender:"@user:s",timestamp:1_734_692_400_000,body:"正文",content:[:])
         let date = Date(timeIntervalSince1970:event.timestamp / 1000).formatted()
-        let sent = MessageHeader(message:event,name:"你",process:false,receipt:false)
+        let sent = MessageHeader(message:event,name:"你",process:false,receipt:"已发送")
         #expect(sent.spoken == "你、" + date + "、已发送")
-        let read = MessageHeader(message:event,name:"你",process:false,receipt:true)
+        let read = MessageHeader(message:event,name:"你",process:false,receipt:"已读")
         #expect(read.spoken == "你、" + date + "、已读")
         let incoming = MessageHeader(message:event,name:"同事",process:false,receipt:nil)
         #expect(incoming.spoken == "同事、" + date)

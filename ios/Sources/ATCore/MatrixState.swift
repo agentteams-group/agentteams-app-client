@@ -9,7 +9,10 @@ public struct MatrixEvent: Codable, Sendable {
     public let redacts: String?
     public let content: [String: JSONValue]
     public var room_id: String? = nil
-    struct Unsigned: Codable, Sendable { let transaction_id: JSONValue? }
+    struct Unsigned: Codable, Sendable {
+        let transaction_id: JSONValue?
+        var redacted_because: JSONValue? = nil
+    }
     var unsigned: Unsigned? = nil
 
     package func confirmsSend(_ transaction: String, in room: String, sender user: String, group: Bool) -> Bool {
@@ -117,6 +120,18 @@ public struct ChatRoom: Identifiable, Sendable {
         previousBatch = page.end == cursor || chunk.isEmpty ? nil : page.end
         historyExhausted = previousBatch == nil
     }
+    package fileprivate(set) var hasMemberState = false
+    package mutating func ingestRoomState(_ state: [MatrixEvent]) {
+        // The initial sync lazy-loads members. Only /state supplies a complete send-time audience.
+        hasMemberState = state.contains { $0.type == "m.room.member" && $0.content["membership"] == .string("join") }
+        if hasMemberState {
+            members.removeAll()
+            memberAvatars.removeAll()
+        }
+        ingest(state)
+    }
+
+    var messageReceipts = MessageReceipts()
     public var receipts: [String: String] = [:]
     public var receivedBy: [String: Set<String>] = [:]
     public var fullyRead: String?
@@ -139,6 +154,7 @@ public struct ChatRoom: Identifiable, Sendable {
             }
             if event.type == "m.room.encrypted" { encrypted = true }
             if event.type == "m.fully_read" { fullyRead = event.content["event_id"]?.string }
+            messageReceipts.ingest(event,room:id)
             if event.type == "com.agentteams.session_receipt", event.content["version"] == .number(1),
                ["received", "read"].contains(event.content["status"]?.string ?? ""),
                let relation = event.content["m.relates_to"]?.object, relation["rel_type"]?.string == event.type,
@@ -334,6 +350,8 @@ public struct MatrixState: Sendable {
                 // Keep only roots needed to authenticate replacements across a sync gap.
                 let roots = Set((joined.timeline?.events ?? []).compactMap(\.replacementID))
                 room.events = room.events.filter { roots.contains($0.key) }
+                room.hasMemberState = false
+                room.messageReceipts = MessageReceipts()
                 room.historyExhausted = false
                 room.previousBatch = joined.timeline?.prev_batch
             }
