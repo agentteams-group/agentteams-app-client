@@ -338,6 +338,12 @@ struct ChatView: View {
         let humans = store.humanIDs
         let messages = timelineCache.rows(in:room,agents:agents,thread:thread)
         let turnDurations = timelineCache.turnDurations
+        let selected = thread == nil ? selectedRun : nil
+        let actionRow = selected.flatMap { run in
+            messages.last { row in
+                (row.message.execution != nil || row.process != nil) && run.matches(row.message,room:destination.id)
+            }?.id
+        }
         let last = room?.latestEventID
         return ScrollViewReader { proxy in
             ScrollView {
@@ -375,7 +381,7 @@ struct ChatView: View {
                             }
                             let match = searchSummary.flatMap { searchTarget == nil && row.eventIDs.contains($0.event) ? $0.step : nil }
                             bubble(message, process: row.process, agents: agents, humans: humans,
-                                   searchSummary:match,elapsed:turnDurations[row.id])
+                                   searchSummary:match,elapsed:turnDurations[row.id],control:row.id == actionRow ? selected : nil)
                                 .background {
                                     if index < 3 || draft.reply == message.id {
                                         GeometryReader { geometry in
@@ -520,12 +526,14 @@ struct ChatView: View {
     }
 
     private func bubble(_ message: ChatMessage, process: RunProcess?, agents: Set<String>, humans: Set<String>,
-                        searchSummary: String?, elapsed: String?) -> some View {
+                        searchSummary: String?, elapsed: String?, control: Execution?) -> some View {
         let mine = message.sender == store.session?.userID
         let readers = mine ? room?.readers(of:message,agents:agents,humans:humans) ?? [] : []
         let results = mine ? room?.supplementReceipts(for:message) ?? [] : []
         return MessageBubble(store: store, message: message, process: process, roomID: destination.id,
                       searchSummary:searchSummary,elapsed:elapsed,
+                      assistant:destination.target == message.sender,
+                      actions:control.map { AnyView(executionActions($0)) },
                       receipt:mine ? results.supplementSummary ?? readers.summary : nil,
                       dismissKeyboard:{ composerFocused = false },
                       draft: Binding(get: { draft }, set: { draft = $0 })) { id in
@@ -780,29 +788,35 @@ struct ChatView: View {
             .accessibilityElement(children:.ignore).accessibilityLabel("停止")
     }
 
+    @ViewBuilder private func executionActions(_ run: Execution) -> some View {
+        let stop = store.stopRequest(run,room:destination.id)
+        if stop == .rejected && thread == nil { Text("停止被拒绝").font(.meta).foregroundStyle(Color.danger) }
+        if stop != .waiting {
+            HStack(spacing:6) {
+                if writable, store.canQueue(run,room:destination.id) {
+                    Button("排队") { Task { await send(route,queue:run) } }.buttonStyle(ActionStyle(primary: false))
+                        .disabled((draft.attachment == nil && draft.references.isEmpty && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || draft.edit != nil || draft.failedRoute != nil || sending || draft.busy || voiceBusy)
+                }
+                if run.stop, store.canPost(destination.id,event:SendRoute.supplement(run).eventType) {
+                    Button { requestStop(run) } label: { stopLabel }.buttonStyle(.plain).disabled(sending)
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var controls: some View {
         let items = store.queues[destination.id] ?? []
-        if !runs.isEmpty || !items.isEmpty {
+        if (!runs.isEmpty && (selectedRun == nil || thread != nil)) || !items.isEmpty {
             let line = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:0)) : AnyLayout(HStackLayout(spacing:6))
             line {
-                if let run = selectedRun {
+                if let run = selectedRun, thread != nil {
                     let stop = store.stopRequest(run,room:destination.id)
                     let status = stop == .waiting ? "停止中" : stop == .rejected ? "停止被拒绝" : "执行中"
                     Text(status + " · " + (room?.members[run.agent] ?? run.agent))
                         .foregroundStyle(stop == .rejected ? Color.danger : Color.running)
                         .lineLimit(size.isAccessibilitySize ? nil : 2)
                     if !size.isAccessibilitySize { Spacer() }
-                    if stop != .waiting {
-                        HStack(spacing:6) {
-                            if writable, store.canQueue(run,room:destination.id) {
-                                Button("排队") { Task { await send(route,queue:run) } }.buttonStyle(ActionStyle(primary: false))
-                                    .disabled((draft.attachment == nil && draft.references.isEmpty && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || draft.edit != nil || draft.failedRoute != nil || sending || draft.busy || voiceBusy)
-                            }
-                            if run.stop, store.canPost(destination.id,event:SendRoute.supplement(run).eventType) {
-                                Button { requestStop(run) } label: { stopLabel }.buttonStyle(.plain).disabled(sending)
-                            }
-                        }
-                    }
+                    executionActions(run)
                 } else if draft.targets.count > 1 && draft.edit == nil {
                     let stoppable = store.stoppableTargets(draft,room:destination.id)
                     let waiting = runs.filter { draft.targets.contains($0.agent) && store.stopping($0,room:destination.id) }
@@ -820,7 +834,7 @@ struct ChatView: View {
                             }
                         } label: { stopLabel }.disabled(sending)
                     }
-                } else if !runs.isEmpty && draft.targets.isEmpty && draft.edit == nil {
+                } else if selectedRun == nil && !runs.isEmpty && draft.targets.isEmpty && draft.edit == nil {
                     Menu("选择执行中的 Agent") {
                         ForEach(runs) { run in Button(room?.members[run.agent] ?? run.agent) { draft.mention = run.agent } }
                     }.frame(minHeight: 44)
@@ -1028,26 +1042,31 @@ final class TimelineCache {
             return snapshot.rows
         }
         let rows = room.conversation(agents:agents,thread:thread)
-        turnDurations = Self.durations(in:rows)
+        turnDurations = Self.durations(in:rows,messages:room.messages)
         snapshot = (revision,agents,thread,rows)
         return rows
     }
 
     // Match the observed turn, never the initiating user's timestamp or the sum of tool times.
-    private static func durations(in rows: [ConversationRow]) -> [String:String] {
+    private static func durations(in rows: [ConversationRow], messages: [ChatMessage]) -> [String:String] {
         struct Turn: Hashable {
             let sender, run: String
             let thread: String?
         }
         var starts = [Turn:Double]()
+        for preview in messages where preview.content["org.agentteams.answer_preview"] == .bool(true) {
+            guard let run = preview.runID, preview.timestamp > 0 else { continue }
+            let key = Turn(sender:preview.sender,run:run,thread:preview.threadID)
+            if starts[key] == nil { starts[key] = preview.timestamp }
+        }
         var labels = [String:String]()
         for row in rows {
             let message = row.message
             guard let run = message.runID, !run.isEmpty else { continue }
             let key = Turn(sender:message.sender,run:run,thread:message.threadID)
             if let process = row.process {
-                if starts[key] == nil, message.timestamp > 0, process.status == nil || process.status == "completed" {
-                    starts[key] = message.timestamp
+                if message.timestamp > 0, process.status == nil || process.status == "completed" {
+                    starts[key] = min(starts[key] ?? message.timestamp,message.timestamp)
                 }
                 continue
             }
@@ -1225,6 +1244,7 @@ struct MessageHeader: View {
     let process: Bool
     let receipt: String?
     var elapsed: String? = nil
+    var hideName = false
     @Environment(\.dynamicTypeSize) private var size
 
     private var date: Date { Date(timeIntervalSince1970:(elapsed == nil ? message.timestamp : message.updatedAt) / 1000) }
@@ -1246,11 +1266,12 @@ struct MessageHeader: View {
             ? AnyLayout(VStackLayout(alignment:mine ? .trailing : .leading,spacing:2))
             : AnyLayout(HStackLayout(spacing:7))
         layout {
-            if !mine && elapsed == nil { Text(name).fontWeight(.medium) }
+            if !mine && !hideName && elapsed == nil { Text(name).fontWeight(.medium) }
             if !mine, let status { Text(status).font(.meta).foregroundStyle(message.streaming ? Color.running : .muted) }
             Text(date,style:.time).font(.meta).foregroundStyle(Color.muted).fixedSize()
-            if let elapsed { Text(elapsed).font(.meta).monospacedDigit().foregroundStyle(Color.muted) }
+            if let elapsed { Text("· " + elapsed).font(.meta).monospacedDigit().foregroundStyle(Color.muted) }
             if mine, let status {
+                Image(systemName:"checkmark").font(.meta).foregroundStyle(Color.muted)
                 Text(status).font(.meta).foregroundStyle(Color.muted)
             }
         }
@@ -1268,6 +1289,8 @@ private struct MessageBubble: View {
     let roomID: String
     let searchSummary: String?
     let elapsed: String?
+    let assistant: Bool
+    let actions: AnyView?
     let receipt: String?
     let dismissKeyboard: () -> Void
     @Binding var draft: Draft
@@ -1277,11 +1300,11 @@ private struct MessageBubble: View {
     var body: some View {
         let name = mine ? "你" : room?.members[message.sender] ?? message.sender.components(separatedBy: ":").first ?? message.sender
         HStack(alignment: .top, spacing: 8) {
-            if mine { Spacer(minLength: 28) } else { Avatar(store: store, roomID: roomID, userID: message.sender, side: 28) }
+            if mine { Spacer(minLength: 28) } else if !assistant { Avatar(store: store, roomID: roomID, userID: message.sender, side: 28) }
             VStack(alignment: mine ? .trailing : .leading, spacing: 3) {
-                if elapsed != nil {
+                if !assistant && elapsed != nil {
                     Text(name).fontWeight(.medium)
-                } else if !mine {
+                } else if !assistant && !mine {
                     MessageHeader(message:message,name:name,process:process != nil,receipt:nil)
                 }
                 let agent = store.allAssistants.contains { $0.matrixUserID == message.sender }
@@ -1311,9 +1334,9 @@ private struct MessageBubble: View {
                 let prompt = approval?.codexPrompt(message.body)
                 let displayText = prompt == nil ? TeamFile.displayBody(message.captionOrText, references:references) : ""
                 if let process {
-                    ProcessView(process:process,store:store,roomID:roomID,message:message,searchSummary:searchSummary)
+                    ProcessView(process:process,store:store,roomID:roomID,message:message,searchSummary:searchSummary,actions:actions)
                 } else if agent && (message.execution != nil || !message.blocks.isEmpty) {
-                    RunView(store: store, roomID: roomID, message: message, draft:$draft,searchSummary:searchSummary)
+                    RunView(store: store, roomID: roomID, message: message, draft:$draft,searchSummary:searchSummary,actions:actions)
                 } else if agent, let id = message.assignment, let task = store.tasks.first(where: { $0.taskID == id && $0.roomID == roomID }) {
                     TaskCard(store: store, task: task, sender: name)
                 } else if agent && !displayText.isEmpty {
@@ -1349,8 +1372,8 @@ private struct MessageBubble: View {
                         }
                     }
                 }
-                if mine || elapsed != nil {
-                    MessageHeader(message:message,name:name,process:false,receipt:receipt,elapsed:elapsed)
+                if mine || elapsed != nil || (assistant && process == nil && message.execution == nil) {
+                    MessageHeader(message:message,name:name,process:false,receipt:receipt,elapsed:elapsed,hideName:assistant)
                 }
                 if let approval {
                     TimelineView(.explicit(decisionDates(approval.expiresAt))) { _ in

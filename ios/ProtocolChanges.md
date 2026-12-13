@@ -293,3 +293,8 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 
 - ATCore 的 ChatRoom.messageRevision 仅包内可见。每批事件更新并生成消息数组时附带一个本地 UUID。同一房间的两个副本可能分别接收历史和增量消息，因此用独立标记区分。直接修改 events 会同时清除消息数组和标记。已读位置、未读数或成员名变化不改变消息内容。
 - ATUI 在当前聊天页内按消息版本、完整 Agent ID 集合和话题 ID 复用最近一次 conversation 结果。缺少标记时直接读取，不复用旧值。标记不入库，不发往服务端。公开 Swift 签名、Matrix 载荷、Controller 和 Harness 接口均未改变，ATCore 继续只依赖 Foundation 等跨平台能力。
+
+### F14–F19 完成通知与正文
+
+- 本机平台助手 13:34 和 14:45 的 com.agentteams.execution 完成通知通过 message_id 指向同账号的最终 m.text，run_id 对应正文的 org.agentteams.run_id 或房间限定的 Codex run。Dashboard 89eda67 的 src/lib/chat-ir/assemble.ts 在 projectTurn 中合并同轮输出、步骤和来源事件。
+- ATCore 仅调整 ChatRoom.conversation 展示分组。已有过程仍优先接收回执。无过程时仅合并同发送者、同话题、同执行且明确指向已加载非流式正文的 completed，保留 eventIDs。缺正文、失败、停止、跨账号均不按此规则隐藏。原始 messages、控制请求、公开签名与依赖未改。

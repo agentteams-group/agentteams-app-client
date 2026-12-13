@@ -7,12 +7,20 @@ struct RunView: View {
     let message: ChatMessage
     @Binding var draft: Draft
     let searchSummary: String?
+    var actions: AnyView?
     var body: some View {
         if let execution = message.execution {
             let reported = execution["status"]?.string ?? ""
             let status = reported == "running" && store.stopping(message,room:roomID) ? "stopping" : reported
-            Label(runStatus[status] ?? message.body, systemImage: status == "completed" ? "checkmark.circle" : "circle.dotted")
-                .font(.meta).foregroundStyle(status == "running" ? Color.running : Color.muted)
+            HStack(spacing:6) {
+                if status == "running" || status == "stopping" {
+                    ProgressView().controlSize(.small).tint(.running)
+                    Text(runStatus[status] ?? message.body).foregroundStyle(Color.running)
+                } else {
+                    Label(runStatus[status] ?? message.body,systemImage:status == "completed" ? "checkmark.circle" : "info.circle")
+                }
+                if let actions { Spacer(minLength:0); actions }
+            }.font(.meta).foregroundStyle(Color.muted)
         } else {
             let requests = QuestionRequest.parse(message,roomID:roomID)
             ForEach(message.segments) { segment in
@@ -386,6 +394,7 @@ struct ProcessView: View {
     let roomID: String
     let message: ChatMessage
     let searchSummary: String?
+    var actions: AnyView?
     @State private var expanded = false
     @Environment(\.dynamicTypeSize) private var size
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -397,46 +406,50 @@ struct ProcessView: View {
         let active = process.active
         let wait = active ? store.runWait(message,room:roomID) : nil
         VStack(alignment:.leading,spacing:0) {
-            Button {
-                if !expanded { inspectingProcess.wrappedValue = true }
-                withAnimation(reduced ? nil : .easeOut(duration:0.16)) { expanded.toggle() }
-            } label: {
-                HStack(spacing:6) {
-                    Image(systemName:"list.bullet.indent").accessibilityHidden(true)
-                    let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:2)) : AnyLayout(HStackLayout(spacing:6))
-                    layout {
-                        Text("执行过程").font(.copy.weight(.medium)).foregroundStyle(Color.ink)
-                            .fixedSize(horizontal:!size.isAccessibilitySize,vertical:true)
-                        if let waiting = wait {
-                            TimelineView(.explicit(decisionDates(waiting.deadline))) { _ in
-                                Text(store.runWait(message,room:roomID)?.title ?? process.statusTitle).foregroundStyle(Color.waiting)
-                            }
-                        } else if active {
-                            Text(process.statusTitle + " · " + toolLabel(process.actionTitle).operation)
-                                .lineLimit(size.isAccessibilitySize ? nil : 1).foregroundStyle(Color.running)
-                        } else {
-                            Text(counts).lineLimit(size.isAccessibilitySize ? nil : 1).monospacedDigit()
-                            if process.status == "completed" {
-                                Image(systemName:"checkmark").foregroundStyle(Color.success).accessibilityHidden(true)
-                            } else if process.status != nil && process.status != "failed" {
-                                Text(process.statusTitle)
+            HStack(spacing:6) {
+                Button {
+                    if !expanded { inspectingProcess.wrappedValue = true }
+                    withAnimation(reduced ? nil : .easeOut(duration:0.16)) { expanded.toggle() }
+                } label: {
+                    HStack(spacing:6) {
+                        if active && wait == nil { ProgressView().controlSize(.small).tint(.running) }
+                        else { Image(systemName:"list.bullet.indent").accessibilityHidden(true) }
+                        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:2)) : AnyLayout(HStackLayout(spacing:6))
+                        layout {
+                            Text("执行过程").font(.copy.weight(.medium)).foregroundStyle(Color.ink)
+                                .fixedSize(horizontal:!size.isAccessibilitySize,vertical:true)
+                            if let waiting = wait {
+                                TimelineView(.explicit(decisionDates(waiting.deadline))) { _ in
+                                    Text(store.runWait(message,room:roomID)?.title ?? process.statusTitle).foregroundStyle(Color.waiting)
+                                }
+                            } else if active {
+                                Text(process.statusTitle + " · " + toolLabel(process.actionTitle).operation)
+                                    .lineLimit(size.isAccessibilitySize ? nil : 1).foregroundStyle(Color.running)
+                            } else {
+                                Text(counts).lineLimit(size.isAccessibilitySize ? nil : 1).monospacedDigit()
+                                if process.status == "completed" {
+                                    Image(systemName:"checkmark").foregroundStyle(Color.success).accessibilityHidden(true)
+                                } else if process.status != nil && process.status != "failed" {
+                                    Text(process.statusTitle)
+                                }
                             }
                         }
-                    }
-                    if failures > 0 || process.status == "failed" {
-                        Image(systemName:"exclamationmark.circle.fill").foregroundStyle(Color.danger)
-                    }
-                    Spacer(minLength:0)
-                    Image(systemName:expanded ? "chevron.down" : "chevron.right").accessibilityHidden(true)
-                }.font(.meta).foregroundStyle(Color.muted).multilineTextAlignment(.leading)
-                    .padding(.horizontal,8).padding(.vertical,6)
-                    .frame(minHeight:30).background(Color.canvas,in:RoundedRectangle(cornerRadius:8))
-                    .frame(minHeight:44).contentShape(Rectangle())
-            }.buttonStyle(.plain)
-                .accessibilityIdentifier("chat.process")
-                .accessibilityLabel(["执行过程",counts,process.actionTitle,wait?.title ?? process.statusTitle,
-                                     failures > 0 ? "\(failures) 次调用失败" : nil].compactMap { $0 }.joined(separator:"，"))
-                .accessibilityValue(expanded ? "已展开" : "已折叠")
+                        if failures > 0 || process.status == "failed" {
+                            Image(systemName:"exclamationmark.circle.fill").foregroundStyle(Color.danger)
+                        }
+                        Spacer(minLength:0)
+                        Image(systemName:expanded ? "chevron.down" : "chevron.right").accessibilityHidden(true)
+                    }.font(.meta).foregroundStyle(Color.muted).multilineTextAlignment(.leading)
+                        .padding(.horizontal,8).padding(.vertical,6)
+                        .frame(minHeight:30).background(Color.canvas,in:RoundedRectangle(cornerRadius:8))
+                        .frame(minHeight:44).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .accessibilityIdentifier("chat.process")
+                    .accessibilityLabel(["执行过程",counts,process.actionTitle,wait?.title ?? process.statusTitle,
+                                         failures > 0 ? "\(failures) 次调用失败" : nil].compactMap { $0 }.joined(separator:"，"))
+                    .accessibilityValue(expanded ? "已展开" : "已折叠")
+                actions
+            }
             if expanded {
                 let rows = process.displaySteps(revealing:searchSummary)
                 ForEach(rows) { row in
@@ -503,7 +516,9 @@ private struct ToolView: View {
                         }.frame(minHeight:22).background { connector(start:first,end:false) }
                     }
                     HStack(spacing:5) {
-                        marker(status.icon,color:status.color)
+                        if step.running && !ended && !step.failed {
+                            ProgressView().controlSize(.small).tint(.running).frame(width:16)
+                        } else { marker(status.icon,color:status.color) }
                         let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:3)) : AnyLayout(HStackLayout(spacing:5))
                         layout {
                             if let elapsed {

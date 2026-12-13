@@ -206,11 +206,19 @@ extension ChatRoom {
         for notice in notices {
             guard let data = notice.execution, let run = data["run_id"]?.string else { continue }
             let candidates = [data["message_run_id"]?.string, run, "codex:message:\(id):\(run)"]
-            guard let indices = candidates.compactMap({ $0 }).compactMap({
+            if let indices = candidates.compactMap({ $0 }).compactMap({
                 folds[RunKey(sender:notice.sender,run:$0,thread:notice.threadID)]
-            }).first, let last = indices.last else { continue }
-            for index in indices { rows[index].process?.status = data["status"]?.string }
-            rows[last].eventIDs.formUnion([notice.id, notice.latestID])
+            }).first, let last = indices.last {
+                for index in indices { rows[index].process?.status = data["status"]?.string }
+                rows[last].eventIDs.formUnion([notice.id, notice.latestID])
+            } else if data["status"] == .string("completed"), let id = data["message_id"]?.string,
+                      let index = rows.lastIndex(where: { $0.eventIDs.contains(id) }),
+                      rows[index].message.sender == notice.sender, rows[index].message.threadID == notice.threadID,
+                      rows[index].message.execution == nil, !rows[index].message.streaming,
+                      !rows[index].message.body.isEmpty, let answerRun = rows[index].message.runID,
+                      candidates.contains(answerRun) {
+                rows[index].eventIDs.formUnion([notice.id,notice.latestID])
+            } else { continue }
             absorbed.insert(notice.id)
         }
         return rows.filter { !absorbed.contains($0.id) }

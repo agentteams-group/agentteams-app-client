@@ -20,6 +20,20 @@ struct ProcessTests {
     let start: [String: JSONValue] = ["type":.string("tool_call"), "tool_name":.string("execute_command"),
         "tool_call_id":.string("a"), "arguments":.object(["command":.string("pwd")]), "status":.string("running")]
 
+    @Test func completionJoinsOnlyItsOwnVisibleAnswerAndRetainsTheAnchor() {
+        var room = ChatRoom(id:"!room:s")
+        let answer = event(1,[],extra:["msgtype":.string("m.text"),"body":.string("你好"),"org.agentteams.run_id":.string(run)])
+        let receipt: [String:JSONValue] = ["com.agentteams.execution":.object([
+            "run_id":.string("$origin"),"status":.string("completed"),"message_id":.string("$1")])]
+        room.ingest([event(2,[],extra:receipt)])
+        #expect(room.conversation(agents:[agent]).map(\.id) == ["$2"])
+        room.ingest([answer,event(3,[],sender:"@other:s",extra:receipt)])
+        let rows = room.conversation(agents:[agent,"@other:s"])
+        #expect(rows.map(\.id) == ["$1","$3"])
+        #expect(rows.first?.eventIDs == ["$1","$2"])
+        #expect(room.messages.count == 3)
+    }
+
     @Test func progressKeepsIdentityAndMergesReceiptsWithoutHidingFinal() throws {
         var room = ChatRoom(id:"!room:s")
         room.ingest([event(1,[thinking]),event(2,[start])])
