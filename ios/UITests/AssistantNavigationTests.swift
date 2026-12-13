@@ -408,6 +408,59 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testCommandSearchRevealsExactStep() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_COMMAND_EVENT"] != nil,
+                          "Requires an indexed terminal call in a room with an unread reminder.")
+        let event = try XCTUnwrap(env["AT_IOS_COMMAND_EVENT"])
+        let code = try XCTUnwrap(env["AT_IOS_COMMAND_EXIT"])
+        let name = try XCTUnwrap(env["AT_IOS_SEARCH_ROOM"])
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        try openAssistant(app,name:name,throughReminder:true)
+        let search = app.buttons["搜索会话"]
+        XCTAssertTrue(search.wait(for:\.isEnabled,toEqual:true,timeout:10))
+        search.tap()
+        let field = app.textFields["搜索本会话消息"]
+        XCTAssertTrue(field.waitForExistence(timeout:5))
+        field.typeText("execute_command")
+        let list = app.scrollViews["search.results"]
+        let hit = list.buttons.matching(NSPredicate(format:"identifier ENDSWITH %@", "." + event)).firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout:10))
+        for _ in 0..<5 {
+            if hit.exists && hit.isHittable { break }
+            let from = list.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.76))
+            let to = list.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.28))
+            from.press(forDuration:0.05,thenDragTo:to,withVelocity:.slow,thenHoldForDuration:0.25)
+        }
+        XCTAssertTrue(hit.isHittable)
+        XCTAssertTrue((hit.value as? String)?.contains("退出码 " + code) == true)
+        capture("commandSearch")
+        hit.tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout:5))
+        let step = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH 'chat.tool.match' AND label CONTAINS '运行命令'")).firstMatch
+        XCTAssertTrue(step.wait(for:\.isHittable,toEqual:true,timeout:12))
+        XCTAssertTrue(step.label.contains("退出码 " + code))
+        XCTAssertTrue(step.label.contains(code == "0" ? "成功" : "失败"))
+        XCTAssertTrue(app.buttons["↓ 回到最新"].exists)
+        XCTAssertGreaterThanOrEqual(step.frame.height,43.99)
+        let collapsed = step.frame
+        print("Command frame",collapsed)
+        capture("commandHit")
+        step.tap()
+        XCTAssertTrue(app.staticTexts["execute_command"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.buttons["复制参数"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.buttons["复制结果"].waitForExistence(timeout:5))
+        XCTAssertEqual(step.frame.height,collapsed.height,accuracy:1)
+        capture("commandDetail")
+        step.tap()
+        XCTAssertTrue(app.buttons["复制参数"].waitForNonExistence(timeout:4))
+        edgeBack(app)
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label BEGINSWITH '待处理与提醒'")).firstMatch.waitForExistence(timeout:5))
+    }
+
+    @MainActor
     func testRoomSearchAcrossPages() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_SEARCH_ROOM"] != nil,

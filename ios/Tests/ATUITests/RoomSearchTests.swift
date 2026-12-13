@@ -121,6 +121,28 @@ struct RoomSearchTests {
         }
         #expect(extra.isEmpty)
         #expect(matches.contains { room.events[$0.id]?.type == "com.agentteams.group_control" })
+        // Match the indexed call against the edited event and its owner in the full conversation.
+        let term = "execute_command"
+        let commands = try await store.searchMessages(id,term:term,next:nil,previous:[])
+        let results = state.rooms[id]?.searchMatches(term,remote:commands.events) ?? []
+        let rows = room.conversation(agents:Set(results.map(\.sender)))
+        var checked = 0, failed = 0
+        for hit in results {
+            guard let raw = current[hit.id]?.blocks.first(where:{ $0["tool_name"] == .string(term) }),
+                  let call = raw["tool_call_id"]?.string,
+                  case .number(let code) = raw["result"]?.object?["exit_code"], let exit = Int(exactly:code) else { continue }
+            let key = try #require(hit.matchingStep(term)?.id)
+            #expect(key == "call:" + call)
+            let row = try #require(rows.first { $0.eventIDs.contains(hit.id) })
+            let step = try #require(row.process?.steps.first { $0.id == key })
+            #expect(step.exitLabel == "退出码 \(exit)")
+            #expect(step.failed == (raw["status"] == .string("failed")))
+            if step.failed { failed += 1 }
+            checked += 1
+        }
+        print("Command search: \(commands.events.count) events, \(results.count) hits, \(checked) matched steps, \(failed) failed calls")
+        #expect(checked > 0 && failed > 0)
+
         // Seek the oldest indexed row and compare with independently paged, live history.
         let oldest = try #require(matches.last { outside.contains($0.id) })
         let initial = try #require(state.rooms[id])

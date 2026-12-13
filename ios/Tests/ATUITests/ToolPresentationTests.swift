@@ -16,10 +16,60 @@ struct ToolPresentationTests {
         var room = ChatRoom(id:"!r:s")
         room.ingest([event])
         let message = try #require(room.messages.first)
-        #expect(message.matchingSummary("issue 1853") == "event:$hit:2")
-        #expect(message.matchingSummary("1852") == "event:$hit:0")
-        #expect(message.matchingSummary("command") == nil)
-        #expect(message.matchingSummary("") == nil)
+        #expect(message.matchingStep("issue 1853")?.id == "event:$hit:2")
+        #expect(message.matchingStep("1852")?.id == "event:$hit:0")
+        #expect(message.matchingStep("command")?.id == nil)
+        #expect(message.matchingStep("")?.id == nil)
+    }
+
+    @Test func searchMatchesToolNamesButNotArgumentsOrCallIDs() throws {
+        let event = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"""
+        {"type":"m.room.message","event_id":"$cmd","sender":"@a:s","content":{
+          "body":"Codex commandExecution: execute_command · failed","org.agentteams.run":{"version":"1","run_id":"r","blocks":[
+            {"type":"thinking","content":"读取文件"},
+            {"type":"tool_call","tool_name":"execute_command","tool_call_id":"c1","arguments":{"command":"pwd"}}
+          ]}}}
+        """#.utf8))
+        var room = ChatRoom(id:"!r:s")
+        room.ingest([event])
+        let message = try #require(room.messages.first)
+        #expect(message.matchingStep("EXECUTE_command")?.id == "call:c1")
+        #expect(message.matchingStep("EXECUTE_command")?.commandLine == "pwd")
+        #expect(message.matchingStep("pwd")?.id == nil)
+        #expect(message.matchingStep("c1")?.id == nil)
+        #expect(message.matchingStep("读取文件")?.id == "event:$cmd:0")
+    }
+
+    @Test func commandsKeepTargetAndExitStatusSeparateFromRawOutput() {
+        let output = JSONValue.object(["exit_code":.number(0),"output":.string("src\nREADME.md")])
+        var step = RunProcess.Step(id:"cmd",data:["tool_name":.string("execute_command"),"status":.string("succeeded"),
+            "arguments":.object(["command":.string("ls -a\npwd")]),"result":output])
+        #expect(step.detailSummary == "ls -a")
+        #expect(step.exitLabel == "退出码 0")
+        #expect(step.commandLine == "ls -a")
+        #expect(step.data["result"] == output)
+        step.data["status"] = .string("failed")
+        step.data["result"] = .object(["exit_code":.number(2),"output":.string("找不到文件\n请检查路径")])
+        #expect(step.exitLabel == "退出码 2")
+        #expect(step.detailSummary == "ls -a")
+        #expect(step.toolFailure == nil)
+        step.data["result"] = .object(["exit_code":.number(2),"output":.string(".\n..\nfile")])
+        #expect(step.detailSummary == "ls -a")
+        step.data["result"] = .object(["exit_code":.number(2),"output":.string("")])
+        #expect(step.detailSummary == "ls -a")
+        step.data["error"] = .string("无权访问")
+        #expect(step.detailSummary == "无权访问")
+        step.data["arguments"] = .object(["truncated":.bool(true),"preview":.string(#"{"command":"pwd"#)])
+        #expect(step.commandLine == nil)
+        #expect(step.commandSearchHint == "参数仅提供预览")
+        step.data["tool_name"] = .string("external.execute_command")
+        #expect(step.commandSearchHint == nil)
+        #expect(step.exitLabel == nil)
+        step.data["tool_name"] = .string("bash")
+        step.data["result"] = .object(["exit_code":.number(1.2)])
+        #expect(step.exitLabel == nil)
+        step.data["result"] = .object(["truncated":.bool(true),"preview":.string(#"{"exit_code":0"#)])
+        #expect(step.exitLabel == nil)
     }
 
     @Test func toolSummarySeparatesTheSourceFromTheOperation() {

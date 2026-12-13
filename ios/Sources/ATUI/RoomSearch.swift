@@ -17,12 +17,21 @@ extension ChatRoom {
     }
 }
 
+struct SearchToolAnchor: PreferenceKey {
+    static let id = "chat.search.tool"
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}
+
 extension ChatMessage {
-    func matchingSummary(_ term: String) -> String? {
+    func matchingStep(_ term: String) -> RunProcess.Step? {
         guard !term.isEmpty else { return nil }
         for segment in segments {
-            if let step = segment.process?.steps.first(where:{ $0.summaryText?.localizedCaseInsensitiveContains(term) == true }) {
-                return step.id
+            if let step = segment.process?.steps.first(where:{ step in
+                let visible = step.thinking ? step.summaryText : step.data["tool_name"]?.string
+                return visible?.localizedCaseInsensitiveContains(term) == true
+            }) {
+                return step
             }
         }
         return nil
@@ -150,21 +159,37 @@ struct RoomSearchView: View {
     }
 
     private func row(_ message: ChatMessage, term: String) -> some View {
-        let snippet = RoomSearchSnippet(body:message.body,term:term)
+        let step = message.matchingStep(term)
+        let failed = step?.failed == true
+        let exit = step?.exitLabel.map { failed ? "失败 · " + $0 : $0 }
+        let command = step?.commandSearchHint
+        let title = command == nil ? message.body : (step?.data["tool_name"]?.string ?? message.body)
+        let snippet = RoomSearchSnippet(body:title,term:term)
+        let mark = Text(snippet.before) + Text(snippet.match).foregroundColor(.running).bold() + Text(snippet.after)
         let date = Date(timeIntervalSince1970:message.timestamp / 1000)
         let outside = room.events[message.id] == nil
-        return Button { select(message.id,message.matchingSummary(term)) } label: {
+        return Button { select(message.id,step?.id) } label: {
             VStack(alignment:.leading,spacing:2) {
                 HStack {
                     Text(room.members[message.sender] ?? message.sender).lineLimit(1)
                     Spacer(minLength:0)
+                    if let exit {
+                        Text(exit).monospacedDigit().foregroundStyle(failed ? Color.danger : Color.muted)
+                    }
                     Text(date,format:.dateTime.month().day().hour().minute())
                 }.font(.meta).foregroundStyle(Color.muted).dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                (Text(snippet.before) + Text(snippet.match).foregroundColor(.running).bold() + Text(snippet.after))
-                    .font(.copy).lineLimit(2)
+                if let command {
+                    HStack(spacing:6) {
+                        mark.lineLimit(1).layoutPriority(1)
+                        Text(command).lineLimit(1).truncationMode(.middle)
+                    }.font(.copy)
+                } else {
+                    mark.font(.copy).lineLimit(2)
+                }
             }.padding(.vertical,4).frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
         }.buttonStyle(.plain).multilineTextAlignment(.leading)
             .accessibilityLabel(snippet.before + snippet.match + snippet.after + "，" + (room.members[message.sender] ?? message.sender) + "，" + date.formatted())
+            .accessibilityValue([exit,command].compactMap { $0 }.joined(separator:"，"))
             .accessibilityIdentifier((outside ? "search.remote." : "search.local.") + message.id)
             .disabled(loadingHistory)
     }

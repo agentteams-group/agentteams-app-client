@@ -73,9 +73,15 @@ private func toolArguments(_ data: [String:JSONValue]) -> [String:JSONValue] {
     return (try? JSONDecoder().decode([String:JSONValue].self,from:Data(text.utf8))) ?? ["value":.string(text)]
 }
 
+private let commandNames: Set<String> = ["execute_command","executecommand","execute_shell_command","bash","shell","exec","exec_command"]
+
+private func normalizedToolName(_ name: String) -> String {
+    name.lowercased().replacingOccurrences(of:"-",with:"_").replacingOccurrences(of:" ",with:"_")
+}
+
 func toolAction(_ data: [String: JSONValue]) -> (String, String) {
     let name = data["tool_name"]?.string ?? "工具调用"
-    let value = name.lowercased().replacingOccurrences(of:"-",with:"_").replacingOccurrences(of:" ",with:"_")
+    let value = normalizedToolName(name)
     if ["teamharness.task","mcp__teamharness__task"].contains(value) {
         let action = toolArguments(data)["action"]?.string ?? ""
         let title = ["get":"获取任务上下文", "create":"创建任务", "plan":"制定执行计划", "amend":"更新执行要求",
@@ -95,7 +101,7 @@ func toolAction(_ data: [String: JSONValue]) -> (String, String) {
     case "list_directory", "listdirectory": return ("列出目录","folder")
     case "web_search", "websearch": return ("网页搜索","magnifyingglass")
     case "search", "search_files", "grep": return ("搜索","magnifyingglass")
-    case "execute_command", "executecommand", "execute_shell_command", "bash", "shell", "exec", "exec_command":
+    case _ where commandNames.contains(value):
         return ("运行命令","terminal")
     case "task", "spawn_agent": return ("派发任务","arrow.triangle.branch")
     default: return (name,"wrench.and.screwdriver")
@@ -134,10 +140,35 @@ extension RunProcess.Step {
         return failureReason ?? resultText
     }
 
+    private var isCommand: Bool {
+        commandNames.contains(normalizedToolName(data["tool_name"]?.string ?? ""))
+    }
+
+    var commandLine: String? {
+        guard isCommand else { return nil }
+        let args = toolArguments(data)
+        guard let command = (args["command"] ?? args["value"])?.string,
+              let line = command.prefix(512).split(whereSeparator:\.isNewline).first else { return nil }
+        return String(line)
+    }
+
+    var commandSearchHint: String? {
+        guard exitLabel != nil else { return nil }
+        if (data["arguments"] ?? data["args"])?.isToolPreview == true { return "参数仅提供预览" }
+        return commandLine
+    }
+
+    var exitLabel: String? {
+        guard isCommand, case .number(let code) = data["result"]?.object?["exit_code"],
+              let value = Int(exactly:code) else { return nil }
+        return "退出码 \(value)"
+    }
+
     var detailSummary: String? {
         if let reason = toolFailure, let line = reason.prefix(512).split(whereSeparator:\.isNewline).first {
             return String(line)
         }
+        if let commandLine, !failed || exitLabel != nil { return commandLine }
         let args = toolArguments(data)
         if ["success","succeeded","completed"].contains(data["status"]?.string ?? ""),
            !failed, let receipt = taskReceipt {
@@ -169,8 +200,10 @@ extension RunProcess.Step {
         }
         if summary?.isEmpty != false { summary = data["note"]?.string }
         if let line = summary?.prefix(512).split(whereSeparator:\.isNewline).first { return String(line) }
-        return ["title","path","filePath","file_path","file","command","query","q","url","taskId","task_id","value"]
-            .compactMap { args[$0]?.string }.first { !$0.isEmpty } ?? (result?.isToolPreview == true ? "仅提供结果预览" : nil)
+        let target = ["title","path","filePath","file_path","file","command","query","q","url","taskId","task_id","value"]
+            .compactMap { args[$0]?.string }.first { !$0.isEmpty }
+        if let line = target?.prefix(512).split(whereSeparator:\.isNewline).first { return String(line) }
+        return result?.isToolPreview == true ? "仅提供结果预览" : nil
     }
 }
 
@@ -322,7 +355,16 @@ struct ProcessView: View {
                             .font(.meta).foregroundStyle(Color.muted).textSelection(.enabled)
                             .padding(.horizontal, 9).padding(.vertical, 4)
                     } else {
-                        ToolView(step: step, ended: process.status.map { $0 != "running" && $0 != "stopping" } ?? false)
+                        let match = searchSummary == step.id
+                        ToolView(step: step, ended: process.status.map { $0 != "running" && $0 != "stopping" } ?? false, match:match)
+                            .overlay {
+                                if match {
+                                    RoundedRectangle(cornerRadius:9).stroke(Color.running)
+                                        .allowsHitTesting(false)
+                                        .id(SearchToolAnchor.id)
+                                        .preference(key:SearchToolAnchor.self,value:true)
+                                }
+                            }
                     }
                 }
             }
@@ -337,6 +379,7 @@ private struct ToolView: View {
     let step: RunProcess.Step
     private var data: [String: JSONValue] { step.data }
     let ended: Bool
+    let match: Bool
     private var name: String { data["tool_name"]?.string ?? "工具" }
     private var action: (String, String) { toolAction(data) }
     var body: some View {
@@ -383,16 +426,22 @@ private struct ToolView: View {
                     if !size.isAccessibilitySize { Spacer() }
                     Text(["running":"执行中","succeeded":"成功","failed":"失败","cancelled":"已取消"][status] ?? "结果未确认")
                         .foregroundStyle(status == "running" ? Color.running : status == "failed" ? Color.danger : status == "succeeded" ? Color.success : Color.muted)
+                    if let exit = step.exitLabel {
+                        Text(exit).font(.meta).monospacedDigit().foregroundStyle(Color.muted)
+                    }
                     if let elapsed = step.elapsedLabel {
                         Text(elapsed).font(.meta).monospacedDigit().foregroundStyle(Color.muted)
                             .fixedSize(horizontal:!size.isAccessibilitySize,vertical:true)
                     }
                 }
                 if let detail = step.detailSummary {
-                    Text(detail).lineLimit(status == "failed" ? 2 : 1).multilineTextAlignment(.leading)
+                    let command = step.exitLabel != nil && step.toolFailure == nil
+                    Text(detail).lineLimit(status == "failed" && !command ? 2 : 1).multilineTextAlignment(.leading)
+                        .truncationMode(command ? .middle : .tail)
                         .font(.meta).foregroundStyle(Color.muted)
                 }
             }.frame(minHeight: 44)
+                .accessibilityIdentifier(match ? "chat.tool.match" : "chat.tool")
         }.padding(.horizontal, 9).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
     }
 }

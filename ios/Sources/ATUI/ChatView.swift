@@ -28,7 +28,8 @@ struct ChatView: View {
     @State private var restoreAnchor: HistoryFrames.Anchor?
     @State private var searching = false
     @State private var searchTarget: String?
-    @State private var searchSummary: String?
+    @State private var searchSummary: (event:String,step:String)?
+    @State private var pendingToolJump = false
     @State private var failedSearchTarget: String?
     @State private var thread: String?
     @State private var threadOrigin: String?
@@ -124,7 +125,8 @@ struct ChatView: View {
                 .overlay(alignment:.top) {
                     if searching, let room {
                         RoomSearchView(store:store,room:room,loadingHistory:loadingHistory,older:older) { id, summary in
-                            searchSummary = summary
+                            searchSummary = summary.map { (id,$0) }
+                            pendingToolJump = summary != nil
                             searching = false
                             searchTarget = id
                         }.id(store.session?.id)
@@ -352,7 +354,8 @@ struct ChatView: View {
                                     Color.line.frame(height:1)
                                 }
                             }
-                            bubble(message, process: row.process, agents: agents, humans: humans)
+                            let match = searchSummary.flatMap { row.eventIDs.contains($0.event) ? $0.step : nil }
+                            bubble(message, process: row.process, agents: agents, humans: humans, searchSummary:match)
                                 .background {
                                     if index < 3 || draft.reply == message.id {
                                         GeometryReader { geometry in
@@ -441,6 +444,11 @@ struct ChatView: View {
                 restoreAnchor = nil
                 #endif
             }
+            .onPreferenceChange(SearchToolAnchor.self) { visible in
+                guard visible, pendingToolJump else { return }
+                pendingToolJump = false
+                proxy.scrollTo(SearchToolAnchor.id,anchor:UnitPoint(x:0.5,y:0.3))
+            }
             .task(id:scrollTarget) {
                 guard let target = scrollTarget else { return }
                 let anchor = messages.first { $0.eventIDs.contains(target) }?.id ?? target
@@ -487,7 +495,7 @@ struct ChatView: View {
         }
     }
 
-    private func bubble(_ message: ChatMessage, process: RunProcess?, agents: Set<String>, humans: Set<String>) -> some View {
+    private func bubble(_ message: ChatMessage, process: RunProcess?, agents: Set<String>, humans: Set<String>, searchSummary: String?) -> some View {
         let mine = message.sender == store.session?.userID
         let readers = mine ? room?.readers(of:message,agents:agents,humans:humans) ?? [] : []
         let results = mine ? room?.supplementReceipts(for:message) ?? [] : []
