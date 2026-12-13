@@ -1024,6 +1024,7 @@ internal fun List<ReadMember>.readSummary(): String {
         confirmButton = { Action("完成") { close() } })
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun ChatAttachment(message: ChatMessage, state: AppState, model: AppViewModel) {
     val owner = state.selectedRoom?.let { message.artifactOwner(it.id, state.tasks) }
     val warning = message.flaggedArtifact
@@ -1051,7 +1052,7 @@ internal fun List<ReadMember>.readSummary(): String {
         return
     }
     val url = message.attachment ?: return
-    var file by remember(message.id) { mutableStateOf<PreviewRequest?>(null) }
+    var file by remember(message.id, url) { mutableStateOf<PreviewRequest?>(null) }
     var saved by remember(message.id, message.attachment) { mutableStateOf<List<String>?>(null) }
     var working by remember(message.id) { mutableStateOf(false) }
     var error by remember(message.id) { mutableStateOf<String?>(null) }
@@ -1072,18 +1073,36 @@ internal fun List<ReadMember>.readSummary(): String {
     val teams = state.teams.filter { team -> team.isAdmin(state.profile, state.session?.userId) ||
         team.humanMembers.any { it.name == state.profile?.name } }
     val savedTeams = remember(message.id, url) { mutableStateMapOf<String, List<String>>() }
-    var menu by remember { mutableStateOf(false) }
     val personalLabel = if (saved == null) "保存到我的文件" else "已保存 · 打开个人文件"
-    fun open() { error = null; file = PreviewRequest(filename) { model.attachment(url) } }
-    fun personal() = attachmentAction {
+    val original = remember(message.id, url, filename) { PreviewRequest(filename) { model.attachment(url) } }
+    fun open() { error = null; file = original }
+    fun personal(payload: FilePayload? = null) = attachmentAction {
         val path = saved
-        if (path == null) saved = model.saveAttachment(message)
+        if (path == null) saved = model.saveAttachment(message, original = payload)
         else file = PreviewRequest(path.last()) { model.workspaceFile(path) }
     }
-    fun teamFile(team: Team) = attachmentAction {
+    fun teamFile(team: Team, payload: FilePayload?) = attachmentAction {
         val path = savedTeams[team.name]
-        if (path == null) savedTeams[team.name] = model.saveAttachment(message, team.name)
+        if (path == null) savedTeams[team.name] = model.saveAttachment(message, team.name, payload)
         else file = PreviewRequest(path.last()) { model.workspaceFile(path, team.name) }
+    }
+    @Composable fun FileMenu(payload: FilePayload?, enabled: Boolean, includeArtifact: Boolean = false) {
+        var menu by remember { mutableStateOf(false) }
+        Box {
+            IconButton(enabled = enabled, onClick = { menu = true }) {
+                Icon(Icons.Outlined.MoreVert, if (includeArtifact) "$filename 文件操作" else "保存到团队文件区")
+            }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                if (includeArtifact) {
+                    owner?.let { DropdownMenuItem(text = { Text("查看所属任务") }, onClick = { menu = false; model.openRoomTask(it.id) }) }
+                    DropdownMenuItem(text = { Text(personalLabel) }, onClick = { menu = false; personal() })
+                }
+                teams.forEach { team ->
+                    DropdownMenuItem(text = { Text(if (team.name in savedTeams) "打开 ${team.title} 文件" else "保存到 ${team.title}") },
+                        onClick = { menu = false; teamFile(team, payload) })
+                }
+            }
+        }
     }
     if (artifact != null) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1092,17 +1111,7 @@ internal fun List<ReadMember>.readSummary(): String {
                     if (!working) open()
                 }
             }
-            Box {
-                IconButton(enabled = !working, onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "$filename 文件操作") }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    owner?.let { DropdownMenuItem(text = { Text("查看所属任务") }, onClick = { menu = false; model.openRoomTask(it.id) }) }
-                    DropdownMenuItem(text = { Text(personalLabel) }, onClick = { menu = false; personal() })
-                    teams.forEach { team ->
-                        DropdownMenuItem(text = { Text(if (team.name in savedTeams) "打开 ${team.title} 文件" else "保存到 ${team.title}") },
-                            onClick = { menu = false; teamFile(team) })
-                    }
-                }
-            }
+            FileMenu(null, !working, includeArtifact = true)
         }
     } else {
         if (image && (size == null || size <= 4 * 1024 * 1024)) {
@@ -1122,25 +1131,26 @@ internal fun List<ReadMember>.readSummary(): String {
         val details = listOfNotNull(filename.takeIf { it != message.body || message.attachmentTarget != null },
             info?.text("mimetype"), size?.let { "$it B" })
         if (details.isNotEmpty()) Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
-        Row {
+        FlowRow {
             Action(if (image) "查看图片" else "查看文件", !working) { open() }
-            TextButton(enabled = !working, onClick = ::personal) { Text(personalLabel) }
-        }
-        teams.filter { it.name in savedTeams }.forEach { team ->
-            TextButton(enabled = !working, onClick = { teamFile(team) }) { Text("已保存 · 打开 ${team.title} 文件") }
-        }
-        if (teams.any { it.name !in savedTeams }) Box {
-            TextButton(onClick = { menu = true }, enabled = !working) { Text("保存到团队文件区") }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                teams.filterNot { it.name in savedTeams }.forEach { team ->
-                    DropdownMenuItem(text = { Text(team.title) }, onClick = { menu = false; teamFile(team) })
-                }
-            }
+            TextButton(enabled = !working, onClick = { personal() }) { Text(personalLabel) }
+            if (teams.isNotEmpty()) FileMenu(null, !working)
         }
     }
     if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
     error?.let { ErrorBanner(it) }
-    file?.let { FilePreviewDialog(it) { file = null } }
+    file?.let { request ->
+        FilePreviewDialog(request, actions = if (request !== original) null else { payload, busy ->
+            Column {
+                if (working) LinearProgressIndicator()
+                error?.let { ErrorBanner(it) }
+                FlowRow {
+                    Action(personalLabel, !working && !busy, primary = saved == null) { personal(payload) }
+                    if (teams.isNotEmpty()) FileMenu(payload, !working && !busy)
+                }
+            }
+        }) { file = null }
+    }
 }
 
 @Composable internal fun requestStatus(receipt: String?, expiresAt: Long?, sent: Boolean, writable: Boolean): String? {

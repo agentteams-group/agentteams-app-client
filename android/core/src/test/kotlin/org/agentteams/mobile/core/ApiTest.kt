@@ -626,10 +626,37 @@ class ApiTest {
         assertEquals("/controller/api/v1/tasks/same/traces?team=blue", server.takeRequest().path)
     }
 
+    @Test fun savingPreviewUploadsOriginalWithoutSecondMediaRequest() = runBlocking {
+        val file = FilePayload(byteArrayOf(0, 10, -1), "image/png")
+        val message = ChatMessage("event", "@worker:s", 0, "配文", buildJsonObject {
+            put("msgtype", "m.image"); put("url", "mxc://example.com/media-id"); put("filename", "头像.png")
+        })
+        enqueue("""{"path":"files/聊天附件/b8e1f80bd70ae078-头像.png","size":3}""")
+        val path = api.saveAttachment(session(), "alice", message, file)
+        val save = server.takeRequest()
+        assertEquals("PUT", save.method)
+        assertTrue(path.last().endsWith("-头像.png"))
+        assertEquals("image/png", save.getHeader("Content-Type"))
+        assertContentEquals(file.bytes, save.body.readByteArray())
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun personalCopyRequiresMatchingPathAndByteCount() = runBlocking {
+        val file = FilePayload("hi".encodeToByteArray(), "text/plain")
+        val message = ChatMessage("event", "@worker:s", 0, "a.txt", buildJsonObject {
+            put("msgtype", "m.file"); put("url", "mxc://example.com/media-id")
+        })
+        for (receipt in listOf("{}", """{"path":"files/other/a.txt","size":2}""",
+            """{"path":"files/聊天附件/b8e1f80bd70ae078-a.txt","size":1}""")) {
+            enqueue(receipt)
+            assertFailsWith<java.io.IOException> { api.saveAttachment(session(), "alice", message, file) }
+        }
+    }
+
     @Test fun attachmentCanRoundTripThroughPersonalWorkspace() = runBlocking {
         val file = "报告".encodeToByteArray()
         server.enqueue(MockResponse().setBody("报告").addHeader("Content-Type", "text/plain"))
-        enqueue("{}")
+        enqueue("""{"path":"files/聊天附件/b8e1f80bd70ae078-报告.txt","size":6}""")
         val message = ChatMessage("event", "@worker:s", 0, "报告.txt", buildJsonObject {
             put("msgtype", "m.file"); put("url", "mxc://example.com/media-id")
         })

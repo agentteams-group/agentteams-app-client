@@ -55,7 +55,8 @@ internal data class PreviewFile(val name: String, val payload: FilePayload, val 
 internal class PreviewRequest(val name: String, val needsConfirmation: suspend () -> Boolean = { false },
     val load: suspend () -> FilePayload)
 
-@Composable internal fun FilePreviewDialog(request: PreviewRequest, close: () -> Unit) {
+@Composable internal fun FilePreviewDialog(request: PreviewRequest,
+    actions: (@Composable (FilePayload, Boolean) -> Unit)? = null, close: () -> Unit) {
     var confirmed by remember(request) { mutableStateOf(false) }
     var warning by remember(request) { mutableStateOf(false) }
     var ready by remember(request) { mutableStateOf<PreviewFile?>(null) }
@@ -95,7 +96,7 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
                 HorizontalDivider()
                 Text(safeFilename(request.name), Modifier.padding(top = 16.dp).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
                 val file = ready
-                if (file != null) FilePreviewContent(file, busy)
+                if (file != null) key(request) { FilePreviewContent(file, busy, actions) }
                 else PreviewStatus(failed) { attempt++ }
             }
         }
@@ -325,7 +326,9 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
     preview?.let { FilePreviewDialog(it) { preview = null } }
 }
 
-@Composable private fun ColumnScope.FilePreviewContent(file: PreviewFile, processing: MutableState<Boolean>) {
+@OptIn(ExperimentalLayoutApi::class)
+@Composable private fun ColumnScope.FilePreviewContent(file: PreviewFile, processing: MutableState<Boolean>,
+    actions: (@Composable (FilePayload, Boolean) -> Unit)?) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var status by remember(file) { mutableStateOf<String?>(null) }
@@ -379,8 +382,13 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
         }
     }
     status?.let { Text(it) }
-    SaveDocument(safe, mime, "下载原文件", processing) { stream ->
-        file.limit?.download?.invoke(stream) ?: stream.write(file.payload.bytes)
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Column {
+            SaveDocument(safe, mime, "下载原文件", processing) { stream ->
+                file.limit?.download?.invoke(stream) ?: stream.write(file.payload.bytes)
+            }
+        }
+        if (file.limit == null) actions?.invoke(file.payload, busy)
     }
 }
 

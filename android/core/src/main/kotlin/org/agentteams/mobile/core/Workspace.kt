@@ -268,11 +268,19 @@ suspend fun ApiClient.attachment(s: AccountSession, mxc: String, thumbnail: Bool
     return transfer(ServerAddress(s.matrix), listOf("_matrix", "client", "v1", "media", "download") + parts, s.accessToken, file = true,
         maxBytes = (if (thumbnail) 4L else 64L) * 1024 * 1024)
 }
-suspend fun ApiClient.saveAttachment(s: AccountSession, human: String, message: ChatMessage): List<String> {
-    val file = attachment(s, message.attachment ?: throw IOException("附件地址无效"))
+suspend fun ApiClient.saveAttachment(s: AccountSession, human: String, message: ChatMessage,
+    original: FilePayload? = null): List<String> {
+    val url = message.attachment ?: throw IOException("附件地址无效")
+    val file = original ?: attachment(s, url)
     val id = MessageDigest.getInstance("SHA-256").digest(message.id.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
     val path = listOf("api", "v1", "humans", human, "files", "聊天附件", "$id-${safeFilename(message.content.text("filename") ?: message.body)}")
-    transfer(ServerAddress(s.controller), path, s.accessToken, "PUT", content = file.bytes.toRequestBody(file.mime.toMediaTypeOrNull()))
+    val response = transfer(ServerAddress(s.controller), path, s.accessToken, "PUT",
+        content = file.bytes.toRequestBody(file.mime.toMediaTypeOrNull()))
+    val receipt = json.parseToJsonElement(response.bytes.decodeToString()) as? JsonObject
+    if (receipt?.text("path") != path.takeLast(3).joinToString("/") ||
+        (receipt["size"] as? JsonPrimitive)?.intOrNull != file.bytes.size) {
+        throw IOException("保存结果与原文件不符，请在我的文件中核对")
+    }
     return path.takeLast(2)
 }
 

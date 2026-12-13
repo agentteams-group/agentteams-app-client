@@ -518,11 +518,11 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
         if (team != null) return storage(s) { api.teamFile(s, it, team, path, preview) }
         return api.workspaceFile(s, humanName(s), path, preview)
     }
-    suspend fun saveAttachment(message: ChatMessage, team: String? = null): List<String> {
+    suspend fun saveAttachment(message: ChatMessage, team: String? = null, original: FilePayload? = null): List<String> {
         val s = activeSession()
-        return if (team == null) api.saveAttachment(s, humanName(s), message)
+        return if (team == null) api.saveAttachment(s, humanName(s), message, original)
         else {
-            val file = api.attachment(s, requireNotNull(message.attachment))
+            val file = original ?: api.attachment(s, requireNotNull(message.attachment))
             val name = message.content.text("filename") ?: message.body
             storage(s) { api.saveTeamFile(s, it, team, AttachmentDraftFile(name, file)) }
         }

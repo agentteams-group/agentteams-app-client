@@ -53,7 +53,7 @@
 | F47 | 永久删除 | 缺永久删除 | 已验收 · 运行中禁删，确认列出关联记录，核对删除回执。最新一轮 3 条记录的 meta 和 files 全部 404，原 21 条任务状态、团队、房间不变 |
 | F48 | 连接恢复与失败 | 有前台同步，需补重连和会话隔离 | 已验收 · 断网保留原内容与草稿，补齐 52 次编辑，普通消息和队列重试只发一次。Matrix 401 重登恢复原任务。Dashboard 401 在文件页和账号页实测重连。429 延迟解析及登录提示已通过契约和设备测试，未触发 Android 真服务限流 |
 | F49 | 系统交互与无障碍 | 需重做主题及无障碍适配 | 已验收 · 320dp、1.3 倍字、深色、关闭动画、输入法、返回、键盘和焦点恢复通过。TalkBack 普通话实听助手列表、未读、选中状态、工作台与任务详情，系统无障碍焦点和滚动到达节点产物。 |
-| F50 | 跨端走查 | 待真实账号跨端联调 | 待验证 · main-dev 双角色、三端助手补充和排队、#1853 已对照。三端回看同一取消任务，iOS 恢复、Mac 再归档、Android 删除。尚缺第 3 组完整对照、第 5 组 Apple 系统导出及历史附件保存、Apple 各自取消和删除。Mac 部分操作通过状态切换 |
+| F50 | 跨端走查 | 待真实账号跨端联调 | 待验证 · main-dev 双角色、助手补充与排队、群聊图片与引用、历史附件保存、#1853 已对照。三端回看同一取消任务，iOS 恢复、Mac 再归档、Android 删除。尚缺群聊结构化答复、Mac 系统导出和 Apple 各自取消与删除。Mac 部分操作通过状态切换 |
 
 ## 阶段 1
 
@@ -608,3 +608,11 @@
 - 对照 main-dev Dashboard src/lib/matrix-api.ts:176–222 和 matrix-api.test.ts:26–87。遇 HTTP 429 或 M_LIMIT_EXCEEDED 时优先读取正数 retry_after_ms，兼容数字字符串，其次使用 Retry-After 的正整数秒，缺失时按 30 秒，最大 5 分钟。登录不标错地址或密码，提示向上取整的秒数，保留输入并仅在用户点击后重试。同步协程等待解析出的毫秒时间，原有非限流网络重连间隔不变。
 - limit-preview 是 API 35 Compose 设备表单测试的截图，使用测试回调验证提示及不自动提交密码。limit-online 与 limit-dev 为两个模拟器冷启动连接真实 main-dev。未刻意触发 Android 登录或同步限流。limitFinal 构建成功，核心 160 项、设备 54 项通过，lint 0 错误、9 警告。两台设备安装摘要前缀均为 0221463ef78c。
 - F23、F31，09:33 只读核对 agentteams-group/agentteams-harness-codex 最新 main 5125cc5。client.py:188–196、bridge.py:1070–1084 仍为图片附加 localImage，native_input.py:40–52 的 saved_message 仍只匹配单段 input_text。bridge.py:687–698 与 1717–1720 仍在结束时对未确认的群补充返回 run_ended。native_input.py、tool_progress.py、client.py 与本机构建输入逐个 Git blob 相同，bridge.py 有工作区检查差异。未修改或部署服务端。该提交 src 未找到 review.report，本机 Dashboard src/lib/a2ui/protocol.ts:134–139 仍标消费者先行。tests/codex-main-check.txt 每个文件按新 main、d37714c、本机构建输入的顺序列出 Git 对象 ID。
+
+## F07、F30、F40、F43、F50 团队原图、配文和保存
+
+- 12 月 13 日 09:38–09:54，沿用 main-dev 同一 Team Admin、dev-team 及 Codex Harness，任务总数保持 21。Android 15 API 35 的 40b2f87 实测定位、发送，groupFinal 复测保存。iOS 763645e 独立 iPhone 17 模拟器通过 XCUITest，macOS 5fa75dc 使用临时 Workspace 与离屏 SwiftUI。构建和证据在 Android 工作区，未改其他端。见交付目录 group.html 和 tests/group。
+- F50 第 3 组。Android 在群聊点回复跳回文件引用，选团队现有 Paste-avatar.png 并定向发给 tester。iOS 从相册选择同一原件，Mac 从 Android 原事件读取后引用发送。三条 m.room.message 各有 m.image、文件名、配文和媒体地址。分别从 Matrix 下载，均为 29,553 字节，SHA-256 前缀 8a086201e7bb。Android 从 Mac 引用跳回原图，iOS 搜索 CAPAND0938 高亮同一事件。tester 的 OKAND0938 仅是普通回复。共享 Worker 仍处于自动允许模式，本轮未调整策略，尚待结构化提问或审批及其关联回执。
+- F43。对照 lime-mobile.png，原先预览仅能下载，现在聊天原件预览底部保留下载，新增黄绿色「保存到我的文件」及团队菜单。消息行在常规宽度缩成一排，空间不足换行。确认敏感产物、权限拒绝、下载超出预览上限与已保存的副本均不提供原件保存入口。保存复用已加载原件，未打开预览时沿用 Matrix 下载。对照 main-dev agentteams-controller/internal/server/human_files_handler.go:1140、1362 和 macOS Sources/Core/Work.swift 的 confirmCopy，个人 PUT 返回路径或字节数不符时提示核对，避免误报成功。对应失败测试见 gReceiptRed.log。
+- F50 第 5 组。Android 从预览分别保存 Mac 与 iOS 的图片，iOS 从 Mac 图片预览保存并打开，Mac 用 copyTarget、uploadCopy、WorkFile.read 保存并重新读取 iOS 图片，未人工点 Mac 保存按钮。Android 从「工作台 → 我的文件 → 聊天附件」打开两端副本。Controller 回读四份文件全部与原件相同，复核路径和摘要后仅将本轮四个副本移入回收站，列表及大小恢复原有六项。iOS 通过「下载或分享 → 保存到文件」导出，核验 On My iPhone 中的原图，重试通过并登出，专用模拟器已移除。Mac 点击下载打开 NSSavePanel，测试进程直接确认时发生 AppKit 异常，改为窗口内按键后无导出文件，仍待验证。
+- groupFinal 构建成功，162 项核心测试与 55 项设备测试通过，lint 0 错误、9 警告。两台模拟器上安装的 Debug APK 摘要前缀均为 4d0e7b8eff8a。保留 TalkBack 和中文 eSpeak，常驻读屏开关关闭。

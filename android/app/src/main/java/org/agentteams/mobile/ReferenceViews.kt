@@ -64,6 +64,6 @@ internal val referenceSaver = Saver<List<FileReference>, String>(
         val request = remember(ref.key, team.name) {
             PreviewRequest(ref.name) { model.workspaceFile(path, team.name) }
         }
-        FilePreviewDialog(request, close)
+        FilePreviewDialog(request, close = close)
     }
 }

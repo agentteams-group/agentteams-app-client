@@ -23,6 +23,26 @@ class FilePreviewTest {
         check(compose.onNode(isDialog()).fetchSemanticsNode().id == dialog)
     }
 
+    @Test fun saveActionOnlyReceivesLoadedOriginal() {
+        val load = kotlinx.coroutines.CompletableDeferred<FilePayload>()
+        val request = PreviewRequest("notes.txt") { load.await() }
+        var saved: FilePayload? = null
+        compose.setContent {
+            AppTheme {
+                FilePreviewDialog(request, actions = { payload, busy ->
+                    Action("保存到我的文件", !busy) { saved = payload }
+                }) {}
+            }
+        }
+        compose.onNodeWithText("保存到我的文件").assertDoesNotExist()
+        val original = FilePayload("原件".toByteArray(), "text/plain")
+        load.complete(original)
+        compose.waitUntil(3000) { compose.onAllNodesWithText("原件").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("下载原文件").assertIsEnabled()
+        compose.onNodeWithText("保存到我的文件").performClick()
+        compose.runOnIdle { check(saved === original) }
+    }
+
     @Test fun retryLoadsSameFileAndKeepsUnsupportedOriginalDownloadable() {
         var attempts = 0
         val request = PreviewRequest("data.bin") {
@@ -39,7 +59,7 @@ class FilePreviewTest {
     @Test fun forbiddenFilesOfferReturnWithoutPretendingToDownload() {
         var returned = false
         val request = PreviewRequest("report.md") { throw ApiException(403, "denied") }
-        compose.setContent { AppTheme { FilePreviewDialog(request) { returned = true } } }
+        compose.setContent { AppTheme { FilePreviewDialog(request, actions = { _, _ -> error("无权限时禁止保存") }) { returned = true } } }
         compose.onNodeWithText("没有权限访问此文件").assertExists()
         compose.onNodeWithText("下载原文件").assertDoesNotExist()
         compose.onNodeWithText("重试").assertDoesNotExist()
