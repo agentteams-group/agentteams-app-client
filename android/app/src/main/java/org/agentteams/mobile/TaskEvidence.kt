@@ -167,12 +167,14 @@ import java.time.format.DateTimeFormatter
                 }
             }
             rows.forEachIndexed { y, row ->
+                // A solitary node can use the empty space on both sides without moving its connectors.
+                val span = if (row.size == 1) minOf(columns, 2) else 1
                 row.forEach { task ->
-                    val x = positions.getValue(task.taskId).first
+                    val x = positions.getValue(task.taskId).first - (span - 1) / 2f
                     val color = task.stage.color()
                     OutlinedCard(onClick = { open(task.id) }, border = BorderStroke(if (task.id == current) 2.dp else 1.dp, if (task.id == current) MaterialTheme.colorScheme.onSurface else color.copy(alpha = .45f)),
                         colors = CardDefaults.outlinedCardColors(containerColor = color.copy(alpha = .12f)),
-                        modifier = Modifier.offset(x = width * x + 6.dp, y = height * y + 15.dp).size(width - 12.dp, height - 30.dp)
+                        modifier = Modifier.offset(x = width * x + 6.dp, y = height * y + 15.dp).size(width * span - 12.dp, height - 30.dp)
                             .semantics { selected = task.id == current }) {
                         Column(Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
                             Text(task.title, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)

@@ -256,16 +256,17 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
             } finally { pending = null }
         }
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
-            TextButton(onClick = { query = ""; directory = emptyList() }) { Text("根目录") }
-            directory.forEachIndexed { index, part ->
-                TextButton(onClick = { query = ""; directory = directory.take(index + 1) }) { Text("/ $part") }
-            }
+    if (directory.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState())) {
+        TextButton(onClick = { query = ""; directory = emptyList() }) { Text("根目录") }
+        directory.forEachIndexed { index, part ->
+            TextButton(onClick = { query = ""; directory = directory.take(index + 1) }) { Text("/ $part") }
         }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (directory.isEmpty()) TextButton(onClick = { query = "" }, modifier = Modifier.heightIn(min = 48.dp)) { Text("根目录") }
+        SearchField(query, "搜索文件或路径", Modifier.weight(1f)) { query = it }
         Action("刷新", pending == null && !fetching) { folders.clear(); index = null; generation++ }
     }
-    SearchField(query, if (team == null) "搜索个人文件名或路径" else "搜索团队文件名或路径") { query = it }
     Tabs(listOf("列表", "目录树", "网格"), mode) { mode = it }
     val loading = if (searching) fetching else directory !in folders
     if ((loading && error == null) || pending != null) LinearProgressIndicator(Modifier.fillMaxWidth())

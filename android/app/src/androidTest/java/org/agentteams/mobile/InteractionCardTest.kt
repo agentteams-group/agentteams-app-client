@@ -438,6 +438,20 @@ class InteractionCardTest {
         }
     }
 
+    @Test fun rootFolderSearchAndRefreshShareOneRow() {
+        val model = offlineModel()
+        compose.setContent { AppTheme { WorkspaceFilesScreen(model) } }
+        val search = compose.onNode(hasSetTextAction()).assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
+        val root = compose.onNodeWithText("根目录").assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
+        val refresh = compose.onNodeWithText("刷新").assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
+        assertEquals(root.top, search.top)
+        assertEquals(search.top, refresh.top)
+        assertTrue(root.right <= search.left && search.right <= refresh.left)
+        compose.onNode(hasSetTextAction()).performTextInput("x")
+        compose.onNodeWithText("根目录").performClick()
+        compose.onNode(hasSetTextAction()).assertTextEquals("")
+    }
+
     @Test fun taskSearchKeepsAFullTouchTargetWithoutAddingAnotherLine() {
         compose.setContent { AppTheme { TaskBoardScreen(AppState()) {} } }
         val search = compose.onNode(hasSetTextAction())

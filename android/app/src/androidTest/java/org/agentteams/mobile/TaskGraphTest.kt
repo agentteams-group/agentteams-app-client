@@ -14,6 +14,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.core.graphics.ColorUtils
 import org.agentteams.mobile.core.TaskStage
 import org.agentteams.mobile.core.TaskEvent
@@ -196,6 +197,34 @@ class TaskGraphTest {
         compose.onNodeWithContentDescription(report).assertExists()
         compose.runOnIdle { body.value = "无表格的更新" }
         compose.onNodeWithContentDescription(report).assertDoesNotExist()
+    }
+
+    @Test fun selectedTabLineContrastsWithItsSurface() {
+        var background = 0
+        compose.setContent {
+            AppTheme {
+                background = MaterialTheme.colorScheme.surface.toArgb()
+                androidx.compose.material3.Surface {
+                    Column { Tabs(listOf("概要", "事件"), 0) {} }
+                }
+            }
+        }
+        val tab = compose.onNodeWithText("概要").assertIsSelected().assertHeightIsAtLeast(48.dp)
+        val image = tab.captureToImage().toPixelMap()
+        val line = image[image.width / 2, image.height - 2].toArgb()
+        check(ColorUtils.calculateContrast(line, background) >= 3.0)
+    }
+
+    @Test fun aSingleParentUsesBothLanesForItsLongTitle() {
+        val main = BoardTask("main", "main", "", "dev", "任务回归和历史记录同步问题修复与验证", "", "active", "leader", null, null)
+        val left = main.copy(id = "left", taskId = "left", title = "检查交付物", parentTaskId = "main")
+        val right = left.copy(id = "right", taskId = "right", title = "检查消息")
+        compose.setContent { AppTheme { Column { TaskGraph(listOf(listOf(main), listOf(left, right)), main.id) {} } } }
+        val parent = compose.onNodeWithText(main.title).assertIsSelected().getUnclippedBoundsInRoot()
+        val first = compose.onNodeWithText(left.title).getUnclippedBoundsInRoot()
+        val second = compose.onNodeWithText(right.title).getUnclippedBoundsInRoot()
+        check(parent.left == first.left && kotlin.math.abs((parent.right - second.right).value) <= 1f)
+        check(first.right < second.left && parent.bottom < first.top)
     }
 
     @Test fun zoomAndNodeSelectionExposeSelectedState() {

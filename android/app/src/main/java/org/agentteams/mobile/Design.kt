@@ -115,6 +115,8 @@ private val type = Typography(
 }
 
 @Composable internal fun Tabs(names: List<String>, selected: Int, select: (Int) -> Unit) {
+    // The primary fill is too light for a thin selection indicator on white.
+    val indicator = if (isSystemInDarkTheme()) lime else Color(0xff80931b)
     Row(Modifier.horizontalScroll(rememberScrollState())) {
         names.forEachIndexed { index, name ->
             Column(Modifier.selectable(index == selected, role = Role.Tab) { select(index) }.widthIn(min = 48.dp),
@@ -123,7 +125,7 @@ private val type = Typography(
                     Text(name, style = if (index == selected) label else compact,
                         color = if (index == selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Spacer(Modifier.width(40.dp).height(2.dp).background(if (index == selected) lime else Color.Transparent))
+                Spacer(Modifier.width(40.dp).height(2.dp).background(if (index == selected) indicator else Color.Transparent))
             }
         }
     }
