@@ -637,7 +637,7 @@ struct Composer: View {
                         Self.handleReturn(in:NSApp.keyWindow?.firstResponder as? NSTextView,modifiers:key.modifiers,submit:submit)
                     }
                 if let signed = store.signed {
-                    VoiceControls(voice:voice,signed:signed,level:store.profile?.permissionLevel)
+                    VoiceControls(store:store,voice:voice,signed:signed)
                         .disabled(voice.session.holdsSend || busy)
                 }
                 Button(!busy && draft.attempt != nil ? "重试" : draft.edit != nil ? "更新" : run?.steer == true ? "发送补充" : "发送") { submit() }

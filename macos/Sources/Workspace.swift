@@ -369,6 +369,26 @@ struct QueuedDraft: Identifiable {
         } catch { self.error = error.localizedDescription }
     }
 
+    // A saved Matrix login can outlive Dashboard's server-side session.
+    func reconnectDashboard(for id:UUID,password:String) async throws {
+        guard let old = signed,old.account.id == id,let name = profile?.name,
+              old.account.matrix == old.account.controller else { throw APIError.invalidResponse }
+        let fresh = try await Dashboard.login(old.account.controller,user:name,password:password)
+        do {
+            guard fresh.cookie != nil,fresh.account.userID == old.account.userID else { throw APIError.invalidResponse }
+            let me = try await api.me(fresh.account)
+            try Task.checkCancellation()
+            guard session?.id == id else { throw CancellationError() }
+            if !temporary { try vault.save(fresh) }
+            profile = me
+            signed = fresh
+        } catch {
+            await Dashboard.logout(fresh)
+            throw error
+        }
+        await Dashboard.logout(old)
+    }
+
     func logout(expired: Bool = false) async {
         guard let previous = signed else { return }
         do { if !temporary { try vault.clear() } } catch { self.error = error.localizedDescription; return }

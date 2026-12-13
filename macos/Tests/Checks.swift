@@ -121,6 +121,10 @@ import ATCore
         let api = APIClient()
         let server = try ServerAddress(base)
         precondition(server.base.host == "127.0.0.1")
+        if env["AT_TEST_SPEECH_RECOVERY"] == "1" {
+            try await checkSpeechRecovery(server:server,user:name,password:password)
+            return
+        }
         if env["AT_TEST_SPEECH_ACCESS"] == "1" {
             let signed = try await Dashboard.login(server,user:name,password:password)
             do {

@@ -69,5 +69,38 @@ private final class SpeechStub: URLProtocol {
         catch APIError.http(let status,_) { precondition(status == code) }
     }
     precondition(SpeechStub.calls.count == 7)
+    SpeechStub.status = 401
+    let expired = await cloud.access()
+    precondition(expired.hint.contains("Dashboard"),"401 must prompt for Dashboard sign-in, not a connectivity failure")
+    precondition(DashboardSpeech.failure(APIError.http(401,"")) == expired.hint)
+    print("PASS · expired Dashboard login is distinct from unavailable, unconfigured or denied")
     print("PASS · authenticated speech POST, auto language, no retry on denied, silent, throttled or unavailable")
+}
+
+@MainActor func checkSpeechRecovery(server:ServerAddress,user:String,password:String) async throws {
+    let store = Workspace(restore:false)
+    let initial = try await store.api.macLogin(matrix:server,controller:server,user:user,password:password)
+    store.signed = LoginSession(account:initial,cookie:nil)
+    do {
+        store.profile = try await store.api.me(initial)
+        let room = "!draft:example.invalid"
+        store.drafts[room] = Draft(text:"未发送",thread:"$topic")
+        let before = await DashboardSpeech(signed:store.signed!,level:store.profile?.permissionLevel).access()
+        guard before == .signIn else { throw APIError.invalidResponse }
+        try await store.reconnectDashboard(for:initial.id,password:password)
+        let after = await DashboardSpeech(signed:store.signed!,level:store.profile?.permissionLevel).access()
+        guard after == .available,store.session?.userID == initial.userID,store.signed?.cookie != nil,
+              store.drafts[room]?.text == "未发送",store.drafts[room]?.thread == "$topic" else { throw APIError.invalidResponse }
+        print("PASS · Matrix-only session → Dashboard sign-in → Bailian available, same user and draft, no audio sent")
+    } catch { await store.logout(); throw error }
+    await store.logout()
+    await store.login(matrix:server.base.absoluteString,controller:server.base.absoluteString,user:user,password:password)
+    guard let signed = store.signed else { throw APIError.invalidResponse }
+    do {
+        let me = try await store.api.me(signed.account)
+        let access = await DashboardSpeech(signed:signed,level:me.permissionLevel).access()
+        guard access == .available else { throw APIError.invalidResponse }
+        print("PASS · fresh workspace login enables Bailian without a separate sign-in")
+    } catch { await store.logout(); throw error }
+    await store.logout()
 }

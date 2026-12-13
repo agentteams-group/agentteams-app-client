@@ -8,13 +8,14 @@ enum SpeechLanguage:String {
 
 struct DashboardSpeech {
     enum Access: Equatable {
-        case available, denied, unconfigured, unavailable
+        case available, denied, unconfigured, signIn, unavailable
         var hint:String {
             switch self {
             case .available: return "录音结束后上传至百炼，按量计费。"
             case .denied: return "当前账号无权使用百炼，请使用本地识别。"
             case .unconfigured: return "管理员尚未配置百炼，请使用本地识别。"
-            case .unavailable: return "无法连接语音服务，请检查登录或使用本地识别。"
+            case .signIn: return "使用百炼需要登录 Dashboard。本地识别仍可用。"
+            case .unavailable: return "暂时无法连接语音服务，请稍后重试。"
             }
         }
     }
@@ -39,7 +40,8 @@ struct DashboardSpeech {
         do {
             let config = try JSONDecoder().decode(Config.self,from:try await request())
             return config.dashscopeAvailable ? .available : .unconfigured
-        } catch APIError.http(403,_) { return .denied }
+        } catch APIError.http(401,_) { return .signIn }
+        catch APIError.http(403,_) { return .denied }
         catch { return .unavailable }
     }
 
@@ -57,7 +59,8 @@ struct DashboardSpeech {
         case APIError.http(422,_): return "未识别到语音，请重试。"
         case APIError.http(429,_): return "百炼请求过多，请稍后再试。"
         case APIError.http(504,_),URLError.timedOut: return "百炼转写超时，请重试。"
-        case APIError.http(401,_),APIError.http(503,_): return Access.unavailable.hint
+        case APIError.http(401,_): return Access.signIn.hint
+        case APIError.http(503,_): return Access.unavailable.hint
         case is SpeechWAV.Failure: return error.localizedDescription
         default: return "百炼转写失败，请重试或切换到本地识别。"
         }

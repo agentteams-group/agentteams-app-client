@@ -2,6 +2,7 @@ import SwiftUI
 import ATCore
 
 struct VoiceControls:View {
+    let store:Workspace
     let voice:VoiceInput
     let service:DashboardSpeech
     @AppStorage private var cloud:Bool
@@ -9,9 +10,10 @@ struct VoiceControls:View {
     @State private var showing = false
     @State private var access:DashboardSpeech.Access?
 
-    init(voice:VoiceInput,signed:LoginSession,level:Int?) {
+    init(store:Workspace,voice:VoiceInput,signed:LoginSession) {
+        self.store = store
         self.voice = voice
-        service = DashboardSpeech(signed:signed,level:level)
+        service = DashboardSpeech(signed:signed,level:store.profile?.permissionLevel)
         let key = "speech.\(signed.account.controller.base.absoluteString).\(signed.account.userID)"
         _cloud = AppStorage(wrappedValue:false,key + ".dashscope")
         _language = AppStorage(wrappedValue:.zh,key + ".language")
@@ -37,18 +39,58 @@ struct VoiceControls:View {
             .accessibilityValue(cloud ? "百炼" : "本地")
             .help("切换识别方式和语言")
             .popover(isPresented:$showing,arrowEdge:.top) {
-                VoicePreferences(cloud:$cloud,language:$language,access:access)
-                    .task(id:service.level) {
-                        let result = await service.access()
-                        guard !Task.isCancelled else { return }
-                        access = result
-                        if result == .denied || result == .unconfigured {
-                            if language == .auto { language = .zh }
-                            cloud = false
+                VStack(spacing:0) {
+                    VoicePreferences(cloud:$cloud,language:$language,access:access)
+                    if access == .signIn {
+                        if service.signed.account.matrix == service.signed.account.controller {
+                            SpeechSignIn(store:store,account:service.signed.account)
+                        } else {
+                            Text("请使用同一工作区的统一登录地址。").font(.caption).padding(.bottom,12)
                         }
                     }
+                }
+                .task(id:"\(service.signed.account.id)-\(service.level ?? 0)") {
+                    let result = await service.access()
+                    guard !Task.isCancelled else { return }
+                    access = result
+                    if result == .denied || result == .unconfigured {
+                        if language == .auto { language = .zh }
+                        cloud = false
+                    }
+                }
             }
         }.buttonStyle(.plain)
+    }
+}
+
+private struct SpeechSignIn:View {
+    let store:Workspace
+    let account:AccountSession
+    @State private var password = ""
+    @State private var busy = false
+    @State private var problem = ""
+
+    var body:some View {
+        VStack(alignment:.leading,spacing:8) {
+            Divider()
+            Text(account.userID).lineLimit(1).truncationMode(.middle).help(account.controller.base.absoluteString)
+            HStack {
+                SecureField("当前账号密码",text:$password).textFieldStyle(.roundedBorder)
+                Button(busy ? "登录中…" : "登录") {
+                    let input = password
+                    password = ""
+                    busy = true
+                    problem = ""
+                    Task {
+                        defer { busy = false }
+                        do { try await store.reconnectDashboard(for:account.id,password:input) }
+                        catch APIError.http(401,_) { problem = "登录失败，请检查密码。" }
+                        catch { problem = "未能恢复 Dashboard 登录，请检查工作区连接。" }
+                    }
+                }.buttonStyle(Primary()).disabled(password.isEmpty)
+            }.disabled(busy)
+            if !problem.isEmpty { Text(problem).foregroundStyle(Color.danger) }
+        }.font(.system(size:12)).controlSize(.small).padding([.horizontal,.bottom],14).frame(width:272)
     }
 }
 
