@@ -191,6 +191,73 @@ private func elapsed(_ ms: Int?) -> String {
     return "\(ms / 60_000) 分 \(ms / 1000 % 60) 秒"
 }
 
+struct TaskTraceLoad {
+    private(set) var request: UUID?
+    private(set) var report: TaskTraceReport?
+    private(set) var error: String?
+
+    mutating func begin() {
+        guard request == nil else { return }
+        request = UUID()
+        error = nil
+    }
+
+    mutating func finish(_ result: Result<TaskTraceReport,Error>, for id: UUID) {
+        guard request == id else { return }
+        request = nil
+        switch result {
+        case .success(let value):
+            report = value
+        case .failure(let failure):
+            if report != nil, let network = failure as? URLError,
+               [.notConnectedToInternet,.networkConnectionLost,.timedOut,.cannotFindHost,.cannotConnectToHost,.dnsLookupFailed].contains(network.code) {
+                error = connectionMessage(network) + "下方为上次读取的 Trace。"
+                return
+            }
+            // A changed access scope or an invalid bundle cannot justify showing prior content.
+            report = nil
+            switch failure {
+            case APIError.http(403, _): error = "当前账号无权查看此任务的 Trace。"
+            case APIError.http(404, _): error = "未找到此任务的 Trace 或当前账号不可见。"
+            case APIError.http(503, "configure observability using the Controller API"):
+                error = "Trace 暂不可用（503），请管理员在 Controller 配置可观测性。"
+            case APIError.http(503, "cannot verify trace resource scope"):
+                error = "暂时无法核实 Trace 的访问范围（503），请稍后重试。"
+            case APIError.http(503, let detail): error = "Trace 暂不可用（503）· " + detail
+            default: error = connectionMessage(failure)
+            }
+        }
+    }
+}
+
+struct TaskTraceSection: View {
+    @Binding var state: TaskTraceLoad
+    @Environment(\.dynamicTypeSize) private var size
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:4) {
+            let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:2)) : AnyLayout(HStackLayout(spacing:8))
+            layout {
+                Button(actionTitle) { state.begin() }.disabled(state.request != nil)
+                if state.request != nil || state.report != nil || state.error != nil {
+                    Button("收起 Trace") { state = TaskTraceLoad() }
+                }
+            }.buttonStyle(ActionStyle(primary:false))
+            if let error = state.error {
+                Label(error,systemImage:"exclamationmark.circle")
+                    .font(.copy).foregroundStyle(Color.waiting).fixedSize(horizontal:false,vertical:true)
+            }
+            if let report = state.report { TaskTracePanel(report:report) }
+        }
+    }
+
+    private var actionTitle: String {
+        if state.request != nil { return state.report == nil ? "正在读取…" : "正在刷新…" }
+        if state.error != nil { return "重试 Trace" }
+        return state.report == nil ? "查看 Trace" : "刷新 Trace"
+    }
+}
+
 struct TaskTracePanel: View {
     let report: TaskTraceReport
     @State private var agentName: String?

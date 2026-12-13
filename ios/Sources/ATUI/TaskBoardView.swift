@@ -147,10 +147,7 @@ struct TaskDetailView: View {
     @State private var diagramSize: CGSize = .zero
     @State private var viewport: CGFloat = 0
     @State private var refresh = 0
-    @State private var trace: TaskTraceReport?
-    @State private var traceError: String?
-    @State private var tracing = false
-    @State private var traceRequest = 0
+    @State private var trace = TaskTraceLoad()
     @State private var loading = true
     private var revision: [String] {
         let records = store.taskIndex.filter { task.belongsToSameProject(as:$0) && $0.main_task_id == task.taskID }
@@ -193,7 +190,9 @@ struct TaskDetailView: View {
             }.id(tab).refreshable { refresh += 1 }
         }.background(Color.surface).detailBar("任务详情")
         .task(id:revision) { await load() }
-        .task(id:traceRequest) { if traceRequest != 0 { await loadTrace() } }
+        .task(id:trace.request) { if let request = trace.request { await loadTrace(request) } }
+        .onChange(of:store.session?.id) { trace = TaskTraceLoad() }
+        .onChange(of:task.id) { trace = TaskTraceLoad() }
         .onChange(of:selected?.taskId) { _, id in if let id { focusedNode = id } }
         .sheet(item: $selected) { node in
             NodePage(store: store, task: task, node: node, nodes: nodes, root:meta, focused:$focusedNode)
@@ -347,11 +346,7 @@ struct TaskDetailView: View {
     }
 
     @ViewBuilder private var events: some View {
-        Button(tracing ? "正在读取…" : traceError == nil ? "查看 Trace" : "重试 Trace") {
-            traceRequest += 1
-        }.buttonStyle(ActionStyle(primary: false)).disabled(tracing)
-        if let traceError { ErrorBanner(text: traceError) }
-        if let trace { TaskTracePanel(report:trace) }
+        TaskTraceSection(state:$trace)
         Divider()
         if !loading {
             TaskEventList(store:store,task:task,root:meta,nodes:nodes,selected:$selected,
@@ -359,25 +354,18 @@ struct TaskDetailView: View {
         }
     }
 
-    private func loadTrace() async {
+    private func loadTrace(_ request: UUID) async {
         guard let s = store.session else { return }
-        tracing = true; traceError = nil; trace = nil
-        defer { tracing = false }
         do {
             let main = (meta["task_kind"]?.string ?? record?.task_kind) == "main"
             let data = try await store.api.taskTraces(s,task:task,main:main)
             guard !Task.isCancelled, s.id == store.session?.id else { return }
-            trace = try TaskTraceReport(data,taskID:task.taskID,teamID:task.teamID,projectID:task.projectID)
-        } catch where Task.isCancelled || s.id != store.session?.id { return }
-        catch APIError.http(403, _) {
-            traceError = "当前账号无权查看此任务的 Trace。"
-        } catch APIError.http(404, _) {
-            traceError = "未找到此任务的 Trace 或当前账号不可见。"
-        } catch APIError.http(503, let detail) {
-            traceError = detail == "configure observability using the Controller API"
-                ? "Trace 暂不可用（503）· 请管理员在 Controller 配置可观测性。"
-                : "Trace 暂不可用（503）· " + detail
-        } catch { traceError = connectionMessage(error) }
+            let report = try TaskTraceReport(data,taskID:task.taskID,teamID:task.teamID,projectID:task.projectID)
+            trace.finish(.success(report),for:request)
+        } catch {
+            guard !Task.isCancelled, s.id == store.session?.id else { return }
+            trace.finish(.failure(error),for:request)
+        }
     }
 
     private func load() async {

@@ -1169,6 +1169,15 @@ final class AssistantNavigationTests: XCTestCase {
             XCTAssertTrue(events.exists)
         }
         capture("traceRetry")
+        let close = app.buttons["收起 Trace"]
+        XCTAssertTrue(close.wait(for:\.isHittable,toEqual:true,timeout:5))
+        XCTAssertGreaterThanOrEqual(close.frame.height,43.99)
+        XCTAssertFalse(close.frame.intersects(app.buttons["重试 Trace"].frame))
+        close.tap()
+        XCTAssertTrue(failure.waitForNonExistence(timeout:5))
+        XCTAssertTrue(app.buttons["查看 Trace"].exists)
+        XCTAssertTrue(events.exists)
+        capture("traceClosed")
         let node = app.buttons.matching(identifier:"event.node").firstMatch
         for _ in 0..<3 where !node.isHittable { app.swipeUp(velocity:.slow) }
         XCTAssertTrue(node.wait(for:\.isHittable,toEqual:true,timeout:5))

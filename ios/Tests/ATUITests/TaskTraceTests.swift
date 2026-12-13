@@ -4,6 +4,53 @@ import ATCore
 @testable import ATUI
 
 struct TaskTraceTests {
+    @Test func traceRefreshKeepsThePreviousReportOnlyForConnectivityErrors() throws {
+        let data = try JSONDecoder().decode(JSONValue.self,from:Data(#"""
+        {"task_id":"root","traces":[{"trace":{"id":"previous"}}]}
+        """#.utf8))
+        let report = try TaskTraceReport(data,taskID:"root",teamID:nil)
+        var state = TaskTraceLoad()
+        state.begin()
+        let request = try #require(state.request)
+        state.begin()
+        #expect(state.request == request)
+        state.finish(.success(report),for:request)
+        #expect(state.request == nil && state.error == nil)
+        for code in [URLError.Code.notConnectedToInternet,.networkConnectionLost,.timedOut] {
+            state.begin()
+            #expect(state.report?.entries.first?.id == "previous")
+            state.finish(.failure(URLError(code)),for:try #require(state.request))
+            #expect(state.error?.contains("上次") == true)
+            #expect(state.report?.entries.first?.id == "previous")
+        }
+        state.begin()
+        let next = try TaskTraceReport(.object(["task_id":.string("root"),"traces":.array([])]),taskID:"root",teamID:nil)
+        state.finish(.success(next),for:try #require(state.request))
+        #expect(state.report?.entries.isEmpty == true && state.error == nil)
+    }
+
+    @Test func closingTraceRejectsLateResponsesAndAccessErrorsClearSensitiveData() throws {
+        let report = try TaskTraceReport(.object(["task_id":.string("root"),"traces":.array([])]),taskID:"root",teamID:nil)
+        var state = TaskTraceLoad()
+        state.begin()
+        let old = try #require(state.request)
+        state = TaskTraceLoad()
+        state.begin()
+        let current = try #require(state.request)
+        state.finish(.success(report),for:old)
+        #expect(state.report == nil && state.request == current)
+        state.finish(.failure(URLError(.timedOut)),for:current)
+        #expect(state.error?.contains("上次") == false)
+        for error in [APIError.http(401,""),.http(403,""),.http(404,""),.http(503,"cannot verify trace resource scope"),.invalidResponse] {
+            state.begin()
+            state.finish(.success(report),for:try #require(state.request))
+            state.begin()
+            state.finish(.failure(error),for:try #require(state.request))
+            #expect(state.report == nil && state.error != nil)
+            #expect(state.error?.contains("上次") == false)
+        }
+    }
+
     @Test func groupsOnlySameAgentAndRunAndCountsEachOverlappingStepOnce() throws {
         let data = try JSONDecoder().decode(JSONValue.self,from:Data(#"""
         {"team_id":"dev","task_id":"root","retrieval_complete":true,
