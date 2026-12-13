@@ -188,13 +188,25 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
     data class AnswerKey(val sender: String, val run: String?, val thread: String?, val supplement: String?)
     fun ChatMessage.answerKey() = AnswerKey(sender, runId, threadId, content.obj("org.agentteams.run")?.text("supplement_event_id"))
     val flag = JsonPrimitive(true)
-    val finals = messages.filter { !it.runId.isNullOrBlank() && it.isAnswerText && !it.streaming }.associateBy { it.answerKey() }
-    // A queued message can arrive between completion and the durable reply. Keep the first
-    // preview's position and Compose key, but use the real reply event for all actions.
-    val previews = messages.filter {
-        it.sender in agents && !it.runId.isNullOrBlank() && it.content["org.agentteams.answer_preview"] == flag &&
-            it.streaming && !it.hasFile && it.blocks.all { block -> block.text("type") == "text" }
-    }.groupBy { it.answerKey() }
+    val finals = mutableMapOf<AnswerKey, ChatMessage>()
+    val previews = mutableMapOf<AnswerKey, MutableList<ChatMessage>>()
+    val decisions = mutableMapOf<Pair<String, String?>, String>()
+    val precedingDecision = mutableMapOf<String, String>()
+    for (message in messages) {
+        val agent = message.sender in agents
+        if (agent && (message.content.obj("org.agentteams.approval") != null ||
+                message.blocks.any { it.text("type") == "confirmation" })) {
+            decisions[message.sender to message.threadId] = message.id
+            continue
+        }
+        if (message.runId.isNullOrBlank()) continue
+        if (agent && message.content["org.agentteams.answer_preview"] == flag &&
+            message.streaming && !message.hasFile && message.blocks.all { it.text("type") == "text" }) {
+            previews.getOrPut(message.answerKey()) { mutableListOf() }.add(message)
+        } else if (message.isAnswerText && !message.streaming) finals[message.answerKey()] = message
+        else continue
+        if (decisions.isNotEmpty()) decisions[message.sender to message.threadId]?.let { precedingDecision[message.id] = it }
+    }
     val answers = mutableMapOf<String, ChatMessage>()
     val hidden = mutableSetOf<String>()
     for ((key, parts) in previews) {
@@ -202,11 +214,12 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
         // Without a durable answer or an explicit segment these can be separate outputs.
         if (final == null && parts.last().content["org.agentteams.answer_segment"] != flag) continue
         val answer = final ?: parts.liveAnswer()
-        val first = parts.first().id
+        // Preserve the live slot across queue drains, but never move a resumed answer above its question.
+        val first = parts.firstOrNull { precedingDecision[it.id] == precedingDecision[answer.id] }?.id
         val sources = parts.flatMap { it.sourceIds + it.id + it.revisionId }
-        answers[first] = answer.copy(previewId = first, sourceIds = answer.sourceIds + sources)
-        parts.drop(1).forEach { hidden += it.id }
-        if (final != null) hidden += final.id
+        answers[first ?: answer.id] = answer.copy(previewId = first, sourceIds = answer.sourceIds + sources)
+        for (part in parts) if (part.id != first) hidden += part.id
+        if (final != null && first != null) hidden += final.id
     }
     val folded = mutableMapOf<String, MutableSet<String>>()
     val display = mutableListOf<ChatMessage>()
@@ -304,7 +317,7 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
         val matched = targets != null && (item.id in targets || item.revisionId in targets || item.sourceIds.any { it in targets })
         if (matched || item.sender to item.runId in ended) display[index] = item.copy(ended = true)
     }
-    return foldApprovalActivity(groupAttachments(display), agents)
+    return foldDecisionActivity(groupAttachments(display), agents)
 }
 
 private fun groupAttachments(messages: List<ChatMessage>): List<ChatMessage> {

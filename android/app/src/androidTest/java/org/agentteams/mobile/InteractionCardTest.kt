@@ -620,6 +620,32 @@ class InteractionCardTest {
         compose.onNodeWithText("工具调用 · tool6").assertIsDisplayed()
     }
 
+    @Test fun settledQuestionShowsTheQuestionAndRevealsTheReceiptOnSearch() {
+        val question = QuestionRequest("q", "room", "event", "@bot:s",
+            listOf(HumanQuestion("format", "交付格式", emptyList(), false)), null)
+        val (body, extra) = question.response(emptyMap(), mapOf("format" to "PDF"), "@me:s")!!
+        val response = ChatMessage("response", "@me:s", 1, body, extra)
+        val receipt = ChatMessage("end", question.sender, 2, "Question answered", json.parseToJsonElement(
+            """{"org.agentteams.run":{"version":"1","blocks":[{"type":"confirmation","confirmation_id":"q","status":"answered"}]}}"""
+        ).jsonObject)
+        var focus by mutableStateOf<String?>(null)
+        compose.setContent {
+            AppTheme { RoomQuestion(question, "@me:s", listOf(response, receipt), false, false, true,
+                listOf(receipt), focus) { _, _, _ -> error("already answered") } }
+        }
+        compose.onNodeWithText("交付格式").assertIsDisplayed()
+        compose.onNodeWithText("已答复").assertHeightIsEqualTo(48.dp)
+        compose.onNodeWithText("PDF").assertDoesNotExist()
+        val ack = compose.onNodeWithText("Question answered", substring = true)
+        ack.assertDoesNotExist()
+        compose.runOnIdle { focus = receipt.id }
+        ack.assertIsDisplayed()
+        compose.onNodeWithText("PDF").assertIsDisplayed()
+        compose.onNodeWithText("提交答复").assertDoesNotExist()
+        compose.onNodeWithText("已答复").performClick()
+        ack.assertDoesNotExist()
+    }
+
     @Test fun conflictingDeviceSubmissionsNeverIdentifyAnUnconfirmedWinner() {
         val ask = QuestionRequest("q", "room", "event", "@bot:s", listOf(
             HumanQuestion("scope", "开放范围", emptyList(), false)

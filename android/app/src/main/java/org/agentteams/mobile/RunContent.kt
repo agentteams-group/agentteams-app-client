@@ -40,7 +40,7 @@ import org.agentteams.mobile.core.*
     return (pending.firstOrNull { it.label != "等待回执" } ?: pending.firstOrNull())?.label
 }
 
-@Composable internal fun RunContent(message: ChatMessage, state: AppState, model: AppViewModel, link: TaskLink?, linked: Boolean, runLabel: String?, focusedCall: String?, review: (String) -> Unit, onMessage: () -> Unit) {
+@Composable internal fun RunContent(message: ChatMessage, state: AppState, model: AppViewModel, link: TaskLink?, linked: Boolean, runLabel: String?, focusedCall: String?, review: (String) -> Unit, focusedActivity: String? = null, onMessage: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val room = state.selectedRoom?.id
         val chatRoom = state.matrix.rooms[room]
@@ -84,7 +84,7 @@ import org.agentteams.mobile.core.*
                     if (chat != null && question != null && state.assistants.any { it.matrixUserID == message.sender }) {
                         key(question.id) {
                             RoomQuestion(question, user, chat.messages, state.sending, question.id in state.submitted,
-                                state.writable(chat.id)) { selected, custom, txn ->
+                                state.writable(chat.id), message.decisionActivity, focusedActivity) { selected, custom, txn ->
                                 model.answer(question, selected, custom, txn)
                             }
                         }
@@ -114,6 +114,7 @@ import org.agentteams.mobile.core.*
 
 @Composable internal fun RoomQuestion(question: QuestionRequest, user: String, messages: List<ChatMessage>,
                                      sending: Boolean, submitted: Boolean, writable: Boolean,
+                                     activity: List<ChatMessage> = emptyList(), focusedActivity: String? = null,
                                      send: suspend (Map<String, Set<String>>, Map<String, String>, String) -> Boolean) {
     val answers = question.submissions(user, messages).take(2).toList()
     val receipt = question.receipt(messages)
@@ -125,7 +126,8 @@ import org.agentteams.mobile.core.*
         receipt == "answered" -> "已提交不同答复，回执未指明采用哪一份"
         else -> "已提交不同答复"
     }
-    QuestionCard(question, user, sending, status, text, send)
+    QuestionCard(question, user, sending, status, text, activity, focusedActivity,
+        showQuestion = activity.isNotEmpty() && answers.size < 2, send = send)
 }
 
 @Composable internal fun ReviewCard(data: JsonObject, event: String, revision: String, editable: Boolean, review: (String) -> Unit) {

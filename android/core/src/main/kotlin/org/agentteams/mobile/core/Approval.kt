@@ -87,34 +87,45 @@ data class Approval(
 }
 
 // Keep the original events in ChatRoom.messages for receipt checks, search and redactions.
-internal fun foldApprovalActivity(messages: List<ChatMessage>, agents: Set<String>): List<ChatMessage> {
-    if (agents.isEmpty() || messages.none { "org.agentteams.approval" in it.content }) return messages
+internal fun foldDecisionActivity(messages: List<ChatMessage>, agents: Set<String>): List<ChatMessage> {
+    if (agents.isEmpty() || messages.none { "org.agentteams.approval" in it.content ||
+            it.blocks.singleOrNull()?.text("type") == "confirmation" }) return messages
+    val questions = mutableMapOf<Pair<String, String>, Pair<Int, QuestionRequest>>()
     val cards = mutableMapOf<Triple<String, String, String>, Pair<Int, Approval>>()
     val rows = mutableListOf<ChatMessage>()
     for (item in messages) {
         val approval = item.content.obj("org.agentteams.approval")
         val answer = item.content.obj("com.agentteams.answer")
-        if (approval != null && item.sender in agents && approval.text("status") == "pending") {
+        val question = item.blocks.singleOrNull()?.takeIf {
+            item.sender in agents && it.text("type") == "confirmation" && it.text("tool_name") == "ask_human" &&
+                item.content.obj("org.agentteams.run")?.text("version") == "1"
+        }
+        var target: Int? = null
+        if (question != null && approval == null && answer == null) {
+            val id = question.text("confirmation_id")
+            if (id != null && question.text("status") == "pending") {
+                QuestionRequest.parse(item, "").singleOrNull()?.let { questions[item.sender to id] = rows.size to it }
+            } else if (id != null) {
+                val entry = questions[item.sender to id]
+                val status = entry?.second?.receiptStatus(item)
+                if (status != null && item.body == "Question $status") target = entry.first
+            }
+        } else if (approval != null && item.sender in agents && approval.text("status") == "pending") {
             val card = Approval.parse(item, "")
             if (card != null && card.structuredReply) {
                 cards[Triple(item.sender, card.contextId, card.requestId)] = rows.size to card
             }
-        } else if ((approval != null || answer != null) && item.blocks.isEmpty() && item.relatedFiles.isEmpty() &&
-            "url" !in item.content && "org.agentteams.task_artifact" !in item.content && !item.hasFile && item.fileRefs.isEmpty()) {
+        } else if ((approval != null || answer != null) && item.blocks.isEmpty()) {
             val key = if (approval != null) Triple(item.sender, approval.text("context_id"), approval.text("request_id"))
                 else Triple(answer?.text("agent_id"), answer?.text("context_id"), answer?.text("confirmation_id"))
-            val entry = cards[key]
-            if (entry != null) {
-                val (index, card) = entry
-                val root = rows[index]
-                if (root.threadId == item.threadId && card.isProtocolActivity(item)) {
-                    rows[index] = root.copy(sourceIds = root.sourceIds + item.sourceIds + item.id + item.revisionId,
-                        approvalActivity = root.approvalActivity + item)
-                    continue
-                }
-            }
+            target = cards[key]?.takeIf { it.second.isProtocolActivity(item) }?.first
         }
-        rows += item
+        if (target != null && rows[target].threadId == item.threadId && item.relatedFiles.isEmpty() &&
+            "url" !in item.content && "org.agentteams.task_artifact" !in item.content && !item.hasFile && item.fileRefs.isEmpty()) {
+            val root = rows[target]
+            rows[target] = root.copy(sourceIds = root.sourceIds + item.sourceIds + item.id + item.revisionId,
+                decisionActivity = root.decisionActivity + item)
+        } else rows += item
     }
     return rows
 }

@@ -680,3 +680,11 @@
 - 实际扫描当前 19 个已加入房间，103 页，17885 个事件。复读团队助手私聊和 #1853 任务房间中的 4 组真实记录，通过 Android 核心逐事件回放。12 条事件形成 4 张已允许卡，关联的 12 个事件 ID 均能定位。见本地 tests/approval-fold 下的 scan.log、shape.log、CardReplay.java 与 replay.log。F31 未找到真实 review.report，F50 两个团队群均无可用的结构化审批样本，私聊和任务历史不算团队群三端实时验收。F23 仍待 Harness 的图片补充回执修复。未更改服务、共享审批策略或其他客户端。
 - 真实团队助手对话中，工具后紧接同一 Agent 的已处理审批和对同一消息的回复，工具和审批各占一行，保留最终回复旁的原消息入口。正文首行间距离按 1080 × 2400、420dpi、系统字体 1.0 的截图估算，从约 350dp 降至 155dp，仅代表本例。实测收起、展开、定位原消息、搜索 Codex approval 后自动展开查看答复和回执，见本地 chat.html。
 - inlineChat 构建、167 项核心测试、69 项设备测试通过。lint 0 错误、9 警告。两个模拟器安装包 SHA-256 前缀 07a77aea41f8。历史事件回放未提交新决定。本次未重测真机性能和读屏。
+
+## F10、F15、F16、F26–F28 人工答复前后的流式顺序及回执
+
+- 12 月 13 日 11:33–11:43。重新 fetch 应用仓库 origin/main 为 01d3ab8，Dashboard HEAD 1e6a960，Codex Harness HEAD 76da995。Dashboard src/lib/chat-ir/assemble.ts 314–320、705–745、837–845 行区分临时文字、正文片段与实际答复时序。Codex tool_progress.py 148–152、264–271 行发送预览和分段标记，bridge.py 的 question_receipt 发送单个 ask_human 终态块。保留 Matrix 原事件和服务端状态判断。
+- 先用已留存的两轮真实隔离环境 Manager 问答各 14 条 Matrix 事件做设备回放。测试数据来自此前 07:01、07:02 的 Android 与 Codex 交互，未在 main-dev 注入消息。中间版本在回放中将确认 PDF 的最终答复放到了选择之前，原因是预览总占用同一次执行最早的临时文字位置。现取同一发送者、话题中最近一次提问或审批之后的首段，没有该片段时保留最终答复本身的位置。普通排队仍按首段原位更新。先失败的用例见 tests/ask-order/askOrderRed.log 和 questionFoldRed.log。
+- 仅在原问题已加载、源 Agent 和话题相符、单独的标准提问回执不带额外附件时收进原卡。相邻的本人标准答复保留在右边，省去自动生成的提及和答复前缀，附言及非标准消息保留原样。原问题可展开查看时间和回执，按回执 ID 定位会自动展开。设备回放验证两组问答的实际顺序、手动展开、原文定位和回执定位。回放驱动仅用于测试，已移出源码，见本机 tests/ask-order 和 chat.html。再次连接 main-dev 搜索展开历史审批，并回放同部署现有 4 组 12 条审批事件，全部匹配。
+- askFinal 构建、169 项核心测试、70 项设备测试通过，lint 0 错误、9 警告。两台 Android 15 API 35 模拟器和 Debug 包 SHA-256 前缀 50643a59fe52 与回放时一致。在 5556 上定位团队助手 #1853 对话，滑动从 (537,648) 到 (537,1650) 再返回，单程 500ms，间隔 450ms，一组往返三次。每次重置 gfxinfo，首组预热后取三组。5554 同时跑设备测试时 P95 为 69/89/97ms。5554 测试结束后单独重测为 36/38/29ms，卡顿帧 34/319、31/293、21/331。两台均使用 SwiftShader，仍有掉帧，不能推定真机 Release 性能。
+- F23、F31、F50 继续待验。main-dev Worker 仍为 local-20261213011012。dev-team 四个 Worker 当前 runtime.yaml 均为 allow，github-dev-team 未单独覆盖，runtime_control.py 的 mcp_approval 继承成员默认值，mcp_approvals.py 的 automatic_response 自动应答，不能仅凭生成的 config.toml 中 prompt 判断会出现新卡。未修改共享策略。问答回放不算同部署团队群三端答复。图片补充回执问题和真实 review.report 缺失仍未消除。

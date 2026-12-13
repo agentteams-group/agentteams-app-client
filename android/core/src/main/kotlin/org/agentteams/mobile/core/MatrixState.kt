@@ -71,7 +71,7 @@ data class ChatMessage(val id: String, val sender: String, val timestamp: Long, 
     val editedAt: Long? = null,
     val executionNotice: JsonObject? = content.obj("com.agentteams.execution"),
     val previewId: String? = null,
-    val approvalActivity: List<ChatMessage> = emptyList(),
+    val decisionActivity: List<ChatMessage> = emptyList(),
 ) {
     val fileRefs by lazy { content.fileReferences(body) }
     val displayBody get() = body.withoutReferenceSuffix(fileRefs)

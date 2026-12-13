@@ -319,6 +319,46 @@ class RunTest {
         }
     }.copy(body = text)
 
+    @Test fun resumedAnswerStaysAfterTheQuestionAndTheHumanDecision() {
+        val before = preview("pre", "先确认", segment = false)
+        val ask = message("q") {
+            putJsonObject("org.agentteams.run") {
+                put("version", "1")
+                putJsonArray("blocks") { addJsonObject {
+                    put("type", "confirmation"); put("confirmation_id", "q"); put("status", "pending")
+                    put("question", "交付格式")
+                } }
+            }
+        }
+        val approval = message("approve") {
+            putJsonObject("org.agentteams.approval") { put("status", "pending") }
+        }
+        val user = message("PDF", "@me:s") {}
+        val after = preview("post", "你选择了 PDF").copy(revisionId = "edit")
+        val final = message("result") { put("org.agentteams.run_id", before.runId) }
+        val agents = setOf(before.sender)
+        for (card in listOf(ask, approval)) {
+            val waiting = listOf(before, card, user)
+            val live = visibleTimeline(waiting + after, agents)
+            assertEquals(listOf(card.id, "PDF", "post"), live.map { it.id })
+            assertEquals("post", live.last().previewId)
+            val complete = visibleTimeline(waiting + after + final, agents)
+            assertEquals(listOf(card.id, "PDF", "result"), complete.map { it.id })
+            assertEquals("post", complete.last().previewId)
+            assertTrue(listOf("post", "pre", "edit", "result").all(complete.last()::containsEvent))
+            val onlyFinal = visibleTimeline(waiting + final, agents)
+            assertEquals(listOf(card.id, "PDF", "result"), onlyFinal.map { it.id })
+            assertNull(onlyFinal.last().previewId)
+            assertTrue(onlyFinal.last().containsEvent("pre"))
+        }
+        val peer = ask.copy(sender = "@peer:s")
+        val otherThread = ask.copy(relation = buildJsonObject { put("rel_type", "m.thread"); put("event_id", "other") })
+        for (card in listOf(peer, otherThread)) {
+            val rows = visibleTimeline(listOf(before, card, after, final), agents + peer.sender)
+            assertEquals(listOf(final.id, card.id), rows.map { it.id })
+        }
+    }
+
     @Test fun durableAnswerKeepsPreviewPositionWhenQueueDrainsBeforeReply() {
         val live = preview("first", "首段").copy(revisionId = "edit")
         val queued = message("queued", "@me:s") {}.copy(timestamp = 2)

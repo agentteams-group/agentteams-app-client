@@ -146,6 +146,40 @@ class HITLTest {
         assertFalse(approval.sentBy("@me:elsewhere", listOf(answer)))
     }
 
+    @Test fun questionReceiptIsLinkedWithoutHidingTheHumanReplyOrOtherMessages() {
+        val ask = message("""{"org.agentteams.run":{"version":"1","blocks":[{"type":"confirmation",
+            "tool_name":"ask_human","confirmation_id":"q","status":"pending","question":"交付格式"}]}}""")
+        val agents = setOf(ask.sender)
+        val request = QuestionRequest.parse(ask, "room").single()
+        val (body, content) = request.response(emptyMap(), mapOf("0" to "PDF"), "@me:s")!!
+        val response = ChatMessage("answer", "@me:s", 2, "@worker $body", content)
+        assertEquals("PDF", response.questionAnswerTo(ask, agents))
+        assertNull(response.questionAnswerTo(ask, emptySet()))
+        assertNull(response.copy(sender = "@other:s").questionAnswerTo(ask, agents))
+        assertNull(response.copy(body = "附言 $body").questionAnswerTo(ask, agents))
+        assertNull(response.questionAnswerTo(null, agents))
+        for (status in listOf("answered", "expired", "cancelled")) {
+            val receipt = ChatMessage("receipt", ask.sender, 3, "Question $status", json.parseToJsonElement(
+                """{"org.agentteams.run":{"version":"1","blocks":[{"type":"confirmation",
+                "tool_name":"ask_human","confirmation_id":"q","status":"$status"}]}}""").jsonObject)
+            val original = listOf(ask, response, receipt)
+            val visible = visibleTimeline(original, agents)
+            assertEquals(listOf(ask.id, response.id), visible.map { it.id })
+            assertEquals(response, visible.last())
+            assertEquals(listOf(receipt), visible.first().decisionActivity)
+            assertTrue(visible.first().containsEvent(receipt.id))
+            assertEquals(status, request.receipt(original))
+            assertEquals(original, visibleTimeline(original, emptySet()))
+            assertEquals(original.drop(1), visibleTimeline(original.drop(1), agents))
+            for (other in listOf(receipt.copy(sender = "@another:s"), receipt.copy(body = "保留附言"),
+                receipt.copy(relation = buildJsonObject { put("rel_type", "m.thread"); put("event_id", "topic") }),
+                receipt.copy(content = JsonObject(receipt.content + ("url" to JsonPrimitive("mxc://s/image")))),
+                receipt.copy(content = json.parseToJsonElement(receipt.content.toString().replace("\"q\"", "\"other\"")).jsonObject))) {
+                assertEquals(listOf(ask, other), visibleTimeline(listOf(ask, other), agents))
+            }
+        }
+    }
+
     @Test fun codexAnswerPreservesTheFullOptionLabelAndDoesNotTreatItsTextAsADefault() {
         val input = message("""{"org.agentteams.run":{"version":"1","blocks":[{"type":"confirmation",
             "tool_name":"ask_human","confirmation_id":"codex-input-1","status":"pending","requested_of":"@me:s",

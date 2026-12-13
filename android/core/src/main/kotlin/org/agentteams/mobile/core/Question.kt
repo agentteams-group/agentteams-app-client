@@ -87,3 +87,15 @@ data class QuestionRequest(val requestId: String, val roomId: String, val eventI
         }
     }
 }
+
+/** Shorten only a generated answer immediately following its original question. */
+fun ChatMessage.questionAnswerTo(previous: ChatMessage?, agents: Set<String>): String? {
+    val answer = content.obj("com.agentteams.answer") ?: return null
+    if (answer.text("kind") != "ask_user" || answer.text("actor") != sender || previous == null ||
+        previous.sender !in agents || previous.id != replyId || previous.threadId != threadId) return null
+    val text = answer.text("answer") ?: return null
+    if (!text.startsWith("【干预答复】\n") || (body != text && body != "${previous.sender.substringBefore(':')} $text")) return null
+    val question = QuestionRequest.parse(previous, "").singleOrNull() ?: return null
+    if (!question.allows(sender) || !question.sentBy(sender, listOf(this))) return null
+    return text.substringAfter('\n').takeIf { it.isNotBlank() }
+}
