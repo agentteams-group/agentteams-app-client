@@ -399,6 +399,7 @@ struct ProcessView: View {
     var actions: AnyView?
     @State private var expanded = false
     @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.inspectingProcess) private var inspectingProcess
 
@@ -468,6 +469,7 @@ struct ProcessView: View {
                     let match = searchSummary == row.id
                     ToolView(step:row.step,narration:row.narration,
                              ended:process.status.map { $0 != "running" && $0 != "stopping" } ?? false,
+                             largeTargets:voiceOver || searchSummary != nil,
                              match:match,first:row.id == rows.first?.id,last:row.id == rows.last?.id)
                         .overlay {
                             if match {
@@ -497,7 +499,7 @@ private struct ToolView: View {
     let step: RunProcess.Step
     let narration: RunProcess.Step?
     private var data: [String: JSONValue] { step.data }
-    let ended, match, first, last: Bool
+    let ended, largeTargets, match, first, last: Bool
     private var name: String { data["tool_name"]?.string ?? "工具" }
     private var action: (String, String) { toolAction(data) }
 
@@ -513,7 +515,9 @@ private struct ToolView: View {
 
     var body: some View {
         let status = state
-        let title = step.lineTitle
+        let showingSummary = step.thinking && expanded
+        let title = showingSummary ? step.summaryText ?? step.lineTitle : step.lineTitle
+        let rowHeight: CGFloat = size.isAccessibilitySize ? 44 : narration == nil ? (largeTargets ? 44 : 26) : 22
         let operation = step.thinking ? "思考摘要" : action.0
         let elapsed = step.elapsedLabel
         VStack(alignment:.leading,spacing:0) {
@@ -544,31 +548,25 @@ private struct ToolView: View {
                             }
                             HStack(spacing:4) {
                                 if !step.thinking { Image(systemName:action.1).font(.meta).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
-                                Text(verbatim:title).lineLimit(size.isAccessibilitySize ? 4 : 1)
+                                Text(verbatim:title).lineLimit(showingSummary ? nil : size.isAccessibilitySize ? 4 : 1)
+                                    .fixedSize(horizontal:false,vertical:showingSummary)
                                     .foregroundStyle(step.thinking ? Color.muted : Color.ink)
                             }.frame(maxWidth:.infinity,alignment:.leading)
                         }
                         Image(systemName:expanded ? "chevron.down" : "chevron.right").font(.meta)
                             .dynamicTypeSize(...DynamicTypeSize.xxxLarge).foregroundStyle(Color.muted)
-                    }.frame(minHeight:size.isAccessibilitySize ? 44 : narration == nil ? 26 : 22)
+                    }.frame(minHeight:rowHeight)
                         .background { connector(start:first && narration == nil,end:last) }
                 }.font(.copy).padding(.trailing,6)
                     .multilineTextAlignment(.leading).contentShape(Rectangle())
             }.buttonStyle(.plain)
-                .accessibilityIdentifier(step.thinking ? "chat.summary" : match ? "chat.tool.match" : "chat.tool")
+                .accessibilityIdentifier(step.thinking ? "chat.thinking." + step.id : match ? "chat.tool.match" : "chat.tool")
                 .accessibilityLabel([narration?.lineTitle,operation,title == operation ? nil : title,status.title,step.exitLabel,elapsed]
                     .compactMap { $0 }.joined(separator:"，"))
                 .accessibilityValue(expanded ? "已展开" : "已折叠")
-            if expanded {
-                Group {
-                    if step.thinking {
-                        ToolValue(text:step.summaryText ?? "",code:false,reveal:match)
-                            .accessibilityIdentifier("chat.thinking." + step.id)
-                            .foregroundStyle(Color.muted)
-                    } else {
-                        details.padding(8).background(Color.canvas,in:RoundedRectangle(cornerRadius:8))
-                    }
-                }.padding(.leading,23).padding(.bottom,5)
+            if expanded && !step.thinking {
+                details.padding(8).background(Color.canvas,in:RoundedRectangle(cornerRadius:8))
+                    .padding(.leading,23).padding(.bottom,5)
                     .background(alignment:.leading) {
                         if !last { Color.line.frame(width:1).offset(x:8.5) }
                     }
@@ -679,13 +677,11 @@ struct ToolValue: View {
     let text: String
     var code = true
     var preview = false
-    var reveal = false
     @State private var all = false
     var body: some View {
         let long = text.prefix(601).count > 600 || text.prefix(600).filter { $0.isNewline }.count >= 8
         Text(long && !all ? String(text.prefix(600)) : text)
             .lineLimit(long && !all ? 8 : nil).font(code ? .meta.monospaced() : .meta).textSelection(.enabled)
-            .onChange(of:reveal,initial:true) { _, visible in if visible && long { all = true } }
         if long {
             Button { all.toggle() } label: {
                 Text(all ? "收起" : preview ? "展开预览" : "展开全文")

@@ -547,7 +547,7 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(step.wait(for:\.isHittable,toEqual:true,timeout:5))
         XCTAssertEqual(step.frame.height,44,accuracy:1)
         XCTAssertEqual(step.frame.minY,summary.frame.maxY,accuracy:1)
-        XCTAssertFalse(app.buttons["chat.summary"].exists)
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH 'chat.thinking.'")).firstMatch.exists)
         XCTAssertFalse(app.buttons["复制参数"].exists)
         capture("turnOpen")
         let y = step.frame.minY
@@ -836,12 +836,26 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(field.waitForNonExistence(timeout:4))
         let latest = app.buttons["↓ 回到最新"]
         XCTAssertTrue(latest.waitForExistence(timeout:20))
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS '1853'")).firstMatch.waitForExistence(timeout:5))
         if let summary {
-            let match = app.staticTexts.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS '1853'","chat.thinking.event:" + summary + ":")).firstMatch
-            XCTAssertTrue(match.wait(for:\.isHittable,toEqual:true,timeout:6))
-        } else if let expected {
-            XCTAssertTrue(app.staticTexts["chat.time." + expected].wait(for:\.isHittable,toEqual:true,timeout:6))
+            let header = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS '1853'","chat.thinking.event:" + summary + ":")).firstMatch
+            XCTAssertTrue(header.wait(for:\.isHittable,toEqual:true,timeout:6))
+            XCTAssertEqual(header.value as? String,"已展开")
+            XCTAssertFalse(app.staticTexts.matching(NSPredicate(format:"identifier BEGINSWITH 'chat.thinking.'")).firstMatch.exists)
+            XCTAssertGreaterThanOrEqual(header.frame.height,43.99)
+            XCTAssertFalse(app.buttons["复制参数"].exists)
+            let before = header.frame
+            header.tap()
+            XCTAssertEqual(header.value as? String,"已折叠")
+            XCTAssertEqual(header.frame.minY,before.minY,accuracy:2)
+            capture("searchSummaryClosed")
+            header.tap()
+            XCTAssertEqual(header.value as? String,"已展开")
+            XCTAssertEqual(header.frame.minY,before.minY,accuracy:2)
+        } else {
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS '1853'")).firstMatch.waitForExistence(timeout:5))
+            if let expected {
+                XCTAssertTrue(app.staticTexts["chat.time." + expected].wait(for:\.isHittable,toEqual:true,timeout:6))
+            }
         }
         capture("searchJump")
         if let tool = env["AT_IOS_FAILED_TOOL"], summary != nil {
