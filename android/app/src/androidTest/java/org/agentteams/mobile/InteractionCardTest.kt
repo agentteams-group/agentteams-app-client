@@ -29,6 +29,44 @@ class InteractionCardTest {
         return AppViewModel(SessionVault(context))
     }
 
+    @Test fun chatWarningAllowsOnlyAgentAndMatchingTaskToOfferDownload() {
+        val model = offlineModel()
+        val bot = Assistant("bot", matrixUserID = "@bot:s")
+        val task = BoardTask("team//exec", "exec", "", "team", "文档", "", "completed", "tester", "r", null, sourceRoomId = "r")
+        val state = AppState(selectedRoom = RoomDestination("r", "会话"), workers = listOf(bot), tasks = listOf(task))
+        val notice = ChatMessage("id", bot.matrixUserID, 1, "文件", buildJsonObject {
+            putJsonObject("org.agentteams.task_artifact") {
+                put("team", "team"); put("taskId", "exec"); put("name", "token.md")
+                put("artifactId", "a".repeat(64)); put("version", "b".repeat(64)); put("sensitive", true)
+            }
+        })
+        var sender by mutableStateOf("@user:s")
+        compose.setContent { ChatAttachment(notice.copy(sender = sender), state, model) }
+        compose.onNodeWithText("确认下载").assertDoesNotExist()
+        compose.runOnIdle { sender = bot.matrixUserID }
+        compose.onNodeWithText("确认下载").assertIsEnabled()
+        compose.onNodeWithText("可能含有敏感信息，请确认后下载。").assertExists()
+        compose.onNodeWithText("下载原文件").assertDoesNotExist()
+    }
+
+    @Test fun sensitivePreviewRequiresConfirmationForEachRequestEvenWithSameName() {
+        var loads = 0
+        fun request() = PreviewRequest("token.txt", needsConfirmation = { true }) {
+            loads++
+            FilePayload("four words".encodeToByteArray(), "text/plain")
+        }
+        var selected by mutableStateOf<PreviewRequest?>(request())
+        compose.setContent { selected?.let { FilePreviewDialog(it) { selected = null } } }
+        compose.onNodeWithText("取消").performClick()
+        compose.runOnIdle { assertNull(selected); assertEquals(0, loads); selected = request() }
+        compose.onNodeWithText("确认查看").performClick()
+        compose.onNodeWithText("four words").assertExists()
+        compose.runOnIdle { assertEquals(1, loads); selected = request() }
+        compose.onNodeWithText("确认查看").assertExists()
+        compose.onNodeWithText("four words").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(1, loads) }
+    }
+
     @Test fun timelineGroupsByLocalOriginDayAndOnlyConfirmsAnAcceptedSingleTarget() {
         val model = offlineModel()
         val user = AccountSession("matrix", "controller", "", "@me:s")

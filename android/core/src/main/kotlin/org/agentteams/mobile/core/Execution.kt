@@ -160,7 +160,7 @@ private val placeholderBody = Regex("处理中[.。…]*")
 
 private val ChatMessage.processMarker: Boolean
     get() = content["org.agentteams.progress_only"] == JsonPrimitive(true) && content.text("msgtype") == "m.notice" &&
-        blocks.isEmpty() && attachment == null && (placeholderBody.matches(body.trim()) ||
+        blocks.isEmpty() && !hasFile && (placeholderBody.matches(body.trim()) ||
             (editedAt != null && runId?.startsWith("qwenpaw:") == true && body == "已完成"))
 
 private val ChatMessage.isAnswerText: Boolean
@@ -225,7 +225,7 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
             }
         }
         val previous = steps.lastOrNull()
-        val progress = message.runId != null && message.attachment == null && message.blocks.isNotEmpty() &&
+        val progress = message.runId != null && !message.hasFile && message.blocks.isNotEmpty() &&
             message.blocks.all { it.text("type") == "tool_call" || it.text("type") == "thinking" }
         if (!progress) {
             flush()
@@ -278,14 +278,14 @@ private fun groupAttachments(messages: List<ChatMessage>): List<ChatMessage> {
     val byTarget = mutableMapOf<String, MutableList<ChatMessage>>()
     for (file in messages) {
         val target = file.attachmentTarget ?: continue
-        if (file.attachment == null) continue
+        if (!file.hasFile) continue
         byTarget.getOrPut(target) { mutableListOf() }.add(file)
     }
     if (byTarget.isEmpty()) return messages
     val order = messages.withIndex().associate { it.value.id to it.index }
     val grouped = mutableSetOf<String>()
     val rows = messages.map { report ->
-        if (report.attachment != null || (report.body.isBlank() && report.blocks.isEmpty())) return@map report
+        if (report.hasFile || (report.body.isBlank() && report.blocks.isEmpty())) return@map report
         if (report.id !in byTarget && report.revisionId !in byTarget && report.sourceIds.none { it in byTarget }) return@map report
         val files = (report.sourceIds + report.id + report.revisionId).flatMap { byTarget[it].orEmpty() }
             .filter { it.sender == report.sender }
@@ -293,7 +293,8 @@ private fun groupAttachments(messages: List<ChatMessage>): List<ChatMessage> {
         val ids = files.flatMap { it.sourceIds + it.id + it.revisionId }
         grouped.addAll(ids)
         report.copy(sourceIds = report.sourceIds + ids, relatedFiles = files.sortedBy { order[it.id] }
-            .distinctBy { it.attachment to (it.content.text("filename") ?: it.body) })
+            .distinctBy { it.attachment?.let { url -> url to (it.content.text("filename") ?: it.body) }
+                ?: it.content.obj("org.agentteams.task_artifact") })
     }
     return rows.filterNot { it.id in grouped }
 }

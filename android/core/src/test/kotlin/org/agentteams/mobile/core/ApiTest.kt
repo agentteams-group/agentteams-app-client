@@ -504,6 +504,48 @@ class ApiTest {
         assertEquals("blue", request.queryParameter("team"))
     }
 
+    @Test fun legacyTextUsesServerSensitivityBeforeFullDownloadAndRespectsConflicts() = runBlocking {
+        val task = BoardTask("blue//qa", "qa", "", "blue", "验证", "", "completed", "qa", null, null)
+        val file = TaskFile("result.md", version = "v1")
+        assertTrue(api.taskFileSensitive(session(), task, file.copy(sensitive = true)))
+        assertFalse(api.taskFileSensitive(session(), task, file.copy(name = "image.png")))
+        assertEquals(0, server.requestCount)
+        enqueue("""{"name":"result.md","version":"v1","text":"example","sensitive":true}""")
+        assertTrue(api.taskFileSensitive(session(), task, file))
+        val url = server.takeRequest().requestUrl!!
+        assertEquals("text", url.queryParameter("view"))
+        assertEquals("blue", url.queryParameter("team"))
+        assertEquals("result.md", url.queryParameter("name"))
+        assertEquals("v1", url.queryParameter("version"))
+        enqueue("""{"text":"sample"}""")
+        assertFalse(api.taskFileSensitive(session(), task, file))
+        enqueue("{}", 409)
+        assertEquals(409, assertFailsWith<ApiException> { api.taskFileSensitive(session(), task, file) }.status)
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test fun confirmedDownloadKeepsScopeAndNeverFallsBackToAnotherVersion() = runBlocking {
+        enqueue("""{"files":[{"name":"dir/token.md","artifactId":"abc","version":"v1","sensitive":true}]}""")
+        val task = BoardTask("blue//qa", "qa", "", "blue", "验证", "", "completed", "qa", null, null)
+        val file = api.taskFiles(session(), task).single()
+        assertTrue(file.sensitive)
+        server.takeRequest()
+        val output = java.io.ByteArrayOutputStream()
+        enqueue("sample")
+        api.taskFile(session(), task, file, output)
+        assertEquals("sample", output.toString())
+        val url = server.takeRequest().requestUrl!!
+        assertEquals("blue", url.queryParameter("team"))
+        assertEquals("dir/token.md", url.queryParameter("name"))
+        assertEquals("abc", url.queryParameter("artifactId"))
+        assertEquals("v1", url.queryParameter("version"))
+        server.enqueue(MockResponse().setResponseCode(409))
+        output.reset()
+        assertEquals(409, assertFailsWith<ApiException> { api.taskFile(session(), task, file, output) }.status)
+        assertEquals(0, output.size())
+        assertEquals(3, server.requestCount)
+    }
+
     @Test fun projectTraceIncludesRelatedTasksButExecutionUsesMainTrace() = runBlocking {
         val task = BoardTask("blue/p/step", "step", "p", "blue", "验证", "项目", "completed", "a", null, null)
         enqueue("""{"traces":[],"gaps":["no_trace_for_task:step"],"retrieval_complete":true}""")

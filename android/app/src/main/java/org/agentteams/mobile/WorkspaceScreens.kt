@@ -52,15 +52,22 @@ import java.util.UUID
 
 internal data class PreviewFile(val name: String, val payload: FilePayload, val limit: PreviewLimit? = null)
 
-internal class PreviewRequest(val name: String, val load: suspend () -> FilePayload)
+internal class PreviewRequest(val name: String, val needsConfirmation: suspend () -> Boolean = { false },
+    val load: suspend () -> FilePayload)
 
 @Composable internal fun FilePreviewDialog(request: PreviewRequest, close: () -> Unit) {
+    var confirmed by remember(request) { mutableStateOf(false) }
+    var warning by remember(request) { mutableStateOf(false) }
     var ready by remember(request) { mutableStateOf<PreviewFile?>(null) }
     var failed by remember(request) { mutableStateOf<Exception?>(null) }
     var attempt by remember(request) { mutableIntStateOf(0) }
-    LaunchedEffect(request, attempt) {
+    LaunchedEffect(request, attempt, confirmed) {
         failed = null
         try {
+            if (!confirmed && request.needsConfirmation()) {
+                warning = true
+                return@LaunchedEffect
+            }
             ready = PreviewFile(request.name, request.load())
         } catch (limit: PreviewLimit) {
             ready = PreviewFile(request.name, FilePayload(ByteArray(0), limit.mime), limit)
@@ -68,6 +75,14 @@ internal class PreviewRequest(val name: String, val load: suspend () -> FilePayl
             if (failure is CancellationException) throw failure
             failed = failure
         }
+    }
+    if (warning && !confirmed) {
+        AlertDialog(onDismissRequest = close,
+            title = { Text(safeFilename(request.name), style = MaterialTheme.typography.titleMedium) },
+            text = { Text("可能含有敏感信息，请确认后查看。") },
+            confirmButton = { Action("确认查看", primary = true) { confirmed = true } },
+            dismissButton = { Action("取消", click = close) })
+        return
     }
     val busy = remember(request) { mutableStateOf(false) }
     Dialog(onDismissRequest = { if (!busy.value) close() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -95,13 +110,14 @@ internal class PreviewRequest(val name: String, val load: suspend () -> FilePayl
             LinearProgressIndicator(Modifier.fillMaxWidth())
         } else Text(when {
             code == 403 -> "没有权限访问此文件"
+            code == 409 -> "文件版本已变化，请重新打开产物"
             code == 404 -> "文件已移动或删除，请刷新列表"
             code == 401 || error is StorageLoginRequired -> error.localizedMessage.orEmpty()
             code != null -> "加载文件失败（$code）"
             error is java.io.IOException -> "无法加载文件，请检查网络后重试"
             else -> "无法打开文件"
         })
-        if (error != null && code !in listOf(401, 403, 404) && error !is StorageLoginRequired) {
+        if (error != null && code !in listOf(401, 403, 404, 409) && error !is StorageLoginRequired) {
             Action("重试", primary = true) { retry() }
         }
     }
@@ -326,32 +342,6 @@ internal class PreviewRequest(val name: String, val load: suspend () -> FilePayl
             bytes.decodeToString(endIndex = minOf(bytes.size, 128 * 1024)) + if (bytes.size > 128 * 1024) "\n… 可导出查看全文" else ""
         } else null
     }
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(file.payload.mime.substringBefore(';'))) { uri ->
-        if (uri != null) scope.launch {
-            busy = true
-            status = null
-            try {
-                withContext(Dispatchers.IO) {
-                    val output = context.contentResolver.openOutputStream(uri) ?: error("无法打开目标文件")
-                    output.use { stream -> file.limit?.download?.invoke(stream) ?: stream.write(file.payload.bytes) }
-                }
-                status = "文件已导出"
-            } catch (failure: Exception) {
-                // Only the fresh document from ACTION_CREATE_DOCUMENT belongs to this attempt.
-                val removed = withContext(NonCancellable + Dispatchers.IO) {
-                    runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }.getOrDefault(false)
-                }
-                if (failure is CancellationException) throw failure
-                val reason = when ((failure as? ApiException)?.status) {
-                    401 -> "下载凭据已过期，请重新连接"
-                    403 -> "没有权限下载此文件"
-                    404 -> "原文件已移动或删除"
-                    else -> "导出失败，请检查网络和存储空间后重新下载"
-                }
-                status = if (removed) reason else "$reason。保存位置可能有未完成的文件。"
-            } finally { busy = false }
-        }
-    }
     val size = file.limit?.size ?: file.payload.bytes.size.toLong()
     Text(if (size >= 0) "$mime · $size B" else mime, style = MaterialTheme.typography.bodySmall)
     if (file.limit == null && ext in setOf("md", "json", "html", "htm")) Tabs(listOf("预览", "源码"), if (source) 1 else 0) { source = it == 1 }
@@ -389,7 +379,46 @@ internal class PreviewRequest(val name: String, val load: suspend () -> FilePayl
         }
     }
     status?.let { Text(it) }
-    Action(if (busy) "正在处理…" else "下载原文件", !busy) { save.launch(safe) }
+    SaveDocument(safe, mime, "下载原文件", processing) { stream ->
+        file.limit?.download?.invoke(stream) ?: stream.write(file.payload.bytes)
+    }
+}
+
+@Composable internal fun SaveDocument(name: String, mime: String, label: String, processing: MutableState<Boolean>,
+    write: suspend (java.io.OutputStream) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by processing
+    var status by remember { mutableStateOf<String?>(null) }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mime)) { uri ->
+        if (uri != null) scope.launch {
+            busy = true
+            status = null
+            try {
+                withContext(Dispatchers.IO) {
+                    val output = context.contentResolver.openOutputStream(uri) ?: error("无法打开目标文件")
+                    output.use { write(it) }
+                }
+                status = "文件已导出"
+            } catch (failure: Exception) {
+                // Only the fresh document from ACTION_CREATE_DOCUMENT belongs to this attempt.
+                val removed = withContext(NonCancellable + Dispatchers.IO) {
+                    runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }.getOrDefault(false)
+                }
+                if (failure is CancellationException) throw failure
+                val reason = when ((failure as? ApiException)?.status) {
+                    401 -> "下载凭据已过期，请重新连接"
+                    403 -> "没有权限下载此文件"
+                    404 -> "原文件已移动或删除"
+                    409 -> "文件版本已变化，请重新打开产物"
+                    else -> "导出失败，请检查网络和存储空间后重新下载"
+                }
+                status = if (removed) reason else "$reason。保存位置可能有未完成的文件。"
+            } finally { busy = false }
+        }
+    }
+    status?.let { Text(it) }
+    Action(if (busy) "正在处理…" else label, !busy) { save.launch(name) }
 }
 
 internal fun decodeImage(bytes: ByteArray, size: Int): Bitmap {

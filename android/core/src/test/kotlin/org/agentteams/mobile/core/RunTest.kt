@@ -40,6 +40,34 @@ class RunTest {
         assertNull(file.copy(content = buildJsonObject {}).artifactOwner("!dm:s", listOf(task)))
     }
 
+    @Test fun sensitiveNoticesOnlyUsePinnedTaskFilesAndKeepDistinctVersions() {
+        val report = ChatMessage("report", "@leader:s", 1, "完成", buildJsonObject {})
+        val task = BoardTask("team//exec", "exec", "", "team", "验证", "", "completed", "tester", "!run:s", null, executionRoomId = "!run:s")
+        fun notice(id: String, version: String = "b".repeat(64), name: String = "output/token.md", url: Boolean = false) =
+            ChatMessage(id, report.sender, 2, "请确认后查看", buildJsonObject {
+                put("msgtype", if (url) "m.image" else "m.notice")
+                if (url) put("url", "mxc://s/wrong")
+                putJsonObject("m.relates_to") { put("rel_type", "com.agentteams.attachment"); put("event_id", "report") }
+                putJsonObject("org.agentteams.task_artifact") {
+                    put("taskId", "exec"); put("team", "team"); put("kind", "output"); put("name", name)
+                    put("sensitive", true); put("artifactId", "a".repeat(64)); put("version", version)
+                }
+            })
+        val first = notice("a")
+        val next = notice("b", "c".repeat(64), url = true)
+        assertTrue(first.flaggedArtifact!!.sensitive)
+        assertNull(next.attachment)
+        assertEquals(task, first.artifactOwner("!run:s", listOf(task)))
+        assertNull(first.artifactOwner("!run:s", listOf(task.copy(teamId = "other"))))
+        assertNull(first.artifactOwner("!else:s", listOf(task)))
+        assertFalse(notice("bad", "abc", url = true).hasFile)
+        assertFalse(notice("bad", name = "../token.md").hasFile)
+        val shown = visibleTimeline(listOf(report, first, notice("retry"), next, first.copy(id = "other", sender = "@other:s")))
+        assertEquals(listOf("report", "other"), shown.map { it.id })
+        assertEquals(listOf(first, next), shown.first().relatedFiles)
+        assertTrue(shown.first().containsEvent("retry"))
+    }
+
     @Test fun taskFailureInsideMcpReceiptOverridesSuccessAndRetainsReason() {
         val call = ToolStep(buildJsonObject {
             put("tool_name", "teamharness.task")

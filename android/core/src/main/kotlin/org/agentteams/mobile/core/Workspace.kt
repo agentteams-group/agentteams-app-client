@@ -8,6 +8,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.RequestBody
 import okio.BufferedSink
 import java.io.IOException
+import java.io.OutputStream
 import java.security.MessageDigest
 import java.text.Collator
 
@@ -85,7 +86,8 @@ import java.text.Collator
     val isDirectory: Boolean get() = type == "directory"
 }
 @Serializable data class WorkspaceFiles(val entries: List<WorkspaceFile> = emptyList())
-@Serializable data class TaskFile(val name: String, val artifactId: String? = null, val version: String? = null, val size: Long? = null) {
+@Serializable data class TaskFile(val name: String, val artifactId: String? = null, val version: String? = null,
+    val size: Long? = null, val sensitive: Boolean = false) {
     val displayName get() = name.substringAfterLast('/')
     val directory get() = name.substringBeforeLast('/', "")
 }
@@ -99,11 +101,34 @@ data class TaskLink(val id: String, val room: String, val markdown: String) {
         it.taskId == id && it.executionRoomId == room && (it.sourceRoomId == source || source == room)
     }
 }
+private val artifactDigest = Regex("[a-f0-9]{64}")
+private val artifactTask = Regex("[a-zA-Z0-9][a-zA-Z0-9._-]*")
+private val ChatMessage.warning get() = content.obj("org.agentteams.task_artifact")?.takeIf {
+    it["sensitive"] == JsonPrimitive(true)
+}
+
+val ChatMessage.flaggedArtifact: TaskFile? get() {
+    val data = warning ?: return null
+    if (data.text("team").isNullOrBlank() || !artifactTask.matches(data.text("taskId").orEmpty())) return null
+    if ("kind" in data && data.text("kind") != "output") return null
+    val name = data.text("name") ?: return null
+    if ('\\' in name || name.any(Char::isISOControl) || name.split('/').any { it.isBlank() || it == "." || it == ".." }) return null
+    val id = data.text("artifactId")?.takeIf(artifactDigest::matches) ?: return null
+    val version = data.text("version")?.takeIf(artifactDigest::matches) ?: return null
+    if ("sha256" in data && data.text("sha256") != version) return null
+    return TaskFile(name, id, version, (data["size"] as? JsonPrimitive)?.longOrNull, sensitive = true)
+}
+
+val ChatMessage.hasFile get() = attachment != null || flaggedArtifact != null
+
 fun ChatMessage.artifactOwner(room: String, tasks: List<BoardTask>): BoardTask? {
     val artifact = content.obj("org.agentteams.task_artifact") ?: return null
     val id = artifact.text("taskId") ?: return null
-    if (attachment == null || artifact.text("kind") != "output") return null
-    return tasks.singleOrNull { it.taskId == id && (room == it.sourceRoomId || room == it.executionRoomId) }
+    if (flaggedArtifact == null && (attachment == null || artifact.text("kind") != "output")) return null
+    val team = artifact.text("team")
+    return tasks.singleOrNull {
+        it.taskId == id && (team == null || team == it.teamId) && (room == it.sourceRoomId || room == it.executionRoomId)
+    }
 }
 
 fun taskLink(body: String): TaskLink? {
@@ -163,7 +188,7 @@ fun safeFilename(filename: String): String {
 }
 
 val ChatMessage.attachment: String? get() = content.text("url")?.takeIf {
-    it.startsWith("mxc://") && content.text("msgtype") in setOf("m.file", "m.image", "m.audio", "m.video")
+    warning == null && it.startsWith("mxc://") && content.text("msgtype") in setOf("m.file", "m.image", "m.audio", "m.video")
 }
 
 suspend fun ApiClient.teams(s: AccountSession): List<Team> =
@@ -204,13 +229,28 @@ internal fun previewBytes(name: String, workspace: Boolean = false): Long {
 
 suspend fun ApiClient.taskFiles(s: AccountSession, task: BoardTask): List<TaskFile> =
     json.decodeFromString<TaskFiles>(controller(s, listOf("tasks", task.taskId, "files"), task.scope)).files
-suspend fun ApiClient.taskFile(s: AccountSession, task: BoardTask, file: TaskFile): FilePayload =
+private fun TaskFile.query(task: BoardTask) = task.scope + buildMap {
+    put("name", name)
+    artifactId?.let { put("artifactId", it) }
+    version?.let { put("version", it) }
+}
+
+suspend fun ApiClient.taskFileSensitive(s: AccountSession, task: BoardTask, file: TaskFile): Boolean {
+    if (file.sensitive) return true
+    // Older task records only report content sensitivity on the bounded text view.
+    if (file.name.substringAfterLast('.').lowercase() in setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "avif", "pdf", "ppt", "pptx")) return false
+    val text = try {
+        controller(s, listOf("tasks", task.taskId, "files"), file.query(task) + ("view" to "text"))
+    } catch (e: ApiException) {
+        if (e.status == 415) return false
+        throw e
+    }
+    return json.parseToJsonElement(text).jsonObject["sensitive"] == JsonPrimitive(true)
+}
+
+suspend fun ApiClient.taskFile(s: AccountSession, task: BoardTask, file: TaskFile, output: OutputStream? = null): FilePayload =
     transfer(ServerAddress(s.controller), listOf("api", "v1", "tasks", task.taskId, "files"), s.accessToken,
-        query = task.scope + buildMap {
-            put("name", file.name)
-            file.artifactId?.let { put("artifactId", it) }
-            file.version?.let { put("version", it) }
-        }, file = true, maxBytes = previewBytes(file.name))
+        query = file.query(task), file = true, output = output, maxBytes = if (output == null) previewBytes(file.name) else 64L shl 20)
 suspend fun ApiClient.workspaceFiles(s: AccountSession, human: String, directory: List<String>): List<WorkspaceFile> =
     json.decodeFromString<WorkspaceFiles>(controller(s, listOf("humans", human, "files") + directory,
         if (directory.isEmpty()) emptyMap() else mapOf("list" to "1"))).entries

@@ -34,7 +34,7 @@
 | F28 | 等待用户与恢复 | 缺跨端后续处理状态 | 已验收 · 双会话同步答复、审批回执和执行结果。同房多请求、不同答复冲突、原轮恢复后成功及失败均已验证 |
 | F29 | 语音输入 | 缺录音和转写 | 已验收 · API 35 模拟器通过系统麦克风输入测试语音，设备上真实模型转写中文。权限拒绝、静音重试、录音计时、取消、追加草稿、手动编辑和断网复测通过，未向聊天发送语音 |
 | F30 | 文本和附件草稿 | 缺附件草稿与配文 | 已验收 · 系统文件、照片、我的文件、粘贴、预览、移除、类型和大小显示、上传进度及重试通过。飞行模式重试后服务端只有一条图片配文消息。历史保存和下载通过 |
-| F31 | 交付与审查卡 | 缺交付和审查卡 | 待验证 · #1853 报告与附件、节点定位和返回已验。审查卡折叠、权限、勾选引用、跨修订恢复有设备测试，缺真实 review.report |
+| F31 | 交付与审查卡 | 缺交付和审查卡 | 待验证 · #1853 普通产物与 dev-team 敏感产物已实测，含节点归属、确认下载与撤销访问。审查卡有设备测试，缺真实 review.report |
 | F32 | 助手提醒 | 缺主动提醒配置 | 已验收 · 平台助手真实提醒跳转和清除。dev-team 同值保存后回读 180 分钟，过期 revision 返回 409。共享实例保持原开关和周期，未切换实际投递策略 |
 | F33 | 状态看板 | 有基础看板，缺搜索与完整状态 | 已验收 · 21 条任务归为 4 个主任务，含进度和负责人头像。Run ID d2bc264e、节点负责人及标题均能匹配主任务，项目 ID、跨团队同名和缺失父项有测试 |
 | F34 | 项目视图 | 缺项目视图和排序 | 已验收 · 真实项目同名同编号、任务同编号，按活动和名称排序、筛选、搜索、返回与选择恢复，分别进入对应团队的 Matrix 房间 |
@@ -557,3 +557,12 @@
 - 第二台模拟器最初没有团队文件会话。首次连接成功后未恢复原预览，改为会话页持有预览状态，避免键盘出现时原行离屏丢失。使这台设备本次测试的 Dashboard 会话到期后再次点击预览，在对话框重新连接，自动显示原图。见 ref-connect、ref-connected。深色 1.3 倍字号下重新打开同一条引用、展开路径并预览，见 ref-dark-response、ref-dark-preview。已恢复浅色及 1.0 倍字号。
 - tests/file-references/cross/final.log 保存跨端复测结果。iOS 04533d3 核心库解析后再编码，正文与原事件一致。macOS 5fa75dc 通过 RoomFeed 读取事件，以 WorkFile 下载对应团队文件，未验证其界面支持引用卡片。两端与 Android 的账号、请求、引用、文件和关联回复五项摘要相同。F50 仍缺同部署六组界面走查。F23 的图片确认和 F31 的真实审查报告仍需上游支持。
 - refsFinal 构建和 APK 复装通过。147 项核心测试、48 项设备测试通过，lint 0 错误、9 警告。两台模拟器安装包 SHA-256 前缀 2021732883ba。真实服务专用验证程序和日志在本地交付目录中，未编进最终测试包。
+
+## F14、F31、F39、F41、F42 带敏感标记的交付文件
+
+- 12 月 13 日 08:07–08:14，Android 15 模拟器直连 main-dev，账号为 dev-team 管理员。向该团队 Leader 的双人私聊发送一次独立测试任务。要求生成 token-count.md，文件名用于触发提示，正文只有四个普通英文单词。没有在 Matrix 消息中写入凭据。以原有 21 条任务 ID 为基线。
+- 协议依据为本机 main-dev 的 Controller（ea92bf80d 上的本地变更，运行镜像 98d433d68ffd）。internal/server/task_artifact_projection.go 第 18–47 行向原会话投递 m.notice，以 com.agentteams.attachment 关联验收消息。org.agentteams.task_artifact 带 sensitive、team、taskId、artifactId、version 和 name，不含媒体 URL。Dashboard 同部署 src/lib/a2ui/parser.ts 的 parseTaskFileWarning、chat/components/RoomAttachments.tsx、chat/attachment-card.tsx 和 task-node-artifacts.tsx 分别处理下载与查看确认。此行为以该部署实测为准。
+- flag-before 仅有独立通知，flag-warning 已按发送人和父事件聚合。真实通知指向执行节点 exec-249d48869a71df3eb303dd3128f5196e，文件与目录记录完全相同。聊天不自动预览，只有 Agent 身份和团队、任务、来源或执行房间匹配才提供下载，忽略附带的媒体 URL。flag-picker、flag-saved 为系统选择保存位置和导出结果。下载使用受权 GET /api/v1/tasks/{taskId}/files 并带 team、name、artifactId、version。实测 22 字节，SHA-256 为 06a48abd77773e95f854996b2dacc34e455a1e1d8cd3156f0fc5021f88baf8ba，与清单一致。改用错误版本返回 409，没有回退到同名文件。
+- flag-row、flag-confirm、flag-preview、flag-global 记录从交付卡进入所属节点、取消、再次确认、预览和工作台产物页。比照手机稿保留文件行尺寸和辅助字号，以警告图标及文字说明风险。系统保存界面跟随设备语言。列表已标记时确认前不获取文件内容。对未标记的普通文本按 task_files.go 第 186–198 行先检查 view=text 返回的敏感标记，最多检查首 32 KiB，增加一次预览请求。旧文本动态标记仅有契约测试。
+- 只归档并删除本次测试新建的独立任务房间。再次拉取完整任务列表，与原有 21 条 ID 一致，节点文件列表返回 404。flag-after 显示原会话仍保留消息，失去任务归属后撤下下载入口。已按 SHA-256 校验后移除设备下载样本。实测代码与日志在 tests/flagged-delivery，未编入交付 APK。
+- flagFinal 构建、150 项核心测试、50 项设备测试通过。lint 0 错误、9 警告，含依赖更新、调试包明文连接、allowBackup 和位图 API 建议。两台 API 35 模拟器与交付 APK 的 SHA-256 前缀均为 8f052e701945。复核 Codex Harness main 仍为 d37714c，Dashboard 的 review.report 定义仍标注消费侧先行。F23 图片回执、F31 真实审查报告和 F50 三端同部署界面验收仍待验证。

@@ -359,7 +359,7 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
                 ArtifactRow(file, task.title, selectedFile == file.name) {
                     if (!working) {
                         selectedFile = file.name
-                        preview = PreviewRequest(file.name) { model.taskFile(task, file) }
+                        preview = model.taskPreview(task, file)
                     }
                 }
             }

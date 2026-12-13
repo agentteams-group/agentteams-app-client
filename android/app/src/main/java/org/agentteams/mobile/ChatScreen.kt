@@ -724,9 +724,9 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                 }
             }
             item { SectionTitle("会话文件") }
-            val files = visible.flatMap { if (it.attachment != null) listOf(it) else it.relatedFiles }
+            val files = visible.flatMap { if (it.hasFile) listOf(it) else it.relatedFiles }
             items(files.asReversed()) { entry ->
-                SummaryRow(entry.content.text("filename") ?: entry.body, entry.sender, account = state.avatarKey(entry.sender)) {
+                SummaryRow(entry.flaggedArtifact?.name ?: entry.content.text("filename") ?: entry.body, entry.sender, account = state.avatarKey(entry.sender)) {
                     contextOpen = false
                     locate(entry.id)
                 }
@@ -940,7 +940,7 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
                     val actions = mutableListOf("话题")
                     if (room != null && state.writable(room.id)) {
                         actions.add("引用")
-                        if (mine && message.attachment == null && room.events[message.id]?.groupSteer != true) actions.add("编辑")
+                        if (mine && !message.hasFile && room.events[message.id]?.groupSteer != true) actions.add("编辑")
                     }
                     if (mine && room != null && state.writable(room.id, "m.room.redaction")) actions.add("撤回")
                     actions.forEach { label -> DropdownMenuItem(text = { Text(label) }, onClick = { menu = false; action(label) }) }
@@ -967,7 +967,7 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
                 val owner = room?.let { state.referenceTeam(it.id) }
                 message.fileRefs.forEach { ReferencedFile(it, owner, preview) }
             }
-            if (message.attachment != null) ChatAttachment(message, state, model)
+            if (message.hasFile) ChatAttachment(message, state, model)
             for (delivery in message.relatedFiles) key(delivery.id) {
                 ChatAttachment(delivery, state, model)
             }
@@ -1023,7 +1023,32 @@ internal fun List<ReadMember>.readSummary(): String {
         confirmButton = { Action("完成") { close() } })
 }
 
-@Composable private fun ChatAttachment(message: ChatMessage, state: AppState, model: AppViewModel) {
+@Composable internal fun ChatAttachment(message: ChatMessage, state: AppState, model: AppViewModel) {
+    val owner = state.selectedRoom?.let { message.artifactOwner(it.id, state.tasks) }
+    val warning = message.flaggedArtifact
+    if (warning != null) {
+        val trusted = owner?.takeIf { message.sender in state.agentIds }
+        key(state.session, trusted?.id, warning) {
+            val processing = remember { mutableStateOf(false) }
+            Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                Text(warning.name, style = MaterialTheme.typography.labelMedium)
+                if (trusted == null) Text("无法核对所属任务，请前往产物列表确认。", style = MaterialTheme.typography.bodySmall)
+                else {
+                    Text("可能含有敏感信息，请确认后下载。", style = MaterialTheme.typography.bodySmall)
+                    Text(trusted.title, maxLines = 2, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Action("查看所属任务", !processing.value) { model.openRoomTask(trusted.id) }
+                        Column(Modifier.weight(1f)) {
+                            SaveDocument(safeFilename(warning.name), "application/octet-stream", "确认下载", processing) { output ->
+                                model.downloadArtifact(message, trusted, output)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
     val url = message.attachment ?: return
     var file by remember(message.id) { mutableStateOf<PreviewRequest?>(null) }
     var saved by remember(message.id, message.attachment) { mutableStateOf<List<String>?>(null) }
@@ -1043,7 +1068,6 @@ internal fun List<ReadMember>.readSummary(): String {
     val size = (info?.get("size") as? JsonPrimitive)?.longOrNull
     val image = message.content.text("msgtype") == "m.image"
     val artifact = message.content.obj("org.agentteams.task_artifact")
-    val owner = state.selectedRoom?.let { message.artifactOwner(it.id, state.tasks) }
     val teams = state.teams.filter { team -> team.isAdmin(state.profile, state.session?.userId) ||
         team.humanMembers.any { it.name == state.profile?.name } }
     val savedTeams = remember(message.id, url) { mutableStateMapOf<String, List<String>>() }

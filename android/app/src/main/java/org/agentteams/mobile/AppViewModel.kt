@@ -384,7 +384,21 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
     suspend fun taskMeta(task: BoardTask) = api.taskMeta(activeSession(), task)
     suspend fun taskTraces(task: BoardTask) = api.taskTraces(activeSession(), task)
     suspend fun taskFiles(task: BoardTask) = api.taskFiles(activeSession(), task)
-    suspend fun taskFile(task: BoardTask, file: TaskFile) = api.taskFile(activeSession(), task, file)
+    internal fun taskPreview(task: BoardTask, file: TaskFile): PreviewRequest {
+        val session = activeSession()
+        return PreviewRequest(file.name, { api.taskFileSensitive(session, task, file) }) {
+            check(current(session))
+            api.taskFile(session, task, file)
+        }
+    }
+    suspend fun downloadArtifact(message: ChatMessage, task: BoardTask, output: java.io.OutputStream) {
+        val snapshot = mutable.value
+        val session = snapshot.session ?: throw ApiException(401, "")
+        val room = snapshot.selectedRoom ?: throw ApiException(403, "")
+        if (message.sender !in snapshot.agentIds || message.artifactOwner(room.id, snapshot.tasks)?.id != task.id)
+            throw ApiException(403, "")
+        api.taskFile(session, task, requireNotNull(message.flaggedArtifact), output)
+    }
     suspend fun cancelTask(task: BoardTask, reason: String): String? {
         val s = activeSession()
         val projection = api.cancelTask(s, task, reason)

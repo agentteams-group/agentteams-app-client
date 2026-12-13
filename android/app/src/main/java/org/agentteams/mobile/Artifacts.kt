@@ -87,7 +87,8 @@ private fun category(name: String) = when (name.substringAfterLast('.').lowercas
         .semantics { selected = active }.clickable(onClick = open)
         .background(if (active) colors.primaryContainer else colors.surface).heightIn(min = 52.dp).padding(vertical = 6.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-        Icon(icon, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
+        if (file.sensitive) Icon(Icons.Outlined.Warning, "可能含有敏感信息", Modifier.size(20.dp), tint = colors.error)
+        else Icon(icon, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
         Column(Modifier.weight(1f)) {
             Text(file.displayName, style = MaterialTheme.typography.labelMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text("$type · $owner", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -129,7 +130,7 @@ private fun category(name: String) = when (name.substringAfterLast('.').lowercas
         val key = "${task.id}/${file.name}"
         ArtifactRow(file, task.title, selectedFile == key) {
             selectedFile = key
-            preview = PreviewRequest(file.name) { model.taskFile(task, file) }
+            preview = model.taskPreview(task, file)
         }
     }
     preview?.let { FilePreviewDialog(it) { preview = null } }

@@ -155,7 +155,7 @@ data class RoomTimeline(val events: Map<String, MatrixEvent> = emptyMap(), priva
     fun visibleMessages(agents: Set<String>): List<ChatMessage> {
         visible?.takeIf { it.first == agents }?.let { return it.second }
         val rows = visibleTimeline(messages, agents).filter {
-            it.body.isNotBlank() || it.attachment != null || it.content.obj("org.agentteams.run") != null ||
+            it.body.isNotBlank() || it.hasFile || it.content.obj("org.agentteams.run") != null ||
                 it.content.obj("org.agentteams.approval") != null || it.fileRefs.isNotEmpty()
         }
         visible = agents.toSet() to rows
