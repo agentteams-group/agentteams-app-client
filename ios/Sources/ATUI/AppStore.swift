@@ -815,7 +815,15 @@ public final class AppStore {
         return .supplement(first,others:Array(runs.dropFirst()))
     }
 
-    private func validRecipients(_ extra: [String:JSONValue], room: String) -> Bool {
+    private func validDelivery(_ extra: [String:JSONValue], room: String) -> Bool {
+        // A queued message can outlive the sender's access to a referenced workspace.
+        if let payload = extra[TeamFile.contentKey] {
+            let files = TeamFile.references(payload,teams:teams)
+            guard !files.isEmpty, TeamFile.payload(files) == payload else {
+                error = "团队文件区已变更，未发送文件引用。"
+                return false
+            }
+        }
         let ids = (extra["m.mentions"]?.object?["user_ids"]?.strings ?? []) +
             (extra["m.new_content"]?.object?["m.mentions"]?.object?["user_ids"]?.strings ?? [])
         guard ids.allSatisfy({ matrix.rooms[room]?.members[$0] != nil }) else {
@@ -856,7 +864,7 @@ public final class AppStore {
               targets.allSatisfy({ current.contains($0) && !stopping($0,room:room) &&
                   (stop ? $0.stop : $0.steer && (extra["url"] == nil || $0.media)) })
         else { error = "执行状态已更新，请重新确认目标。"; return false }
-        guard validRecipients(extra,room:room) else { return false }
+        guard validDelivery(extra,room:room) else { return false }
         var content = extra.merging(run.control(stop: stop, transaction: transaction)) { _, new in new }
         if run.group {
             if !others.isEmpty {
@@ -880,7 +888,7 @@ public final class AppStore {
 
     func send(room: String, text: String, target: String?, transactionID: String, extra: [String: JSONValue] = [:]) async -> Bool {
         guard let s = session, allowsRoom(room), !sending(in:room), !readOnly.contains(room), let current = matrix.rooms[room], !current.encrypted else { return false }
-        guard validRecipients(extra,room:room) else { return false }
+        guard validDelivery(extra,room:room) else { return false }
         if let target, current.members[target] == nil { error = "提及的成员已不在房间。"; return false }
         let body = target.map { "@\($0.dropFirst().split(separator: ":").first.map(String.init) ?? $0) \(text)" } ?? text
         var content = extra

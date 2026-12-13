@@ -489,6 +489,26 @@ struct APITests {
         }
     }
 
+    @Test func historicalTeamReferencesRequireExactFallbackAndVisibleWorkspace() throws {
+        let team = try JSONDecoder().decode(Team.self,from:Data(#"{"name":"dev","teamName":"blue"}"#.utf8))
+        let file = TeamFile(team:"dev",root:"teams/blue/shared/",components:["文档","a\"；文件键：.txt"],directory:false,size:nil)
+        let second = TeamFile(team:"dev",root:file.root,components:["b.pdf"],directory:false,size:nil)
+        func parsed(_ text: String, _ value: JSONValue? = nil, teams: [Team] = []) -> [TeamFile] {
+            let message = ChatMessage(id:"$1",sender:"@a:s",timestamp:1,body:text,
+                                      content:value.map { [TeamFile.contentKey:$0] } ?? [:])
+            return TeamFile.references(in:message,teams:teams)
+        }
+        let body = TeamFile.body("检查",references:[file,second])
+        #expect(parsed(body,teams:[team]) == [file,second])
+        #expect(parsed(body).isEmpty)
+        #expect(parsed(body,TeamFile.payload([second]),teams:[team]) == [second])
+        #expect(parsed(body,.object(["refs":.array([.null])]),teams:[team]).isEmpty)
+        let invalid = [body + "\n",body + "!",body.replacingOccurrences(of:"blue/",with:"red/"),
+                       body.replacingOccurrences(of:"文档/",with:"../"),body.replacingOccurrences(of:"团队工作空间",with:"Worker工作空间"),
+                       body.replacingOccurrences(of:"b.pdf",with:"b\\u002epdf"),body + String(repeating:"\n" + String(body.split(separator:"\n").last!),count:19)]
+        for text in invalid { #expect(parsed(text,teams:[team]).isEmpty) }
+    }
+
     @Test func teamReferencesBindToReadableRootAndOnlyStripExactSuffix() throws {
         let team = try JSONDecoder().decode(Team.self,from:Data(#"{"name":"t","teamName":"blue"}"#.utf8))
         let ref = TeamFile(team:"t",root:"teams/blue/shared/",components:["docs","a\".txt"],directory:false,size:7)

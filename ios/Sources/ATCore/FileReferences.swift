@@ -31,6 +31,28 @@ extension TeamFile {
         }.prefix(20))
     }
 
+    private static let marker = "\n\n引用的工作空间文件（请读取这些指定文件，不要重新选择文件）："
+
+    // Older Dashboard events have only the text fallback. Accept complete, canonical team references only.
+    package static func references(in message: ChatMessage, teams: [Team]) -> [TeamFile] {
+        if let payload = message.content[contentKey] { return references(payload,teams:teams) }
+        guard let start = message.body.range(of:marker + "\n",options:.backwards) else { return [] }
+        let lines = message.body[start.upperBound...].split(separator:"\n",maxSplits:20,omittingEmptySubsequences:false)
+        guard lines.count <= 20 else { return [] }
+        let pattern = #/- 文件名：("(?:[^"\\]|\\.)*")；团队工作空间 ("(?:[^"\\]|\\.)*")；文件键：("(?:[^"\\]|\\.)*")/#
+        func decoded(_ field: Substring) -> String? { try? JSONDecoder().decode(String.self,from:Data(field.utf8)) }
+        var items = [JSONValue]()
+        for line in lines {
+            guard let match = line.wholeMatch(of:pattern), let name = decoded(match.1),
+                  let team = decoded(match.2), let key = decoded(match.3) else { return [] }
+            items.append(.object(["name":.string(name),"key":.string(key),
+                                  "workspace":.object(["kind":.string("team"),"ownerName":.string(team)])]))
+        }
+        let files = references(.array(items),teams:teams)
+        guard files.count == items.count, message.body[start.lowerBound...].utf8.elementsEqual(suffix(files).utf8) else { return [] }
+        return files
+    }
+
     // The Harness also reads this plain-text fallback. Strip it only on a byte-for-byte match.
     private static func suffix(_ files: [TeamFile]) -> String {
         let encoder = JSONEncoder()
@@ -38,7 +60,7 @@ extension TeamFile {
         func quote(_ value: String) -> String {
             String(decoding:(try? encoder.encode(value)) ?? Data(), as:UTF8.self)
         }
-        return "\n\n引用的工作空间文件（请读取这些指定文件，不要重新选择文件）：" + files.map {
+        return marker + files.map {
             "\n- 文件名：\(quote($0.name))；团队工作空间 \(quote($0.team))；文件键：\(quote($0.id))"
         }.joined()
     }

@@ -363,6 +363,7 @@ struct ErrorBanner: View {
 
 struct DashboardConnection: View {
     let store: AppStore
+    var expired = false
     @State private var password = ""
     @State private var loading = false
     @State private var failure: String?
@@ -370,7 +371,7 @@ struct DashboardConnection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             let linked = store.session?.dashboardID != nil
-            Text(linked ? "已连接 Dashboard" : "连接 Dashboard").font(.bar)
+            Text(expired && linked ? "Dashboard 登录已失效" : linked ? "已配置 Dashboard" : "连接 Dashboard").font(.bar)
             Text("使用当前 Matrix 账号验证团队文件和头像权限。密码不会保存。")
                 .font(.meta).foregroundStyle(Color.muted)
             if let session = store.session {
@@ -380,6 +381,7 @@ struct DashboardConnection: View {
             HStack {
                 SecureField("当前账号密码", text: $password)
                     .textContentType(.password).textFieldStyle(.roundedBorder)
+                    .frame(minHeight:44)
                 Button(loading ? "验证中…" : linked ? "重新验证" : "连接") {
                     Task {
                         loading = true

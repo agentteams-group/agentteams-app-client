@@ -548,3 +548,64 @@ func localFileSupplementHistory() async throws {
     }
     try await api.logout(session)
 }
+
+// Inspect an existing team-file question whose reply contains the first 12 hex digits of the file hash.
+@Test(.enabled(if:ProcessInfo.processInfo.environment["AT_IOS_REFERENCE_FILE"] != nil))
+func localTeamFileReply() async throws {
+    let env = ProcessInfo.processInfo.environment
+    let name = try #require(env["AT_IOS_REFERENCE_FILE"])
+    let team = try #require(env["AT_IOS_TEAM"])
+    let address = try ServerAddress("http://127.0.0.1:18080")
+    let password = try #require(env["AT_IOS_PASSWORD"])
+    let api = APIClient()
+    var session = try await api.login(matrix:address,controller:address,username:#require(env["AT_IOS_USER"]),password:password)
+    func hash(_ data: Data) -> String { SHA256.hash(data:data).map { String(format:"%02x",$0) }.joined() }
+    func digest(_ fields: String...) -> String { hash(Data(fields.sorted().joined(separator:"\n").utf8)) }
+    do {
+        session = try await api.connectDashboard(session,password:password)
+        let teams = try await api.teams(session).teams ?? []
+        let id = try #require(teams.first { $0.name == team }?.teamRoomID)
+        var matrix = MatrixState()
+        matrix.apply(try await api.sync(session,since:nil))
+        var room = try #require(matrix.rooms[id])
+        func questions() -> [ChatMessage] {
+            room.messages.filter { message in
+                message.sender == session.userID && message.content["url"] == nil &&
+                TeamFile.references(in:message,teams:teams).contains { $0.team == team && $0.name == name }
+            }
+        }
+        for _ in 0..<10 {
+            guard questions().isEmpty, let cursor = room.previousBatch else { break }
+            let page = try await api.messages(session,room:id,from:cursor)
+            room.prepend(page,from:cursor)
+        }
+        try #require(questions().count == 1)
+        let message = try #require(questions().first)
+        let refs = TeamFile.references(in:message,teams:teams)
+        try #require(refs.count == 1)
+        let file = try #require(refs.first)
+        #expect(TeamFile.payload(refs) == message.content[TeamFile.contentKey])
+        let caption = TeamFile.displayBody(message.body,references:refs)
+        #expect(TeamFile.body(caption,references:refs) == message.body)
+        let bytes = try await api.teamData(session,file:file)
+        let fingerprint = hash(bytes)
+        try #require(file.size == Int64(bytes.count) && !caption.contains(fingerprint.prefix(12)))
+        let targets = message.content["m.mentions"]?.object?["user_ids"]?.strings ?? []
+        let replies = room.messages.filter {
+            $0.replyID == message.id && targets.contains($0.sender) && $0.body.contains(fingerprint.prefix(12))
+        }
+        try #require(replies.count == 1)
+        let answer = try #require(replies.first)
+        print("F50 account",digest(session.userID))
+        print("F50 request",digest(id,message.id,message.body))
+        print("F50 reference",digest(file.name,file.id,file.team,"team"))
+        print("F50 attachment",bytes.count,fingerprint)
+        print("F50 reply",digest(answer.id,answer.sender,answer.body))
+    } catch {
+        await api.logoutDashboard(session)
+        try? await api.logout(session)
+        throw error
+    }
+    await api.logoutDashboard(session)
+    try await api.logout(session)
+}

@@ -510,6 +510,37 @@ struct QueueTests {
         #expect(store.active(room).isEmpty)
     }
 
+    @Test func queuedReferencesCannotOutliveTeamAccess() async throws {
+        let original = try JSONDecoder().decode(Team.self,from:Data(#"{"name":"dev","teamName":"blue"}"#.utf8))
+        let renamed = try JSONDecoder().decode(Team.self,from:Data(#"{"name":"dev","teamName":"green"}"#.utf8))
+        let file = TeamFile(team:"dev",root:"teams/blue/shared/",components:["a.txt"],directory:false,size:7)
+        var calls = 0
+        QueueProtocol.handle = { _ in calls += 1; return 200 }
+        defer { QueueProtocol.handle = nil }
+        for automatic in [true,false] {
+            let store = try setup()
+            store.teams = [original]
+            let run = try #require(store.active(room).first)
+            let item = QueuedMessage(id:"tx",waitingFor:run,text:TeamFile.body("check",references:[file]),
+                                     mention:nil,extra:[TeamFile.contentKey:TeamFile.payload([file])])
+            store.queues[room] = [item]
+            if automatic { try ingest(store,"completed","first",2) }
+            let prior = calls
+            store.teams = []
+            await store.sendQueued(item,room:room,automatic:automatic)
+            #expect(calls == prior)
+            #expect(store.queues[room]?.first?.failed == true)
+            store.teams = [renamed]
+            await store.sendQueued(item,room:room)
+            #expect(calls == prior)
+            #expect(store.queues[room]?.first?.id == item.id)
+            store.teams = [original]
+            await store.sendQueued(item,room:room)
+            #expect(calls == prior + 1)
+            #expect(store.queues[room] == nil)
+        }
+    }
+
     @Test func earlyDeliveryUsesSameTargetAndTransactionAndPreservesOrder() async throws {
         let store = try setup()
         let first = try enqueue(store,"first")

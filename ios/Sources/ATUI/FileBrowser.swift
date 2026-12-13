@@ -128,8 +128,8 @@ private struct FileListing: View {
                 }
             }
             if loading { ProgressView("读取中…") }
-            if expired { DashboardConnection(store:store) }
-            if let failure {
+            if expired { DashboardConnection(store:store,expired:true) }
+            else if let failure {
                 ErrorBanner(text:failure)
                 Button("重试") { Task { await load() } }.buttonStyle(ActionStyle(primary:false))
             }
@@ -199,7 +199,12 @@ private struct FileListing: View {
     }
 
     private func show(_ error: Error) {
-        if case APIError.http(401, _) = error, team != nil { expired = true }
+        if case APIError.http(401, _) = error, team != nil {
+            expired = true
+            entries = [:]
+            matches = []
+            return
+        }
         failure = error.localizedDescription
     }
 

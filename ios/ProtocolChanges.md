@@ -221,3 +221,10 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 - AgentTeams 74de68f38 的 shared/lib/agentteams_receipts.py 以 com.agentteams.session_receipt 关联具体消息，received 只表示送达。shared/lib/group_matrix.py 的 _ack 和 main-dev-worker-dev-team-tester 镜像内 /opt/agentteams/scripts/lib/group_matrix.py 第 137–143 行、/opt/agentteams/codex/src/agentteams_codex/bridge.py 第 687–699 行确认群聊补充另用 com.agentteams.group_control_ack。只接受 v1 accepted 且 request_event_id 指向当前补充、发送者和 run_id 匹配同一目标的回执。不能据此将其他消息、其他成员或整间房标为已读。
 - ATCore 新增包内 MessageReader、ChatRoom.readers 和 ingestRoomState。按目标事件索引，可先收到回执再加载原文。撤回或同步断档后丢弃无效证据。保留原有公开 receipts、receivedBy 及方法签名，界面改用新判定。真人仅采用临时事件中的 m.read，区分话题和主时间线，编辑需要指向本次编辑。没有快照的历史消息只展示明确的会话回执、匹配的群聊接受事件或已知真人指向该版本的精确标记。未识别的 Agent 不推测未读人数。无 UIKit 依赖。
 - iOS 复用现有可选字段 com.agentteams.read_audience，version 为 1，members 各含 user_id、display_name 和 kind。身份来源为助手列表、当前用户及 Controller 的 TeamAdminSpec 和 TeamMemberSpec.matrixUserId，见 agentteams-controller/api/v1beta1/types.go 第 591–598 行，其他身份填 member。仅普通发送和补充携带，编辑与停止跳过。Dashboard 在发送前查询 joined_members，iOS 采用打开会话时 GET /_matrix/client/v3/rooms/{roomId}/state 的加入名单并持续应用 /sync，避免发送前另一次往返。只有懒加载数据、自己不在名单或 limited 断档后未重新取得完整状态时省略。成员变化还未同步时快照可能与服务器短时不一致。未修改 Matrix 路径、事务 ID、控制目标或服务端。
+
+## F09、F24、F42、F44 历史文件引用与身份恢复
+
+- 对照 Dashboard origin/main 89eda67 的 src/lib/file-refs.ts 第 65–104 行和 src/lib/a2ui/normalize.ts 第 210 行。ATCore 新增包内 TeamFile.references(in:teams:)。优先解析 com.agentteams.file_refs 的 refs 或裸数组。字段缺失才按正文末尾的精确模板恢复历史团队文件。JSON 字符串解码后复用原有团队 ID、目录根、路径段和文件名校验，最多 20 个。所有行重新生成的 UTF-8 字节必须与整个后缀匹配。旧消息缺少文件大小时，下载完成后按临时文件实际大小判断是否可预览。
+- iOS 文件能力限于个人和授权团队。Worker 工作区、无来源、结构字段无效或文本不完全匹配时不从正文推断下载目标，保留原文。引用预览只折叠可验证的后缀，没有配文时显示文件名。未改发送体、Matrix 事务、工作区目录约定和 ATCore 的公开接口，无 UIKit 依赖。
+- 原先入队时验证引用，出队前只检查提及对象。现在普通发送和群聊控制都用当前可见团队重新解析并核对整个引用载荷。团队消失或目录变化时保留失败项，不重发为纯文本。校验基于客户端最近取得的团队列表，服务端权限仍由协作文件接口判定。
+- Dashboard 的 src/app/api/agentteams/collaboration-files/route.ts 第 133 行对缺失 actor 返回 401。团队文件接口的 401 只提示重新验证 Dashboard，保持 Matrix 会话和输入草稿，403 仍按无权限处理。预览前重新核对团队与根目录，登录恢复后重读目录，不重放写操作。

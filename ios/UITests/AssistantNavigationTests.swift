@@ -229,6 +229,117 @@ final class AssistantNavigationTests: XCTestCase {
         }
     }
 
+    @MainActor @discardableResult
+    private func openReadTeamRoom(_ app: XCUIApplication, team: String, showMembers: Bool = false) -> XCUIElement {
+        XCTAssertTrue(app.buttons["我的团队"].waitForExistence(timeout:15))
+        app.buttons["我的团队"].tap()
+        let row = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",team)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout:8))
+        row.tap()
+        XCTAssertTrue(app.staticTexts["团队群聊"].waitForExistence(timeout:5))
+        XCTAssertFalse(row.label.contains("条未读消息"))
+        if showMembers { capture("members") }
+        row.tap()
+        return row
+    }
+
+    @MainActor
+    func testTeamFileReply() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_REPLY_REFERENCE"] != nil,
+                          "Requires an already read group whose latest reply references a team file.")
+        let team = try XCTUnwrap(env["AT_IOS_TEAM"])
+        let name = try XCTUnwrap(env["AT_IOS_REPLY_REFERENCE"])
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        app.launch()
+        openReadTeamRoom(app,team:team)
+        XCTAssertTrue(app.buttons["搜索会话"].wait(for:\.isEnabled,toEqual:true,timeout:10))
+        let quotes = app.buttons.matching(NSPredicate(format:"label BEGINSWITH '引用，'"))
+        XCTAssertTrue(quotes.firstMatch.waitForExistence(timeout:6))
+        let quote = try XCTUnwrap(quotes.allElementsBoundByIndex.last { $0.isHittable })
+        capture("reply")
+        quote.tap()
+        let link = app.buttons.matching(NSPredicate(format:"label CONTAINS %@ AND label CONTAINS %@",name,team)).firstMatch
+        XCTAssertTrue(link.wait(for:\.isHittable,toEqual:true,timeout:12))
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format:"label CONTAINS '引用的工作空间文件（'")).firstMatch.exists)
+        capture("original")
+        link.tap()
+        XCTAssertTrue(app.buttons["下载或分享"].wait(for:\.isHittable,toEqual:true,timeout:10))
+        XCTAssertTrue(app.staticTexts[team + " / 聊天附件"].exists)
+        capture("originalPreview")
+        edgeBack(app)
+        XCTAssertTrue(link.wait(for:\.isHittable,toEqual:true,timeout:5))
+        capture("originalBack")
+    }
+
+    @MainActor
+    func testTeamFileDraft() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_DRAFT_REFERENCE"] != nil,
+                          "Requires an already read team room and a file in the team's chat attachments. No send.")
+        let team = try XCTUnwrap(env["AT_IOS_TEAM"])
+        let file = try XCTUnwrap(env["AT_IOS_DRAFT_REFERENCE"])
+        let member = try XCTUnwrap(env["AT_IOS_MENTION_LOCALPART"])
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        if let size = env["AT_IOS_AX_SIZE"] { app.launchArguments += ["-UIPreferredContentSizeCategoryName",size] }
+        app.launch()
+        let row = openReadTeamRoom(app,team:team)
+        let field = app.textFields["chat.composer"]
+        XCTAssertTrue(app.buttons["添加附件"].wait(for:\.isEnabled,toEqual:true,timeout:10))
+        field.tap()
+        field.typeText("@" + member)
+        let choice = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@", "mention.@" + member + ":")).firstMatch
+        XCTAssertTrue(choice.wait(for:\.isHittable,toEqual:true,timeout:6))
+        choice.tap()
+        field.typeText("check")
+        let caption = try XCTUnwrap(field.value as? String)
+        XCTAssertTrue(caption.contains("@" + member) && caption.hasSuffix("check"))
+        app.buttons["添加附件"].tap()
+        app.buttons["我的文件"].tap()
+        XCTAssertTrue(app.buttons["个人文件"].waitForExistence(timeout:5))
+        app.buttons["个人文件"].tap()
+        app.buttons[team].tap()
+        XCTAssertTrue(app.buttons["聊天附件"].waitForExistence(timeout:8))
+        app.buttons["聊天附件"].tap()
+        XCTAssertTrue(app.buttons[file].waitForExistence(timeout:8))
+        capture("choose")
+        app.buttons[file].tap()
+        let remove = app.buttons["移除引用 " + file]
+        let open = app.buttons["预览引用 " + team + " / " + file]
+        XCTAssertTrue(remove.waitForExistence(timeout:5))
+        capture("draft")
+        XCTAssertTrue(open.isHittable)
+        XCTAssertGreaterThanOrEqual(remove.frame.width,44)
+        XCTAssertGreaterThanOrEqual(open.frame.height,44)
+        open.tap()
+        XCTAssertTrue(app.buttons["下载或分享"].wait(for:\.isHittable,toEqual:true,timeout:10))
+        XCTAssertTrue(app.staticTexts[team + " / 聊天附件"].exists)
+        capture("preview")
+        edgeBack(app)
+        XCTAssertTrue(remove.wait(for:\.isHittable,toEqual:true,timeout:6))
+        XCTAssertEqual(field.value as? String,caption)
+        if app.keyboards.firstMatch.exists {
+            XCTAssertLessThanOrEqual(field.frame.maxY,app.keyboards.firstMatch.frame.minY)
+        }
+        capture("returned")
+        edgeBack(app)
+        XCTAssertTrue(app.staticTexts["团队群聊"].waitForExistence(timeout:5))
+        row.tap()
+        XCTAssertTrue(remove.waitForExistence(timeout:6))
+        XCTAssertEqual(field.value as? String,caption)
+        capture("restored")
+        remove.tap()
+        XCTAssertTrue(open.waitForNonExistence(timeout:4))
+        XCTAssertEqual(field.value as? String,caption)
+        field.tap()
+        for _ in 0..<caption.count { field.typeKey(.rightArrow,modifierFlags:[]) }
+        field.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:caption.count))
+        capture("cleared")
+        XCTAssertFalse(app.buttons["发送"].isEnabled)
+    }
+
     @MainActor
     func testGroupFileReceipt() throws {
         let env = ProcessInfo.processInfo.environment
@@ -239,15 +350,7 @@ final class AssistantNavigationTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
-        XCTAssertTrue(app.buttons["我的团队"].waitForExistence(timeout:15))
-        app.buttons["我的团队"].tap()
-        let row = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",team)).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout:8))
-        row.tap()
-        XCTAssertTrue(app.staticTexts["团队群聊"].waitForExistence(timeout:5))
-        XCTAssertFalse(row.label.contains("条未读消息"))
-        capture("members")
-        row.tap()
+        openReadTeamRoom(app,team:team,showMembers:true)
         let open = app.buttons["搜索会话"]
         XCTAssertTrue(open.wait(for:\.isEnabled,toEqual:true,timeout:10))
         open.tap()

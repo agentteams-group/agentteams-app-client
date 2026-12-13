@@ -73,7 +73,7 @@ enum FilePreviewIssue: Equatable {
     }
 }
 
-private struct FilePreview: View {
+struct FilePreview: View {
     @Environment(\.dismiss) private var dismiss
     let store: AppStore
     let file: BrowserFile
@@ -104,15 +104,14 @@ private struct FilePreview: View {
                 if file.displayName != file.name || file.name.contains("/") {
                     DisclosureGroup("存储文件名") { Text(file.name).textSelection(.enabled) }.font(.meta)
                 }
-                if linkDashboard { DashboardConnection(store:store) }
+                if linkDashboard { DashboardConnection(store:store,expired:true) }
                 if let failure {
                     switch failure {
                     case .denied:
                         ErrorBanner(text:"当前账号无权查看此文件。")
                         Button("返回上一页") { dismiss() }.buttonStyle(ActionStyle(primary:false))
                     case .dashboard:
-                        ErrorBanner(text:"请验证 Dashboard 身份后查看团队文件。")
-                        DashboardConnection(store:store)
+                        DashboardConnection(store:store,expired:true)
                     case .retry(let message):
                         ErrorBanner(text:message)
                         Button("重试") { retry += 1 }.buttonStyle(ActionStyle(primary:false))
@@ -221,7 +220,12 @@ private struct FilePreview: View {
             let result: FileDownload
             switch file {
             case let .workspace(entry): result = try await store.api.localFile(s,file:entry)
-            case let .team(entry): result = try await store.api.localFile(s,file:entry)
+            case let .team(entry):
+                guard store.teams.contains(where:{ $0.name == entry.team && entry.root == "teams/\($0.title)/shared/" }) else {
+                    failure = .denied
+                    return
+                }
+                result = try await store.api.localFile(s,file:entry)
             }
             guard !Task.isCancelled, store.session?.id == s.id else { return }
             if !PreviewLimit.exceeded(ext,size:result.size),

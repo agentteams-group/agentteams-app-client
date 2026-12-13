@@ -73,6 +73,21 @@ struct MentionTests {
         #expect(removed.quote("$not-loaded") == "原消息尚未加载")
     }
 
+    @Test func quoteOmitsOnlyVerifiedTeamReferenceInstructions() throws {
+        let team = try JSONDecoder().decode(Team.self,from:Data(#"{"name":"dev"}"#.utf8))
+        let file = TeamFile(team:"dev",root:"teams/dev/shared/",components:["report.txt"],directory:false,size:nil)
+        let text = TeamFile.body("请阅读",references:[file])
+        var chat = room
+        for (id,body) in [("$a",text),("$b",TeamFile.body("",references:[file])),("$c",text + "!")] {
+            chat.ingest([MatrixEvent(event_id:id,sender:"@bot:s",type:"m.room.message",origin_server_ts:2,
+                                     state_key:nil,redacts:nil,content:["body":.string(body)])])
+        }
+        #expect(chat.quote("$a",teams:[team]) == "请阅读")
+        #expect(chat.quote("$b",teams:[team]) == "report.txt")
+        #expect(chat.quote("$c",teams:[team]) == text + "!")
+        #expect(chat.quote("$a",teams:[]) == text)
+    }
+
     @Test func cancellingAnEditRestoresTheUnsentReplyAndExactMention() throws {
         var draft = Draft(text:"草稿 ",mention:"@bot:s",reply:"$q")
         let member = try #require(room.mentionCandidates(excluding:"@me:s",query:"lee").last)

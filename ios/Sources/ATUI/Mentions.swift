@@ -31,8 +31,8 @@ extension ChatRoom {
         }
     }
 
-    func quote(_ event: String) -> String {
-        if let excerpt = excerpt(event) { return excerpt }
+    func quote(_ event: String, teams: [Team] = []) -> String {
+        if let excerpt = excerpt(event,teams:teams) { return excerpt }
         return wasRedacted(event) ? "原消息已撤回" : "原消息尚未加载"
     }
 }

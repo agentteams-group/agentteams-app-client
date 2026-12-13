@@ -160,9 +160,14 @@ extension ATCore.ConversationRow {
 }
 
 extension ChatRoom {
-    func excerpt(_ event: String) -> String? {
-        guard let id = canonicalID(event) else { return nil }
-        return messages.first { $0.id == id }?.excerpt
+    func excerpt(_ event: String, teams: [Team] = []) -> String? {
+        guard let id = canonicalID(event), let message = messages.first(where:{ $0.id == id }) else { return nil }
+        let refs = TeamFile.references(in:message,teams:teams)
+        if !refs.isEmpty {
+            let text = TeamFile.displayBody(message.captionOrText,references:refs)
+            return text.isEmpty ? refs.map(\.displayName).joined(separator:"、") : text
+        }
+        return message.excerpt
     }
 }
 

@@ -32,6 +32,7 @@ struct ChatView: View {
     @State private var threadOrigin: String?
     @State private var context = false
     @State private var reading: ChatMessage?
+    @State private var previewReference: TeamFile?
     @State private var following = true
     @State private var newMessages = false
     @State private var scrollTarget: String?
@@ -152,6 +153,9 @@ struct ChatView: View {
         .toolbarBackground(Color.surface, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         #endif
+        .navigationDestination(item:$previewReference) { file in
+            FilePreview(store:store,file:.team(file))
+        }
         .sheet(isPresented: $context) { roomContext }
         .sheet(item:$reading) { selected in
             NavigationStack {
@@ -433,6 +437,7 @@ struct ChatView: View {
             if mine && !store.readOnly.contains(destination.id) {
                 if message.content["msgtype"]?.string == "m.text", message.attachment == nil,
                    message.content["com.agentteams.answer"] == nil, message.content[TeamFile.contentKey] == nil,
+                   TeamFile.references(in:message,teams:store.teams).isEmpty,
                    draft.canBeginEditing, !voiceBusy, !sending {
                     Button("编辑") {
                         if let room { draft.beginEditing(message,in:room,user:message.sender) }
@@ -452,12 +457,25 @@ struct ChatView: View {
                 ScrollView(.horizontal) {
                     HStack(spacing:8) {
                         ForEach(draft.references) { file in
-                            Button {
-                                draft.references.removeAll { $0.id == file.id }
-                            } label: {
-                                Label(file.team + " / " + file.displayName, systemImage:"link").lineLimit(1)
-                                Image(systemName:"xmark.circle.fill")
-                            }.frame(minHeight:44).accessibilityLabel("移除引用 " + file.displayName)
+                            let title = file.team + " / " + file.displayName
+                            HStack(spacing:0) {
+                                Button {
+                                    composerFocused = false
+                                    previewReference = file
+                                } label: {
+                                    Label(title,systemImage:"link").lineLimit(1).truncationMode(.middle)
+                                        .padding(.leading,8).frame(minWidth:44,maxWidth:235,minHeight:44)
+                                        .contentShape(Rectangle())
+                                }.accessibilityLabel("预览引用 " + title)
+                                Button {
+                                    draft.references.removeAll { $0.id == file.id }
+                                } label: {
+                                    Image(systemName:"xmark.circle.fill").foregroundStyle(Color.muted)
+                                        .frame(width:44,height:44).contentShape(Rectangle())
+                                }.accessibilityLabel("移除引用 " + file.displayName)
+                            }
+                            .background(Color.canvas,in:RoundedRectangle(cornerRadius:8).inset(by:5))
+                            .disabled(draft.busy || sending)
                         }
                     }
                 }.fixedSize(horizontal:false,vertical:true)
@@ -493,7 +511,7 @@ struct ChatView: View {
             }
             if let id = draft.edit ?? draft.reply {
                 HStack {
-                    Text(draft.edit != nil ? "编辑消息" : room?.quote(id) ?? "原消息尚未加载").lineLimit(1)
+                    Text(draft.edit != nil ? "编辑消息" : room?.quote(id,teams:store.teams) ?? "原消息尚未加载").lineLimit(1)
                     Spacer()
                     Button("取消") {
                         if draft.edit != nil { store.drafts[key] = draft.restoredDraft }
@@ -955,7 +973,7 @@ private struct MessageBubble: View {
             VStack(alignment: mine ? .trailing : .leading, spacing: 6) {
                 MessageHeader(message:message,name:name,process:process != nil,receipt:receipt)
                 if process == nil, let id = message.replyID {
-                    let quote = room?.quote(id) ?? "原消息尚未加载"
+                    let quote = room?.quote(id,teams:store.teams) ?? "原消息尚未加载"
                     Button { locate(id) } label: {
                         Text(quote).lineLimit(2).fixedSize(horizontal:false,vertical:true)
                             .font(.meta).foregroundStyle(Color.muted).padding(.leading, 8)
@@ -970,7 +988,7 @@ private struct MessageBubble: View {
                         Text("提及 " + missing.joined(separator:"、")).font(.meta).foregroundStyle(Color.muted)
                     }
                 }
-                let references = TeamFile.references(message.content[TeamFile.contentKey], teams:store.teams)
+                let references = TeamFile.references(in:message,teams:store.teams)
                 let agent = store.allAssistants.contains { $0.matrixUserID == message.sender }
                 let approval = agent ? Approval(message:message,roomID:roomID) : nil
                 let prompt = approval?.codexPrompt(message.body)
