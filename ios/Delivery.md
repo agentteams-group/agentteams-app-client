@@ -969,3 +969,8 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - 在 iPhone 17 Pro 模拟器 iOS 26.3 连接本机 Matrix，testTaskPresentation 同时开启 AT_IOS_SLIDE_ROTATE 和 AT_IOS_ALL_SLIDES，从平台助手搜索并点击聊天附件。DeckWide27b 为 27 KB 修订版浅色，DeckWideAX27b 为 33 KB 原版深色最大辅助字号。两次均横屏从第 1 页翻至 21 页，逐页检查下一页按钮中心相对第 1 页的横纵偏移均不超过 1 pt。第 13 页打开文字核对 api、naming、config、core 后返回。末页不能继续前进，回第 20 页转回竖屏仍显示第 20 页，侧滑返回原附件可点。
 - build/current/AgentTeams-PPTX-Landscape.html 内含 42 张横屏实图及两张第 13 页文字截图。Chrome 已验证逐页加载、键盘翻页、放大及 390 px 宽度。原稿文本框仍有重叠，可单独查看文字。
 - Xcode 27.2 已构建并校验 build/current/AgentTeams-PPT-landscape-iPhone.zip 和 AgentTeams-PPT-landscape-simulator.zip。SwiftPM 297 项通过、21 项条件跳过。工程仍有全屏与支持方向的构建警告，配对 iPhone 17 离线，未真机安装。
+
+### F41、F42 · 12 月 13 日系统保存 PPTX 原件
+
+- iPhone 17 Pro 模拟器从真实助手聊天卡片打开两份 PPTX，翻页、放大、适配后经系统分享面板保存到“我的 iPhone”，返回第一页和聊天。testTaskPresentation 仅在模拟器上同时指定 AT_IOS_SLIDE_SHARE 和 AT_IOS_SLIDE_SAVE_LOCAL 为 1 时执行本地导出，检查系统本地存储提供方标识。需预先保证本地没有同名文件。未写入云端、个人或团队文件区。
+- PPTExport27b 修订版 27115 字节，PPTExportOrig27b 原版 33036 字节。退出预览后分别与 build/WaveProbe/verified-fixed.pptx、build/nacos-live.pptx 用 cmp 对比一致，均通过 ZIP 校验且各含 21 张幻灯片。系统保存对话框截图在 build/current 下，后缀为 turnDeckLocal.png。保留两份模拟器本地副本，此项不验证外部应用兼容性。

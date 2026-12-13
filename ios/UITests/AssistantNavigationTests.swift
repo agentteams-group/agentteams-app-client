@@ -2465,7 +2465,26 @@ final class AssistantNavigationTests: XCTestCase {
             app.buttons["下载或分享"].tap()
             XCTAssertTrue(app.images["activityImageView"].firstMatch.waitForExistence(timeout:8))
             capture("turnDeckShare")
-            app.coordinate(withNormalizedOffset:CGVector(dx:0.45,dy:0.1)).tap()
+            if env["AT_IOS_SLIDE_SAVE_LOCAL"] == "1" {
+                #if targetEnvironment(simulator)
+                let activity = app.cells["保存到“文件”"]
+                XCTAssertTrue(activity.wait(for:\.isHittable,toEqual:true,timeout:5))
+                activity.tap()
+                let local = app.otherElements.matching(
+                    NSPredicate(format:"identifier BEGINSWITH %@", "DOC.browsingRoot Source: com.apple.FileProvider.LocalStorage,")).firstMatch
+                XCTAssertTrue(local.waitForExistence(timeout:6))
+                capture("turnDeckLocal")
+                let save = local.buttons["保存"]
+                XCTAssertTrue(save.wait(for:\.isHittable,toEqual:true,timeout:5))
+                save.tap()
+                XCTAssertTrue(local.waitForNonExistence(timeout:8))
+                capture("turnDeckSaved")
+                #else
+                throw XCTSkip("Local export runs only on the simulator.")
+                #endif
+            } else {
+                app.coordinate(withNormalizedOffset:CGVector(dx:0.45,dy:0.1)).tap()
+            }
             XCTAssertTrue(app.buttons["上一页"].wait(for:\.isHittable,toEqual:true,timeout:5))
         }
         app.buttons["上一页"].tap()
