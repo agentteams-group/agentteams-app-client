@@ -2039,6 +2039,64 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testTaskPresentation() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_TASK_SLIDES"] != nil,
+                          "Requires a task with at least three PowerPoint slides.")
+        let title = try XCTUnwrap(env["AT_IOS_TASK_SLIDES"])
+        let file = try XCTUnwrap(env["AT_IOS_SLIDE_FILE"])
+        let pages = try XCTUnwrap(env["AT_IOS_SLIDE_COUNT"])
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        func button(_ text: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format:"label CONTAINS %@",text)).firstMatch
+        }
+        let row = button(file)
+        if let assistant = env["AT_IOS_SLIDE_CHAT"] {
+            try openAssistant(app,name:assistant,throughReminder:false)
+            XCTAssertTrue(app.buttons["会话上下文"].waitForExistence(timeout:12))
+            for _ in 0..<8 where !row.isHittable { app.swipeDown(velocity:.slow) }
+        } else {
+            XCTAssertTrue(app.buttons["工作台"].waitForExistence(timeout:12))
+            app.buttons["工作台"].tap()
+            if let team = env["AT_IOS_ARTIFACT_TEAM"] {
+                app.buttons["产物"].tap()
+                let group = button("独立任务 · " + team)
+                XCTAssertTrue(group.waitForExistence(timeout:12))
+                group.tap()
+            }
+            let task = button(title)
+            XCTAssertTrue(task.waitForExistence(timeout:12))
+            task.tap()
+            XCTAssertTrue(row.waitForExistence(timeout:12))
+            for _ in 0..<6 where !row.isHittable { app.swipeUp(velocity:.slow) }
+        }
+        capture("turnDeckList")
+        XCTAssertTrue(row.isHittable)
+        row.tap()
+        let first = app.staticTexts["1 / " + pages]
+        let loaded = first.waitForExistence(timeout:15)
+        capture("turnDeckFirst")
+        XCTAssertTrue(loaded)
+        app.buttons["下一页"].tap()
+        XCTAssertTrue(app.staticTexts["2 / " + pages].waitForExistence(timeout:4))
+        capture("turnDeckSecond")
+        app.buttons["下一页"].tap()
+        XCTAssertTrue(app.staticTexts["3 / " + pages].waitForExistence(timeout:4))
+        capture("turnDeckThird")
+        app.buttons["放大"].tap()
+        capture("turnDeckZoom")
+        app.buttons["适合页面"].tap()
+        app.buttons["上一页"].tap()
+        XCTAssertTrue(app.staticTexts["2 / " + pages].waitForExistence(timeout:4))
+        app.buttons["上一页"].tap()
+        XCTAssertTrue(first.waitForExistence(timeout:4))
+        edgeBack(app)
+        XCTAssertTrue(row.wait(for:\.isHittable,toEqual:true,timeout:6))
+    }
+
+    @MainActor
     func testWorkspaceDocumentPages() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_DOC_NAME"] != nil,

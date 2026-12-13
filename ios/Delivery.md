@@ -819,3 +819,9 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - iPhone 17 Pro 模拟器 26.3 连接本机服务。ToolbarBase27 在旧版找不到顶部来源按钮。Toolbar27a 在 Nacos 任务完成前打开取消、归档确认后返回，空原因不可提交。Toolbar27dark 完成后菜单仅提供归档。两次都从拓扑打开来源会话并侧滑返回。未提交任何任务变更，归档后的恢复及删除入口待重新走查。Toolbar27ax 在最大辅助字号下验证 #1854 长结果滚动、切页、进入协作房间及返回。截图见 build/current/Toolbar27a-turnOverview.png、Toolbar27a-turnActions.png、Toolbar27dark-turnOverview.png 和 Toolbar27ax-turnTaskTop.png。
 - 旧包缺少 CFBundleIcons。复用官网 public/logo.svg 导出浅色和深色图标，Debug 和 Release 均使用 AgentTeams 名称。模拟器主屏幕见 build/current/Brand27-home.png。真机签名包检查 Assets.car 含深色资源，iPhone 17 覆盖安装及应用清单名称已核实，未直接查看真机主屏。未提交本机签名设置。
 - Xcode 27.2、Swift 6.4.2，SwiftPM 277 项通过、21 项跳过。Debug 模拟器、真机和未签名 Release 构建通过，后两者仍提示 iPad 方向支持警告。模拟器包 build/current/AgentTeamsMobile-simulator-toolbar27.zip 已解压核签。
+
+### F41、F42 生成的 PPTX 在网页可读，iOS 只显示文件名
+
+- Dashboard 89eda67 的 powerpoint-slides.tsx 使用 ReactPptxViewer。真机反馈的 nacos-introduction.pptx 在原版模拟器仅显示 33 KB 的文件信息。21 个幻灯片 XML 都有重复的命名空间声明，文字节点命名空间不正确，单一空白版式直接关联主题，缺少母版。独立副本只修 XML 仍无法加载，补全母版后可以显示。
+- ATUI 引入 ZIPFoundation 0.9.21。仅在系统导入失败后，识别这类单一空白版式、缺母版、只含 XML 的 PPTX。内存中按条目校验路径、类型、校验和及解压大小，最多 512 项、16 MiB。预览副本随视图退出清理。其他文件继续使用原有系统路径，下载、保存、分享始终指向原件。没有改动任务交付文件或协议。
+- SwiftPM 278 项通过、21 项跳过。iPhone 17 Pro 模拟器从本机服务的任务详情、产物和助手消息打开实际文件，识别 21 页，验证前进、缩放、适配、返回。对照网页第 3 页「什么是 Nacos」。见 build/current/Deck27base-turnDeckFirst.png、Deck27live-turnDeckFirst.png、Deck27chat-turnDeckThird.png 和 Deck27artifacts-turnDeckThird.png。未逐页验收全部内容。

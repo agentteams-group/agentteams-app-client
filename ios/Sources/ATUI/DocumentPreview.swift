@@ -1,4 +1,5 @@
 #if os(iOS)
+import ATCore
 import PDFKit
 import SwiftUI
 import WebKit
@@ -79,17 +80,32 @@ private struct PageBar: View {
 
 struct SlidesPreview: View {
     let url: URL
+    @State private var compatible: FileDownload?
+    @State private var attempted = false
     @State private var view: WKWebView?
     @State private var page = 0
     @State private var count: Int?
 
     var body: some View {
-        if count == 0 {
+        if count == 0, !attempted, url.pathExtension.lowercased() == "pptx" {
+            ProgressView("正在尝试兼容预览…").task {
+                let copy = try? await PresentationPreview.compatibleCopy(url)
+                guard !Task.isCancelled else { return }
+                attempted = true
+                if let copy {
+                    compatible = copy
+                    view = nil
+                    page = 0
+                    count = nil
+                }
+            }
+        } else if count == 0 {
             QuickPreview(url:url)
         } else {
-            SlideCanvas(url:url, view:$view, count:$count)
+            SlideCanvas(url:compatible?.url ?? url, view:$view, count:$count)
                 .background(Color.canvas)
                 .overlay { if count == nil { ProgressView("载入幻灯片…") } }
+            if compatible != nil { Text("兼容预览 · 下载和分享保留原件").font(.meta).foregroundStyle(Color.muted) }
             if let count, let scroll = view?.scrollView {
                 PageBar(page:page,count:count,move:move,smaller:{
                     scroll.setZoomScale(scroll.zoomScale / 1.4, animated:true)
@@ -132,6 +148,10 @@ private struct SlideCanvas: UIViewRepresentable {
                 if (!node.matches('div.slide')) node.style.display = 'none';
             }
             pages.forEach((slide,i) => slide.style.display = i === \(index) ? '' : 'none');
+            const current = pages[\(index)];
+            if (current && getComputedStyle(current).backgroundColor === 'rgba(0, 0, 0, 0)') {
+                current.style.backgroundColor = 'white';
+            }
             return pages.length;
         })()
         """
