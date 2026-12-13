@@ -148,6 +148,7 @@ struct SlidesPreview: View {
                     Text(note).fixedSize(horizontal:heightClass == .compact,vertical:true)
                     Text("兼容预览").accessibilityLabel(note)
                 }.font(.meta).foregroundStyle(Color.muted)
+                    .frame(minHeight:heightClass == .compact ? 44 : nil)
             }
             if let count, let scroll = view?.scrollView {
                 PageBar(page:page,count:count,move:move,smaller:{

@@ -2296,18 +2296,31 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(delivered)
         row.tap()
         XCTAssertTrue(app.staticTexts["1 / " + pages].waitForExistence(timeout:15))
+        try checkPresentationPages(app,row:row,pages:pages,wide:false)
+    }
+
+    @MainActor
+    private func checkPresentationPages(_ app: XCUIApplication, row: XCUIElement, pages: String, wide: Bool) throws {
+        let env = ProcessInfo.processInfo.environment
         let next = app.buttons["下一页"], previous = app.buttons["上一页"]
         XCTAssertFalse(previous.isEnabled)
         let allPages = env["AT_IOS_ALL_SLIDES"] == "1"
         let total = try XCTUnwrap(Int(pages))
         XCTAssertGreaterThanOrEqual(total,2)
         let firstNext = next.frame
-        if allPages { capture("turnSlide1") }
+        if allPages { capture(wide ? "turnDeckLandscape1" : "turnSlide1") }
         for index in 2...(allPages ? total : 2) {
             XCTAssertTrue(next.isHittable)
             next.tap()
             XCTAssertTrue(app.staticTexts["\(index) / " + pages].waitForExistence(timeout:4))
-            capture(index == 2 ? "turnFilePreview" : "turnSlide\(index)")
+            if wide {
+                capture("turnDeckLandscape\(index)")
+                let frame = next.frame
+                XCTAssertEqual(firstNext.midX,frame.midX,accuracy:1,"Page \(index)")
+                XCTAssertEqual(firstNext.midY,frame.midY,accuracy:1,"Page \(index)")
+            } else {
+                capture(index == 2 ? "turnFilePreview" : "turnSlide\(index)")
+            }
             if env["AT_IOS_OVERLAP_PAGE"] == String(index) {
                 let link = app.buttons["查看本页文字"]
                 XCTAssertTrue(link.wait(for:\.isHittable,toEqual:true,timeout:4))
@@ -2317,7 +2330,7 @@ final class AssistantNavigationTests: XCTestCase {
                 for word in try XCTUnwrap(env["AT_IOS_OVERLAP_WORDS"]).components(separatedBy:",") {
                     XCTAssertTrue(text.label.contains(word),word)
                 }
-                capture("turnSlideText")
+                capture(wide ? "turnDeckWideText" : "turnSlideText")
                 edgeBack(app)
                 XCTAssertTrue(link.wait(for:\.isHittable,toEqual:true,timeout:5))
             }
@@ -2329,8 +2342,13 @@ final class AssistantNavigationTests: XCTestCase {
             XCTAssertTrue(app.staticTexts["\(total - 1) / " + pages].waitForExistence(timeout:4))
             XCTAssertEqual(firstNext.midX,next.frame.midX,accuracy:1)
             XCTAssertEqual(firstNext.midY,next.frame.midY,accuracy:1)
+            if wide {
+                XCUIDevice.shared.orientation = .portrait
+                XCTAssertTrue(app.staticTexts["\(total - 1) / " + pages].waitForExistence(timeout:4))
+            }
             edgeBack(app)
             XCTAssertTrue(row.wait(for:\.isHittable,toEqual:true,timeout:6))
+            if wide { capture("turnDeckReturned") }
         }
     }
 
@@ -2423,6 +2441,12 @@ final class AssistantNavigationTests: XCTestCase {
             }
             device.orientation = .landscapeLeft
             XCTAssertTrue(app.buttons["适合页面"].wait(for:\.isHittable,toEqual:true,timeout:5))
+            if env["AT_IOS_ALL_SLIDES"] == "1" {
+                app.buttons["上一页"].tap()
+                XCTAssertTrue(first.waitForExistence(timeout:4))
+                try checkPresentationPages(app,row:row,pages:pages,wide:true)
+                return
+            }
             capture("turnDeckWide")
             checkFit()
             app.buttons["适合页面"].tap()

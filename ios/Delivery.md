@@ -962,3 +962,10 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - iPhone 17 Pro 模拟器 iOS 26.3 连本机 Matrix。testTaskPresentation 开启 AT_IOS_SLIDE_ROTATE 和 AT_IOS_SLIDE_SHARE。SlideRotateDirect27 通过八次上翻直接打开 27 KB 修订版。SlideRotateAXfit27b 通过会话搜索打开 33 KB 版本，深色最大辅助字号。两次都从第 3 页放大后退回第 2 页，横屏检查第 2、3 页可读文字边界，转回竖屏、打开和关闭系统分享面板，再返回聊天。实图在 build/current 下，文件名后缀为 turnDeckWide、turnDeckWideNext、turnDeckFit 和 turnDeckShare。
 - 两个下载原件分别为 27115 和 33036 字节，SHA-256 与此前留存样本相同，兼容副本分别为 33108 和 33782 字节。分享面板显示原件名与原件大小，未对外发送，未写入文件区。此轮未逐页横屏检查全部 21 页。已恢复竖屏浅色。
 - Xcode 27.2，SwiftPM 297 项通过、21 项按需跳过。build/current/AgentTeams-PPT-fit-iPhone.zip 和 AgentTeams-PPT-fit-simulator.zip 已验证签名和压缩包完整性。配对 iPhone 17 不在线，未覆盖安装或在真机走查。
+
+### F13、F41、F42、F49 · 12 月 13 日横屏连续翻页
+
+- DeckWide27a 在 Nacos 修订版第 13 页复现翻页按钮纵向偏移 15.33 pt。横屏普通提示与“查看本页文字”现均保留至少 44 pt 高度。竖屏、下载原件和协议保持不变。
+- 在 iPhone 17 Pro 模拟器 iOS 26.3 连接本机 Matrix，testTaskPresentation 同时开启 AT_IOS_SLIDE_ROTATE 和 AT_IOS_ALL_SLIDES，从平台助手搜索并点击聊天附件。DeckWide27b 为 27 KB 修订版浅色，DeckWideAX27b 为 33 KB 原版深色最大辅助字号。两次均横屏从第 1 页翻至 21 页，逐页检查下一页按钮中心相对第 1 页的横纵偏移均不超过 1 pt。第 13 页打开文字核对 api、naming、config、core 后返回。末页不能继续前进，回第 20 页转回竖屏仍显示第 20 页，侧滑返回原附件可点。
+- build/current/AgentTeams-PPTX-Landscape.html 内含 42 张横屏实图及两张第 13 页文字截图。Chrome 已验证逐页加载、键盘翻页、放大及 390 px 宽度。原稿文本框仍有重叠，可单独查看文字。
+- Xcode 27.2 已构建并校验 build/current/AgentTeams-PPT-landscape-iPhone.zip 和 AgentTeams-PPT-landscape-simulator.zip。SwiftPM 297 项通过、21 项条件跳过。工程仍有全屏与支持方向的构建警告，配对 iPhone 17 离线，未真机安装。
