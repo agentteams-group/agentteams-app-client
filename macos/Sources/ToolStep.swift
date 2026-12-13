@@ -18,7 +18,7 @@ struct CompactDisclosure: DisclosureGroupStyle {
         }
     }
 
-    private struct DisclosureButton: ButtonStyle {
+    fileprivate struct DisclosureButton: ButtonStyle {
         @State private var hover = false
         func makeBody(configuration:Configuration) -> some View {
             configuration.label
@@ -51,41 +51,54 @@ struct ToolProcess:View {
     }
 
     var body:some View {
-        let calls = steps.filter(\.call).count
+        let calls = steps.filter(\.call)
         let failures = steps.filter(\.failed).count
-        let current = steps.last(where:\.waiting) ?? steps.last(where:\.running)
-        DisclosureGroup(isExpanded:$expanded) {
-            Divider()
-            ForEach(steps) { step in ToolStep(step:step) }
-        } label: {
-            ViewThatFits(in:.horizontal) {
-                HStack(spacing:9) {
-                    Label("执行过程",systemImage:"wrench.and.screwdriver").fixedSize()
-                    if let current { Text(current.title).foregroundStyle(Color.muted).fixedSize() }
-                    Spacer(minLength:6)
-                    counts(calls,failures).fixedSize()
-                    phaseText.fixedSize()
-                }
+        let pending = steps.last(where:\.waiting)
+        let current = pending ?? steps.last(where:\.running)
+        let done = !calls.isEmpty && failures == 0 && calls.allSatisfy { $0.status == "已完成" }
+            && (phase == .completed || phase == nil)
+        let count = calls.isEmpty ? (failures > 0 ? "执行过程" : "思考摘要") : "\(calls.count) 次工具调用"
+        let hasError = failures > 0 || phase == .failed
+        let icon = hasError ? "exclamationmark.circle" : done ? "checkmark.circle" : pending != nil ? "clock" : "wrench"
+        let state = status
+        VStack(alignment:.leading,spacing:0) {
+            Button { expanded.toggle() } label: {
                 HStack(spacing:6) {
-                    Text(current?.title ?? "执行过程").lineLimit(1)
-                    Spacer(minLength:0)
-                    counts(calls,failures).fixedSize()
-                    phaseText.fixedSize()
-                }
-            }.font(.system(size:13))
-        }.disclosureGroupStyle(CompactDisclosure()).padding(.horizontal,7)
-            .background(Color.canvas.opacity(0.45),in:RoundedRectangle(cornerRadius:9))
-            .overlay(RoundedRectangle(cornerRadius:9).stroke(Color.secondary.opacity(0.22)))
-    }
-
-    @ViewBuilder private func counts(_ calls:Int,_ failures:Int) -> some View {
-        if calls > 0 { Text("\(calls) 次调用").foregroundStyle(Color.muted) }
-        else if steps.contains(where:{ $0.block.text("type") == "thinking" }) { Text("思考摘要").foregroundStyle(Color.muted) }
-        if failures > 0 { Text("\(failures) 异常").foregroundStyle(Color.danger) }
-    }
-    @ViewBuilder private var phaseText:some View {
-        if !status.isEmpty {
-            Text(status).foregroundStyle(phase == .failed ? Color.danger : steps.contains(where:\.waiting) ? .pendingTool : .muted)
+                    Image(systemName:icon)
+                        .foregroundStyle(hasError ? Color.danger : pending != nil ? .pendingTool : .muted)
+                    if done {
+                        Text("已完成 " + count)
+                    } else {
+                        if let current,phase?.ended != true {
+                            let title = current.title.count > 14 ? String(current.title.prefix(14)) + "…" : current.title
+                            ViewThatFits(in:.horizontal) {
+                                Text(title + " · " + count)
+                                Text("\(title) · \(calls.count) 次")
+                                Text(count)
+                            }.lineLimit(1).help(current.title)
+                        } else { Text(count).fixedSize() }
+                        if failures > 0 { Text("· \(failures) 次异常").foregroundStyle(Color.danger).fixedSize() }
+                        if !state.isEmpty {
+                            Text("· " + state)
+                                .foregroundStyle(phase == .failed ? Color.danger : pending != nil ? .pendingTool : .muted)
+                                .fixedSize()
+                        }
+                    }
+                    Image(systemName:"chevron.right").font(.system(size:10,weight:.medium))
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                }.font(.system(size:13)).foregroundStyle(Color.muted)
+                    .padding(.horizontal,6).frame(minHeight:26).contentShape(Rectangle())
+            }.buttonStyle(CompactDisclosure.DisclosureButton())
+                .onKeyPress(.return) { expanded.toggle(); return .handled }
+                .help(expanded ? "收起执行过程" : "展开执行过程")
+                .accessibilityValue(expanded ? "已展开" : "已收起")
+            if expanded {
+                VStack(alignment:.leading,spacing:0) {
+                    ForEach(steps) { step in ToolStep(step:step) }
+                }.padding(.leading,10)
+                    .overlay(alignment:.leading) { Rectangle().fill(Color.secondary.opacity(0.24)).frame(width:1.5) }
+                    .padding(.leading,12).frame(maxWidth:420,alignment:.leading)
+            }
         }
     }
 }
@@ -93,6 +106,20 @@ struct ToolProcess:View {
 private struct ToolStep:View {
     let step:ToolActivity
     var body:some View {
+        if step.fields.isEmpty && step.summary.isEmpty && (step.name.isEmpty || step.name == step.title) {
+            HStack(spacing:7) {
+                Image(systemName:step.status == "已完成" ? "checkmark" : step.symbol)
+                    .font(.system(size:11)).foregroundStyle(Color.muted)
+                Text(step.title)
+                if let elapsed = step.elapsed { Text(elapsed).foregroundStyle(Color.muted).monospacedDigit() }
+                if !step.status.isEmpty && step.status != "已完成" {
+                    Text(step.status).foregroundStyle(step.failed ? Color.danger : step.waiting ? .pendingTool : .muted)
+                }
+            }.font(.system(size:13)).frame(minHeight:24)
+        } else { details }
+    }
+
+    private var details:some View {
         DisclosureGroup {
             VStack(alignment:.leading,spacing:5) {
                 if !step.failed && !step.summary.isEmpty {

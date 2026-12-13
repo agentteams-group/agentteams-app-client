@@ -92,6 +92,7 @@ import ATCore
         try await checkGroupControls()
         try await checkHistory()
         try await checkReadingPosition()
+        checkToolLayout()
         try checkFeed()
         try checkTools()
         try await checkOfficePreview()

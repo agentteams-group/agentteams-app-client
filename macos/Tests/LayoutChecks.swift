@@ -1,6 +1,29 @@
 import SwiftUI
 import ATCore
 
+@MainActor func checkToolLayout() {
+    let steps = ["核对目录","检查链接"].enumerated().map { index,name in
+        ToolActivity(["type":.string("tool_call"),"name":.string(name),"status":.string("completed")],index:index)
+    }
+    func size(_ expanded:Bool,width:CGFloat) -> CGSize {
+        let process = ToolProcess(steps:steps,phase:.completed,expanded:.constant(expanded))
+        return NSHostingController(rootView:process).sizeThatFits(in:CGSize(width:width,height:800))
+    }
+    let compact = size(false,width:880)
+    precondition(compact.width < 200 && compact.height <= 30,"Oversized tool summary \(compact)")
+    let details = size(true,width:880)
+    precondition(details.width <= 420 && details.height > compact.height)
+    precondition(size(true,width:296).width <= 296)
+    let mixed = ["failed","waiting_approval"].enumerated().map { index,status in
+        ToolActivity(["type":.string("tool_call"),"name":.string("a_very_long_integration_tool_name"),
+                      "status":.string(status)],index:index)
+    }
+    let pending = ToolProcess(steps:mixed,phase:.running,expanded:.constant(false))
+    let narrow = NSHostingController(rootView:pending).sizeThatFits(in:CGSize(width:296,height:800))
+    precondition(narrow.width <= 296 && narrow.height <= 30,"Unexpected pending summary \(narrow)")
+    print("PASS · compact tool summary \(compact) and inline details \(details)")
+}
+
 @MainActor func checkReadingPosition() async throws {
     _ = NSApplication.shared
     let store = Workspace(restore:false)

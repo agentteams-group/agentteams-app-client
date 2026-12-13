@@ -52,8 +52,10 @@ import ATCore
         login.cacheDisplay(in:login.bounds,to:screen)
         try screen.representation(using:.png,properties:[:])!.write(to:URL(filePath:CommandLine.arguments[1]).appending(path:"login.png"))
         window.contentView = view
-        for file in ["chat.png","chat-dark.png","decisions.png","chat-compact.png","attachment.png","report.png","assignment.png","board.png","task-detail.png","graph.png","cancelled.png","output.png","tree.png","file.png","images.png","inbox-jump.png","inbox.png","answered.png","team-avatars.png","group-control.png","retry-target.png"] {
+        for file in ["chat.png","chat-tools.png","chat-dark.png","decisions.png","chat-compact.png","attachment.png","report.png","assignment.png","board.png","task-detail.png","graph.png","cancelled.png","output.png","tree.png","file.png","images.png","inbox-jump.png","inbox.png","answered.png","team-avatars.png","group-control.png","retry-target.png"] {
             let dark = file == "chat-dark.png"
+            if file == "chat-tools.png" { store.expandedTools["!chat:s"] = ["$b"] }
+            if dark { store.expandedTools["!chat:s"] = nil }
             if file == "attachment.png" {
                 store.drafts["!chat:s"] = Draft(file:Attachment(name:"知识库首页.png",bytes:Data(count:286400)),text:"请核对配图。")
                 let progress = Progress(totalUnitCount:286400)
@@ -300,7 +302,7 @@ import ATCore
         let steps = tools.enumerated().map { ToolActivity($0.element,index:$0.offset) }
         for width in [320,680] {
             let card = NSHostingView(rootView:ToolProcess(steps:steps,phase:.running,expanded:.constant(true))
-                .padding(12).frame(width:CGFloat(width)).background(Color.surface))
+                .padding(12).frame(width:CGFloat(width),alignment:.leading).background(Color.surface))
             window.contentView = card
             print("Tool process \(width) pt · \(card.fittingSize.height - 24) pt")
             if width == 680 { precondition(card.fittingSize.height <= 244) }
