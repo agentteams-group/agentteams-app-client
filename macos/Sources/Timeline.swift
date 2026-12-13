@@ -409,6 +409,15 @@ struct Timeline: View {
                         }
                     }
                 }
+                if !mine && store.agentIDs.contains(item.sender),let tools = feed.process[item.id],!tools.isEmpty {
+                    ToolProcess(steps:tools.enumerated().map { ToolActivity($0.element,index:$0.offset) },
+                                phase:feed.phases[item.id],expanded:Binding(get:{
+                                    store.expandedTools[room.id]?.contains(item.id) == true
+                                },set:{ open in
+                                    if open { store.expandedTools[room.id,default:[]].insert(item.id) }
+                                    else { store.expandedTools[room.id]?.remove(item.id) }
+                                }))
+                }
                 if !entry.text.isEmpty && file?.name != entry.text && file?.path != entry.text && !(item.processOnly && feed.process[item.id] != nil)
                     && item.content["com.agentteams.execution"] == nil {
                     Text((try? AttributedString(markdown:entry.text,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(entry.text)).textSelection(.enabled).lineSpacing(4)
@@ -425,7 +434,7 @@ struct Timeline: View {
                         })
                 }
                 if !mine && store.agentIDs.contains(item.sender) {
-                    AgentCards(store:store,room:room,message:item,tools:feed.process[item.id] ?? [])
+                    AgentCards(store:store,room:room,message:item)
                 }
             }
             if mine { Avatar(store:store,name:"我",pictures:[store.portrait(item.sender,in:room)],size:30) }

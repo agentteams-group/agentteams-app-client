@@ -40,6 +40,8 @@ func checkTools() throws {
     let projected = RoomFeed(room,agents:["@agent:s"]).process["$a"]!.first!
     let timed = ToolActivity(projected,index:4)
     precondition(timed.elapsed == "约 2.3 秒")
+    let fast = ToolActivity(["started_at":.number(1000),"finished_at":.number(1003)],index:0)
+    precondition(fast.elapsed == "3 毫秒", "Unexpected duration: \(fast.elapsed ?? "nil")")
     precondition(timed.id == ToolActivity(call,index:0).id)
     let different = try sampleEvent("$e",3300,["m.relates_to":.object(["rel_type":.string("m.replace"),"event_id":.string("$a")]),
                                               "m.new_content":.object(data([done],run:"other"))])

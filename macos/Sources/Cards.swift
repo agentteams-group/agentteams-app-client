@@ -5,17 +5,7 @@ struct AgentCards: View {
     @Bindable var store: Workspace
     let room: ChatRoom
     let message: ChatMessage
-    let tools: [Object]
     var body: some View {
-        if !tools.isEmpty {
-            ToolProcess(steps:tools.enumerated().map { ToolActivity($0.element,index:$0.offset) },
-                        phase:store.feeds[room.id]?.phases[message.id],expanded:Binding(get:{
-                            store.expandedTools[room.id]?.contains(message.id) == true
-                        },set:{ open in
-                            if open { store.expandedTools[room.id,default:[]].insert(message.id) }
-                            else { store.expandedTools[room.id]?.remove(message.id) }
-                        }))
-        }
         if message.taskArtifact == nil,let task = store.linkedTask(message,in:room.id) {
             AssignmentCard(store:store,task:task,room:room,message:message)
         } else if message.assignment != nil {

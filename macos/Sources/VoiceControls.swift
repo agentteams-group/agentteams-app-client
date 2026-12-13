@@ -22,18 +22,11 @@ struct VoiceControls:View {
     var body:some View {
         HStack(spacing:2) {
             Button {
-                Task { await voice.start(cloud:cloud ? service : nil,language:language) }
-            } label: { Image(systemName:"mic").frame(width:22,height:24).contentShape(Rectangle()) }
-                .accessibilityLabel("语音输入")
-                .help(cloud ? "开始录音，结束后上传至百炼并按量计费" : "开始本地录音，音频不上传")
-            Button {
                 access = nil
                 showing = true
             } label: {
-                HStack(spacing:3) {
-                    Text(cloud ? "百炼" : "本地").font(.system(size:12))
-                    Image(systemName:"chevron.down").font(.system(size:9))
-                }.fixedSize().frame(height:24).contentShape(Rectangle())
+                Image(systemName:"chevron.down").font(.system(size:10,weight:.medium))
+                    .frame(width:20,height:24).contentShape(Rectangle())
             }
             .accessibilityLabel("语音识别设置")
             .accessibilityValue(cloud ? "百炼" : "本地")
@@ -59,6 +52,11 @@ struct VoiceControls:View {
                     }
                 }
             }
+            Button {
+                Task { await voice.start(cloud:cloud ? service : nil,language:language) }
+            } label: { Image(systemName:"mic").frame(width:22,height:24).contentShape(Rectangle()) }
+                .accessibilityLabel("语音输入")
+                .help(cloud ? "开始录音，结束后上传至百炼并按量计费" : "开始本地录音，音频不上传")
         }.buttonStyle(.plain)
     }
 }

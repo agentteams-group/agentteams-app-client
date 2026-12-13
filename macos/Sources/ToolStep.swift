@@ -38,7 +38,7 @@ struct ToolProcess:View {
             switch phase {
             case .stopping: return "停止中"
             case .stopped: return "已停止"
-            case .completed: return "已结束"
+            case .completed: break
             case .failed: return "执行失败"
             case .unavailable: return "运行不可用"
             case .running: break
@@ -54,50 +54,43 @@ struct ToolProcess:View {
         let calls = steps.filter(\.call)
         let failures = steps.filter(\.failed).count
         let pending = steps.last(where:\.waiting)
-        let current = pending ?? steps.last(where:\.running)
-        let done = !calls.isEmpty && failures == 0 && calls.allSatisfy { $0.status == "已完成" }
-            && (phase == .completed || phase == nil)
-        let count = calls.isEmpty ? (failures > 0 ? "执行过程" : "思考摘要") : "\(calls.count) 次工具调用"
-        let hasError = failures > 0 || phase == .failed
-        let icon = hasError ? "exclamationmark.circle" : done ? "checkmark.circle" : pending != nil ? "clock" : "wrench"
         let state = status
-        VStack(alignment:.leading,spacing:0) {
+        let hasError = failures > 0 || phase == .failed
+        VStack(alignment:.leading,spacing:3) {
             Button { expanded.toggle() } label: {
-                HStack(spacing:6) {
-                    Image(systemName:icon)
-                        .foregroundStyle(hasError ? Color.danger : pending != nil ? .pendingTool : .muted)
-                    if done {
-                        Text("已完成 " + count)
-                    } else {
-                        if let current,phase?.ended != true {
-                            let title = current.title.count > 14 ? String(current.title.prefix(14)) + "…" : current.title
-                            ViewThatFits(in:.horizontal) {
-                                Text(title + " · " + count)
-                                Text("\(title) · \(calls.count) 次")
-                                Text(count)
-                            }.lineLimit(1).help(current.title)
-                        } else { Text(count).fixedSize() }
-                        if failures > 0 { Text("· \(failures) 次异常").foregroundStyle(Color.danger).fixedSize() }
-                        if !state.isEmpty {
-                            Text("· " + state)
-                                .foregroundStyle(phase == .failed ? Color.danger : pending != nil ? .pendingTool : .muted)
-                                .fixedSize()
+                HStack(spacing:4) {
+                    Image(systemName:"list.bullet.indent").font(.system(size:11))
+                    Text(calls.isEmpty && failures == 0 ? "思考摘要" : "执行过程")
+                        .fontWeight(.medium).foregroundStyle(Color.primary).fixedSize()
+                    if !calls.isEmpty {
+                        ViewThatFits(in:.horizontal) {
+                            Text("\(steps.count)步 · \(calls.count)次工具调用")
+                            Text("\(steps.count)步 · \(calls.count)次")
+                            Text("\(calls.count) 次")
                         }
+                    }
+                    if failures > 0 { Text("· \(failures) 次异常").foregroundStyle(Color.danger).fixedSize() }
+                    if !state.isEmpty {
+                        Text("· " + state)
+                            .foregroundStyle(hasError && pending == nil ? Color.danger : pending != nil ? .pendingTool : .muted)
+                            .fixedSize()
                     }
                     Image(systemName:"chevron.right").font(.system(size:10,weight:.medium))
                         .rotationEffect(.degrees(expanded ? 90 : 0))
-                }.font(.system(size:13)).foregroundStyle(Color.muted)
-                    .padding(.horizontal,6).frame(minHeight:26).contentShape(Rectangle())
+                }.font(.system(size:12)).lineLimit(1).foregroundStyle(Color.muted)
+                    .padding(.horizontal,5).frame(minHeight:26)
+                    .background(Color.secondary.opacity(0.065),in:RoundedRectangle(cornerRadius:7))
+                    .contentShape(Rectangle())
             }.buttonStyle(CompactDisclosure.DisclosureButton())
                 .onKeyPress(.return) { expanded.toggle(); return .handled }
                 .help(expanded ? "收起执行过程" : "展开执行过程")
                 .accessibilityValue(expanded ? "已展开" : "已收起")
             if expanded {
                 VStack(alignment:.leading,spacing:0) {
-                    ForEach(steps) { step in ToolStep(step:step) }
-                }.padding(.leading,10)
-                    .overlay(alignment:.leading) { Rectangle().fill(Color.secondary.opacity(0.24)).frame(width:1.5) }
-                    .padding(.leading,12).frame(maxWidth:420,alignment:.leading)
+                    ForEach(steps) { step in
+                        ToolStep(step:step,first:step.id == steps.first?.id,last:step.id == steps.last?.id)
+                    }
+                }.frame(maxWidth:420,alignment:.leading)
             }
         }
     }
@@ -105,65 +98,95 @@ struct ToolProcess:View {
 
 private struct ToolStep:View {
     let step:ToolActivity
+    let first:Bool
+    let last:Bool
+    @State private var expanded = false
+
+    private var hasDetails:Bool {
+        !step.fields.isEmpty || !step.summary.isEmpty || (!step.name.isEmpty && step.name != step.title)
+    }
+
     var body:some View {
-        if step.fields.isEmpty && step.summary.isEmpty && (step.name.isEmpty || step.name == step.title) {
-            HStack(spacing:7) {
-                Image(systemName:step.status == "已完成" ? "checkmark" : step.symbol)
-                    .font(.system(size:11)).foregroundStyle(Color.muted)
-                Text(step.title)
-                if let elapsed = step.elapsed { Text(elapsed).foregroundStyle(Color.muted).monospacedDigit() }
-                if !step.status.isEmpty && step.status != "已完成" {
-                    Text(step.status).foregroundStyle(step.failed ? Color.danger : step.waiting ? .pendingTool : .muted)
+        VStack(alignment:.leading,spacing:0) {
+            if hasDetails {
+                Button { expanded.toggle() } label: { row }
+                    .buttonStyle(CompactDisclosure.DisclosureButton())
+                    .onKeyPress(.return) { expanded.toggle(); return .handled }
+                    .accessibilityValue(expanded ? "已展开" : "已收起")
+                if expanded { details }
+            } else { row }
+        }.font(.system(size:13))
+            .background(alignment:.leading) {
+                if !last { Rectangle().fill(Color.secondary.opacity(0.25)).frame(width:1).padding(.leading,12).padding(.top,22) }
+                if !first { Rectangle().fill(Color.secondary.opacity(0.25)).frame(width:1,height:6).padding(.leading,12).frame(maxHeight:.infinity,alignment:.top) }
+            }
+    }
+
+    private var row:some View {
+        let thinking = step.block.text("type") == "thinking"
+        let complete = step.status == "已完成" || thinking
+        let icon = step.failed ? "exclamationmark.circle" : complete ? "checkmark.circle" : step.running ? "circle.dotted" : "clock"
+        let color:Color = step.failed ? .danger : step.waiting ? .pendingTool : step.running ? .running : .primary
+        return VStack(alignment:.leading,spacing:0) {
+            HStack(spacing:5) {
+                Image(systemName:icon).font(.system(size:14)).foregroundStyle(color).frame(width:25)
+                    .accessibilityLabel(step.status)
+                HStack(spacing:3) {
+                    if let time = step.elapsed {
+                        Image(systemName:"clock").font(.system(size:10))
+                        Text(time).monospacedDigit()
+                    }
+                }.font(.system(size:11)).foregroundStyle(Color.muted).frame(minWidth:61,alignment:.leading).fixedSize()
+                if thinking {
+                    Text(step.summary.isEmpty ? step.title : step.summary).foregroundStyle(Color.muted)
+                } else {
+                    Image(systemName:step.symbol).foregroundStyle(color).accessibilityLabel(step.title)
+                    if step.symbol == "terminal" && !step.target.isEmpty {
+                        Text(verbatim:step.target).help(step.target)
+                    } else {
+                        Text(step.title).layoutPriority(1)
+                        if !step.target.isEmpty {
+                            Text(verbatim:step.target).truncationMode(.middle).foregroundStyle(Color.muted).help(step.target)
+                        }
+                    }
                 }
-            }.font(.system(size:13)).frame(minHeight:24)
-        } else { details }
+                Spacer(minLength:0)
+                if !complete && !step.status.isEmpty { Text(step.status).font(.system(size:12)).foregroundStyle(color).fixedSize() }
+                if hasDetails {
+                    Image(systemName:"chevron.right").font(.system(size:10,weight:.medium))
+                        .foregroundStyle(Color.muted).rotationEffect(.degrees(expanded ? 90 : 0))
+                }
+            }.lineLimit(1).frame(height:28).padding(.trailing,6)
+            if step.failed && !step.summary.isEmpty {
+                Text(step.summary).font(.system(size:12)).lineLimit(2)
+                    .foregroundStyle(Color.danger).padding(.leading,96).padding(.bottom,4)
+            }
+        }.contentShape(Rectangle())
     }
 
     private var details:some View {
-        DisclosureGroup {
-            VStack(alignment:.leading,spacing:5) {
-                if !step.failed && !step.summary.isEmpty {
-                    Text(step.summary).textSelection(.enabled)
-                }
-                if !step.name.isEmpty && step.title != step.name {
-                    Text(step.name).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
-                }
-                ForEach(step.fields,id:\.key) { field in
-                    HStack {
-                        Text(field.title).foregroundStyle(Color.muted)
-                        Spacer()
-                        Button("复制") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(field.value.formatted,forType:.string)
-                        }.accessibilityLabel("复制" + field.title)
-                    }.font(.caption)
-                    ScrollView {
-                        Text(verbatim:field.value.formatted).font(.system(size:12,design:.monospaced))
-                            .textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
-                    }.frame(maxHeight:190)
-                }
-            }.padding(.leading,18).padding(.bottom,7)
-        } label: {
-            VStack(alignment:.leading,spacing:1) {
-                HStack(spacing:7) {
-                    Label(step.title,systemImage:step.symbol).lineLimit(1)
-                        .layoutPriority(1)
-                        .foregroundStyle(step.running ? Color.running : .primary)
-                    let detail = step.target.isEmpty && !step.failed ? step.summary : step.target
-                    if !detail.isEmpty {
-                        Text(detail).lineLimit(1).truncationMode(.middle).foregroundStyle(Color.muted).help(detail)
-                    }
-                    Spacer(minLength:0)
-                    if let time = step.elapsed { Text(time).monospacedDigit().foregroundStyle(Color.muted).fixedSize() }
-                    if !step.status.isEmpty {
-                        Text(step.status).foregroundStyle(step.failed ? Color.danger : step.waiting ? .pendingTool : .muted).fixedSize()
-                    }
-                }
-                if step.failed && !step.summary.isEmpty {
-                    Text(step.summary).font(.system(size:12)).lineLimit(2)
-                        .foregroundStyle(Color.danger).padding(.leading,22)
-                }
+        VStack(alignment:.leading,spacing:5) {
+            if step.call && !step.failed && !step.summary.isEmpty &&
+                !step.fields.contains(where:{ $0.value.string == step.summary }) {
+                Text(step.summary).textSelection(.enabled)
             }
-        }.disclosureGroupStyle(CompactDisclosure()).font(.system(size:13))
+            if !step.name.isEmpty && step.title != step.name {
+                Text(step.name).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
+            }
+            ForEach(step.fields,id:\.key) { field in
+                HStack {
+                    Text(field.title).foregroundStyle(Color.muted)
+                    Spacer()
+                    Button("复制") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(field.value.formatted,forType:.string)
+                    }.accessibilityLabel("复制" + field.title)
+                }.font(.caption)
+                let value = Text(verbatim:field.value.formatted).font(.system(size:12,design:.monospaced))
+                    .textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
+                value.fixedSize(horizontal:false,vertical:true).hidden()
+                    .frame(maxHeight:190).overlay { ScrollView { value } }
+            }
+        }.fixedSize(horizontal:false,vertical:true).padding(.leading,30).padding(.bottom,7)
     }
 }
