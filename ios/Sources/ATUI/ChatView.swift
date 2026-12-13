@@ -372,8 +372,9 @@ struct ChatView: View {
                             if loadingHistory {
                                 HStack(spacing:6) { ProgressView().controlSize(.small); Text("加载中…") }
                             } else if failedHistoryCursor == cursor {
-                                Button("加载失败，点按重试") { pageBack(firstIDs,retry:true) }
-                                    .frame(minHeight:44)
+                                Button { pageBack(firstIDs,retry:true) } label: {
+                                    Text("加载失败，点按重试").frame(minHeight:44).contentShape(Rectangle())
+                                }.buttonStyle(.plain)
                             } else {
                                 Text("下拉查看更早消息")
                                     .accessibilityAction(named:"加载更早消息",loadHistory)

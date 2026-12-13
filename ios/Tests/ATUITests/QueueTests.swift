@@ -947,6 +947,31 @@ struct QueueTests {
         #expect(loaded.events["$10"] != nil && store.active(room).isEmpty)
     }
 
+    @Test func roomHistoryRetryKeepsVisibleRowsAndReusesTheFailedCursor() async throws {
+        let store = try setup()
+        store.matrix.rooms[room]?.previousBatch = "older"
+        var cursors = [String]()
+        QueueProtocol.handle = { request in
+            let url = request.url!
+            #expect(url.lastPathComponent == "messages")
+            let items = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems
+            cursors.append(items?.first { $0.name == "from" }?.value ?? "")
+            if cursors.count == 1 { return 503 }
+            QueueProtocol.state = #"{"chunk":[{"event_id":"$old","type":"m.room.message","sender":"@a:s","content":{"body":"first"}}]}"#
+            return 200
+        }
+        defer { QueueProtocol.handle = nil; QueueProtocol.state = nil }
+        await #expect(throws:APIError.self) { try await store.olderMessages(room) }
+        #expect(store.matrix.rooms[room]?.previousBatch == "older")
+        #expect(store.matrix.rooms[room]?.events["$1"] != nil)
+        try await store.olderMessages(room)
+        #expect(store.matrix.rooms[room]?.events["$old"] != nil)
+        #expect(store.matrix.rooms[room]?.events["$1"] != nil)
+        #expect(store.matrix.rooms[room]?.previousBatch == nil)
+        try await store.olderMessages(room)
+        #expect(cursors == ["older","older"])
+    }
+
     @Test func partialSearchHistoryRetriesFromProgressAndStopsAtACycle() async throws {
         let store = try setup()
         store.matrix.rooms[room]?.previousBatch = "a"
