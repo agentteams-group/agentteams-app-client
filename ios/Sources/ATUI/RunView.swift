@@ -439,9 +439,7 @@ private struct ReviewCard: View {
     @State private var expanded = false
 
     private var writable: Bool {
-        guard let user = store.session?.userID, !store.readOnly.contains(roomID),
-              let room = store.matrix.rooms[roomID], room.members[message.sender] != nil else { return false }
-        return room.canPostMessage(user:user)
+        store.canPost(roomID) && store.matrix.rooms[roomID]?.members[message.sender] != nil
     }
 
     var body: some View {

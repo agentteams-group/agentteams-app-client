@@ -726,3 +726,49 @@ func localTeamFileReply() async throws {
     await api.logoutDashboard(session)
     try await api.logout(session)
 }
+
+// Read-only cross-check of the synced timeline against the homeserver's current room state.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["AT_IOS_READ_POWER"] == "1"))
+func localRoomPowerLevels() async throws {
+    let env = ProcessInfo.processInfo.environment
+    let address = try ServerAddress("http://127.0.0.1:18080")
+    let api = APIClient()
+    let s = try await api.login(matrix:address,controller:address,username:#require(env["AT_IOS_USER"]),
+                                password:#require(env["AT_IOS_PASSWORD"]))
+    do {
+        var matrix = MatrixState()
+        matrix.apply(try await api.sync(s,since:nil))
+        try #require(!matrix.rooms.isEmpty)
+        var checked = 0, syncedMembers = 0, writable = 0
+        for (id,var room) in matrix.rooms {
+            let state = try await api.roomState(s,room:id)
+            let power = state.first { $0.type == "m.room.power_levels" && $0.state_key == "" }?.content ?? [:]
+            let joined = state.contains { $0.type == "m.room.member" && $0.state_key == s.userID && $0.content["membership"] == .string("join") }
+            let encrypted = state.contains { $0.type == "m.room.encryption" }
+            func level(_ value: JSONValue?) throws -> Int {
+                guard let value else { return 0 }
+                if case .number(let n) = value { return try #require(Int(exactly:n)) }
+                return try #require(value.string.flatMap(Int.init))
+            }
+            let actor = try level(power["users"]?.object?[s.userID] ?? power["users_default"])
+            let synced = room
+            if synced.members[s.userID] != nil { syncedMembers += 1 }
+            room.ingestRoomState(state)
+            for type in ["m.room.message","com.agentteams.group_control","m.room.redaction"] {
+                let required = try level(power["events"]?.object?[type] ?? power["events_default"])
+                let allowed = joined && !encrypted && actor >= required
+                if synced.members[s.userID] != nil {
+                    #expect(synced.canSendEvent(type,user:s.userID) == allowed)
+                }
+                #expect(room.canSendEvent(type,user:s.userID) == allowed)
+                checked += 1
+            }
+            if room.canPostMessage(user:s.userID) { writable += 1 }
+        }
+        print("Observed rooms=\(matrix.rooms.count) syncedMembers=\(syncedMembers) writable=\(writable) checks=\(checked)")
+    } catch {
+        try? await api.logout(s)
+        throw error
+    }
+    try await api.logout(s)
+}

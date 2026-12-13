@@ -41,7 +41,13 @@ struct DeliveryTests {
         #expect(room.canPostMessage(user:actor))
         room.ingest([try levels(#"{"events":{"m.room.message":10},"users_default":20,"users":{"@alice:s":2}}"#)])
         #expect(!room.canPostMessage(user:actor))
+        room.ingest([try levels(#"{"events_default":"30","events":{"m.room.redaction":0,"com.agentteams.group_control":"5"},"users":{"@alice:s":"5"}}"#)])
+        #expect(room.canSendEvent("com.agentteams.group_control",user:actor))
+        #expect(room.canSendEvent("m.room.redaction",user:actor))
+        #expect(!room.canPostMessage(user:actor))
+        #expect(!room.canSendEvent("m.room.redaction",user:"@alice:other"))
         room.encrypted = true
+        #expect(!room.canSendEvent("com.agentteams.group_control",user:actor))
         #expect(!room.canPostMessage(user:actor))
     }
 

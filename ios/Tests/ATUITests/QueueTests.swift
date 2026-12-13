@@ -365,6 +365,11 @@ struct QueueTests {
         store.matrix.rooms[room]?.ingest([original])
         let approval = try #require(store.approvals.first)
         let question = try #require(store.questions.first)
+        try setPower(store,#"{"events_default":50}"#)
+        #expect(store.approvals.isEmpty && store.questions.isEmpty && !store.canAnswer(question))
+        #expect(store.status(question) == .pending && store.status(approval) == .pending)
+        try setPower(store,"{}")
+        #expect(store.approvals.contains(approval) && store.questions.contains(question))
         let updated = MatrixEvent(event_id:"$update",sender:"@a:s",type:"m.room.message",origin_server_ts:now+1,
             state_key:nil,redacts:nil,content:["m.relates_to":.object(["rel_type":.string("m.replace"),"event_id":.string("$ask")]),
                                                 "m.new_content":.object(try request("second"))])
@@ -450,13 +455,13 @@ struct QueueTests {
             return 200
         }
         defer { QueueProtocol.handle = nil }
-        _ = try await store.uploadAttachment(file,for:key,route:.message,queue:nil)
+        _ = try await store.uploadAttachment(file,for:key,room:room,route:.message,queue:nil)
         let changed = try #require(store.drafts[key])
         #expect(changed.text == "second" && changed.transaction != original)
         #expect(changed.attachment?.mxc == "mxc://s/photo")
         #expect(!changed.failed && !changed.busy)
         let cached = try #require(changed.attachment)
-        _ = try await store.uploadAttachment(cached,for:key,route:.message,queue:nil)
+        _ = try await store.uploadAttachment(cached,for:key,room:room,route:.message,queue:nil)
         #expect(calls == 1)
     }
 
@@ -471,7 +476,7 @@ struct QueueTests {
         QueueProtocol.handle = { _ in calls += 1; return calls == 1 ? 413 : 200 }
         defer { QueueProtocol.handle = nil }
         do {
-            _ = try await store.uploadAttachment(file,for:key,route:.message,queue:run)
+            _ = try await store.uploadAttachment(file,for:key,room:room,route:.message,queue:run)
             Issue.record("Expected upload failure")
         } catch APIError.http(413, _) {}
         let failed = try #require(store.drafts[key])
@@ -481,12 +486,12 @@ struct QueueTests {
         #expect(!failed.changedTarget(.message,selected:run))
         #expect(failed.transaction == transaction && failed.text == "caption")
         #expect(failed.attachment?.mxc == nil)
-        let uploaded = try await store.uploadAttachment(file,for:key,route:.message,queue:run)
+        let uploaded = try await store.uploadAttachment(file,for:key,room:room,route:.message,queue:run)
         #expect(uploaded.content["url"] == .string("mxc://s/photo"))
         #expect(uploaded.content["msgtype"] == .string("m.image"))
         store.drafts[key]?.text = "new caption"
         let cached = try #require(store.drafts[key]?.attachment)
-        _ = try await store.uploadAttachment(cached,for:key,route:.message,queue:run)
+        _ = try await store.uploadAttachment(cached,for:key,room:room,route:.message,queue:run)
         #expect(calls == 2)
         #expect(store.drafts[key]?.busy == false)
     }
@@ -740,6 +745,98 @@ struct QueueTests {
         #expect(store.queues[room] == nil)
     }
 
+    private func setPower(_ store: AppStore, _ content: String) throws {
+        let event = try JSONDecoder().decode(MatrixEvent.self,from:Data("""
+        {"type":"m.room.power_levels","state_key":"","content":\(content)}
+        """.utf8))
+        store.matrix.rooms[room]?.ingest([event])
+    }
+
+    @Test func permissionChangeDuringRoomLoadWinsOverStaleState() async throws {
+        let store = try setup()
+        var calls = 0
+        QueueProtocol.handle = { _ in
+            calls += 1
+            if calls == 1 {
+                do { try setPower(store,#"{"events_default":50}"#) }
+                catch { Issue.record(error) }
+                QueueProtocol.state = #"[{"type":"m.room.power_levels","state_key":"","content":{}}]"#
+            } else {
+                QueueProtocol.state = #"[{"type":"m.room.power_levels","state_key":"","content":{"events_default":50}}]"#
+            }
+            return 200
+        }
+        defer { QueueProtocol.handle = nil; QueueProtocol.state = nil }
+        try await store.loadRoom(room)
+        #expect(!store.canPost(room))
+        #expect(calls == 2)
+    }
+
+    @Test func lossOfMembershipDuringUploadPreventsPublishingTheFile() async throws {
+        let store = try setup()
+        let key = room + "|"
+        let file = Attachment(name:"photo.png",mime:"image/png",data:Data([42]))
+        store.drafts[key] = Draft(attachment:file,text:"caption")
+        let tx = try #require(store.drafts[key]?.transaction)
+        var paths = [String]()
+        QueueProtocol.handle = { request in
+            paths.append(request.url!.lastPathComponent)
+            store.matrix.rooms[room]?.members["@u:s"] = nil
+            return 200
+        }
+        defer { QueueProtocol.handle = nil }
+        let uploaded = try await store.uploadAttachment(file,for:key,room:room,route:.message,queue:nil)
+        let sent = await store.send(room:room,text:"caption",target:nil,transactionID:tx,extra:uploaded.content)
+        #expect(!sent && paths == ["upload"])
+        #expect(store.drafts[key]?.attachment?.id == file.id && store.drafts[key]?.text == "caption")
+    }
+
+    @Test func restrictedRoomKeepsDraftAndBlocksSendEditAndControl() async throws {
+        let store = try setup()
+        let run = try #require(store.active(room).first)
+        let key = room + "|$thread"
+        let file = Attachment(name:"draft.txt",mime:"text/plain",data:Data([42]))
+        store.drafts[key] = Draft(attachment:file,text:"keep")
+        let tx = try #require(store.drafts[key]?.transaction)
+        var calls = 0
+        QueueProtocol.handle = { _ in calls += 1; return 200 }
+        defer { QueueProtocol.handle = nil }
+        try setPower(store,#"{"events_default":"10"}"#)
+        let sent = await store.send(room:room,text:"keep",target:nil,transactionID:tx)
+        let edit = await store.send(room:room,text:"* edit",target:nil,transactionID:"edit",
+                                    extra:ChatMessage.editContent(event:"$root",text:"edit"))
+        let steer = await store.control(run,room:room,stop:false,text:"keep",transaction:"steer")
+        let stop = await store.control(run,room:room,stop:true,text:"",transaction:"stop")
+        #expect(!sent && !edit && !steer && !stop)
+        await #expect(throws: CancellationError.self) {
+            _ = try await store.uploadAttachment(file,for:key,room:room,route:.message,queue:nil)
+        }
+        #expect(calls == 0)
+        #expect(store.drafts[key]?.transaction == tx && store.drafts[key]?.text == "keep")
+        #expect(store.drafts[key]?.attachment?.mxc == nil)
+        try setPower(store,#"{"users":{"@u:s":"10"},"events_default":10}"#)
+        let retry = await store.send(room:room,text:"keep",target:nil,transactionID:tx)
+        #expect(retry && calls == 1)
+    }
+
+    @Test func groupControlUsesItsOwnEventPowerAndNeverFallsBackToText() async throws {
+        let store = try setup()
+        let run = try #require(store.active(room).first)
+        var paths = [String]()
+        QueueProtocol.handle = { paths.append($0.url!.path); return 200 }
+        defer { QueueProtocol.handle = nil }
+        try setPower(store,#"{"events":{"com.agentteams.group_control":50}}"#)
+        #expect(store.sendRoute(Draft(text:"keep"),room:room,selected:run) == .supplement(run))
+        let steer = await store.control(run,room:room,stop:false,text:"keep",transaction:"steer")
+        let stop = await store.control(run,room:room,stop:true,text:"",transaction:"stop")
+        #expect(!steer && !stop && paths.isEmpty)
+        let ordinary = await store.send(room:room,text:"ok",target:nil,transactionID:"message")
+        #expect(ordinary && paths.count == 1)
+        try setPower(store,#"{"events":{"m.room.message":50}}"#)
+        let allowed = await store.control(run,room:room,stop:true,text:"",transaction:"permitted")
+        #expect(allowed && paths.count == 2 && paths.last?.contains("com.agentteams.group_control") == true)
+    }
+
     @Test func revokedPostingPermissionPreventsQueueDeliveryEvenAfterCompletion() async throws {
         let store = try setup()
         let first = try enqueue(store,"first")
@@ -783,6 +880,7 @@ struct QueueTests {
 }
 
 private final class QueueProtocol: URLProtocol, @unchecked Sendable {
+    @MainActor static var state: String?
     @MainActor static var handle: ((URLRequest) -> Int)?
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -793,7 +891,7 @@ private final class QueueProtocol: URLProtocol, @unchecked Sendable {
         let status = Self.handle?(request) ?? 500
         let response = HTTPURLResponse(url:request.url!,statusCode:status,httpVersion:nil,headerFields:nil)!
         client?.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
-        let payload = request.url?.lastPathComponent == "upload" ? #"{"content_uri":"mxc://s/photo"}"# : #"{"event_id":"$ok"}"#
+        let payload = Self.state ?? (request.url?.lastPathComponent == "upload" ? #"{"content_uri":"mxc://s/photo"}"# : #"{"event_id":"$ok"}"#)
         client?.urlProtocol(self,didLoad:Data(payload.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }

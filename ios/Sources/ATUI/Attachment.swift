@@ -152,8 +152,9 @@ extension AppStore {
         drafts[key]?.edited()
     }
 
-    func uploadAttachment(_ file: Attachment, for key: String, route: SendRoute, queue: Execution?) async throws -> Attachment {
-        guard let session, let draft = drafts[key], draft.attachment?.id == file.id, !draft.busy else {
+    func uploadAttachment(_ file: Attachment, for key: String, room: String, route: SendRoute, queue: Execution?) async throws -> Attachment {
+        guard let session, let draft = drafts[key], draft.attachment?.id == file.id, !draft.busy,
+              canPost(room,event:queue == nil ? route.eventType : "m.room.message") else {
             throw CancellationError()
         }
         if file.mxc != nil { return file }

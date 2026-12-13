@@ -54,6 +54,8 @@ struct ChatView: View {
         return room?.controlTarget(runs,mention:draft.targets.first,reply:draft.reply ?? thread,single:single)
     }
     private var route: SendRoute { store.sendRoute(draft,room:destination.id,selected:selectedRun) }
+    private var writable: Bool { store.canPost(destination.id) }
+    private var canRetract: Bool { store.canPost(destination.id,event:"m.room.redaction") }
     private var sending: Bool { store.sending(in:destination.id) }
     private var changedTarget: Bool { draft.changedTarget(route, selected:selectedRun) }
     private var key: String { destination.id + "|" + (thread ?? "") }
@@ -196,8 +198,8 @@ struct ChatView: View {
         }
         .confirmationDialog("撤回这条消息？", isPresented: Binding(get: { retract != nil }, set: { if !$0 { retract = nil } }), presenting: retract) { message in
             Button("撤回", role: .destructive) {
-                guard let session = store.session else { return }
                 Task {
+                    guard let session = store.session, session.userID == message.sender, canRetract else { return }
                     do { try await store.api.redact(session, room: destination.id, event: message.id, transactionID: UUID().uuidString) }
                     catch { roomError = error.localizedDescription }
                 }
@@ -455,7 +457,7 @@ struct ChatView: View {
             #if os(iOS)
             Button("复制") { UIPasteboard.general.string = message.body }
             #endif
-            if !store.readOnly.contains(destination.id), draft.edit == nil {
+            if writable, draft.edit == nil {
                 Button("引用回复") { draft.reply = message.id }
             }
             if thread == nil {
@@ -465,8 +467,8 @@ struct ChatView: View {
                     scrollTarget = thread
                 }
             }
-            if mine && !store.readOnly.contains(destination.id) {
-                if message.content["msgtype"]?.string == "m.text", message.attachment == nil,
+            if mine {
+                if writable, message.content["msgtype"]?.string == "m.text", message.attachment == nil,
                    message.content["com.agentteams.answer"] == nil, message.content[TeamFile.contentKey] == nil,
                    TeamFile.references(in:message,teams:store.teams).isEmpty,
                    draft.canBeginEditing, !voiceBusy, !sending {
@@ -474,7 +476,7 @@ struct ChatView: View {
                         if let room { draft.beginEditing(message,in:room,user:message.sender) }
                     }
                 }
-                Button("撤回", role: .destructive) { retract = message }
+                if canRetract { Button("撤回", role: .destructive) { retract = message } }
             }
             if !readers.isEmpty || !results.isEmpty { Button("阅读状态") { reading = message } }
         }
@@ -483,7 +485,18 @@ struct ChatView: View {
     private var composer: some View {
         VStack(spacing: 0) {
             Divider()
-            if ready { controls }
+            let target = route
+            let retryQueue = draft.failedQueue
+            let permitted = retryQueue != nil ? writable : store.canPost(destination.id,event:target.eventType)
+            let canCompose = permitted || writable
+            if ready {
+                controls
+                if !permitted {
+                    Label(target != .message && writable ? "当前执行不允许补充" : "当前账号没有发言权限",
+                          systemImage:"lock").font(.meta).foregroundStyle(Color.muted)
+                        .frame(maxWidth:.infinity,alignment:.leading).padding(.top,6)
+                }
+            }
             if !draft.references.isEmpty {
                 ScrollView(.horizontal) {
                     HStack(spacing:8) {
@@ -565,7 +578,7 @@ struct ChatView: View {
             if let user = draft.mention {
                 Button((room?.mentionToken(user) ?? user) + " ×") { draft.mention = nil }.frame(minHeight:44)
             }
-            if let room, let user = store.session?.userID, room.canPostMessage(user:user),
+            if canCompose, let room, let user = store.session?.userID,
                showMentions || (composerFocused && draft.mentionQuery(at:cursor) != nil) {
                 MentionChoices(store:store,room:room,user:user,query:draft.mentionQuery(at:cursor) ?? "") { choice in
                     showMentions = false
@@ -587,35 +600,33 @@ struct ChatView: View {
             }.id(key)
             #endif
             if size.isAccessibilitySize {
-                messageField.padding(.horizontal,10).background(Color.canvas,in:RoundedRectangle(cornerRadius:13))
+                messageField.disabled(!canCompose).padding(.horizontal,10).background(Color.canvas,in:RoundedRectangle(cornerRadius:13))
             }
             HStack(spacing: 0) {
                 if draft.edit == nil {
                     AttachButton(store:store, target:destination.name, draftKey:key,
-                                 references:Binding(get:{ draft.references },set:{ draft.references = $0 })).id(key).disabled(draft.busy || sending)
+                                 references:Binding(get:{ draft.references },set:{ draft.references = $0 })).id(key).disabled(!canCompose || draft.busy || sending)
                 }
                 Button {
                     showMentions.toggle()
                 } label: {
                     Image(systemName:"at").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width:44,height:44).contentShape(Rectangle())
                 }.accessibilityLabel("提及成员")
-                    .disabled(room?.canPostMessage(user:store.session?.userID ?? "") != true || draft.busy || sending)
-                if size.isAccessibilitySize { Spacer(minLength:0) } else { messageField }
+                    .disabled(!canCompose || draft.busy || sending)
+                if size.isAccessibilitySize { Spacer(minLength:0) } else { messageField.disabled(!canCompose) }
                 #if os(iOS)
                 VoiceButton(voice:voice,scope:key)
-                    .id("voice/" + key).disabled(!voiceBusy && (!ready || draft.busy || sending || draft.edit != nil))
+                    .id("voice/" + key).disabled(!voiceBusy && (!canCompose || !ready || draft.busy || sending || draft.edit != nil))
                 #endif
-                let target = route
-                let retryQueue = draft.failedQueue
                 Button(sending ? "发送中" : retryQueue != nil ? "重试排队" : draft.failed ? "重试" : target == .message ? "发送" : "发送补充") {
                     Task { await send(target,queue:retryQueue) }
                 }.buttonStyle(ActionStyle())
-                    .disabled(!ready || changedTarget || draft.busy || voiceBusy || sending || (draft.attachment == nil && draft.references.isEmpty && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                    .disabled(!permitted || !ready || changedTarget || draft.busy || voiceBusy || sending || (draft.attachment == nil && draft.references.isEmpty && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             }.padding(.trailing, 6).background(Color.canvas, in: RoundedRectangle(cornerRadius: 13))
                 .padding(.vertical, 6)
         }.padding(.horizontal, 12).background(Color.surface)
         .onDrop(of:[UTType.data],isTargeted:nil) { providers in
-            guard ready, draft.edit == nil, !draft.busy, !sending else { return false }
+            guard ready, writable, draft.edit == nil, !draft.busy, !sending else { return false }
             let originalKey = key
             Task { await store.receiveAttachment(providers,for:originalKey,imagesOnly:false) }
             return true
@@ -651,6 +662,15 @@ struct ChatView: View {
         Task { _ = await store.control(run,room:destination.id,stop:true,text:"停止当前执行",transaction:UUID().uuidString) }
     }
 
+    private var stopLabel: some View {
+        HStack(spacing:4) {
+            Image(systemName:"stop")
+            Text("停止")
+        }.font(.copy).foregroundStyle(sending ? Color.muted : Color.paired(0xC12838,0xFF8791))
+            .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+            .accessibilityElement(children:.ignore).accessibilityLabel("停止")
+    }
+
     @ViewBuilder private var controls: some View {
         let items = store.queues[destination.id] ?? []
         if !runs.isEmpty || !items.isEmpty {
@@ -665,12 +685,12 @@ struct ChatView: View {
                     if !size.isAccessibilitySize { Spacer() }
                     if stop != .waiting {
                         HStack(spacing:6) {
-                            if room?.canPostMessage(user:store.session?.userID ?? "") == true, store.canQueue(run,room:destination.id) {
+                            if writable, store.canQueue(run,room:destination.id) {
                                 Button("排队") { Task { await send(route,queue:run) } }.buttonStyle(ActionStyle(primary: false))
                                     .disabled((draft.attachment == nil && draft.references.isEmpty && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || draft.edit != nil || draft.failedRoute != nil || sending || draft.busy || voiceBusy)
                             }
-                            if run.stop {
-                                Button("停止") { requestStop(run) }.buttonStyle(ActionStyle(primary:false)).disabled(sending)
+                            if run.stop, store.canPost(destination.id,event:SendRoute.supplement(run).eventType) {
+                                Button { requestStop(run) } label: { stopLabel }.buttonStyle(.plain).disabled(sending)
                             }
                         }
                     }
@@ -685,11 +705,11 @@ struct ChatView: View {
                     }
                     if !size.isAccessibilitySize { Spacer() }
                     if !stoppable.isEmpty {
-                        Menu("停止") {
+                        Menu {
                             ForEach(stoppable) { run in
                                 Button(run.agent) { requestStop(run) }
                             }
-                        }.frame(minHeight:44).disabled(sending)
+                        } label: { stopLabel }.disabled(sending)
                     }
                 } else if !runs.isEmpty && draft.targets.isEmpty && draft.edit == nil {
                     Menu("选择执行中的 Agent") {
@@ -742,7 +762,7 @@ struct ChatView: View {
         if let attachment = outgoing.attachment {
             guard outgoing.edit == nil else { roomError = "编辑消息时请先移除附件。"; return }
             do {
-                let file = try await store.uploadAttachment(attachment,for:originalKey,route:target,queue:queue)
+                let file = try await store.uploadAttachment(attachment,for:originalKey,room:destination.id,route:target,queue:queue)
                 guard sessionID == store.session?.id, store.drafts[originalKey]?.transaction == outgoing.transaction,
                       visible, key == originalKey, store.path.last == .room(destination) else { return }
                 guard target == route else { store.error = "执行目标已变化，请确认后重新发送。"; return }
@@ -774,7 +794,7 @@ struct ChatView: View {
         }
         let success: Bool
         if let run = queue {
-            guard run == selectedRun, store.canQueue(run,room:destination.id), !store.stopping(run,room:destination.id) else {
+            guard writable, run == selectedRun, store.canQueue(run,room:destination.id), !store.stopping(run,room:destination.id) else {
                 store.error = "执行状态已变化，请重新确认排队。"
                 return
             }
@@ -1235,7 +1255,7 @@ private struct ApprovalActions: View {
     @State private var choice: Bool?
     @State private var approveTransaction = UUID().uuidString
     @State private var rejectTransaction = UUID().uuidString
-    private var canDecide: Bool { status == .pending && !store.readOnly.contains(approval.roomID) }
+    private var canDecide: Bool { status == .pending && store.canPost(approval.roomID) }
 
     private var details: some View {
         Button { expanded.toggle() } label: {
@@ -1332,7 +1352,7 @@ private struct QueuedMessages: View {
                         HStack(spacing:size.isAccessibilitySize ? 24 : 4) {
                             Button { Task { await store.sendQueued(item,room:room) } } label: {
                                 Text(item.failed ? "重试" : "提前发送").frame(minWidth:44,minHeight:44).contentShape(Rectangle())
-                            }.accessibilityIdentifier("queue.send.\(index)")
+                            }.disabled(!store.canPost(room)).accessibilityIdentifier("queue.send.\(index)")
                                 .accessibilityLabel((item.failed ? "重试" : "提前发送") + "第\(index + 1)条排队消息")
                             Button(role:.destructive) { store.removeQueued(item,room:room) } label: {
                                 Text("移除").foregroundStyle(.red).frame(minWidth:44,minHeight:44).contentShape(Rectangle())

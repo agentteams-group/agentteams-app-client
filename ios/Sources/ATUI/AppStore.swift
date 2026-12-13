@@ -181,8 +181,13 @@ public final class AppStore {
         return result
     }
 
+    func canPost(_ room: String, event: String = "m.room.message") -> Bool {
+        guard let session, allowsRoom(room), !readOnly.contains(room), let chat = matrix.rooms[room] else { return false }
+        return chat.canSendEvent(event,user:session.userID)
+    }
+
     func canAnswer(_ question: QuestionRequest) -> Bool {
-        guard let session, !readOnly.contains(question.roomID) else { return false }
+        guard let session, canPost(question.roomID) else { return false }
         let team = allAssistants.first { $0.matrixUserID == question.sender }?.team
         let admin = teams.contains { $0.name == team && isAdmin($0) }
         return question.canAnswer(user: session.userID, admin: admin)
@@ -210,7 +215,7 @@ public final class AppStore {
 
     var approvals: [Approval] {
         let agents = Set(allAssistants.compactMap(\.matrixUserID))
-        return rooms.filter { !$0.encrypted && !readOnly.contains($0.id) }.flatMap { room in
+        return rooms.filter { canPost($0.id) }.flatMap { room in
             room.messages.compactMap { message -> Approval? in
                 guard message.sender != session?.userID, agents.contains(message.sender),
                       let approval = Approval(message: message, roomID: room.id),
@@ -590,12 +595,25 @@ public final class AppStore {
         }
     }
 
+    private struct RoomAccessChanged: LocalizedError {
+        var errorDescription: String? { "房间权限已变化，请重试。" }
+    }
+
     func loadRoom(_ id: String) async throws {
         guard let s = session else { return }
-        let state = try await api.roomState(s, room: id)
-        guard session?.id == s.id else { return }
-        guard var room = matrix.rooms[id] else { throw APIError.http(403, "房间不可用") }
-        room.ingestRoomState(state); matrix.rooms[id] = room
+        // Never replace a concurrent membership or power change from /sync with an older /state.
+        for _ in 0..<2 {
+            let revision = matrix.rooms[id]?.accessRevision
+            let state = try await api.roomState(s, room:id)
+            guard session?.id == s.id else { return }
+            try Task.checkCancellation()
+            guard var room = matrix.rooms[id] else { throw APIError.http(403,"房间不可用") }
+            guard room.accessRevision == revision else { continue }
+            room.ingestRoomState(state)
+            matrix.rooms[id] = room
+            return
+        }
+        throw RoomAccessChanged()
     }
 
     func recoverEdits(_ id: String) async throws {
@@ -783,7 +801,12 @@ public final class AppStore {
     // The server may commit a PUT even if its response never reaches this device.
     private func submit(_ s: AccountSession, room: String, transaction: String, group: Bool,
                         operation: @escaping @MainActor () async throws -> Void) async -> Bool {
-        let request = Task { try await operation() }
+        let request = Task {
+            try Task.checkCancellation()
+            guard session?.id == s.id, canPost(room,event:group ? "com.agentteams.group_control" : "m.room.message")
+            else { throw RoomAccessChanged() }
+            try await operation()
+        }
         sendingRooms[room] = PendingSend(transaction:transaction,group:group,request:request)
         defer {
             if session?.id == s.id, sendingRooms.removeValue(forKey:room)?.recheckQueue == true {
@@ -837,6 +860,7 @@ public final class AppStore {
 
     func stoppableTargets(_ draft: Draft, room: String) -> [Execution] {
         let targets = Set(draft.targets)
+        guard canPost(room,event:"com.agentteams.group_control") else { return [] }
         return active(room).filter { $0.group && $0.stop && targets.contains($0.agent) && !stopping($0,room:room) }
     }
 
@@ -911,6 +935,10 @@ public final class AppStore {
               targets.allSatisfy({ current.contains($0) && !stopping($0,room:room) &&
                   (stop ? $0.stop : $0.steer && (extra["url"] == nil || $0.media)) })
         else { error = "执行状态已更新，请重新确认目标。"; return false }
+        guard canPost(room,event:SendRoute.supplement(run).eventType) else {
+            deliveryFailure("没有当前执行的控制权限。",room:room,transaction:transaction)
+            return false
+        }
         guard validDelivery(extra,room:room,transaction:transaction) else { return false }
         var requestID: String?
         var content = extra.merging(run.control(stop: stop, transaction: transaction)) { _, new in new }
@@ -939,7 +967,11 @@ public final class AppStore {
     }
 
     func send(room: String, text: String, target: String?, transactionID: String, extra: [String: JSONValue] = [:]) async -> Bool {
-        guard let s = session, allowsRoom(room), !sending(in:room), !readOnly.contains(room), let current = matrix.rooms[room], !current.encrypted else { return false }
+        guard let s = session, !sending(in:room), let current = matrix.rooms[room] else { return false }
+        guard canPost(room) else {
+            deliveryFailure("当前账号没有发言权限。",room:room,transaction:transactionID)
+            return false
+        }
         guard validDelivery(extra,room:room,transaction:transactionID) else { return false }
         if let target, current.members[target] == nil { error = "提及的成员已不在房间。"; return false }
         let body = target.map { "@\($0.dropFirst().split(separator: ":").first.map(String.init) ?? $0) \(text)" } ?? text
@@ -994,6 +1026,11 @@ enum Route: Hashable {
 enum SendRoute: Equatable {
     case message
     case supplement(Execution, others: [Execution] = [])
+
+    var eventType: String {
+        if case .supplement(let run,_) = self, run.group { return "com.agentteams.group_control" }
+        return "m.room.message"
+    }
 }
 
 struct QueuedMessage: Identifiable {

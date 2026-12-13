@@ -263,3 +263,9 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 
 - 对照 Dashboard 89eda67 的 src/components/dashboard/sections/chat/draft-attachment.tsx，图片、文本及 PDF、PowerPoint 缩略图由本地文件生成。文本摘要读取最多 4096 字节。iOS 沿用单附件输入，原有上传和发送时机不变。
 - ATCore 的 FileDownload 新增包内初始化方法 init(previewing:name:)，接收 Data 和安全文件名，沿用下载文件的随机目录及释放清理。原有 localFile、Matrix、Controller、Dashboard 接口、消息载荷和公开模型均不变。ATCore 仅使用 Foundation，Quick Look 缩略图与预览界面仅在 ATUI 的 iOS 分支使用。
+
+### F03、F08、F12、F22–F28、F30 房间发言权限
+
+- Dashboard 89eda67 的 src/components/dashboard/sections/home-assistant-composer.tsx 按完整 Matrix ID 和 m.room.power_levels 计算发言门槛，兼容旧房间的整数字符串。src/lib/group-execution.ts 及 AgentTeams 74de68f38 的 shared/lib/runtime_control.py、shared/lib/group_matrix.py 确认群聊控制事件、目标和能力。Matrix 发言权限与执行控制人、run 和能力是独立条件。
+- ChatRoom 保留公开 canPostMessage(user:)，在包内增加 canSendEvent(_:user:) 和 accessRevision。沿用 users / users_default 与 events / events_default，分别检查 m.room.message、com.agentteams.group_control、m.room.redaction。只给本人消息提供撤回，服务端仍做最终鉴权。成员资格或权限发生变化时，iOS 放弃并重取一次并发返回的旧 /state，持续冲突时提示重试。
+- ATCore 只依赖 Foundation。未增加服务端接口、修改事件载荷或改变公共初始化方法。accessRevision 只在内存中使用，无跨客户端同步字段。以前已开始的媒体上传可能在权限收回后完成，提交房间事件前会重新检查权限。

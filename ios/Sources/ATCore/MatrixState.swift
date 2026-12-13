@@ -94,9 +94,14 @@ public struct ChatRoom: Identifiable, Sendable {
     public var memberAvatars: [String: String] = [:]
     public var members: [String: String] = [:]
     public var encrypted = false
+    package private(set) var accessRevision = 0
     private var powerLevels: [String:JSONValue] = [:]
 
     public func canPostMessage(user: String) -> Bool {
+        canSendEvent("m.room.message",user:user)
+    }
+
+    package func canSendEvent(_ type: String, user: String) -> Bool {
         guard !encrypted, members[user] != nil else { return false }
         func level(_ value: JSONValue?) -> Int? {
             guard let value else { return 0 }
@@ -104,7 +109,7 @@ public struct ChatRoom: Identifiable, Sendable {
             return value.string.flatMap(Int.init)
         }
         guard let userLevel = level(powerLevels["users"]?.object?[user] ?? powerLevels["users_default"]),
-              let required = level(powerLevels["events"]?.object?["m.room.message"] ?? powerLevels["events_default"]) else { return false }
+              let required = level(powerLevels["events"]?.object?[type] ?? powerLevels["events_default"]) else { return false }
         return userLevel >= required
     }
 
@@ -142,12 +147,17 @@ public struct ChatRoom: Identifiable, Sendable {
 
     public mutating func ingest(_ incoming: [MatrixEvent]) {
         for event in incoming {
-            if event.type == "m.room.power_levels", event.state_key == "" { powerLevels = event.content }
+            if event.type == "m.room.power_levels", event.state_key == "", powerLevels != event.content {
+                powerLevels = event.content
+                accessRevision += 1
+            }
             if event.type == "m.room.avatar" { avatarURL = event.content["url"]?.string }
             if event.type == "m.room.name", let value = event.content["name"]?.string { name = value }
             if event.type == "m.room.encryption" { encrypted = true }
             if event.type == "m.room.member", let userID = event.state_key {
-                if event.content["membership"]?.string == "join" {
+                let joined = event.content["membership"]?.string == "join"
+                if joined != (members[userID] != nil) { accessRevision += 1 }
+                if joined {
                     memberAvatars[userID] = event.content["avatar_url"]?.string
                     members[userID] = event.content["displayname"]?.string ?? userID
                 } else { members.removeValue(forKey: userID); memberAvatars.removeValue(forKey: userID) }
