@@ -1392,6 +1392,55 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testTaskToolbar() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_TASK_TOOLBAR"] != nil,
+                          "Requires an archivable task with a room and an origin message.")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        if let size = env["AT_IOS_AX_SIZE"] {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName",size]
+        }
+        app.launch()
+        XCTAssertTrue(app.buttons["工作台"].waitForExistence(timeout:12))
+        app.buttons["工作台"].tap()
+        let title = try XCTUnwrap(env["AT_IOS_TASK_TOOLBAR"])
+        let task = app.buttons.matching(NSPredicate(format:"label CONTAINS %@",title)).firstMatch
+        XCTAssertTrue(task.waitForExistence(timeout:10))
+        task.tap()
+        let bar = app.navigationBars.buttons
+        let source = bar["定位来源消息"]
+        let more = bar["更多任务操作"]
+        XCTAssertTrue(source.wait(for:\.isHittable,toEqual:true,timeout:10))
+        XCTAssertTrue(more.wait(for:\.isHittable,toEqual:true,timeout:6))
+        XCTAssertTrue(bar["进入协作房间"].isHittable)
+        XCTAssertFalse(app.scrollViews.buttons["归档"].exists)
+        XCTAssertFalse(app.scrollViews.buttons["取消任务"].exists)
+        capture("turnOverview")
+        more.tap()
+        XCTAssertTrue(app.buttons["归档"].waitForExistence(timeout:4))
+        capture("turnActions")
+        if app.buttons["取消任务"].exists {
+            app.buttons["取消任务"].tap()
+            let alert = app.alerts.firstMatch
+            XCTAssertTrue(alert.textFields.firstMatch.waitForExistence(timeout:4))
+            XCTAssertFalse(alert.buttons["确认取消"].isEnabled)
+            alert.buttons["返回"].tap()
+            more.tap()
+        }
+        app.buttons["归档"].tap()
+        XCTAssertTrue(app.alerts.buttons["确认归档"].waitForExistence(timeout:4))
+        app.alerts.buttons["返回"].tap()
+        app.buttons["拓扑"].tap()
+        XCTAssertTrue(more.isHittable)
+        source.tap()
+        XCTAssertTrue(app.buttons["会话上下文"].waitForExistence(timeout:10))
+        edgeBack(app)
+        XCTAssertTrue(source.wait(for:\.isHittable,toEqual:true,timeout:6))
+        XCTAssertTrue(app.buttons["拓扑"].isSelected)
+    }
+
+    @MainActor
     func testTaskRoomAtTop() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_TASK_ROOM"] != nil,

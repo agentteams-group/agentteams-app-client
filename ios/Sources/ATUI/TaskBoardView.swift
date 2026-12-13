@@ -159,10 +159,13 @@ struct TaskDetailView: View {
     private var title: some View {
         let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:4)) : AnyLayout(HStackLayout())
         return layout {
-            Text(snapshot?.title ?? task.title).font(.bar).lineLimit(size.isAccessibilitySize ? nil : 2)
+            Text(snapshot?.title ?? task.title).font(.section).lineLimit(size.isAccessibilitySize ? nil : 2)
                 .accessibilityAddTraits(.isHeader)
             if !size.isAccessibilitySize { Spacer() }
-            Status(value:snapshot?.status ?? task.status)
+            let state = snapshot?.status ?? task.status
+            let tint = TaskStage(status:state).color
+            Status(value:state).foregroundStyle(tint)
+                .padding(.horizontal,7).padding(.vertical,3).background(tint.opacity(0.09),in:Capsule())
         }
     }
 
@@ -170,6 +173,8 @@ struct TaskDetailView: View {
         VStack(alignment: .leading, spacing: 0) {
             if !size.isAccessibilitySize { title.padding(.horizontal,14).padding(.top,6) }
             Tabs(labels: ["概要","拓扑","事件"], selected: $tab).padding(.horizontal, 14)
+            TaskActions(store:store,room:task.roomID,name:task.title,task:task,main:record?.task_kind == "main")
+                .padding(.horizontal,14)
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if size.isAccessibilitySize { title }
@@ -190,13 +195,17 @@ struct TaskDetailView: View {
             }.id(tab).refreshable { refresh += 1 }
         }.background(Color.surface).detailBar("任务详情")
         .toolbar {
-            if let id = task.roomID, !store.readOnly.contains(id) {
-                ToolbarItem(placement: .primaryAction) {
-                    Button { store.openRoom(id, name: task.title) } label: {
-                        if size.isAccessibilitySize { Image(systemName: "bubble.left.and.bubble.right") }
-                        else { Text("协作房间") }
-                    }.buttonStyle(ActionStyle())
-                        .accessibilityLabel("进入协作房间")
+            ToolbarItemGroup(placement:.primaryAction) {
+                if let id = task.roomID, !store.readOnly.contains(id) {
+                    Button("进入协作房间",systemImage:"bubble.left.and.bubble.right") {
+                        store.openRoom(id,name:task.title)
+                    }
+                }
+                if let source = record?.source_room_id ?? meta["source_room_id"]?.string, !source.isEmpty {
+                    let id = source.hasPrefix("room:") ? String(source.dropFirst(5)) : source
+                    Button(snapshot?.originEventId == nil ? "进入来源会话" : "定位来源消息",systemImage:"scope") {
+                        store.openRoom(id,event:snapshot?.originEventId)
+                    }
                 }
             }
         }
@@ -214,19 +223,33 @@ struct TaskDetailView: View {
         VStack(alignment: .leading, spacing: 9) {
             if !nodes.isEmpty {
                 let progress = TaskProgress(nodes:nodes)
-                if let step = progress.step(parent:snapshot?.status ?? task.status) { Text(step).font(.bar) }
-                HStack {
-                    Text("子任务 · \(progress.completed) / \(progress.total)").font(.bar)
+                VStack(alignment:.leading,spacing:7) {
+                    let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading)) : AnyLayout(HStackLayout())
+                    layout {
+                        Text("子任务 · \(progress.completed) / \(progress.total)").font(.bar).fixedSize(horizontal:!size.isAccessibilitySize,vertical:true)
+                        if let step = progress.step(parent:snapshot?.status ?? task.status) {
+                            if !size.isAccessibilitySize { Spacer(minLength:4) }
+                            Text(step).font(.meta).foregroundStyle(Color.muted)
+                        }
+                    }
                     ProgressView(value:Double(progress.completed),total:Double(progress.total)).tint(Color.running)
-                }
+                }.padding(11).background(Color.canvas,in:RoundedRectangle(cornerRadius:11))
             }
-            Text(task.taskID).font(.meta.monospaced()).textSelection(.enabled)
-            if size.isAccessibilitySize {
-                Text("负责人").font(.meta).foregroundStyle(Color.muted)
-                Text(snapshot?.assignedTo ?? task.assignee)
-            } else { LabeledContent("负责人", value:snapshot?.assignedTo ?? task.assignee) }
-            if !task.projectID.isEmpty { LabeledContent("所属项目", value: task.projectTitle) }
-            else if let team = task.teamID, !team.isEmpty { LabeledContent("所属团队",value:team) }
+            let owner = snapshot?.assignedTo ?? task.assignee
+            let group = task.projectID.isEmpty ? task.teamID ?? "" : task.projectTitle
+            let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading)) : AnyLayout(HStackLayout())
+            layout {
+                HStack(spacing:6) {
+                    Avatar(store:store,roomID:task.roomID,userID:owner,side:20)
+                    Text(owner.components(separatedBy:":").first ?? owner)
+                        .accessibilityLabel("负责人 \(owner)")
+                }
+                if !group.isEmpty {
+                    if !size.isAccessibilitySize { Spacer(minLength:6) }
+                    Label(group, systemImage:task.projectID.isEmpty ? "person.2" : "folder")
+                        .foregroundStyle(Color.muted)
+                }
+            }.padding(.horizontal,2)
             if let dependencies = record?.depends_on, !dependencies.isEmpty {
                 let names = dependencies.map { id in
                     store.taskIndex.first { $0.task_id == id && task.belongsToSameProject(as:$0) }?.title ?? id
@@ -240,23 +263,22 @@ struct TaskDetailView: View {
             if let a = TaskEvent.date(meta["created_at"]), let b = TaskEvent.date(meta["completed_at"]), b >= a {
                 LabeledContent("耗时", value: Duration.seconds(b.timeIntervalSince(a)).formatted(.time(pattern: .hourMinuteSecond)))
             }
-            if let spec = snapshot?.spec ?? meta["spec"]?.string, !spec.isEmpty {
-                DisclosureGroup { Text(spec).textSelection(.enabled) } label: { Text("任务说明").frame(minHeight:44) }
-            }
+            let spec = snapshot?.spec ?? meta["spec"]?.string ?? ""
+            DisclosureGroup {
+                VStack(alignment:.leading,spacing:6) {
+                    if !spec.isEmpty { Text(spec) }
+                    Text(owner).font(.meta).foregroundStyle(Color.muted)
+                    Text(task.taskID).font(.meta.monospaced()).foregroundStyle(Color.muted)
+                }.frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled)
+            } label: { Text(spec.isEmpty ? "任务信息" : "任务说明").font(.bar).frame(minHeight:44) }
+                .overlay(alignment:.bottom) { Color.line.frame(height:0.5) }
             if let summary = snapshot?.summary ?? meta["summary"]?.string ?? task.summary, !summary.isEmpty {
                 Text("任务结果").font(.bar)
                 MarkdownContent(source:summary).textSelection(.enabled)
             }
             if !nodes.isEmpty { nodeList }
             if !files.isEmpty { Text("交付文件").font(.bar); fileRows(files) }
-            TaskActions(store: store, task: task, main: record?.task_kind == "main")
             if task.roomID == nil { Text("此任务尚未关联协作房间。").font(.meta).foregroundStyle(Color.muted) }
-            if let source = record?.source_room_id ?? meta["source_room_id"]?.string, !source.isEmpty {
-                let id = source.hasPrefix("room:") ? String(source.dropFirst(5)) : source
-                Button(snapshot?.originEventId == nil ? "进入来源会话" : "定位来源消息") {
-                    store.openRoom(id, event:snapshot?.originEventId)
-                }.buttonStyle(ActionStyle(primary:false))
-            }
         }
     }
 
@@ -267,15 +289,18 @@ struct TaskDetailView: View {
     }
 
     private var nodeList: some View {
-        ForEach(nodes) { node in
-            Button { selected = node } label: {
-                HStack {
-                    Text(node.title ?? node.id).multilineTextAlignment(.leading)
-                    Spacer()
-                    Status(value: node.status ?? "")
-                    Image(systemName: "chevron.right")
-                }.frame(minHeight: 44)
-            }.buttonStyle(.plain)
+        VStack(spacing:0) {
+            ForEach(nodes) { node in
+                Button { selected = node } label: {
+                    HStack(spacing:8) {
+                        Text(node.title ?? node.id).multilineTextAlignment(.leading)
+                        Spacer(minLength:0)
+                        Status(value:node.status ?? "").foregroundStyle(TaskStage(status:node.status ?? "").color)
+                        Image(systemName:"chevron.right").font(.meta).foregroundStyle(Color.muted)
+                    }.frame(minHeight:44).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                if node.id != nodes.last?.id { Color.line.frame(height:0.5) }
+            }
         }
     }
 

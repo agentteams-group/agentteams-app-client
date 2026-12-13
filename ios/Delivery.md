@@ -812,3 +812,10 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 
 - 正式应用在 Nacos 任务房间的 NacosLive27 走查中，最近一页只够显示工具过程，未包含本轮启动事件。14:56 查询的原始历史中，启动事件在从新往旧第 200 个位置。仅打开任务会话且当前数据全部为执行通知、步骤或无可见消息时，复用每页 50 个事件的 /messages，最多再向前 8 页，遇正文、历史末尾或重复游标停止。分页结果一次合并，失败时保留手动加载，显式跳转仍走原定位路径。无新增协议或 ATCore 修改。
 - SwiftPM 277 项通过，21 项跳过。正式模拟器应用连接本机服务的 NacosLive27b 通过，任务详情进入 5 人房间后可见上轮说明、当前过程、停止和发送补充。未点击停止。截图 build/current/NacosLive27b-turnLiveTask.png 和 NacosLive27b-turnLiveRoom.png。模拟器包 build/current/AgentTeamsMobile-simulator-context27.zip 已解压验签。iPhone 17 已签名覆盖安装，本次更新时手机锁屏，未再次启动。
+
+### F35、F38、F45–F47 任务详情与桌面入口
+
+- 对照 lime-mobile.png 的进度区与 Dashboard 89eda67 的 task-detail-page.tsx。任务详情三个页签共用导航栏的协作、来源和更多操作。取消仍要求填写原因，归档、恢复和永久删除沿用权限与二次确认。负责人和团队合并展示，完整账号和任务 ID 在任务说明或任务信息内可选取。未改 ATCore。
+- iPhone 17 Pro 模拟器 26.3 连接本机服务。ToolbarBase27 在旧版找不到顶部来源按钮。Toolbar27a 在 Nacos 任务完成前打开取消、归档确认后返回，空原因不可提交。Toolbar27dark 完成后菜单仅提供归档。两次都从拓扑打开来源会话并侧滑返回。未提交任何任务变更，归档后的恢复及删除入口待重新走查。Toolbar27ax 在最大辅助字号下验证 #1854 长结果滚动、切页、进入协作房间及返回。截图见 build/current/Toolbar27a-turnOverview.png、Toolbar27a-turnActions.png、Toolbar27dark-turnOverview.png 和 Toolbar27ax-turnTaskTop.png。
+- 旧包缺少 CFBundleIcons。复用官网 public/logo.svg 导出浅色和深色图标，Debug 和 Release 均使用 AgentTeams 名称。模拟器主屏幕见 build/current/Brand27-home.png。真机签名包检查 Assets.car 含深色资源，iPhone 17 覆盖安装及应用清单名称已核实，未直接查看真机主屏。未提交本机签名设置。
+- Xcode 27.2、Swift 6.4.2，SwiftPM 277 项通过、21 项跳过。Debug 模拟器、真机和未签名 Release 构建通过，后两者仍提示 iPad 方向支持警告。模拟器包 build/current/AgentTeamsMobile-simulator-toolbar27.zip 已解压核签。
