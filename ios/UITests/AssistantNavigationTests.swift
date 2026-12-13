@@ -2473,6 +2473,7 @@ final class AssistantNavigationTests: XCTestCase {
             for _ in 0..<6 where !row.isHittable { app.swipeUp(velocity:.slow) }
         }
         capture("turnDeckList")
+        let fileY = row.frame.minY
         XCTAssertTrue(row.isHittable)
         row.tap()
         let first = app.staticTexts["1 / " + pages]
@@ -2577,6 +2578,10 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(first.waitForExistence(timeout:4))
         edgeBack(app)
         XCTAssertTrue(row.wait(for:\.isHittable,toEqual:true,timeout:6))
+        if rotate && env["AT_IOS_SLIDE_CHAT"] != nil {
+            capture("turnDeckReturned")
+            XCTAssertEqual(row.frame.minY,fileY,accuracy:3)
+        }
     }
 
     @MainActor

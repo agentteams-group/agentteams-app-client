@@ -987,3 +987,9 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - iPhone SE 第三代模拟器 iOS 26.3，最大辅助字号。独立测试入口直接打开 DraftPreview，Sources 与客户端逐文件相同。IndexSE27base 的 375 pt 高屏幕只有 243 pt 供预览。“待发送”移到横屏顶栏并保留“待发送附件”读屏标签，竖屏和其他文件不变。IndexSE27c 可用高度 295 pt。真实修订版副本从目录点到第 13 页、检查文字入口、点末页并转回竖屏。48 页本地测试文稿单独验证滚动圆点、末页选中和返回竖屏。实图 build/current/IndexSE27c-turnDeckSEOverlap.png、IndexSE27c-turnDeckSEEnd48.png。已删除临时模拟器。
 - iPhone 17 Pro 模拟器，DotsScroll27a 把 33 KB 原版在深色最大字号下打开文件操作，使圆点进入滚动模式。从第 2 页滚到第 21 页、收起再展开、回到第 2 页、回聊天通过。DotsScroll27b 重测时选页通过，侧滑返回后文件卡片移到屏外，另行跟踪。
 - IndexLong27c 在正式应用的系统选择器选入 Index48QA.pptx，用 testDocumentDraft 配置 AT_IOS_LOCAL_DOCUMENT=Index48QA、AT_IOS_DRAFT_SLIDE_COUNT=48。横屏画布 706 × 304 pt，滚到末页，两次旋转后仍选中末页，返回移除附件。测试文稿只用于本地预览，未发送。
+
+### F13、F42 · 12 月 13 日从横屏附件返回历史消息
+
+- iPhone 17 Pro 模拟器 iOS 26.3，真实平台助手原版 33 KB，最大辅助字号。DotsScroll27b 与 DeckReturnProbe27 复现。混排 68 行，进入前卡片顶部 236.83 pt，返回时先恢复到 237 pt，约 56 ms 后列表重排到 −750.17 pt。只在 onAppear 恢复过早。
+- 点击历史文件时记录消息 ID 和位置。返回布局发生偏移时复用分页的位置修正。若消息已在可见范围外，等预览真正退出时再定位。跟随最新消息、切换话题、另有定位目标时不抢位置。未改服务、协议或签名配置。
+- DeckBack27c 在原版深色最大辅助字号重复横屏、选末页、收展操作、恢复竖屏及侧滑返回，文件卡片与进入前位置相差不超过 3 pt。SwiftPM 298 项通过、21 项条件跳过。真机和模拟器包已构建并验签，文件前缀为 build/current/AgentTeams-PPT-index。

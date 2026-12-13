@@ -45,7 +45,8 @@ struct ChatView: View {
     @State private var shelf: ConversationShelf?
     @State private var reading: ChatMessage?
     @State private var attachmentPicker: AttachButton.Picker?
-    @State private var previewReference: TeamFile?
+    @State private var previewFile: BrowserFile?
+    @State private var previewAnchor: HistoryFrames.Anchor?
     @State private var following = true
     @State private var newMessages = false
     @State private var scrollTarget: String?
@@ -209,8 +210,8 @@ struct ChatView: View {
             if let file = draft.attachment, file.id == id { DraftPreview(file:file) }
         }
         #endif
-        .navigationDestination(item:$previewReference) { file in
-            FilePreview(store:store,file:.team(file))
+        .navigationDestination(item:$previewFile) { file in
+            FilePreview(store:store,file:file)
         }
         .onChange(of:store.queues[destination.id]?.isEmpty != false) { _, empty in
             if empty { showQueue = false }
@@ -226,8 +227,16 @@ struct ChatView: View {
             }.presentationDetents([.medium,.large])
         }
         .onAppear { visible = true; acknowledge() }
+        .onChange(of:previewFile) { _, file in
+            guard file == nil, let previewAnchor else { return }
+            self.previewAnchor = nil
+            // The source can be outside the lazy stack until navigation has finished.
+            if !following, scrollTarget == nil, frames.needsRestore(previewAnchor) {
+                restoreAnchor = previewAnchor
+            }
+        }
         .onDisappear { visible = false; showMentions = false; restoreAnchor = nil }
-        .onChange(of:key) { showMentions = false; selection = nil; restoreAnchor = nil; legacyPull = nil }
+        .onChange(of:key) { showMentions = false; selection = nil; restoreAnchor = nil; previewAnchor = nil; legacyPull = nil }
         .onChange(of:draft.edit) { showMentions = false; selection = nil }
         .onChange(of:phase) { _, active in if active == .active { acknowledge() } }
         .task { if !ready { await prepare() } }
@@ -422,12 +431,17 @@ struct ChatView: View {
                             bubble(message, process: row.process, agents: agents, humans: humans,
                                    searchSummary:match,elapsed:turnDurations[row.id],control:row.id == actionRow ? selected : nil)
                                 .background {
-                                    if index < 3 || draft.reply == message.id {
+                                    if index < 3 || draft.reply == message.id || message.content["url"]?.string?.hasPrefix("mxc://") == true {
                                         GeometryReader { geometry in
                                             let rect = geometry.frame(in:.scrollView)
                                             Color.clear.onChange(of:rect,initial:true) { _, frame in
-                                                frames.record(row.id,frame:frame,viewport:geometry.bounds(of:.scrollView)?.height ?? 0,
-                                                              screenY:geometry.frame(in:.global).minY)
+                                                let y = geometry.frame(in:.global).minY
+                                                frames.record(row.id,frame:frame,viewport:geometry.bounds(of:.scrollView)?.height ?? 0,screenY:y)
+                                                if visible, !following, scrollTarget == nil, let saved = previewAnchor,
+                                                   saved.id == row.id, abs(saved.correction(at:y)) > 1 {
+                                                    previewAnchor = nil
+                                                    restoreAnchor = saved
+                                                }
                                             }.onDisappear { frames.remove(row.id) }
                                         }
                                     }
@@ -598,6 +612,11 @@ struct ChatView: View {
                       actions:control.map { AnyView(executionActions($0)) },
                       receipt:mine ? results.supplementSummary ?? readers.summary : nil,
                       dismissKeyboard:{ composerFocused = false },
+                      previewAttachment:{ file in
+                          // A rotation during preview can move a history card out of the viewport.
+                          previewAnchor = following ? nil : frames.anchor([message.id],highlighted:nil)
+                          previewFile = .workspace(file)
+                      },
                       draft: Binding(get: { draft }, set: { draft = $0 })) { id in
             Task { await locate(id) }
         }
@@ -653,7 +672,7 @@ struct ChatView: View {
                             HStack(spacing:0) {
                                 Button {
                                     composerFocused = false
-                                    previewReference = file
+                                    previewFile = .team(file)
                                 } label: {
                                     Label(title,systemImage:"link").lineLimit(1).truncationMode(.middle)
                                         .padding(.leading,8).frame(minWidth:44,maxWidth:235,minHeight:44)
@@ -1271,6 +1290,11 @@ final class HistoryFrames {
 
     func remove(_ id: String) { visible[id] = nil }
 
+    func needsRestore(_ saved: Anchor) -> Bool {
+        guard let current = visible[saved.id] else { return true }
+        return abs(saved.correction(at:current.screenY)) > 1
+    }
+
     func anchor(_ ids: [String], highlighted: String?) -> Anchor? {
         if let highlighted, ids.contains(highlighted), let anchor = visible[highlighted] { return anchor }
         return ids.compactMap { visible[$0] }.first
@@ -1486,6 +1510,8 @@ private struct MessageBubble: View {
     let actions: AnyView?
     let receipt: String?
     let dismissKeyboard: () -> Void
+    let previewAttachment: (WorkspaceFile) -> Void
+    @Environment(\.dynamicTypeSize) private var size
     @Binding var draft: Draft
     let locate: (String) -> Void
     private var mine: Bool { message.sender == store.session?.userID }
@@ -1543,7 +1569,13 @@ private struct MessageBubble: View {
                 if let file = message.attachment {
                     VStack(alignment:.leading,spacing:0) {
                         if !gallery.contains(.workspace(file)) {
-                            FileRow(store:store,file:file,imageURI:message.imageURI)
+                            if let imageURI = message.imageURI {
+                                FileRow(store:store,file:file,imageURI:imageURI)
+                            } else {
+                                Button { previewAttachment(file) } label: {
+                                    FileRow(store:store,file:file).metadata(largeText:size.isAccessibilitySize)
+                                }.buttonStyle(.plain)
+                            }
                         }
                         if agent, let delivery = message.delivery {
                             if let source = delivery.resolve(room:roomID,index:store.taskIndex,tasks:store.tasks) {

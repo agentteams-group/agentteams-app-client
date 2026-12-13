@@ -188,6 +188,19 @@ struct HistoryAnchorTests {
         #expect(!HistoryFrames.isNearBottom(contentHeight:900, visibleEnd:871, bottomInset:0))
     }
 
+    @Test func restoreFileOnlyWhenReturnLayoutMovedIt() throws {
+        let frames = HistoryFrames()
+        let card = CGRect(x:0,y:121,width:378,height:345)
+        frames.record("deck",frame:card,viewport:545,screenY:236.83)
+        let saved = try #require(frames.anchor(["deck"],highlighted:nil))
+        frames.record("deck",frame:card,viewport:545,screenY:237)
+        #expect(!frames.needsRestore(saved))
+        frames.record("deck",frame:card.offsetBy(dx:0,dy:100),viewport:545,screenY:336.83)
+        #expect(frames.needsRestore(saved))
+        frames.record("deck",frame:card.offsetBy(dx:0,dy:-987),viewport:545,screenY:-750.17)
+        #expect(frames.needsRestore(saved))
+    }
+
     @Test func keepsBubbleOffsetAndAvoidsOffscreenSearchMatch() {
         let frames = HistoryFrames()
         frames.record("a",frame:CGRect(x:0,y:80,width:300,height:44),viewport:600,screenY:80)
