@@ -6,6 +6,8 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import org.agentteams.mobile.core.LoginFailure
+import org.agentteams.mobile.core.LoginField
 import org.junit.Rule
 import org.junit.Test
 import org.junit.Assert.assertEquals
@@ -90,6 +92,30 @@ class LoginScreenTest {
         compose.onNodeWithText("Matrix 地址").performScrollTo().performTextReplacement("https://matrix.example/prefix")
         compose.onNodeWithText("请填写有效的 Matrix 服务地址").assertDoesNotExist()
         compose.onNodeWithText("登录").performScrollTo().assertIsEnabled()
+    }
+
+    @Test fun throttledLoginKeepsFieldsValidAndRequiresManualRetry() {
+        var attempts = 0
+        val hint = "Matrix 请求过于频繁，请在 5 秒后重试"
+        compose.setContent {
+            AppTheme {
+                LoginScreen(false) { _, _, _, _, done ->
+                    attempts++
+                    done(LoginFailure(LoginField.RATE_LIMIT, hint, java.io.IOException()))
+                }
+            }
+        }
+        compose.onNodeWithText("Matrix 地址").performTextInput("https://matrix.example.com")
+        compose.onNodeWithText("Controller 地址").performTextInput("https://at.example.com")
+        compose.onNodeWithText("用户名或 Matrix ID").performTextInput("alice")
+        compose.onNodeWithText("密码").performScrollTo().performTextInput("pass")
+        compose.onNodeWithText("登录").performScrollTo().performClick()
+        compose.onNodeWithText(hint).performScrollTo().assertIsDisplayed()
+        compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Error)).assertCountEquals(0)
+        compose.mainClock.advanceTimeBy(6000)
+        compose.runOnIdle { assertEquals(1, attempts) }
+        compose.onNodeWithText("登录").performScrollTo().assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(2, attempts) }
     }
 
     @Test fun completeFormPassesPasswordUnmodified() {

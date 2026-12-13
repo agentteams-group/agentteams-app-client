@@ -133,7 +133,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(password, { password = it }, enabled = !busy, isError = failure?.field == LoginField.CREDENTIALS, label = { Text("密码") }, visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), singleLine = true, modifier = Modifier.fillMaxWidth())
-        failure?.takeIf { it.field == LoginField.CREDENTIALS }?.let { ErrorBanner(it.message.orEmpty()) }
+        failure?.takeIf { it.field == LoginField.CREDENTIALS || it.field == LoginField.RATE_LIMIT }?.let { ErrorBanner(it.message.orEmpty()) }
         Action(if (busy) "连接中…" else "登录", valid && !busy && !matrixInvalid && !controllerInvalid, primary = true) {
             failure = null
             login(matrix, controller, username, password) { result ->

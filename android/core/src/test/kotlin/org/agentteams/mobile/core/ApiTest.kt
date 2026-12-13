@@ -404,6 +404,32 @@ class ApiTest {
         assertFalse(json.encodeToString(loggedIn).contains("secret"))
     }
 
+    @Test fun throttledLoginDoesNotBlameTheAddressOrResubmitCredentials() = runBlocking {
+        enqueue("""{"errcode":"M_LIMIT_EXCEEDED","retry_after_ms":4100,"error":"private detail"}""", 429)
+        val s = session()
+        val error = assertFailsWith<LoginFailure> { api.login(s.matrix, s.controller, "alice", "secret") }
+        assertEquals(LoginField.RATE_LIMIT, error.field)
+        assertEquals(4100L, assertIs<ApiException>(error.cause).retryAfterMs)
+        assertEquals("Matrix 请求过于频繁，请在 5 秒后重试", error.message)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun syncUnderstandsMatrixAndHttpThrottleDelays() = runBlocking {
+        fun reply(status: Int, body: String, header: String) {
+            server.enqueue(MockResponse().setResponseCode(status).setBody(body).addHeader("Retry-After", header))
+        }
+        reply(400, """{"errcode":"M_LIMIT_EXCEEDED","retry_after_ms":"8000"}""", "4")
+        reply(429, "{}", "7")
+        reply(429, """{"retry_after_ms":600000}""", "1")
+        reply(429, """{"retry_after_ms":-1}""", "invalid")
+        for (seconds in listOf(8, 7, 300, 30)) {
+            val failure = assertFailsWith<ApiException> { api.sync(session(), "since") }
+            assertEquals(seconds * 1000L, failure.retryAfterMs)
+            assertEquals("请求过于频繁，请在 ${seconds} 秒后重试", failure.message)
+        }
+        assertEquals(4, server.requestCount)
+    }
+
     @Test fun signInLocatesBadCredentialsAndInvalidServiceResponse() = runBlocking {
         val s = session()
         enqueue("""{"errcode":"M_FORBIDDEN","error":"invalid credentials"}""", 403)

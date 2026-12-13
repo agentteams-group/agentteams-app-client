@@ -51,7 +51,7 @@
 | F45 | 取消任务 | 缺取消 | 已验收 · 独立任务填写原因取消，主任务与运行节点转 cancelled，已完成节点和文件保留。未验证工具进程立即停止 |
 | F46 | 归档与恢复 | 缺归档和恢复 | 已验收 · 归档只读、看板隐藏、按标题打开历史与节点产物，恢复返回看板。iOS 恢复和 Mac 再归档后 Android 自动切换可写与只读 |
 | F47 | 永久删除 | 缺永久删除 | 已验收 · 运行中禁删，确认列出关联记录，核对删除回执。最新一轮 3 条记录的 meta 和 files 全部 404，原 21 条任务状态、团队、房间不变 |
-| F48 | 连接恢复与失败 | 有前台同步，需补重连和会话隔离 | 已验收 · 断网保留原内容与草稿，补齐 52 次编辑，普通消息和队列重试只发一次。Matrix 401 重登恢复原任务。Dashboard 401 在文件页和账号页分别实测重连，保持 Matrix 登录 |
+| F48 | 连接恢复与失败 | 有前台同步，需补重连和会话隔离 | 已验收 · 断网保留原内容与草稿，补齐 52 次编辑，普通消息和队列重试只发一次。Matrix 401 重登恢复原任务。Dashboard 401 在文件页和账号页实测重连。429 延迟解析及登录提示已通过契约和设备测试，未触发 Android 真服务限流 |
 | F49 | 系统交互与无障碍 | 需重做主题及无障碍适配 | 已验收 · 320dp、1.3 倍字、深色、关闭动画、输入法、返回、键盘和焦点恢复通过。TalkBack 普通话实听助手列表、未读、选中状态、工作台与任务详情，系统无障碍焦点和滚动到达节点产物。 |
 | F50 | 跨端走查 | 待真实账号跨端联调 | 待验证 · main-dev 双角色、三端助手补充和排队、#1853 已对照。三端回看同一取消任务，iOS 恢复、Mac 再归档、Android 删除。尚缺第 3 组完整对照、第 5 组 Apple 系统导出及历史附件保存、Apple 各自取消和删除。Mac 部分操作通过状态切换 |
 
@@ -601,3 +601,10 @@
 - 每轮核对 com.agentteams.execution.message_run_id 对应原始请求、group_control 的目标及 run_id、group_control_ack 以 request_event_id 确认 accepted。Android、iOS、Mac 各自出队仅一次，分别比 completed 晚 14、50、18 ms。三份终稿分别再晚 463、870、426 ms，回复引用对应补充。各自最后可查的 m.replace 指向预览根，m.new_content 与终稿相同。下一轮独立回复精确为 NEXTAND19、NEXTIOS19、NEXTMAC19。三端再打开 Android 这一轮，iOS 的排队请求仍在终稿上方。iOS 观察时一次登录 429，等待重试后通过，未重发请求。专用模拟器已删除。
 - 修复前 Android 将终稿挪到先出队的消息下方，见 flow-before 和 flow-jump。对照本机 main-dev Dashboard src/lib/chat-ir/assemble.ts:697–717、838–840 及同目录 assemble.test.ts:66–135，Codex tool_progress.py:141–155、265–272。按已知 Agent、run、话题、supplement_event_id 合并流式纯文本，保留首个预览的列表位置和键。仅显式 answer_segment 按换行拼接，临时确认不拼入。保留真实终稿 ID、修订、定位与引用关系。未明确标记分段且无终稿的独立输出仍分别保留。
 - 两项 JVM 用例先失败。首次修复误合并无分段标志的两个停止片段，原回归捕获后收窄匹配，再补不同补充目标隔离测试。flowNative 构建通过，158 项核心、53 项设备测试通过，lint 0 错误、9 个警告。两台模拟器安装包 SHA-256 前缀 195e8165b68e。flow-first 至 flow-durable 覆盖接收正文、排队释放与终稿位置，flow-again 和 flow-dev 分别为退回重开及另一台设备冷启动。见 captures/20261213/assistant-flow.html 及 tests/assistant-flow。此次真实补充为文本，F23 图片回执、F31 审查报告仍需真实服务复测。
+
+## F01、F02、F48 Matrix 限流提示与同步退避
+
+- 本地 main-dev 09:28，跨端独立观察程序登录 Matrix 返回 429，iOS 观察账号登录也收到「请求过于频繁，请在 5 秒后重试」。随后合并读取三组事件，iOS 观察重试成功，未再次投递。Android 代码原先会提示检查服务地址和路径前缀，后台同步始终等 3 秒。两项契约测试先失败，见 tests/limitRed.log。
+- 对照 main-dev Dashboard src/lib/matrix-api.ts:176–222 和 matrix-api.test.ts:26–87。遇 HTTP 429 或 M_LIMIT_EXCEEDED 时优先读取正数 retry_after_ms，兼容数字字符串，其次使用 Retry-After 的正整数秒，缺失时按 30 秒，最大 5 分钟。登录不标错地址或密码，提示向上取整的秒数，保留输入并仅在用户点击后重试。同步协程等待解析出的毫秒时间，原有非限流网络重连间隔不变。
+- limit-preview 是 API 35 Compose 设备表单测试的截图，使用测试回调验证提示及不自动提交密码。limit-online 与 limit-dev 为两个模拟器冷启动连接真实 main-dev。未刻意触发 Android 登录或同步限流。limitFinal 构建成功，核心 160 项、设备 54 项通过，lint 0 错误、9 警告。两台设备安装摘要前缀均为 0221463ef78c。
+- F23、F31，09:33 只读核对 agentteams-group/agentteams-harness-codex 最新 main 5125cc5。client.py:188–196、bridge.py:1070–1084 仍为图片附加 localImage，native_input.py:40–52 的 saved_message 仍只匹配单段 input_text。bridge.py:687–698 与 1717–1720 仍在结束时对未确认的群补充返回 run_ended。native_input.py、tool_progress.py、client.py 与本机构建输入逐个 Git blob 相同，bridge.py 有工作区检查差异。未修改或部署服务端。该提交 src 未找到 review.report，本机 Dashboard src/lib/a2ui/protocol.ts:134–139 仍标消费者先行。tests/codex-main-check.txt 每个文件按新 main、d37714c、本机构建输入的顺序列出 Git 对象 ID。

@@ -16,26 +16,29 @@ import java.io.OutputStream
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
 
-class ApiException(val status: Int, detail: String, val errcode: String? = null) : IOException(when (status) {
-    401 -> "登录已失效，请退出后重新登录。"
-    403 -> "当前账号没有访问权限：$detail"
-    404 -> "服务未提供此接口，请确认地址和 AT 版本。$detail"
-    else -> "请求失败（$status）：$detail"
-})
+class ApiException(val status: Int, detail: String, val errcode: String? = null, val retryAfterMs: Long? = null) :
+    IOException(when {
+        retryAfterMs != null -> "请求过于频繁，请在 ${(retryAfterMs + 999) / 1000} 秒后重试"
+        status == 401 -> "登录已失效，请退出后重新登录。"
+        status == 403 -> "当前账号没有访问权限：$detail"
+        status == 404 -> "服务未提供此接口，请确认地址和 AT 版本。$detail"
+        else -> "请求失败（$status）：$detail"
+    })
 
-enum class LoginField { MATRIX, CONTROLLER, CREDENTIALS }
+enum class LoginField { MATRIX, CONTROLLER, CREDENTIALS, RATE_LIMIT }
 
 class LoginFailure(val field: LoginField, reason: String, cause: Exception) : IOException(reason, cause)
 
 private fun loginFailure(service: LoginField, error: Exception): LoginFailure {
     if (error is kotlinx.coroutines.CancellationException) throw error
+    val name = if (service == LoginField.MATRIX) "Matrix" else "Controller"
+    if (error is ApiException && error.retryAfterMs != null) return LoginFailure(LoginField.RATE_LIMIT, "$name ${error.message}", error)
     val status = (error as? ApiException)?.status
     if (status == 401 || status == 403) {
         return if (service == LoginField.MATRIX)
             LoginFailure(LoginField.CREDENTIALS, "登录被拒绝，请核对账号、密码和登录权限", error)
         else LoginFailure(service, "Controller 未授权，请核对服务地址及当前 Human 的访问权限", error)
     }
-    val name = if (service == LoginField.MATRIX) "Matrix" else "Controller"
     val reason = when {
         status != null -> "$name 请求失败（$status），请检查服务地址和路径前缀"
         error is javax.net.ssl.SSLException -> "无法建立与 $name 的安全连接，请核对 HTTPS 地址和服务证书"
@@ -106,7 +109,16 @@ class ApiClient {
             if (!it.isSuccessful) {
                 val raw = it.peekBody(8192).string()
                 val error = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
-                throw ApiException(it.code, error?.text("error") ?: error?.text("message") ?: it.message, error?.text("errcode"))
+                val code = error?.text("errcode")
+                val retry = if (it.code == 429 || code == "M_LIMIT_EXCEEDED") {
+                    // Dashboard getRateLimitRetryDelay uses a 30 s fallback and a five-minute cap.
+                    val ms = (error?.get("retry_after_ms") as? JsonPrimitive)?.longOrNull
+                    val seconds = it.header("Retry-After")?.toLongOrNull()
+                    ms?.takeIf { value -> value > 0 }?.coerceAtMost(300_000)
+                        ?: seconds?.takeIf { value -> value > 0 }?.coerceAtMost(300)?.times(1000)
+                        ?: 30_000L
+                } else null
+                throw ApiException(it.code, error?.text("error") ?: error?.text("message") ?: it.message, code, retry)
             }
             onHeaders(it.headers)
             val body = it.body ?: return@use FilePayload(ByteArray(0), "application/octet-stream")

@@ -282,8 +282,14 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
                                 }
                             }
                             catchUp = true
-                            updateFor(s) { it.copy(syncReady = false, syncError = if (error is ApiException) error.localizedMessage else "网络连接中断，正在重试") }
-                            delay(3000)
+                            val retry = (error as? ApiException)?.retryAfterMs
+                            val reason = when {
+                                retry != null -> "同步请求过于频繁，${(retry + 999) / 1000} 秒后自动重试"
+                                error is ApiException -> error.localizedMessage
+                                else -> "网络连接中断，正在重试"
+                            }
+                            updateFor(s) { it.copy(syncReady = false, syncError = reason) }
+                            delay(retry ?: 3000)
                         }
                     }
                 }
