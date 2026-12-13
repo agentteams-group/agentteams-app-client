@@ -478,6 +478,7 @@ public final class AppStore {
         } catch { failures.append("助手：\(error.localizedDescription)") }
         var boardFailure: String?
         var workflows = [Workflow]()
+        var cachedWorkflowIDs = Set<String>()
         func boardMessage(_ error: Error) -> String {
             if case APIError.http(403,_) = error { return "没有查看任务的权限" }
             return "任务加载失败，请刷新重试"
@@ -513,7 +514,9 @@ public final class AppStore {
                 } catch {
                     boardFailure = boardMessage(error)
                     if TaskBoardFilter.mayUseCachedWorkflow(after:error) {
-                        nextTasks += tasks.filter { $0.projectID == project.project_id && $0.teamID == project.team_id }
+                        let cached = tasks.filter { $0.projectID == project.project_id && $0.teamID == project.team_id }
+                        cachedWorkflowIDs.formUnion(cached.map(\.id))
+                        nextTasks += cached
                     }
                     failures.append("任务 \(project.title)：\(error.localizedDescription)")
                 }
@@ -532,6 +535,8 @@ public final class AppStore {
             boardFailure = boardMessage(error)
             if case APIError.http(403,_) = error {
                 projects = []; attention = []; tasks = TaskRecord.merge(taskIndex,workflow:[])
+            } else if TaskBoardFilter.mayUseCachedWorkflow(after:error) {
+                cachedWorkflowIDs = Set(tasks.filter { !$0.projectID.isEmpty }.map(\.id))
             }
             failures.append("任务看板：\(error.localizedDescription)")
         }
@@ -549,7 +554,7 @@ public final class AppStore {
             failures.append("归档：\(error.localizedDescription)")
         }
         conversationTasks.update(tasks:tasks,records:taskIndex,workflows:workflows,archived:readOnly,
-                                 complete:boardFailure == nil && archiveError == nil)
+                                 complete:boardFailure == nil && archiveError == nil,cachedWorkflowIDs:cachedWorkflowIDs)
         resourceErrors = failures
         for id in matrix.rooms.keys where !allowsRoom(id) { revokeRoomAccess(id) }
         refreshed = true

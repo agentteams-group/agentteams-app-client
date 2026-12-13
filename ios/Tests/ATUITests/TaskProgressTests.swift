@@ -58,6 +58,34 @@ struct TaskProgressTests {
         #expect(shelf.list("!origin:s",in:tasks).map(\.taskID) == ["b","a"])
         #expect(shelf.list("!route:s",in:tasks).count == 2)
         #expect(shelf.list("!a:s",in:tasks).map(\.taskID) == ["a"])
+        // A reused workflow cannot revive an old source supplied only by the index.
+        let index = try JSONDecoder().decode([TaskRecord].self,from:Data(#"""
+        [{"task_id":"a","main_task_id":"a","project_id":"p","source_room_id":"!index:s"}]
+        """#.utf8))
+        shelf.update(tasks:tasks,records:index,workflows:[workflow],archived:[],complete:true)
+        #expect(shelf.list("!index:s",in:tasks).count == 1)
+        #expect(shelf.unread == ["!index:s"])
+        shelf.update(tasks:tasks,records:[],workflows:[],archived:[],complete:false,cachedWorkflowIDs:["/p/a"])
+        #expect(shelf.list("!index:s",in:tasks).isEmpty)
+        #expect(shelf.unread.isEmpty)
+        #expect(shelf.list("!origin:s",in:tasks).map(\.taskID) == ["a"])
+        shelf.update(tasks:tasks,records:[],workflows:[],archived:[],complete:false)
+        #expect(shelf.list("!origin:s",in:tasks).isEmpty)
+    }
+
+    @Test func unrelatedRemainingTaskDoesNotKeepAnArchivedTasksBadge() throws {
+        let records = try JSONDecoder().decode([TaskRecord].self,from:Data(#"""
+        [{"task_id":"a","main_task_id":"a","source_room_id":"!chat:s","room_id":"!a:s"},
+         {"task_id":"b","main_task_id":"b","source_room_id":"!chat:s","room_id":"!b:s"}]
+        """#.utf8))
+        var shelf = ConversationTasks()
+        let tasks = TaskRecord.merge(records,workflow:[])
+        shelf.update(tasks:[tasks[0]],records:[records[0]],workflows:[],archived:[],complete:true)
+        shelf.update(tasks:tasks,records:records,workflows:[],archived:[],complete:true)
+        #expect(shelf.unread == ["!chat:s"])
+        shelf.update(tasks:tasks,records:records,workflows:[],archived:["!b:s"],complete:true)
+        #expect(shelf.unread.isEmpty)
+        #expect(shelf.list("!chat:s",in:tasks).map(\.taskID) == ["a"])
     }
 
     @Test func countsOnlyTheSameTeamProjectAndExecutionParent() throws {

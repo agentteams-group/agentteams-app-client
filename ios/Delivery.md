@@ -840,3 +840,10 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - SwiftPM 281 项通过，21 项跳过。新增来源隔离、归档、进展提醒、部分刷新、撤回文件与同名文件用例。iPhone 17 Pro 模拟器连接本地真实服务，浅色 Side27e 和深色 Side27dark 各通过一轮收展、任务详情往返、文件列表和 21 页 PPT 的第 1 页至第 2 页。灯泡收展时中心纵坐标误差小于 1 pt。见 build/current/Side27e-turnCollapsed.png、Side27e-turnShelf.png、Side27e-turnTasks.png、Side27e-turnFiles.png、Side27e-turnFilePreview.png。进展红点的出现和清除由单测覆盖，尚未观察真实状态切换。未发消息或下发任务。
 - 真机 Debug 构建通过，已核签并覆盖安装至连接的 iPhone 17，应用名 AgentTeams。未直接查看真机屏幕。仍有 iPad 屏幕方向构建警告。
 - 模拟器包 build/current/AgentTeamsMobile-simulator-shelf27.zip 解压核签通过。
+
+### F13、F21、F48 会话任务与看板的刷新一致性
+
+- 复现项目工作流返回 503 时看板保留任务、助手丢失任务卡。仅对看板决定保留的同团队同项目任务沿用上次工作流来源。任务索引来源仍按最新返回值重新关联。403、退出和同名项目隔离已用 URLProtocol 验证，未修改 ATCore。
+- 已复现同一会话的任务 B 有新进展，B 归档后因任务 A 仍在而红点未清。现在按会话和任务分别记录，失去可见范围即不再提示，完整刷新移除已归档记录。SwiftPM 282 项通过，21 项按需跳过。该处为协议和状态测试，非真实权限变更。
+- 新增 testLiveConversationProgress。需设置 AT_IOS_LIVE_PROGRESS=1、AT_IOS_RUNNING_TITLE 和可选的 AT_IOS_RUNNING_CHAT。没有写入任务或发送消息。Progress27a 等待红点 180 秒超时，补充变更前后对照后，Progress27b 再观察 180 秒，真实 PPT 修复任务一直是 1/2、desktop_validation 进行中，未出现红点。测试跳过，不能据此认定出现与清除通过。见 build/current/Progress27b-turnBeforeProgress.png、Progress27b-turnProgressRecheck.png。
+- 修复后 Shelf27fresh 在模拟器上用真实服务复测灯泡收展、进入任务、侧滑返回、文件来源和 21 页 PPT 翻页。约 15:50 再打开已显示 2/2 完成，变更发生在两次独立启动之间，不能作为同一进程红点验收。见 build/current/Shelf27fresh-turnTasks.png、Shelf27fresh-turnFiles.png 和 Shelf27fresh-turnFilePreview.png。背景会话另有「暂时找不到上次阅读位置」提示，需要排查。

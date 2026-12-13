@@ -2039,6 +2039,63 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testLiveConversationProgress() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_LIVE_PROGRESS"] == "1","Requires a running task in the selected assistant.")
+        let title = try XCTUnwrap(env["AT_IOS_RUNNING_TITLE"])
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        try openAssistant(app,name:env["AT_IOS_RUNNING_CHAT"] ?? "AgentTeams 助手",throughReminder:false)
+        let toggle = app.buttons["chat.tools"]
+        let tasks = app.buttons["chat.tasks"]
+        let done = app.buttons["完成"]
+        let card = app.buttons.matching(NSPredicate(format:"label CONTAINS %@",title)).firstMatch
+        func openTasks() {
+            tasks.tap()
+            XCTAssertTrue(app.staticTexts["会话任务"].waitForExistence(timeout:6))
+            XCTAssertTrue(card.waitForExistence(timeout:10))
+        }
+        XCTAssertTrue(toggle.waitForExistence(timeout:12))
+        toggle.tap()
+        openTasks()
+        let initial = card.label
+        capture("turnBeforeProgress")
+        done.tap()
+        toggle.tap()
+        let badge = app.buttons.matching(NSPredicate(format:"identifier == 'chat.tools' AND value == '任务有新进展'")).firstMatch
+        XCTAssertFalse(badge.exists)
+        if !badge.waitForExistence(timeout:180) {
+            capture("turnNoProgressDot")
+            toggle.tap()
+            openTasks()
+            capture("turnProgressRecheck")
+            if card.label == initial { throw XCTSkip("The selected task did not visibly change within 180 seconds.") }
+            XCTFail("The visible task progress changed without an accessible badge.")
+            return
+        }
+        capture("turnProgressDot")
+        toggle.tap()
+        let taskBadge = app.buttons.matching(NSPredicate(format:"identifier == 'chat.tasks' AND value == '任务有新进展'")).firstMatch
+        XCTAssertTrue(taskBadge.waitForExistence(timeout:4))
+        app.buttons["chat.files"].tap()
+        XCTAssertTrue(app.staticTexts["会话文件"].waitForExistence(timeout:6))
+        done.tap()
+        XCTAssertTrue(taskBadge.waitForExistence(timeout:4))
+        capture("turnProgressAfterFiles")
+        openTasks()
+        capture("turnAfterProgress")
+        XCTAssertNotEqual(initial,card.label)
+        done.tap()
+        XCTAssertTrue(tasks.wait(for:\.isHittable,toEqual:true,timeout:4))
+        XCTAssertFalse(taskBadge.exists)
+        toggle.tap()
+        XCTAssertTrue(tasks.waitForNonExistence(timeout:4))
+        XCTAssertFalse(badge.exists)
+        capture("turnProgressRead")
+    }
+
+    @MainActor
     func testConversationShelf() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_SIDE_TASKS"] == "1","Requires an assistant with a delivered presentation.")

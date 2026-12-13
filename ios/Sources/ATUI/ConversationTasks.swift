@@ -8,11 +8,17 @@ struct ConversationTasks {
     }
 
     private var byRoom = [String:Set<String>]()
+    private var workflowRooms = [String:Set<String>]()
     private var dates = [String:Date]()
     private var previous: [String:[String:Progress]]?
-    private(set) var unread = Set<String>()
+    private var pending = [String:Set<String>]()
+    var unread: Set<String> {
+        Set(pending.compactMap { room,ids in
+            byRoom[room]?.isDisjoint(with:ids) == false ? room : nil
+        })
+    }
 
-    mutating func read(_ room: String) { unread.remove(room) }
+    mutating func read(_ room: String) { pending[room] = nil }
 
     func list(_ room: String, in tasks: [BoardTask]) -> [BoardTask] {
         guard let ids = byRoom[room] else { return [] }
@@ -24,7 +30,7 @@ struct ConversationTasks {
     }
 
     mutating func update(tasks: [BoardTask], records: [TaskRecord], workflows: [Workflow],
-                         archived: Set<String>, complete: Bool) {
+                         archived: Set<String>, complete: Bool, cachedWorkflowIDs: Set<String> = []) {
         func roomID(_ value: String) -> String {
             value.hasPrefix("room:") ? String(value.dropFirst(5)) : value
         }
@@ -38,16 +44,10 @@ struct ConversationTasks {
             sources[roomID(source),default:[]].insert(id)
         }
 
-        // The execution room can differ from the assistant that created the task.
-        dates = [:]
-        for record in records {
-            let prefix = "\(record.team_id ?? "")/\(record.project_id ?? "")/"
-            if record.task_kind == "execution", let parent = record.main_task_id ?? record.parent_task_id {
-                progress[prefix + parent]?.nodes[record.task_id] = record.status ?? ""
-            } else if record.main_task_id == record.task_id {
-                let id = prefix + record.task_id
-                link(id,record.source_room_id)
-                dates[id] = TaskEvent.date(record.created_at)
+        // Retain only the workflow links the board reused on a transient failure.
+        if !cachedWorkflowIDs.isEmpty {
+            for (room,ids) in workflowRooms {
+                for id in ids.intersection(cachedWorkflowIDs) { link(id,room) }
             }
         }
         for workflow in workflows {
@@ -61,16 +61,32 @@ struct ConversationTasks {
                 link(prefix + detail.task_id,detail.source_room_id)
             }
         }
+        workflowRooms = sources
+        // The execution room can differ from the assistant that created the task.
+        dates = [:]
+        for record in records {
+            let prefix = "\(record.team_id ?? "")/\(record.project_id ?? "")/"
+            if record.task_kind == "execution", let parent = record.main_task_id ?? record.parent_task_id {
+                progress[prefix + parent]?.nodes[record.task_id] = record.status ?? ""
+            } else if record.main_task_id == record.task_id {
+                let id = prefix + record.task_id
+                link(id,record.source_room_id)
+                dates[id] = TaskEvent.date(record.created_at)
+            }
+        }
         byRoom = sources
         guard complete else { return }
+        for (room,ids) in pending {
+            let remaining = ids.intersection(sources[room] ?? [])
+            pending[room] = remaining.isEmpty ? nil : remaining
+        }
         var next = [String:[String:Progress]]()
         for (room,ids) in sources {
             for id in ids {
                 next[room,default:[:]][id] = progress[id]
-                if let previous, previous[room]?[id] != progress[id] { unread.insert(room) }
+                if let previous, previous[room]?[id] != progress[id] { pending[room,default:[]].insert(id) }
             }
         }
-        unread.formIntersection(sources.keys)
         previous = next
     }
 }

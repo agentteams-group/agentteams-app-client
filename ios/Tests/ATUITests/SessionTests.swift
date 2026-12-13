@@ -193,6 +193,12 @@ struct SessionTests {
              {"task_id":"same","team_id":"else","project_id":"p","room_id":"!other:s"}]
             """#.utf8))
             store.tasks = TaskRecord.merge(rows,workflow:[])
+            let workflow = try JSONDecoder().decode(Workflow.self,from:Data(#"""
+            {"team_id":"dev","project_id":"p","title":"研发","status":"active",
+             "source_room_id":"room:!private:s","nodes":[{"id":"same","name":"测试","status":"active"}]}
+            """#.utf8))
+            store.conversationTasks.update(tasks:store.tasks,records:rows,workflows:[workflow],archived:[],complete:true)
+            #expect(store.conversationTasks.list(leader.id,in:store.tasks).map(\.id) == ["dev/p/same"])
             store.board.byProject = true
             store.board.selected = "dev/p"
             store.artifacts.team = "dev"
@@ -201,8 +207,10 @@ struct SessionTests {
             await store.refresh()
             #expect(store.projects.map(\.id) == ["dev/p"])
             #expect(store.tasks.compactMap(\.roomID) == (keep ? ["!kept:s"] : []))
+            #expect(store.conversationTasks.list(leader.id,in:store.tasks).map(\.id) == (keep ? ["dev/p/same"] : []))
             #expect(store.boardError == (keep ? "任务加载失败，请刷新重试" : "没有查看任务的权限"))
             await store.logout()
+            #expect(store.conversationTasks.list(leader.id,in:workflow.boardTasks).isEmpty)
             #expect(store.board.selected == nil && store.projects.isEmpty && store.boardError == nil)
             #expect(store.artifacts.team.isEmpty && store.artifacts.project == nil && store.artifacts.task == nil)
         }
