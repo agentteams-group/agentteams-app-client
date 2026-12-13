@@ -158,6 +158,56 @@ extension RunProcess.Step {
         return commandLine
     }
 
+    var toolSearchHint: String? { commandSearchHint ?? targetSummary }
+
+    private var completedObject: [String:JSONValue]? {
+        guard data["status"] == .string("succeeded"), data["result"]?.object?["truncated"] != .bool(true),
+              let resultText, resultText.utf8.count <= 4096 else { return nil }
+        return try? JSONDecoder().decode([String:JSONValue].self,from:Data(resultText.utf8))
+    }
+
+    var targetSummary: String? {
+        guard let name = data["tool_name"]?.string, !failed, !isCommand else { return nil }
+        let label = toolLabel(name)
+        let action = normalizedToolName(label.operation)
+        let args = toolArguments(data)
+        let target: String?
+        if let source = label.source {
+            guard source == "github" || source.hasPrefix("github-") else { return nil }
+            switch action {
+            case "get_file_contents", "create_or_update_file": target = args["path"]?.string
+            case "search_code", "search_pull_requests":
+                target = args["query"]?.string
+                if let query = target?.prefix(512).split(whereSeparator:\.isNewline).first,
+                   let record = completedObject, record["incomplete_results"] == .bool(false),
+                   case .array(let items) = record["items"], case .number(let value) = record["total_count"],
+                   let count = Int(exactly:value), count >= items.count {
+                    return "\(count) 条结果 · " + query
+                }
+            case "issue_read":
+                guard case .number(let raw) = args["issue_number"], let number = Int(exactly:raw), number > 0 else { return nil }
+                let issue = "#\(number)"
+                if args["method"] == .string("get_comments") {
+                    let empty = data["status"] == .string("succeeded") && data["result"]?.object?["truncated"] != .bool(true) && resultText == "[]"
+                    return issue + (empty ? " · 本页无评论" : " · 评论")
+                }
+                guard args["method"] == .string("get"), let record = completedObject,
+                      record["number"] == .number(raw), let title = record["title"]?.string, !title.isEmpty else { return issue }
+                return issue + " · " + title.prefix(512)
+            default: return nil
+            }
+        } else {
+            switch action {
+            case "read", "read_file", "readfile", "write", "write_file", "writefile",
+                 "edit", "edit_file", "editfile", "list_directory", "listdirectory":
+                target = (args["filePath"] ?? args["path"] ?? args["file_path"] ?? args["file"])?.string
+            case "web_search", "websearch", "search", "search_files": target = (args["query"] ?? args["q"])?.string
+            default: return nil
+            }
+        }
+        return target?.prefix(512).split(whereSeparator:\.isNewline).first.map(String.init)
+    }
+
     var exitLabel: String? {
         guard isCommand, case .number(let code) = data["result"]?.object?["exit_code"],
               let value = Int(exactly:code) else { return nil }
@@ -403,10 +453,12 @@ private struct ToolView: View {
                         .fixedSize(horizontal:!size.isAccessibilitySize,vertical:true)
                 }
             }
-            if let detail = step.detailSummary {
+            let target = step.targetSummary
+            if let detail = target ?? step.detailSummary {
                 let command = step.exitLabel != nil && step.toolFailure == nil
-                Text(detail).lineLimit(size.isAccessibilitySize || (status == "failed" && !command) ? 2 : 1)
-                    .truncationMode(command ? .middle : .tail)
+                let lines = size.isAccessibilitySize ? (target == nil ? 2 : 5) : (status == "failed" && !command ? 2 : 1)
+                Text(detail).lineLimit(lines)
+                    .truncationMode(command || target != nil ? .middle : .tail)
                     .font(.meta).foregroundStyle(Color.muted)
             }
         }
@@ -416,9 +468,11 @@ private struct ToolView: View {
                     summary.frame(maxWidth:.infinity,alignment:.leading)
                     Image(systemName:expanded ? "chevron.down" : "chevron.right").font(.meta)
                         .dynamicTypeSize(...DynamicTypeSize.xxxLarge).foregroundStyle(Color.muted).accessibilityHidden(true)
+                        .frame(width:size.isAccessibilitySize ? 18 : nil)
                 }.multilineTextAlignment(.leading).frame(minHeight:44)
                     .padding(.vertical,4).contentShape(Rectangle())
             }.buttonStyle(.plain)
+                .fixedSize(horizontal:false,vertical:size.isAccessibilitySize)
                 .accessibilityIdentifier(match ? "chat.tool.match" : "chat.tool")
                 .accessibilityValue(expanded ? "已展开" : "已折叠")
             if expanded {

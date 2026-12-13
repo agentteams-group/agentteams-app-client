@@ -21,7 +21,7 @@
 |F15|首段与流式|流式标记、上翻、断线|首段、终稿、重放、停止与断线后编辑契约通过，跨页终稿实测。本机 Matrix 自测房间验证连续编辑、上翻保持位置、未读、键盘输入和后台恢复终稿。真实 Agent 运行中断网和多方交错待验|
 |F16|执行摘要|运行摘要|同一外部调用的折叠行从 57.7 降至 46 pt，保留来源和状态。模拟器已见整轮完成且一项调用失败。两行摘要默认折叠，展开和触控高度已验。等待审批、答复及回执已有单测。停止中与输入栏一致，已用历史事件回放，实时等待态待验|
 |F17|工具列表和详情|工具详情|四次调用的历史消息已验证空列表、任务预览和单步失败。失败行最多两行摘要，展开先读原因，收起保留位置。同一工具步骤从 54.7 降至 52 pt，操作名与来源分开，展开可读全名。模拟器已展开任务与外部调用、参数、耗时、失败原因、结果全文。估算和精确耗时隔离通过测试。独立剪贴板回读参数与结果通过，通用剪贴板待验|
-|F18|工具类别|工具类型|实测创建任务、MCP 外部工具和终端命令。终端摘要和退出码经真实历史核对，已验证从同名工具中定位到指定步骤。文件、目录、网页搜索及未知类别已做单测，其他类别真服务待验|
+|F18|工具类别|工具类型|实测创建任务、MCP 外部工具和终端命令。终端摘要和退出码经真实历史核对，已验证从同名工具中定位到指定步骤。实测 GitHub 外部工具的文件路径、PR 查询与计数、Issue 详情与评论。原生文件读写、目录、网页搜索及未知类别已做单测，缺对应的真实运行记录|
 |F19|可见思考摘要|可见摘要|已用本机团队助手历史从跨页搜索打开含 4 次工具调用的思考摘要。模拟器已验证折叠和展开|
 |F20|任务派发卡|任务关联|模拟器已从助手回复打开真实五节点任务，未命中旧链接保留原文|
 |F21|任务与子任务进度|步骤进度|已核对 5/5 和拓扑，实测单节点由待开始到运行、取消。待验收到阻塞、卡片与看板和详情一致已实测。返工待验|
@@ -653,3 +653,15 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - projectionLive 使用 AT_IOS_ROOM_SEARCH=1 在本机另行登录及登出。八页历史与 41 条搜索结果匹配，命令命中 19 次，含 3 项失败。定位补入 170 个事件，从 15 行更新为 66 行。首次读取行事件集合、复用时的最新事件 ID 与正文，分别和独立计算结果逐行核对，未读计数和已读标记保持不变。
 - 移除计时后运行 projectionFinal。开启 AT_IOS_HISTORY_DRAFT=1 和原先的已读命令查询用例。testCommandSearchRevealsExactStep 27.452 秒，键盘打开、草稿输入与清空后，命中步骤在原位置 2 pt 以内，保持折叠，发送按钮按预期启用与禁用。testRoomSearchAcrossPages 34.909 秒，失败行高 52 pt、相邻间距 3 pt，下滑后收起前后行顶均约 380 pt。两项通过。截图见本地 build/current/projection-*.png，iOS-visual-review.html 现有 54 张图。
 - Xcode 26.3、Swift 6.2.4、iOS Simulator SDK 26.2，scripts/check.sh 通过，250 项通过、21 项按需跳过。build/current/AgentTeamsMobile-simulator.zip 的 SHA-256 为 9aa8bf1c9185a80eadf54c8510e3526d9e4004e41fc780f28ee84133f139dbe8。arm64、x86_64 模拟器构建已解压、验签，安装和解压的动态库分别与交付及构建目录一致。首页仍保留平台助手的一条未读。
+
+### F10、F17、F18 · 文件和外部搜索工具的操作目标
+
+- 设计依据为 app-client-design.md 的工具行与执行过程、交付表 F17–F18。对照 Dashboard 89eda67 的 views/toolcalls/tool-call-card.tsx 第 198–249 行，原生读写、列出目录和网页搜索在折叠时展示路径或查询。未知工具仍优先使用原有结果摘要。失败原因优先于操作目标，原始参数和结果保留展开与复制入口。
+- Codex Harness d8e658f 的 tool_progress.py 第 46–104 行保留 server.tool、arguments 和 result。AgentTeams e5b4cc001 的 shared/lib/run_progress.py 第 7–14 行标记超长预览。只使用已收到的字段，不从截断的 JSON 推断完整结果。本轮限 ATUI 与测试，不修改 ATCore 或线上的查询接口，不触发工具调用。
+- 本机 127.0.0.1:18080，已加入且未加密房间各读取至多 10 页，检查调用名与字段。此次历史中有 GitHub MCP 文件读取、代码搜索、PR 查询及 Issue 读取。外部文件操作保留网络工具图标，原生 read_file、write_file、list_directory、web_search 和未知原生调用本次未发现，仍需在对应运行时验收。
+- 在已读团队助手运行 AT_IOS_ROOM_SEARCH=1。extLive2 逐条比对搜索命中与八页历史，核对 1 次 get_file_contents、6 次 search_pull_requests、6 次 issue_read 的文件路径、查询条件、完整结果计数或 Issue 编号，原始结果一致。4 次只有预览。标题仅在 Issue 编号匹配时使用，评论页空数组仅表示当前页为空。列表只在工具名命中时增加提示，不把参数和值新增到全文检索范围中。
+- mcpSearchBefore 的 6 条 PR 查询只有相同的工具名和状态。折叠行里有 5 条显示原始 JSON。现仅在成功、完整并明确返回非负整数 total_count、items 且 incomplete_results 为 false 时展示数量。样本中 4 条为 0、1 条为 1、1 条预览不展示数量。默认字号下键盘上方可见这 6 条查询。文件路径中间省略，能看到文件名。仅查看已有记录，未发送消息或提交审批。
+- UI 回归使用 AT_IOS_LIVE_UI=1、AT_IOS_EXTERNAL_SEARCH=1、AT_IOS_SEARCH_ROOM 指定已读团队助手，testExternalToolSearch 依次搜索 search_pull_requests、get_file_contents、issue_read，检查目标与跳转后的工具文字一致，工具整体位于导航栏和返回最新按钮之间。展开验证参数及复制结果或复制预览的入口，不改剪贴板。
+- iPhone 17 Pro iOS 26.3.1 深色 UICTContentSizeCategoryAccessibilityXXXL。extDarkMax 通过点击测试，但截图中间省略隐藏了查询编号和部分文件名。extDarkMax2 允许操作目标最多 5 行后，发现其中一个操作名在折叠时被压为一行。extDarkStable 增加高度断言，测得展开前 457 pt、展开后 458.67 pt，超过 1 pt 误差。将辅助字号的固有高度应用到整行按钮并保持箭头宽度，extDarkStable2 通过，36.209 秒。三项工具分别高 458.67、458.67、263.67 pt，前后高度差不超过 1 pt，展开前后行顶偏差不超过 2 pt。截图逐项复核，文件路径、查询条件和评论提示在定位后可见。最大字号键盘弹出时，长条目仍需滚动查看下半段。
+- 浅色默认字号 extLightStable 的 testCommandSearchRevealsExactStep 23.355 秒、testExternalToolSearch 37.113 秒，均通过。三个外部工具行高均为 52 pt，展开前后的高度和位置检查通过。build/current/iOS-visual-review.html 在本地保留 66 张实测画面，包含浅色和深色改前改后对照，未提交真实会话截图。
+- Xcode 26.3、Swift 6.2.4、iOS Simulator SDK 26.2。scripts/check.sh 通过，253 项通过、21 项按条件跳过。build/current/AgentTeamsMobile-simulator.zip 的 SHA-256 为 d686da2b17c73892b0105e6142102441ab0f2c22778a444852fa042f7e0d8917。双架构 arm64 和 x86_64 解压验签、安装启动和动态库比对通过。已恢复模拟器浅色，首页仍有一条平台助手未读。

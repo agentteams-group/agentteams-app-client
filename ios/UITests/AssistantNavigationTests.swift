@@ -408,6 +408,57 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testExternalToolSearch() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_EXTERNAL_SEARCH"] == "1",
+                          "Requires an already read room with GitHub search and file calls.")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        if let size = env["AT_IOS_AX_SIZE"] { app.launchArguments += ["-UIPreferredContentSizeCategoryName",size] }
+        app.launch()
+        try openAssistant(app,name:try XCTUnwrap(env["AT_IOS_SEARCH_ROOM"]),throughReminder:false)
+        for term in ["search_pull_requests","get_file_contents","issue_read"] {
+            let search = app.buttons["搜索会话"]
+            XCTAssertTrue(search.wait(for:\.isEnabled,toEqual:true,timeout:10))
+            search.tap()
+            let field = app.textFields["搜索本会话消息"]
+            XCTAssertTrue(field.waitForExistence(timeout:5))
+            field.typeText(term)
+            let list = app.scrollViews["search.results"]
+            let results = list.buttons.matching(NSPredicate(format:"label CONTAINS %@",term))
+            let hit = results.firstMatch
+            XCTAssertTrue(hit.wait(for:\.isHittable,toEqual:true,timeout:10))
+            let hint = try XCTUnwrap(hit.value as? String)
+            XCTAssertFalse(hint.isEmpty)
+            if term == "search_pull_requests" {
+                XCTAssertTrue(hint.contains("条结果 · "))
+            } else if term == "issue_read" {
+                XCTAssertTrue(hint.hasPrefix("#"))
+            } else { XCTAssertTrue(hint.contains("/")) }
+            capture(term + "Results")
+            hit.tap()
+            let step = app.buttons.matching(NSPredicate(format:"identifier == 'chat.tool.match' AND label CONTAINS %@",term)).firstMatch
+            XCTAssertTrue(step.wait(for:\.isHittable,toEqual:true,timeout:10))
+            XCTAssertTrue(step.label.contains(hint))
+            XCTAssertGreaterThanOrEqual(step.frame.height,44)
+            XCTAssertGreaterThanOrEqual(step.frame.minY,search.frame.maxY)
+            XCTAssertLessThanOrEqual(step.frame.maxY,app.buttons["↓ 回到最新"].frame.minY)
+            let frame = step.frame
+            print("Tool bounds",term,frame)
+            capture(term + "Hit")
+            step.tap()
+            XCTAssertTrue(app.buttons["复制参数"].waitForExistence(timeout:5))
+            let copy = app.buttons[term == "get_file_contents" ? "复制预览" : "复制结果"]
+            XCTAssertTrue(copy.waitForExistence(timeout:5))
+            capture(term + "Detail")
+            XCTAssertEqual(step.frame.height,frame.height,accuracy:1)
+            XCTAssertEqual(step.frame.minY,frame.minY,accuracy:2)
+            step.tap()
+            XCTAssertEqual(step.frame.height,frame.height,accuracy:1)
+        }
+    }
+
+    @MainActor
     func testCommandSearchRevealsExactStep() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_COMMAND_EVENT"] != nil,

@@ -121,6 +121,41 @@ struct RoomSearchTests {
         }
         #expect(extra.isEmpty)
         #expect(matches.contains { room.events[$0.id]?.type == "com.agentteams.group_control" })
+        // Compare the search labels with the actual Matrix arguments and results from paged history.
+        for term in ["get_file_contents","search_pull_requests","issue_read"] {
+            let indexed = try await store.searchMessages(id,term:term,next:nil,previous:[])
+            let hits = state.rooms[id]?.searchMatches(term,remote:indexed.events) ?? []
+            var verified = 0, previews = 0
+            for hit in hits {
+                guard let block = current[hit.id]?.blocks.first(where:{ $0["tool_name"]?.string?.hasSuffix("." + term) == true }),
+                      block["status"] == .string("succeeded"), let args = block["arguments"]?.object else { continue }
+                let step = try #require(hit.matchingStep(term))
+                let hint = try #require(step.toolSearchHint)
+                let result = block["result"]
+                if result?.isToolPreview == true { previews += 1 }
+                switch term {
+                case "get_file_contents":
+                    #expect(hint == args["path"]?.string)
+                case "search_pull_requests":
+                    let query = try #require(args["query"]?.string)
+                    if result?.isToolPreview == true { #expect(hint == query) }
+                    else if case .array(let parts) = result?.object?["content"], let text = parts.first?.object?["text"]?.string {
+                        let object = try JSONSerialization.jsonObject(with:Data(text.utf8)) as? [String:Any]
+                        if let total = object?["total_count"] as? Int, object?["incomplete_results"] as? Bool == false {
+                            #expect(hint == "\(total) 条结果 · " + query)
+                        }
+                    }
+                default:
+                    let number = try #require(args["issue_number"])
+                    #expect(hint.hasPrefix("#" + number.display))
+                }
+                #expect(step.data["result"] == result)
+                verified += 1
+            }
+            #expect(verified > 0)
+            print("External tool \(term) verified \(verified)/\(hits.count), previews \(previews)")
+        }
+
         // Match the indexed call against the edited event and its owner in the full conversation.
         let term = "execute_command"
         let commands = try await store.searchMessages(id,term:term,next:nil,previous:[])

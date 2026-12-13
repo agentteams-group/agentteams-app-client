@@ -141,6 +141,66 @@ struct ToolPresentationTests {
         #expect(step.toolFailure == "权限不足\n请检查权限")
     }
 
+    @Test func fileAndSearchStepsKeepTheTargetSeparateFromTheResult() {
+        for name in ["read_file","write","edit_file","list-directory","github-team.get_file_contents"] {
+            var step = RunProcess.Step(id:"file",data:["tool_name":.string(name),"args":.string(#"{"path":"src/入口.swift"}"#),
+                "status":.string("succeeded"),"result":.string("文件第一行\n第二行")])
+            #expect(step.targetSummary == "src/入口.swift")
+            #expect(step.toolSearchHint == "src/入口.swift")
+            step.data["status"] = .string("failed")
+            step.data["error"] = .string("文件不存在")
+            #expect(step.targetSummary == nil)
+            #expect(step.detailSummary == "文件不存在")
+        }
+        var step = RunProcess.Step(id:"lookup",data:["tool_name":.string("web_search"),
+            "arguments":.object(["query":.string("会话同步")]),"result":.string("网页标题")])
+        #expect(step.targetSummary == "会话同步")
+        step.data["tool_name"] = .string("vendor.unrelated")
+        #expect(step.toolSearchHint == nil)
+        #expect(step.detailSummary == "网页标题")
+    }
+
+    @Test func externalSearchRequiresAnExplicitCompleteCount() {
+        func result(_ text:String) -> JSONValue {
+            .object(["content":.array([.object(["type":.string("text"),"text":.string(text)])])])
+        }
+        let full = result(#"{"total_count":12,"incomplete_results":false,"items":[{}]}"#)
+        var step = RunProcess.Step(id:"pr",data:["tool_name":.string("github-team.search_pull_requests"),
+            "arguments":.object(["query":.string("repo:a/b is:open")]),"result":full,"status":.string("succeeded")])
+        #expect(step.targetSummary == "12 条结果 · repo:a/b is:open")
+        #expect(step.toolSearchHint == step.targetSummary)
+        #expect(step.data["result"] == full)
+        step.data["result"] = result(#"{"total_count":0,"incomplete_results":false,"items":[]}"#)
+        #expect(step.targetSummary == "0 条结果 · repo:a/b is:open")
+        for raw in [#"{"total_count":3,"incomplete_results":true,"items":[]}"#,
+                    #"{"total_count":-1,"incomplete_results":false,"items":[]}"#,
+                    #"{"total_count":1.5,"incomplete_results":false,"items":[]}"#,"{"] {
+            step.data["result"] = result(raw)
+            #expect(step.targetSummary == "repo:a/b is:open")
+        }
+        step.data["result"] = .object(["truncated":.bool(true),"preview":.string(#"{"total_count":4"#)])
+        #expect(step.targetSummary == "repo:a/b is:open")
+        step.data["arguments"] = .object(["truncated":.bool(true),"preview":.string("raw")])
+        #expect(step.toolSearchHint == nil)
+    }
+
+    @Test func issueSummaryMatchesTheRequestedNumberAndKeepsCommentResultsDistinct() {
+        var step = RunProcess.Step(id:"issue",data:["tool_name":.string("github-dev-team.issue_read"),
+            "status":.string("succeeded"),"arguments":.object(["issue_number":.number(12),"method":.string("get")])])
+        func result(_ text:String) -> JSONValue {
+            .object(["content":.array([.object(["type":.string("text"),"text":.string(text)])])])
+        }
+        step.data["result"] = result(#"{"number":12,"title":"修复文件预览","body":"大段描述"}"#)
+        #expect(step.targetSummary == "#12 · 修复文件预览")
+        step.data["result"] = result(#"{"number":13,"title":"其他记录"}"#)
+        #expect(step.targetSummary == "#12")
+        step.data["arguments"] = .object(["issue_number":.number(12),"method":.string("get_comments")])
+        step.data["result"] = result("[]")
+        #expect(step.targetSummary == "#12 · 本页无评论")
+        step.data["result"] = .object(["truncated":.bool(true),"preview":.string("[]")])
+        #expect(step.targetSummary == "#12 · 评论")
+    }
+
     @Test func toolKindUsesOperationNotSubstring() {
         let expected = ["list-directory":"列出目录","read_file":"读取文件","Write":"写入文件",
                         "apply_patch":"应用补丁","WebSearch":"网页搜索","execute_command":"运行命令",

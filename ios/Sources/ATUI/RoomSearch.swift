@@ -162,8 +162,12 @@ struct RoomSearchView: View {
         let step = message.matchingStep(term)
         let failed = step?.failed == true
         let exit = step?.exitLabel.map { failed ? "失败 · " + $0 : $0 }
-        let command = step?.commandSearchHint
-        let title = command == nil ? message.body : (step?.data["tool_name"]?.string ?? message.body)
+        let hint = step?.toolSearchHint
+        var title = message.body
+        if hint != nil, let tool = step?.data["tool_name"]?.string {
+            let operation = toolLabel(tool).operation
+            title = operation.localizedCaseInsensitiveContains(term) ? operation : tool
+        }
         let snippet = RoomSearchSnippet(body:title,term:term)
         let mark = Text(snippet.before) + Text(snippet.match).foregroundColor(.running).bold() + Text(snippet.after)
         let date = Date(timeIntervalSince1970:message.timestamp / 1000)
@@ -180,11 +184,12 @@ struct RoomSearchView: View {
                     }
                     if size.isAccessibilitySize { outcome }
                 }.font(.meta).foregroundStyle(Color.muted).dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                if let command {
-                    let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:2)) : AnyLayout(HStackLayout(spacing:6))
+                if let hint {
+                    let layout = size.isAccessibilitySize || exit == nil ? AnyLayout(VStackLayout(alignment:.leading,spacing:2)) : AnyLayout(HStackLayout(spacing:6))
                     layout {
                         mark.lineLimit(size.isAccessibilitySize ? 2 : 1).layoutPriority(1)
-                        Text(command).lineLimit(size.isAccessibilitySize ? 2 : 1).truncationMode(.middle)
+                        Text(hint).lineLimit(size.isAccessibilitySize ? (exit == nil ? 5 : 2) : 1)
+                            .truncationMode(.middle).fixedSize(horizontal:false,vertical:true)
                     }.font(.copy)
                 } else {
                     mark.font(.copy).lineLimit(2)
@@ -192,7 +197,7 @@ struct RoomSearchView: View {
             }.padding(.vertical,4).frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
         }.buttonStyle(.plain).multilineTextAlignment(.leading)
             .accessibilityLabel(snippet.before + snippet.match + snippet.after + "，" + (room.members[message.sender] ?? message.sender) + "，" + date.formatted())
-            .accessibilityValue([exit,command].compactMap { $0 }.joined(separator:"，"))
+            .accessibilityValue([exit,hint].compactMap { $0 }.joined(separator:"，"))
             .accessibilityIdentifier((outside ? "search.remote." : "search.local.") + message.id)
             .disabled(loadingHistory)
     }
