@@ -10,6 +10,11 @@ struct MarkdownTests {
             Issue.record("标题和代码块丢失"); return
         }
         #expect(String(title.characters) == "任务结果")
+        guard case .listItem(let marker,let item) = blocks[1] else {
+            Issue.record("需要将列表标记与可换行的正文分开"); return
+        }
+        #expect(marker == "•" && String(item.characters) == "结论 通过")
+        #expect(item.runs.first?.inlinePresentationIntent?.contains(.stronglyEmphasized) == true)
         #expect(code.contains("## title"))
         #expect(MarkdownBlock.parse("普通文本\n第二行") == [.text(AttributedString("普通文本\n第二行"))])
     }

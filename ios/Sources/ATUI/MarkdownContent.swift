@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum MarkdownBlock: Equatable {
-    case text(AttributedString), heading(AttributedString), code(String), table([[AttributedString]])
+    case text(AttributedString), heading(AttributedString), listItem(String,AttributedString), code(String), table([[AttributedString]])
 
     static func parse(_ source: String) -> [Self] {
         func inline() -> [Self] {
@@ -38,16 +38,17 @@ enum MarkdownBlock: Equatable {
             case .header: blocks.append(.heading(text)); formatted = true
             case .codeBlock: blocks.append(.code(String(text.characters))); formatted = true
             default:
-                var prefix = ""
+                var marker: String?
                 for item in parts {
                     if case .listItem(let number) = item.kind {
                         let ordered = parts.contains { $0.kind == .orderedList }
-                        prefix = ordered ? "\(number). " : "• "
+                        marker = ordered ? "\(number)." : "•"
                         formatted = true
                         break
                     }
                 }
-                blocks.append(.text(AttributedString(prefix) + text))
+                if let marker { blocks.append(.listItem(marker,text)) }
+                else { blocks.append(.text(text)) }
             }
         }
         if !table.isEmpty { blocks.append(.table(table)) }
@@ -81,8 +82,12 @@ struct MarkdownContent: View {
         VStack(alignment:.leading,spacing:5) {
             ForEach(blocks.indices,id:\.self) { index in
                 switch blocks[index] {
-                case .text(let content):
-                    rendered(content).fixedSize(horizontal:false,vertical:true)
+                case .text(let content): rendered(content)
+                case .listItem(let marker,let content):
+                    HStack(alignment:.firstTextBaseline,spacing:5) {
+                        Text(verbatim:marker).fixedSize()
+                        rendered(content).fixedSize(horizontal:false,vertical:true)
+                    }
                 case .heading(let title):
                     rendered(title).font(.headline).padding(.top,index == 0 ? 0 : 4)
                         .accessibilityAddTraits(.isHeader)
