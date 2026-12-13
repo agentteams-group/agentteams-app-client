@@ -2,16 +2,44 @@
 
 package org.agentteams.mobile
 
-import android.text.method.LinkMovementMethod
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.provider.OpenableColumns
+import android.util.LruCache
 import android.widget.TextView
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.semantics
+import kotlinx.serialization.json.*
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -19,32 +47,331 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import io.noties.markwon.Markwon
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.agentteams.mobile.core.*
 import java.text.DateFormat
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
+private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
+
+@Composable private fun rememberChatDay(): Pair<LocalDate, ZoneId> {
+    val context = LocalContext.current
+    fun current() = ZoneId.systemDefault().let { LocalDate.now(it) to it }
+    var day by remember { mutableStateOf(current()) }
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) { day = current() }
+        }
+        val filter = IntentFilter(Intent.ACTION_DATE_CHANGED).apply {
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose { context.unregisterReceiver(receiver) }
+    }
+    return day
+}
+
+// Keep the separator in the same lazy item so event lookup and history anchors still count messages.
+@Composable private fun TimelineEntry(
+    timestamp: Long, previous: Long?, today: LocalDate, zone: ZoneId, modifier: Modifier, content: @Composable (String) -> Unit,
+) {
+    val local = remember(timestamp, zone) { Instant.ofEpochMilli(timestamp).atZone(zone) }
+    val date = local.toLocalDate()
+    val prior = remember(previous, zone) { previous?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() } }
+    Column {
+        if (prior != date) {
+            val label = when (date) {
+                today -> "今天"
+                today.minusDays(1) -> "昨天"
+                else -> "${date.monthValue}月${date.dayOfMonth}日"
+            }
+            Row(Modifier.padding(bottom = 6.dp).semantics { heading() },
+                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                HorizontalDivider(Modifier.weight(1f))
+                Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                HorizontalDivider(Modifier.weight(1f))
+            }
+        }
+        Box(modifier) { content(remember(local) { local.format(messageClock) }) }
+    }
+}
+
+@Composable internal fun Modifier.historyAnchor(list: LazyListState, follow: Boolean): Modifier {
+    var height by remember(list) { mutableIntStateOf(0) }
+    return onSizeChanged { size ->
+        // A reversed timeline is anchored to the composer. Hold the top edge while reading history.
+        if (!follow && height > 0 && height != size.height && !list.isScrollInProgress) {
+            list.requestScrollToItem(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset + height - size.height)
+        }
+        height = size.height
+    }
+}
+
+@Composable internal fun HistoryJump(
+    messages: List<ChatMessage>, events: Map<String, MatrixEvent>, unread: Int,
+    modifier: Modifier = Modifier, onClick: () -> Unit,
+) {
+    // Matrix edits can update an earlier bubble without incrementing notification_count.
+    val latest = remember(messages, events) {
+        messages.maxOfOrNull { row ->
+            val time = row.editedAt ?: row.timestamp
+            // A collapsed tool row also represents later calls and results.
+            maxOf(time, row.sourceIds.maxOfOrNull { events[it]?.origin_server_ts ?: 0L } ?: 0L)
+        } ?: 0L
+    }
+    val baseline = rememberSaveable { latest }
+    TextButton(onClick, modifier) { Text(if (unread > 0 || latest > baseline) "↓ 新消息" else "↓ 回到底部") }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable fun ChatScreen(state: AppState, model: AppViewModel, destination: RoomDestination) {
+    val focus = LocalFocusManager.current
     val room = state.matrix.rooms[destination.id]
-    val messages = remember(room?.events) { room?.messages.orEmpty() }
-    val approvals = state.approvals.filter { it.roomId == destination.id }.associateBy { it.eventId }
-    val assistants = state.assistants.filter { it.matrixUserID.isNotEmpty() && (it.matrixUserID in room?.members.orEmpty() || it.matrixUserID == destination.target) }
+    val team = state.teams.firstOrNull { it.teamRoomID == destination.id }
+    val thumbnails = remember(state.session, destination.id) { ChatThumbnails() }
+    val teamIcon = remember(state.teams, state.tasks, destination.id) { state.roomAvatar(destination.id) }
+    val timeline = remember(room?.events) { room?.messages.orEmpty() }
+    val receipt = remember(room?.events) { room?.latestRevision }
+    var topicAnchor by rememberSaveable { mutableStateOf<String?>(null) }
+    val agents = state.agentIds
+    val visible = room?.timeline?.visibleMessages(agents).orEmpty()
+    val topic = remember(visible, topicAnchor) { topicAnchor?.let { visible.topic(it) } }
+    val thread = topic?.root
+    val messages = topic?.messages ?: visible
+    val elapsed = remember(messages, timeline, agents) { turnSeconds(messages, timeline, agents) }
+    var query by rememberSaveable { mutableStateOf<String?>(null) }
+    var contextOpen by remember { mutableStateOf(false) }
+    var reply by rememberSaveable { mutableStateOf<String?>(null) }
+    var priorDraft by rememberSaveable { mutableStateOf("") }
+    var priorReply by rememberSaveable { mutableStateOf<String?>(null) }
+    var priorRefs by rememberSaveable(stateSaver = referenceSaver) { mutableStateOf(emptyList<FileReference>()) }
+    var editing by rememberSaveable { mutableStateOf<String?>(null) }
+    var redacting by remember { mutableStateOf<String?>(null) }
+    val members = room?.members.orEmpty().filterKeys { it != state.session?.userId }
+    val archived = state.archivedRooms.any { it.room_id == destination.id }
+    val relatedTasks = state.tasks.filter { it.roomId == destination.id || it.fromRoom(destination.id) }
     var ready by remember(destination.id) { mutableStateOf(false) }
     var roomError by remember(destination.id) { mutableStateOf<String?>(null) }
     var target by rememberSaveable(destination.id) { mutableStateOf(destination.target.orEmpty()) }
     var targetInitialized by rememberSaveable(destination.id) { mutableStateOf(false) }
     var draft by rememberSaveable(destination.id) { mutableStateOf("") }
     var transaction by rememberSaveable(destination.id) { mutableStateOf(UUID.randomUUID().toString()) }
+    var failedRoute by rememberSaveable(transaction) { mutableStateOf<List<String?>?>(null) }
+    val failed = failedRoute != null
     var loadingHistory by remember { mutableStateOf(false) }
+    var seek by remember { mutableStateOf(destination.eventId) }
+    var seekError by remember { mutableStateOf<String?>(null) }
+    var pagesLeft by remember { mutableIntStateOf(5) }
+    var highlight by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    val list = rememberLazyListState()
-    BackHandler(onBack = model::back)
+    val roomList = rememberLazyListState()
+    val list = if (thread == null) roomList else key(thread) { rememberLazyListState() }
+    var follow by rememberSaveable { mutableStateOf(destination.eventId == null) }
+    val context = LocalContext.current
+    var filesOpen by rememberSaveable { mutableStateOf(false) }
+    var referencePreview by remember(destination.id) { mutableStateOf<FileReference?>(null) }
+    var referencesOpen by rememberSaveable { mutableStateOf(false) }
+    val referenceTeam = remember(state.teams, state.tasks, destination.id) { state.referenceTeam(destination.id) }
+    var refs by rememberSaveable(destination.id, stateSaver = referenceSaver) { mutableStateOf(emptyList<FileReference>()) }
+    referencePreview?.let { ref ->
+        ReferencePreview(ref, referenceTeam, state, model) { referencePreview = null }
+    }
+    fun restoreDraft() {
+        draft = priorDraft
+        reply = priorReply
+        refs = priorRefs
+        priorDraft = ""; priorReply = null; priorRefs = emptyList()
+    }
+    val refsAllowed = refs.all { it.belongsTo(referenceTeam) }
+    var attachmentsOpen by remember { mutableStateOf(false) }
+    var inputError by remember { mutableStateOf<String?>(null) }
+    var sendingFile by remember { mutableStateOf(false) }
+    var draftPreview by remember { mutableStateOf<PreviewRequest?>(null) }
+    draftPreview?.let { FilePreviewDialog(it) { draftPreview = null } }
+    val attachment = state.attachments[destination.id]
+    val execution = remember(room?.events, room?.members, agents, target) { state.execution(destination.id, target) }
+    val queue = state.queues[destination.id].orEmpty()
+    val stopRequest = remember(room?.events, execution, state.session?.userId) {
+        execution?.let { room?.latestStop(state.session?.userId, it) }
+    }
+    var stopSent by remember(execution?.agentId, execution?.runId, stopRequest) { mutableStateOf(false) }
+    val stopping = execution?.status == "running" && (stopSent || (stopRequest != null && stopRequest.rejection == null))
+    val stopRejected = stopRequest?.rejection.takeUnless { stopping }
+    val synced = state.syncReady && room?.fullMembership == true
+    val running = execution?.status == "running" && !stopping
+    val decisions = remember(execution, room?.events, state.submitted, state.session?.userId) {
+        execution?.pendingDecisions(destination.id, timeline, state.session?.userId.orEmpty(), state.submitted).orEmpty()
+    }
+    val waiting = pendingLabel(decisions)
+    val runLabel = when {
+        execution?.status == "stopping" || stopping -> "停止中"
+        stopRejected != null && running -> "停止被拒绝"
+        running -> waiting ?: "执行中"
+        else -> null
+    }
+    val summaryId = remember(runLabel, messages, execution) {
+        if (runLabel == null || execution == null) null else messages.lastOrNull { message ->
+            execution.appliesTo(message) && message.blocks.any { it.text("type") in setOf("thinking", "tool_call") }
+        }?.id
+    }
+    val supplement = execution.takeUnless { stopping }.supplementFor(draft, attachment != null, editing != null)
+    val control = remember(supplement, transaction) { supplement?.control("steer", transaction) }
+    val canSteer = control != null
+    val writable = state.writable(destination.id)
+    val controlAllowed = execution?.group != true || state.writable(destination.id, GROUP_CONTROL_EVENT)
+    val route = control.draftRoute(target, reply, thread, editing, attachment?.name)
+    val changedRoute = failed && failedRoute != route
+    val valid = ready && writable && (target.isEmpty() || target in members) && !state.sending && !sendingFile &&
+        (draft.isNotBlank() || attachment != null || refs.isNotEmpty()) && refsAllowed && !changedRoute && (!failed || state.syncReady)
+    val stopTransaction = rememberSaveable(execution?.agentId, execution?.runId, stopRequest?.rejection) { UUID.randomUUID().toString() }
+    fun pickFile(uri: android.net.Uri?) {
+        if (uri != null) {
+            inputError = null
+            sendingFile = true
+            scope.launch {
+                try {
+                    val (name, file) = withContext(Dispatchers.IO) {
+                        val resolver = context.contentResolver
+                        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                            if (it.moveToFirst()) it.getString(0) else null
+                        } ?: "附件"
+                        val input = resolver.openInputStream(uri) ?: error("无法打开附件")
+                        val bytes = input.use {
+                            val output = java.io.ByteArrayOutputStream()
+                            val buffer = ByteArray(8192)
+                            var count = it.read(buffer)
+                            while (count != -1) {
+                                require(output.size() + count <= 64 * 1024 * 1024) { "文件超过 64 MB" }
+                                output.write(buffer, 0, count)
+                                count = it.read(buffer)
+                            }
+                            output.toByteArray()
+                        }
+                        name to FilePayload(bytes, resolver.getType(uri) ?: "application/octet-stream")
+                    }
+                    model.attach(destination.id, AttachmentDraft(name, file))
+                    transaction = UUID.randomUUID().toString()
+                } catch (failure: Exception) {
+                    if (failure is CancellationException) throw failure
+                    inputError = when (failure) {
+                        is SecurityException -> "文件读取权限已失效，请重新复制或选择文件"
+                        is IllegalArgumentException -> failure.message ?: "无法读取该文件"
+                        else -> "无法读取附件，请重新选择文件"
+                    }
+                } finally { sendingFile = false }
+            }
+        }
+    }
+    val document = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), ::pickFile)
+    fun canReplaceDraft() = draft.isEmpty() && refs.isEmpty() && attachment == null && editing == null && reply == null &&
+        !sendingFile && !state.sending
+
+    fun recover(message: ChatMessage) {
+        val id = destination.id
+        val user = state.session?.userId ?: return
+        val rejected = room?.rejectedSupplement(message.id, user, agents) ?: return
+        val recipient = rejected.target ?: return
+        if (!canReplaceDraft()) {
+            inputError = "请先处理当前草稿或引用，再取回补充"
+            return
+        }
+        val initial = transaction
+        inputError = null
+        sendingFile = message.attachment != null
+        scope.launch {
+            try {
+                val file = message.attachment?.let { uri ->
+                    AttachmentDraft(message.content.text("filename") ?: "附件", model.attachment(uri))
+                }
+                val current = model.state.value
+                if (transaction != initial || current.session?.id != state.session?.id || !current.writable(id) ||
+                    current.attachments[id] != null || current.matrix.rooms[id]?.rejectedSupplement(message.id, user, agents) != rejected) {
+                    inputError = "草稿或回执已更新，请重新核对"
+                    return@launch
+                }
+                target = recipient
+                refs = message.fileRefs
+                draft = rejected.text.withoutReferenceSuffix(refs)
+                reply = message.replyId
+                topicAnchor = message.threadId
+                if (file != null) model.attach(id, file)
+                transaction = UUID.randomUUID().toString()
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                inputError = "无法取回原附件，请稍后重试"
+            } finally { sendingFile = false }
+        }
+    }
+    fun back() {
+        when {
+            query != null -> query = null
+            seek != null -> { seek = null; seekError = null }
+            thread != null -> { topicAnchor = null; follow = !roomList.canScrollBackward }
+            else -> model.back()
+        }
+    }
+    BackHandler { back() }
+    fun locate(event: String) {
+        follow = false
+        query = null
+        seekError = null
+        pagesLeft = 5
+        seek = event
+    }
+
+    LaunchedEffect(seek, ready, room?.previousBatch, seekError, thread) {
+        val event = seek ?: return@LaunchedEffect
+        if (!ready || seekError != null) return@LaunchedEffect
+        follow = false
+        val match = visible.find { it.containsEvent(event) }
+        if (match != null) {
+            if (match.threadId != null && (thread == null || match !in messages)) {
+                topicAnchor = match.threadId
+                return@LaunchedEffect
+            }
+            val index = messages.indexOf(match)
+            if (index < 0) {
+                topicAnchor = null
+                return@LaunchedEffect
+            }
+            list.scrollToItem(messages.lastIndex - index + if (summaryId == null && runLabel != null && thread == null) 1 else 0)
+            follow = !list.canScrollBackward
+            highlight = event
+            seek = null
+            return@LaunchedEffect
+        }
+        if (room?.previousBatch == null || room.events[event]?.unsigned?.obj("redacted_because") != null) {
+            seekError = "原消息已撤回或暂时不可访问"
+        } else if (pagesLeft <= 0) {
+            seekError = "尚未找到，继续查找更早消息"
+        } else {
+            pagesLeft--
+            try { model.older(destination.id, limit = 100) }
+            catch (e: Exception) {
+                if (e is CancellationException) throw e
+                seekError = e.localizedMessage
+            }
+        }
+    }
+    LaunchedEffect(highlight) {
+        if (highlight != null) { kotlinx.coroutines.delay(1800); highlight = null }
+    }
 
     suspend fun prepare() {
         ready = false; roomError = null
@@ -56,83 +383,387 @@ import java.util.UUID
                 if (target.isEmpty() && candidates.size == 1) target = candidates[0].matrixUserID
                 targetInitialized = true
             }
-            model.markRead(destination.id)
         } catch (error: Exception) { if (error is CancellationException) throw error; roomError = error.localizedMessage }
     }
-    LaunchedEffect(destination.id) { prepare() }
-    LaunchedEffect(room?.id) { if (room == null && ready) { ready = false; roomError = "你已离开这个房间。" } }
-    LaunchedEffect(messages.lastOrNull()?.id) {
-        if (messages.isNotEmpty()) {
-            if (list.firstVisibleItemIndex <= 1) {
-                list.animateScrollToItem(0)
-                model.markRead(destination.id)
+    LaunchedEffect(destination.id, archived) { prepare() }
+    LaunchedEffect(room?.fullMembership) {
+        if (ready && !archived && room?.fullMembership == false) prepare()
+    }
+    LaunchedEffect(destination.id, ready, room?.missingRoots, state.syncError) {
+        if (ready && room != null && room.missingRoots.isNotEmpty() && state.syncError == null && !room.encrypted) {
+            try { model.recoverEdits(destination.id, room.missingRoots) }
+            catch (e: Exception) {
+                if (e is CancellationException) throw e
+                roomError = "未能恢复修订消息，请重试"
             }
         }
     }
-
-    Scaffold(modifier = Modifier.imePadding(), topBar = {
-        TopAppBar(title = { Text(destination.name, maxLines = 1) }, navigationIcon = { IconButton(onClick = model::back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } })
-    }, bottomBar = {
-        if (room?.encrypted != true) Surface(tonalElevation = 3.dp) {
-            Column(Modifier.navigationBarsPadding().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (assistants.isNotEmpty()) {
-                    var menu by remember { mutableStateOf(false) }
-                    Box {
-                        TextButton(onClick = { menu = true }) { Text(assistants.firstOrNull { it.matrixUserID == target }?.let { "发送给 @${it.name}" } ?: "发送到房间") }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            DropdownMenuItem(text = { Text("发送到房间") }, onClick = { target = ""; transaction = UUID.randomUUID().toString(); menu = false })
-                            assistants.forEach { assistant -> DropdownMenuItem(text = { Text("@${assistant.name}") }, onClick = { target = assistant.matrixUserID; transaction = UUID.randomUUID().toString(); menu = false }) }
-                        }
-                    }
+    LaunchedEffect(room?.id) { if (room == null && ready) { ready = false; roomError = "你已离开这个房间。" } }
+    LaunchedEffect(list) {
+        snapshotFlow { list.isScrollInProgress to list.canScrollBackward }.collect { (scrolling, away) ->
+            if (scrolling) follow = !away
+            else if (!away) follow = true
+        }
+    }
+    val atEnd = follow
+    var panel by rememberSaveable { mutableStateOf<String?>(null) }
+    val unobscured = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused &&
+        !contextOpen && !filesOpen && !referencesOpen && panel == null && draftPreview == null && referencePreview == null
+    LaunchedEffect(receipt, atEnd, ready, thread, query, seek, unobscured, list.canScrollBackward, list.isScrollInProgress) {
+        if (ready && seek == null && atEnd && thread == null && query == null && messages.isNotEmpty()) {
+            if (list.canScrollBackward && !list.isScrollInProgress) list.requestScrollToItem(0)
+            if (unobscured && !archived && !list.canScrollBackward && !list.isScrollInProgress && receipt != room?.fullyRead) model.markRead(destination.id)
+        }
+    }
+    val receiveAttachment by rememberUpdatedState<(android.net.Uri) -> Unit> { uri ->
+        if (attachment == null) pickFile(uri) else inputError = "请先发送或移除已有附件"
+    }
+    val receiver = remember {
+        ReceiveContentListener { incoming ->
+            val clip = incoming.clipEntry.clipData
+            val uri = clip.getItemAt(0).uri
+            when {
+                uri?.scheme != "content" -> incoming
+                clip.itemCount > 1 -> { inputError = "请一次拖入一个文件"; incoming }
+                else -> { receiveAttachment(uri); null }
+            }
+        }
+    }
+    val attachable = ready && writable && !sendingFile && !state.sending && editing == null
+    val content = if (attachable) Modifier.contentReceiver(receiver) else Modifier
+    val stop: (() -> Unit)? = if (running && execution.stop && controlAllowed &&
+        ready && synced && !state.sending && writable) ({
+        if (!stopSent && model.state.value.controlReady(destination.id, execution)) {
+            stopSent = true
+            scope.launch {
+                if (!model.send(destination.id, "停止当前执行", null, stopTransaction,
+                        execution.control("stop", stopTransaction), controlRun = execution)) {
+                    stopSent = false
+                    inputError = "停止请求未确认，请核对运行状态"
                 }
-                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(draft, { draft = it; transaction = UUID.randomUUID().toString() }, placeholder = { Text("输入消息…") }, maxLines = 6,
-                        modifier = Modifier.weight(1f), shape = RoundedCornerShape(22.dp))
-                    FilledIconButton(onClick = {
-                        val text = draft.trim(); val sentDraft = draft; val sentTarget = target; val id = transaction
-                        scope.launch {
-                            if (model.send(destination.id, text, sentTarget.ifEmpty { null }, id)) {
-                                if (draft == sentDraft) draft = ""
-                                transaction = UUID.randomUUID().toString()
-                                list.animateScrollToItem(0)
+            }
+        }
+    }) else null
+    fun submit() {
+        inputError = null
+        val text = referenceBody(draft.trim(), refs)
+        val submittedId = transaction
+        val editId = editing
+        val extra = buildJsonObject {
+            control?.forEach { (key, value) -> put(key, value) }
+            if (editId != null) {
+                put("m.new_content", buildJsonObject { put("msgtype", "m.text"); put("body", text) }.withReferences(refs))
+                putJsonObject("m.relates_to") { put("rel_type", "m.replace"); put("event_id", editId) }
+            } else messageRelations(reply, thread).withReferences(refs).forEach { (key, value) -> put(key, value) }
+        }
+        scope.launch {
+            if (model.state.value.execution(destination.id, target) != execution) {
+                inputError = "执行状态已变化，请确认发送目标"
+                return@launch
+            }
+            val sent = model.send(destination.id, if (editId == null) text else "* $text",
+                target.takeIf { it.isNotEmpty() && editId == null }, submittedId, extra, attachment, controlRun = supplement)
+            if (!sent && transaction == submittedId) failedRoute = route
+            if (sent) {
+                model.attach(destination.id, null)
+                if (transaction == submittedId) {
+                    if (editId != null) restoreDraft() else { draft = ""; reply = null; refs = emptyList() }
+                    transaction = UUID.randomUUID().toString()
+                }
+                editing = null
+                if (follow && editId == null) {
+                    // Apply the new anchor with the next layout as the IME and message list resize.
+                    list.requestScrollToItem(0)
+                }
+            }
+        }
+    }
+    val sendEnabled = valid && (!canSteer || (synced && controlAllowed))
+    var voiceSend by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(voiceSend) {
+        val pending = voiceSend ?: return@LaunchedEffect
+        voiceSend = null
+        if (pending == transaction && sendEnabled && unobscured && model.state.value.selectedRoom?.id == destination.id) submit()
+    }
+    Scaffold(modifier = content.imePadding(), topBar = {
+        Row(Modifier.statusBarsPadding().fillMaxWidth().heightIn(min = 51.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = ::back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
+            val group = team?.let { state.groupAvatars(it) }.orEmpty()
+            if (group.size > 1) GroupAvatar(group)
+            else Avatar(destination.name, account = state.avatarKey(destination.target) ?: teamIcon)
+            Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                Text(destination.name, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (thread != null) "话题" else if (destination.target != null) "助手" else "协作房间 · ${members.size + 1} 位成员",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = { query = if (query == null) "" else null }) { Icon(Icons.Outlined.Search, "搜索会话", Modifier.size(19.dp)) }
+            IconButton(onClick = { contextOpen = true }) { Icon(Icons.Outlined.MoreHoriz, "会话上下文") }
+        }
+    }, bottomBar = {
+        if (archived) Text("已归档 · 只读", modifier = Modifier.navigationBarsPadding().padding(12.dp))
+        else if (ready && room?.encrypted != true && !writable)
+            Text("只读 · 当前账号无发言权限", Modifier.navigationBarsPadding().padding(12.dp))
+        else if (room?.encrypted != true) Column(Modifier.navigationBarsPadding().padding(horizontal = 11.dp, vertical = 6.dp)) {
+            HorizontalDivider()
+            if (reply != null || editing != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (editing != null) "正在编辑" else "引用 · " + (timeline.find { it.id == reply }?.quotedBody ?: "原消息已撤回"),
+                    Modifier.weight(1f), maxLines = 2)
+                Action("取消", !state.sending) {
+                    reply = null
+                    inputError = null
+                    if (editing != null) restoreDraft()
+                    editing = null
+                    transaction = UUID.randomUUID().toString()
+                }
+            }
+            if (changedRoute) Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("原发送目标已变化，草稿已保留", Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                Action("改为新草稿") { transaction = UUID.randomUUID().toString() }
+            } else if (failed) ErrorBanner("发送失败，草稿已保留")
+            inputError?.let { ErrorBanner(it) }
+            val pickTarget = members.isNotEmpty() && (members.size > 1 || destination.target == null)
+            if ((pickTarget && target.isNotEmpty()) || !atEnd) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (pickTarget && target.isNotEmpty()) {
+                    var menu by remember { mutableStateOf(false) }
+                    Box(Modifier.weight(1f)) {
+                        TextButton(onClick = { menu = true }) { Text(members[target]?.let { "发送给 @$it" } ?: if (target.isEmpty()) "@ 提及成员" else "成员已离开，请重选") }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            (mapOf("" to "全房间") + members).forEach { (id, name) ->
+                                DropdownMenuItem(
+                                    text = { Text(name) },
+                                    leadingIcon = if (id.isBlank()) null else ({ Avatar(name, true, state.avatarKey(id)) }),
+                                    onClick = { target = id; transaction = UUID.randomUUID().toString(); menu = false })
                             }
                         }
-                    }, enabled = ready && !state.sending && draft.isNotBlank(), modifier = Modifier.size(52.dp)) {
-                        if (state.sending) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Icon(Icons.Default.ArrowUpward, "发送消息")
+                    }
+                } else Spacer(Modifier.weight(1f))
+                if (!atEnd) key(thread) {
+                    HistoryJump(messages, room?.events.orEmpty(), room?.unread ?: 0) {
+                        follow = true
+                        scope.launch { list.scrollToItem(0) }
+                    }
+                }
+            }
+            if (refs.isNotEmpty()) {
+                if (!refsAllowed) ErrorBanner("无法确认引用文件所属团队，请移除后重新选择")
+                ReferenceDraft(refs, !state.sending) { ref ->
+                    refs = refs - ref
+                    transaction = UUID.randomUUID().toString()
+                }
+            }
+            attachment?.let {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).heightIn(min = 48.dp).clickable(onClickLabel = "预览附件") {
+                        draftPreview = PreviewRequest(it.name) { it.file }
+                    }, verticalArrangement = Arrangement.Center) {
+                        Text(it.name, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(it.file.mime, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${it.file.bytes.size} B", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    Action("移除", !state.sending) { inputError = null; model.attach(destination.id, null); transaction = UUID.randomUUID().toString() }
+                }
+            }
+            if (queue.isNotEmpty()) QueuedMessages(queue, members,
+                canSend = { ready && state.queuedExecution(destination.id, it) != null }, sending = state.sending,
+                dispatch = { entry -> scope.launch { model.dispatchQueued(destination.id, entry) } },
+                remove = { model.removeQueued(destination.id, it) })
+            if (canSteer && !controlAllowed) Text("无补充权限，可排队发送", style = MaterialTheme.typography.bodySmall)
+            val progress = state.upload?.takeIf { it.first == destination.id }?.second
+            if (progress != null) LinearProgressIndicator({ progress / 100f }, Modifier.fillMaxWidth())
+            else if (sendingFile || (attachment != null && state.sending)) LinearProgressIndicator(Modifier.fillMaxWidth())
+            Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(13.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(13.dp)).padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                key(destination.id, target, thread, reply, editing) {
+                    SpeechInput(ready && writable && !state.sending && !sendingFile && !failed, model, transaction to execution, append = { text, send ->
+                        draft = listOf(draft, text).filter { it.isNotBlank() }.joinToString(" ")
+                        transaction = UUID.randomUUID().toString()
+                        if (send) voiceSend = transaction
+                    }, error = { inputError = it }) { mic ->
+                        Box {
+                            IconButton(onClick = { attachmentsOpen = true }, enabled = attachable) { Icon(Icons.Outlined.Add, "附件") }
+                            DropdownMenu(expanded = attachmentsOpen, onDismissRequest = { attachmentsOpen = false }) {
+                                if (running && valid && !failed && editing == null) {
+                                    DropdownMenuItem(text = { Text("排队发送") }, onClick = {
+                                        attachmentsOpen = false
+                                        if (model.state.value.execution(destination.id, target) == execution) {
+                                            model.enqueue(destination.id, QueuedMessage(referenceBody(draft.trim(), refs), target.ifBlank { null }, transaction,
+                                                execution, attachment, messageRelations(reply, thread).withReferences(refs)))
+                                            draft = ""; refs = emptyList(); reply = null; transaction = UUID.randomUUID().toString()
+                                            model.attach(destination.id, null)
+                                        } else inputError = "执行已变化，请确认发送目标"
+                                    })
+                                }
+                                if (referenceTeam != null) DropdownMenuItem(text = { Text("引用团队文件") },
+                                    onClick = { attachmentsOpen = false; referencesOpen = true })
+                                DropdownMenuItem(text = { Text("从我的文件选择") }, onClick = { attachmentsOpen = false; filesOpen = true })
+                                DropdownMenuItem(text = { Text("照片") }, onClick = { attachmentsOpen = false; document.launch(arrayOf("image/*")) })
+                                DropdownMenuItem(text = { Text("上传设备文件") }, onClick = { attachmentsOpen = false; document.launch(arrayOf("*/*")) })
+                                DropdownMenuItem(text = { Text("粘贴图片") }, onClick = {
+                                    attachmentsOpen = false
+                                    val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                                    val uri = clipboard?.primaryClip?.takeIf { it.itemCount > 0 && it.description.hasMimeType("image/*") }
+                                        ?.getItemAt(0)?.uri?.takeIf { it.scheme == "content" }
+                                    if (uri != null) pickFile(uri) else inputError = "剪贴板里没有可读取的图片"
+                                })
+                            }
+                        }
+                        if (pickTarget && target.isEmpty()) {
+                            var menu by remember { mutableStateOf(false) }
+                            Box {
+                                IconButton(enabled = attachable, onClick = { menu = true }) {
+                                    Icon(Icons.Outlined.AlternateEmail, "提及成员", Modifier.size(18.dp))
+                                }
+                                DropdownMenu(menu, { menu = false }) {
+                                    members.forEach { (id, name) ->
+                                        DropdownMenuItem(text = { Text(name) }, leadingIcon = { Avatar(name, true, state.avatarKey(id)) },
+                                            onClick = { target = id; transaction = UUID.randomUUID().toString(); menu = false })
+                                    }
+                                }
+                            }
+                        }
+                        BasicTextField(draft, { draft = it; inputError = null; transaction = UUID.randomUUID().toString() },
+                            Modifier.weight(1f).heightIn(min = 48.dp).semantics { contentDescription = "消息输入框" }
+                                .onPreviewKeyEvent { event ->
+                                    if (event.key != Key.Tab || event.type != KeyEventType.KeyDown ||
+                                        event.isCtrlPressed || event.isAltPressed || event.isMetaPressed) return@onPreviewKeyEvent false
+                                    focus.moveFocus(if (event.isShiftPressed) FocusDirection.Previous else FocusDirection.Next)
+                                }, maxLines = 6,
+                            textStyle = chatBody.copy(color = MaterialTheme.colorScheme.onSurface),
+                            decorationBox = { input ->
+                                Box(Modifier.heightIn(min = 48.dp).padding(vertical = 8.dp), contentAlignment = Alignment.CenterStart) {
+                                    if (draft.isEmpty()) Text(if (canSteer) "补充当前任务…" else "写消息…", style = chatBody, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    input()
+                                }
+                            })
+                        mic()
+                        Action(if (state.sending) "发送中" else if (failed) "重试" else if (canSteer) "发送补充" else "发送", sendEnabled, primary = true) {
+                            submit()
+                        }
                     }
                 }
             }
         }
     }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            state.syncError?.let { ErrorBanner("会话同步：$it") }
-            roomError?.let { error ->
-                ErrorBanner(error)
-                Row {
-                    TextButton(onClick = { scope.launch { prepare() } }) { Text("重试") }
-                    if (!ready) TextButton(onClick = { model.join(destination.id) }, enabled = !state.busy) { Text("加入此房间") }
+        Box(Modifier.fillMaxSize().padding(padding)) {
+            Column(Modifier.fillMaxSize()) {
+                query?.let { term ->
+                    SearchField(term, "搜索当前房间", Modifier.padding(horizontal = 12.dp)) { query = it }
+                    if (term.isNotBlank() && room != null && !room.encrypted) key(room.id, term.trim()) {
+                        RoomSearchResults(room, term.trim(), model, state, ::locate)
+                    }
+                }
+                state.syncError?.let { ErrorBanner("会话同步：$it") }
+                if (seek != null && ready) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(seekError ?: "正在定位原消息…", Modifier.weight(1f).padding(start = 12.dp))
+                        if (seekError != null) Action("重试") { pagesLeft = 5; seekError = null }
+                        Action("取消") { seek = null; seekError = null }
+                    }
+                }
+                roomError?.let { error ->
+                    ErrorBanner(error)
+                    Row {
+                        TextButton(onClick = { scope.launch { prepare() } }) { Text("重试") }
+                        if (!ready && !archived) TextButton(onClick = { model.join(destination.id) }, enabled = !state.busy) { Text("加入此房间") }
+                    }
+                }
+                if (room?.encrypted == true) {
+                    Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Icon(Icons.Default.Lock, null, Modifier.size(40.dp))
+                        Text("这个房间已启用端到端加密", style = MaterialTheme.typography.titleMedium)
+                        Text("请在支持加密的 Matrix 客户端中继续对话。")
+                    }
+                } else {
+                    if (!ready && roomError == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    val (today, zone) = rememberChatDay()
+                    LazyColumn(Modifier.fillMaxSize().historyAnchor(list, follow), state = list, reverseLayout = true, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                        if (summaryId == null && runLabel != null && thread == null) item(key = "current-run") {
+                            RunSteps(emptyList(), true, runLabel, stop = stop)
+                        }
+                        itemsIndexed(messages.asReversed(), key = { _, message -> message.previewId ?: message.id },
+                            contentType = { _, message ->
+                                when {
+                                    message.attachment != null -> "attachment"
+                                    message.blocks.isNotEmpty() -> "run"
+                                    else -> "message"
+                                }
+                            }) { index, message ->
+                            val hit = highlight?.takeIf(message::containsEvent)
+                            val focusedActivity = hit?.takeIf { id -> message.decisionActivity.any { it.containsEvent(id) } }
+                            val focusedCall = hit?.let { id -> timeline.firstOrNull { it.containsEvent(id) } }
+                                ?.blocks?.firstOrNull { it.text("type") == "tool_call" }
+                                ?.let { (it.obj("payload") ?: it).text("tool_call_id") }
+                            val bg = if (hit != null && focusedCall == null) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent
+                            fun ChatMessage.displayTime() = previewId?.let { room?.events?.get(it)?.origin_server_ts } ?: timestamp
+                            val position = messages.lastIndex - index
+                            val previous = messages.getOrNull(position - 1)
+                            val inlineReply = messages.inlineReplyAt(position, agents)
+                            val compactApproval = inlineReply != null && previous?.sender == message.sender &&
+                                message.decisionActivity.any { "org.agentteams.approval" in it.content } &&
+                                messages.getOrNull(position + 1)?.let {
+                                    it.sender == message.sender && it.threadId == message.threadId && it.replyId == inlineReply
+                                } == true
+                            val process = message.processOnly(agents)
+                            val gap = if (process || previous?.processOnly(agents) == true) 0.dp else 9.dp
+                            TimelineEntry(message.displayTime(), previous?.displayTime(), today, zone, Modifier.padding(top = gap).background(bg).semantics { isTraversalGroup = true }) { time ->
+                                val waitingForDecision = runLabel != null && execution?.appliesTo(message) == true
+                                MessageBubble(message, time, elapsed[message.id], state, model, thumbnails, previous, inlineReply, compactApproval, waitingForDecision, runLabel.takeIf { message.id == summaryId }, focusedCall, focusedActivity, stop, ::locate, preview = { referencePreview = it }, review = { text ->
+                                    if (!canReplaceDraft()) {
+                                        inputError = "请先处理当前草稿或引用，再选择审查问题"
+                                    } else {
+                                        inputError = null
+                                        draft = text
+                                        reply = message.id
+                                        target = message.sender
+                                        transaction = UUID.randomUUID().toString()
+                                    }
+                                }) { action ->
+                                    when (action) {
+                                        "取回草稿" -> return@MessageBubble recover(message)
+                                        "引用" -> { if (editing != null) restoreDraft(); reply = message.id; editing = null }
+                                        "话题" -> { topicAnchor = message.id; follow = false }
+                                        "编辑" -> {
+                                            if (attachment != null || editing != null || failed || sendingFile || state.sending) {
+                                                inputError = "请先处理当前附件或编辑，再编辑消息"
+                                                return@MessageBubble
+                                            }
+                                            inputError = null
+                                            priorDraft = draft
+                                            priorReply = reply
+                                            priorRefs = refs
+                                            reply = null
+                                            editing = message.id
+                                            draft = message.displayBody
+                                            refs = message.fileRefs
+                                        }
+                                        "撤回" -> redacting = message.id
+                                    }
+                                    transaction = UUID.randomUUID().toString()
+                                }
+                            }
+                        }
+                        if (room?.previousBatch != null && seek == null) item {
+                            TextButton(onClick = {
+                                loadingHistory = true
+                                scope.launch {
+                                    try { model.older(destination.id) }
+                                    catch (error: Exception) { if (error is CancellationException) throw error; roomError = error.localizedMessage }
+                                    finally { loadingHistory = false }
+                                }
+                            }, enabled = !loadingHistory, modifier = Modifier.fillMaxWidth()) { Text(if (loadingHistory) "加载中…" else "加载更早消息") }
+                        }
+                    }
                 }
             }
-            if (room?.encrypted == true) {
-                Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Icon(Icons.Default.Lock, null, Modifier.size(40.dp))
-                    Text("这个房间已启用端到端加密", style = MaterialTheme.typography.titleMedium)
-                    Text("请在支持加密的 Matrix 客户端中继续对话。")
-                }
-            } else {
-                if (!ready && roomError == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-                LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                    items(messages.asReversed(), key = { it.id }) { message -> MessageBubble(message, state, approvals[message.id], model) }
-                    if (room?.previousBatch != null) item {
-                        TextButton(onClick = {
-                            loadingHistory = true
-                            scope.launch {
-                                try { model.older(destination.id) }
-                                catch (error: Exception) { if (error is CancellationException) throw error; roomError = error.localizedMessage }
-                                finally { loadingHistory = false }
-                            }
-                        }, enabled = !loadingHistory, modifier = Modifier.fillMaxWidth()) { Text(if (loadingHistory) "加载中…" else "加载更早消息") }
-                    }
+            if (room != null && !room.encrypted && query == null && thread == null && state.assistantRooms.any { it.id == room.id }) {
+                ConversationHandle(room.id in state.roomProgress.pending) { panel = it }
+                panel?.let { kind ->
+                    ConversationPanel(kind, room, visible, state, model, referenceTeam, { panel = null }, ::locate)
                 }
             }
         }
@@ -140,84 +771,810 @@ import java.util.UUID
     LaunchedEffect(state.busy) {
         if (!state.busy && !ready && room != null && roomError != null) prepare()
     }
-}
-
-@Composable private fun MessageBubble(message: ChatMessage, state: AppState, approval: Approval?, model: AppViewModel) {
-    val mine = message.sender == state.session?.userId
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
-        Column(Modifier.fillMaxWidth(0.9f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(message.sender, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f), maxLines = 1)
-                Text(DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(message.timestamp)), style = MaterialTheme.typography.labelSmall)
-            }
-            Surface(shape = RoundedCornerShape(16.dp), color = if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer) {
-                MarkdownText(message.body, Modifier.padding(14.dp))
-            }
-            if (approval != null) ApprovalCard(approval, state.sending, model)
-            state.questions.filter { it.eventId == message.id && it.roomId == state.selectedRoom?.id }.forEach {
-                QuestionCard(it, state, model)
-            }
-            if (approval == null && message.content.obj("org.agentteams.approval")?.text("status") == "pending" &&
-                Approval.parse(message, state.selectedRoom?.id.orEmpty())?.id in state.submitted) Text("已提交，等待运行时确认", style = MaterialTheme.typography.labelSmall)
-        }
+    redacting?.let { id ->
+        AlertDialog(onDismissRequest = { redacting = null }, title = { Text("撤回这条消息？") },
+            confirmButton = { Action("撤回", danger = true) { model.redact(destination.id, id); redacting = null } },
+            dismissButton = { Action("取消") { redacting = null } })
     }
-}
-
-@Composable private fun QuestionCard(request: QuestionRequest, state: AppState, model: AppViewModel) {
-    val scope = rememberCoroutineScope()
-    val transaction = rememberSaveable(request.id) { UUID.randomUUID().toString() }
-    var selected by remember(request.id) { mutableStateOf<Map<String, Set<String>>>(emptyMap()) }
-    var custom by remember(request.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
-    val submitted = request.id in state.submitted
-    OutlinedCard {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("等待人工 · 需要你的回答", style = MaterialTheme.typography.titleSmall)
-            request.questions.forEach { question ->
-                Text(question.text)
-                question.options.forEach { (id, label) ->
-                    val choices = selected[question.id].orEmpty()
-                    FilterChip(selected = id in choices, enabled = !submitted && !state.sending, label = { Text(label) }, onClick = {
-                        selected = selected + (question.id to if (id in choices) choices - id else if (question.multiSelect) choices + id else setOf(id))
-                    })
+    if (contextOpen) ModalBottomSheet(onDismissRequest = { contextOpen = false }) {
+        LazyColumn(contentPadding = PaddingValues(16.dp)) {
+            item { ReminderPanel(destination.id, state, model) { contextOpen = false; locate(it) } }
+            item { SectionTitle("成员") }
+            items(room?.members.orEmpty().entries.toList()) { (id, displayName) ->
+                val agent = state.assistants.find { it.matrixUserID == id }
+                val role = when {
+                    (team?.admin?.matrixUserID ?: team?.admin?.matrixUserId) == id -> "管理员"
+                    id == state.session?.userId && team?.isAdmin(state.profile, id) == true -> "管理员"
+                    agent == null -> "成员"
+                    agent in state.managers -> "Manager"
+                    state.teams.any { it.leaderName == agent.name } -> "Leader"
+                    else -> "Worker"
                 }
-                OutlinedTextField(custom[question.id].orEmpty(), { custom = custom + (question.id to it) },
-                    enabled = !submitted && !state.sending, label = { Text("补充回答") })
+                ListItem(leadingContent = { Avatar(displayName, true, state.avatarKey(id)) },
+                    headlineContent = { Text(if (id == state.session?.userId) "$displayName（你）" else agent?.name ?: displayName) },
+                    supportingContent = { Text(id) }, trailingContent = { Text(role) })
             }
-            if (submitted) Text("已提交，等待运行时确认", style = MaterialTheme.typography.labelSmall)
-            else Button(enabled = !state.sending && request.response(selected, custom, state.session?.userId.orEmpty()) != null,
-                onClick = { scope.launch { model.answer(request, selected, custom, transaction) } }) { Text("提交回答") }
+            item { SectionTitle("关联任务") }
+            items(relatedTasks) { task ->
+                val owner = task.assignee.removePrefix("@").substringBefore(':')
+                SummaryRow(task.title, "$owner · ${task.stage.label}", account = state.taskAvatar(task)) {
+                    contextOpen = false
+                    model.openRoomTask(task.id)
+                }
+            }
+            item { SectionTitle("会话文件") }
+            val files = visible.flatMap { if (it.hasFile) listOf(it) else it.relatedFiles }
+            items(files.asReversed()) { entry ->
+                SummaryRow(entry.flaggedArtifact?.name ?: entry.content.text("filename") ?: entry.body, entry.sender, account = state.avatarKey(entry.sender)) {
+                    contextOpen = false
+                    locate(entry.id)
+                }
+            }
+            items(visible.asReversed().filter { it.fileRefs.isNotEmpty() }) { entry ->
+                entry.fileRefs.forEach { ref ->
+                    SummaryRow(ref.name, "引用 · ${entry.sender}", account = state.avatarKey(entry.sender)) {
+                        contextOpen = false
+                        locate(entry.id)
+                    }
+                }
+            }
+            item { SectionTitle("最近活动") }
+            items(visible.asReversed().filter { it.body.isNotBlank() && (it.isReminder || it.content["org.agentteams.progress_only"] != JsonPrimitive(true)) }.take(10)) { entry ->
+                val sender = room?.members?.get(entry.sender) ?: entry.sender
+                val time = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(entry.timestamp))
+                SummaryRow(sender, entry.displayBody, time, account = state.avatarKey(entry.sender)) {
+                    contextOpen = false
+                    locate(entry.id)
+                }
+            }
+        }
+    }
+    if (referencesOpen && referenceTeam != null) ModalBottomSheet(onDismissRequest = { referencesOpen = false },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        ReferencePicker(model, state, referenceTeam, refs) { picked ->
+            if (refs != picked) {
+                refs = picked
+                transaction = UUID.randomUUID().toString()
+                inputError = null
+            }
+            referencesOpen = false
+        }
+    }
+    if (filesOpen) ModalBottomSheet(onDismissRequest = { filesOpen = false }) {
+        WorkspaceFilesScreen(model) { path, team ->
+            model.attach(destination.id, AttachmentDraft(path.last(), model.workspaceFile(path, team, preview = false)))
+            inputError = null
+            transaction = UUID.randomUUID().toString()
+            filesOpen = false
         }
     }
 }
 
-@Composable private fun ApprovalCard(approval: Approval, sending: Boolean, model: AppViewModel) {
-    var choice by remember { mutableStateOf<Boolean?>(null) }
+@Composable private fun RoomSearchResults(room: ChatRoom, term: String, model: AppViewModel, state: AppState, locate: (String) -> Unit) {
+    var events by remember { mutableStateOf(emptyList<MatrixEvent>()) }
+    var cursor by remember { mutableStateOf<String?>(null) }
+    var request by remember { mutableIntStateOf(0) }
+    var busy by remember { mutableStateOf(true) }
+    var unsupported by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(request) {
+        busy = true
+        failure = null
+        if (request == 0) kotlinx.coroutines.delay(300)
+        try {
+            val page = model.searchRoom(room.id, term, cursor)
+            if (page == null) unsupported = true
+            else {
+                events = events + page.events
+                cursor = page.nextBatch
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            failure = e.localizedMessage ?: "搜索失败"
+        } finally { busy = false }
+    }
+    val matches = remember(room.events, events) { room.searchResults(term, events) }
+    val summary = when {
+        unsupported -> "服务端不支持搜索，仅搜索已加载的 ${room.messages.size} 条消息"
+        failure != null -> "服务端搜索失败，显示已有结果 · $failure"
+        busy -> "正在搜索房间历史…"
+        matches.isEmpty() -> "未找到匹配消息"
+        else -> "已找到 ${matches.size} 条消息"
+    }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(summary, Modifier.weight(1f).padding(vertical = 6.dp), style = MaterialTheme.typography.bodySmall)
+        if (!busy && !unsupported && (failure != null || cursor != null)) {
+            Action(if (failure != null) "重试" else "更多结果") { request++ }
+        }
+    }
+    LazyColumn(Modifier.heightIn(max = 180.dp)) {
+        items(matches, key = { it.id }) { hit ->
+            val start = (hit.body.indexOf(term, ignoreCase = true) - 12).coerceAtLeast(0)
+            val excerpt = (if (start > 0) "…" else "") + hit.body.drop(start).take(90).replace('\n', ' ')
+            val date = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(hit.timestamp))
+            SummaryRow(excerpt, "${room.members[hit.sender] ?: hit.sender} · $date", account = state.avatarKey(hit.sender)) { locate(hit.id) }
+        }
+    }
+}
+
+private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
+
+@Composable internal fun QueuedMessages(queue: List<QueuedMessage>, members: Map<String, String>,
+    canSend: (QueuedMessage) -> Boolean, sending: Boolean, dispatch: (QueuedMessage) -> Unit, remove: (QueuedMessage) -> Unit) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    TextButton(onClick = { expanded = !expanded }) { Text("排队的消息 · ${queue.size} 条") }
+    if (!expanded) return
+    LazyColumn(Modifier.heightIn(max = 180.dp)) {
+        itemsIndexed(queue, key = { _, entry -> entry.transaction }) { index, entry ->
+            val agent = entry.execution.agentId
+            val name = members[agent]?.takeIf { title -> members.values.count { it == title } == 1 } ?: agent
+            val relation = entry.extra.obj("m.relates_to")
+            val thread = relation?.text("event_id")
+            val quote = relation?.obj("m.in_reply_to")?.text("event_id")
+            val enabled = canSend(entry)
+            val label = listOfNotNull("${index + 1}", "@${name.removePrefix("@")}", if (thread != null) "话题" else null,
+                if (quote != null && quote != thread) "引用" else null, if (entry.failed) "发送失败" else null,
+                if (!enabled) "待确认目标" else null).joinToString(" · ")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(label, style = MaterialTheme.typography.bodySmall,
+                        color = if (entry.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                    val refs = entry.extra.fileReferences()
+                    Text(listOfNotNull(entry.attachment?.name, entry.text.withoutReferenceSuffix(refs)).joinToString(" "))
+                    refs.forEach { Text("引用 · ${it.name}", style = MaterialTheme.typography.bodySmall) }
+                }
+                Action(if (entry.failed) "重试" else "立即发送", enabled && !sending) { dispatch(entry) }
+                Action("移除", !sending) { remove(entry) }
+            }
+        }
+    }
+}
+
+@Composable internal fun MessageText(body: String, mine: Boolean, plain: Boolean = false, openMenu: () -> Unit) {
+    val shape = if (mine) RoundedCornerShape(11.dp, 0.dp, 11.dp, 11.dp) else RoundedCornerShape(0.dp, 11.dp, 11.dp, 11.dp)
+    val bg = if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer
+    Box((if (plain) Modifier.fillMaxWidth() else Modifier.widthIn(max = 310.dp).background(bg, shape))
+        .combinedClickable(onClickLabel = "打开消息菜单", onLongClick = openMenu, onClick = openMenu)
+        .then(if (plain) Modifier else Modifier.padding(horizontal = 9.dp, vertical = 6.dp))) {
+        if (body.contains(markdownToken) || hasTable(body)) MarkdownText(body, onMessage = openMenu)
+        else Text(body, style = chatBody)
+    }
+}
+
+private fun ChatMessage.processOnly(agents: Set<String>) = sender in agents && !stopped && quoteId(true) == null &&
+    blocks.isNotEmpty() && blocks.all { it.text("type") == "thinking" || it.text("type") == "tool_call" }
+
+internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): String? {
+    val message = this[index]
+    val target = message.replyId ?: return null
+    for (i in index - 1 downTo 0) {
+        val prior = this[i]
+        if (prior.containsEvent(target)) return target
+        if (message.sender !in agents || prior.sender != message.sender || prior.threadId != message.threadId) break
+        if (prior.replyId == target) return target
+        if (!prior.processOnly(agents)) break
+    }
+    return null
+}
+
+@Composable private fun MessageBubble(message: ChatMessage, time: String, elapsed: Long?, state: AppState, model: AppViewModel, thumbnails: ChatThumbnails, previous: ChatMessage?, inlineReply: String?, compactApproval: Boolean, waitingForDecision: Boolean, runLabel: String?, focusedCall: String?, focusedActivity: String?, stop: (() -> Unit)?, locate: (String) -> Unit, preview: (FileReference) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
+    val mine = message.sender == state.session?.userId
+    val room = state.matrix.rooms[state.selectedRoom?.id]
+    val name = if (mine) "你" else room?.members?.get(message.sender)?.removePrefix("@")?.substringBefore(':') ?: message.sender
+    var menu by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+    val tracked = mine && room?.events?.get(message.id)?.content?.obj(READ_AUDIENCE) != null
+    val readers = if (!tracked) emptyList() else
+        remember(room.events, room.receipts, room.threadReceipts, state.agentIds, state.humanIds, message.revisionId) {
+            room.readMembers(message, state.agentIds, state.humanIds)
+        }
+    val read = mine && !tracked && remember(room?.events, room?.receipts, room?.threadReceipts, room?.members, state.agentIds, message.revisionId) {
+        room?.readBy(message, state.agentIds) == true
+    }
+    var showReaders by remember(message.revisionId) { mutableStateOf(false) }
+    if (showReaders && room != null) {
+        ReadingDetails(readers, state, { model.loadReceipts(room.id, message.revisionId) }) { showReaders = false }
+    }
+    val steer = mine && room?.events?.get(message.id)?.groupSteer == true
+    val accepted = steer && remember(room?.events, state.agentIds, message.id) {
+        (message.content["targets"] as? JsonArray)?.size == 1 &&
+            room?.groupAck(message.id, state.agentIds)?.content?.text("status") == "accepted"
+    }
+    val rejected = remember(room?.events, room?.members, state.agentIds, steer, message.id) {
+        if (steer && !accepted)
+            room.rejectedSupplement(message.id, message.sender, state.agentIds)
+        else null
+    }
+    val direct = !mine && state.selectedRoom?.target == message.sender
+    val process = compactApproval || message.processOnly(state.agentIds)
+    val answerText = message.questionAnswerTo(previous, state.agentIds)
+    val quote = message.quoteId(message.sender in state.agentIds)
+    val directReply = inlineReply.takeIf { answerText != null || compactApproval }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!direct && process && previous?.sender == message.sender) Spacer(Modifier.width(28.dp))
+        else if (!mine && !direct) Box(if (process) Modifier.padding(top = 10.dp).semantics { contentDescription = "$name · $time" } else Modifier) {
+            Avatar(name, true, state.avatarKey(message.sender))
+        }
+        Column(Modifier.weight(1f), horizontalAlignment = if (mine) Alignment.End else Alignment.Start, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            if (!process && !mine && !direct) Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelMedium)
+            rejected?.let { result ->
+                val reason = when {
+                    result.replyId != null -> "收到拒绝回执，Agent 也已回复，请先核对"
+                    result.reason in setOf("run_ended", "run_ending") -> "补充被拒绝，该轮已结束"
+                    else -> "运行时拒绝了补充"
+                }
+                Text(reason, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                Row {
+                    result.replyId?.let { id -> Action("查看回复") { locate(id) } }
+                    if (result.target != null && room != null && state.writable(room.id)) {
+                        Action("取回草稿", !state.sending) { action("取回草稿") }
+                    }
+                }
+            }
+            if (directReply == null) quote?.let { id ->
+                Text("↳ " + (room?.messages?.find { it.containsEvent(id) }?.quotedBody ?: "原消息已撤回或尚未加载"),
+                    Modifier.clickable { locate(id) }, maxLines = if (mine) 2 else 1, overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
+            val request = if (room != null && state.assistants.any { it.matrixUserID == message.sender })
+                Approval.parse(message, room.id) else null
+            val text = message.displayBody.ifBlank { if (message.fileRefs.isEmpty()) "" else "引用 ${message.fileRefs.size} 个工作空间文件" }
+            val link = remember(text) { taskLink(text) }
+            val linkedTask = if (room != null) link?.resolve(room.id, state.tasks) else null
+            Box {
+                if (message.blocks.isNotEmpty()) RunContent(message, state, model, link, linkedTask != null, runLabel, focusedCall, review, focusedActivity, stop) { menu = true }
+                else if (request?.prompt == null && text.isNotBlank()) MessageText(answerText ?: text, mine, direct) { menu = true }
+                if (menu) DropdownMenu(expanded = true, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text("复制") }, onClick = { clipboard.setText(AnnotatedString(text)); menu = false })
+                    if (tracked) DropdownMenuItem(text = { Text("阅读状态") }, onClick = { menu = false; showReaders = true })
+                    val actions = mutableListOf("话题")
+                    if (room != null && state.writable(room.id)) {
+                        actions.add("引用")
+                        if (mine && !message.hasFile && room.events[message.id]?.groupSteer != true) actions.add("编辑")
+                    }
+                    if (mine && room != null && state.writable(room.id, "m.room.redaction")) actions.add("撤回")
+                    actions.forEach { label -> DropdownMenuItem(text = { Text(label) }, onClick = { menu = false; action(label) }) }
+                }
+            }
+            val meta = message.content.obj("org.agentteams.coordination")?.obj("channel_meta")?.obj("teamharness_coordination")
+            val taskId = meta?.text("task_id") ?: meta?.text("main_task_id")
+            val task = linkedTask ?: if (taskId == null) null else state.tasks.singleOrNull { it.taskId == taskId && room != null && room.id in listOf(it.sourceRoomId, it.executionRoomId) }
+            if (task != null) {
+                val children = remember(task, state.tasks) { task.subtasks(state.tasks) }
+                OutlinedCard(onClick = { model.openRoomTask(task.id) }) {
+                    Column(Modifier.fillMaxWidth().padding(9.dp)) {
+                        Text(task.title, style = MaterialTheme.typography.labelMedium)
+                        Text("${task.assignee.substringBefore(':').removePrefix("@")} · ${task.stage.label}")
+                        Text("来自 $name · 查看任务", style = MaterialTheme.typography.bodySmall)
+                        task.currentStep(children)?.let { step ->
+                            Text("${step.stage.label} · ${step.title}", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        StepProgress(children, state.taskIndexComplete)
+                    }
+                }
+            }
+            if (message.fileRefs.isNotEmpty()) {
+                val owner = room?.let { state.referenceTeam(it.id) }
+                message.fileRefs.forEach { ReferencedFile(it, owner, preview) }
+            }
+            if (message.hasFile) ChatAttachment(message, state, model, thumbnails)
+            val images = message.relatedFiles.filter {
+                it.content.text("msgtype") == "m.image" && it.attachment != null && it.flaggedArtifact == null
+            }
+            for (delivery in message.relatedFiles) key(delivery.id) {
+                when {
+                    images.size < 2 || delivery !in images -> ChatAttachment(delivery, state, model, thumbnails)
+                    delivery == images.first() -> ChatGallery(images, state, model, thumbnails)
+                }
+            }
+            if (request != null && room != null) {
+                val status = requestStatus(request.receipt(room.messages), request.expiresAt,
+                    request.id in state.submitted || request.sentBy(state.session?.userId.orEmpty(), room.messages),
+                    state.writable(room.id))
+                ApprovalCard(request, state.sending, status, message.decisionActivity, focusedActivity) { approve, txn -> model.answer(request, approve, txn) }
+            }
+            if (!process) Row(Modifier.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                val status = when {
+                    message.stopped -> "已停止"
+                    message.streaming && !waitingForDecision -> "正在输出…"
+                    accepted -> "$time 已补充至当前轮" + if (read) " · 已读" else ""
+                    elapsed != null -> "$time · 耗时 " + if (elapsed < 60) "$elapsed 秒" else "${elapsed / 60} 分 ${elapsed % 60} 秒"
+                    readers.isNotEmpty() -> "$time ${readers.readSummary()}"
+                    read -> "$time 已读"
+                    mine -> "$time 已发送"
+                    else -> time
+                }
+                Text(status, if (tracked) Modifier.clickable(onClickLabel = "查看阅读状态") { showReaders = true } else Modifier,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                if (!direct && directReply != null) Text("↳ 原消息", Modifier.clickable(onClickLabel = "定位原消息") { locate(directReply) },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        if (mine) Avatar("我", true, state.avatarKey(message.sender))
+    }
+}
+
+internal fun List<ReadMember>.readSummary(): String {
+    val read = count { it.read }
+    return if (size == 1) { if (read == 1) "已读" else "未读" }
+    else "已读 $read · 未读 ${size - read}"
+}
+
+@Composable internal fun ReadingDetails(readers: List<ReadMember>, state: AppState, refresh: suspend () -> Unit, close: () -> Unit) {
+    var retry by remember { mutableIntStateOf(0) }
+    var loading by remember { mutableStateOf(true) }
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(retry) {
+        failed = false
+        loading = true
+        try { refresh() }
+        catch (e: Exception) { if (e is CancellationException) throw e; failed = true }
+        finally { loading = false }
+    }
+    AlertDialog(onDismissRequest = close, title = { Text("阅读状态", style = MaterialTheme.typography.titleMedium) },
+        text = {
+            Column {
+                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (failed) ErrorBanner("未能刷新阅读状态")
+                if (readers.isEmpty() && !loading && !failed) Text("暂无可用的阅读回执")
+                LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                    items(readers, key = { it.id }) { member ->
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Avatar(member.name, true, state.avatarKey(member.id))
+                            Column(Modifier.weight(1f)) {
+                                Text(member.name, style = MaterialTheme.typography.bodyMedium)
+                                Text(member.id, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text(if (member.read) "已读" else "未读", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }, dismissButton = { if (failed) Action("重试") { retry++ } },
+        confirmButton = { Action("完成") { close() } })
+}
+
+internal class ChatThumbnails {
+    private val cache = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
+    }
+
+    @Composable fun image(url: String, load: suspend () -> Bitmap): Bitmap? = key(this, url) {
+        val cached = remember { cache[url] }
+        val thumb by produceState(cached) {
+            if (value == null) value = try {
+                load().also { cache.put(url, it) }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                null
+            }
+        }
+        thumb
+    }
+}
+
+@Composable private fun ChatGallery(images: List<ChatMessage>, state: AppState, model: AppViewModel, thumbnails: ChatThumbnails) {
+    var selected by rememberSaveable { mutableStateOf(images.first().id) }
+    val current = images.find { it.id == selected } ?: images.first()
+    var viewing by remember { mutableStateOf(false) }
+    key(current.id) {
+        ChatAttachment(current, state, model, thumbnails, viewing, { viewing = it }) { delta ->
+            images.getOrNull(images.indexOf(current) + delta)?.let { selected = it.id }
+        }
+    }
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        itemsIndexed(images, key = { _, image -> image.id }) { index, image ->
+            val url = requireNotNull(image.attachment)
+            val thumb = thumbnails.image(url) {
+                withContext(Dispatchers.IO) { decodeImage(model.attachment(url, thumbnail = true).bytes, 600) }
+            }
+            val chosen = image.id == current.id
+            Box(Modifier.size(48.dp).selectable(chosen, role = Role.RadioButton) { selected = image.id }
+                .semantics { contentDescription = "第 ${index + 1} 张图片" }
+                .then(if (chosen) Modifier.border(2.dp, MaterialTheme.colorScheme.tertiary, RoundedCornerShape(6.dp)) else Modifier)
+                .padding(4.dp), contentAlignment = Alignment.Center) {
+                if (thumb != null) Image(thumb.asImageBitmap(), null, Modifier.fillMaxSize())
+                else Text((index + 1).toString())
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable internal fun ChatAttachment(message: ChatMessage, state: AppState, model: AppViewModel, thumbnails: ChatThumbnails,
+    viewing: Boolean = false, view: ((Boolean) -> Unit)? = null, switchImage: ((Int) -> Unit)? = null) {
+    val owner = state.selectedRoom?.let { message.artifactOwner(it.id, state.tasks) }
+    val warning = message.flaggedArtifact
+    if (warning != null) {
+        val trusted = owner?.takeIf { message.sender in state.agentIds }
+        key(state.session, trusted?.id, warning) {
+            val processing = remember { mutableStateOf(false) }
+            Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                Text(warning.name, style = MaterialTheme.typography.labelMedium)
+                if (trusted == null) Text("无法核对所属任务，请前往产物列表确认。", style = MaterialTheme.typography.bodySmall)
+                else {
+                    Text("可能含有敏感信息，请确认后下载。", style = MaterialTheme.typography.bodySmall)
+                    Text(trusted.title, maxLines = 2, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Action("查看所属任务", !processing.value) { model.openRoomTask(trusted.id) }
+                        Column(Modifier.weight(1f)) {
+                            SaveDocument(safeFilename(warning.name), "application/octet-stream", "确认下载", processing) { output ->
+                                model.downloadArtifact(message, trusted, output)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+    val url = message.attachment ?: return
+    var file by remember(message.id, url) { mutableStateOf<PreviewRequest?>(null) }
+    var saved by remember(message.id, message.attachment) { mutableStateOf<List<String>?>(null) }
+    var working by remember(message.id) { mutableStateOf(false) }
+    var error by remember(message.id) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    fun attachmentAction(block: suspend () -> Unit) {
+        working = true; error = null
+        scope.launch {
+            try { block() }
+            catch (failure: Exception) { if (failure is CancellationException) throw failure; error = failure.localizedMessage }
+            finally { working = false }
+        }
+    }
+    val filename = message.content.text("filename") ?: message.body
+    val info = message.content.obj("info")
+    val size = (info?.get("size") as? JsonPrimitive)?.longOrNull
+    val image = message.content.text("msgtype") == "m.image"
+    val artifact = message.content.obj("org.agentteams.task_artifact")
+    val teams = state.teams.filter { team -> team.isAdmin(state.profile, state.session?.userId) ||
+        team.humanMembers.any { it.name == state.profile?.name } }
+    val savedTeams = remember(message.id, url) { mutableStateMapOf<String, List<String>>() }
+    val personalLabel = if (saved == null) "保存到我的文件" else "已保存 · 打开个人文件"
+    val original = remember(message.id, url, filename) { PreviewRequest(filename) { model.attachment(url) } }
+    fun open() { error = null; if (view == null) file = original else view(true) }
+    fun personal(payload: FilePayload? = null) = attachmentAction {
+        val path = saved
+        if (path == null) saved = model.saveAttachment(message, original = payload)
+        else file = PreviewRequest(path.last()) { model.workspaceFile(path) }
+    }
+    fun teamFile(team: Team, payload: FilePayload?) = attachmentAction {
+        val path = savedTeams[team.name]
+        if (path == null) savedTeams[team.name] = model.saveAttachment(message, team.name, payload)
+        else file = PreviewRequest(path.last()) { model.workspaceFile(path, team.name) }
+    }
+    @Composable fun FileMenu(payload: FilePayload?, enabled: Boolean, includeArtifact: Boolean = false) {
+        var menu by remember { mutableStateOf(false) }
+        Box {
+            IconButton(enabled = enabled, onClick = { menu = true }) {
+                Icon(Icons.Outlined.MoreVert, if (includeArtifact) "$filename 文件操作" else "保存到团队文件区")
+            }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                if (includeArtifact) {
+                    owner?.let { DropdownMenuItem(text = { Text("查看所属任务") }, onClick = { menu = false; model.openRoomTask(it.id) }) }
+                    DropdownMenuItem(text = { Text(personalLabel) }, onClick = { menu = false; personal() })
+                }
+                teams.forEach { team ->
+                    DropdownMenuItem(text = { Text(if (team.name in savedTeams) "打开 ${team.title} 文件" else "保存到 ${team.title}") },
+                        onClick = { menu = false; teamFile(team, payload) })
+                }
+            }
+        }
+    }
+    if (artifact != null) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                ArtifactRow(TaskFile(artifact.text("name") ?: filename, size = size), owner?.title ?: "任务暂不可访问", working) {
+                    if (!working) open()
+                }
+            }
+            FileMenu(null, !working, includeArtifact = true)
+        }
+    } else {
+        if (image && (size == null || size <= 4 * 1024 * 1024)) {
+            val thumb = thumbnails.image(url) {
+                withContext(Dispatchers.IO) { decodeImage(model.attachment(url, thumbnail = true).bytes, 600) }
+            }
+            thumb?.let {
+                Image(it.asImageBitmap(), filename, Modifier.sizeIn(maxWidth = 196.dp, maxHeight = 160.dp)
+                    .clickable(enabled = !working) { open() })
+            }
+        }
+        val details = listOfNotNull(filename.takeIf { it != message.body || message.attachmentTarget != null },
+            info?.text("mimetype"), size?.let { "$it B" })
+        if (details.isNotEmpty()) Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+        FlowRow {
+            Action(if (image) "查看图片" else "查看文件", !working) { open() }
+            TextButton(enabled = !working, onClick = { personal() }) { Text(personalLabel) }
+            if (teams.isNotEmpty()) FileMenu(null, !working)
+        }
+    }
+    if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
+    error?.let { ErrorBanner(it) }
+    (if (viewing) original else file)?.let { request ->
+        FilePreviewDialog(request, switchImage = switchImage.takeIf { !working && viewing }, actions = if (request !== original) null else { payload, busy ->
+            Column {
+                if (working) LinearProgressIndicator()
+                error?.let { ErrorBanner(it) }
+                FlowRow {
+                    Action(personalLabel, !working && !busy, primary = saved == null) { personal(payload) }
+                    if (teams.isNotEmpty()) FileMenu(payload, !working && !busy)
+                }
+            }
+        }) { file = null; view?.invoke(false) }
+    }
+}
+
+@Composable internal fun requestStatus(receipt: String?, expiresAt: Long?, sent: Boolean, writable: Boolean): String? {
+    var expired by remember(expiresAt) { mutableStateOf(expiresAt != null && expiresAt <= System.currentTimeMillis()) }
+    if (receipt == null && !expired && expiresAt != null) LaunchedEffect(expiresAt) {
+        kotlinx.coroutines.delay((expiresAt - System.currentTimeMillis()).coerceAtLeast(0))
+        expired = true
+    }
+    return when {
+        receipt == "answered" -> "已答复"
+        receipt == "approved" -> "已允许"
+        receipt == "rejected" -> "已拒绝"
+        receipt == "cancelled" -> "已取消"
+        receipt == "expired" || expired -> "已超时"
+        sent -> "已提交，等待运行时确认"
+        !writable -> "只读"
+        else -> null
+    }
+}
+
+@Composable private fun DecisionActivity(activity: List<ChatMessage>) {
+    if (activity.isNotEmpty()) SelectionContainer {
+        Column {
+            activity.forEach { event ->
+                val time = Instant.ofEpochMilli(event.timestamp).atZone(ZoneId.systemDefault()).format(messageClock)
+                Text("$time · ${event.sender.substringBefore(':')}  ${event.body}", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable private fun DecisionHistory(summary: String, status: String, title: String = summary, focus: String? = null, content: @Composable () -> Unit) {
+    var expanded by rememberSaveable(status) { mutableStateOf(false) }
+    if (focus != null) LaunchedEffect(focus) { expanded = true }
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Column {
+        Row(Modifier.fillMaxWidth().semantics { stateDescription = if (expanded) "已展开" else "已收起" }
+            .clickable(role = Role.Button, onClickLabel = if (expanded) "收起记录" else "展开记录") { expanded = !expanded }
+            .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(if (expanded) title else summary, Modifier.weight(1f), maxLines = if (expanded) Int.MAX_VALUE else 1,
+                overflow = TextOverflow.Ellipsis, color = muted)
+            Text(status, style = MaterialTheme.typography.bodySmall,
+                color = if (status == "已拒绝") MaterialTheme.colorScheme.error else muted)
+            Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, Modifier.size(16.dp), tint = muted)
+        }
+        if (expanded) content()
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable internal fun QuestionCard(request: QuestionRequest, user: String, sending: Boolean, status: String?,
+                                      submittedAnswer: String? = null,
+                                      activity: List<ChatMessage> = emptyList(), focusedActivity: String? = null,
+                                      showQuestion: Boolean = false,
+                                      send: suspend (Map<String, Set<String>>, Map<String, String>, String) -> Boolean) = key(request) {
+    val scope = rememberCoroutineScope()
+    var transaction by rememberSaveable { mutableStateOf(UUID.randomUUID().toString()) }
+    var failed by rememberSaveable { mutableStateOf(false) }
+    var submitting by remember { mutableStateOf(false) }
+    var selected by rememberSaveable { mutableStateOf(request.initialChoices()) }
+    var custom by rememberSaveable { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var sent by rememberSaveable { mutableStateOf<String?>(null) }
+    val answer = (submittedAnswer ?: sent)?.removePrefix("【干预答复】")?.trim()
+    val settled = status == "已答复" || status == "已取消" || status == "已超时"
+    val editable = status == null && answer == null && !sending && !submitting
+    fun changed() {
+        failed = false
+        transaction = UUID.randomUUID().toString()
+    }
+    @Composable fun Body() {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (!settled) Text("提问 · ${request.sender}", style = MaterialTheme.typography.labelMedium)
+            if (answer != null || status != null) {
+                request.questions.forEach { question ->
+                    Text(question.text, style = chatBody)
+                    if (answer == null && question.options.isNotEmpty()) {
+                        Text(question.options.joinToString(" · ") { it.label }, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                if (!answer.isNullOrBlank()) Text(answer, style = chatBody)
+                DecisionActivity(activity)
+                if (!settled) Text(status ?: "已提交，等待运行时确认", style = MaterialTheme.typography.labelSmall)
+                return@Column
+            }
+            val response = request.response(selected, custom, user)
+            if (failed) ErrorBanner("答复未送达，内容已保留")
+            request.questions.forEachIndexed { index, question ->
+                Text(if (question.multiSelect) "${question.text}（可多选）" else question.text, style = chatBody)
+                val freeText = question.options.isEmpty() || question.id in custom
+                if (freeText) OutlinedTextField(custom[question.id].orEmpty(), {
+                    changed()
+                    custom = custom + (question.id to it)
+                    if (it.isNotBlank()) selected = selected - question.id
+                }, enabled = editable, label = { Text(if (question.options.isEmpty()) "输入回答" else "自行回答") })
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val choices = selected[question.id].orEmpty()
+                    question.options.sortedByDescending { it.recommended }.forEach { option ->
+                        QuestionChoice(option, option.id in choices, question.multiSelect, editable) {
+                            changed()
+                            custom = custom - question.id
+                            selected = selected + (question.id to when {
+                                option.id in choices -> choices - option.id
+                                question.multiSelect -> choices + option.id
+                                else -> setOf(option.id)
+                            })
+                        }
+                    }
+                    if (!freeText) Action("自填", editable) {
+                        changed()
+                        selected = selected - question.id
+                        custom = custom + (question.id to "")
+                    }
+                    if (index == request.questions.lastIndex) {
+                        Action(if (submitting) "正在提交…" else if (failed) "重试答复" else "提交答复",
+                            editable && response != null, primary = true) {
+                            submitting = true
+                            scope.launch {
+                                try {
+                                    failed = !send(selected, custom, transaction)
+                                    if (!failed) sent = response?.first
+                                } finally { submitting = false }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (settled && status != null) {
+        val summary = answer?.takeIf { !showQuestion && it.isNotBlank() } ?: request.questions.first().text
+        DecisionHistory(summary, status, "提问 · ${request.sender}", focusedActivity) { Body() }
+    } else OutlinedCard(Modifier.fillMaxWidth()) { Body() }
+}
+
+@Composable private fun QuestionChoice(option: QuestionOption, chosen: Boolean, multi: Boolean, enabled: Boolean, toggle: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(6.dp)
+    val interaction = if (multi) Modifier.toggleable(chosen, enabled, Role.Checkbox) { toggle() }
+        else Modifier.selectable(chosen, enabled, Role.RadioButton, toggle)
+    Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).then(interaction), contentAlignment = Alignment.Center) {
+        Column(Modifier.heightIn(min = 28.dp).background(if (chosen) colors.secondaryContainer else colors.surface, shape)
+            .border(1.dp, if (chosen) colors.onSurface else colors.outlineVariant, shape)
+            .padding(horizontal = 8.dp, vertical = 4.dp), verticalArrangement = Arrangement.Center) {
+            Text(option.label, style = MaterialTheme.typography.labelMedium)
+            if (option.recommended) Text("推荐", style = MaterialTheme.typography.labelSmall, color = colors.tertiary)
+            option.description?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant) }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable internal fun ApprovalCard(approval: Approval, sending: Boolean, status: String?,
+                                     activity: List<ChatMessage> = emptyList(), focusedActivity: String? = null,
+                                     send: suspend (Boolean, String) -> Boolean) {
+    var failed by rememberSaveable(approval.id) { mutableStateOf(false) }
+    var submitting by remember(approval.id) { mutableStateOf(false) }
+    var choice by remember(approval, status) { mutableStateOf<Boolean?>(null) }
     val approveId = rememberSaveable(approval.id) { UUID.randomUUID().toString() }
     val rejectId = rememberSaveable(approval.id) { UUID.randomUUID().toString() }
     val scope = rememberCoroutineScope()
-    OutlinedCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("工具审批 · ${approval.tool}", style = MaterialTheme.typography.titleSmall)
-            if (approval.parameters.isNotEmpty()) Text(approval.parameters, style = MaterialTheme.typography.bodySmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(onClick = { choice = true }, enabled = !sending) { Text("批准本次") }
-                OutlinedButton(onClick = { choice = false }, enabled = !sending) { Text("拒绝") }
+    val settled = status == "已允许" || status == "已拒绝" || status == "已取消" || status == "已超时"
+    @Composable fun Body() {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            var details by rememberSaveable(approval.id) { mutableStateOf(false) }
+            if (!settled) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("工具审批 · ${approval.tool}", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+                if (submitting) Text("正在提交…")
+                else if (status != null) Text(status, style = MaterialTheme.typography.labelSmall)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("${approval.sender} · ${approval.runtime}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                approval.severity?.let { level ->
+                    Text(level, style = MaterialTheme.typography.labelSmall, color = when (level) {
+                        "HIGH", "CRITICAL" -> MaterialTheme.colorScheme.error
+                        "LOW" -> MaterialTheme.colorScheme.tertiary
+                        else -> MaterialTheme.colorScheme.onSurface
+                    })
+                }
+            }
+            approval.riskDetails?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            approval.prompt?.let { Text(it, style = chatBody) }
+            remember(approval.parameters) { approval.scopeLabel }?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            DecisionActivity(activity)
+            if (failed && status == null) ErrorBanner("审批未送达，请重试")
+            if (details) SelectionContainer {
+                Text(approval.parameters, Modifier.fillMaxWidth().heightIn(max = 180.dp)
+                    .verticalScroll(rememberScrollState()), style = MaterialTheme.typography.bodySmall)
+            }
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                maxItemsInEachRow = if (details) 1 else 2) {
+                if (approval.parameters.isNotEmpty()) Action(if (details) "收起参数" else "查看工具参数") { details = !details }
+                if (!submitting && status == null) {
+                    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                        Action("拒绝", !sending) { choice = false }
+                        Action("允许本次", !sending, primary = true) { choice = true }
+                    }
+                }
             }
         }
     }
-    choice?.let { approve ->
+    if (settled && status != null) key(approval.id) {
+        val scopeLabel = remember(approval.parameters) { approval.scopeLabel?.substringAfterLast(" · ") }
+        DecisionHistory("工具审批 · ${scopeLabel ?: approval.tool}", status, "工具审批 · ${approval.tool}", focusedActivity) { Body() }
+    } else OutlinedCard(Modifier.fillMaxWidth()) { Body() }
+    if (status == null) choice?.let { approve ->
         AlertDialog(onDismissRequest = { choice = null }, title = { Text(if (approve) "批准这次工具调用？" else "拒绝这次工具调用？") },
-            text = { Text("仅处理请求 ${approval.requestId}，结果将发送到当前协作房间。") },
-            confirmButton = { TextButton(onClick = { choice = null; scope.launch { model.answer(approval, approve, if (approve) approveId else rejectId) } }) { Text(if (approve) "批准本次" else "拒绝本次") } },
+            text = { Text("${approval.sender} · ${approval.tool}\n仅处理请求 ${approval.requestId}，结果将发送到当前协作房间。") },
+            confirmButton = { TextButton(enabled = !sending && !submitting, onClick = {
+                choice = null
+                submitting = true
+                scope.launch {
+                    try { failed = !send(approve, if (approve) approveId else rejectId) }
+                    finally { submitting = false }
+                }
+            }) { Text(if (approve) "批准本次" else "拒绝本次") } },
             dismissButton = { TextButton(onClick = { choice = null }) { Text("取消") } })
     }
 }
 
-@Composable fun MarkdownText(body: String, modifier: Modifier = Modifier) {
+private val dividerCell = Regex(":?-+:?")
+
+internal fun hasTable(body: String): Boolean {
+    if ('|' !in body || '-' !in body) return false
+    var table = false
+    for (line in body.lineSequence()) {
+        if ('|' !in line) continue
+        // Markwon divides the available width equally. Preserve source for overly wide rows.
+        if (line.count { it == '|' } > 8) return false
+        if (!table && line.trim().trim('|').split('|').all { dividerCell.matches(it.trim()) }) table = true
+    }
+    return table
+}
+
+internal fun markdownRenderer(context: android.content.Context, tables: Boolean): Markwon =
+    Markwon.builder(context).usePlugin(object : io.noties.markwon.AbstractMarkwonPlugin() {
+        override fun configureTheme(builder: io.noties.markwon.core.MarkwonTheme.Builder) {
+            builder.headingTextSizeMultipliers(floatArrayOf(1.2f, 1.15f, 1.1f, 1f, 1f, 1f))
+        }
+    }).apply {
+        if (tables) usePlugin(io.noties.markwon.ext.tables.TablePlugin.create(context))
+    }.build()
+
+@Composable fun MarkdownText(body: String, modifier: Modifier = Modifier, onMessage: (() -> Unit)? = null) {
     val context = LocalContext.current
-    val markwon = remember(context) { Markwon.create(context) }
+    val tables = remember(body) { hasTable(body) }
+    val markwon = remember(context, tables) { markdownRenderer(context, tables) }
     val color = MaterialTheme.colorScheme.onSurface.toArgb()
-    AndroidView(modifier = modifier.fillMaxWidth(), factory = { TextView(it).apply {
-        textSize = 16f; setTextIsSelectable(true); movementMethod = LinkMovementMethod.getInstance()
-    } }, update = { view -> view.setTextColor(color); markwon.setMarkdown(view, body) })
+    val linkColor = MaterialTheme.colorScheme.tertiary.toArgb()
+    // TableRowSpan draws over non-breaking spaces, so expose the original cells to screen readers.
+    val layout = if (tables) modifier.fillMaxWidth().semantics { contentDescription = body } else modifier
+    AndroidView(modifier = layout, factory = { TextView(it).apply {
+        textSize = if (onMessage == null) 12f else chatBody.fontSize.value
+        includeFontPadding = false
+        if (onMessage != null) androidx.core.widget.TextViewCompat.setLineHeight(this,
+            android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,
+                chatBody.lineHeight.value, resources.displayMetrics).toInt())
+    } }, update = { view ->
+        view.setTextColor(color)
+        view.setLinkTextColor(linkColor)
+        if (view.tag != body) {
+            markwon.setMarkdown(view, body)
+            view.tag = body
+        }
+        if (onMessage != null) {
+            view.setOnClickListener { onMessage() }
+            view.setOnLongClickListener { onMessage(); true }
+        }
+    })
 }

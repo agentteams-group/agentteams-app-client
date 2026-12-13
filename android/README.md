@@ -4,12 +4,11 @@
 
 ## 功能
 
-与 iOS 首期范围对齐：Matrix 密码登录、Manager/Worker 对话、任务看板与结果摘要、任务直达协作房间、工作台待办、工具审批、邀请与 @提醒。
-
-会话支持前台增量同步、历史分页、Markdown 基础展示、选择 @助手、编辑与撤回展示、已读回执。同一消息失败重试复用 transactionId；输入在屏幕旋转时保留。
+一级导航为助手、我的团队、工作台。工作台包含任务看板、产物和我的文件。开发和验收状态按功能编号记录在 [DELIVERY.md](DELIVERY.md)。
 
 ## 构建
 
+- Node.js 22 和 npm 需在 PATH 中。首次构建会用 npm ci 下载锁定的幻灯片解析器，资源打入 APK。幻灯片仅在本地 WebView 解析，不向在线文档服务传输文件。
 - JDK 17，Gradle Wrapper 8.12.1。
 - Android SDK Platform 35、Build Tools 35.0.0。
 - Android 8.0+（API 26），compileSdk / targetSdk 为 35。
@@ -37,6 +36,16 @@ Windows 对应使用 `gradlew.bat`。Debug APK 自动采用本机调试签名，
 - Debug 允许 HTTP 用于可信局域网测试；Release 只允许 HTTPS。两个构建都保持系统证书校验，不接受自签名证书绕过。
 - token 使用 Android Keystore AES-GCM 加密，密文放在 `noBackupFilesDir`；密码不保存到磁盘或实例状态。退出时删除密文和对应密钥。
 
+本地 main-dev 模拟器验证时，Matrix 和 Controller 均填 `http://10.0.2.2:18080`。团队文件可从「我的文件」或「账号与连接」连接同一部署的 Dashboard，使用当前账号密码换取独立会话。该入口要求 Controller 根地址下有 /dashboard/ 反向代理。头像优先使用已连接 Dashboard 的上传头像，缺少会话时使用部署内置头像。
+
+## 本地语音输入
+
+允许麦克风权限后可在输入栏内录音，最长 60 秒。点击方块结束录音并把转写结果追加到当前草稿。录音时主动点「发送」会等待最终识别成功后发送一次。停顿或超时不会自动发送。点叉号、切换房间或离开前台会丢弃未完成的录音和转写，保留原草稿。
+
+优先使用 Android 12 以上可用的端侧识别服务。缺少该服务时使用 Android AudioRecord 和 ONNX Runtime 1.22.0 在设备上转写中文。首次完成录音时从 Controller 同根地址的 `dashboard/speech/ff41770/models/onnx-community/whisper-tiny/` 获取 Dashboard 随附的量化模型、分词表和生成配置，合计约 43 MB。文件校验 SHA-256 后缓存，系统清除缓存后需要重新下载。缺失该版本资源时保留文本草稿并提示重试。
+
+模型请求不携带用户凭据。音频仅保留在本次操作的内存中，不上传至服务端。模型许可随 APK 存放于 `assets/whisper-LICENSE.txt`。语音输入不会自动使用付费服务。
+
 ## 测试
 
 ```bash
@@ -56,4 +65,4 @@ Compose 设备测试验证登录表单的空值保护和输入传递，不连接
 
 ## 首期边界
 
-不包含团队和 Admin 管理界面、第三方插件、SSO、推送、后台常驻、离线消息数据库、E2EE、附件上传下载、语音和话题线程。检测到加密房间会禁用发送；旧版纯文本审批可在原房间手动答复。
+不包含团队和 Admin 管理界面、第三方插件、SSO、推送、后台常驻、离线消息数据库、E2EE。检测到加密房间会禁用发送；旧版纯文本审批可在原房间手动答复。

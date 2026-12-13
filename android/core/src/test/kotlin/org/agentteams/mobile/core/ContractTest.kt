@@ -5,6 +5,131 @@ import org.junit.Test
 import kotlin.test.*
 
 class ContractTest {
+    @Test fun shortAssigneeNamesMatchOnlyAnUnambiguousMemberOfTheTaskTeam() {
+        val team = Team("dev", leaderName = "lead", admin = Team.Member("alice"),
+            workerMembers = listOf(Team.Member("tester"), Team.Member("shared")),
+            humanMembers = listOf(Team.Member("sam"), Team.Member("shared")))
+        assertEquals(AvatarKey("agent", "tester"), team.memberAvatar("tester"))
+        assertEquals(AvatarKey("agent", "lead"), team.memberAvatar("lead"))
+        assertEquals(AvatarKey("human", "sam"), team.memberAvatar("sam"))
+        assertEquals(AvatarKey("human", "alice"), team.memberAvatar("alice"))
+        assertNull(team.memberAvatar("@tester:other.server"))
+        assertNull(team.memberAvatar("shared"))
+        assertNull(team.memberAvatar("other-tester"))
+        assertNull(team.memberAvatar(""))
+    }
+
+    @Test fun legacyTeamRolesResolveAvatarsWithoutGuessingSharedNames() {
+        val team = Team("dev", members = listOf(Team.Member("sam", "human"), Team.Member("qa", "worker"),
+            Team.Member("sam2", "human"), Team.Member("sam2", "worker"), Team.Member("unknown")))
+        assertEquals(AvatarKey("human", "sam"), team.memberAvatar("sam"))
+        assertEquals(AvatarKey("agent", "qa"), team.memberAvatar("qa"))
+        assertNull(team.memberAvatar("sam2"))
+        assertNull(team.memberAvatar("unknown"))
+    }
+
+    @Test fun taskActivityUsesExecutionRoomsAndKeepsUnknownTimesLast() {
+        val first = BoardTask("a", "a", "", "dev", "A", "", "completed", "leader", "!dm:s", null, sourceRoomId = "!dm:s")
+        val second = first.copy(id = "b", taskId = "b", executionRoomId = "!room:s")
+        val third = first.copy(id = "c", taskId = "c", created = "2026-12-12T05:32:16Z")
+        val times = mapOf("!dm:s" to 2200000000000L, "!room:s" to 1900000000000L)
+        assertEquals(0L, first.activityTime(times))
+        assertEquals(1900000000000L, second.activityTime(times))
+        assertTrue(third.activityTime(times) in 1L..1899999999999L)
+        assertTrue(first.copy(projectId = "project-20261212").activityTime(times) > 0)
+    }
+
+    @Test fun taskReceiptMustMatchBothRoomAndTaskScope() {
+        val task = BoardTask("dev//qa", "qa", "", "dev", "QA", "", "assigned", "dev-leader", "!exec:s", null,
+            executionRoomId = "!exec:s", sourceRoomId = "!source:s")
+        val other = task.copy(teamId = "other", executionRoomId = "!other:s")
+        val body = "已受理。[查看任务](#workbench/tasks/qa/collaboration?room=%21exec%3As)"
+        val link = assertNotNull(taskLink(body))
+        val receipt = ChatMessage("receipt", "@lead:s", 123, body, kotlinx.serialization.json.buildJsonObject {})
+        assertEquals("已受理。", receipt.quotedBody)
+        assertEquals("查看任务", receipt.copy(body = link.markdown).quotedBody)
+        assertEquals("保持原文", receipt.copy(body = "保持原文").quotedBody)
+        assertEquals(task, link.resolve("!source:s", listOf(task, other)))
+        assertNull(link.resolve("!wrong:s", listOf(task, other)))
+        assertNull(link.resolve("!source:s", listOf(other)))
+        assertNull(taskLink(body.replace("%21", "%X")))
+    }
+
+    @Test fun onlyANewAgentDispatchTriggersTaskRefresh() {
+        fun dispatch(sender: String, body: String) = SyncResponse("next", SyncResponse.Rooms(join = mapOf(
+            "!source:s" to SyncResponse.JoinedRoom(timeline = SyncResponse.Timeline(listOf(
+                MatrixEvent("m.room.message", kotlinx.serialization.json.buildJsonObject {
+                    put("body", kotlinx.serialization.json.JsonPrimitive(body))
+                }, "event", sender)
+            )))
+        )))
+        val agents = setOf("@lead:s")
+        val body = "[查看任务](#workbench/tasks/qa/collaboration?room=%21exec%3As)"
+        assertTrue(dispatch("@lead:s", body).hasTaskDispatch(agents))
+        assertFalse(dispatch("@me:s", body).hasTaskDispatch(agents))
+        assertFalse(dispatch("@lead:s", "普通消息").hasTaskDispatch(agents))
+        assertFalse(dispatch("@lead:s", body.replace("%21", "%X")).hasTaskDispatch(agents))
+    }
+
+    @Test fun knownAgentTaskEventsRefreshTheBoardWithoutMarkdownLinks() {
+        fun event(kind: String, id: String = "task") = json.decodeFromString<SyncResponse>("""{
+          "next_batch":"next","rooms":{"join":{"!r:s":{"timeline":{"events":[{
+            "type":"m.room.message","sender":"@worker:s","content":{"org.agentteams.coordination":{
+              "channel_meta":{"teamharness_coordination":{"kind":"$kind","task_id":"$id"}}}}
+          }]}}}}}""")
+        val agents = setOf("@worker:s")
+        assertTrue(event("task_submitted").hasTaskDispatch(agents))
+        assertTrue(event("task_assigned").hasTaskDispatch(agents))
+        assertFalse(event("task_submitted").hasTaskDispatch(setOf("@worker:other")))
+        assertFalse(event("task_submitted", "").hasTaskDispatch(agents))
+        assertFalse(event("unknown").hasTaskDispatch(agents))
+    }
+
+    @Test fun onlyControllerLevelOneCanManagePlatform() {
+        assertTrue(Profile("admin", 1).isPlatformAdmin)
+        assertFalse(Profile("team-member", 2).isPlatformAdmin)
+        assertFalse(Profile("worker-viewer", 3).isPlatformAdmin)
+    }
+
+    @Test fun taskTopologyPreservesParentDependenciesAndExecutionRoom() {
+        val workflow = json.decodeFromString<Workflow>("""{"project_id":"p","title":"项目","status":"active","team_id":"blue","nodes":[{"id":"child","name":"报告","status":"pending","parent_task_id":"main"}],"edges":[{"source":"review","target":"child"}],"tasks_detail":[{"task_id":"child","room_id":"room:!child:s","source_room_id":"!origin:s"}]}""")
+        val task = workflow.boardTasks.single()
+        assertEquals("main", task.parentTaskId)
+        assertEquals(listOf("review"), task.dependencies)
+        assertEquals("!child:s", task.executionRoomId)
+        assertEquals("!child:s", task.roomId)
+    }
+
+    @Test fun stoppingKeepsOriginalExecutionStartForProgressAttribution() {
+        val room = sync("""{"next_batch":"one","rooms":{"join":{"!r:s":{"state":{"events":[
+            {"type":"m.room.member","state_key":"@me:s","content":{"membership":"join"}},
+            {"type":"m.room.member","state_key":"@bot:s","content":{"membership":"join"}}]},"timeline":{"events":[
+            {"event_id":"start","sender":"@bot:s","type":"m.room.message","origin_server_ts":1,
+                "content":{"com.agentteams.execution":{"run_id":"turn","status":"running","capabilities":["stop","steer"]}}},
+            {"event_id":"end","sender":"@bot:s","type":"m.room.message","origin_server_ts":3,
+                "content":{"com.agentteams.execution":{"run_id":"turn","status":"stopping","capabilities":["stop","steer"]}}}
+        ]}}}}}""").rooms.getValue("!r:s")
+        val execution = assertNotNull(room.execution("@me:s", setOf("@bot:s")))
+        assertEquals("stopping", execution.status)
+        assertEquals(1L, execution.startedAt)
+        assertTrue(execution.appliesTo(ChatMessage("step", "@bot:s", 2, "", kotlinx.serialization.json.buildJsonObject {})))
+    }
+
+    @Test fun executionIgnoresOtherSendersAndOlderTerminalRuns() {
+        val room = sync("""{"next_batch":"1","rooms":{"join":{"!r:s":{"state":{"events":[{"type":"m.room.member","state_key":"@me:s","content":{"membership":"join"}},{"type":"m.room.member","state_key":"@bot:s","content":{"membership":"join"}}]},"timeline":{"events":[{"event_id":"a","sender":"@bot:s","type":"m.room.message","origin_server_ts":2,"content":{"com.agentteams.execution":{"run_id":"new","status":"running","capabilities":["stop","steer"]}}},{"event_id":"b","sender":"@bot:s","type":"m.room.message","origin_server_ts":3,"content":{"com.agentteams.execution":{"run_id":"old","status":"stopped","capabilities":["stop","steer"]}}},{"event_id":"c","sender":"@me:s","type":"m.room.message","origin_server_ts":4,"content":{"com.agentteams.execution":{"run_id":"new","status":"stopped","capabilities":["stop","steer"]}}}]}}}}}""").rooms.getValue("!r:s")
+        val execution = room.execution("@me:s", setOf("@bot:s"))
+        assertEquals("running", execution?.status)
+        assertEquals("new", execution?.control("steer")?.obj("com.agentteams.control")?.text("run_id"))
+    }
+
+    @Test fun serverAddressRequiresAnExplicitAuthorityAndPreservesDeploymentPrefix() {
+        for (value in listOf("https:example.com", "https:example.com/path://value", "http:/host", "https:///example.com", "https://example.\ncom", "http://host\\folder")) {
+            assertFailsWith<IllegalArgumentException>(value) { ServerAddress(value) }
+        }
+        assertEquals("/tenant/at/api/v1/me", ServerAddress("HTTPS://[::1]:8443/tenant/at/")
+            .url(listOf("api", "v1", "me")).encodedPath)
+    }
+
     @Test fun addressValidationAndEncoding() {
         listOf("file:///tmp/server", "https://user:secret@example.com", "https://example.com?token=secret", "https://example.com/#secret").forEach {
             assertFailsWith<IllegalArgumentException> { ServerAddress(it) }
