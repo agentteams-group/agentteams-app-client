@@ -94,7 +94,7 @@ struct InboxPanel: View {
                         Label(item.title,systemImage:item.kind == .mention ? "at" : "bell")
                             .lineLimit(2).multilineTextAlignment(.leading)
                             .frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
-                    }
+                    }.accessibilityIdentifier("inbox." + item.id)
                 }
             } label: {
                 Text("待处理与提醒 · \(items.total)").font(.copy).frame(minHeight:44)

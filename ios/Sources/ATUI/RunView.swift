@@ -101,6 +101,14 @@ func toolAction(_ data: [String: JSONValue]) -> (String, String) {
     }
 }
 
+func toolLabel(_ title: String) -> (operation: String, source: String?) {
+    let mcp = title.hasPrefix("mcp__")
+    let name = mcp ? String(title.dropFirst(5)) : title
+    guard let split = name.range(of:mcp ? "__" : ".",options:.backwards),
+          split.lowerBound != name.startIndex, split.upperBound != name.endIndex else { return (title,nil) }
+    return (String(name[split.upperBound...]), String(name[..<split.lowerBound]))
+}
+
 extension RunProcess.Step {
     var elapsedLabel: String? {
         guard case .number(let start) = data["started_at"], case .number(let end) = data["finished_at"],
@@ -233,6 +241,7 @@ struct ProcessView: View {
 
     var body: some View {
         let title = process.actionTitle
+        let label = toolLabel(title)
         let active = process.active
         let status = process.statusTitle
         VStack(alignment: .leading, spacing: 3) {
@@ -243,12 +252,16 @@ struct ProcessView: View {
                     let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:3)) : AnyLayout(HStackLayout())
                     layout {
                         VStack(alignment:.leading,spacing:2) {
-                            Text(title).font(.copy.weight(.medium)).lineLimit(size.isAccessibilitySize ? nil : 2)
+                            Text(label.operation).font(.copy.weight(.medium)).lineLimit(size.isAccessibilitySize ? nil : 2)
+                                .accessibilityLabel(title)
                             if process.calls > 0 {
                                 HStack(spacing:4) {
-                                    Text("\(process.calls) 次调用")
+                                    Text("\(process.calls) 次调用").layoutPriority(1)
                                     if process.failures > 0 {
-                                        Text("· \(process.failures) 次失败").foregroundStyle(Color.waiting)
+                                        Text("· \(process.failures) 次失败").foregroundStyle(Color.danger).layoutPriority(1)
+                                    }
+                                    if let source = label.source {
+                                        Text("· " + source).lineLimit(size.isAccessibilitySize ? nil : 1).accessibilityHidden(true)
                                     }
                                 }.font(.meta).foregroundStyle(Color.muted)
                             }
@@ -262,14 +275,19 @@ struct ProcessView: View {
                                     } else { Text(status).foregroundStyle(Color.running) }
                                 }
                             } else {
-                                Text(status).foregroundStyle(active ? Color.running : Color.muted)
+                                if process.status == "completed" {
+                                    Label(status,systemImage:"checkmark").foregroundStyle(Color.success)
+                                } else {
+                                    Text(status).foregroundStyle(active ? Color.running : process.status == "failed" ? Color.danger : Color.muted)
+                                }
                             }
                         }.font(.meta).fixedSize(horizontal:!size.isAccessibilitySize,vertical:true)
                     }.frame(maxWidth:.infinity,alignment:.leading)
                     Image(systemName:expanded ? "chevron.down" : "chevron.right").font(.meta)
                         .dynamicTypeSize(...DynamicTypeSize.xxxLarge).foregroundStyle(Color.muted).accessibilityHidden(true)
                 }.multilineTextAlignment(.leading).padding(.horizontal,9).padding(.vertical,6)
-                    .frame(minHeight:46).background(Color.canvas,in:RoundedRectangle(cornerRadius:9)).contentShape(Rectangle())
+                    .frame(minHeight:46).background(Color.surface,in:RoundedRectangle(cornerRadius:9))
+                    .overlay { RoundedRectangle(cornerRadius:9).stroke(Color.line) }.contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityValue(expanded ? "已展开" : "已折叠")
             if expanded {
                 ForEach(process.steps) { step in
@@ -295,13 +313,14 @@ private struct ToolView: View {
     private var action: (String, String) { toolAction(data) }
     var body: some View {
         let raw = data["status"]?.string ?? ""
+        let label = toolLabel(action.0)
         let canonical = ["in_progress":"running","success":"succeeded","completed":"succeeded","error":"failed"][raw] ?? raw
         let status = step.failed ? "failed" : ended && canonical == "running" ? "" : canonical
         DisclosureGroup {
-            VStack(alignment: .leading, spacing: 6) {
-                if action.0 != name { Text(name).font(.meta.monospaced()).textSelection(.enabled) }
+            VStack(alignment: .leading, spacing: 3) {
+                if label.operation != name { Text(name).font(.meta.monospaced()).textSelection(.enabled) }
                 if let reason = step.failureReason {
-                    Text("失败原因 · " + reason).foregroundStyle(Color.waiting).textSelection(.enabled)
+                    Text("失败原因 · " + reason).foregroundStyle(Color.danger).textSelection(.enabled)
                 }
                 if let note = data["note"]?.string, !note.isEmpty {
                     ToolValue(text:note,code:false)
@@ -328,10 +347,10 @@ private struct ToolView: View {
             VStack(alignment: .leading, spacing: 3) {
                 let line = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:3)) : AnyLayout(HStackLayout())
                 line {
-                    Label(action.0, systemImage: action.1)
+                    Label(label.operation, systemImage: action.1).accessibilityLabel(action.0)
                     if !size.isAccessibilitySize { Spacer() }
                     Text(["running":"执行中","succeeded":"成功","failed":"失败","cancelled":"已取消"][status] ?? "结果未确认")
-                        .foregroundStyle(status == "running" ? Color.running : status == "failed" ? Color.red : Color.muted)
+                        .foregroundStyle(status == "running" ? Color.running : status == "failed" ? Color.danger : status == "succeeded" ? Color.success : Color.muted)
                     if let elapsed = step.elapsedLabel {
                         Text(elapsed).font(.meta).monospacedDigit().foregroundStyle(Color.muted)
                             .fixedSize(horizontal:!size.isAccessibilitySize,vertical:true)

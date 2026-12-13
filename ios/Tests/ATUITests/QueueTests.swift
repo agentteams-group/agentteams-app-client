@@ -236,6 +236,104 @@ struct QueueTests {
         #expect(store.queues[room]?.map(\.id) == [next.id])
     }
 
+    @Test func reminderReplyCarriesVerifiedPlaintextForMessageAndGroupSteer() async throws {
+        let store = try setup()
+        let raw = #"{"type":"m.room.message","event_id":"$digest","room_id":"!dm:s","sender":"@a:s","content":{"msgtype":"m.text","body":"Issue #42\r\n是否跟进？","org.agentteams.assistant_reminder":{"recipient":"@u:s","requestId":"r"}}}"#
+        let reminder = try JSONDecoder().decode(MatrixEvent.self,from:Data(raw.utf8))
+        store.matrix.rooms[room]?.ingest([reminder])
+        let relation = JSONValue.object(["m.in_reply_to":.object(["event_id":.string("$digest")])])
+        let extra = ["m.relates_to":relation]
+        var calls = 0, deliveries = [[String:JSONValue]]()
+        var lookup = raw, status = 200
+        QueueProtocol.handle = { request in
+            if request.httpMethod == "GET" {
+                #expect(request.url?.path.hasSuffix("/rooms/!dm:s/event/$digest") == true)
+                calls += 1
+                QueueProtocol.state = lookup
+                return status
+            } else {
+                QueueProtocol.state = nil
+                var data = request.httpBody ?? Data()
+                if let stream = request.httpBodyStream {
+                    stream.open()
+                    defer { stream.close() }
+                    data = (try? JSONSerialization.data(withJSONObject:JSONSerialization.jsonObject(with:stream))) ?? Data()
+                }
+                deliveries.append((try? JSONDecoder().decode([String:JSONValue].self,from:data)) ?? [:])
+            }
+            return 200
+        }
+        defer { QueueProtocol.handle = nil; QueueProtocol.state = nil }
+        let run = try #require(store.active(room).first)
+        let sent = await store.send(room:room,text:"好的",target:nil,transactionID:"reply",extra:extra)
+        let steered = await store.control(run,room:room,stop:false,text:"好的",transaction:"control",extra:extra)
+        #expect(sent && steered && calls == 2 && deliveries.count == 2)
+        for item in deliveries {
+            #expect(item["m.relates_to"] == relation)
+            #expect(item["body"] == .string("> <@a:s> Issue #42\n> 是否跟进？\n\n好的"))
+        }
+        lookup = raw.replacingOccurrences(of:"@u:s",with:"@u:other")
+        _ = await store.send(room:room,text:"ok",target:nil,transactionID:"other",extra:extra)
+        #expect(deliveries.last?["body"] == .string("ok"))
+        lookup = raw.replacingOccurrences(of:"\"sender\":",with:"\"unsigned\":{\"redacted_because\":{}},\"sender\":")
+        _ = await store.send(room:room,text:"ok",target:nil,transactionID:"gone",extra:extra)
+        #expect(deliveries.last?["body"] == .string("ok") && calls == 4)
+        lookup = raw
+        _ = await store.send(room:room,text:"file",target:nil,transactionID:"file",
+                             extra:["m.relates_to":relation,"msgtype":.string("m.file")])
+        #expect(deliveries.last?["body"] == .string("file") && calls == 4)
+        let ordinary = JSONValue.object(["m.in_reply_to":.object(["event_id":.string("$1")])])
+        _ = await store.send(room:room,text:"plain",target:nil,transactionID:"ordinary",extra:["m.relates_to":ordinary])
+        #expect(deliveries.last?["body"] == .string("plain") && calls == 4)
+        lookup = raw.replacingOccurrences(of:"!dm:s",with:"!other:s")
+        _ = await store.send(room:room,text:"other",target:nil,transactionID:"different",extra:extra)
+        #expect(deliveries.last?["body"] == .string("other") && calls == 5)
+        status = 404
+        lookup = raw
+        _ = await store.send(room:room,text:"missing",target:nil,transactionID:"unavailable",extra:extra)
+        #expect(deliveries.last?["body"] == .string("missing") && calls == 6)
+        #expect(deliveries.last?["m.relates_to"] == relation)
+        QueueProtocol.handle = { request in
+            #expect(request.httpMethod == "GET")
+            try? setPower(store,#"{"events_default":50}"#)
+            QueueProtocol.state = raw
+            return 200
+        }
+        let blocked = await store.send(room:room,text:"blocked",target:nil,transactionID:"revoked",extra:extra)
+        #expect(!blocked && !store.canPost(room,event:"m.room.message"))
+    }
+
+    @Test func readRetryKeepsReminderAndNeverClearsANewerNotification() async throws {
+        let store = try setup()
+        func reminder(_ id: String, _ time: Double) -> MatrixEvent {
+            MatrixEvent(event_id:id,sender:"@a:s",type:"m.room.message",origin_server_ts:time,
+                        state_key:nil,redacts:nil,content:["body":.string("digest"),
+                            "org.agentteams.assistant_reminder":.object(["recipient":.string("@u:s"),"title":.string("助手")])])
+        }
+        store.matrix.rooms[room]?.ingest([reminder("$first",2)])
+        store.matrix.rooms[room]?.unread = 1
+        var calls = 0
+        QueueProtocol.handle = { request in
+            #expect(request.httpMethod == "POST" && request.url?.lastPathComponent == "read_markers")
+            calls += 1
+            if calls == 2 {
+                store.matrix.rooms[room]?.ingest([reminder("$second",3)])
+                store.matrix.rooms[room]?.unread = 2
+            }
+            return calls == 1 ? 503 : 200
+        }
+        defer { QueueProtocol.handle = nil }
+        await #expect(throws:APIError.self) { try await store.markRead(room,through:"$first") }
+        #expect(store.inboxItems.total == 1 && store.matrix.rooms[room]?.fullyRead == nil)
+        try await store.markRead(room,through:"$first")
+        #expect(store.matrix.rooms[room]?.unread == 2)
+        #expect(store.inboxItems.contains { $0.event == "$second" })
+        try await store.markRead(room,through:"$first")
+        #expect(calls == 2)
+        try await store.markRead(room,through:"$second")
+        #expect(store.inboxItems.isEmpty && store.matrix.rooms[room]?.fullyRead == "$second")
+    }
+
     @Test func digestUsesFirstParagraphWithoutLinkTargetsAndClearsOnRead() throws {
         let store = try setup()
         let body = " [PR #1](https://example.invalid)\r\n已完成\r\n \r\n第二段"

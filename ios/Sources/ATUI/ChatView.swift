@@ -7,6 +7,7 @@ struct ChatView: View {
     let destination: RoomDestination
     @FocusState private var composerFocused: Bool
     #if os(iOS)
+    @State private var visibleReply: String?
     @State private var voice = SpeechInput()
     @State private var previewDraft: UUID?
     private var voiceBusy: Bool { voice.draft.busy }
@@ -41,6 +42,7 @@ struct ChatView: View {
     @State private var retract: ChatMessage?
     @State private var readPosition = AppStore.ReadPosition.latest
     @State private var marking: String?
+    @State private var failedRead: String?
     @State private var visible = false
     @Environment(\.dynamicTypeSize) private var size
     @Environment(\.scenePhase) private var phase
@@ -96,6 +98,16 @@ struct ChatView: View {
                         else { Task { await prepare() } }
                     }.buttonStyle(ActionStyle(primary: false))
                 }
+            }
+            if let failedRead, failedRead == room?.latestEventID, failedRead != room?.fullyRead,
+               following, thread == nil, !searching, roomError == nil, !store.readOnly.contains(destination.id) {
+                HStack {
+                    Label("已读状态未同步",systemImage:"exclamationmark.circle")
+                        .font(.meta).foregroundStyle(Color.waiting)
+                    Spacer()
+                    Button("重试") { acknowledge() }.buttonStyle(ActionStyle(primary:false))
+                        .accessibilityLabel("重试同步已读状态").disabled(marking != nil)
+                }.padding(.horizontal,12)
             }
             if room?.encrypted == true { Text("加密房间请使用支持端到端加密的客户端。") }
             else {
@@ -335,7 +347,7 @@ struct ChatView: View {
                             }
                             bubble(message, process: row.process, agents: agents, humans: humans)
                                 .background {
-                                    if index < 3 {
+                                    if index < 3 || draft.reply == message.id {
                                         GeometryReader { geometry in
                                             let rect = geometry.frame(in:.scrollView)
                                             Color.clear.onChange(of:rect,initial:true) { _, frame in
@@ -377,9 +389,25 @@ struct ChatView: View {
                     proxy.scrollTo("bottom",anchor:.bottom)
                 }
             }
+            .onGeometryChange(for:CGFloat.self) { $0.frame(in:.global).minY + $0.safeAreaInsets.top } action: { frames.top = $0 }
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(destination.event == nil && thread == nil && readPosition == .latest ? .bottom : .top)
             .modifier(ChatScroll(following: $following) { newMessages = false; acknowledge() })
+            #if os(iOS)
+            .onReceive(NotificationCenter.default.publisher(for:UIResponder.keyboardWillShowNotification)) { _ in
+                visibleReply = nil
+                guard !following, let reply = draft.reply, store.path.last == .room(destination),
+                      frames.anchor([reply],highlighted:nil) != nil else { return }
+                visibleReply = reply
+            }
+            .onReceive(NotificationCenter.default.publisher(for:UIResponder.keyboardDidShowNotification)) { _ in
+                defer { visibleReply = nil }
+                guard composerFocused, !following, let reply = visibleReply, reply == draft.reply,
+                      store.path.last == .room(destination) else { return }
+                if size.isAccessibilitySize { restoreAnchor = .init(id:reply,screenY:frames.top + 5,alignment:0) }
+                else { proxy.scrollTo(reply,anchor:.top) }
+            }
+            #endif
             .onChange(of: last) { prior, latest in
                 guard ready, let latest, room?.latestMessageAdvanced(from:prior,to:latest) == true else { return }
                 if thread != nil, messages.contains(where: {
@@ -415,11 +443,16 @@ struct ChatView: View {
                 await Task.yield()
                 guard !Task.isCancelled, target == scrollTarget else { return }
                 let search = searchTarget != nil
-                let alignment: UnitPoint = following ? .bottom : (search && size.isAccessibilitySize ? .top : .center)
+                let alignTop = size.isAccessibilitySize && (search || destination.event == target)
+                let alignment: UnitPoint = following ? .bottom : (alignTop ? .top : .center)
                 withAnimation(reduced || following || locating ? nil : .easeOut(duration:0.2),completionCriteria:.removed) {
                     proxy.scrollTo(anchor,anchor:alignment)
                 } completion: {
                     // Paging can replace lazy row height estimates during the first scroll.
+                    if alignTop, highlighted == anchor, !following {
+                        restoreAnchor = .init(id:anchor,screenY:frames.top + 5,alignment:0)
+                        return
+                    }
                     guard search, highlighted == anchor, !following,
                           frames.anchor([anchor],highlighted:anchor) == nil else { return }
                     proxy.scrollTo(anchor,anchor:alignment)
@@ -438,7 +471,10 @@ struct ChatView: View {
               let event = room?.latestEventID, room?.fullyRead != event, marking == nil else { return }
         marking = event
         Task {
-            await store.markRead(destination.id,through:event)
+            do {
+                try await store.markRead(destination.id,through:event)
+                failedRead = nil
+            } catch { failedRead = event }
             marking = nil
             if room?.latestEventID != event { acknowledge() }
         }
@@ -557,17 +593,18 @@ struct ChatView: View {
             }
             if changedTarget {
                 HStack {
-                    Text("原发送目标已变化，草稿已保留。").font(.meta).foregroundStyle(.red)
+                    Text("原发送目标已变化，草稿已保留。").font(.meta).foregroundStyle(Color.danger)
                     Spacer()
                     Button("重新确认目标") { draft.failedRoute = nil }.frame(minHeight:44)
                 }
             } else if draft.failed && !sending {
                 Text((draft.deliveryError ?? "") + (draft.failedQueue == nil ? "发送失败，草稿已保留" : "排队失败，草稿已保留"))
-                    .font(.meta).foregroundStyle(.red)
+                    .font(.meta).foregroundStyle(Color.danger)
             }
             if let id = draft.edit ?? draft.reply {
                 HStack {
                     Text(draft.edit != nil ? "编辑消息" : room?.quote(id,teams:store.teams) ?? "原消息尚未加载").lineLimit(1)
+                        .accessibilityIdentifier("chat.draft.context." + id)
                     Spacer()
                     Button("取消") {
                         if draft.edit != nil { store.drafts[key] = draft.restoredDraft }
@@ -635,6 +672,7 @@ struct ChatView: View {
 
     private var messageField: some View {
         let text = Binding(get:{ draft.text },set:{ if draft.text != $0 { draft.text = $0 } })
+        let prompt = Text("写消息…").foregroundColor(.muted)
         return Group {
             if #available(iOS 18, macOS 15, *) {
                 TextField("写消息…",text:text,selection:Binding(get:{
@@ -644,9 +682,9 @@ struct ChatView: View {
                     return TextSelection(range:range)
                 },set:{ value in
                     if case .selection(let range) = value?.indices { selection = range } else { selection = nil }
-                }),axis:.vertical)
+                }),prompt:prompt,axis:.vertical)
             } else {
-                TextField("写消息…",text:text,axis:.vertical)
+                TextField("写消息…",text:text,prompt:prompt,axis:.vertical)
             }
         }
             .lineLimit(size.isAccessibilitySize ? 1...3 : 2...6).textFieldStyle(.plain).autocorrectionDisabled()
@@ -666,7 +704,7 @@ struct ChatView: View {
         HStack(spacing:4) {
             Image(systemName:"stop")
             Text("停止")
-        }.font(.copy).foregroundStyle(sending ? Color.muted : Color.paired(0xC12838,0xFF8791))
+        }.font(.copy).foregroundStyle(sending ? Color.muted : Color.danger)
             .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
             .accessibilityElement(children:.ignore).accessibilityLabel("停止")
     }
@@ -680,7 +718,7 @@ struct ChatView: View {
                     let stop = store.stopRequest(run,room:destination.id)
                     let status = stop == .waiting ? "停止中" : stop == .rejected ? "停止被拒绝" : "执行中"
                     Text(status + " · " + (room?.members[run.agent] ?? run.agent))
-                        .foregroundStyle(stop == .rejected ? Color.waiting : Color.running)
+                        .foregroundStyle(stop == .rejected ? Color.danger : Color.running)
                         .lineLimit(size.isAccessibilitySize ? nil : 2)
                     if !size.isAccessibilitySize { Spacer() }
                     if stop != .waiting {
@@ -894,6 +932,8 @@ extension ChatRoom {
 
 // Keep geometry out of observable view state while the user scrolls.
 final class HistoryFrames {
+    var top: CGFloat = 0
+
     static func isNearBottom(contentHeight: CGFloat, visibleEnd: CGFloat, bottomInset: CGFloat) -> Bool {
         // SwiftUI includes the area under the composer and keyboard in visibleRect.
         contentHeight + bottomInset - visibleEnd <= 28
@@ -1080,7 +1120,7 @@ private struct MessageBubble: View {
         let name = mine ? "你" : room?.members[message.sender] ?? message.sender.components(separatedBy: ":").first ?? message.sender
         HStack(alignment: .top, spacing: 8) {
             if mine { Spacer(minLength: 28) } else { Avatar(store: store, roomID: roomID, userID: message.sender, side: 28) }
-            VStack(alignment: mine ? .trailing : .leading, spacing: 6) {
+            VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
                 MessageHeader(message:message,name:name,process:process != nil,receipt:receipt)
                 if process == nil, let id = message.replyID {
                     let quote = room?.quote(id,teams:store.teams) ?? "原消息尚未加载"
@@ -1355,7 +1395,7 @@ private struct QueuedMessages: View {
                             }.disabled(!store.canPost(room)).accessibilityIdentifier("queue.send.\(index)")
                                 .accessibilityLabel((item.failed ? "重试" : "提前发送") + "第\(index + 1)条排队消息")
                             Button(role:.destructive) { store.removeQueued(item,room:room) } label: {
-                                Text("移除").foregroundStyle(.red).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                                Text("移除").foregroundStyle(Color.danger).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
                             }.accessibilityIdentifier("queue.remove.\(index)")
                                 .accessibilityLabel("移除第\(index + 1)条排队消息")
                         }.fixedSize(horizontal:true,vertical:false).disabled(busy).opacity(busy ? 0.45 : 1)

@@ -499,9 +499,20 @@ final class AssistantNavigationTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         let name = try XCTUnwrap(env["AT_IOS_APPROVAL_ROOM"])
-        let room = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",name + "、")).firstMatch
-        XCTAssertTrue(room.waitForExistence(timeout:15))
-        room.tap()
+        let preserveUnread = env["AT_IOS_REMINDER_DRAFT"] == "1"
+        if preserveUnread {
+            let panel = app.buttons.matching(NSPredicate(format:"label BEGINSWITH '待处理与提醒'")).firstMatch
+            XCTAssertTrue(panel.waitForExistence(timeout:15))
+            panel.tap()
+            let reminder = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH 'inbox.reminder/' AND label CONTAINS %@",name)).firstMatch
+            XCTAssertTrue(reminder.waitForExistence(timeout:5))
+            reminder.tap()
+            XCTAssertTrue(app.buttons["↓ 回到最新"].waitForExistence(timeout:10))
+        } else {
+            let room = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",name + "、")).firstMatch
+            XCTAssertTrue(room.waitForExistence(timeout:15))
+            room.tap()
+        }
         let search = app.buttons["搜索会话"]
         XCTAssertTrue(search.waitForExistence(timeout:10))
         search.tap()
@@ -533,11 +544,16 @@ final class AssistantNavigationTests: XCTestCase {
             XCTAssertTrue(process.waitForExistence(timeout:5))
             XCTAssertEqual(process.value as? String,"已折叠")
             XCTAssertGreaterThanOrEqual(process.frame.height,46)
+            print("Process height", process.frame.height, "width", process.frame.width)
             capture("processSummary")
             process.tap()
             XCTAssertEqual(process.value as? String,"已展开")
             let step = app.buttons.matching(NSPredicate(format:"label CONTAINS %@ AND NOT (label CONTAINS '次调用')",tool)).firstMatch
             XCTAssertTrue(step.wait(for:\.isHittable,toEqual:true,timeout:5))
+            XCTAssertGreaterThanOrEqual(step.frame.height,43.99)
+            XCTAssertGreaterThanOrEqual(step.frame.minY,process.frame.maxY - 0.01)
+            print("Tool height",step.frame.height,"gap",step.frame.minY - process.frame.maxY)
+            capture("processSteps")
             step.tap()
             XCTAssertTrue(app.buttons["复制参数"].waitForExistence(timeout:5))
             let copy = app.buttons["复制结果"].exists ? app.buttons["复制结果"] : app.buttons["复制预览"]
@@ -548,6 +564,7 @@ final class AssistantNavigationTests: XCTestCase {
             let to = app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.39))
             from.press(forDuration:0.05,thenDragTo:to)
             XCTAssertTrue(copy.wait(for:\.isHittable,toEqual:true,timeout:5))
+            XCTAssertGreaterThanOrEqual(copy.frame.height,43.99)
             XCTAssertFalse(copy.frame.intersects(latest.frame))
             capture("externalTool")
             let expand = app.buttons["展开全文"].firstMatch
@@ -556,6 +573,7 @@ final class AssistantNavigationTests: XCTestCase {
                 XCTAssertTrue(app.buttons["收起"].waitForExistence(timeout:5))
                 capture("expandedTool")
             }
+            if preserveUnread { return }
             latest.tap()
             XCTAssertTrue(latest.waitForNonExistence(timeout:5))
         }
@@ -1111,6 +1129,60 @@ final class AssistantNavigationTests: XCTestCase {
             XCTAssertTrue(original.waitForNonExistence(timeout:5))
             capture("digestRead")
         }
+    }
+
+    @MainActor
+    func testUnreadReminderDraft() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["AT_IOS_REMINDER_DRAFT"] == "1",
+                          "Requires an unread assistant reminder. Does not send or jump to latest.")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        if let size = ProcessInfo.processInfo.environment["AT_IOS_AX_SIZE"] {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName",size]
+        }
+        app.launch()
+        let panel = app.buttons.matching(NSPredicate(format:"label BEGINSWITH '待处理与提醒'")).firstMatch
+        XCTAssertTrue(panel.waitForExistence(timeout:12))
+        panel.tap()
+        let prefix = "inbox.reminder/"
+        let entry = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@",prefix)).firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout:6))
+        let event = String(entry.identifier.dropFirst(prefix.count))
+        XCTAssertTrue(event.hasPrefix("$"))
+        capture("unread")
+        entry.tap()
+        let latest = app.buttons["↓ 回到最新"]
+        XCTAssertTrue(latest.waitForExistence(timeout:10))
+        let timestamp = app.staticTexts["chat.time." + event]
+        XCTAssertTrue(timestamp.wait(for:\.isHittable,toEqual:true,timeout:6))
+        capture("target")
+        timestamp.press(forDuration:0.8)
+        let reply = app.buttons["引用回复"]
+        XCTAssertTrue(reply.waitForExistence(timeout:5))
+        reply.tap()
+        let context = app.staticTexts["chat.draft.context." + event]
+        XCTAssertTrue(context.waitForExistence(timeout:6))
+        XCTAssertFalse(context.label.isEmpty || context.label.contains("尚未加载"))
+        let field = app.textFields["chat.composer"]
+        field.tap()
+        field.typeText("Keep 32")
+        XCTAssertTrue(timestamp.wait(for:\.isHittable,toEqual:true,timeout:5))
+        XCTAssertLessThan(timestamp.frame.maxY,context.frame.minY)
+        let send = app.buttons["发送"]
+        XCTAssertTrue(send.isHittable)
+        XCTAssertGreaterThanOrEqual(send.frame.height,43.99)
+        XCTAssertGreaterThanOrEqual(send.frame.width,43.99)
+        capture("reply")
+        app.buttons["取消"].tap()
+        XCTAssertTrue(context.waitForNonExistence(timeout:5))
+        XCTAssertEqual(field.value as? String,"Keep 32")
+        XCTAssertTrue(latest.exists)
+        capture("cancel")
+        edgeBack(app)
+        XCTAssertTrue(panel.waitForExistence(timeout:5))
+        if !app.buttons[prefix + event].exists { panel.tap() }
+        XCTAssertTrue(app.buttons[prefix + event].waitForExistence(timeout:5))
+        capture("unreadBack")
     }
 
     @MainActor

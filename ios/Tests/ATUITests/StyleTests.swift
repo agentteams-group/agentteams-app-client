@@ -18,10 +18,11 @@ struct StyleTests {
         }
         #expect((luminance(.surface) > luminance(.ink)) == (scheme == .light))
         for background in [Color.surface, .canvas, .selected] {
-            for text in [Color.ink, .muted, .running, .waiting] {
+            for text in [Color.ink, .muted, .running, .waiting, .danger, .success] {
                 #expect(contrast(text,background) >= 4.5)
             }
         }
         #expect(contrast(.rgb(0x22252A),.lime) >= 12)
+        #expect(contrast(.rgb(0x22252A),.rgb(0xCEE36E)) >= 10.8)
     }
 }

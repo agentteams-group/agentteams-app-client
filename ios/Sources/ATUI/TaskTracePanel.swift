@@ -281,7 +281,7 @@ struct TaskTracePanel: View {
                             line {
                                 if let start = step.start { Text(start,format:.dateTime.hour().minute().second()) }
                                 if let ms = step.milliseconds { Text(elapsed(ms)) }
-                                Text(step.status).foregroundStyle(step.status == "失败" ? Color.red : Color.muted)
+                                Text(step.status).foregroundStyle(step.status == "失败" ? Color.danger : Color.muted)
                             }.font(.meta)
                             if let tokens = step.tokens {
                                 Text("\(tokens) Token" + (step.usageComplete ? "" : "（部分上报）")).font(.meta)

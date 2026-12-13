@@ -800,12 +800,28 @@ public final class AppStore {
 
     // The server may commit a PUT even if its response never reaches this device.
     private func submit(_ s: AccountSession, room: String, transaction: String, group: Bool,
-                        operation: @escaping @MainActor () async throws -> Void) async -> Bool {
+                        text: String, content: [String:JSONValue],
+                        operation: @escaping @MainActor (String) async throws -> Void) async -> Bool {
         let request = Task {
             try Task.checkCancellation()
+            var body = text
+            if (content["msgtype"] ?? .string("m.text")) == .string("m.text"),
+               content["com.agentteams.answer"] == nil, let id = content.explicitReply,
+               let chat = matrix.rooms[room], let prefix = chat.events[id]?.reminderPrefix(in:room,recipient:s.userID),
+               !chat.wasRedacted(id) {
+                let controlsRun = group || content["com.agentteams.control"] != nil
+                let runs = controlsRun ? active(room) : []
+                let verified = await api.reminderPrefix(s,room:room,event:id)
+                try Task.checkCancellation()
+                guard let current = matrix.rooms[room], current.accessRevision == chat.accessRevision,
+                      !controlsRun || runs == active(room) else {
+                    throw RoomAccessChanged()
+                }
+                if prefix == verified, !current.wasRedacted(id) { body = prefix + text }
+            }
             guard session?.id == s.id, canPost(room,event:group ? "com.agentteams.group_control" : "m.room.message")
             else { throw RoomAccessChanged() }
-            try await operation()
+            try await operation(body)
         }
         sendingRooms[room] = PendingSend(transaction:transaction,group:group,request:request)
         defer {
@@ -946,18 +962,20 @@ public final class AppStore {
             if !others.isEmpty {
                 content["targets"] = .array(targets.map { .object(["agent_id":.string($0.agent),"run_id":.string($0.run)]) })
             }
-            content["body"] = .string(text)
             if !stop, let chat = matrix.rooms[room] {
                 content["com.agentteams.read_audience"] = readAudience(chat,extra:content)
             }
         } else if !stop {
             return await send(room:room,text:text,target:nil,transactionID:transaction,extra:content)
         }
-        let sent = await submit(s,room:room,transaction:transaction,group:run.group) { [api, content] in
+        let sent = await submit(s,room:room,transaction:transaction,group:run.group,
+                                text:text,content:content) { [api, content] body in
             if run.group {
+                var content = content
+                content["body"] = .string(body)
                 requestID = try await api.sendGroupControl(s,room:room,transactionID:transaction,content:content)
             } else {
-                requestID = try await api.send(s,room:room,body:text,transactionID:transaction,extra:content)
+                requestID = try await api.send(s,room:room,body:body,transactionID:transaction,extra:content)
             }
         }
         guard sent, session?.id == s.id else { return false }
@@ -977,7 +995,8 @@ public final class AppStore {
         let body = target.map { "@\($0.dropFirst().split(separator: ":").first.map(String.init) ?? $0) \(text)" } ?? text
         var content = extra
         content["com.agentteams.read_audience"] = readAudience(current,extra:extra)
-        return await submit(s,room:room,transaction:transactionID,group:false) { [api, content] in
+        return await submit(s,room:room,transaction:transactionID,group:false,
+                            text:body,content:content) { [api, content] body in
             _ = try await api.send(s, room: room, body: body, transactionID: transactionID, mention: target, extra: content)
         }
     }
@@ -1004,16 +1023,14 @@ public final class AppStore {
         return sent
     }
 
-    func markRead(_ id: String, through event: String) async {
-        guard let s = session, allowsRoom(id), let room = matrix.rooms[id], room.latestEventID == event,
-              let receipt = room.receiptEventID, room.fullyRead != event else { return }
-        do {
-            try await api.markRead(s, room: id, event: event, receipt: receipt)
-            guard session?.id == s.id else { return }
-            guard matrix.rooms[id]?.latestEventID == event else { return }
-            matrix.rooms[id]?.fullyRead = event
-            matrix.rooms[id]?.unread = 0; matrix.rooms[id]?.highlights = 0
-        } catch { /* A failed receipt must not mark the room read locally. */ }
+    func markRead(_ id: String, through event: String) async throws {
+        guard let s = session, allowsRoom(id), !readOnly.contains(id), let room = matrix.rooms[id],
+              !room.encrypted, room.latestEventID == event, let receipt = room.receiptEventID,
+              room.fullyRead != event else { return }
+        try await api.markRead(s,room:id,event:event,receipt:receipt)
+        guard session?.id == s.id, matrix.rooms[id]?.latestEventID == event else { return }
+        matrix.rooms[id]?.fullyRead = event
+        matrix.rooms[id]?.unread = 0; matrix.rooms[id]?.highlights = 0
     }
 }
 

@@ -540,12 +540,11 @@ private struct NodeSummary: View {
 extension TaskStage {
     var color: Color {
         switch self {
-        case .pending: return .gray
-        case .active: return .blue
-        case .review: return .orange
-        case .completed: return .green
-        case .blocked: return .red
-        case .cancelled, .unknown: return .secondary
+        case .pending, .cancelled, .unknown: return .muted
+        case .active: return .running
+        case .review: return .waiting
+        case .completed: return .success
+        case .blocked: return .danger
         }
     }
 }

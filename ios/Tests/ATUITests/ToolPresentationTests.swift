@@ -4,6 +4,17 @@ import Testing
 @testable import ATUI
 
 struct ToolPresentationTests {
+    @Test func toolSummarySeparatesTheSourceFromTheOperation() {
+        let github = toolLabel("github-agentteams-team.add_issue_comment")
+        #expect(github.operation == "add_issue_comment")
+        #expect(github.source == "github-agentteams-team")
+        let mcp = toolLabel("mcp__files__write_file")
+        #expect(mcp.operation == "write_file" && mcp.source == "files")
+        for title in ["读取文件","foo.","mcp__files","工具调用"] {
+            #expect(toolLabel(title).operation == title && toolLabel(title).source == nil)
+        }
+    }
+
     @Test func elapsedTimeDistinguishesEstimatesAndRejectsInvalidIntervals() {
         var step = RunProcess.Step(id:"a",data:["started_at":.number(100),"finished_at":.number(1800)])
         #expect(step.elapsedLabel == "1.7 秒")

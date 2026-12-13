@@ -282,7 +282,7 @@ private struct LoginView: View {
 
     @ViewBuilder private func issue(_ field: LoginIssue.Field) -> some View {
         if let issue = store.loginIssue, issue.field == field {
-            Text(issue.message).font(.meta).foregroundStyle(.red)
+            Text(issue.message).font(.meta).foregroundStyle(Color.danger)
         }
     }
 
@@ -292,7 +292,7 @@ private struct LoginView: View {
             TextField("https://", text: value).addressInput().accessibilityLabel(label)
                 .padding(.horizontal, 11).frame(minHeight: 44).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
             if !value.wrappedValue.isEmpty, (try? ServerAddress(value.wrappedValue)) == nil {
-                Text("请输入有效的 HTTP 或 HTTPS 地址，检查主机名和端口。").font(.meta).foregroundStyle(.red)
+                Text("请输入有效的 HTTP 或 HTTPS 地址，检查主机名和端口。").font(.meta).foregroundStyle(Color.danger)
             } else { issue(field) }
         }
     }
@@ -338,7 +338,7 @@ private struct InviteRow: View {
             Text(store.matrix.inviters[id].map { "邀请人 " + $0 } ?? "邀请人信息不可用")
                 .font(.meta).foregroundStyle(Color.muted)
             if let failure = store.inviteErrors[id] {
-                Text(failure).font(.meta).foregroundStyle(.red)
+                Text(failure).font(.meta).foregroundStyle(Color.danger)
             }
             HStack {
                 Button("加入房间") { Task { await store.respondToInvite(id,accept:true) } }.buttonStyle(ActionStyle())

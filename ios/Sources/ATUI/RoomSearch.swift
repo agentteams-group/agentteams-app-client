@@ -67,7 +67,7 @@ struct RoomSearchView: View {
                     guard query.text != value else { return }
                     query = Query(text:value)
                     remote = []; next = nil; failure = nil; searched = false
-                }))
+                }),prompt:Text("搜索本会话消息").foregroundColor(.muted))
                 .textFieldStyle(.plain).autocorrectionDisabled().focused($focused)
                 .frame(minHeight:44).contentShape(Rectangle()).onTapGesture { focused = true }
                 if busy { ProgressView().controlSize(.small) }
