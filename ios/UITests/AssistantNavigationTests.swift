@@ -411,14 +411,15 @@ final class AssistantNavigationTests: XCTestCase {
     func testCommandSearchRevealsExactStep() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_COMMAND_EVENT"] != nil,
-                          "Requires an indexed terminal call in a room with an unread reminder.")
+                          "Requires an indexed terminal call in a previously read room or AT_IOS_REMINDER_DRAFT=1 for an unread reminder.")
         let event = try XCTUnwrap(env["AT_IOS_COMMAND_EVENT"])
         let code = try XCTUnwrap(env["AT_IOS_COMMAND_EXIT"])
         let name = try XCTUnwrap(env["AT_IOS_SEARCH_ROOM"])
         continueAfterFailure = false
         let app = XCUIApplication()
+        if let size = env["AT_IOS_AX_SIZE"] { app.launchArguments += ["-UIPreferredContentSizeCategoryName",size] }
         app.launch()
-        try openAssistant(app,name:name,throughReminder:true)
+        try openAssistant(app,name:name,throughReminder:env["AT_IOS_REMINDER_DRAFT"] == "1")
         let search = app.buttons["搜索会话"]
         XCTAssertTrue(search.wait(for:\.isEnabled,toEqual:true,timeout:10))
         search.tap()
@@ -436,6 +437,7 @@ final class AssistantNavigationTests: XCTestCase {
         }
         XCTAssertTrue(hit.isHittable)
         XCTAssertTrue((hit.value as? String)?.contains("退出码 " + code) == true)
+        print("Command hit",hit.frame,"list",list.frame)
         capture("commandSearch")
         hit.tap()
         XCTAssertTrue(field.waitForNonExistence(timeout:5))
@@ -448,14 +450,41 @@ final class AssistantNavigationTests: XCTestCase {
         let collapsed = step.frame
         print("Command frame",collapsed)
         capture("commandHit")
+        XCTAssertGreaterThanOrEqual(collapsed.minY,search.frame.maxY)
+        XCTAssertLessThanOrEqual(collapsed.maxY,app.buttons["↓ 回到最新"].frame.minY)
         step.tap()
         XCTAssertTrue(app.staticTexts["execute_command"].waitForExistence(timeout:5))
         XCTAssertTrue(app.buttons["复制参数"].waitForExistence(timeout:5))
         XCTAssertTrue(app.buttons["复制结果"].waitForExistence(timeout:5))
-        XCTAssertEqual(step.frame.height,collapsed.height,accuracy:1)
         capture("commandDetail")
+        XCTAssertEqual(step.frame.height,collapsed.height,accuracy:1)
+        XCTAssertEqual(step.frame.minY,collapsed.minY,accuracy:2)
+        XCTAssertGreaterThanOrEqual(app.staticTexts["execute_command"].frame.minY,step.frame.maxY - 1)
+        XCTAssertEqual(step.value as? String,"已展开")
+        if env["AT_IOS_AX_SIZE"] != nil {
+            let viewport = app.scrollViews.firstMatch.frame
+            let center = app.coordinate(withNormalizedOffset:.zero)
+            for target in [app.buttons["复制参数"],app.buttons["复制结果"],step] {
+                for _ in 0..<6 {
+                    let rect = target.frame
+                    if viewport.contains(rect) && target.isHittable { break }
+                    let limit = viewport.height * 0.62
+                    let delta = max(-limit,min(limit,rect.midY - viewport.midY))
+                    let from = center.withOffset(CGVector(dx:viewport.minX + 24,dy:viewport.midY + delta / 2))
+                    let to = center.withOffset(CGVector(dx:viewport.minX + 24,dy:viewport.midY - delta / 2))
+                    from.press(forDuration:0.05,thenDragTo:to,withVelocity:.slow,thenHoldForDuration:0.25)
+                }
+                XCTAssertTrue(target.isHittable)
+                XCTAssertTrue(viewport.contains(target.frame))
+                XCTAssertGreaterThanOrEqual(target.frame.height,43.99)
+                if target.label == "复制结果" { capture("commandOutput") }
+            }
+        }
+        let beforeCollapse = step.frame.minY
         step.tap()
         XCTAssertTrue(app.buttons["复制参数"].waitForNonExistence(timeout:4))
+        XCTAssertEqual(step.value as? String,"已折叠")
+        XCTAssertEqual(step.frame.minY,beforeCollapse,accuracy:2)
         edgeBack(app)
         XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label BEGINSWITH '待处理与提醒'")).firstMatch.waitForExistence(timeout:5))
     }

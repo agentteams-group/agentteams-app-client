@@ -59,7 +59,7 @@ struct RoomSearchView: View {
     let room: ChatRoom
     let loadingHistory: Bool
     let older: () async -> Void
-    let select: (String, String?) -> Void
+    let select: (String, RunProcess.Step?) -> Void
 
     private struct Query: Equatable {
         var text = ""
@@ -168,20 +168,23 @@ struct RoomSearchView: View {
         let mark = Text(snippet.before) + Text(snippet.match).foregroundColor(.running).bold() + Text(snippet.after)
         let date = Date(timeIntervalSince1970:message.timestamp / 1000)
         let outside = room.events[message.id] == nil
-        return Button { select(message.id,step?.id) } label: {
+        return Button { select(message.id,step) } label: {
             VStack(alignment:.leading,spacing:2) {
-                HStack {
-                    Text(room.members[message.sender] ?? message.sender).lineLimit(1)
-                    Spacer(minLength:0)
-                    if let exit {
-                        Text(exit).monospacedDigit().foregroundStyle(failed ? Color.danger : Color.muted)
+                let outcome = exit.map { Text($0).monospacedDigit().foregroundStyle(failed ? Color.danger : Color.muted) }
+                VStack(alignment:.leading,spacing:2) {
+                    HStack {
+                        Text(room.members[message.sender] ?? message.sender).lineLimit(1)
+                        Spacer(minLength:0)
+                        if !size.isAccessibilitySize { outcome }
+                        Text(date,format:.dateTime.month().day().hour().minute())
                     }
-                    Text(date,format:.dateTime.month().day().hour().minute())
+                    if size.isAccessibilitySize { outcome }
                 }.font(.meta).foregroundStyle(Color.muted).dynamicTypeSize(...DynamicTypeSize.accessibility1)
                 if let command {
-                    HStack(spacing:6) {
-                        mark.lineLimit(1).layoutPriority(1)
-                        Text(command).lineLimit(1).truncationMode(.middle)
+                    let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:2)) : AnyLayout(HStackLayout(spacing:6))
+                    layout {
+                        mark.lineLimit(size.isAccessibilitySize ? 2 : 1).layoutPriority(1)
+                        Text(command).lineLimit(size.isAccessibilitySize ? 2 : 1).truncationMode(.middle)
                     }.font(.copy)
                 } else {
                     mark.font(.copy).lineLimit(2)

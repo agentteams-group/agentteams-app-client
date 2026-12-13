@@ -124,9 +124,9 @@ struct ChatView: View {
                 .accessibilityHidden(searching)
                 .overlay(alignment:.top) {
                     if searching, let room {
-                        RoomSearchView(store:store,room:room,loadingHistory:loadingHistory,older:older) { id, summary in
-                            searchSummary = summary.map { (id,$0) }
-                            pendingToolJump = summary != nil
+                        RoomSearchView(store:store,room:room,loadingHistory:loadingHistory,older:older) { id, step in
+                            searchSummary = step.map { (id,$0.id) }
+                            pendingToolJump = step?.thinking == false
                             searching = false
                             searchTarget = id
                         }.id(store.session?.id)
@@ -354,7 +354,7 @@ struct ChatView: View {
                                     Color.line.frame(height:1)
                                 }
                             }
-                            let match = searchSummary.flatMap { row.eventIDs.contains($0.event) ? $0.step : nil }
+                            let match = searchSummary.flatMap { searchTarget == nil && row.eventIDs.contains($0.event) ? $0.step : nil }
                             bubble(message, process: row.process, agents: agents, humans: humans, searchSummary:match)
                                 .background {
                                     if index < 3 || draft.reply == message.id {
@@ -458,11 +458,14 @@ struct ChatView: View {
                 await Task.yield()
                 guard !Task.isCancelled, target == scrollTarget else { return }
                 let search = searchTarget != nil
+                let targetingTool = search && pendingToolJump
                 let alignTop = size.isAccessibilitySize && (search || destination.event == target)
                 let alignment: UnitPoint = following ? .bottom : (alignTop ? .top : .center)
                 withAnimation(reduced || following || locating ? nil : .easeOut(duration:0.2),completionCriteria:.removed) {
                     proxy.scrollTo(anchor,anchor:alignment)
                 } completion: {
+                    // Once the tool appears it owns the final position, even for a very tall process.
+                    guard !targetingTool else { return }
                     // Paging can replace lazy row height estimates during the first scroll.
                     if alignTop, highlighted == anchor, !following {
                         restoreAnchor = .init(id:anchor,screenY:frames.top + 5,alignment:0)
