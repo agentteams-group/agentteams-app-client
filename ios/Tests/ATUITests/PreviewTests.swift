@@ -1,9 +1,36 @@
 import Foundation
-import ATCore
+@testable import ATCore
 import Testing
 @testable import ATUI
 
 struct PreviewTests {
+    @Test func roomFilesKeepReferencesInMessageOrderAndDeduplicateOnlyGalleryPhotos() throws {
+        let team = try JSONDecoder().decode(Team.self,from:Data(#"{"name":"t","teamName":"blue"}"#.utf8))
+        func message(_ id: String, _ time: Double, _ names: [String]) -> MatrixEvent {
+            let refs = names.map { name in
+                JSONValue.object(["key":.string("teams/blue/shared/" + name),
+                                  "workspace":.object(["kind":.string("team"),"ownerName":.string("t")])])
+            }
+            var content: [String:JSONValue] = ["body":.string("配图"),TeamFile.contentKey:.array(refs)]
+            if time == 1 {
+                content["msgtype"] = .string("m.image")
+                content["filename"] = .string("photo.png")
+                content["url"] = .string("mxc://s/1")
+            }
+            return MatrixEvent(event_id:id,sender:"@a:s",type:"m.room.message",origin_server_ts:time,
+                               state_key:nil,redacts:nil,content:content,room_id:"!r:s")
+        }
+        var room = ChatRoom(id:"!r:s")
+        room.ingest([message("$first",1,["a.jpg","note.pdf"]),message("$last",2,["b.png","a.jpg","c.svg"])])
+        let rows = room.conversation(agents:[])
+        let result = roomFiles(rows,teams:[team])
+        #expect(result.items.map(\.name) == ["photo.png","a.jpg","note.pdf","b.png","a.jpg","c.svg"])
+        #expect(result.photos.map(\.name) == ["b.png","a.jpg","photo.png"])
+        let restricted = roomFiles(rows,teams:[])
+        #expect(restricted.items.map(\.name) == ["photo.png"])
+        #expect(restricted.photos.count == 1)
+    }
+
     @Test func galleryKeepsImageOrderAndLeavesSingleImagesAndDocumentsAlone() throws {
         let team = try JSONDecoder().decode(Team.self,from:Data(#"{"name":"t","teamName":"blue"}"#.utf8))
         func ref(_ path: String) -> JSONValue {

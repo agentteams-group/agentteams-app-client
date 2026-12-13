@@ -22,7 +22,9 @@ struct FileRow: View {
         self.inList = inList
         self.store = store; self.file = .workspace(file); self.imageURI = imageURI
     }
-    init(store: AppStore, item: BrowserFile) { self.store = store; file = item }
+    init(store: AppStore, item: BrowserFile, inList: Bool = false) {
+        self.store = store; file = item; self.inList = inList
+    }
     var body: some View {
         NavigationLink { FilePreview(store:store,file:file,origin:origin,target:target) } label: {
             if let imageURI {

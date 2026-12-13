@@ -277,12 +277,7 @@ struct ChatView: View {
     private var roomContext: some View {
         let agents = Set(store.allAssistants.compactMap(\.matrixUserID))
         let rows = room?.conversation(agents:agents) ?? []
-        let files = rows.filter { $0.message.attachment != nil }
-        var seen = Set<String>()
-        let photos = files.reversed().compactMap { row -> BrowserFile? in
-            guard let uri = row.message.imageURI, seen.insert(uri).inserted else { return nil }
-            return row.message.attachment.map(BrowserFile.workspace)
-        }
+        let (files, photos) = roomFiles(rows,teams:store.teams)
         let tasks = store.tasks.filter { $0.roomID == destination.id }
         return NavigationStack {
             List {
@@ -306,9 +301,9 @@ struct ChatView: View {
                 }
                 if !files.isEmpty {
                     Section("会话文件") {
-                        if photos.count > 1 { ChatImageGallery(store:store,files:photos) }
-                        ForEach(files) { row in
-                            if let file = row.message.attachment { FileRow(store:store,file:file,inList:true) }
+                        if photos.count > 1 { ChatImageGallery(store:store,files:photos).id(store.session?.dashboardID) }
+                        ForEach(Array(files.enumerated()),id:\.offset) { _, file in
+                            FileRow(store:store,item:file,inList:true).id(file)
                         }
                     }
                 }
@@ -525,6 +520,7 @@ struct ChatView: View {
         return MessageBubble(store: store, message: message, process: process, roomID: destination.id,
                       searchSummary:searchSummary,
                       receipt:mine ? results.supplementSummary ?? readers.summary : nil,
+                      dismissKeyboard:{ composerFocused = false },
                       draft: Binding(get: { draft }, set: { draft = $0 })) { id in
             Task { await locate(id) }
         }
@@ -1171,6 +1167,7 @@ private struct MessageBubble: View {
     let roomID: String
     let searchSummary: String?
     let receipt: String?
+    let dismissKeyboard: () -> Void
     @Binding var draft: Draft
     let locate: (String) -> Void
     private var mine: Bool { message.sender == store.session?.userID }
@@ -1199,7 +1196,10 @@ private struct MessageBubble: View {
                 }
                 let references = TeamFile.references(in:message,teams:store.teams)
                 let gallery = chatGalleryImages(references,photo:message.imageURI == nil ? nil : message.attachment)
-                if !gallery.isEmpty { ChatImageGallery(store:store,files:gallery).id(store.session?.dashboardID) }
+                if !gallery.isEmpty {
+                    ChatImageGallery(store:store,files:gallery).id(store.session?.dashboardID)
+                        .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
+                }
                 let agent = store.allAssistants.contains { $0.matrixUserID == message.sender }
                 let approval = agent ? Approval(message:message,roomID:roomID) : nil
                 let prompt = approval?.codexPrompt(message.body)
@@ -1218,9 +1218,11 @@ private struct MessageBubble: View {
                 ForEach(Array(references.enumerated()),id:\.offset) { _, file in
                     if !gallery.contains(.team(file)) { FileRow(store:store,item:.team(file)) }
                 }
-                if let file = message.attachment, !gallery.contains(.workspace(file)) {
+                if let file = message.attachment {
                     VStack(alignment:.leading,spacing:0) {
-                        FileRow(store:store,file:file,imageURI:message.imageURI)
+                        if !gallery.contains(.workspace(file)) {
+                            FileRow(store:store,file:file,imageURI:message.imageURI)
+                        }
                         if agent, let delivery = message.delivery {
                             if let source = delivery.resolve(room:roomID,index:store.taskIndex,tasks:store.tasks) {
                                 Button { store.path.append(.task(source.task.id)) } label: {

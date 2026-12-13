@@ -1,14 +1,45 @@
 import SwiftUI
 import ATCore
 
+private func isGalleryImage(_ file: TeamFile) -> Bool {
+    let ext = (file.name as NSString).pathExtension.lowercased()
+    return ArtifactKind(file.name) == .image && ext != "svg" && !PreviewLimit.exceeded(ext,size:file.size)
+}
+
+func roomFiles(_ rows: [ConversationRow], teams: [Team]) -> (items:[BrowserFile], photos:[BrowserFile]) {
+    var items = [BrowserFile]()
+    var groups = [[BrowserFile]]()
+    for row in rows {
+        let message = row.message
+        var photos = [BrowserFile]()
+        if let attachment = message.attachment {
+            items.append(.workspace(attachment))
+            if message.imageURI != nil { photos.append(.workspace(attachment)) }
+        }
+        for file in TeamFile.references(in:message,teams:teams) {
+            items.append(.team(file))
+            if isGalleryImage(file) { photos.append(.team(file)) }
+        }
+        if !photos.isEmpty { groups.append(photos) }
+    }
+    // Most recent message first, with its original selection order intact.
+    var seen = Set<String>()
+    let photos = groups.reversed().joined().filter { file in
+        switch file {
+        case .workspace(let image):
+            guard case .matrix(let uri) = image.source else { return false }
+            return seen.insert(uri).inserted
+        case .team(let image): return seen.insert(image.id).inserted
+        }
+    }
+    return (items,photos)
+}
+
 // Matrix carries a single m.image. Only explicit file references belong to the same message.
 func chatGalleryImages(_ references: [TeamFile], photo: WorkspaceFile?) -> [BrowserFile] {
     guard !references.isEmpty else { return [] }
     var files = photo.map { [BrowserFile.workspace($0)] } ?? []
-    for file in references where ArtifactKind(file.name) == .image {
-        let ext = (file.name as NSString).pathExtension.lowercased()
-        guard ext != "svg", !PreviewLimit.exceeded(ext,size:file.size),
-              !files.contains(.team(file)) else { continue }
+    for file in references where isGalleryImage(file) && !files.contains(.team(file)) {
         files.append(.team(file))
     }
     return files.count > 1 ? files : []
