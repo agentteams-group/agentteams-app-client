@@ -57,6 +57,7 @@ private val type = Typography(
         surfaceContainerLow = surface, surfaceContainerHigh = canvas, surfaceVariant = canvas,
         outlineVariant = if (dark) Color(0xff34373e) else Color(0xffe5e7eb),
         onSurfaceVariant = if (dark) Color(0xffa5aab4) else Color(0xff5e646d),
+        error = if (dark) Color(0xffff696d) else Color(0xffac0216),
         tertiary = if (dark) Color(0xff62e89a) else Color(0xff007833),
     )
     MaterialTheme(colorScheme = colors, typography = type, content = content)
@@ -115,9 +116,9 @@ private val type = Typography(
     }
 }
 
-@Composable internal fun Tabs(names: List<String>, selected: Int, select: (Int) -> Unit) {
+@Composable internal fun Tabs(names: List<String>, selected: Int, divider: Boolean = true, select: (Int) -> Unit) {
     // The primary fill is too light for a thin selection indicator on white.
-    val indicator = if (isSystemInDarkTheme()) lime else Color(0xff80931b)
+    val indicator = if (isSystemInDarkTheme()) lime else Color(0xff798b2b)
     Row(Modifier.horizontalScroll(rememberScrollState())) {
         names.forEachIndexed { index, name ->
             Column(Modifier.selectable(index == selected, role = Role.Tab) { select(index) }.widthIn(min = 48.dp),
@@ -130,7 +131,7 @@ private val type = Typography(
             }
         }
     }
-    HorizontalDivider()
+    if (divider) HorizontalDivider()
 }
 
 @Composable internal fun Avatar(name: String, small: Boolean = false, account: AvatarKey? = null) {
@@ -148,12 +149,28 @@ private val type = Typography(
     }
 }
 
-@Composable internal fun SummaryRow(name: String, summary: String, meta: String = "", unread: Int = 0, account: AvatarKey? = null, open: () -> Unit) {
+@Composable internal fun GroupAvatar(group: List<AvatarKey>) {
+    Box(Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.primaryContainer)) {
+        group.take(4).forEachIndexed { index, key ->
+            val offsets = when (group.size) {
+                2 -> listOf(0 to 0, 12 to 12)
+                3 -> listOf(9 to 0, 0 to 17, 17 to 17)
+                else -> listOf(0 to 0, 17 to 0, 0 to 17, 17 to 17)
+            }
+            val (x, y) = offsets[index]
+            Box(Modifier.offset(x.dp, y.dp).size(if (group.size == 2) 22.dp else 17.dp)) {
+                Avatar(key.name, true, key)
+            }
+        }
+    }
+}
+
+@Composable internal fun SummaryRow(name: String, summary: String, meta: String = "", unread: Int = 0, account: AvatarKey? = null, group: List<AvatarKey> = emptyList(), open: () -> Unit) {
     Row(Modifier.fillMaxWidth().semantics {
         if (unread > 0) stateDescription = "$unread 条未读消息"
     }.clickable(onClick = open).heightIn(min = 54.dp).padding(vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(11.dp), verticalAlignment = Alignment.CenterVertically) {
-        Avatar(name, account = account)
+        if (group.size > 1) GroupAvatar(group) else Avatar(name, account = account)
         Column(Modifier.weight(1f)) {
             Text(name, style = label, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(summary, style = caption, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)

@@ -16,6 +16,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.MicNone
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.activity.compose.BackHandler
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -24,9 +30,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.*
+import org.agentteams.mobile.core.ChatExecution
 
 @SuppressLint("MissingPermission") // Only called after the RECORD_AUDIO permission result.
-private suspend fun recordAudio(finished: () -> Boolean) = withContext(Dispatchers.IO) {
+private suspend fun recordAudio(volume: (Float) -> Unit, finished: () -> Boolean) = withContext(Dispatchers.IO) {
     val size = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
     check(size > 0) { "设备无法使用麦克风" }
     val recorder = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000,
@@ -40,6 +47,9 @@ private suspend fun recordAudio(finished: () -> Boolean) = withContext(Dispatche
             ensureActive()
             val read = recorder.read(samples, count, minOf(1600, samples.size - count))
             check(read > 0) { "录音中断，请重试" }
+            var peak = 0
+            for (i in count until count + read) peak = maxOf(peak, kotlin.math.abs(samples[i].toInt()))
+            volume((peak / 8000f).coerceAtMost(1f))
             count += read
         }
         samples.copyOf(count)
@@ -49,8 +59,11 @@ private suspend fun recordAudio(finished: () -> Boolean) = withContext(Dispatche
     }
 }
 
-@Composable internal fun SpeechInput(enabled: Boolean, model: AppViewModel, append: (String) -> Unit, error: (String?) -> Unit) {
+@Composable internal fun RowScope.SpeechInput(enabled: Boolean, model: AppViewModel, route: Pair<String, ChatExecution?>, append: (String, Boolean) -> Unit,
+    error: (String?) -> Unit, normal: @Composable RowScope.(@Composable () -> Unit) -> Unit) {
     val context = LocalContext.current
+    val latestRoute by rememberUpdatedState(route)
+    var recordedRoute by remember { mutableStateOf<Pair<String, ChatExecution?>?>(null) }
     val onResult by rememberUpdatedState(append)
     var active by remember { mutableStateOf<SpeechRecognizer?>(null) }
     val scope = rememberCoroutineScope()
@@ -58,6 +71,10 @@ private suspend fun recordAudio(finished: () -> Boolean) = withContext(Dispatche
     var status by remember { mutableStateOf<String?>(null) }
     val busy = active != null || recording != null
     var seconds by remember { mutableIntStateOf(0) }
+    var sendAfter by remember { mutableStateOf(false) }
+    var partial by remember { mutableStateOf("") }
+    var levels by remember { mutableStateOf(List(10) { 0f }) }
+    fun level(value: Float) { levels = levels.drop(1) + value }
     fun close() {
         val recognizer = active
         active = null
@@ -66,11 +83,22 @@ private suspend fun recordAudio(finished: () -> Boolean) = withContext(Dispatche
         recording = null
         status = null
     }
-    fun finish() {
+    fun finish(send: Boolean = false) {
+        if (!busy || status != null) return
+        sendAfter = send
         status = "正在转写…"
         active?.stopListening()
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { close() }
+    BackHandler(busy) { close() }
+    LaunchedEffect(enabled, route) { if (!enabled || route != recordedRoute) close() }
+    LaunchedEffect(busy, status) {
+        if (busy && status != null) {
+            delay(60000)
+            close()
+            error("转写超时，请重新录音")
+        }
+    }
     DisposableEffect(Unit) { onDispose { close() } }
     LaunchedEffect(busy, status == null) {
         if (!busy || status != null) return@LaunchedEffect
@@ -80,12 +108,16 @@ private suspend fun recordAudio(finished: () -> Boolean) = withContext(Dispatche
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         if (!allowed) { error("请授权麦克风后重试，或继续输入文字"); return@rememberLauncherForActivityResult }
+        if (!enabled || busy || latestRoute != recordedRoute) return@rememberLauncherForActivityResult
+        partial = ""
+        sendAfter = false
+        levels = List(10) { 0f }
         val local = Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
         if (!local) {
             recording = scope.launch {
                 val current = coroutineContext.job
                 try {
-                    val audio = recordAudio { status != null }
+                    val audio = recordAudio({ if (current.isActive) level(it) }) { status != null }
                     if (audio.none { it > 128 || it < -128 }) {
                         error("未听到语音，请检查麦克风后重试")
                         return@launch
@@ -97,7 +129,7 @@ private suspend fun recordAudio(finished: () -> Boolean) = withContext(Dispatche
                     }
                     status = "正在本地转写…"
                     val text = transcribe(dir, audio)
-                    if (text.isBlank()) error("未识别到文字，请重试") else onResult(text)
+                    if (text.isBlank()) error("未识别到文字，请重试") else if (latestRoute == recordedRoute) onResult(text, sendAfter)
                 } catch (failure: Exception) {
                     if (failure is CancellationException) throw failure
                     error(when {
@@ -119,10 +151,12 @@ private suspend fun recordAudio(finished: () -> Boolean) = withContext(Dispatche
             recognizer.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {}
                 override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onRmsChanged(rmsdB: Float) { if (active === recognizer) level((rmsdB / 10f).coerceIn(0f, 1f)) }
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() { if (active === recognizer) status = "正在转写…" }
-                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onPartialResults(partialResults: Bundle?) {
+                    if (active === recognizer) partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                }
                 override fun onEvent(eventType: Int, params: Bundle?) {}
                 override fun onError(code: Int) {
                     if (active !== recognizer) return
@@ -133,22 +167,42 @@ private suspend fun recordAudio(finished: () -> Boolean) = withContext(Dispatche
                     if (active !== recognizer) return
                     val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                     close()
-                    if (text.isNullOrBlank()) error("未识别到文字，请重试") else onResult(text)
+                    if (text.isNullOrBlank()) error("未识别到文字，请重试") else if (latestRoute == recordedRoute) onResult(text, sendAfter)
                 }
             })
             recognizer.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true))
         } catch (_: RuntimeException) {
             close()
             error("无法启动录音，请检查系统语音服务")
         }
     }
-    IconButton(enabled = enabled, onClick = { error(null); permission.launch(Manifest.permission.RECORD_AUDIO) }) {
-        Icon(Icons.Outlined.MicNone, "语音", Modifier.size(19.dp))
+    if (!busy) normal {
+        IconButton(enabled = enabled, onClick = { error(null); recordedRoute = route; permission.launch(Manifest.permission.RECORD_AUDIO) }) {
+            Icon(Icons.Outlined.MicNone, "语音", Modifier.size(19.dp))
+        }
+    } else {
+        IconButton(onClick = ::close) { Icon(Icons.Filled.Close, "取消录音", Modifier.size(18.dp)) }
+        Text(status ?: partial.ifBlank { "录音中…" }, Modifier.weight(1f), style = chatBody,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}", style = MaterialTheme.typography.bodySmall)
+        val color = MaterialTheme.colorScheme.tertiary
+        val width = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        if (width >= with(density) { 360.dp.toPx() } && density.fontScale < 1.5f) {
+            Canvas(Modifier.padding(start = 6.dp).size(46.dp, 18.dp)) {
+                levels.forEachIndexed { index, value ->
+                    val x = (index + .5f) * size.width / levels.size
+                    val h = maxOf(1.dp.toPx(), value * center.y)
+                    drawLine(color, Offset(x, center.y - h), Offset(x, center.y + h), 2.dp.toPx())
+                }
+            }
+        }
+        IconButton(enabled = status == null, onClick = { finish() }) {
+            Icon(Icons.Filled.Stop, "停止录音并编辑", Modifier.size(20.dp))
+        }
+        Action("发送", enabled && status == null, primary = true) { finish(true) }
     }
-    if (busy) AlertDialog(onDismissRequest = ::close, title = { Text(status ?: "录音中 · $seconds 秒") },
-        text = { Text("音频仅在设备上处理，转写后可编辑。") },
-        confirmButton = { Action("完成", status == null, primary = true, click = ::finish) },
-        dismissButton = { Action("取消") { close() } })
 }

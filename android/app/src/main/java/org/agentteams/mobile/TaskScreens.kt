@@ -11,14 +11,14 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.Forum
-import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.outlined.MyLocation
+import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -88,11 +88,9 @@ import org.agentteams.mobile.core.*
                     val progress = if (children.isEmpty() || !state.taskIndexComplete) "" else " · ${children.count { it.stage == TaskStage.COMPLETED }}/${children.size}"
                     val owner = task.assignee.removePrefix("@").substringBefore(':')
                     val step = task.currentStep(children)
-                    val subtitle = when {
-                        step != null -> "$owner$progress · ${step.stage.label} · ${step.title}"
-                        mode == 0 -> "$owner$progress · ${task.projectLabel}"
-                        else -> "$owner$progress"
-                    }
+                    val team = task.teamId.takeIf { it.isNotEmpty() }
+                    val detail = if (step != null) "${step.stage.label} · ${step.title}" else task.projectTitle
+                    val subtitle = listOfNotNull("$owner$progress", team, detail.takeIf { it.isNotBlank() }).joinToString(" · ")
                     SummaryRow(task.title, subtitle, task.stage.label, account = state.taskAvatar(task)) {
                         openTask(task.id)
                     }
@@ -147,25 +145,55 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
     Scaffold(topBar = { TopAppBar(expandedHeight = 52.dp, title = { Text("任务详情", style = MaterialTheme.typography.titleSmall) }, navigationIcon = {
         IconButton(onClick = model::back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
     }) }) { padding ->
-        val scroll = rememberScrollState()
-        // The initial layout lacks the asynchronous spec, results and files.
-        var restore by remember { mutableIntStateOf(scroll.value) }
-        LaunchedEffect(scroll.maxValue, scroll.isScrollInProgress) {
-            if (scroll.isScrollInProgress) restore = 0
-            if (restore > 0 && scroll.maxValue != Int.MAX_VALUE && scroll.maxValue >= restore) {
-                scroll.scrollTo(restore)
-                restore = 0
-            }
-        }
-        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(scroll).padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        Column(Modifier.fillMaxSize().padding(padding)) {
             if (task != null) TaskDetails(task, state, model)
-            else {
+            else TaskScroll {
                 val attempt = state.tasks.previousAttemptById(state.selectedTask)
                 if (attempt == null) Text("任务已更新，返回看板查看最新任务。")
                 else AttemptDetails(attempt, model)
             }
         }
     }
+}
+
+@Composable private fun TaskScroll(content: @Composable ColumnScope.() -> Unit) {
+    val scroll = rememberScrollState()
+    // The initial layout lacks the asynchronous spec, results and files.
+    var restore by remember { mutableIntStateOf(scroll.value) }
+    LaunchedEffect(scroll.maxValue, scroll.isScrollInProgress) {
+        if (scroll.isScrollInProgress) restore = 0
+        if (restore > 0 && scroll.maxValue != Int.MAX_VALUE && scroll.maxValue >= restore) {
+            scroll.scrollTo(restore)
+            restore = 0
+        }
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp), content = content)
+}
+
+@Composable internal fun TaskPage(page: Int, content: @Composable (Int) -> Unit) {
+    val pages = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    // A Markdown AndroidView must leave the composition before another tab takes its place.
+    key(page) {
+        pages.SaveableStateProvider(page) { content(page) }
+    }
+}
+
+@Composable internal fun TaskTabs(page: Int, select: (Int) -> Unit, actions: @Composable RowScope.() -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+        val scale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+        val names = listOf("概要", "拓扑", "事件")
+        if (maxWidth < 144.dp + maxOf(144.dp, (72 * scale + 60).dp)) {
+            Column {
+                Tabs(names, page, divider = false, select = select)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, content = actions)
+            }
+        } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Tabs(names, page, divider = false, select = select)
+            Row(content = actions)
+        }
+    }
+    HorizontalDivider()
 }
 
 @Composable private fun TaskResult(stage: TaskStage, meta: TaskMetadata?) {
@@ -248,7 +276,6 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
     val archiveIds = if (rooms.size == targets.size) rooms.distinct() else emptyList()
     val roomArchives = state.archivedRooms.filter { it.room_id in archiveIds }
     var archives by remember(archiveIds) { mutableStateOf<Map<String, ArchiveStatus>>(emptyMap()) }
-    // Keep the button's height while rechecking permissions without reusing an old confirmation.
     var archiveReady by remember(archiveIds, roomArchives) { mutableStateOf(false) }
     var archive by remember(archiveIds, roomArchives, archives) { mutableStateOf(false) }
     val active = (children + task).any { it.stage !in setOf(TaskStage.CANCELLED, TaskStage.COMPLETED, TaskStage.FAILED) }
@@ -297,122 +324,131 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
     var page by rememberSaveable { mutableIntStateOf(0) }
     var nodeId by rememberSaveable { mutableStateOf(task.id) }
     val node = graph.flatten().firstOrNull { it.id == nodeId } ?: task
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(task.stage.label, color = task.stage.color(), style = MaterialTheme.typography.bodySmall)
-        Text(task.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
-        Text("${task.projectLabel} · ${task.assignee.substringBefore(':').removePrefix("@")}", style = MaterialTheme.typography.bodySmall)
-        TaskResult(task.stage, meta)
-    }
-    if (children.isNotEmpty()) {
-        Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(10.dp)).padding(horizontal = 12.dp, vertical = 8.dp)) {
-            StepProgress(children, state.taskIndexComplete)
+    val collaboration = task.executionRoomId ?: meta?.executionRoomId ?: children.firstNotNullOfOrNull { it.executionRoomId }
+    val source = task.sourceRoomId?.takeIf { it in state.matrix.rooms }
+    val deletable = archiveIds.singleOrNull()?.takeIf { archived && archiveReady && state.deletionBlock(it) == null }
+    var menu by remember { mutableStateOf(false) }
+    var deleting by remember(deletable) { mutableStateOf(false) }
+    TaskTabs(page, { page = it }) {
+        if (collaboration != null && state.writable(collaboration) && archives[collaboration]?.archived != true) {
+            IconButton(onClick = { model.openRoom(collaboration, task.title) }) {
+                Icon(Icons.Outlined.Forum, "打开协作房间", Modifier.size(19.dp))
+            }
+        }
+        if (source != null) IconButton(onClick = { model.openRoom(source, eventId = meta?.originEvent(source)) }) {
+            Icon(Icons.Outlined.MyLocation, "定位来源消息", Modifier.size(19.dp))
+        }
+        if (canCancel || (archiveReady && canArchive) || deletable != null) Box {
+            IconButton(onClick = { menu = true }, enabled = !working) {
+                Icon(Icons.Outlined.MoreHoriz, "更多任务操作", Modifier.size(20.dp))
+            }
+            DropdownMenu(menu, { menu = false }) {
+                if (canCancel) DropdownMenuItem(text = { Text("取消任务", color = MaterialTheme.colorScheme.error) },
+                    onClick = { menu = false; cancel = true })
+                if (archiveReady && canArchive) DropdownMenuItem(text = { Text(if (archived) "恢复归档房间" else "归档协作房间") },
+                    onClick = { menu = false; archive = true })
+                if (deletable != null) DropdownMenuItem(text = { Text("永久删除", color = MaterialTheme.colorScheme.error) },
+                    onClick = { menu = false; deleting = true })
+            }
         }
     }
-    Tabs(listOf("概要", "拓扑", "事件"), page) { page = it }
-    when (page) {
-        0 -> {
-            val collaboration = task.executionRoomId ?: meta?.executionRoomId ?: children.firstNotNullOfOrNull { it.executionRoomId }
-            OutlinedCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
-                    Text("下一步", style = MaterialTheme.typography.labelMedium)
-                    val next = task.currentStep(children)
-                    Text(next?.let { "${it.title} · ${it.stage.label}" } ?: when (task.stage) {
-                        TaskStage.REVIEW -> "等待验收"
-                        TaskStage.BLOCKED -> "处理阻塞原因后继续"
-                        TaskStage.REVISION -> "按验收意见修订后重新提交"
-                        TaskStage.COMPLETED -> "查看任务结果和交付文件"
-                        else -> task.stage.label
-                    })
-                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, androidx.compose.ui.Alignment.End)) {
-                        task.sourceRoomId?.takeIf { it != collaboration && it in state.matrix.rooms }?.let { room ->
-                            Action("查看来源会话") { model.openRoom(room, eventId = meta?.originEvent(room)) }
-                        }
-                        when {
-                            collaboration == null -> Text("协作房间尚未创建")
-                            collaboration in state.matrix.rooms || state.archivedRooms.any { it.room_id == collaboration } ->
-                                Action("打开协作房间", primary = true) { model.openRoom(collaboration, task.title) }
-                            else -> Text("尚未加入任务协作房间")
-                        }
-                    }
-                }
-            }
-            task.previousAttempt()?.let { previous ->
-                Action("查看返工前记录") { model.openTask(previous.id) }
-            }
-            meta?.cancellationReason?.let { SectionTitle("取消原因"); Text(it) }
-            val resultText = (meta?.result_summary ?: meta?.summary)?.takeIf(String::isNotBlank)
-            val needsAction = task.stage in setOf(TaskStage.BLOCKED, TaskStage.REVISION, TaskStage.FAILED)
-            if (needsAction && resultText != null) {
-                SectionTitle(if (task.stage == TaskStage.BLOCKED) "阻塞原因" else "执行结果")
-                MarkdownText(resultText)
-            }
-            if (needsAction) meta?.reviewNote?.let { SectionTitle("验收意见"); MarkdownText(it) }
-            (meta?.spec ?: task.summary)?.takeIf(String::isNotBlank)?.let { SectionTitle("任务说明"); MarkdownText(it) }
-            if (!needsAction && resultText != null) { SectionTitle("执行结果"); MarkdownText(resultText) }
-            if (task.dependencies.isNotEmpty()) Text("前置依赖 · " + task.dependencies.joinToString())
-            SelectionContainer {
-                Column {
-                    Text("任务编号 · ${task.taskId}", style = MaterialTheme.typography.bodySmall)
-                    if (task.runId.isNotBlank() && task.runId != task.taskId) {
-                        Text("Run ID · ${task.runId}", style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
-            children.forEach { child ->
-                SummaryRow(child.title, child.assignee.removePrefix("@").substringBefore(':'), child.stage.label, account = state.taskAvatar(child)) {
-                    model.openTask(child.id)
-                }
-            }
-            SectionTitle("任务产物")
-            filesError?.let { ErrorBanner(it) }
-            if (files == null && filesError == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (files?.isEmpty() == true) Text("暂无产物")
-            files.orEmpty().forEach { file ->
-                ArtifactRow(file, task.title, selectedFile == file.name) {
-                    if (!working) {
-                        selectedFile = file.name
-                        preview = model.taskPreview(task, file)
-                    }
-                }
-            }
+    if (deleting && deletable != null) {
+        DeleteRoomDialog(state.archivedRooms.first { it.room_id == deletable }, state, { deleting = false }) {
+            perform { model.deleteArchived(deletable); model.back() }
         }
-        1 -> {
-            TaskGraph(graph, node.id) { nodeId = it }
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                graph.flatten().map { it.stage }.distinct().forEach { stage ->
-                    Text("● ", color = stage.color())
-                    Text(stage.label, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            TaskFilter(node.title, graph.flatten().map { it.id to it.title }) { nodeId = it }
-            var section by rememberSaveable { mutableIntStateOf(0) }
-            Tabs(listOf("子任务概要", "节点产物", "全部产物"), section) { section = it }
-            if (section == 0) {
-                Text("${node.assignee} · ${node.stage.label}")
-                val nodes = graph.flatten()
-                nodes.find { it.taskId == node.parentTaskId }?.let { Text("所属任务 · ${it.title}") }
-                Text("上游 · " + nodes.filter { it.taskId in node.dependencies }.joinToString { it.title }.ifBlank { "无" })
-                Text("下游 · " + nodes.filter { node.taskId in it.dependencies || (it.dependencies.isEmpty() && it.parentTaskId == node.taskId) }.joinToString { it.title }.ifBlank { "无" })
-                node.summary?.let { Text(it) }
-                if (node != task) Action("打开子任务") { model.openTask(node.id) }
-            } else TaskFileRows(if (section == 1) listOf(node) else graph.flatten(), model)
-        }
-        2 -> {
-            Action(if (showTrace) "收起 Trace" else "查看 Trace") { showTrace = !showTrace }
-            if (showTrace) TaskTracePanel(task, model)
-            TaskTimeline(task, meta, children, model)
-        }
-    }
-    cancellation?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-    if (canCancel) OutlinedButton(onClick = { cancel = true }, enabled = !working) { Text("取消任务") }
-    if (canArchive) OutlinedButton(onClick = { archive = true }, enabled = !working && archiveReady) {
-        Text(if (!archiveReady) "正在核对权限…" else if (archived) "恢复归档房间" else "归档协作房间")
     }
     if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
     error?.let { ErrorBanner(it) }
+    cancellation?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    TaskPage(page) { selected ->
+        TaskScroll {
+            when (selected) {
+                0 -> {
+                    Text(task.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+                    Text(task.stage.label, color = task.stage.color(), style = MaterialTheme.typography.bodySmall)
+                    if (children.isNotEmpty()) StepProgress(children, state.taskIndexComplete)
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Avatar(task.assignee, true, state.taskAvatar(task))
+                        Text("${task.assignee.substringBefore(':').removePrefix("@")} · ${task.projectLabel}", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    TaskResult(task.stage, meta)
+                    task.previousAttempt()?.let { previous ->
+                        Action("查看返工前记录") { model.openTask(previous.id) }
+                    }
+                    meta?.cancellationReason?.let { SectionTitle("取消原因"); Text(it) }
+                    val resultText = (meta?.result_summary ?: meta?.summary)?.takeIf(String::isNotBlank)
+                    val needsAction = task.stage in setOf(TaskStage.BLOCKED, TaskStage.REVISION, TaskStage.FAILED)
+                    if (needsAction && resultText != null) {
+                        SectionTitle(if (task.stage == TaskStage.BLOCKED) "阻塞原因" else "执行结果")
+                        MarkdownText(resultText)
+                    }
+                    if (needsAction) meta?.reviewNote?.let { SectionTitle("验收意见"); MarkdownText(it) }
+                    if (!needsAction && resultText != null) { SectionTitle("执行结果"); MarkdownText(resultText) }
+                    var expanded by rememberSaveable { mutableStateOf(false) }
+                    TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起任务说明" else "任务说明与编号") }
+                    if (expanded) {
+                        (meta?.spec ?: task.summary)?.takeIf(String::isNotBlank)?.let { MarkdownText(it) }
+                        if (task.dependencies.isNotEmpty()) Text("前置依赖 · " + task.dependencies.joinToString())
+                        SelectionContainer {
+                            Column {
+                                Text("任务编号 · ${task.taskId}", style = MaterialTheme.typography.bodySmall)
+                                if (task.runId.isNotBlank() && task.runId != task.taskId) Text("Run ID · ${task.runId}", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    children.forEach { child ->
+                        SummaryRow(child.title, child.assignee.removePrefix("@").substringBefore(':'), child.stage.label, account = state.taskAvatar(child)) {
+                            model.openTask(child.id)
+                        }
+                    }
+                    SectionTitle("任务产物")
+                    filesError?.let { ErrorBanner(it) }
+                    if (files == null && filesError == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (files?.isEmpty() == true) Text("暂无产物")
+                    files.orEmpty().forEach { file ->
+                        ArtifactRow(file, task.title, selectedFile == file.name) {
+                            if (!working) {
+                                selectedFile = file.name
+                                preview = model.taskPreview(task, file)
+                            }
+                        }
+                    }
+                }
+                1 -> {
+                    TaskGraph(graph, node.id) { nodeId = it }
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        graph.flatten().map { it.stage }.distinct().forEach { stage ->
+                            Text("● ", color = stage.color())
+                            Text(stage.label, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    TaskFilter(node.title, graph.flatten().map { it.id to it.title }) { nodeId = it }
+                    var section by rememberSaveable { mutableIntStateOf(0) }
+                    Tabs(listOf("子任务概要", "节点产物", "全部产物"), section) { section = it }
+                    if (section == 0) {
+                        Text("${node.assignee} · ${node.stage.label}")
+                        val nodes = graph.flatten()
+                        nodes.find { it.taskId == node.parentTaskId }?.let { Text("所属任务 · ${it.title}") }
+                        Text("上游 · " + nodes.filter { it.taskId in node.dependencies }.joinToString { it.title }.ifBlank { "无" })
+                        Text("下游 · " + nodes.filter { node.taskId in it.dependencies || (it.dependencies.isEmpty() && it.parentTaskId == node.taskId) }.joinToString { it.title }.ifBlank { "无" })
+                        node.summary?.let { Text(it) }
+                        if (node != task) Action("打开子任务") { model.openTask(node.id) }
+                    } else TaskFileRows(if (section == 1) listOf(node) else graph.flatten(), model)
+                }
+                2 -> {
+                    Action(if (showTrace) "收起 Trace" else "查看 Trace") { showTrace = !showTrace }
+                    if (showTrace) TaskTracePanel(task, model)
+                    TaskTimeline(task, meta, children, model)
+                }
+            }
+        }
+    }
     preview?.let { FilePreviewDialog(it) { preview = null } }
-    if (cancel) AlertDialog(onDismissRequest = { cancel = false }, title = { Text("取消任务") },
-        text = { OutlinedTextField(reason, { reason = it }, label = { Text("取消原因（必填）") }) },
+    if (cancel && canCancel) AlertDialog(onDismissRequest = { cancel = false }, title = { Text("取消任务") },
+        text = { Column {
+            Text("取消后保留已完成的结果。")
+            OutlinedTextField(reason, { reason = it }, label = { Text("取消原因（必填）") })
+        } },
         confirmButton = { TextButton(enabled = reason.isNotBlank(), onClick = {
             cancel = false
             perform {
@@ -422,7 +458,7 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
                 reason = ""
             }
         }) { Text("确认取消") } }, dismissButton = { TextButton(onClick = { cancel = false }) { Text("关闭") } })
-    if (archive) AlertDialog(onDismissRequest = { archive = false }, title = { Text(if (archived) "恢复归档房间？" else "归档协作房间？") },
+    if (archive && canArchive && archiveReady) AlertDialog(onDismissRequest = { archive = false }, title = { Text(if (archived) "恢复归档房间？" else "归档协作房间？") },
         text = { Text(if (archived) "恢复后成员可以继续协作。" else (if (active) "任务仍在进行。" else "") + "归档后所有成员停止同步这些房间，仍可查看历史和产物。") },
         confirmButton = { TextButton(onClick = {
             archive = false
@@ -438,9 +474,9 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
     val dark = isSystemInDarkTheme()
     return when (this) {
         TaskStage.PENDING, TaskStage.UNKNOWN, TaskStage.CANCELLED -> MaterialTheme.colorScheme.onSurfaceVariant
-        TaskStage.ASSIGNED, TaskStage.ACTIVE -> if (dark) Color(0xFF8FCAFF) else Color(0xFF1B63A0)
-        TaskStage.REVIEW -> if (dark) Color(0xFFFFC27B) else Color(0xFF934E00)
-        TaskStage.COMPLETED -> MaterialTheme.colorScheme.tertiary
+        TaskStage.ASSIGNED, TaskStage.ACTIVE -> MaterialTheme.colorScheme.tertiary
+        TaskStage.REVIEW -> if (dark) Color(0xFFF6C36B) else Color(0xFF87510B)
+        TaskStage.COMPLETED -> if (dark) Color(0xFF6CDC90) else Color(0xFF006D2C)
         TaskStage.REVISION -> if (dark) Color(0xFFEFB4F7) else Color(0xFF7C4888)
         TaskStage.BLOCKED, TaskStage.FAILED -> MaterialTheme.colorScheme.error
     }

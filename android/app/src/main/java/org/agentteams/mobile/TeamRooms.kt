@@ -70,12 +70,13 @@ import org.agentteams.mobile.core.deletionTasks
             byTeam.forEach { (team, ids) ->
                 val visible = rooms.filter { it.id in ids && (team.title.contains(query, true) || it.name.contains(query, true)) }
                 if ((selected == null && visible.isEmpty()) || (selected != null && selected != team.name)) return@forEach
+                val avatars = state.groupAvatars(team)
                 if (selected == null) {
                     val recent = visible.first()
                     val role = if (team.isAdmin(state.profile, state.session?.userId)) "管理员" else "成员"
                     item(key = team.name) {
                         SummaryRow(team.title, "$role · ${visible.size} 个房间 · ${recent.preview}",
-                            recent.activityLabel, visible.sumOf { it.unread }, team.icon) { selected = team.name; query = "" }
+                            recent.activityLabel, visible.sumOf { it.unread }, team.icon, avatars) { selected = team.name; query = "" }
                     }
                 } else {
                     item {
@@ -91,7 +92,7 @@ import org.agentteams.mobile.core.deletionTasks
                         items(group, key = { it.id }) { room ->
                             val title = team.roomTask(state.tasks, room.id)?.title ?: room.name
                             val icon = state.roomAvatar(room.id)
-                            ConversationRow(title, room, icon) { model.openRoom(room.id, title) }
+                            ConversationRow(title, room, icon, if (room.id == team.teamRoomID) avatars else emptyList()) { model.openRoom(room.id, title) }
                         }
                     }
                 }
@@ -134,24 +135,28 @@ import org.agentteams.mobile.core.deletionTasks
         }
     }
     deletion?.let { room ->
-        val tasks = state.tasks.deletionTasks(room.room_id)
-        val block = state.deletionBlock(room.room_id)
-        AlertDialog(onDismissRequest = { deletion = null }, title = { Text("永久删除协作房间？") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    room.name?.let { Text(it) }
-                    Text(room.room_id, style = MaterialTheme.typography.bodySmall)
-                    block?.let { ErrorBanner(it) }
-                    tasks.forEach { Text("· ${it.title}") }
-                    Text("所有成员的房间消息和关联任务文件将永久删除，无法恢复。请先将需要的文件保存到个人或团队文件区。")
-                }
-            }, confirmButton = {
-                Action("永久删除", enabled = block == null, danger = true) {
-                    deletion = null
-                    runArchive { model.deleteArchived(room.room_id) }
-                }
-            }, dismissButton = { Action("取消") { deletion = null } })
+        DeleteRoomDialog(room, state, { deletion = null }) { runArchive { model.deleteArchived(room.room_id) } }
     }
+}
+
+@Composable internal fun DeleteRoomDialog(room: ArchivedRoom, state: AppState, dismiss: () -> Unit, remove: () -> Unit) {
+    val tasks = state.tasks.deletionTasks(room.room_id)
+    val block = state.deletionBlock(room.room_id)
+    AlertDialog(onDismissRequest = { dismiss() }, title = { Text("永久删除协作房间？") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                room.name?.let { Text(it) }
+                Text(room.room_id, style = MaterialTheme.typography.bodySmall)
+                block?.let { ErrorBanner(it) }
+                tasks.forEach { Text("· ${it.title}") }
+                Text("所有成员的房间消息和关联任务文件将永久删除，无法恢复。请先将需要的文件保存到个人或团队文件区。")
+            }
+        }, confirmButton = {
+            Action("永久删除", enabled = block == null, danger = true) {
+                dismiss()
+                remove()
+            }
+        }, dismissButton = { Action("取消") { dismiss() } })
 }
 
 @Composable internal fun TeamRoles(team: Team) {

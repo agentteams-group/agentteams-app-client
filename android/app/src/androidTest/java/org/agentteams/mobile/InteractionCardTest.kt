@@ -201,6 +201,9 @@ class InteractionCardTest {
         val field = compose.onNodeWithContentDescription("消息输入框")
         field.performTextInput("待发送")
         edit()
+        field.assertTextContains("旧消息")
+        compose.onNodeWithText("正在编辑").assertIsDisplayed()
+        compose.onNodeWithText("取消").performClick()
         field.assertTextContains("待发送")
         compose.onNodeWithText("正在编辑").assertDoesNotExist()
         field.performTextClearance()
@@ -528,15 +531,82 @@ class InteractionCardTest {
         }
     }
 
+    @Test fun draggingHandleDoesNotOpenOrClearTheTaskIndicator() {
+        var panel by mutableStateOf("")
+        compose.setContent { AppTheme { ConversationHandle(true) { panel = it } } }
+        val bulb = compose.onNodeWithContentDescription("会话工具，有任务更新")
+        val y = bulb.fetchSemanticsNode().boundsInRoot.top
+        bulb.performTouchInput { swipe(center, center.copy(y = center.y + 140f)) }
+        assertTrue(bulb.fetchSemanticsNode().boundsInRoot.top > y)
+        bulb.performClick()
+        compose.onNodeWithContentDescription("会话文件").performClick()
+        compose.runOnIdle { assertEquals("文件", panel) }
+        compose.onNodeWithContentDescription("会话任务，有更新").performClick()
+        compose.runOnIdle { assertEquals("任务", panel) }
+    }
+
+    @Test fun overviewLeavesCompositionAndKeepsItsOwnStateAcrossTabs() {
+        var selected by mutableIntStateOf(0)
+        compose.setContent {
+            AppTheme {
+                TaskPage(selected) { tab ->
+                    if (tab == 0) {
+                        var visible by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+                        androidx.compose.foundation.layout.Column {
+                            Action("任务说明") { visible = true }
+                            if (visible) { Text("概要内容"); MarkdownText("**任务描述**") }
+                        }
+                    } else Text(if (tab == 1) "节点列表" else "事件列表")
+                }
+            }
+        }
+        compose.onNodeWithText("任务说明").performClick()
+        for (tab in listOf(1, 2, 1, 2)) {
+            compose.runOnIdle { selected = tab }
+            compose.onNodeWithText("概要内容").assertDoesNotExist()
+            compose.onNodeWithText(if (tab == 1) "节点列表" else "事件列表").assertIsDisplayed()
+        }
+        compose.runOnIdle { selected = 0 }
+        compose.onNodeWithText("概要内容").assertIsDisplayed()
+    }
+
+    @Test fun taskActionsWrapBelowTabsWhenWidthIsLimited() {
+        var page by mutableIntStateOf(0)
+        compose.setContent {
+            AppTheme {
+                Box(Modifier.width(270.dp)) {
+                    TaskTabs(page, { page = it }) {
+                        repeat(3) { Text("操作$it", Modifier.width(48.dp).height(48.dp)) }
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("事件").performClick()
+        compose.runOnIdle { assertEquals(2, page) }
+        val first = compose.onNodeWithText("操作0").fetchSemanticsNode().boundsInRoot
+        assertTrue(first.top >= compose.onNodeWithText("事件").fetchSemanticsNode().boundsInRoot.bottom)
+        compose.onNodeWithText("操作2").assertIsDisplayed()
+    }
+
+    @Test fun stopDoesNotToggleTheSteps() {
+        var stops = 0
+        val call = buildJsonObject { put("type", "tool_call"); put("tool_name", "read_file") }
+        compose.setContent { AppTheme { RunSteps(listOf(call), true, "执行中", stop = { stops++ }) } }
+        compose.onNodeWithText("停止").performClick()
+        compose.onNode(hasStateDescription("已收起")).assertExists()
+        compose.onNodeWithText("执行中").performClick()
+        compose.onNode(hasStateDescription("已展开")).assertExists()
+        compose.runOnIdle { assertEquals(1, stops) }
+    }
+
     @Test fun completedCallsUseOneLineAndOmitZeroFailures() {
         val calls = List(3) { buildJsonObject {
             put("type", "tool_call"); put("status", "succeeded"); put("tool_name", "read_file")
         } }
         compose.setContent { AppTheme { Box(Modifier.width(300.dp)) { RunSteps(calls, false) } } }
         compose.onNodeWithText("0 次失败", substring = true).assertDoesNotExist()
-        val count = compose.onNodeWithText("3 次调用", useUnmergedTree = true).getUnclippedBoundsInRoot()
-        val status = compose.onNodeWithText("已完成", useUnmergedTree = true).getUnclippedBoundsInRoot()
-        assertEquals(status.top, count.top)
+        compose.onNodeWithText("执行过程").assertIsDisplayed()
+        compose.onNodeWithText("3 步 · 3 次工具调用").assertIsDisplayed()
         compose.onNode(hasStateDescription("已收起")).assertHeightIsEqualTo(48.dp).performClick()
         compose.onAllNodes(hasStateDescription("详情已收起")).assertCountEquals(3)
     }
@@ -549,8 +619,9 @@ class InteractionCardTest {
             put("error", "缺少任务标题")
         }
         compose.setContent { AppTheme { RunSteps(listOf(thought, tool), false) } }
-        compose.onNodeWithText("创建任务").performClick()
-        compose.onNodeWithText("缺少任务标题").assertIsDisplayed()
+        compose.onNodeWithText("执行过程").performClick()
+        compose.onNodeWithText("缺少任务标题").assertDoesNotExist()
+        compose.onNodeWithContentDescription("1 次工具调用失败").assertExists()
         compose.onNodeWithText("检查上下文").assertDoesNotExist()
         compose.onNodeWithText("查看思考").performClick()
         val thinking = compose.onNodeWithText("检查上下文").assertIsDisplayed().getUnclippedBoundsInRoot()
@@ -591,7 +662,7 @@ class InteractionCardTest {
         compose.setContent { AppTheme { RunSteps(tools, true) } }
         compose.onNodeWithText("搜索代码 · public API").assertExists()
         compose.onNode(hasStateDescription("已收起")).performClick()
-        compose.onNodeWithText("2 次调用 · 1 次失败").assertExists()
+        compose.onNodeWithContentDescription("1 次工具调用失败").assertExists()
         compose.onNodeWithText("搜索代码 · github-dev-team.search_code").assertExists()
         compose.onNodeWithText("失败", substring = false).assertExists()
         compose.onAllNodesWithText("进行中").assertCountEquals(2)

@@ -38,6 +38,7 @@ data class AppState(
     val archiveLoaded: Boolean = false, val deletedRooms: Set<String> = emptySet(),
     val attachments: Map<String, AttachmentDraft> = emptyMap(),
     val queues: Map<String, List<QueuedMessage>> = emptyMap(),
+    val roomProgress: RoomProgress = RoomProgress(),
     val roomBeforeTask: RoomDestination? = null,
     val selectedTab: Int = 0, val taskHistory: List<String> = emptyList(),
 ) {
@@ -159,6 +160,9 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
     fun selectTab(index: Int) { mutable.update { it.copy(selectedTab = index) } }
     fun openTask(id: String) {
         mutable.update { it.copy(selectedTask = id, taskHistory = it.taskHistory + listOfNotNull(it.selectedTask)) }
+    }
+    fun seeRoomTasks(room: String) {
+        mutable.update { it.copy(roomProgress = it.roomProgress.read(room)) }
     }
     fun openRoomTask(id: String) {
         mutable.update { it.copy(selectedTask = id, selectedRoom = null, roomBeforeTask = it.selectedRoom, taskHistory = emptyList()) }
@@ -373,7 +377,10 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
                     }
                 }
                 updateFor(s) { state ->
-                    state.copy(taskIndexComplete = catalog?.complete == true, tasks = merged.values.filterNot { it.executionRoomId in state.deletedRooms }.sortedBy { it.id },
+                    val index = merged.values.filterNot { it.executionRoomId in state.deletedRooms }.sortedBy { it.id }
+                    val progress = if (catalog?.complete == true && errors.isEmpty() && state.archiveLoaded)
+                        state.roomProgress.refresh(index, state.archivedRooms.map { it.room_id }.toSet()) else state.roomProgress
+                    state.copy(taskIndexComplete = catalog?.complete == true, tasks = index, roomProgress = progress,
                         attention = attention.filterNot { it.item.room_id in state.deletedRooms })
                 }
             }

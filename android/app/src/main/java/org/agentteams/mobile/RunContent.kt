@@ -11,6 +11,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.*
@@ -45,18 +47,12 @@ import org.agentteams.mobile.core.*
     return (pending.firstOrNull { it.label != "等待回执" } ?: pending.firstOrNull())?.label
 }
 
-@Composable internal fun RunContent(message: ChatMessage, state: AppState, model: AppViewModel, link: TaskLink?, linked: Boolean, runLabel: String?, focusedCall: String?, review: (String) -> Unit, focusedActivity: String? = null, onMessage: () -> Unit) {
+@Composable internal fun RunContent(message: ChatMessage, state: AppState, model: AppViewModel, link: TaskLink?, linked: Boolean, runLabel: String?, focusedCall: String?, review: (String) -> Unit, focusedActivity: String? = null, stop: (() -> Unit)? = null, onMessage: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val room = state.selectedRoom?.id
-        val chatRoom = state.matrix.rooms[room]
         val pending = mutableListOf<JsonObject>()
         val blocks = message.blocks
         val lastStep = blocks.indexOfLast { it.text("type") == "thinking" || it.text("type") == "tool_call" }
-        val active = lastStep >= 0 && (message.streaming ||
-            remember(room, chatRoom?.events, chatRoom?.members, state.session?.userId, state.assistants, message) {
-                val execution = room?.let { state.execution(it, message.sender) }
-                execution?.status == "running" && execution.appliesTo(message)
-            })
         // Flush the final steps at the same Compose call site, even when a later edit appends text.
         for (index in 0..blocks.size) {
             val block = blocks.getOrNull(index)
@@ -66,14 +62,15 @@ import org.agentteams.mobile.core.*
                 continue
             }
             if (pending.isNotEmpty()) {
-                RunSteps(pending.toList(), active, runLabel.takeIf { index > lastStep }, focusedCall)
+                val label = runLabel.takeIf { index > lastStep }
+                RunSteps(pending.toList(), label != null, label, focusedCall, stop.takeIf { label != null })
                 pending.clear()
             }
             if (block == null) break
             val data = block.obj("payload") ?: block
             when (type) {
                 "text" -> {
-                    val text = data.text("text") ?: message.body
+                    val text = message.withoutQuote(data.text("text") ?: message.body)
                     val label = when {
                         linked -> ""
                         link?.room in state.deletedRooms -> "（任务已删除）"
@@ -103,6 +100,7 @@ import org.agentteams.mobile.core.*
                 "error" -> if (data.text("kind") == "failed") ErrorBanner(data.text("title") ?: message.body)
                     else Text(data.text("title") ?: message.body, style = MaterialTheme.typography.bodySmall)
                 "review.report" -> {
+                    val chatRoom = state.matrix.rooms[room]
                     val editable = chatRoom != null && state.writable(chatRoom.id) && !state.sending &&
                         state.assistants.any { it.matrixUserID == message.sender } && message.sender in chatRoom.members
                     key(message.id, index) {
@@ -189,7 +187,7 @@ import org.agentteams.mobile.core.*
     }
 }
 
-@Composable internal fun RunSteps(blocks: List<JsonObject>, streaming: Boolean, runLabel: String? = null, focusedCall: String? = null) {
+@Composable internal fun RunSteps(blocks: List<JsonObject>, streaming: Boolean, runLabel: String? = null, focusedCall: String? = null, stop: (() -> Unit)? = null) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val calls = remember(blocks) {
         blocks.map { if (it.text("type") == "tool_call") ToolStep(it.obj("payload") ?: it) else null }
@@ -205,13 +203,13 @@ import org.agentteams.mobile.core.*
     val mixed = tools.isNotEmpty() && tools.size < blocks.size
     var showThinking by rememberSaveable { mutableStateOf(false) }
     val current = tools.lastOrNull { streaming && it.running } ?: tools.lastOrNull()
-    val title = if (current == null) "思考摘要" else listOfNotNull(current.action,
+    val title = if (blocks.isEmpty()) "等待进展" else if (current == null) "思考摘要" else listOfNotNull(current.action,
         current.target ?: current.shortName).joinToString(" · ")
-    val status = runLabel ?: current?.statusLabel(streaming) ?: if (streaming) "正在输出…" else "查看"
+    val status = runLabel ?: "进行中"
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().bringIntoViewRequester(header).semantics { stateDescription = if (expanded) "已展开" else "已收起" }
-            .clickable(role = Role.Button, onClickLabel = if (expanded) "收起执行过程" else "展开执行过程") {
+            .clickable(enabled = blocks.isNotEmpty(), role = Role.Button, onClickLabel = if (expanded) "收起执行过程" else "展开执行过程") {
                 expanded = !expanded
                 if (expanded) scope.launch {
                     withFrameNanos { }
@@ -220,38 +218,37 @@ import org.agentteams.mobile.core.*
             }
             .heightIn(min = 48.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Icon(Icons.Outlined.Build, null, Modifier.size(14.dp), tint = muted)
-            if (mixed && expanded) Box(Modifier.weight(1f)) {
-                Action(if (showThinking) "收起思考" else "查看思考") {
-                    showThinking = !showThinking
-                    scope.launch {
-                        withFrameNanos { }
-                        header.bringIntoView()
-                    }
+            if (streaming) {
+                val tint = when {
+                    status.startsWith("等待") -> if (androidx.compose.foundation.isSystemInDarkTheme()) androidx.compose.ui.graphics.Color(0xfff6c36b) else androidx.compose.ui.graphics.Color(0xff87510b)
+                    status.contains("拒绝") -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.tertiary
                 }
-            } else Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
-                color = if (streaming) LocalContentColor.current else muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (tools.isNotEmpty()) {
-                val count = if (failed > 0 && tools.size > 1) "${tools.size} 次调用 · $failed 次失败" else "${tools.size} 次调用"
-                Text(count, style = MaterialTheme.typography.bodySmall,
-                    color = if (failed > 0) MaterialTheme.colorScheme.error else muted)
+                CircularProgressIndicator(Modifier.size(12.dp), color = tint, strokeWidth = 1.5.dp)
+                Text(status, style = MaterialTheme.typography.bodySmall, color = tint)
+                if (stop != null) Row(Modifier.clickable(role = Role.Button, onClick = stop)
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Stop, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
+                    Text("停止", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                    color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            } else {
+                Text("执行过程", style = MaterialTheme.typography.bodyMedium, color = muted)
+                Text("${blocks.size} 步 · ${tools.size} 次工具调用", Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall, color = muted)
             }
-            if (!(failed > 0 && tools.size > 1 && runLabel == null && !streaming)) {
-                Text(status, style = MaterialTheme.typography.bodySmall, color = when {
-                    runLabel == null && current?.failed == true -> MaterialTheme.colorScheme.error
-                    streaming -> MaterialTheme.colorScheme.tertiary
-                    else -> muted
-                })
-            }
-            Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+            if (failed > 0) Icon(Icons.Outlined.ErrorOutline, "$failed 次工具调用失败",
+                Modifier.size(15.dp), tint = MaterialTheme.colorScheme.error)
+            if (blocks.isNotEmpty()) Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                 null, Modifier.size(16.dp), tint = muted)
         }
         if (expanded) {
+            if (mixed) Action(if (showThinking) "收起思考" else "查看思考") { showThinking = !showThinking }
             val indices = blocks.indices.filter { !mixed || showThinking || calls[it] != null }
             fun stepKey(index: Int): Any = calls[index]?.data?.text("tool_call_id")?.takeIf { it.isNotBlank() } ?: index
             @Composable fun Step(index: Int, reveal: (() -> Unit)? = null) {
                 val step = calls[index]
-                HorizontalDivider()
                 if (step != null) ToolDetails(step, streaming, index == focusedIndex, reveal)
                 else {
                     val block = blocks[index]
@@ -312,8 +309,13 @@ import org.agentteams.mobile.core.*
                 }
             }
         }
-        .heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 5.dp), verticalArrangement = Arrangement.Center) {
+        .drawWithContent {
+            drawLine(muted.copy(alpha = 0.25f), Offset(6.dp.toPx(), 0f), Offset(6.dp.toPx(), size.height))
+            drawCircle(tint, 2.5.dp.toPx(), Offset(6.dp.toPx(), size.height / 2))
+            drawContent()
+        }.heightIn(min = 48.dp).padding(start = 16.dp, end = 4.dp), verticalArrangement = Arrangement.Center) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.Build, null, Modifier.padding(end = 4.dp).size(12.dp), tint = muted)
             Text(listOfNotNull(step.action, if (details) step.name.takeIf { it.isNotBlank() } else step.shortName).joinToString(" · "),
                 Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
                 color = if (active && step.running) tint else LocalContentColor.current)
@@ -322,8 +324,8 @@ import org.agentteams.mobile.core.*
             Icon(if (details) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                 null, Modifier.padding(start = 4.dp).size(16.dp), tint = muted)
         }
-        if (details || !step.failed || step.summary == null) step.target?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-        if (step.failed || (!details && step.target == null)) step.summary?.let {
+        step.target?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        if ((details && step.failed) || (!step.failed && !details && step.target == null)) step.summary?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = tint, maxLines = if (step.failed) 2 else 1, overflow = TextOverflow.Ellipsis)
         }
     }

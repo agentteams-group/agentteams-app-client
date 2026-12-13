@@ -11,6 +11,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.semantics.heading
@@ -59,6 +61,7 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
     val load: suspend () -> FilePayload)
 
 @Composable internal fun FilePreviewDialog(request: PreviewRequest,
+    switchImage: ((Int) -> Unit)? = null,
     actions: (@Composable (FilePayload, Boolean) -> Unit)? = null, close: () -> Unit) {
     val filename = remember(request) { displayFilename(request.name) }
     var confirmed by remember(request) { mutableStateOf(false) }
@@ -103,7 +106,7 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
                 Text(filename, Modifier.padding(top = 8.dp).semantics { heading() },
                     style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                 val file = ready
-                if (file != null) key(request) { FilePreviewContent(file, busy, actions) }
+                if (file != null) key(request) { FilePreviewContent(file, busy, actions, switchImage) }
                 else PreviewStatus(failed) { attempt++ }
             }
         }
@@ -335,13 +338,35 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable private fun ColumnScope.FilePreviewContent(file: PreviewFile, processing: MutableState<Boolean>,
-    actions: (@Composable (FilePayload, Boolean) -> Unit)?) {
+    actions: (@Composable (FilePayload, Boolean) -> Unit)?, switchImage: ((Int) -> Unit)?) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var status by remember(file) { mutableStateOf<String?>(null) }
     var busy by processing
     val safe = safeFilename(file.name)
     val mime = file.payload.mime.substringBefore(';')
+    fun openOriginal(share: Boolean) {
+        scope.launch {
+            busy = true
+            try {
+                val saved = withContext(Dispatchers.IO) {
+                    val directory = File(context.cacheDir, "previews/${UUID.randomUUID()}")
+                    check(directory.mkdirs()) { "无法创建预览目录" }
+                    File(directory, safe).apply { writeBytes(file.payload.bytes) }
+                }
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", saved)
+                val intent = if (share) {
+                    val send = Intent(Intent.ACTION_SEND).setType(mime)
+                        .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    Intent.createChooser(send, "分享原文件")
+                } else Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                context.startActivity(intent)
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                status = if (failure is android.content.ActivityNotFoundException) "设备没有可打开此文件的应用，可以先导出文件。" else failure.localizedMessage
+            } finally { busy = false }
+        }
+    }
     val ext = file.name.substringAfterLast('.').lowercase()
     val isPdf = mime == "application/pdf" || ext == "pdf"
     val isImage = mime.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "gif")
@@ -353,7 +378,8 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
         } else null
     }
     val size = file.limit?.size ?: file.payload.bytes.size.toLong()
-    Text(if (size >= 0) "$mime · $size B" else mime, style = MaterialTheme.typography.bodySmall)
+    val format = if (ext in setOf("pptx", "ppt", "pdf")) ext.uppercase() else mime
+    Text(if (size >= 0) "$format · $size B" else format, style = MaterialTheme.typography.bodySmall)
     if (file.limit == null && ext in setOf("md", "json", "html", "htm")) Tabs(listOf("预览", "源码"), if (source) 1 else 0) { source = it == 1 }
     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -366,25 +392,11 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
             ext == "json" -> Text(runCatching { org.json.JSONObject(text).toString(2) }.getOrDefault(text), fontFamily = FontFamily.Monospace)
             else -> Text(text, fontFamily = FontFamily.Monospace)
         }
-        else if (isPdf || isImage) InlinePreview(file, isPdf)
+        else if (isPdf || isImage) InlinePreview(file, isPdf, if (busy) null else switchImage)
         else {
             Text("当前格式不支持直接预览，可用其他应用打开或下载原文件。")
             Action("用系统应用预览", !busy) {
-                scope.launch {
-                    busy = true
-                    try {
-                        val saved = withContext(Dispatchers.IO) {
-                            val directory = File(context.cacheDir, "previews/${UUID.randomUUID()}")
-                            check(directory.mkdirs()) { "无法创建预览目录" }
-                            File(directory, safe).apply { writeBytes(file.payload.bytes) }
-                        }
-                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", saved)
-                        context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-                    } catch (failure: Exception) {
-                        if (failure is CancellationException) throw failure
-                        status = if (failure is android.content.ActivityNotFoundException) "设备没有可打开此文件的应用，可以先导出文件。" else failure.localizedMessage
-                    } finally { busy = false }
-                }
+                openOriginal(false)
             }
         }
     }
@@ -395,7 +407,10 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
                 file.limit?.download?.invoke(stream) ?: stream.write(file.payload.bytes)
             }
         }
-        if (file.limit == null) actions?.invoke(file.payload, busy)
+        if (file.limit == null) {
+            Action("分享原文件", !busy) { openOriginal(true) }
+            actions?.invoke(file.payload, busy)
+        }
     }
 }
 
@@ -446,7 +461,7 @@ internal fun decodeImage(bytes: ByteArray, size: Int): Bitmap {
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, scaled) ?: error("无法预览图片")
 }
 
-@Composable private fun InlinePreview(file: PreviewFile, pdf: Boolean) {
+@Composable private fun InlinePreview(file: PreviewFile, pdf: Boolean, switchImage: ((Int) -> Unit)?) {
     var zoom by remember { mutableFloatStateOf(1f) }
     val cache = LocalContext.current.cacheDir
     var page by remember(file) { mutableIntStateOf(0) }
@@ -481,12 +496,20 @@ internal fun decodeImage(bytes: ByteArray, size: Int): Bitmap {
         null -> LinearProgressIndicator(Modifier.fillMaxWidth())
         else -> current.fold(onSuccess = { (bitmap, pages) ->
             Row {
+                Action("适配", zoom != 1f) { zoom = 1f }
                 Action("缩小", zoom > 1f) { zoom -= .5f }
                 Action("放大", zoom < 3f) { zoom += .5f }
             }
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val width = maxWidth * zoom
-                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                val pan = if (switchImage == null || zoom > 1f) Modifier.horizontalScroll(rememberScrollState())
+                    else Modifier.pointerInput(file, switchImage) {
+                        var distance = 0f
+                        detectHorizontalDragGestures(onDragStart = { distance = 0f }, onDragEnd = {
+                            if (kotlin.math.abs(distance) > 40.dp.toPx()) switchImage(if (distance < 0) 1 else -1)
+                        }) { _, delta -> distance += delta }
+                    }
+                Row(pan) {
                     Image(bitmap.asImageBitmap(), contentDescription = file.name, modifier = Modifier.width(width)
                         .aspectRatio(bitmap.width.toFloat() / bitmap.height))
                 }

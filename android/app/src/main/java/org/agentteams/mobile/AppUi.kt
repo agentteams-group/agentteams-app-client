@@ -77,6 +77,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                     val room = state.selectedRoom
                     val taskId = state.selectedTask
                     val route = when {
+                        room != null && taskId != null -> "task-room:$taskId:${room.id}"
                         room != null -> "room:${room.id}"
                         taskId != null -> "task:$taskId"
                         else -> "home"
@@ -119,6 +120,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
         Spacer(Modifier.height(16.dp))
         Text("AgentTeams", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
         Text("连接已有工作区", style = MaterialTheme.typography.titleMedium)
+        Text("同一部署可填写相同地址。连接电脑时请用手机可访问的局域网地址，localhost 指向手机本身。",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         val matrixInvalid = matrix.isNotEmpty() && runCatching { ServerAddress(matrix) }.isFailure
         val controllerInvalid = controller.isNotEmpty() && runCatching { ServerAddress(controller) }.isFailure
         OutlinedTextField(matrix, enabled = !busy, isError = matrixInvalid || failure?.field == LoginField.MATRIX, onValueChange = { matrix = it }, label = { Text("Matrix 地址") }, placeholder = { Text("https://matrix.example.com") },
@@ -310,8 +313,8 @@ internal val ChatRoom.activityLabel get() = lastContent?.let {
     java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(it.timestamp))
 }.orEmpty()
 
-@Composable internal fun ConversationRow(name: String, room: ChatRoom, account: AvatarKey? = null, open: () -> Unit) {
-    SummaryRow(name, room.preview, room.activityLabel, room.unread, account, open)
+@Composable internal fun ConversationRow(name: String, room: ChatRoom, account: AvatarKey? = null, group: List<AvatarKey> = emptyList(), open: () -> Unit) {
+    SummaryRow(name, room.preview, room.activityLabel, room.unread, account, group, open = open)
 }
 
 @Composable fun SectionTitle(title: String) { Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp).semantics { heading() }) }

@@ -60,3 +60,14 @@ internal fun AppState.taskAvatar(task: BoardTask): AvatarKey? {
     if (':' in task.assignee) return avatarKey(task.assignee)
     return teams.singleOrNull { it.name == task.teamId }?.memberAvatar(task.assignee)
 }
+
+internal fun AppState.groupAvatars(team: Team): List<AvatarKey> {
+    val members = matrix.rooms[team.teamRoomID]?.members.orEmpty()
+    val ids = members.keys.filterNot { it == session?.userId }.sorted()
+    val known = ids.mapNotNull { avatarKey(it) }
+    if (known.size > 1) return known.take(4)
+    return (listOfNotNull(team.icon) + (team.workerMembers + team.members).mapNotNull {
+        val id = it.matrixUserID ?: it.matrixUserId
+        if (id.isNullOrBlank()) team.memberAvatar(it.name) else avatarKey(id)
+    }).distinct().take(4)
+}
