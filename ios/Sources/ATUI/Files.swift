@@ -1,0 +1,461 @@
+import SwiftUI
+import ATCore
+import UniformTypeIdentifiers
+#if os(iOS)
+import QuickLook
+import WebKit
+#endif
+
+struct FileRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let store: AppStore
+    let file: BrowserFile
+    private var origin: String?
+    private var showOrigin = true
+    private var target: ArtifactTarget?
+    private var imageURI: String?
+    private var inList = false
+    init(store: AppStore, file: WorkspaceFile, imageURI: String? = nil, inList: Bool = false,
+         origin: String? = nil, target: ArtifactTarget? = nil, showOrigin: Bool = true) {
+        self.showOrigin = showOrigin
+        self.target = target
+        self.origin = origin
+        self.inList = inList
+        self.store = store; self.file = .workspace(file); self.imageURI = imageURI
+    }
+    init(store: AppStore, item: BrowserFile, inList: Bool = false, origin: String? = nil) {
+        self.origin = origin
+        self.store = store; file = item; self.inList = inList
+    }
+    var body: some View {
+        NavigationLink { FilePreview(store:store,file:file,origin:origin,target:target) } label: {
+            if let imageURI {
+                VStack(alignment:.leading,spacing:4) {
+                    ImageThumbnail(source:.matrix(store,imageURI)).frame(width:174,height:138)
+                        .background(Color.canvas,in:RoundedRectangle(cornerRadius:10))
+                    Text(file.name).font(.meta).lineLimit(1).truncationMode(.middle).frame(maxWidth:174)
+                }.accessibilityElement(children:.combine).accessibilityLabel("查看原图 " + file.name)
+            } else { metadata(largeText:typeSize.isAccessibilitySize) }
+        }.buttonStyle(.plain)
+    }
+
+    func metadata(largeText: Bool) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "doc.text").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width:26)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(file.displayName).lineLimit(largeText ? nil : 2).truncationMode(.middle)
+                let layout = largeText ? AnyLayout(VStackLayout(alignment:.leading,spacing:2)) : AnyLayout(HStackLayout())
+                layout {
+                    if case let .team(entry) = file { Text(entry.team).lineLimit(largeText ? nil : 1) }
+                    if case let .workspace(entry) = file, entry.isResult { Text("结果文件") }
+                    HStack {
+                        Text((file.name as NSString).pathExtension.uppercased())
+                        if let size = file.size { Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)) }
+                    }
+                    if showOrigin, let origin { Text(origin).lineLimit(largeText ? nil : 1) }
+                }.foregroundStyle(Color.muted).font(.meta)
+            }.multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:largeText)
+            Spacer()
+            if !inList { Image(systemName: "chevron.right").font(.meta).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
+        }.frame(minHeight: 44).padding(.horizontal, 8).background(Color.canvas, in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+enum PreviewLimit {
+    static func megabytes(_ ext: String) -> Int64 {
+        ["pdf","ppt","pptx"].contains(ext.lowercased()) ? 50 : 5
+    }
+
+    static func exceeded(_ ext: String, size: Int64?) -> Bool {
+        (size ?? 0) > megabytes(ext) * 1024 * 1024
+    }
+}
+
+enum FilePreviewIssue: Equatable {
+    case denied, dashboard, retry(String)
+
+    init(_ error: Error, team: Bool) {
+        switch error {
+        case APIError.http(401,_) where team: self = .dashboard
+        case APIError.http(403,_): self = .denied
+        case APIError.http(404,_): self = .retry("文件不存在或当前账号不可见。")
+        case APIError.http(200..<300,_): self = .retry("文件下载不完整，请重新下载。")
+        default: self = .retry(connectionMessage(error))
+        }
+    }
+}
+
+private struct PreviewContent: View {
+    let url: URL
+    let source: String?
+    @State private var readable: String?
+    @State private var mode = 0
+    private var ext: String { url.pathExtension.lowercased() }
+
+    static func isText(_ ext: String) -> Bool {
+        ["md","markdown","txt","html","htm","json","yaml","yml","py","swift","js","ts","log","csv","tsv","sh","go","xml","patch","diff"].contains(ext)
+    }
+
+    var body: some View {
+        if let source {
+            let html = ["html","htm"].contains(ext)
+            Tabs(labels: html ? ["网页","正文","源码"] : ["预览","源码"], selected: $mode)
+            #if os(iOS)
+            if html && mode == 0 { SafeHTML(source: source, readable: $readable) }
+            else if html && mode == 1 {
+                ScrollView {
+                    Text(readable ?? "暂无可提取的正文，请切换至源码。")
+                        .frame(maxWidth: .infinity, alignment: .leading).lineSpacing(4).textSelection(.enabled)
+                }
+            } else { text(source) }
+            #else
+            text(source)
+            #endif
+        } else {
+            #if os(iOS)
+            if ext == "pdf" { PDFPages(url:url) }
+            else if ["ppt","pptx"].contains(ext) { SlidesPreview(url:url) }
+            else if ["html","htm"].contains(ext) { Text("网页过大或编码不支持。") }
+            else if QLPreviewController.canPreview(url as NSURL) { QuickPreview(url: url) }
+            else { Text("此格式无法预览。") }
+            #else
+            Text("请下载后打开")
+            #endif
+        }
+    }
+
+    private func text(_ value: String) -> some View {
+        ScrollView {
+            if mode == 0 && ["md","markdown"].contains(ext) {
+                MarkdownContent(source:value).frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled)
+            } else if mode == 0 && ext == "json" {
+                Text(verbatim:formattedJSON(value)).font(.copy.monospaced())
+                    .frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled)
+            } else {
+                Text(value).font(.copy.monospaced()).frame(maxWidth: .infinity,alignment: .leading).textSelection(.enabled)
+            }
+        }
+    }
+}
+
+#if os(iOS)
+struct DraftPreview: View {
+    let file: Attachment
+    @State private var local: FileDownload?
+    @State private var failed = false
+    private var tooLarge: Bool { PreviewLimit.exceeded(file.ext,size:Int64(file.data.count)) }
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:6) {
+            Text("待发送附件").font(.meta).foregroundStyle(Color.muted)
+            if tooLarge {
+                Text("文件超过 \(PreviewLimit.megabytes(file.ext)) MiB 预览上限。")
+            } else if failed {
+                Text("无法打开此附件，草稿已保留。")
+            } else if let local {
+                PreviewContent(url:local.url,source:source)
+            } else { ProgressView("正在打开附件…") }
+        }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+            .padding(.horizontal,14).detailBar(file.name)
+            .task(id:file.id) {
+                guard !tooLarge else { return }
+                do { local = try await file.localPreview() }
+                catch { if !Task.isCancelled { failed = true } }
+            }
+    }
+
+    private var source: String? {
+        guard file.data.count <= 2_000_000, PreviewContent.isText(file.ext) || file.mime.hasPrefix("text/") else { return nil }
+        return String(data:file.data,encoding:.utf8)
+    }
+}
+#endif
+
+extension TeamFile {
+    func isVisible(in teams: [Team]) -> Bool {
+        teams.contains { $0.name == team && root == "teams/\($0.title)/shared/" }
+    }
+}
+
+extension Team {
+    func writeTarget(in teams: [Team], human: String) -> Team? {
+        teams.first { $0.name == name && $0.title == title && $0.includes(human:human) }
+    }
+}
+
+private struct DeniedPreview: View {
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        VStack(alignment:.leading,spacing:6) {
+            ErrorBanner(text:"当前账号无权查看此文件。")
+            Button("返回上一页") { dismiss() }.buttonStyle(ActionStyle(primary:false))
+        }
+    }
+}
+
+struct FilePreview: View {
+    let store: AppStore
+    let file: BrowserFile
+    var origin: String?
+    var target: ArtifactTarget?
+    var onGalleryDownload: ((BrowserFile,FileDownload?) async -> Void)?
+
+    var body: some View {
+        // Removing the page also releases its temporary download and cancels any pending request.
+        if case .team(let entry) = file, !entry.isVisible(in:store.teams) {
+            DeniedPreview().padding(.horizontal,14).detailBar("文件预览")
+        } else {
+            FilePreviewPage(store:store,file:file,origin:origin,target:target,onGalleryDownload:onGalleryDownload)
+                .id(file).id(accessID)
+        }
+    }
+
+    private var accessID: UUID? {
+        if case .team = file { return store.session?.dashboardID }
+        return store.session?.id
+    }
+}
+
+private struct FilePreviewPage: View {
+    @Environment(\.dynamicTypeSize) private var size
+    let store: AppStore
+    let file: BrowserFile
+    let origin: String?
+    let target: ArtifactTarget?
+    let onGalleryDownload: ((BrowserFile,FileDownload?) async -> Void)?
+    @State private var download: FileDownload?
+    @State private var requestedOriginal = false
+    @State private var source: String?
+    @State private var failure: FilePreviewIssue?
+    @State private var state: String?
+    @State private var retry = 0
+    @State private var saving = false
+    @State private var confirmTeam: Team?
+    @State private var saved: BrowserFile?
+    @State private var linkDashboard = false
+    private var writable: [Team] { store.teams.filter { $0.includes(human: store.profile?.name ?? "") } }
+    private var ext: String { (file.name as NSString).pathExtension.lowercased() }
+
+    var body: some View {
+        Group {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    let label = origin.map { "节点 / " + $0 } ?? file.source
+                    if let target, let parent = target.task(in:store.tasks) {
+                        let short = target.nodeID == nil ? "所属任务" : "所属节点"
+                        let title = target.nodeID == nil ? "任务 / " + parent.title : label
+                        NavigationLink {
+                            if let task = target.task(in:store.tasks) {
+                                TaskDetailView(store:store,task:task,entry:target)
+                            } else { Text("任务已不可访问") }
+                        } label: {
+                            HStack(spacing:4) {
+                                Text(size.isAccessibilitySize ? short : title).lineLimit(2).multilineTextAlignment(.leading)
+                                Image(systemName:"chevron.right").dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                            }.frame(minHeight:44).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityIdentifier("artifact.origin")
+                        .accessibilityLabel(title).accessibilityHint("打开" + short)
+                    } else {
+                        ViewThatFits(in:.horizontal) {
+                            Text(label)
+                            ScrollView(.horizontal) { Text(label).fixedSize() }
+                        }
+                    }
+                    Spacer()
+                    if let size = file.size { Text(ByteCountFormatter.string(fromByteCount:size,countStyle:.file)) }
+                }.font(.meta).foregroundStyle(Color.muted)
+                if file.displayName != file.name || file.name.contains("/") {
+                    DisclosureGroup("存储文件名") { Text(file.name).textSelection(.enabled) }.font(.meta)
+                }
+                if linkDashboard { DashboardConnection(store:store,expired:true) }
+                if let failure {
+                    switch failure {
+                    case .denied:
+                        DeniedPreview()
+                    case .dashboard:
+                        DashboardConnection(store:store,expired:true)
+                    case .retry(let message):
+                        ErrorBanner(text:message)
+                        Button("重试") { retry += 1 }.buttonStyle(ActionStyle(primary:false))
+                    }
+                } else if let download {
+                    let url = download.url
+                    if PreviewLimit.exceeded(ext,size:download.size) {
+                        Label("已下载原件，文件超过预览上限。",systemImage:"arrow.down.doc")
+                    } else {
+                        PreviewContent(url:url,source:source)
+                    }
+                    Spacer(minLength:0)
+                    if let saved {
+                        NavigationLink { FilePreview(store:store,file:saved) } label: {
+                            Label("已保存至 " + saved.source + "，点此打开", systemImage:"checkmark.circle")
+                                .frame(minHeight:44)
+                        }
+                    } else if let state { Text(state).font(.meta) }
+                    HStack {
+                        ShareLink(item:url) {
+                            Label(size.isAccessibilitySize && file.destination != nil ? "分享" : "下载或分享",
+                                  systemImage:"square.and.arrow.up")
+                                .accessibilityLabel("下载或分享")
+                                .frame(minHeight:44).contentShape(Rectangle())
+                        }
+                        Spacer()
+                        if file.destination != nil {
+                            Menu {
+                                Button("保存到我的文件") { Task { await save(url) } }
+                                if !writable.isEmpty {
+                                    Section("保存到团队文件区") {
+                                        ForEach(writable) { team in
+                                            Button(team.title) { confirmTeam = team }
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Text(saving ? "保存中…" : size.isAccessibilitySize ? "保存" : "保存到文件区")
+                                    .accessibilityLabel(saving ? "保存中…" : "保存到文件区")
+                                    .foregroundStyle(Color.rgb(0x22252A))
+                                    .padding(.horizontal,10).padding(.vertical,6)
+                                    .background(Color.lime,in:RoundedRectangle(cornerRadius:8))
+                                    .frame(minHeight:44)
+                            }.disabled(saving)
+                            .confirmationDialog("保存后团队成员可见",isPresented:Binding(get:{ confirmTeam != nil },set:{ if !$0 { confirmTeam = nil } }),
+                                                titleVisibility:.visible,presenting:confirmTeam) { team in
+                                Button("保存到 " + team.title) { Task { await save(url, team:team) } }
+                                Button("取消", role:.cancel) {}
+                            }
+                        }
+                    }
+                } else if PreviewLimit.exceeded(ext,size:file.size) && !requestedOriginal {
+                    Label("文件超过 \(PreviewLimit.megabytes(ext)) MiB 预览上限",systemImage:"doc")
+                    Button("下载原件") { requestedOriginal = true; retry += 1 }
+                        .buttonStyle(ActionStyle(primary:false))
+                } else { ProgressView(requestedOriginal ? "正在下载原件…" : "正在加载…") }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .padding(.horizontal, 14).detailBar((file.displayName as NSString).lastPathComponent)
+        }.task(id: retry) { if download == nil { await load() } }
+        .onChange(of:store.session?.dashboardID) { _, id in
+            guard id != nil else { return }
+            if linkDashboard {
+                linkDashboard = false
+                state = "已重新验证，请再次选择要保存的团队。"
+            }
+        }
+    }
+
+    private func load() async {
+        guard let s = store.session else { return }
+        failure = nil
+        guard requestedOriginal || !PreviewLimit.exceeded(ext,size:file.size) else { return }
+        do {
+            guard let result = try await file.original(in:store,session:s) else { return }
+            if !PreviewLimit.exceeded(ext,size:result.size),
+               PreviewContent.isText(ext) {
+                if result.size <= 2_000_000 {
+                    source = try? String(contentsOf:result.url,encoding:.utf8)
+                } else { state = "文件较大，已关闭源码模式。" }
+            }
+            download = result
+            await onGalleryDownload?(file,result)
+        } catch {
+            guard !Task.isCancelled, store.session?.id == s.id else { return }
+            if case APIError.http(let status,_) = error, [401,403,404].contains(status) {
+                await onGalleryDownload?(file,nil)
+            }
+            if case .team = file { failure = FilePreviewIssue(error,team:true) }
+            else { failure = FilePreviewIssue(error,team:false) }
+        }
+    }
+
+    private func save(_ url: URL, team: Team? = nil) async {
+        guard !saving, let s = store.session, let owner = store.profile?.name, let directory = file.destination else { return }
+        saving = true
+        saved = nil
+        state = "正在保存到 " + (team?.title ?? "个人文件") + " / " + directory.rawValue
+        defer { saving = false }
+        do {
+            let data = try Data(contentsOf:url,options:.mappedIfSafe)
+            let mime = UTType(filenameExtension:ext)?.preferredMIMEType ?? "application/octet-stream"
+            if let team {
+                guard let current = team.writeTarget(in:store.teams,human:owner) else {
+                    state = "团队目录或写入权限已变化，未保存。"
+                    return
+                }
+                let entry = try await store.api.saveToTeam(s,team:current,human:owner,directory:directory,name:url.lastPathComponent,data:data,mime:mime)
+                guard store.session?.id == s.id, entry.isVisible(in:store.teams) else {
+                    state = "已保存，但当前无法访问该团队目录。"
+                    return
+                }
+                saved = .team(entry)
+            } else {
+                saved = .workspace(try await store.api.saveToPersonal(s,human:owner,directory:directory,name:url.lastPathComponent,data:data,mime:mime))
+            }
+        } catch {
+            if team != nil, case APIError.http(401, _) = error {
+                linkDashboard = true
+                state = "请验证 Dashboard 身份后再保存。"
+            } else { state = error.localizedDescription }
+        }
+    }
+}
+
+#if os(iOS)
+struct QuickPreview: UIViewControllerRepresentable {
+    let url: URL
+    final class Coordinator: NSObject, QLPreviewControllerDataSource {
+        let url: URL
+        init(_ url: URL) { self.url = url }
+        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem { url as NSURL }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator(url) }
+    func makeUIViewController(context: Context) -> QLPreviewController {
+        let view = QLPreviewController()
+        view.dataSource = context.coordinator
+        return view
+    }
+    func updateUIViewController(_ view: QLPreviewController, context: Context) {}
+}
+
+private struct SafeHTML: UIViewRepresentable {
+    let source: String
+    @Binding var readable: String?
+
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        let output: Binding<String?>
+        init(_ output: Binding<String?>) { self.output = output }
+
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            decisionHandler(action.request.url?.absoluteString == "about:blank" ? .allow : .cancel)
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            // Read only the rendered text in an isolated world, never enable document scripts.
+            webView.evaluateJavaScript("document.body.innerText", in: nil, in: .defaultClient) { [weak self] result in
+                if case .success(let value) = result, let text = value as? String, !text.isEmpty {
+                    self?.output.wrappedValue = text
+                }
+            }
+        }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator($readable) }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
+        let view = WKWebView(frame: .zero, configuration: config)
+        view.navigationDelegate = context.coordinator
+        view.loadHTMLString("""
+        <!doctype html>
+        <meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        \(source)
+        <style>:lang(zh):not(code, pre, svg *) { font-family: "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif !important }</style>
+        """, baseURL: nil)
+        return view
+    }
+    func updateUIView(_ view: WKWebView, context: Context) {}
+}
+#endif

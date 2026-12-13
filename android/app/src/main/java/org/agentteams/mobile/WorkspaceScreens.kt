@@ -1,0 +1,526 @@
+package org.agentteams.mobile
+
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.pdf.PdfRenderer
+import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.*
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.agentteams.mobile.core.*
+import java.io.File
+import java.util.UUID
+
+internal data class PreviewFile(val name: String, val payload: FilePayload, val limit: PreviewLimit? = null)
+
+internal class PreviewRequest(val name: String, val needsConfirmation: suspend () -> Boolean = { false },
+    val load: suspend () -> FilePayload)
+
+@Composable internal fun FilePreviewDialog(request: PreviewRequest,
+    switchImage: ((Int) -> Unit)? = null,
+    actions: (@Composable (FilePayload, Boolean) -> Unit)? = null, close: () -> Unit) {
+    val filename = remember(request) { displayFilename(request.name) }
+    var confirmed by remember(request) { mutableStateOf(false) }
+    var warning by remember(request) { mutableStateOf(false) }
+    var ready by remember(request) { mutableStateOf<PreviewFile?>(null) }
+    var failed by remember(request) { mutableStateOf<Exception?>(null) }
+    var attempt by remember(request) { mutableIntStateOf(0) }
+    LaunchedEffect(request, attempt, confirmed) {
+        failed = null
+        try {
+            if (!confirmed && request.needsConfirmation()) {
+                warning = true
+                return@LaunchedEffect
+            }
+            ready = PreviewFile(filename, request.load())
+        } catch (limit: PreviewLimit) {
+            ready = PreviewFile(filename, FilePayload(ByteArray(0), limit.mime), limit)
+        } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            failed = failure
+        }
+    }
+    if (warning && !confirmed) {
+        AlertDialog(onDismissRequest = close,
+            title = { Text(filename, style = MaterialTheme.typography.titleMedium) },
+            text = { Text("可能含有敏感信息，请确认后查看。") },
+            confirmButton = { Action("确认查看", primary = true) { confirmed = true } },
+            dismissButton = { Action("取消", click = close) })
+        return
+    }
+    val busy = remember(request) { mutableStateOf(false) }
+    Dialog(onDismissRequest = { if (!busy.value) close() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Action("返回", !busy.value) { close() }
+                    Text("文件预览", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                    val clipboard = LocalClipboardManager.current
+                    Action("复制文件名") { clipboard.setText(AnnotatedString(filename)) }
+                }
+                HorizontalDivider()
+                Text(filename, Modifier.padding(top = 8.dp).semantics { heading() },
+                    style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                val file = ready
+                if (file != null) key(request) { FilePreviewContent(file, busy, actions, switchImage) }
+                else PreviewStatus(failed) { attempt++ }
+            }
+        }
+    }
+}
+
+@Composable private fun PreviewStatus(error: Exception?, retry: () -> Unit) {
+    Column(Modifier.padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val code = (error as? ApiException)?.status
+        if (error == null) {
+            Text("正在加载文件…")
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        } else Text(when {
+            code == 403 -> "没有权限访问此文件"
+            code == 409 -> "文件版本已变化，请重新打开产物"
+            code == 404 -> "文件已移动或删除，请刷新列表"
+            code == 401 || error is StorageLoginRequired -> error.localizedMessage.orEmpty()
+            code != null -> "加载文件失败（$code）"
+            error is java.io.IOException -> "无法加载文件，请检查网络后重试"
+            else -> "无法打开文件"
+        })
+        if (error != null && code !in listOf(401, 403, 404, 409) && error !is StorageLoginRequired) {
+            Action("重试", primary = true) { retry() }
+        }
+    }
+}
+
+@Composable internal fun WorkspaceFilesScreen(model: AppViewModel, select: (suspend (List<String>, String?) -> Unit)? = null) {
+    val state by model.state.collectAsStateWithLifecycle()
+    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    val teams = state.teams.sortedBy { it.name }
+    val team = teams.find { it.name == selected }
+    val holder = rememberSaveableStateHolder()
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        Tabs(listOf("个人文件") + teams.map { it.title }, teams.indexOf(team) + 1) {
+            selected = teams.getOrNull(it - 1)?.name
+        }
+        if (team != null && (state.session?.dashboard == null || state.storageExpired)) {
+            Column(Modifier.verticalScroll(rememberScrollState())) { StorageConnection(state, model::loginStorage) }
+        } else holder.SaveableStateProvider(team?.name ?: "") {
+            Directory(model, team?.name, select)
+        }
+    }
+}
+
+@Composable internal fun StorageConnection(state: AppState, login: (String) -> Unit) {
+    var password by remember { mutableStateOf("") }
+    Text(if (state.storageExpired) "Dashboard 连接已过期，请重新连接" else "连接 Dashboard，显示账号头像并访问团队文件", Modifier.padding(vertical = 12.dp))
+    Text("${state.session?.controller}dashboard/ · ${state.session?.userId}", style = MaterialTheme.typography.bodySmall)
+    OutlinedTextField(password, { password = it }, label = { Text("Dashboard 密码") },
+        singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        visualTransformation = PasswordVisualTransformation())
+    Action(if (state.storageExpired) "重新连接" else "连接", password.isNotEmpty() && !state.busy, primary = true) { login(password); password = "" }
+}
+
+@Composable internal fun ReferencePicker(
+    model: AppViewModel, state: AppState, team: Team, initial: List<FileReference>, done: (List<FileReference>) -> Unit,
+) {
+    var picked by rememberSaveable(team.name, stateSaver = referenceSaver) { mutableStateOf(initial) }
+    val keys = picked.map { it.key }.toSet()
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("引用团队文件 · ${team.title}", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            Action("完成（${picked.size}）", primary = true) { done(picked) }
+        }
+        if (state.session?.dashboard == null || state.storageExpired) {
+            StorageConnection(state, model::loginStorage)
+        } else Directory(model, team.name, null, keys) { file ->
+            val ref = file.reference
+            when {
+                ref == null || !ref.belongsTo(team) -> "无法确认文件归属，请刷新或改用附件"
+                ref.key !in keys && picked.size >= MAX_FILE_REFS -> "一次最多引用 $MAX_FILE_REFS 个文件"
+                else -> {
+                    picked = if (ref.key in keys) picked.filterNot { it.key == ref.key } else picked + ref
+                    null
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun Directory(
+    model: AppViewModel, team: String?, select: (suspend (List<String>, String?) -> Unit)?,
+    selectedKeys: Set<String> = emptySet(), toggle: ((WorkspaceFile) -> String?)? = null,
+) {
+    var directory by rememberSaveable { mutableStateOf(listOf<String>()) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var mode by rememberSaveable { mutableIntStateOf(0) }
+    val folders = remember { mutableStateMapOf<List<String>, List<WorkspaceFile>>() }
+    var expanded by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    var index by remember { mutableStateOf<FileIndex?>(null) }
+    var batch by remember { mutableIntStateOf(0) }
+    var fetching by remember { mutableStateOf(false) }
+    val searching = query.isNotBlank()
+    val active = query.trim().length >= 2
+    var error by remember { mutableStateOf<String?>(null) }
+    var pending by remember { mutableStateOf<String?>(null) }
+    var preview by remember { mutableStateOf<PreviewRequest?>(null) }
+    var selectedPath by rememberSaveable { mutableStateOf<List<String>?>(null) }
+    var generation by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+    BackHandler((query.isNotEmpty() || directory.isNotEmpty()) && preview == null) {
+        if (query.isNotEmpty()) query = "" else directory = directory.dropLast(1)
+    }
+    LaunchedEffect(directory, generation, searching) {
+        if (searching) return@LaunchedEffect
+        error = null
+        try { folders[directory] = model.workspaceFiles(directory, team) }
+        catch (failure: Exception) { if (failure is CancellationException) throw failure; error = failure.localizedMessage }
+    }
+    LaunchedEffect(active, generation, batch) {
+        error = null
+        if (!active) { index = null; return@LaunchedEffect }
+        fetching = true
+        try {
+            if (index == null) delay(250)
+            index = model.fileIndex(team, index)
+        } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            error = failure.localizedMessage
+        } finally { fetching = false }
+    }
+    LaunchedEffect(directory, expanded, mode, generation, searching) {
+        if (searching || mode != 1) return@LaunchedEffect
+        try {
+            for (key in expanded) {
+                val path = key.split('/')
+                if (path !in folders) folders[path] = model.workspaceFiles(path, team)
+            }
+        } catch (failure: Exception) { if (failure is CancellationException) throw failure; error = failure.localizedMessage }
+    }
+    fun open(entry: WorkspaceFile, path: List<String>) {
+        if (pending != null || entry.name in listOf("", ".", "..") || '/' in entry.name) return
+        if (entry.isDirectory) {
+            val key = path.joinToString("/")
+            if (mode == 1 && !searching) expanded = if (key in expanded) expanded - key else expanded + key
+            else { directory = path; query = "" }
+            return
+        }
+        error = null
+        if (toggle != null) {
+            error = toggle(entry)
+            return
+        }
+        selectedPath = path
+        if (select == null) {
+            preview = PreviewRequest(entry.name) { model.workspaceFile(path, team) }
+            return
+        }
+        pending = entry.name
+        scope.launch {
+            try {
+                select(path, team)
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                error = failure.localizedMessage
+            } finally { pending = null }
+        }
+    }
+    if (directory.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState())) {
+        TextButton(onClick = { query = ""; directory = emptyList() }) { Text("根目录") }
+        directory.forEachIndexed { index, part ->
+            TextButton(onClick = { query = ""; directory = directory.take(index + 1) }) { Text("/ $part") }
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (directory.isEmpty()) TextButton(onClick = { query = "" }, modifier = Modifier.heightIn(min = 48.dp)) { Text("根目录") }
+        SearchField(query, "搜索文件或路径", Modifier.weight(1f)) { query = it }
+        Action("刷新", pending == null && !fetching) { folders.clear(); index = null; generation++ }
+    }
+    Tabs(listOf("列表", "目录树", "网格"), mode) { mode = it }
+    val loading = if (searching) fetching else directory !in folders
+    if ((loading && error == null) || pending != null) LinearProgressIndicator(Modifier.fillMaxWidth())
+    error?.let { ErrorBanner(it) }
+    val results = remember(query, index) { if (active) index?.matches(query).orEmpty() else emptyList() }
+    val more = active && index?.hasMore == true
+    if (searching && !active) Text("请至少输入 2 个字符", Modifier.padding(12.dp))
+    if (active && (more || results.size > 200 || error != null)) Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(if (results.size > 200) "仅显示前 200 项，请缩小范围" else "已找到 ${results.size} 项",
+            Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+        if (more || index == null) Action(if (error == null) "继续搜索" else "重试", !fetching) { batch++ }
+    }
+    val matches = if (searching) results.take(200) else buildList {
+        fun addFolder(parent: List<String>) {
+            for (entry in folders[parent].orEmpty()) {
+                val path = parent + entry.name
+                val key = path.joinToString("/")
+                add(path to entry)
+                if (mode == 1 && entry.isDirectory && key in expanded) addFolder(path)
+            }
+        }
+        addFolder(directory)
+    }
+    if (!loading && error == null && matches.isEmpty() && (!searching || active && index != null && !more)) Text(if (!searching) "文件夹为空" else "没有匹配文件", Modifier.padding(12.dp))
+    val browsingGrid = rememberLazyGridState()
+    val searchGrid = rememberLazyGridState()
+    LaunchedEffect(query) { if (searching) searchGrid.scrollToItem(0) }
+    LazyVerticalGrid(columns = GridCells.Fixed(if (mode == 2) 2 else 1), modifier = Modifier.fillMaxWidth(),
+        state = if (searching) searchGrid else browsingGrid) {
+        items(matches, key = { (path, entry) -> path.joinToString("/") + if (entry.isDirectory) "/" else "" }) { (path, entry) ->
+            val meta = if (entry.isDirectory) "文件夹" else entry.size?.let { "$it B" } ?: "文件"
+            val prefix = if (searching && path.size > 1) path.dropLast(1).joinToString("/") + " · " else ""
+            val activeFile = if (toggle == null) selectedPath == path && !entry.isDirectory else entry.reference?.key in selectedKeys
+            val row = Modifier.semantics { selected = activeFile }.clickable { open(entry, path) }
+                .then(if (activeFile) Modifier.background(MaterialTheme.colorScheme.primaryContainer) else Modifier)
+            if (mode == 2) Column(row.heightIn(min = 48.dp).padding(12.dp)) {
+                Icon(if (entry.isDirectory) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile, null)
+                Text(if (toggle != null && activeFile) "✓ ${entry.name}" else entry.name)
+                Text(prefix + meta, style = MaterialTheme.typography.bodySmall)
+            } else {
+                val depth = if (mode == 1 && !searching) (path.size - directory.size - 1).coerceIn(0, 6) else 0
+                val arrow = if (mode != 1 || searching || !entry.isDirectory) "" else if (path.joinToString("/") in expanded) "▾ " else "▸ "
+                Row(row.fillMaxWidth().heightIn(min = 52.dp)
+                    .padding(start = (depth * 14).dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(if (entry.isDirectory) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile,
+                        null, Modifier.size(21.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Column {
+                        Text(if (toggle != null && activeFile) "✓ ${entry.name}" else arrow + entry.name)
+                        Text(prefix + meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                HorizontalDivider()
+            }
+        }
+    }
+    preview?.let { FilePreviewDialog(it) { preview = null } }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable private fun ColumnScope.FilePreviewContent(file: PreviewFile, processing: MutableState<Boolean>,
+    actions: (@Composable (FilePayload, Boolean) -> Unit)?, switchImage: ((Int) -> Unit)?) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var status by remember(file) { mutableStateOf<String?>(null) }
+    var busy by processing
+    val safe = safeFilename(file.name)
+    val mime = file.payload.mime.substringBefore(';')
+    fun openOriginal(share: Boolean) {
+        scope.launch {
+            busy = true
+            try {
+                val saved = withContext(Dispatchers.IO) {
+                    val directory = File(context.cacheDir, "previews/${UUID.randomUUID()}")
+                    check(directory.mkdirs()) { "无法创建预览目录" }
+                    File(directory, safe).apply { writeBytes(file.payload.bytes) }
+                }
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", saved)
+                val intent = if (share) {
+                    val send = Intent(Intent.ACTION_SEND).setType(mime)
+                        .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    Intent.createChooser(send, "分享原文件")
+                } else Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                context.startActivity(intent)
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                status = if (failure is android.content.ActivityNotFoundException) "设备没有可打开此文件的应用，可以先导出文件。" else failure.localizedMessage
+            } finally { busy = false }
+        }
+    }
+    val ext = file.name.substringAfterLast('.').lowercase()
+    val isPdf = mime == "application/pdf" || ext == "pdf"
+    val isImage = mime.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "gif")
+    var source by remember { mutableStateOf(false) }
+    val text = remember(file) {
+        if (file.payload.mime.startsWith("text/") || ext in setOf("md", "txt", "json", "csv", "log", "html", "htm", "kt", "js", "py", "go", "ts", "css", "yml", "yaml", "sh", "xml", "java", "rs", "sql", "tsx")) {
+            val bytes = file.payload.bytes
+            bytes.decodeToString(endIndex = minOf(bytes.size, 128 * 1024)) + if (bytes.size > 128 * 1024) "\n… 可导出查看全文" else ""
+        } else null
+    }
+    val size = file.limit?.size ?: file.payload.bytes.size.toLong()
+    val format = if (ext in setOf("pptx", "ppt", "pdf")) ext.uppercase() else mime
+    Text(if (size >= 0) "$format · $size B" else format, style = MaterialTheme.typography.bodySmall)
+    if (file.limit == null && ext in setOf("md", "json", "html", "htm")) Tabs(listOf("预览", "源码"), if (source) 1 else 0) { source = it == 1 }
+    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (file.limit != null) Text("超出预览大小限制，可直接下载原文件。")
+        else if (ext in listOf("pptx", "ppt")) DocumentView(file, true)
+        else if (text != null) when {
+            source -> Text(text, fontFamily = FontFamily.Monospace)
+            ext == "md" -> MarkdownText(text)
+            ext == "html" || ext == "htm" -> DocumentView(file, false)
+            ext == "json" -> Text(runCatching { org.json.JSONObject(text).toString(2) }.getOrDefault(text), fontFamily = FontFamily.Monospace)
+            else -> Text(text, fontFamily = FontFamily.Monospace)
+        }
+        else if (isPdf || isImage) InlinePreview(file, isPdf, if (busy) null else switchImage)
+        else {
+            Text("当前格式不支持直接预览，可用其他应用打开或下载原文件。")
+            Action("用系统应用预览", !busy) {
+                openOriginal(false)
+            }
+        }
+    }
+    status?.let { Text(it) }
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Column {
+            SaveDocument(safe, mime, "下载原文件", processing) { stream ->
+                file.limit?.download?.invoke(stream) ?: stream.write(file.payload.bytes)
+            }
+        }
+        if (file.limit == null) {
+            Action("分享原文件", !busy) { openOriginal(true) }
+            actions?.invoke(file.payload, busy)
+        }
+    }
+}
+
+@Composable internal fun SaveDocument(name: String, mime: String, label: String, processing: MutableState<Boolean>,
+    write: suspend (java.io.OutputStream) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by processing
+    var status by remember { mutableStateOf<String?>(null) }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mime)) { uri ->
+        if (uri != null) scope.launch {
+            busy = true
+            status = null
+            try {
+                withContext(Dispatchers.IO) {
+                    val output = context.contentResolver.openOutputStream(uri) ?: error("无法打开目标文件")
+                    output.use { write(it) }
+                }
+                status = "文件已导出"
+            } catch (failure: Exception) {
+                // Only the fresh document from ACTION_CREATE_DOCUMENT belongs to this attempt.
+                val removed = withContext(NonCancellable + Dispatchers.IO) {
+                    runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }.getOrDefault(false)
+                }
+                if (failure is CancellationException) throw failure
+                val reason = when ((failure as? ApiException)?.status) {
+                    401 -> "下载凭据已过期，请重新连接"
+                    403 -> "没有权限下载此文件"
+                    404 -> "原文件已移动或删除"
+                    409 -> "文件版本已变化，请重新打开产物"
+                    else -> "导出失败，请检查网络和存储空间后重新下载"
+                }
+                status = if (removed) reason else "$reason。保存位置可能有未完成的文件。"
+            } finally { busy = false }
+        }
+    }
+    status?.let { Text(it) }
+    Action(if (busy) "正在处理…" else label, !busy) { save.launch(name) }
+}
+
+internal fun decodeImage(bytes: ByteArray, size: Int): Bitmap {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    val scaled = BitmapFactory.Options().apply {
+        inSampleSize = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / inSampleSize > size) inSampleSize *= 2
+    }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, scaled) ?: error("无法预览图片")
+}
+
+@Composable private fun InlinePreview(file: PreviewFile, pdf: Boolean, switchImage: ((Int) -> Unit)?) {
+    var zoom by remember { mutableFloatStateOf(1f) }
+    val cache = LocalContext.current.cacheDir
+    var page by remember(file) { mutableIntStateOf(0) }
+    val preview by produceState<Result<Pair<Bitmap, Int>>?>(initialValue = null, file, page) {
+        value = null
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                if (!pdf) {
+                    decodeImage(file.payload.bytes, 1600) to 1
+                } else {
+                    val temporary = File.createTempFile("preview-", ".pdf", cache)
+                    try {
+                        temporary.writeBytes(file.payload.bytes)
+                        val descriptor = ParcelFileDescriptor.open(temporary, ParcelFileDescriptor.MODE_READ_ONLY)
+                        val renderer = try { PdfRenderer(descriptor) } catch (failure: Exception) { descriptor.close(); throw failure }
+                        renderer.use {
+                            it.openPage(page).use { current ->
+                                val ratio = minOf(1f, 1600f / maxOf(current.width, current.height).coerceAtLeast(1))
+                                val bitmap = Bitmap.createBitmap((current.width * ratio).toInt().coerceAtLeast(1),
+                                    (current.height * ratio).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+                                bitmap.eraseColor(android.graphics.Color.WHITE)
+                                current.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                bitmap to it.pageCount
+                            }
+                        }
+                    } finally { temporary.delete() }
+                }
+            }
+        }
+    }
+    when (val current = preview) {
+        null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+        else -> current.fold(onSuccess = { (bitmap, pages) ->
+            Row {
+                Action("适配", zoom != 1f) { zoom = 1f }
+                Action("缩小", zoom > 1f) { zoom -= .5f }
+                Action("放大", zoom < 3f) { zoom += .5f }
+            }
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val width = maxWidth * zoom
+                val pan = if (switchImage == null || zoom > 1f) Modifier.horizontalScroll(rememberScrollState())
+                    else Modifier.pointerInput(file, switchImage) {
+                        var distance = 0f
+                        detectHorizontalDragGestures(onDragStart = { distance = 0f }, onDragEnd = {
+                            if (kotlin.math.abs(distance) > 40.dp.toPx()) switchImage(if (distance < 0) 1 else -1)
+                        }) { _, delta -> distance += delta }
+                    }
+                Row(pan) {
+                    Image(bitmap.asImageBitmap(), contentDescription = file.name, modifier = Modifier.width(width)
+                        .aspectRatio(bitmap.width.toFloat() / bitmap.height))
+                }
+            }
+            if (pages > 1) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton(enabled = page > 0, onClick = { page-- }) { Text("上一页") }
+                    Text("${page + 1} / $pages", Modifier.padding(top = 13.dp))
+                    TextButton(enabled = page + 1 < pages, onClick = { page++ }) { Text("下一页") }
+                }
+            }
+        }, onFailure = { Text("无法预览，可导出文件后打开。") })
+    }
+}

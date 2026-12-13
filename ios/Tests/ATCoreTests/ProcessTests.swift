@@ -1,0 +1,189 @@
+import Foundation
+import Testing
+@testable import ATCore
+
+struct ProcessTests {
+    let agent = "@agent:s"
+    let run = "codex:message:!room:s:$origin"
+    func event(_ index: Int, _ blocks: [[String: JSONValue]], sender: String? = nil,
+               extra: [String: JSONValue] = [:]) -> MatrixEvent {
+        var content = extra
+        if !blocks.isEmpty {
+            content["org.agentteams.progress_only"] = .bool(true)
+            content["org.agentteams.run"] = .object(["version":.string("1"),"run_id":.string(run),
+                                                      "blocks":.array(blocks.map(JSONValue.object))])
+        }
+        return MatrixEvent(event_id:"$\(index)", sender:sender ?? agent, type:"m.room.message",
+                           origin_server_ts:Double(index), state_key:nil, redacts:nil, content:content)
+    }
+    let thinking: [String: JSONValue] = ["type":.string("thinking"), "content":.string("正在检查")]
+    let start: [String: JSONValue] = ["type":.string("tool_call"), "tool_name":.string("execute_command"),
+        "tool_call_id":.string("a"), "arguments":.object(["command":.string("pwd")]), "status":.string("running")]
+
+    @Test func completionJoinsOnlyItsOwnVisibleAnswerAndRetainsTheAnchor() {
+        var room = ChatRoom(id:"!room:s")
+        let answer = event(1,[],extra:["msgtype":.string("m.text"),"body":.string("你好"),"org.agentteams.run_id":.string(run)])
+        let receipt: [String:JSONValue] = ["com.agentteams.execution":.object([
+            "run_id":.string("$origin"),"status":.string("completed"),"message_id":.string("$1")])]
+        room.ingest([event(2,[],extra:receipt)])
+        #expect(room.conversation(agents:[agent]).map(\.id) == ["$2"])
+        room.ingest([answer,event(3,[],sender:"@other:s",extra:receipt)])
+        let rows = room.conversation(agents:[agent,"@other:s"])
+        #expect(rows.map(\.id) == ["$1","$3"])
+        #expect(rows.first?.eventIDs == ["$1","$2"])
+        #expect(room.messages.count == 3)
+    }
+
+    @Test func progressKeepsIdentityAndMergesReceiptsWithoutHidingFinal() throws {
+        var room = ChatRoom(id:"!room:s")
+        room.ingest([event(1,[thinking]),event(2,[start])])
+        let live = try #require(room.conversation(agents:[agent]).first)
+        #expect(live.process?.calls == 1)
+        #expect(live.process?.current["tool_name"]?.string == "execute_command")
+        let failure: [String: JSONValue] = ["type":.string("tool_call"),"tool_call_id":.string("a"),
+            "status":.string("failed"),"result":.object(["exit_code":.number(1)])]
+        room.ingest([event(3,[failure]),event(4,[],extra:["body":.string("完成"), "org.agentteams.run_id":.string(run)]),
+                     event(5,[],extra:["com.agentteams.execution":.object(["status":.string("completed"),"run_id":.string("$origin")])])])
+        let rows = room.conversation(agents:[agent])
+        #expect(rows.map(\.id) == [live.id,"$4"])
+        #expect(rows.first?.eventIDs.isSuperset(of:["$1","$2","$3","$5"]) == true)
+        let process = try #require(rows.first?.process)
+        #expect(process.status == "completed")
+        #expect(process.calls == 1 && process.failures == 1)
+        #expect(process.steps.last?.data["arguments"] == start["arguments"])
+    }
+
+    @Test func interleavedAgentsAndInteractiveBlocksStaySeparate() {
+        var room = ChatRoom(id:"!room:s")
+        let text: [String: JSONValue] = ["type":.string("text"),"text":.string("正文")]
+        let ask: [String: JSONValue] = ["type":.string("confirmation"),"question":.string("继续？")]
+        room.ingest([event(1,[thinking]),event(2,[start], sender:"@other:s"),event(3,[start]),
+                     event(4,[text,thinking,start,ask]),event(5,[thinking],extra:["org.agentteams.approval":.object([:])])])
+        let rows = room.conversation(agents:[agent,"@other:s"])
+        #expect(rows.count == 5)
+        #expect(rows.compactMap(\.process).map(\.calls) == [0,1,1])
+        #expect(room.conversation(agents:[]).allSatisfy { $0.process == nil })
+        #expect(rows[3].message.segments.map { $0.process?.calls } == [nil,1,nil])
+    }
+
+    @Test func toolReceiptsUpdateTheOriginalFoldAcrossOtherSpeakers() throws {
+        var room = ChatRoom(id:"!room:s")
+        var another = start
+        another["tool_call_id"] = .string("b")
+        var finished = start
+        finished["status"] = .string("succeeded")
+        finished["result"] = .string("ok")
+        let reply = event(2,[],sender:"@me:s",extra:["body":.string("补充")])
+        let threaded = event(4,[start],extra:["m.relates_to":.object(["rel_type":.string("m.thread"),"event_id":.string("$2")])])
+        let terminal = event(9,[],extra:["com.agentteams.execution":.object(["status":.string("completed"),"run_id":.string("$origin")])])
+        room.ingest([event(1,[start]),reply,event(3,[start],sender:"@other:s"),threaded,
+                     event(5,[another]),event(6,[finished]),event(7,[start]),terminal])
+        let rows = room.conversation(agents:[agent,"@other:s"])
+        #expect(rows.map(\.id) == ["$1","$2","$3","$4","$5"])
+        let original = try #require(rows.first)
+        #expect(original.eventIDs == ["$1","$6","$7"])
+        #expect(original.process?.current["result"] == .string("ok"))
+        #expect(original.process?.status == "completed")
+        #expect(rows.last?.eventIDs == ["$5","$9"])
+        #expect(rows.last?.process?.status == "completed")
+        #expect(rows.last?.process?.calls == 1)
+        for row in rows where row.id == "$3" || row.id == "$4" {
+            #expect(row.process?.status == nil)
+            #expect(row.process?.steps.first?.running == true)
+        }
+    }
+
+    @Test func editedToolTimingRequiresTheSameRunAndCallAndPreservesRawContent() throws {
+        var root = start
+        root["status"] = .string("pending")
+        var done = start
+        done["status"] = .string("failed")
+        func revised(_ block: [String:JSONValue], original: [String:JSONValue], runID: String) throws -> RunProcess.Step {
+            var room = ChatRoom(id:"!room:s")
+            let content: [String:JSONValue] = ["org.agentteams.run":.object(["version":.string("1"),
+                "run_id":.string(runID),"blocks":.array([.object(block)])])]
+            let edit = event(1701,[],extra:["m.relates_to":.object(["rel_type":.string("m.replace"),"event_id":.string("$1")]),
+                                           "m.new_content":.object(content)])
+            room.ingest([edit,event(1,[original])])
+            let message = try #require(room.messages.first)
+            #expect(message.blocks == [block])
+            return try #require(message.segments.first?.process?.steps.first)
+        }
+        let estimated = try revised(done,original:root,runID:run)
+        #expect(estimated.data["started_at"] == .number(1))
+        #expect(estimated.data["finished_at"] == .number(1701))
+        #expect(estimated.data["timing_estimated"] == .bool(true))
+        let unrelated = try revised(done,original:root,runID:"other")
+        #expect(unrelated.data["started_at"] == nil)
+        var other = done
+        other["tool_call_id"] = .string("b")
+        let different = try revised(other,original:root,runID:run)
+        #expect(different.data["started_at"] == nil)
+        root["started_at"] = .number(12)
+        root["finished_at"] = .number(95)
+        let inherited = try revised(done,original:root,runID:run)
+        #expect(inherited.data["finished_at"] == .number(95))
+        #expect(inherited.data["timing_estimated"] == nil)
+        done["started_at"] = .number(15)
+        done["finished_at"] = .number(82)
+        let precise = try revised(done,original:root,runID:run)
+        #expect(precise.data["finished_at"] == .number(82))
+        #expect(precise.data["timing_estimated"] == nil)
+    }
+
+    @Test func timingEstimatesDoNotOverwritePreciseBlocksInTheSameEdit() throws {
+        var room = ChatRoom(id:"!room:s")
+        var done = start
+        done["status"] = .string("succeeded")
+        var precise = done
+        precise["started_at"] = .number(10)
+        precise["finished_at"] = .number(90)
+        let revision = event(2,[done,["type":.string("text"),"text":.string("记录")],precise])
+        let edit = event(500,[],extra:["m.relates_to":.object(["rel_type":.string("m.replace"),"event_id":.string("$1")]),
+                                      "m.new_content":.object(revision.content)])
+        room.ingest([event(1,[start]),edit])
+        let message = try #require(room.messages.first)
+        #expect(message.segments.first?.process?.current["timing_estimated"] == .bool(true))
+        #expect(message.segments.last?.process?.current["finished_at"] == .number(90))
+        #expect(message.segments.last?.process?.current["timing_estimated"] == nil)
+    }
+
+    @Test func persistedTeamReplyEndsPreviewAndQuietMarkerInEitherOrder() {
+        let preview = event(1,[["type":.string("text"),"text":.string("预览")]],extra:[
+            "org.agentteams.answer_preview":.bool(true), "org.agentteams.streaming":.bool(true)])
+        let quiet = event(3,[["type":.string("error"),"payload":.object(["kind":.string("quiet")])]])
+        let final = event(2,[["type":.string("text"),"text":.string("结果")]],
+                          extra:["body":.string("结果"),"msgtype":.string("m.text")])
+        var room = ChatRoom(id:"!room:s")
+        room.ingest([preview,quiet,final])
+        #expect(room.timeline.map(\.id) == ["$2"])
+        let quoted = event(4,[],extra:["org.agentteams.run_id":.string(run),"msgtype":.string("m.text"),
+            "org.agentteams.reply_txn":.string("matrix-reply:answer"),"body":.string("回复"),
+            "org.agentteams.progress_only":.bool(true),
+            "m.relates_to":.object(["m.in_reply_to":.object(["event_id":.string("$origin")])])])
+        room.events.removeValue(forKey:"$2")
+        room.ingest([quoted])
+        #expect(room.timeline.map(\.body) == ["回复"])
+    }
+
+    @Test func taskFailureCanBeInsideSuccessfulMCPResponse() throws {
+        let result = JSONValue.object(["content":.array([.object(["type":.string("text"),
+            "text":.string(#"{"ok":false,"error":{"message":"缺少团队"}}"#)])])])
+        var room = ChatRoom(id:"!room:s")
+        room.ingest([event(1,[["type":.string("tool_call"),"tool_name":.string("teamharness.task"),
+                               "status":.string("succeeded"),"result":result]])])
+        let process = try #require(room.conversation(agents:[agent]).first?.process)
+        #expect(process.failures == 1)
+        #expect(process.steps.first?.failureReason == "缺少团队")
+    }
+
+    @Test func roomSummarySkipsInternalThinkingAndShowsLatestVisibleText() {
+        var room = ChatRoom(id:"!room:s")
+        room.ingest([event(1,[],extra:["body":.string("提问")]),
+                     event(2,[thinking],extra:["body":.string("摘要"),"org.agentteams.streaming":.bool(true)])])
+        #expect(room.lastDisplayMessage?.id == "$1")
+        room.ingest([event(3,[],extra:["msgtype":.string("m.text"), "body":.string("任务已完成"),
+                                       "org.agentteams.progress_only":.bool(true)])])
+        #expect(room.lastDisplayMessage?.body == "任务已完成")
+    }
+}

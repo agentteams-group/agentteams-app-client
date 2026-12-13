@@ -2,7 +2,12 @@ import Foundation
 import Security
 import ATCore
 
-struct SessionVault {
+protocol SessionStorage {
+    func save(_ session: AccountSession) throws
+    func clear() throws
+}
+
+struct SessionVault: SessionStorage {
     private let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: "org.agentteams.ios.session",

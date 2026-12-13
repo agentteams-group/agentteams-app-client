@@ -1,223 +1,1786 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import ATCore
 
 struct ChatView: View {
-    var store: AppStore
+    @Bindable var store: AppStore
     let destination: RoomDestination
-    @Environment(\.dismiss) private var dismiss
-    @State private var draft = ""
-    @State private var target = ""
-    @State private var transactionID = UUID().uuidString
+    @FocusState private var composerFocused: Bool
+    #if os(iOS)
+    @State private var visibleReply: String?
+    @State private var voice = SpeechInput()
+    @State private var previewDraft: UUID?
+    private var voiceBusy: Bool { voice.draft.busy }
+    private var recordingBar: Bool { voice.draft.showsRecordingBar }
+    private var canSendVoice: Bool { voice.draft.phase == .recording && voice.draft.scope == key }
+    #else
+    private var voiceBusy: Bool { false }
+    private var recordingBar: Bool { false }
+    private var canSendVoice: Bool { false }
+    #endif
+    @State private var showQueue = false
+    @State private var showMentions = false
+    @State private var selection: Range<String.Index>?
+    private var cursor: Int? {
+        guard let range = selection, range.isEmpty, range.upperBound <= draft.text.endIndex, let index = range.lowerBound.samePosition(in:draft.text) else { return nil }
+        return draft.text.distance(from:draft.text.startIndex,to:index)
+    }
     @State private var ready = false
     @State private var roomError: String?
     @State private var loadingHistory = false
+    @State private var failedHistoryCursor: String?
+    @State private var legacyPull: Date?
+    @State private var legacyAtTop = false
+    @State private var frames = HistoryFrames()
+    @State private var timelineCache = TimelineCache()
+    @State private var restoreAnchor: HistoryFrames.Anchor?
+    @State private var searching = false
+    @State private var searchTarget: String?
+    @State private var searchSummary: (event:String,step:String)?
+    @State private var pendingToolJump = false
+    @State private var failedSearchTarget: String?
+    @State private var thread: String?
+    @State private var threadOrigin: String?
+    @State private var context = false
+    @State private var shelf: ConversationShelf?
+    @State private var reading: ChatMessage?
+    @State private var attachmentPicker: AttachButton.Picker?
+    @State private var previewReference: TeamFile?
+    @State private var following = true
+    @State private var newMessages = false
+    @State private var scrollTarget: String?
+    @State private var highlighted: String?
+    @State private var locating = false
+    @State private var retract: ChatMessage?
+    @State private var readPosition = AppStore.ReadPosition.latest
+    @State private var marking: String?
+    @State private var failedRead: String?
+    @State private var visible = false
+    @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var room: ChatRoom? { store.matrix.rooms[destination.id] }
-    private var assistants: [Assistant] {
-        store.allAssistants.filter { assistant in
-            guard let userID = assistant.matrixUserID else { return false }
-            return room?.members[userID] != nil || destination.target == userID
+    private var isAssistant: Bool { store.assistantRooms.contains { $0.id == destination.id } }
+    private var runs: [Execution] { store.active(destination.id) }
+    private var selectedRun: Execution? {
+        let single = destination.team != nil || store.tasks.contains { $0.roomID == destination.id }
+        guard draft.targets.count <= 1 else { return nil }
+        return room?.controlTarget(runs,mention:draft.targets.first,reply:draft.reply ?? thread,single:single)
+    }
+    private var route: SendRoute { store.sendRoute(draft,room:destination.id,selected:selectedRun) }
+    private var writable: Bool { store.canPost(destination.id) }
+    private var canRetract: Bool { store.canPost(destination.id,event:"m.room.redaction") }
+    private var sending: Bool { store.sending(in:destination.id) }
+    private var changedTarget: Bool { draft.changedTarget(route, selected:selectedRun) }
+    private var key: String { destination.id + "|" + (thread ?? "") }
+    private var draft: Draft {
+        get { store.drafts[key] ?? Draft() }
+        nonmutating set {
+            var next = newValue
+            next.edited()
+            store.drafts[key] = next
+        }
+    }
+
+    private var timelineCovered: Bool {
+        searching || context || shelf != nil || reading != nil || attachmentPicker != nil || retract != nil ||
+            (showQueue && size.isAccessibilitySize)
+    }
+
+    private var showsReturn: Bool {
+        readPosition == .unavailable || ((highlighted != nil || readPosition.target != nil) && !following && thread == nil)
+    }
+
+    private var latestButton: some View {
+        Button(newMessages ? "↓ 新消息" : "↓ 回到最新") {
+            thread = nil
+            if readPosition == .unavailable {
+                readPosition = .latest
+                roomError = nil
+            }
+            scrollTarget = "bottom"
+            newMessages = false
+        }.buttonStyle(ActionStyle(primary:false))
+            .frame(maxWidth:.infinity,alignment:.trailing).padding(.trailing,12).background(Color.surface)
+    }
+
+    private var conversation: some View {
+        VStack(spacing: 0) {
+            SyncFailure(store:store)
+            if let error = roomError {
+                HStack {
+                    ErrorBanner(text: error)
+                    Button("重试") {
+                        if let failedSearchTarget { searchTarget = failedSearchTarget }
+                        else { Task { await prepare() } }
+                    }.buttonStyle(ActionStyle(primary: false))
+                }
+            }
+            if let failedRead, failedRead == room?.latestEventID, failedRead != room?.fullyRead,
+               following, thread == nil, !searching, roomError == nil, !store.readOnly.contains(destination.id) {
+                HStack {
+                    Label("已读状态未同步",systemImage:"exclamationmark.circle")
+                        .font(.meta).foregroundStyle(Color.waiting)
+                    Spacer()
+                    Button("重试") { acknowledge() }.buttonStyle(ActionStyle(primary:false))
+                        .accessibilityLabel("重试同步已读状态").disabled(marking != nil)
+                }.padding(.horizontal,12)
+            }
+            if room?.encrypted == true { Text("加密房间请使用支持端到端加密的客户端。") }
+            else {
+                if let thread, !searching {
+                    Button("返回完整会话") { self.thread = nil; scrollTarget = threadOrigin ?? thread; threadOrigin = nil }.frame(minHeight: 44)
+                }
+                // Reserve space for an explicit jump. A live update must not resize the lazy list mid-edit.
+                timeline.safeAreaInset(edge:.bottom, spacing:0) {
+                    if !searching && newMessages && !showsReturn { latestButton }
+                }
+                .allowsHitTesting(!searching)
+                .accessibilityHidden(searching)
+                .overlay(alignment:.trailing) {
+                    if ready, isAssistant, !searching, thread == nil {
+                        ConversationTools(unread:store.conversationTasks.unread.contains(destination.id)) { item in
+                            composerFocused = false
+                            shelf = item
+                        }
+                    }
+                }
+                .overlay(alignment:.top) {
+                    if searching, let room {
+                        RoomSearchView(store:store,room:room,loadingHistory:loadingHistory,older:older) { id, step in
+                            searchSummary = step.map { (id,$0.id) }
+                            pendingToolJump = step.map { !$0.thinking || size.isAccessibilitySize } ?? false
+                            searching = false
+                            searchTarget = id
+                        }.id(store.session?.id)
+                    }
+                }
+                if !searching && showsReturn { latestButton }
+                if searchTarget != nil && loadingHistory { ProgressView("正在定位历史消息…").font(.meta) }
+                if !ready && roomError == nil { ProgressView("正在连接房间…").padding() }
+            }
+        }
+        .background(Color.surface)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if store.readOnly.contains(destination.id) {
+                Label("已归档 · 只读",systemImage:"archivebox")
+                    .frame(maxWidth:.infinity,minHeight:44).background(Color.surface)
+                    .overlay(alignment:.top) { Divider() }
+            }
+            else if room?.encrypted != true && !searching { composer }
         }
     }
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                if let error = roomError {
-                    ErrorBanner(text: error)
-                    HStack {
-                        Button("重试") { Task { await prepare() } }
-                        if !ready { Button("加入此房间") { Task { await store.join(destination.id); await prepare() } } }
-                    }.padding(8)
-                }
-                if room?.encrypted == true {
-                    ContentUnavailableView("这个房间已启用端到端加密", systemImage: "lock.bubble",
-                                           description: Text("请在支持加密的 Matrix 客户端中继续对话。"))
-                } else {
-                    timeline
-                    if !ready && roomError == nil { ProgressView("正在连接房间…").padding() }
+        conversation
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                let role = destination.target == nil ? "\(room?.members.count ?? 0) 位成员" : destination.team.map { "团队助手 · " + $0 } ?? "平台助手"
+                HStack(spacing: 8) {
+                    Avatar(store: store, roomID: destination.id, side: 30)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(destination.name).font(.bar).lineLimit(1)
+                            .accessibilityLabel(destination.name + "、" + role)
+                            .accessibilityAddTraits(.isHeader)
+                            .accessibilityIdentifier("chat.heading")
+                        Text(role).font(.meta).foregroundStyle(Color.muted).accessibilityHidden(true)
+                    }
                 }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if room?.encrypted != true { composer }
+            ToolbarItem {
+                Button {
+                    if !searching { searchSummary = nil }
+                    searching.toggle()
+                } label: {
+                    Image(systemName:searching ? "xmark" : "magnifyingglass")
+                }.accessibilityLabel(searching ? "关闭搜索" : "搜索会话")
+                    .disabled(!ready || room?.encrypted == true || locating || searchTarget != nil)
             }
-            .navigationTitle(destination.name)
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } } }
-            .task { await prepare() }
-            .onChange(of: room?.messages.last?.id) { _, _ in Task { await store.markRead(destination.id) } }
-            .onChange(of: room?.id) { _, id in
-                if id == nil { ready = false; roomError = "你已离开这个房间。" }
+            ToolbarItem {
+                Button { context = true } label: { Image(systemName: "ellipsis") }.accessibilityLabel("会话上下文")
             }
-            .alert("操作未完成", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
-                Button("知道了", role: .cancel) { store.error = nil }
-            } message: { Text(store.error ?? "") }
+        }
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(Color.surface, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .navigationDestination(item:$previewDraft) { id in
+            if let file = draft.attachment, file.id == id { DraftPreview(file:file) }
+        }
+        #endif
+        .navigationDestination(item:$previewReference) { file in
+            FilePreview(store:store,file:.team(file))
+        }
+        .onChange(of:store.queues[destination.id]?.isEmpty != false) { _, empty in
+            if empty { showQueue = false }
+        }
+        .sheet(isPresented: $context) { roomContext }
+        .sheet(item:$shelf) { item in
+            ConversationPanel(store:store,roomID:destination.id,item:item)
+        }
+        .sheet(item:$reading) { selected in
+            NavigationStack {
+                receiptList(selected)
+                .detailBar("阅读状态").toolbar { Button("返回会话") { reading = nil } }
+            }.presentationDetents([.medium,.large])
+        }
+        .onAppear { visible = true; acknowledge() }
+        .onDisappear { visible = false; showMentions = false; restoreAnchor = nil }
+        .onChange(of:key) { showMentions = false; selection = nil; restoreAnchor = nil; legacyPull = nil }
+        .onChange(of:draft.edit) { showMentions = false; selection = nil }
+        .onChange(of:phase) { _, active in if active == .active { acknowledge() } }
+        .task { if !ready { await prepare() } }
+        .onChange(of:timelineCovered) { _, covered in
+            if !covered { acknowledge() }
+        }
+        .task(id:searchTarget) {
+            guard let id = searchTarget else { return }
+            roomError = nil
+            await locate(id)
+            guard !Task.isCancelled else { return }
+            failedSearchTarget = roomError == nil ? nil : id
+            if roomError != nil { searchTarget = nil }
+        }
+        .task(id:room?.missingEditRoots) {
+            guard ready, !locating, room?.missingEditRoots.isEmpty == false else { return }
+            do { try await store.recoverEdits(destination.id) }
+            catch { if !Task.isCancelled { roomError = connectionMessage(error) } }
+        }
+        .onChange(of: room?.id) { _, id in
+            if id == nil { ready = false; roomError = "你已离开这个房间。" }
+        }
+        .confirmationDialog("撤回这条消息？", isPresented: Binding(get: { retract != nil }, set: { if !$0 { retract = nil } }), presenting: retract) { message in
+            Button("撤回", role: .destructive) {
+                Task {
+                    guard let session = store.session, session.userID == message.sender, canRetract else { return }
+                    do { try await store.api.redact(session, room: destination.id, event: message.id, transactionID: UUID().uuidString) }
+                    catch { roomError = error.localizedDescription }
+                }
+            }
+        }
+    }
+
+    private func receiptList(_ selected: ChatMessage) -> some View {
+        let agents = Set(store.allAssistants.compactMap(\.matrixUserID))
+        let current = room?.messages.first { $0.id == selected.id }
+        let readers = current.flatMap { room?.readers(of:$0,agents:agents,humans:store.humanIDs) } ?? []
+        let results = current.flatMap { room?.supplementReceipts(for:$0) } ?? []
+        let others = readers.filter { reader in !results.contains { $0.id == reader.id } }
+        return List {
+            ForEach(results) { result in
+                let reader = readers.first { $0.id == result.id }
+                let name = reader?.name ?? room?.members[result.id] ?? result.id
+                let read = reader.map { $0.read ? " · 已读" : " · 未读" } ?? ""
+                HStack {
+                    Avatar(store:store,roomID:destination.id,userID:result.id,side:26)
+                    VStack(alignment:.leading,spacing:3) {
+                        Text(name).font(.copy)
+                        if name != result.id {
+                            Text(result.id).font(.meta).foregroundStyle(Color.muted)
+                        }
+                        Text(result.detail + read).font(.meta)
+                            .foregroundStyle(result.status == .accepted ? Color.running : Color.waiting)
+                    }
+                }
+            }
+            ForEach(others) { reader in
+                HStack {
+                    Avatar(store:store,roomID:destination.id,userID:reader.id,side:26)
+                    LabeledContent(reader.name,value:reader.read ? "已读" : "未读")
+                }
+            }
+        }
+        .overlay { if readers.isEmpty && results.isEmpty { Text("暂无阅读状态").foregroundStyle(Color.muted) } }
+    }
+
+    private var roomContext: some View {
+        let agents = Set(store.allAssistants.compactMap(\.matrixUserID))
+        let rows = room?.conversation(agents:agents) ?? []
+        let (files, photos) = roomFiles(rows,teams:store.teams)
+        let tasks = isAssistant ? store.conversationTasks.list(destination.id,in:store.tasks)
+            : store.tasks.filter { $0.roomID == destination.id }
+        return NavigationStack {
+            List {
+                if isAssistant {
+                    ReminderSettings(store: store, destination: destination)
+                }
+                Section("成员") {
+                    ForEach(room?.members.keys.sorted() ?? [], id: \.self) { id in
+                        HStack {
+                            Avatar(store: store, roomID: destination.id, userID: id, side: 26)
+                            LabeledContent(room?.members[id] ?? id, value: store.memberRole(id,room:destination.id))
+                        }
+                    }
+                }
+                if !tasks.isEmpty {
+                    Section("关联任务") {
+                        ForEach(tasks) { task in
+                            Button(task.title) { context = false; store.path.append(.task(task.id)) }
+                        }
+                    }
+                }
+                if !files.isEmpty {
+                    Section("会话文件") {
+                        if photos.count > 1 { ChatImageGallery(store:store,files:photos).id(store.session?.dashboardID) }
+                        ForEach(Array(files.enumerated()),id:\.offset) { _, file in
+                            FileRow(store:store,item:file,inList:true).id(file)
+                        }
+                    }
+                }
+                Section("活动") {
+                    ForEach(rows.suffix(5).reversed()) { row in
+                        Button {
+                            context = false
+                            thread = nil
+                            scrollTarget = row.id
+                        } label: {
+                            VStack(alignment:.leading,spacing:3) {
+                                HStack {
+                                    Text(room?.members[row.message.sender] ?? row.message.sender).lineLimit(1)
+                                    Spacer()
+                                    Text(Date(timeIntervalSince1970:row.message.timestamp / 1000),style:.time)
+                                }.font(.meta).foregroundStyle(Color.muted)
+                                Text(row.activityTitle).lineLimit(2)
+                            }.frame(minHeight:44)
+                        }
+                    }
+                }
+            }.detailBar("会话上下文").toolbar { Button("返回会话") { context = false } }
         }
     }
 
     private var timeline: some View {
-        ScrollViewReader { proxy in
+        let agents = Set(store.allAssistants.compactMap(\.matrixUserID))
+        let humans = store.humanIDs
+        let messages = timelineCache.rows(in:room,agents:agents,thread:thread)
+        let turnDurations = timelineCache.turnDurations
+        let selected = thread == nil ? selectedRun : nil
+        let actionRow = selected.flatMap { run in
+            messages.last { row in
+                (row.message.execution != nil || row.process != nil) && run.matches(row.message,room:destination.id)
+            }?.id
+        }
+        let last = room?.latestEventID
+        let firstIDs = HistoryFrames.candidates(messages)
+        let loadHistory = { pageBack(firstIDs) }
+        return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
-                    if room?.previousBatch != nil {
-                        Button(loadingHistory ? "加载中…" : "加载更早消息") {
-                            loadingHistory = true
-                            Task {
-                                do { try await store.olderMessages(destination.id) }
-                                catch { roomError = error.localizedDescription }
-                                loadingHistory = false
+                LazyVStack(spacing: 7) {
+                    if let cursor = room?.previousBatch {
+                        Group {
+                            if loadingHistory {
+                                HStack(spacing:6) { ProgressView().controlSize(.small); Text("加载中…") }
+                            } else if failedHistoryCursor == cursor {
+                                Button("加载失败，点按重试") { pageBack(firstIDs,retry:true) }
+                                    .frame(minHeight:44)
+                            } else {
+                                Text("下拉查看更早消息")
+                                    .accessibilityAction(named:"加载更早消息",loadHistory)
                             }
-                        }.frame(maxWidth: .infinity).disabled(loadingHistory)
+                        }.font(.meta).foregroundStyle(Color.muted).frame(minHeight:44)
+                        #if os(iOS)
+                        .background { HistoryOffset(anchor:$restoreAnchor,frames:frames,saved:nil).allowsHitTesting(false) }
+                        #endif
+                        .onGeometryChange(for:Bool.self) { geometry in
+                            if #available(iOS 18, macOS 15, *) { return false }
+                            return geometry.frame(in:.global).minY >= frames.top - 4
+                        } action: { legacyAtTop = $0 }
+                        .onDisappear { legacyAtTop = false }
                     }
-                    ForEach(room?.messages ?? []) { message in
-                        MessageBubble(store: store, message: message, roomID: destination.id).id(message.id)
+                    ForEach(Array(messages.enumerated()), id: \.element.id) { index, row in
+                        let message = row.message
+                        let date = Date(timeIntervalSince1970: message.timestamp / 1000)
+                        VStack(spacing: 9) {
+                            if index == 0 || !Calendar.current.isDate(date, inSameDayAs: Date(timeIntervalSince1970: messages[index-1].message.timestamp / 1000)) {
+                                HStack {
+                                    Color.line.frame(height: 1)
+                                    Text(date, format: .dateTime.month().day()).fixedSize().font(.meta).accessibilityAddTraits(.isHeader)
+                                    Color.line.frame(height: 1)
+                                }.foregroundStyle(Color.muted)
+                            }
+                            if thread == nil, case let .divider(firstUnread) = readPosition, row.eventIDs.contains(firstUnread) {
+                                HStack {
+                                    Color.line.frame(height:1)
+                                    Text("以下为未读消息").font(.meta).foregroundStyle(Color.muted).fixedSize().accessibilityAddTraits(.isHeader)
+                                    Color.line.frame(height:1)
+                                }
+                            }
+                            let match = searchSummary.flatMap { searchTarget == nil && row.eventIDs.contains($0.event) ? $0.step : nil }
+                            bubble(message, process: row.process, agents: agents, humans: humans,
+                                   searchSummary:match,elapsed:turnDurations[row.id],control:row.id == actionRow ? selected : nil)
+                                .background {
+                                    if index < 3 || draft.reply == message.id {
+                                        GeometryReader { geometry in
+                                            let rect = geometry.frame(in:.scrollView)
+                                            Color.clear.onChange(of:rect,initial:true) { _, frame in
+                                                frames.record(row.id,frame:frame,viewport:geometry.bounds(of:.scrollView)?.height ?? 0,
+                                                              screenY:geometry.frame(in:.global).minY)
+                                            }.onDisappear { frames.remove(row.id) }
+                                        }
+                                    }
+                                }
+                                #if os(iOS)
+                                .background {
+                                    if let saved = restoreAnchor, row.eventIDs.contains(saved.id) {
+                                        HistoryOffset(anchor:$restoreAnchor,frames:frames,saved:saved).allowsHitTesting(false)
+                                    }
+                                }
+                                #endif
+                                .background {
+                                    if highlighted == row.id {
+                                        RoundedRectangle(cornerRadius:10)
+                                            .fill(Color.lime.opacity(0.14))
+                                            .overlay { RoundedRectangle(cornerRadius:10).stroke(Color.running,lineWidth:1) }
+                                            .padding(-3)
+                                    }
+                                }
+                        }.id(row.id)
                     }
                     Color.clear.frame(height: 1).id("bottom")
-                }.padding(16)
+                        .onAppear {
+                            if #unavailable(iOS 18, macOS 15) {
+                                guard ready, !locating, readPosition != .unavailable else { return }
+                                following = true; newMessages = false; acknowledge()
+                            }
+                        }
+                        .onDisappear { if #unavailable(iOS 18, macOS 15) { following = false } }
+                }.padding(.horizontal, 12).padding(.vertical, 7)
+                .onGeometryChange(for:Int.self) { Int($0.size.height.rounded()) } action: { _ in
+                    if #available(iOS 18, macOS 15, *) { return }
+                    guard following, ready, !loadingHistory, !locating, thread == nil, scrollTarget == nil,
+                          store.path.last == .room(destination) else { return }
+                    proxy.scrollTo("bottom",anchor:.bottom)
+                }
             }
-            .defaultScrollAnchor(.bottom)
-            .onChange(of: room?.messages.last?.id) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
+            .accessibilityValue("已加载 \(messages.count) 条消息")
+            .onGeometryChange(for:CGFloat.self) { $0.frame(in:.global).minY + $0.safeAreaInsets.top } action: { frames.top = $0 }
+            .scrollDismissesKeyboard(.interactively)
+            .modifier(ChatScroll(following:$following, legacyPull:$legacyPull, reachedTop:loadHistory, jump:scrollTarget == "bottom",
+                                 track:ready && !loadingHistory && !locating && thread == nil && !timelineCovered &&
+                                    scrollTarget == nil && store.path.last == .room(destination)) {
+                newMessages = false
+                acknowledge()
+            })
+            .task(id:legacyAtTop ? legacyPull : nil) {
+                guard let pull = legacyPull, legacyAtTop, Date().timeIntervalSince(pull) < 2 else { return }
+                // iOS 17 has no scroll phases. Let the pull spring back before measuring the row.
+                try? await Task.sleep(for:.milliseconds(350))
+                guard !Task.isCancelled else { return }
+                legacyPull = nil
+                loadHistory()
+            }
+            #if os(iOS)
+            .onReceive(NotificationCenter.default.publisher(for:UIResponder.keyboardWillShowNotification)) { _ in
+                visibleReply = nil
+                guard !following, let reply = draft.reply, store.path.last == .room(destination),
+                      frames.anchor([reply],highlighted:nil) != nil else { return }
+                visibleReply = reply
+            }
+            .onReceive(NotificationCenter.default.publisher(for:UIResponder.keyboardDidShowNotification)) { _ in
+                defer { visibleReply = nil }
+                guard composerFocused, !following, let reply = visibleReply, reply == draft.reply,
+                      store.path.last == .room(destination) else { return }
+                if size.isAccessibilitySize { restoreAnchor = .init(id:reply,screenY:frames.top + 5,alignment:0) }
+                else { proxy.scrollTo(reply,anchor:.top) }
+            }
+            #endif
+            .onChange(of: last) { prior, latest in
+                guard ready, let latest, room?.latestMessageAdvanced(from:prior,to:latest) == true else { return }
+                if thread != nil, messages.contains(where: {
+                    $0.message.sender == store.session?.userID && $0.eventIDs.contains(latest)
+                }) { return }
+                if following && thread == nil && !locating && !loadingHistory {
+                    if #unavailable(iOS 18, macOS 15) { proxy.scrollTo("bottom", anchor: .bottom) }
+                    acknowledge()
+                } else { newMessages = true }
+            }
+            .onChange(of: ready) { _, connected in
+                if connected && following && destination.event == nil { acknowledge() }
+            }
+            .onChange(of:restoreAnchor) { _, saved in
+                guard let saved else { return }
+                guard let row = messages.first(where:{ $0.eventIDs.contains(saved.id) }) else {
+                    restoreAnchor = nil
+                    return
+                }
+                let alignment = UnitPoint(x:0.5,y:saved.alignment)
+                proxy.scrollTo(row.id,anchor:alignment)
+                #if os(iOS)
+                // A page of long replies can leave the target outside the estimated
+                // visible range. Retry after the lazy stack measures the first layout.
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.10) {
+                    guard restoreAnchor == saved else { return }
+                    guard frames.stillReading else { restoreAnchor = nil; return }
+                    proxy.scrollTo(row.id,anchor:.top)
+                }
+                #else
+                restoreAnchor = nil
+                #endif
+            }
+            .onPreferenceChange(SearchToolAnchor.self) { visible in
+                guard visible, pendingToolJump else { return }
+                pendingToolJump = false
+                proxy.scrollTo(SearchToolAnchor.id,anchor:UnitPoint(x:0.5,y:0.3))
+            }
+            .task(id:scrollTarget) {
+                guard let target = scrollTarget else { return }
+                let anchor = messages.first { $0.eventIDs.contains(target) }?.id ?? target
+                following = target == "bottom"
+                let openingHistory = locating && readPosition.target == target
+                highlighted = following || openingHistory ? nil : anchor
+                await Task.yield()
+                guard !Task.isCancelled, target == scrollTarget else { return }
+                let search = searchTarget != nil
+                let targetingTool = search && pendingToolJump
+                let alignTop = size.isAccessibilitySize && (search || destination.event == target)
+                let alignment: UnitPoint = following ? .bottom : (alignTop ? .top : .center)
+                withAnimation(reduced || following || locating ? nil : .easeOut(duration:0.2),completionCriteria:.removed) {
+                    if #available(iOS 18, macOS 15, *), target == "bottom" { return }
+                    proxy.scrollTo(anchor,anchor:alignment)
+                } completion: {
+                    // Once the tool appears it owns the final position, even for a very tall process.
+                    guard !targetingTool else { return }
+                    // Paging can replace lazy row height estimates during the first scroll.
+                    if alignTop, highlighted == anchor, !following {
+                        restoreAnchor = .init(id:anchor,screenY:frames.top + 5,alignment:0)
+                        return
+                    }
+                    guard search, highlighted == anchor, !following,
+                          frames.anchor([anchor],highlighted:anchor) == nil else { return }
+                    proxy.scrollTo(anchor,anchor:alignment)
+                }
+                if locating { following = false; locating = false; newMessages = false }
+                scrollTarget = nil
+                searchTarget = nil
+                if following { acknowledge() }
+            }
+        }
+    }
+
+    private func acknowledge() {
+        guard visible, ready, following, !timelineCovered, searchTarget == nil, scrollTarget == nil, !locating,
+              readPosition != .unavailable, phase == .active, thread == nil,
+              store.path.last == .room(destination), !store.readOnly.contains(destination.id),
+              let event = room?.latestEventID, room?.fullyRead != event, marking == nil else { return }
+        marking = event
+        Task {
+            do {
+                try await store.markRead(destination.id,through:event)
+                failedRead = nil
+            } catch { failedRead = event }
+            marking = nil
+            if room?.latestEventID != event { acknowledge() }
+        }
+    }
+
+    private func bubble(_ message: ChatMessage, process: RunProcess?, agents: Set<String>, humans: Set<String>,
+                        searchSummary: String?, elapsed: String?, control: Execution?) -> some View {
+        let mine = message.sender == store.session?.userID
+        let readers = mine ? room?.readers(of:message,agents:agents,humans:humans) ?? [] : []
+        let results = mine ? room?.supplementReceipts(for:message) ?? [] : []
+        return MessageBubble(store: store, message: message, process: process, roomID: destination.id,
+                      searchSummary:searchSummary,elapsed:elapsed,
+                      assistant:destination.target == message.sender,
+                      progressive:following && ready && !loadingHistory && timelineCache.progressiveID == message.id,
+                      actions:control.map { AnyView(executionActions($0)) },
+                      receipt:mine ? results.supplementSummary ?? readers.summary : nil,
+                      dismissKeyboard:{ composerFocused = false },
+                      draft: Binding(get: { draft }, set: { draft = $0 })) { id in
+            Task { await locate(id) }
+        }
+        .contextMenu {
+            #if os(iOS)
+            Button("复制") { UIPasteboard.general.string = message.body }
+            #endif
+            if writable, draft.edit == nil {
+                Button("引用回复") { draft.reply = message.id }
+            }
+            if thread == nil {
+                Button("打开话题") {
+                    threadOrigin = message.id
+                    thread = message.threadID ?? message.id
+                    scrollTarget = thread
+                }
+            }
+            if mine {
+                if writable, message.content["msgtype"]?.string == "m.text", message.attachment == nil,
+                   message.content["com.agentteams.answer"] == nil, message.content[TeamFile.contentKey] == nil,
+                   TeamFile.references(in:message,teams:store.teams).isEmpty,
+                   draft.canBeginEditing, !voiceBusy, !sending {
+                    Button("编辑") {
+                        if let room { draft.beginEditing(message,in:room,user:message.sender) }
+                    }
+                }
+                if canRetract { Button("撤回", role: .destructive) { retract = message } }
+            }
+            if !readers.isEmpty || !results.isEmpty { Button("阅读状态") { reading = message } }
         }
     }
 
     private var composer: some View {
-        VStack(spacing: 10) {
-            if !assistants.isEmpty {
-                Picker("发送给", selection: $target) {
-                    Text("发送到房间").tag("")
-                    ForEach(assistants) { assistant in Text("@\(assistant.name)").tag(assistant.matrixUserID ?? "") }
-                }.pickerStyle(.menu).frame(maxWidth: .infinity, alignment: .leading)
-                    .onChange(of: target) { _, _ in transactionID = UUID().uuidString }
+        VStack(spacing: 0) {
+            Divider()
+            let target = route
+            let retryQueue = draft.failedQueue
+            let permitted = retryQueue != nil ? writable : store.canPost(destination.id,event:target.eventType)
+            let canCompose = permitted || writable
+            if ready {
+                controls
+                if !permitted {
+                    Label(target != .message && writable ? "当前执行不允许补充" : "当前账号没有发言权限",
+                          systemImage:"lock").font(.meta).foregroundStyle(Color.muted)
+                        .frame(maxWidth:.infinity,alignment:.leading).padding(.top,6)
+                }
             }
-            HStack(alignment: .bottom, spacing: 12) {
-                TextField("输入消息…", text: $draft, axis: .vertical)
-                    .lineLimit(1...6).textFieldStyle(.plain).padding(12)
-                    .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 18))
-                    .onChange(of: draft) { _, _ in transactionID = UUID().uuidString }
-                Button {
-                    let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let sentDraft = draft
-                    Task {
-                        if await store.send(room: destination.id, text: text, target: target.isEmpty ? nil : target, transactionID: transactionID) {
-                            if draft == sentDraft { draft = "" }
-                            transactionID = UUID().uuidString
+            if !draft.references.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(spacing:8) {
+                        ForEach(draft.references) { file in
+                            let title = file.team + " / " + file.displayName
+                            HStack(spacing:0) {
+                                Button {
+                                    composerFocused = false
+                                    previewReference = file
+                                } label: {
+                                    Label(title,systemImage:"link").lineLimit(1).truncationMode(.middle)
+                                        .padding(.leading,8).frame(minWidth:44,maxWidth:235,minHeight:44)
+                                        .contentShape(Rectangle())
+                                }.accessibilityLabel("预览引用 " + title)
+                                Button {
+                                    draft.references.removeAll { $0.id == file.id }
+                                } label: {
+                                    Image(systemName:"xmark.circle.fill").foregroundStyle(Color.muted)
+                                        .frame(width:44,height:44).contentShape(Rectangle())
+                                }.accessibilityLabel("移除引用 " + file.displayName)
+                            }
+                            .background(Color.canvas,in:RoundedRectangle(cornerRadius:8).inset(by:5))
+                            .disabled(draft.busy || sending)
                         }
                     }
-                } label: {
-                    if store.sending { ProgressView().frame(width: 42, height: 42) }
-                    else { Image(systemName: "arrow.up.circle.fill").font(.system(size: 38)).frame(width: 42, height: 42) }
-                }
-                .disabled(!ready || store.sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .accessibilityLabel("发送消息")
+                }.fixedSize(horizontal:false,vertical:true)
             }
-        }.padding(12).background(.bar)
+            if let file = draft.attachment {
+                HStack(spacing:10) {
+                    #if os(iOS)
+                    Button {
+                        composerFocused = false
+                        previewDraft = file.id
+                    } label: {
+                        DraftAttachmentLabel(file:file)
+                    }.buttonStyle(.plain).disabled(draft.busy || sending)
+                        .accessibilityIdentifier("draft.preview").accessibilityHint("预览待发送附件")
+                    #else
+                    if file.mime.hasPrefix("image/") {
+                        ImageThumbnail(source:.draft(file)).frame(width:38,height:38)
+                    }
+                    Text(file.name).lineLimit(1).truncationMode(.middle)
+                    Text((file.name as NSString).pathExtension.uppercased()).font(.meta).foregroundStyle(Color.muted)
+                    Text(ByteCountFormatter.string(fromByteCount: Int64(file.data.count), countStyle: .file)).font(.meta)
+                    Spacer()
+                    #endif
+                    Button { draft.attachment = nil } label: {
+                        Text("移除").frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                    }.disabled(draft.busy)
+                }
+            }
+            if draft.reading != nil {
+                ProgressView("正在读取附件…").controlSize(.small).font(.meta)
+            } else if let percent = draft.uploadPercent {
+                ProgressView(value: Double(percent), total: 100) {
+                    Text(percent == 100 ? "等待服务器确认…" : "上传中 \(percent)%")
+                }.font(.meta).tint(.running)
+            }
+            if changedTarget {
+                HStack {
+                    Text("原发送目标已变化，草稿已保留。").font(.meta).foregroundStyle(Color.danger)
+                    Spacer()
+                    Button("重新确认目标") { draft.failedRoute = nil }.frame(minHeight:44)
+                }
+            } else if draft.failed && !sending {
+                Text((draft.deliveryError ?? "") + (draft.failedQueue == nil ? "发送失败，草稿已保留" : "排队失败，草稿已保留"))
+                    .font(.meta).foregroundStyle(Color.danger)
+            }
+            if let id = draft.edit ?? draft.reply {
+                HStack {
+                    Text(draft.edit != nil ? "编辑消息" : room?.quote(id,teams:store.teams) ?? "原消息尚未加载").lineLimit(1)
+                        .accessibilityIdentifier("chat.draft.context." + id)
+                    Spacer()
+                    Button("取消") {
+                        if draft.edit != nil { store.drafts[key] = draft.restoredDraft }
+                        else { draft.reply = nil }
+                    }.frame(minWidth:44,minHeight:44).disabled(sending)
+                }
+            }
+            if let user = draft.mention {
+                Button((room?.mentionToken(user) ?? user) + " ×") { draft.mention = nil }.frame(minHeight:44)
+            }
+            if canCompose, !recordingBar, let room, let user = store.session?.userID,
+               showMentions || (composerFocused && draft.mentionQuery(at:cursor) != nil) {
+                MentionChoices(store:store,room:room,user:user,query:draft.mentionQuery(at:cursor) ?? "") { choice in
+                    showMentions = false
+                    if let choice {
+                        let next = draft.insertMention(choice,at:cursor)
+                        if #available(iOS 18, macOS 15, *) {
+                            let index = draft.text.prefix(next).endIndex
+                            selection = index..<index
+                        }
+                        composerFocused = true
+                    } else { composerFocused = false }
+                }
+            }
+            #if os(iOS)
+            VoiceStatus(voice:voice,scope:key,original:draft.text) { text, request in
+                let unchanged = request?.transaction == store.drafts[key]?.transaction
+                draft.text = text
+                if #available(iOS 18, *) { selection = text.endIndex..<text.endIndex }
+                guard let request, unchanged, phase == .active, visible, !timelineCovered, ready,
+                      store.path.last == .room(destination), request.route == route, permitted else { return }
+                let transaction = draft.transaction
+                Task {
+                    guard phase == .active, visible, store.path.last == .room(destination),
+                          draft.transaction == transaction else { return }
+                    await send(request.route)
+                }
+            }.id(key)
+            #endif
+            if size.isAccessibilitySize {
+                messageField.disabled(!canCompose).allowsHitTesting(!recordingBar)
+                    .padding(.horizontal,10).background(Color.canvas,in:RoundedRectangle(cornerRadius:13))
+            }
+            HStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    if draft.edit == nil {
+                        AttachButton(store:store, picker:$attachmentPicker, target:destination.name, draftKey:key,
+                                     references:Binding(get:{ draft.references },set:{ draft.references = $0 }),
+                                     enqueue:queueAction).id(key).disabled(!canCompose || draft.busy || sending)
+                    }
+                    Button {
+                        showMentions.toggle()
+                    } label: {
+                        Image(systemName:"at").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width:44,height:44).contentShape(Rectangle())
+                    }.accessibilityLabel("提及成员")
+                        .disabled(!canCompose || draft.busy || sending)
+                    if size.isAccessibilitySize { Spacer(minLength:0) } else { messageField.disabled(!canCompose) }
+                    #if os(iOS)
+                    VoiceButton(voice:voice,scope:key)
+                        .id("voice/" + key).disabled(!voiceBusy && (!canCompose || !ready || draft.busy || sending || draft.edit != nil))
+                    #endif
+                }
+                .opacity(recordingBar ? 0 : 1).allowsHitTesting(!recordingBar).accessibilityHidden(recordingBar)
+                #if os(iOS)
+                .overlay {
+                    if recordingBar {
+                        RecordingControls(wave:voice.waveform,started:voice.started,local:voice.local,
+                                          transcript:voice.draft.text.isEmpty ? draft.text : voice.draft.text,
+                                          cancel:voice.reset,stop:{ voice.stop() })
+                    }
+                }
+                #endif
+                Button(sending ? "发送中" : retryQueue != nil ? "重试排队" : draft.failed ? "重试" : target == .message ? "发送" : "发送补充") {
+                    #if os(iOS)
+                    if canSendVoice {
+                        voice.stop(send:.init(route:target,transaction:store.drafts[key]?.transaction))
+                        return
+                    }
+                    #endif
+                    Task { await send(target,queue:retryQueue) }
+                }.buttonStyle(ActionStyle())
+                    .disabled(!permitted || !ready || changedTarget || draft.busy || sending ||
+                        (voiceBusy ? !canSendVoice || retryQueue != nil :
+                            draft.attachment == nil && draft.references.isEmpty && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+            }.padding(.trailing, 6).background(Color.canvas, in: RoundedRectangle(cornerRadius: 13))
+                .padding(.vertical, 6)
+        }.padding(.horizontal, 12).background(Color.surface)
+        .onDrop(of:[UTType.data],isTargeted:nil) { providers in
+            guard ready, writable, draft.edit == nil, !draft.busy, !sending else { return false }
+            let originalKey = key
+            Task { await store.receiveAttachment(providers,for:originalKey,imagesOnly:false) }
+            return true
+        }
+    }
+
+    private var messageField: some View {
+        let text = Binding(get:{ draft.text },set:{ if draft.text != $0 { draft.text = $0 } })
+        let prompt = Text("写消息…").foregroundColor(.muted)
+        return Group {
+            if #available(iOS 18, macOS 15, *) {
+                TextField("写消息…",text:text,selection:Binding(get:{
+                    guard let range = selection, range.upperBound <= draft.text.endIndex,
+                          range.lowerBound.samePosition(in:draft.text) != nil, range.upperBound.samePosition(in:draft.text) != nil
+                    else { return nil }
+                    return TextSelection(range:range)
+                },set:{ value in
+                    if case .selection(let range) = value?.indices { selection = range } else { selection = nil }
+                }),prompt:prompt,axis:.vertical)
+            } else {
+                TextField("写消息…",text:text,prompt:prompt,axis:.vertical)
+            }
+        }
+            .modifier(ChatBodyFont())
+            .lineLimit(size.isAccessibilitySize ? 1...3 : 1...6).textFieldStyle(.plain).autocorrectionDisabled()
+            .focused($composerFocused)
+            .frame(minHeight:44).contentShape(Rectangle())
+            .onTapGesture { composerFocused = true }
+            .accessibilityLabel("写消息")
+            .accessibilityIdentifier("chat.composer")
+    }
+
+    private var queueAction: (() -> Void)? {
+        guard ready, writable, !voiceBusy, !sending, !draft.busy, !changedTarget,
+              draft.edit == nil, draft.failedRoute == nil,
+              draft.attachment != nil || !draft.references.isEmpty || !draft.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+              let run = selectedRun, !store.stopping(run,room:destination.id),
+              store.canQueue(run,room:destination.id) else { return nil }
+        let target = route
+        return { Task { await send(target,queue:run) } }
+    }
+
+    private func requestStop(_ run: Execution) {
+        Task { _ = await store.control(run,room:destination.id,stop:true,text:"停止当前执行",transaction:UUID().uuidString) }
+    }
+
+    private var stopLabel: some View {
+        HStack(spacing:4) {
+            Image(systemName:"stop")
+            Text("停止")
+        }.font(.copy).foregroundStyle(sending ? Color.muted : Color.danger)
+            .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+            .accessibilityElement(children:.ignore).accessibilityLabel("停止")
+    }
+
+    @ViewBuilder private func executionActions(_ run: Execution) -> some View {
+        let stop = store.stopRequest(run,room:destination.id)
+        if stop == .rejected && thread == nil { Text("停止被拒绝").font(.meta).foregroundStyle(Color.danger) }
+        if stop != .waiting, run.stop, store.canPost(destination.id,event:SendRoute.supplement(run).eventType) {
+            Button { requestStop(run) } label: { stopLabel }.buttonStyle(.plain).disabled(sending)
+        }
+    }
+
+    @ViewBuilder private var controls: some View {
+        let items = store.queues[destination.id] ?? []
+        if (!runs.isEmpty && (selectedRun == nil || thread != nil)) || !items.isEmpty {
+            let line = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:0)) : AnyLayout(HStackLayout(spacing:6))
+            line {
+                if let run = selectedRun, thread != nil {
+                    let stop = store.stopRequest(run,room:destination.id)
+                    let status = stop == .waiting ? "停止中" : stop == .rejected ? "停止被拒绝" : "执行中"
+                    Text(status + " · " + (room?.members[run.agent] ?? run.agent))
+                        .foregroundStyle(stop == .rejected ? Color.danger : Color.running)
+                        .lineLimit(size.isAccessibilitySize ? nil : 2)
+                    executionActions(run)
+                } else if draft.targets.count > 1 && draft.edit == nil {
+                    let stoppable = store.stoppableTargets(draft,room:destination.id)
+                    let waiting = runs.filter { draft.targets.contains($0.agent) && store.stopping($0,room:destination.id) }
+                    if !waiting.isEmpty {
+                        Text("停止中 · " + waiting.map { room?.members[$0.agent] ?? $0.agent }.joined(separator:"、"))
+                            .foregroundStyle(Color.running)
+                    } else if case .supplement(_,let others) = route {
+                        Text("补充给 \(others.count + 1) 个 Agent").foregroundStyle(Color.running)
+                    }
+                    if !size.isAccessibilitySize { Spacer() }
+                    if !stoppable.isEmpty {
+                        Menu {
+                            ForEach(stoppable) { run in
+                                Button(run.agent) { requestStop(run) }
+                            }
+                        } label: { stopLabel }.disabled(sending)
+                    }
+                } else if selectedRun == nil && !runs.isEmpty && draft.targets.isEmpty && draft.edit == nil {
+                    Menu("选择执行中的 Agent") {
+                        ForEach(runs) { run in Button(room?.members[run.agent] ?? run.agent) { draft.mention = run.agent } }
+                    }.frame(minHeight: 44)
+                }
+                if !items.isEmpty {
+                    let pending = items.contains { store.sending($0,room:destination.id) }
+                    let failed = items.filter { $0.failed && !store.sending($0,room:destination.id) }.count
+                    Button {
+                        composerFocused = false
+                        showQueue.toggle()
+                    } label: {
+                        HStack(spacing:3) {
+                            if failed > 0 {
+                                Image(systemName:"exclamationmark.circle").foregroundStyle(Color.waiting)
+                                Text("排队 \(items.count) · 失败 \(failed)")
+                            } else if pending {
+                                Text("排队 \(items.count) · 发送中")
+                            } else { Text("\(items.count) 条排队中") }
+                        }.frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityIdentifier("queue.toggle")
+                        .accessibilityHint(showQueue ? "收起消息队列" : "查看消息队列")
+                }
+            }.font(.meta)
+            .sheet(isPresented:Binding(get:{ showQueue && size.isAccessibilitySize && !items.isEmpty },
+                                       set:{ showQueue = $0 })) {
+                NavigationStack {
+                    QueuedMessages(store:store,room:destination.id)
+                        .padding(.horizontal,14).detailBar("待发送消息")
+                        .toolbar { Button("关闭") { showQueue = false } }
+                }
+            }
+            if showQueue && !size.isAccessibilitySize && !items.isEmpty {
+                QueuedMessages(store:store,room:destination.id)
+            }
+        }
+    }
+
+    private func send(_ target: SendRoute, queue: Execution? = nil) async {
+        guard let sessionID = store.session?.id, !draft.busy, !voiceBusy, !sending, !changedTarget, target == route else { return }
+        let outgoing = draft
+        let originalKey = key
+        var text = outgoing.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var extra: [String: JSONValue] = [:]
+        if let queue, selectedRun != queue || !store.canQueue(queue,room:destination.id) || store.stopping(queue, room: destination.id) {
+            store.error = "执行状态已变化，请重新确认排队。"
+            return
+        }
+        if let attachment = outgoing.attachment {
+            guard outgoing.edit == nil else { roomError = "编辑消息时请先移除附件。"; return }
+            do {
+                let file = try await store.uploadAttachment(attachment,for:originalKey,room:destination.id,route:target,queue:queue)
+                guard sessionID == store.session?.id, store.drafts[originalKey]?.transaction == outgoing.transaction,
+                      visible, key == originalKey, store.path.last == .room(destination) else { return }
+                guard target == route else { store.error = "执行目标已变化，请确认后重新发送。"; return }
+                extra = file.content
+                if text.isEmpty { text = file.name }
+            } catch {
+                guard sessionID == store.session?.id, store.drafts[originalKey]?.transaction == outgoing.transaction,
+                      visible, key == originalKey, !(error is CancellationError) else { return }
+                store.error = connectionMessage(error)
+                return
+            }
+        }
+        if !outgoing.references.isEmpty {
+            guard outgoing.edit == nil else { roomError = "编辑消息时请先移除文件引用。"; return }
+            let payload = TeamFile.payload(outgoing.references)
+            guard TeamFile.references(payload,teams:store.teams) == outgoing.references else {
+                roomError = "团队文件区已变更，请重新选择文件。"
+                return
+            }
+            extra[TeamFile.contentKey] = payload
+            text = TeamFile.body(text,references:outgoing.references)
+        }
+        guard let room, let user = store.session?.userID else { return }
+        outgoing.address(&text,extra:&extra,room:room,user:user,leader:destination.team != nil ? destination.target : nil)
+        if outgoing.edit == nil, let parent = outgoing.reply ?? thread {
+            var relation: [String: JSONValue] = ["m.in_reply_to": .object(["event_id": .string(parent)])]
+            if let thread { relation["rel_type"] = .string("m.thread"); relation["event_id"] = .string(thread) }
+            extra["m.relates_to"] = .object(relation)
+        }
+        let success: Bool
+        if let run = queue {
+            guard writable, run == selectedRun, store.canQueue(run,room:destination.id), !store.stopping(run,room:destination.id) else {
+                store.error = "执行状态已变化，请重新确认排队。"
+                return
+            }
+            store.queues[destination.id, default: []].append(QueuedMessage(id: outgoing.transaction, waitingFor:run,
+                text: text, mention: nil, extra: extra))
+            success = true
+        } else if case .supplement(let run,let others) = target {
+            success = await store.control(run,room:destination.id,stop:false,text:text,transaction:outgoing.transaction,extra:extra,others:others)
+        } else {
+            success = await store.send(room: destination.id, text: text, target: nil,
+                                       transactionID: outgoing.transaction, extra: extra)
+        }
+        guard sessionID == store.session?.id, store.drafts[originalKey]?.transaction == outgoing.transaction else { return }
+        if success {
+            store.drafts[originalKey] = outgoing.restoredDraft
+            showMentions = false
+            if !following || thread != nil { scrollTarget = "bottom" }
+        }
+        else {
+            store.drafts[originalKey]?.failed = true
+            store.drafts[originalKey]?.failedRoute = target
+        }
+    }
+
+    private var canPageBack: Bool {
+        visible && ready && phase == .active && !timelineCovered && !locating && searchTarget == nil &&
+            scrollTarget == nil && restoreAnchor == nil && store.path.last == .room(destination)
+    }
+
+    private func pageBack(_ firstIDs: [String], retry: Bool = false) {
+        guard canPageBack, !loadingHistory, let cursor = room?.previousBatch,
+              retry || failedHistoryCursor != cursor else { return }
+        let scope = key
+        loadingHistory = true
+        failedHistoryCursor = nil
+        Task {
+            defer { loadingHistory = false }
+            do { try await store.olderMessages(destination.id) }
+            catch {
+                if key == scope { failedHistoryCursor = cursor }
+                return
+            }
+            // The final spring-back layout can arrive after the idle phase. Read the
+            // last visible position of the old rows before SwiftUI lays out the new page.
+            guard key == scope, canPageBack, cursor != room?.previousBatch,
+                  let anchor = frames.anchor(firstIDs,highlighted:highlighted) else { return }
+            #if os(iOS)
+            guard frames.stillReading else { return }
+            frames.holdVisiblePage()
+            #endif
+            following = false
+            restoreAnchor = anchor
+            #if os(iOS)
+            // Also release the cover if a sync removes the target during layout.
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.35) {
+                if restoreAnchor == anchor { restoreAnchor = nil }
+                frames.releasePage()
+            }
+            #endif
+        }
+    }
+
+    private func older() async {
+        guard !loadingHistory else { return }
+        loadingHistory = true
+        defer { loadingHistory = false }
+        do { try await store.olderMessages(destination.id) }
+        catch { roomError = error.localizedDescription }
+    }
+
+    private func locateMention() async {
+        guard let user = store.session?.userID else { return }
+        var seen = Set<String>()
+        while let room, !Task.isCancelled {
+            if let id = room.latestMention(for:user) { await locate(id); return }
+            if let marker = room.fullyRead, room.events[marker] != nil { break }
+            guard let cursor = room.previousBatch, seen.insert(cursor).inserted else { break }
+            await older()
+            if roomError != nil { break }
+        }
+        locating = false
+        if !Task.isCancelled && roomError == nil { roomError = "暂未找到提及你的原消息。" }
+    }
+
+    private func locate(_ id: String) async {
+        locating = true; following = false; thread = nil
+        if room?.events[id] == nil, room?.previousBatch != nil {
+            loadingHistory = true
+            defer { loadingHistory = false }
+            do { try await store.olderMessages(destination.id,until:id) }
+            catch { roomError = error.localizedDescription; locating = false; return }
+        }
+        guard !Task.isCancelled else { return }
+        if let root = room?.canonicalID(id),
+           let row = room?.conversation(agents:Set(store.allAssistants.compactMap(\.matrixUserID))).first(where:{ $0.eventIDs.contains(root) }) {
+            scrollTarget = row.id
+        } else { locating = false; roomError = "原消息已撤回或暂不可读。" }
     }
 
     private func prepare() async {
-        ready = false; roomError = nil
+        ready = false
+        roomError = nil
+        readPosition = .latest
         do {
-            try await store.loadRoom(destination.id)
+            if !store.readOnly.contains(destination.id) { try await store.loadRoom(destination.id) }
             guard !Task.isCancelled else { return }
+            if destination.event == nil && !destination.mention {
+                // Keep the available timeline and pagination if the optional backfill fails.
+                try? await store.loadTaskContext(destination.id)
+                try Task.checkCancellation()
+            }
+            do { readPosition = try await store.readPosition(for:destination) }
+            catch is CancellationError { return }
+            catch {
+                readPosition = .unavailable
+                roomError = "无法定位上次阅读位置。" + connectionMessage(error)
+            }
+            guard !Task.isCancelled else { return }
+            if room?.missingEditRoots.isEmpty == false {
+                do { try await store.recoverEdits(destination.id) }
+                catch { if !Task.isCancelled { roomError = connectionMessage(error) } }
+            }
+            guard !Task.isCancelled else { return }
+            locating = destination.event != nil || destination.mention || readPosition != .latest
+            following = !locating
             ready = true
-            target = destination.target ?? (assistants.count == 1 ? assistants[0].matrixUserID ?? "" : "")
-            await store.markRead(destination.id)
-        } catch {
-            if !Task.isCancelled { roomError = error.localizedDescription }
+            if let id = destination.event { await locate(id) }
+            else if destination.mention { await locateMention() }
+            else if readPosition == .unavailable {
+                locating = false
+                roomError = roomError ?? "暂时找不到上次阅读位置。"
+            } else { scrollTarget = readPosition.target ?? "bottom" }
+        } catch { if !Task.isCancelled { roomError = error.localizedDescription } }
+    }
+}
+
+extension ChatMessage {
+    func visibleQuoteID(isAgent: Bool) -> String? {
+        guard let target = content.explicitReply else { return nil }
+        // A harness also links ordinary answers to the triggering event for routing.
+        let automatic = runID?.isEmpty == false || content["org.agentteams.reply_txn"]?.string?.hasPrefix("matrix-reply:") == true
+        if isAgent && automatic && threadID == nil,
+           content["body"]?.string?.hasPrefix("> <@") != true,
+           content["formatted_body"]?.string?.hasPrefix("<mx-reply>") != true { return nil }
+        return target
+    }
+}
+
+extension ChatRoom {
+    func latestMessageAdvanced(from prior: String?, to latest: String?) -> Bool {
+        guard let latest, latest != prior, let event = events[latest] else { return false }
+        guard let prior, let previous = events[prior] else { return true }
+        return event.timestamp >= previous.timestamp
+    }
+}
+
+// A composer edit can redraw ChatView without changing any timeline inputs.
+final class TimelineCache {
+    private var snapshot: (room:String, revision:UUID, agents:Set<String>, thread:String?, rows:[ConversationRow])?
+    private(set) var turnDurations: [String:String] = [:]
+    private(set) var progressiveID: String?
+
+    func rows(in room: ChatRoom?, agents: Set<String>, thread: String?) -> [ConversationRow] {
+        guard let room, let revision = room.messageRevision else {
+            snapshot = nil
+            progressiveID = nil
+            turnDurations = [:]
+            return room?.conversation(agents:agents,thread:thread) ?? []
         }
+        if let snapshot, snapshot.revision == revision, snapshot.agents == agents, snapshot.thread == thread {
+            return snapshot.rows
+        }
+        let rows = room.conversation(agents:agents,thread:thread)
+        turnDurations = Self.durations(in:rows,messages:room.messages)
+        // A single sync can include both preview and final. Never replay an observed stream or history.
+        if let prior = snapshot, prior.room == room.id, prior.thread == thread, prior.agents == agents,
+           let previous = prior.rows.last?.message, let answer = rows.last?.message,
+           answer.id != previous.id, answer.timestamp >= previous.timestamp, agents.contains(answer.sender),
+           let run = answer.runID, answer.execution == nil, !answer.streaming, !answer.stopped,
+           answer.content["msgtype"] == .string("m.text"), !answer.body.isEmpty,
+           !prior.rows.contains(where:{ $0.message.sender == answer.sender && $0.message.runID == run && $0.message.streaming }) {
+            progressiveID = answer.id
+        } else if progressiveID != rows.last?.id { progressiveID = nil }
+        snapshot = (room.id,revision,agents,thread,rows)
+        return rows
+    }
+
+    // Match the observed turn, never the initiating user's timestamp or the sum of tool times.
+    private static func durations(in rows: [ConversationRow], messages: [ChatMessage]) -> [String:String] {
+        struct Turn: Hashable {
+            let sender, run: String
+            let thread: String?
+        }
+        var starts = [Turn:Double]()
+        for preview in messages where preview.content["org.agentteams.answer_preview"] == .bool(true) {
+            guard let run = preview.runID, preview.timestamp > 0 else { continue }
+            let key = Turn(sender:preview.sender,run:run,thread:preview.threadID)
+            if starts[key] == nil { starts[key] = preview.timestamp }
+        }
+        var labels = [String:String]()
+        for row in rows {
+            let message = row.message
+            guard let run = message.runID, !run.isEmpty else { continue }
+            let key = Turn(sender:message.sender,run:run,thread:message.threadID)
+            if let process = row.process {
+                if message.timestamp > 0, process.status == nil || process.status == "completed" {
+                    starts[key] = min(starts[key] ?? message.timestamp,message.timestamp)
+                }
+                continue
+            }
+            guard let start = starts[key], message.updatedAt > start,
+                  !message.streaming, !message.stopped, message.execution == nil,
+                  message.content["org.agentteams.answer_preview"] != .bool(true),
+                  message.content["org.agentteams.approval"] == nil,
+                  message.content["msgtype"] == .string("m.text"),
+                  message.blocks.isEmpty ? message.content["org.agentteams.progress_only"] != .bool(true) && !message.body.isEmpty :
+                      message.blocks.contains(where:{ $0["type"] == .string("text") && $0["isStreaming"] != .bool(true) }),
+                  let seconds = Int(exactly:((message.updatedAt - start) / 1000).rounded(.down)) else { continue }
+            starts[key] = nil
+            var parts = [String]()
+            if seconds >= 86400 { parts.append("\(seconds / 86400) 天") }
+            if seconds >= 3600 { parts.append("\(seconds / 3600 % 24) 小时") }
+            if seconds >= 60 { parts.append("\(seconds / 60 % 60) 分") }
+            parts.append(String(format:seconds >= 60 ? "%02d 秒" : "%d 秒",seconds % 60))
+            labels[row.id] = "耗时 " + parts.joined(separator:" ")
+        }
+        return labels
+    }
+}
+
+// Keep geometry out of observable view state while the user scrolls.
+final class HistoryFrames {
+    var top: CGFloat = 0
+
+    #if os(iOS)
+    weak var scroll: UIScrollView?
+    private weak var cover: UIView?
+
+    @MainActor var stillReading: Bool {
+        scroll?.isTracking != true && scroll?.isDecelerating != true
+    }
+
+    // Keep the visible page in place during the lazy stack's estimated layout pass.
+    @MainActor func holdVisiblePage() {
+        guard let scroll, let parent = scroll.superview,
+              let snapshot = scroll.snapshotView(afterScreenUpdates:false) else { return }
+        let page = UIView(frame:scroll.frame)
+        page.backgroundColor = UIColor(Color.surface)
+        snapshot.frame = page.bounds
+        page.addSubview(snapshot)
+        page.isUserInteractionEnabled = false
+        page.accessibilityElementsHidden = true
+        parent.insertSubview(page,aboveSubview:scroll)
+        cover = page
+    }
+
+    @MainActor func releasePage() { cover?.removeFromSuperview() }
+    #endif
+
+    static func reachedTop(offset: CGFloat, topInset: CGFloat, userScroll: Bool) -> Bool {
+        userScroll && offset + topInset <= 12
+    }
+
+    static func candidates(_ rows: [ConversationRow]) -> [String] {
+        // A process at the page boundary may fold into a different row after prepending.
+        rows.prefix(3).sorted { $0.process == nil && $1.process != nil }.map(\.id)
+    }
+
+    static func isNearBottom(contentHeight: CGFloat, visibleEnd: CGFloat, bottomInset: CGFloat) -> Bool {
+        // SwiftUI includes the area under the composer and keyboard in visibleRect.
+        contentHeight + bottomInset - visibleEnd <= 28
+    }
+
+    struct Anchor: Equatable {
+        let id: String
+        let screenY, alignment: CGFloat
+
+        func correction(at y: CGFloat) -> CGFloat { y - screenY }
+    }
+    private var visible = [String:Anchor]()
+
+    func record(_ id: String, frame: CGRect, viewport: CGFloat, screenY: CGFloat) {
+        guard frame.minY >= 0, frame.minY < viewport else { remove(id); return }
+        let space = viewport - frame.height
+        visible[id] = Anchor(id:id,screenY:screenY,alignment:space > 0 ? min(1,frame.minY / space) : 0.5)
+    }
+
+    func remove(_ id: String) { visible[id] = nil }
+
+    func anchor(_ ids: [String], highlighted: String?) -> Anchor? {
+        if let highlighted, ids.contains(highlighted), let anchor = visible[highlighted] { return anchor }
+        return ids.compactMap { visible[$0] }.first
+    }
+}
+
+#if os(iOS)
+// A lazy stack uses estimated heights during scrollTo. Correct the residual once
+// the real bubble is laid out, unless the reader has already started scrolling.
+private struct HistoryOffset: UIViewRepresentable {
+    @Binding var anchor: HistoryFrames.Anchor?
+    let frames: HistoryFrames
+    let saved: HistoryFrames.Anchor?
+
+    final class Probe: UIView {
+        var restore: ((UIView) -> Void)?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window != nil else { return }
+            DispatchQueue.main.async { self.restore?(self) }
+        }
+    }
+
+    func makeUIView(context: Context) -> Probe {
+        let view = Probe()
+        view.restore = { view in
+            guard let window = view.window else { return }
+            var parent = view.superview
+            while let current = parent, !(current is UIScrollView) { parent = current.superview }
+            guard let scroll = parent as? UIScrollView else { return }
+            guard let saved else { frames.scroll = scroll; return }
+            guard anchor == saved else { return }
+            defer { anchor = nil; frames.releasePage() }
+            guard !scroll.isTracking, !scroll.isDecelerating else { return }
+            let delta = saved.correction(at:view.convert(.zero,to:window).y)
+            if abs(delta) > 0.5 { scroll.contentOffset.y += delta }
+        }
+        return view
+    }
+
+    func updateUIView(_ view: Probe, context: Context) {}
+}
+#endif
+
+// Use the measured scroll edge instead of repeatedly targeting a lazy row with an estimated offset.
+@available(iOS 18, macOS 15, *)
+private struct BottomEdge: ViewModifier {
+    let jump, track: Bool
+    @State private var position = ScrollPosition()
+
+    func body(content: Content) -> some View {
+        content.defaultScrollAnchor(.top,for:.alignment)
+            .scrollPosition($position)
+            .onChange(of:jump) { _, requested in
+                if requested { position.scrollTo(edge:.bottom) }
+            }
+            .onScrollGeometryChange(for:CGFloat.self) { geometry in
+                let end = geometry.contentSize.height + geometry.contentInsets.bottom
+                guard end + geometry.contentInsets.top > geometry.containerSize.height else { return 0 }
+                return (end - geometry.visibleRect.maxY).rounded()
+            } action: { _, distance in
+                if track && abs(distance) > 1 { position.scrollTo(edge:.bottom) }
+            }
+    }
+}
+
+private struct ChatScroll: ViewModifier {
+    @Binding var following: Bool
+    @Binding var legacyPull: Date?
+    let reachedTop: () -> Void
+    let jump, track: Bool
+    let reachedBottom: () -> Void
+    @State private var interacting = false
+    @State private var readingProcess = false
+
+    @ViewBuilder func body(content: Content) -> some View {
+        // An inline disclosure changes content height without delivering a new message.
+        let timeline = content.environment(\.inspectingProcess,Binding(get:{ readingProcess },set:{ inspecting in
+            guard following, inspecting else { return }
+            readingProcess = true
+            following = false
+        }))
+        if #available(iOS 18, macOS 15, *) {
+            timeline.modifier(BottomEdge(jump:jump,track:track && following && !interacting && !readingProcess))
+            .onScrollPhaseChange { previous, phase, context in
+                interacting = phase == .interacting || phase == .decelerating
+                if interacting {
+                    readingProcess = false
+                    following = isNearBottom(context.geometry)
+                } else if phase == .idle,
+                          HistoryFrames.reachedTop(offset:context.geometry.contentOffset.y,
+                                                   topInset:context.geometry.contentInsets.top,
+                                                   userScroll:previous == .interacting || previous == .decelerating) {
+                    reachedTop()
+                }
+            }.onScrollGeometryChange(for: Bool.self) { geometry in
+                isNearBottom(geometry)
+            } action: { _, atBottom in
+                if atBottom && (interacting || following || readingProcess) {
+                    readingProcess = false
+                    following = true
+                    reachedBottom()
+                } else if interacting { following = false }
+            }
+        } else {
+            timeline.simultaneousGesture(DragGesture().onEnded { drag in
+                legacyPull = drag.translation.height > abs(drag.translation.width) ? Date() : nil
+            })
+        }
+    }
+
+    @available(iOS 18, macOS 15, *)
+    private func isNearBottom(_ geometry: ScrollGeometry) -> Bool {
+        HistoryFrames.isNearBottom(contentHeight:geometry.contentSize.height, visibleEnd:geometry.visibleRect.maxY,
+                                   bottomInset:geometry.contentInsets.bottom)
+    }
+}
+
+extension SupplementReceipt {
+    var detail: String {
+        switch status {
+        case .accepted: return "已接受补充"
+        case .unconfirmed: return "暂无补充回执"
+        case .rejected("run_ended"): return "补充被拒绝 · 本轮已结束"
+        case .rejected("run_ending"): return "补充被拒绝 · 本轮正在结束"
+        case .rejected("native_control_rejected"): return "运行时拒绝了补充"
+        case .rejected: return "补充被拒绝"
+        }
+    }
+}
+
+extension Array where Element == SupplementReceipt {
+    var supplementSummary: String? {
+        guard let first else { return nil }
+        if count == 1 {
+            switch first.status {
+            case .accepted: return "已补充到当前轮"
+            case .unconfirmed: return "补充待确认"
+            case .rejected: return "补充被拒绝"
+            }
+        }
+        let accepted = filter { $0.status == .accepted }.count
+        let rejected = count - accepted - filter { $0.status == .unconfirmed }.count
+        return "已接受 \(accepted)/\(count)" + (rejected == 0 ? "" : " · 已拒绝 \(rejected)")
+    }
+}
+
+extension Array where Element == MessageReader {
+    var summary: String {
+        guard let first else { return "已发送" }
+        if count == 1 {
+            if first.acceptedSupplement { return "已补充到当前轮" }
+            return first.read ? "已读" : "未读"
+        }
+        let read = filter(\.read).count
+        return "已读 \(read) · 未读 \(count - read)"
+    }
+}
+
+struct MessageHeader: View {
+    let message: ChatMessage
+    let name: String
+    let process: Bool
+    let receipt: String?
+    var elapsed: String? = nil
+    var hideName = false
+    @Environment(\.dynamicTypeSize) private var size
+
+    private var date: Date { Date(timeIntervalSince1970:(elapsed == nil ? message.timestamp : message.updatedAt) / 1000) }
+    var status: String? {
+        if let receipt { return receipt }
+        guard !process else { return nil }
+        if message.streaming { return "正在输出…" }
+        if message.stopped, message.execution == nil,
+           message.content["org.agentteams.answer_preview"] == .bool(true) || message.content["msgtype"] == .string("m.text") {
+            return "已停止"
+        }
+        return nil
+    }
+    var spoken: String { [name,date.formatted(),status,elapsed].compactMap { $0 }.joined(separator:"、") }
+
+    var body: some View {
+        let mine = receipt != nil
+        let layout = size.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment:mine ? .trailing : .leading,spacing:2))
+            : AnyLayout(HStackLayout(spacing:7))
+        layout {
+            if !mine && !hideName && elapsed == nil { Text(name).fontWeight(.medium) }
+            if !mine, let status { Text(status).font(.meta).foregroundStyle(message.streaming ? Color.running : .muted) }
+            Text(date,style:.time).font(.meta).foregroundStyle(Color.muted).fixedSize()
+            if let elapsed { Text("· " + elapsed).font(.meta).monospacedDigit().foregroundStyle(Color.muted) }
+            if mine, let status {
+                Image(systemName:"checkmark").font(.meta).foregroundStyle(Color.muted)
+                Text(status).font(.meta).foregroundStyle(Color.muted)
+            }
+        }
+        .accessibilityElement(children:.ignore)
+        .accessibilityAddTraits(.isStaticText)
+        .accessibilityLabel(spoken)
+        .accessibilityIdentifier((process ? "chat.process.time." : "chat.time.") + message.id)
     }
 }
 
 private struct MessageBubble: View {
     var store: AppStore
     let message: ChatMessage
+    let process: RunProcess?
     let roomID: String
+    let searchSummary: String?
+    let elapsed: String?
+    let assistant: Bool
+    let progressive: Bool
+    let actions: AnyView?
+    let receipt: String?
+    let dismissKeyboard: () -> Void
+    @Binding var draft: Draft
+    let locate: (String) -> Void
     private var mine: Bool { message.sender == store.session?.userID }
+    private var room: ChatRoom? { store.matrix.rooms[roomID] }
     var body: some View {
-        HStack(alignment: .top) {
-            if mine { Spacer(minLength: 28) }
-            VStack(alignment: .leading, spacing: 7) {
-                HStack {
-                    Text(store.matrix.rooms[roomID]?.members[message.sender] ?? message.sender).lineLimit(1)
-                    Spacer(minLength: 8)
-                    Text(Date(timeIntervalSince1970: message.timestamp / 1000), style: .time)
-                }.font(.caption).foregroundStyle(.secondary)
-                Text(.init(message.body)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(13)
-                    .background(mine ? Color.green.opacity(0.12) : Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 16))
-                if let approval = store.approvals.first(where: { $0.eventID == message.id && $0.roomID == roomID }) {
-                    ApprovalActions(store: store, approval: approval)
+        let name = mine ? "你" : room?.members[message.sender] ?? message.sender.components(separatedBy: ":").first ?? message.sender
+        HStack(alignment: .top, spacing: 8) {
+            if mine { Spacer(minLength: 28) } else if !assistant { Avatar(store: store, roomID: roomID, userID: message.sender, side: 28) }
+            VStack(alignment: mine ? .trailing : .leading, spacing: 3) {
+                if !assistant && elapsed != nil {
+                    Text(name).fontWeight(.medium)
+                } else if !assistant && !mine {
+                    MessageHeader(message:message,name:name,process:process != nil,receipt:nil)
                 }
-                ForEach(store.questions.filter { $0.eventID == message.id && $0.roomID == roomID }) { question in
-                    QuestionActions(store: store, request: question)
+                let agent = store.allAssistants.contains { $0.matrixUserID == message.sender }
+                if process == nil, let id = message.visibleQuoteID(isAgent:agent) {
+                    let quote = room?.quote(id,teams:store.teams) ?? "原消息尚未加载"
+                    Button { locate(id) } label: {
+                        Text(quote).lineLimit(2).fixedSize(horizontal:false,vertical:true)
+                            .font(.meta).foregroundStyle(Color.muted).padding(.leading, 8)
+                            .overlay(alignment: .leading) { Color.line.frame(width: 2) }
+                            .frame(minHeight:44).contentShape(Rectangle())
+                    }.accessibilityLabel("引用，" + quote).accessibilityHint("定位原消息")
+                        .disabled(room?.wasRedacted(id) == true)
+                }
+                if process == nil, let room {
+                    let missing = message.missingMentions(in:room)
+                    if !missing.isEmpty {
+                        Text("提及 " + missing.joined(separator:"、")).font(.meta).foregroundStyle(Color.muted)
+                    }
+                }
+                let references = TeamFile.references(in:message,teams:store.teams)
+                let gallery = chatGalleryImages(references,photo:message.imageURI == nil ? nil : message.attachment)
+                if !gallery.isEmpty {
+                    ChatImageGallery(store:store,files:gallery).id(store.session?.dashboardID)
+                        .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
+                }
+                let approval = agent ? Approval(message:message,roomID:roomID) : nil
+                let prompt = approval?.codexPrompt(message.body)
+                let displayText = prompt == nil ? TeamFile.displayBody(message.captionOrText, references:references) : ""
+                if let process {
+                    ProcessView(process:process,store:store,roomID:roomID,message:message,searchSummary:searchSummary,actions:actions)
+                } else if agent && (message.execution != nil || !message.blocks.isEmpty) {
+                    RunView(store: store, roomID: roomID, message: message, draft:$draft,searchSummary:searchSummary,actions:actions,progressive:progressive)
+                } else if agent, let id = message.assignment, let task = store.tasks.first(where: { $0.taskID == id && $0.roomID == roomID }) {
+                    TaskCard(store: store, task: task, sender: name)
+                } else if agent && !displayText.isEmpty {
+                    AgentText(store: store, text: displayText, sender: name,streaming:message.streaming,progressive:progressive)
+                } else if !displayText.isEmpty {
+                    MessageText(text: displayText, mine: mine)
+                }
+                ForEach(Array(references.enumerated()),id:\.offset) { _, file in
+                    if !gallery.contains(.team(file)) { FileRow(store:store,item:.team(file)) }
+                }
+                if let file = message.attachment {
+                    VStack(alignment:.leading,spacing:0) {
+                        if !gallery.contains(.workspace(file)) {
+                            FileRow(store:store,file:file,imageURI:message.imageURI)
+                        }
+                        if agent, let delivery = message.delivery {
+                            if let source = delivery.resolve(room:roomID,index:store.taskIndex,tasks:store.tasks) {
+                                Button { store.path.append(.task(source.task.id)) } label: {
+                                    HStack(spacing:6) {
+                                        Image(systemName:"checklist")
+                                        VStack(alignment:.leading,spacing:2) {
+                                            Text(source.task.title).lineLimit(1)
+                                            if let node = source.node { Text(node).foregroundStyle(Color.muted).lineLimit(1) }
+                                        }
+                                        Spacer()
+                                        Image(systemName:"chevron.right")
+                                    }.font(.meta).frame(minHeight:44).contentShape(Rectangle())
+                                }.buttonStyle(.plain).accessibilityHint("打开所属任务")
+                            } else {
+                                Text("来源任务 " + delivery.taskID).font(.meta).foregroundStyle(Color.muted)
+                                    .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                            }
+                        }
+                    }
+                }
+                if mine || elapsed != nil || (assistant && process == nil && message.execution == nil) {
+                    MessageHeader(message:message,name:name,process:false,receipt:receipt,elapsed:elapsed,hideName:assistant)
+                }
+                if let approval {
+                    TimelineView(.explicit(decisionDates(approval.expiresAt))) { _ in
+                        ApprovalActions(store:store,approval:approval,prompt:prompt,status:store.status(approval))
+                            .id(approval.sourceVersion)
+                    }
                 }
             }
-            if !mine { Spacer(minLength: 28) }
+            if mine { Avatar(store: store, roomID: roomID, userID: message.sender, side: 28) } else { Spacer(minLength: 0) }
         }
     }
 }
 
-private struct QuestionActions: View {
+func decisionDates(_ expiresAt: Double?) -> [Date] {
+    guard let expiresAt else { return [.distantPast] }
+    return [.distantPast, Date(timeIntervalSince1970: expiresAt / 1000)]
+}
+
+private extension DecisionStatus {
+    var title: String {
+        switch self {
+        case .pending: return "等待处理"
+        case .submitted: return "已提交，等待运行时确认"
+        case .approved: return "已批准"
+        case .rejected: return "已拒绝"
+        case .answered: return "已答复"
+        case .cancelled: return "已取消"
+        case .expired: return "已过期"
+        }
+    }
+}
+
+struct QuestionActions: View {
     var store: AppStore
     let request: QuestionRequest
+    let status: DecisionStatus
     @State private var selected: [String: Set<String>] = [:]
     @State private var custom: [String: String] = [:]
     @State private var transaction = UUID().uuidString
+    @State private var confirming = false
+
+    init(store:AppStore, request:QuestionRequest, status:DecisionStatus) {
+        self.store = store
+        self.request = request
+        self.status = status
+        _selected = State(initialValue:request.initialChoices)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("等待人工 · 需要你的回答", systemImage: "questionmark.bubble")
+        let editable = status == .pending && store.canAnswer(request)
+        VStack(alignment: .leading, spacing: 7) {
+            Label("补充提问", systemImage: "questionmark.bubble").font(.bar)
+            if let user = request.requestedOf { Text("指定答复人 · " + user).font(.meta).foregroundStyle(Color.muted) }
             ForEach(request.questions) { question in
-                Text(question.text).font(.subheadline)
-                ForEach(question.options) { option in
-                    Button {
-                        var choices = selected[question.id] ?? []
-                        if choices.contains(option.id) { choices.remove(option.id) }
-                        else if question.multiSelect { choices.insert(option.id) }
-                        else { choices = [option.id] }
-                        selected[question.id] = choices
-                    } label: {
-                        Label(option.label, systemImage: (selected[question.id] ?? []).contains(option.id) ? "checkmark.circle.fill" : "circle")
-                    }
+                Text(question.text).font(.copy)
+                if editable && !question.options.isEmpty {
+                    Text(question.multiSelect ? "可多选，也可填写回答" : "单选，也可填写回答").font(.meta).foregroundStyle(Color.muted)
                 }
-                TextField("补充回答", text: Binding(get: { custom[question.id] ?? "" }, set: { custom[question.id] = $0 }))
-                    .textFieldStyle(.roundedBorder)
+                if editable {
+                    ForEach(question.options) { option in
+                        Button {
+                            var choices = selected[question.id] ?? []
+                            if choices.contains(option.id) { choices.remove(option.id) }
+                            else if question.multiSelect { choices.insert(option.id) }
+                            else { choices = [option.id] }
+                            selected[question.id] = choices
+                            transaction = UUID().uuidString
+                        } label: {
+                            let checked = selected[question.id]?.contains(option.id) == true
+                            VStack(alignment:.leading,spacing:3) {
+                                Label(option.label + (option.recommended ? " · 推荐" : ""), systemImage:checked ? "checkmark.circle.fill" : "circle")
+                                if let detail = option.detail, !detail.isEmpty {
+                                    Text(detail).font(.meta).foregroundStyle(Color.muted)
+                                }
+                            }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityAddTraits(selected[question.id]?.contains(option.id) == true ? .isSelected : [])
+                    }
+                    TextField("补充回答", text: Binding(get: { custom[question.id] ?? "" }, set: {
+                        custom[question.id] = $0
+                        transaction = UUID().uuidString
+                    }), axis: .vertical).textFieldStyle(.roundedBorder)
+                }
             }
-            if store.submittedApprovals.contains(request.id) {
-                Text("已提交，等待运行时确认").font(.caption)
-            } else {
-                Button("提交回答") { Task { _ = await store.answer(request, selected: selected, custom: custom, transactionID: transaction) } }
-                    .disabled(store.sending || request.response(selected: selected, custom: custom, actor: store.session?.userID ?? "") == nil)
-            }
-        }
-        .padding(12).background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-        .disabled(store.submittedApprovals.contains(request.id))
+            if editable {
+                let response = request.response(selected:selected,custom:custom,actor:store.session?.userID ?? "")
+                Button(store.sendingDecisions.contains(request.id) ? "提交中…" : "提交回答") {
+                    confirming = true
+                }.buttonStyle(ActionStyle())
+                    .disabled(store.sending(in:request.roomID) || response == nil)
+                    .confirmationDialog("将回答发到当前会话？",isPresented:$confirming,titleVisibility:.visible) {
+                        Button("确认提交") {
+                            Task { _ = await store.answer(request,selected:selected,custom:custom,transactionID:transaction) }
+                        }
+                    } message: { Text(request.sender + "\n" + (response?.0 ?? "")) }
+            } else { Text(status.title).font(.meta).foregroundStyle(Color.muted) }
+        }.panel(waiting:status == .pending).disabled(store.sendingDecisions.contains(request.id))
+    }
+}
+
+extension Approval {
+    func codexPrompt(_ body: String) -> String? {
+        let prefix = "Codex needs human input (\(requestID)): "
+        let suffix = "\nUse /approve \(requestID), /reject \(requestID), or /answer \(requestID) text."
+        guard runtime == "codex", body.hasPrefix(prefix), body.hasSuffix(suffix) else { return nil }
+        let summary = body.dropFirst(prefix.count).dropLast(suffix.count)
+        return summary.isEmpty ? nil : String(summary)
     }
 }
 
 private struct ApprovalActions: View {
     var store: AppStore
     let approval: Approval
+    let prompt: String?
+    let status: DecisionStatus
+    @State private var expanded = false
     @State private var choice: Bool?
     @State private var approveTransaction = UUID().uuidString
     @State private var rejectTransaction = UUID().uuidString
+    private var canDecide: Bool { status == .pending && store.canPost(approval.roomID) }
+
+    private var details: some View {
+        Button { expanded.toggle() } label: {
+            HStack(spacing:4) {
+                Image(systemName:expanded ? "chevron.down" : "chevron.right")
+                Text(expanded ? "收起工具参数" : "查看工具参数")
+            }.font(.meta).foregroundStyle(Color.muted).frame(minHeight:44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(expanded ? "收起工具参数" : "查看工具参数")
+    }
+
+    private var actions: some View {
+        HStack(spacing:10) {
+            Button("拒绝", role:.destructive) { choice = false }.buttonStyle(ActionStyle(primary:false))
+            Button("允许本次") { choice = true }.buttonStyle(ActionStyle())
+        }.disabled(store.sending(in:approval.roomID))
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("工具审批 · \(approval.tool)", systemImage: "hand.raised")
-            if !approval.parameters.isEmpty { Text(approval.parameters).font(.caption.monospaced()).textSelection(.enabled) }
-            HStack {
-                Button("批准本次") { choice = true }.buttonStyle(.borderedProminent)
-                Button("拒绝", role: .destructive) { choice = false }.buttonStyle(.bordered)
-            }.disabled(store.sending)
+        VStack(alignment:.leading,spacing:5) {
+            HStack(alignment:.firstTextBaseline) {
+                Label("工具审批 · \(approval.tool)",systemImage:"hand.raised").font(.bar)
+                Spacer(minLength:4)
+                Text(store.sendingDecisions.contains(approval.id) ? "提交中…" : status.title)
+                    .font(.meta).foregroundStyle(status == .pending ? Color.waiting : .muted)
+            }
+            if let prompt { Text(verbatim:prompt).font(.copy).textSelection(.enabled) }
+            if let risk = approval.riskDetails { Text(risk).font(.copy) }
+            if let severity = approval.severity { Text("风险级别 · " + severity).font(.meta).foregroundStyle(Color.waiting) }
+            if canDecide && !expanded {
+                ViewThatFits(in:.horizontal) {
+                    HStack(spacing:10) { details.fixedSize(); Spacer(minLength:0); actions.fixedSize() }
+                    VStack(alignment:.leading,spacing:0) {
+                        details
+                        actions.frame(maxWidth:.infinity,alignment:.trailing)
+                    }
+                }
+            } else {
+                details
+                if expanded {
+                    Text(approval.sender + " · " + approval.runtime).font(.meta).textSelection(.enabled)
+                    Text("请求 · " + approval.requestID).font(.meta).textSelection(.enabled)
+                    if !approval.contextID.isEmpty {
+                        Text("执行上下文 · " + approval.contextID).font(.meta).textSelection(.enabled)
+                    }
+                    if !approval.parameters.isEmpty { ToolValue(text:approval.parameters) }
+                    if canDecide { actions.frame(maxWidth:.infinity,alignment:.trailing) }
+                }
+            }
         }
-        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-        .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+        .panel(waiting: status == .pending)
         .confirmationDialog(choice == true ? "批准这次工具调用？" : "拒绝这次工具调用？", isPresented: Binding(get: { choice != nil }, set: { if !$0 { choice = nil } }), titleVisibility: .visible) {
             let approve = choice == true
             Button(approve ? "批准本次" : "拒绝本次", role: approve ? nil : .destructive) {
                 Task { _ = await store.answer(approval, approve: approve, transactionID: approve ? approveTransaction : rejectTransaction) }
                 choice = nil
             }
-        } message: { Text("仅处理请求 \(approval.requestID)，结果将发送到当前协作房间。") }
+        } message: { Text("\(approval.sender) · \(approval.tool)\n仅处理请求 \(approval.requestID)，结果将发送到当前协作房间。") }
+    }
+}
+
+private struct QueuedMessages: View {
+    let store: AppStore
+    let room: String
+    @State private var expanded: String?
+    @Environment(\.dynamicTypeSize) private var size
+
+    var body: some View {
+        let items = store.queues[room] ?? []
+        let busy = store.sending(in:room)
+        ScrollView {
+            VStack(spacing:0) {
+                ForEach(Array(items.enumerated()),id:\.element.id) { index,item in
+                    let sending = store.sending(item,room:room)
+                    let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:0)) : AnyLayout(HStackLayout(spacing:6))
+                    layout {
+                        Button {
+                            expanded = expanded == item.id ? nil : item.id
+                        } label: {
+                            VStack(alignment:.leading,spacing:2) {
+                                Text("\(index + 1). " + item.text)
+                                    .lineLimit(expanded == item.id ? nil : 2)
+                                if let name = item.extra["filename"]?.string, name != item.text {
+                                    Label(name,systemImage:"paperclip").foregroundStyle(Color.muted)
+                                        .lineLimit(expanded == item.id ? nil : 1)
+                                }
+                                if sending { Text("发送中…").foregroundStyle(Color.muted) }
+                                else if item.failed {
+                                    Text(item.deliveryError ?? "发送失败，内容已保留。")
+                                        .foregroundStyle(Color.waiting).lineLimit(expanded == item.id ? nil : 2)
+                                }
+                            }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityIdentifier("queue.item.\(index)")
+                            .accessibilityHint(expanded == item.id ? "收起全文" : "查看全文")
+                        HStack(spacing:size.isAccessibilitySize ? 24 : 4) {
+                            Button { Task { await store.sendQueued(item,room:room) } } label: {
+                                Text(item.failed ? "重试" : "提前发送").frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                            }.disabled(!store.canPost(room)).accessibilityIdentifier("queue.send.\(index)")
+                                .accessibilityLabel((item.failed ? "重试" : "提前发送") + "第\(index + 1)条排队消息")
+                            Button(role:.destructive) { store.removeQueued(item,room:room) } label: {
+                                Text("移除").foregroundStyle(Color.danger).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                            }.accessibilityIdentifier("queue.remove.\(index)")
+                                .accessibilityLabel("移除第\(index + 1)条排队消息")
+                        }.fixedSize(horizontal:true,vertical:false).disabled(busy).opacity(busy ? 0.45 : 1)
+                    }.padding(.vertical,size.isAccessibilitySize ? 6 : 0)
+                    if index + 1 < items.count { Divider() }
+                }
+            }
+        }.frame(maxHeight:size.isAccessibilitySize ? .infinity : expanded != nil || items.contains(where:\.failed) ? 160 : min(160,CGFloat(items.count) * 50))
     }
 }

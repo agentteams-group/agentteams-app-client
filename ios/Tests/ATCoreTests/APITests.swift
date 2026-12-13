@@ -16,6 +16,739 @@ struct APITests {
                        accessToken: "test-token", userID: "@alice:example.com")
     }
 
+    @Test func nodeOutputCatalogRespectsExecutionOwnerVersionAndPendingState() async throws {
+        let task = BoardTask(id:"dev//root",taskID:"root",projectID:"",teamID:"dev",title:"Task",
+                             projectTitle:"",status:"running",assignee:"",roomID:nil,summary:nil)
+        let s = try session()
+        let api = client { request in
+            let url = try #require(request.url)
+            #expect(request.httpMethod == "GET" && url.query == "team=dev")
+            switch url.path {
+            case "/prefix/api/v1/tasks/exec/files":
+                return (200,#"""
+                {"taskId":"exec","files":[{"name":"brief.md","kind":"input"},
+                   {"artifactId":"first","kind":"output","name":"report.md","version":"1"},
+                   {"artifactId":"second","kind":"intermediate","name":"report.md","version":"2"}]}
+                """#)
+            case "/prefix/api/v1/tasks/old/files":
+                return (200,#"{"files":[{"name":"legacy.md"}]}"#)
+            case "/prefix/api/v1/tasks/wrong/files":
+                return (200,#"{"taskId":"other","files":[{"name":"wrong.md"}]}"#)
+            case "/prefix/api/v1/tasks/mixed/files":
+                return (200,#"{"taskId":"mixed","files":[{"taskId":"other","name":"mixed.md"}]}"#)
+            case "/prefix/api/v1/tasks/locked/files": return (403,"{}")
+            default: return (404,"{}")
+            }
+        }
+        let files = try await api.nodeOutputs(s,task:task,id:"exec",pending:false)
+        #expect(files.map(\.name) == ["report.md","report.md"])
+        #expect(files.map(\.source) == [.artifact(task:"exec",team:"dev",id:"first",version:"1"),
+                                        .artifact(task:"exec",team:"dev",id:"second",version:"2")])
+        let legacy = try await api.nodeOutputs(s,task:task,id:"old",pending:false)
+        #expect(legacy.first?.source == .artifact(task:"old",team:"dev",id:nil,version:nil))
+        let absent = try await api.nodeOutputs(s,task:task,id:"not-started",pending:true)
+        #expect(absent.isEmpty)
+        for id in ["wrong","mixed","missing","locked"] {
+            await #expect(throws:APIError.self) {
+                _ = try await api.nodeOutputs(s,task:task,id:id,pending:id == "locked")
+            }
+        }
+    }
+
+    @Test func rateLimitPreservesPublicErrorAndExposesSyncDelayOnlyToApp() async throws {
+        var requests = 0
+        let api = client { request in
+            requests += 1
+            if request.url?.lastPathComponent == "sync" {
+                #expect(request.url?.query?.contains("since=keep") == true)
+                return (429,#"{"errcode":"M_LIMIT_EXCEEDED","retry_after_ms":"2201"}"#)
+            }
+            #expect(request.url?.lastPathComponent == "txn")
+            return (429,#"{"retry_after_ms":1500}"#)
+        }
+        let s = try session()
+        do {
+            _ = try await api.sync(s,since:"keep")
+            Issue.record("Missing rate limit")
+        } catch APIError.http(429,let message) { #expect(message.contains("3 秒")) }
+        do {
+            _ = try await api.syncUpdates(s,since:"keep",wait:true)
+            Issue.record("Missing sync delay")
+        } catch let limit as APIClient.RateLimit { #expect(limit.seconds == 3) }
+        do {
+            _ = try await api.send(s,room:"!r:s",body:"retry",transactionID:"txn")
+            Issue.record("Missing send failure")
+        } catch APIError.http(429,let message) { #expect(message.contains("2 秒")) }
+        #expect(requests == 3)
+    }
+
+    @Test func rateLimitFallbackUsesBoundedServerDelay() {
+        #expect(APIClient.RateLimit(milliseconds:nil,header:"9").seconds == 9)
+        #expect(APIClient.RateLimit(milliseconds:.string("bad"),header:nil).seconds == 30)
+        #expect(APIClient.RateLimit(milliseconds:.number(-100),header:nil).seconds == 30)
+        #expect(APIClient.RateLimit(milliseconds:.number(900000),header:nil).seconds == 300)
+    }
+
+    @Test func matrixUploadValidatesResponseAndPreservesBytes() async throws {
+        let server = try ServerAddress("https://matrix.example.com/chat")
+        let account = AccountSession(matrix:server, controller:server, accessToken:"test", userID:"@u:s")
+        let data = Data([0,255,100,20])
+        let name = "图片 & 2.png"
+        var calls = 0
+        let api = client { request in
+            let url = try #require(request.url)
+            #expect(url.path == "/chat/_matrix/media/v3/upload")
+            #expect(URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems == [URLQueryItem(name:"filename",value:name)])
+            #expect(request.httpMethod == "POST")
+            #expect(request.value(forHTTPHeaderField:"Content-Type") == "image/png")
+            #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test")
+            #expect(request.bodyData == data)
+            calls += 1
+            switch calls {
+            case 1: return (413,"{}")
+            case 2: return (200,#"{"content_uri":"mxc://host/.."}"#)
+            case 3: return (200,#"{"content_uri":"mxc://host/a/b"}"#)
+            default: return (200,#"{"content_uri":"mxc://host/a"}"#)
+            }
+        }
+        do {
+            _ = try await api.upload(account,name:name,data:data,mime:"image/png")
+            Issue.record("Expected upload size error")
+        } catch APIError.http(413, _) {}
+        for _ in 0..<2 {
+            await #expect(throws:APIError.self) { try await api.upload(account,name:name,data:data,mime:"image/png") }
+        }
+        let uri = try await api.upload(account,name:name,data:data,mime:"image/png")
+        #expect(uri == "mxc://host/a")
+    }
+
+    @Test func traceRoutesMatchProjectAndMainTaskScopes() async throws {
+        let task = BoardTask(id:"blue/p/build",taskID:"build",projectID:"p",teamID:"blue",title:"Build",
+                             projectTitle:"P",status:"completed",assignee:"",roomID:nil,summary:nil)
+        let api = client { request in
+            #expect(request.httpMethod == "GET")
+            #expect(request.url?.query == "team=blue")
+            #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
+            #expect(request.timeoutInterval > 90)
+            if request.url?.path == "/prefix/api/v1/projects/p/tasks/build/traces" { return (200,#"{"route":"project"}"#) }
+            #expect(request.url?.path == "/prefix/api/v1/tasks/build/traces")
+            return (200,#"{"route":"main"}"#)
+        }
+        let main = try await api.taskTraces(session(),task:task,main:true)
+        let project = try await api.taskTraces(session(),task:task,main:false)
+        #expect(main.object?["route"] == .string("main"))
+        #expect(project.object?["route"] == .string("project"))
+    }
+
+    @Test func nodeHistoryExcludesMissingAndMismatchedResponsesAndKeepsLaterNodes() async throws {
+        let task = BoardTask(id:"blue/p/root",taskID:"root",projectID:"p",teamID:"blue",title:"Test",
+                             projectTitle:"P",status:"completed",assignee:"",roomID:nil,summary:nil)
+        let api = client { request in
+            #expect(request.url?.query == "team=blue")
+            let id = try #require(request.url?.deletingLastPathComponent().lastPathComponent)
+            switch id {
+            case "missing": return (404,"{}")
+            case "other": return (200,#"{"main_task_id":"unrelated"}"#)
+            case "team": return (200,#"{"team_id":"green"}"#)
+            case "project": return (200,#"{"project_id":"p2"}"#)
+            case "wrong": return (200,#"{"task_id":"different"}"#)
+            case "late": return (200,#"{"task_id":"late","team_id":"blue","project_id":"p","main_task_id":"root"}"#)
+            default: return (200,#"{"history":[]}"#)
+            }
+        }
+        let ids = ["missing","other","team","legacy","project","wrong","late","late"]
+        let result = try await api.nodeHistory(session(),task:task,ids:ids)
+        #expect(Set(result.keys) == ["legacy","late"])
+    }
+
+    @Test func mismatchedArchivedReviewLeavesCurrentHistoryReadable() async throws {
+        let task = BoardTask(id:"blue//main",taskID:"main",projectID:"",teamID:"blue",title:"Test",
+                             projectTitle:"",status:"completed",assignee:"",roomID:nil,summary:nil)
+        let root: [String:JSONValue] = [
+            "tasks":.array([.object(["task_id":.string("current"),"revision_of":.string("old")])]),
+            "task_attempts":.object(["old":.object(["task_id":.string("old"),"task_kind":.string("execution"),
+                "assigned_to":.string("agent"),"submission_id":.string("answer"),"review_id":.string("r1"),"status":.string("revision")])])
+        ]
+        let attempts = TaskAttempt.history(root:root,current:["current"])
+        try #require(attempts.count == 1)
+        let api = client { request in
+            #expect(request.httpMethod == "GET")
+            #expect(request.url?.query == "team=blue")
+            if request.url?.path == "/prefix/api/v1/tasks/old/meta" {
+                return (200,#"{"task_id":"old","task_kind":"execution","team_id":"blue","main_task_id":"main","status":"revision","assigned_to":"agent","submission_id":"answer","review":{"review_id":"r2","submission_id":"answer","verdict":"fail"}}"#)
+            }
+            #expect(request.url?.path == "/prefix/api/v1/tasks/current/meta")
+            return (200,#"{"task_id":"current","team_id":"blue","main_task_id":"main"}"#)
+        }
+        let result = try await api.nodeHistory(session(),task:task,ids:["old","current"],attempts:attempts)
+        #expect(Set(result.keys) == ["current"])
+    }
+
+    @Test func traceRespectsControllerPrefixTeamAndServiceFailure() async throws {
+        let task = BoardTask(id:"blue//main",taskID:"main",projectID:"",teamID:"blue",title:"Test",
+                             projectTitle:"",status:"completed",assignee:"",roomID:nil,summary:nil)
+        let api = client { request in
+            #expect(request.url?.path == "/prefix/api/v1/tasks/main/traces")
+            #expect(request.url?.query == "team=blue")
+            #expect(request.httpMethod == "GET")
+            return (503,#"{"message":"configure observability using the Controller API"}"#)
+        }
+        do {
+            _ = try await api.taskTraces(session(),task:task,main:true)
+            Issue.record("Failed Trace query was treated as an empty result")
+        } catch APIError.http(503,let detail) {
+            #expect(detail == "configure observability using the Controller API")
+        }
+    }
+
+    @Test func threadReceiptAndPrivateReadMarkerUseSeparateTargets() async throws {
+        var calls = 0
+        let api = client { request in
+            calls += 1
+            #expect(request.httpMethod == "POST")
+            #expect(request.url?.path == "/_matrix/client/v3/rooms/!r:s/read_markers")
+            let body = try JSONDecoder().decode([String:JSONValue].self,from:request.bodyData)
+            #expect(body["m.fully_read"] == .string("$reply"))
+            #expect(body["m.read"] == .string(calls == 1 ? "$edit" : "$reply"))
+            return (200,"{}")
+        }
+        try await api.markRead(session(),room:"!r:s",event:"$reply",receipt:"$edit")
+        try await api.markRead(session(),room:"!r:s",event:"$reply")
+        #expect(calls == 2)
+    }
+
+    @Test func searchUsesRoomFilterAndOpaqueCursorAndDropsUnscopedHits() async throws {
+        let api = client { request in
+            let url = try #require(request.url)
+            #expect(request.httpMethod == "POST")
+            #expect(url.path == "/_matrix/client/v3/search")
+            #expect(url.host == "matrix.example.com")
+            #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
+            #expect(url.query == "next_batch=a%2Bb%26c")
+            let body = try JSONDecoder().decode([String:JSONValue].self,from:request.bodyData)
+            let search = try #require(body["search_categories"]?.object?["room_events"]?.object)
+            #expect(search["search_term"] == .string("中文 + query"))
+            #expect(search["order_by"] == .string("recent"))
+            #expect(search["filter"]?.object?["rooms"]?.strings == ["!r:s"])
+            #expect(search["filter"]?.object?["types"]?.strings == ["m.room.message"])
+            #expect(search["filter"]?.object?["limit"] == .number(50))
+            return (200,#"""
+            {"search_categories":{"room_events":{"next_batch":"next","results":[
+                {"result":{"room_id":"!r:s","event_id":"$ok","sender":"@a:s","type":"m.room.message","content":{"body":"中文 + query"}}},
+                {"result":{"room_id":"!other:s","event_id":"$x","sender":"@a:s","type":"m.room.message","content":{"body":"other"}}},
+                {"result":{"event_id":"$missing","sender":"@a:s","type":"m.room.message","content":{"body":"missing"}}},
+                {"result":{"room_id":"!r:s","event_id":"$state","sender":"@a:s","type":"m.room.member","content":{"body":"member"}}},
+                {"result":null}
+            ]}}}
+            """#)
+        }
+        let page = try await api.searchMessages(session(),room:"!r:s",term:"中文 + query",next:"a+b&c")
+        #expect(page.events.compactMap(\.event_id) == ["$ok"])
+        #expect(page.next == "next")
+    }
+
+    @Test func searchSupplementPageOnlyIncludesGroupSteeringInTheSameRoom() async throws {
+        let api = client { request in
+            #expect(request.httpMethod == "GET")
+            let url = try #require(request.url)
+            #expect(url.path == "/_matrix/client/v3/rooms/!r:s/messages")
+            let params = try #require(URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems)
+            #expect(params.first { $0.name == "filter" }?.value == #"{"types":["com.agentteams.group_control"]}"#)
+            #expect(params.first { $0.name == "from" }?.value == "older+token")
+            #expect(params.first { $0.name == "dir" }?.value == "b")
+            return (200,#"""
+            {"end":"older+token","chunk":[
+              {"room_id":"!r:s","event_id":"$ok","sender":"@a:s","type":"com.agentteams.group_control","content":{"action":"steer","body":"continue"}},
+              {"room_id":"!r:s","event_id":"$stop","sender":"@a:s","type":"com.agentteams.group_control","content":{"action":"stop","body":"stop"}},
+              {"room_id":"!x:s","event_id":"$wrong","sender":"@a:s","type":"com.agentteams.group_control","content":{"action":"steer","body":"wrong"}},
+              {"room_id":"!r:s","event_id":"$other","sender":"@a:s","type":"m.room.message","content":{"body":"other"}}
+            ]}
+            """#)
+        }
+        let page = try await api.searchSupplements(session(),room:"!r:s",from:"older+token")
+        #expect(page.events.compactMap(\.event_id) == ["$ok"])
+        #expect(page.next == nil)
+    }
+
+    @Test func emptySearchAndRepeatedCursorStopWithoutTreatingErrorsAsEmpty() async throws {
+        let s = try session()
+        for body in [#"{"search_categories":{}}"#,#"{"search_categories":{"room_events":{"count":0,"next_batch":"same"}}}"#] {
+            let api = client { _ in (200,body) }
+            let page = try await api.searchMessages(s,room:"!r:s",term:"test",next:"same")
+            #expect(page.events.isEmpty && page.next == nil)
+        }
+        for status in [401,403,404,405,503] {
+            let api = client { _ in (status,"{}") }
+            do {
+                _ = try await api.searchMessages(s,room:"!r:s",term:"test")
+                Issue.record("HTTP error lost")
+            } catch APIError.http(let code,_) { #expect(status == code) }
+        }
+    }
+
+    @Test func matrixOriginalMustMatchRoomAndRequestedEvent() async throws {
+        let api = client { request in
+            #expect(request.httpMethod == "GET")
+            #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
+            let url = try #require(request.url)
+            #expect(url.host == "matrix.example.com")
+            #expect(url.path.hasPrefix("/_matrix/client/v3/rooms/!r:s/event/"))
+            if url.lastPathComponent == "$wrongRoom" {
+                return (200,#"{"room_id":"!other:s","event_id":"$wrongRoom","type":"m.room.message","sender":"@w:s","content":{"body":"other"}}"#)
+            }
+            return (200,#"{"room_id":"!r:s","event_id":"$root","type":"m.room.message","sender":"@w:s","content":{"body":"original"}}"#)
+        }
+        let s = try session()
+        let root = try await api.originalMessage(s,room:"!r:s",event:"$root")
+        #expect(root.content["body"] == .string("original"))
+        for bad in ["$wrongRoom","$wrongID",".."] {
+            await #expect(throws:APIError.self) { try await api.originalMessage(s,room:"!r:s",event:bad) }
+        }
+    }
+
+    @Test func projectResultsUseDefaultArtifactAndDeliverablesUseDeclaredPath() async throws {
+        let workflow = try JSONDecoder().decode(Workflow.self,from:Data(#"""
+        {"project_id":"p","title":"Project","team_id":"blue","status":"active","nodes":[
+          {"id":"t","name":"Task","status":"completed"}],
+         "tasks_detail":[{"task_id":"t","project_id":"p","result_path":"shared/projects/p/成果.md",
+          "deliverables":["shared/projects/p/成果.md","shared/tasks/t/workspace/报告 A+1.csv",
+          "shared/tasks/wrong/data.txt","shared/tasks/t/../secret","/absolute",42]}]}
+        """#.utf8))
+        let task = try #require(workflow.boardTasks.first)
+        let files = task.projectFiles
+        #expect(files.map(\.name) == ["成果.md","报告 A+1.csv"])
+        let similar = try JSONDecoder().decode(Artifact.self,from:Data(#"{"name":"成果.md","version":"v"}"#.utf8))
+        #expect(task.outputFiles([similar]).count == 3)
+        var calls = 0
+        let api = client { request in
+            let url = try #require(request.url)
+            #expect(url.path == "/prefix/api/v1/projects/p/tasks/t/artifact")
+            #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
+            let params = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems ?? []
+            #expect(params.first { $0.name == "team" }?.value == "blue")
+            #expect(params.first { $0.name == "path" }?.value == (calls == 0 ? nil : "shared/tasks/t/workspace/报告 A+1.csv"))
+            if calls > 0 { #expect(url.absoluteString.contains("%2B")) }
+            calls += 1
+            return (200,"download")
+        }
+        for file in files {
+            let download = try await api.localFile(session(),file:file)
+            #expect(download.url.lastPathComponent == file.name)
+            #expect(try Data(contentsOf:download.url) == Data("download".utf8))
+        }
+        #expect(calls == 2)
+    }
+
+    @Test func diskDownloadsKeepCredentialsAndArtifactVersionScoped() async throws {
+        let api = client { request in
+            let url = try #require(request.url)
+            #expect(request.httpMethod == "GET")
+            if url.path.contains("/dashboard/") {
+                #expect(request.value(forHTTPHeaderField:"Cookie") == "at_dash_sess=example")
+                #expect(request.value(forHTTPHeaderField:"Authorization") == nil)
+                #expect(url.query == "key=folder/item.pdf&team=dev")
+            } else {
+                #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
+                #expect(request.value(forHTTPHeaderField:"Cookie") == nil)
+                if url.host == "matrix.example.com" {
+                    if url.path.contains("/client/v1/") { return (404,"{}") }
+                    #expect(url.path == "/_matrix/media/v3/download/host/blob")
+                } else if url.path.contains("/humans/") {
+                    #expect(url.path == "/prefix/api/v1/humans/me/files/项目 1/资料/item.pdf")
+                    #expect(url.query == nil)
+                } else {
+                    #expect(url.path == "/prefix/api/v1/tasks/exec/files")
+                    #expect(url.query == "artifactId=a&team=dev&version=v")
+                }
+            }
+            return (200,"payload")
+        }
+        var s = try session()
+        s.dashboard = DashboardAccess(id:UUID(),cookie:"at_dash_sess=example",matrixToken:"other")
+        let artifact = WorkspaceFile(name:"folder/item.pdf",source:.artifact(task:"exec",team:"dev",id:"a",version:"v"))
+        let personal = WorkspaceFile(name:"item.pdf",source:.personal(owner:"me",folder:["项目 1","资料"]))
+        let chat = WorkspaceFile(name:"item.pdf",source:.matrix("mxc://host/blob"))
+        let team = TeamFile(team:"dev",root:"teams/dev/shared/",components:["folder","item.pdf"],directory:false,size:nil)
+        var paths = [URL]()
+        for file in [try await api.localFile(s,file:artifact),try await api.localFile(s,file:chat),
+                     try await api.localFile(s,file:team),try await api.localFile(s,file:personal)] {
+            #expect(file.url.lastPathComponent == "item.pdf")
+            #expect(try Data(contentsOf:file.url) == Data("payload".utf8))
+            #expect(file.size == 7)
+            #expect(file.url.deletingLastPathComponent().deletingLastPathComponent() == FileDownload.previewDirectory)
+            paths.append(file.url)
+        }
+        #expect(Set(paths).count == 4)
+        #expect(paths.allSatisfy { !FileManager.default.fileExists(atPath:$0.path) })
+    }
+
+    @Test func fullFileDownloadRejectsPartialAndEmptyHTTPResponsesBeforeRetry() async throws {
+        let file = WorkspaceFile(name:"image.png",source:.personal(owner:"me",folder:[]))
+        let s = try session()
+        var statuses = [206,204,200]
+        let api = client { request in
+            #expect(request.url?.path == "/prefix/api/v1/humans/me/files/image.png")
+            #expect(request.value(forHTTPHeaderField:"Range") == nil)
+            let code = statuses.removeFirst()
+            return (code,code == 206 ? "part" : code == 204 ? "" : "complete")
+        }
+        for status in [206,204] {
+            do {
+                _ = try await api.localFile(s,file:file)
+                Issue.record("HTTP \(status) was offered as the original file")
+            } catch APIError.http(let code,_) { #expect(code == status) }
+        }
+        let complete = try await api.localFile(s,file:file)
+        #expect(try Data(contentsOf:complete.url) == Data("complete".utf8))
+    }
+
+    @Test func downloadKeepsTransportFailuresDistinctFromAnEmptyFile() async throws {
+        let file = WorkspaceFile(name:"empty.txt",source:.personal(owner:"me",folder:[]))
+        let s = try session()
+        let disconnected = client { _ in throw URLError(.networkConnectionLost) }
+        do {
+            _ = try await disconnected.localFile(s,file:file)
+            Issue.record("Interrupted download returned a file")
+        } catch let error as URLError { #expect(error.code == .networkConnectionLost) }
+        let empty = try await client { _ in (200,"") }.localFile(s,file:file)
+        #expect(empty.size == 0)
+        #expect(try Data(contentsOf:empty.url).isEmpty)
+    }
+
+    @Test func diskDownloadPreservesPermissionFailureAndRejectsUnsafeNames() async throws {
+        let api = client { request in
+            #expect(request.url?.path.contains("/client/v1/") == true)
+            return (403,"denied")
+        }
+        do {
+            _ = try await api.localFile(session(),file:WorkspaceFile(name:"file",source:.matrix("mxc://host/blob")))
+            Issue.record("HTTP error treated as file")
+        } catch APIError.http(let code,_) { #expect(code == 403) }
+        for name in ["../bad.pdf","/unsafe",".."] {
+            do {
+                _ = try await api.localFile(session(),file:WorkspaceFile(name:name,source:.matrix("mxc://host/blob")))
+                Issue.record("Unsafe file path accepted")
+            } catch APIError.invalidAddress {}
+        }
+    }
+
+    @Test func dashboardKeepsCookieSeparateAndVerifiesMatrixIdentity() async throws {
+        let api = client { request in
+            let path = request.url?.path ?? ""
+            if path.contains("/dashboard/") {
+                #expect(request.url?.host == "controller.example.com")
+                #expect(path.hasPrefix("/prefix/dashboard/api/"))
+                #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+                if path.contains("/auth/login") {
+                    let body = try JSONDecoder().decode([String:String].self, from: request.bodyData)
+                    #expect(body["username"] == "@alice:example.com")
+                    #expect(request.value(forHTTPHeaderField:"Cookie") == nil)
+                    return (200, #"{"success":true,"mode":"matrix","user":{"username":"alice"},"matrix":{"userId":"@alice:example.com","accessToken":"second"}}"#)
+                }
+                #expect(request.value(forHTTPHeaderField:"Cookie") == "at_dash_sess=sample")
+                if path.contains("/avatars/agent/default") { return (200, "image") }
+                if path.contains("/collaboration-files") {
+                    #expect(request.url?.query?.contains("team=blue") == true)
+                    return (200, #"{"root":"teams/blue/shared/","objects":[{"key":".keep","size":0,"isPrefix":false},{"key":"docs/","isPrefix":true,"size":0},{"key":"../x","isPrefix":false,"size":1},{"key":"other/z","isPrefix":false,"size":1}]}"#)
+                }
+                #expect(path.contains("/auth/logout"))
+                return (200,"{}")
+            }
+            #expect(request.value(forHTTPHeaderField: "Cookie") == nil)
+            if path.hasSuffix("/me") { return (200, #"{"name":"alice","permissionLevel":2}"#) }
+            #expect(path.hasSuffix("/logout"))
+            return (200,"{}")
+        }
+        let original = try session()
+        let linked = try await api.connectDashboard(original, password:"test")
+        #expect(linked.id == original.id)
+        #expect(linked.accessToken == original.accessToken)
+        let restored = try JSONDecoder().decode(AccountSession.self, from: JSONEncoder().encode(linked))
+        let avatar = try await api.dashboardAvatar(restored, name:"default", agent:true)
+        #expect(avatar == Data("image".utf8))
+        let team = try JSONDecoder().decode(Team.self,from:Data(#"{"name":"blue","humanMembers":["alice",{"name":"bob"}]}"#.utf8))
+        #expect(team.includes(human:"alice") && team.includes(human:"bob") && !team.includes(human:"other"))
+        let entries = try await api.teamFiles(restored, team:team, folder:[])
+        #expect(entries.map(\.name) == ["docs"])
+        #expect(entries.first?.directory == true)
+        try await api.logout(restored)
+    }
+
+    @Test func authenticatedImageThumbnailAndCaptionKeepOneMessage() async throws {
+        let api = client { request in
+            let url = try #require(request.url)
+            let query = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems ?? []
+            #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
+            #expect(url.host == "matrix.example.com")
+            #expect(query.contains(.init(name:"method",value:"scale")))
+            #expect(query.contains(.init(name:"width",value:"400")))
+            #expect(query.contains(.init(name:"height",value:"320")))
+            if url.path == "/_matrix/client/v1/media/thumbnail/chat:8448/media-id" { return (404,"{}") }
+            #expect(url.path == "/_matrix/media/v3/thumbnail/chat:8448/media-id")
+            return (200,"png")
+        }
+        var room = ChatRoom(id:"!test:chat")
+        let events = try JSONDecoder().decode([MatrixEvent].self,from:Data(#"""
+        [
+          {"event_id":"$image","sender":"@alice:chat","type":"com.agentteams.group_control","origin_server_ts":10,
+           "content":{"action":"steer","msgtype":"m.image","filename":"头像.png","body":"请查看图片","url":"mxc://chat:8448/media-id","info":{"size":29553,"mimetype":"image/png"}}},
+          {"event_id":"$file","sender":"@alice:chat","type":"m.room.message","origin_server_ts":11,
+           "content":{"msgtype":"m.file","filename":"结果.md","body":"结果.md","url":"mxc://chat:8448/document"}},
+          {"event_id":"$legacy","sender":"@alice:chat","type":"m.room.message","origin_server_ts":12,
+           "content":{"msgtype":"m.image","body":"照片.png","url":"mxc://chat:8448/photo"}}
+        ]
+        """#.utf8))
+        room.ingest(events)
+        let message = try #require(room.timeline.first)
+        #expect(message.attachment?.name == "头像.png")
+        #expect(message.attachment?.size == 29553)
+        #expect(room.timeline.map(\.captionOrText) == ["请查看图片","",""])
+        #expect(room.timeline.compactMap(\.imageURI) == ["mxc://chat:8448/media-id","mxc://chat:8448/photo"])
+        let uri = try #require(message.imageURI)
+        let account = try session()
+        let image = try await api.thumbnail(account,mxc:uri)
+        #expect(image == Data("png".utf8))
+        for path in ["https://chat:8448/image","mxc://chat/../x","mxc://chat/..","mxc://chat/path/file"] {
+            await #expect(throws:APIError.self) { try await api.thumbnail(account,mxc:path) }
+        }
+    }
+
+    @Test func saveFileUsesMembershipAndServerAssignedName() async throws {
+        let api = client { request in
+            if request.httpMethod == "PUT" {
+                #expect(request.url?.path.contains("/api/v1/humans/alice/files/聊天附件/") == true)
+                #expect(request.value(forHTTPHeaderField:"If-None-Match") == "*")
+                #expect(request.bodyData == Data("text".utf8))
+                return (201,"{}")
+            }
+            #expect(request.httpMethod == "POST")
+            #expect(request.value(forHTTPHeaderField:"Cookie") == "at_dash_sess=sample")
+            #expect(request.value(forHTTPHeaderField:"Authorization") == nil)
+            let url = try #require(request.url)
+            #expect(url.path.hasSuffix("/agentteams/collaboration-files"))
+            #expect(URLComponents(url:url, resolvingAgainstBaseURL:false)?.queryItems?.contains(.init(name:"prefix",value:"任务文件/")) == true)
+            let boundary = try #require(request.value(forHTTPHeaderField:"Content-Type")?.components(separatedBy:"boundary=").last)
+            let body = String(decoding:request.bodyData,as:UTF8.self)
+            #expect(body == "--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"报告.txt\"\r\nContent-Type: text/plain\r\n\r\ntext\r\n--\(boundary)--\r\n")
+            return (200,#"{"key":"任务文件/abc-报告.txt"}"#)
+        }
+        var linked = try session()
+        linked.dashboard = DashboardAccess(id:UUID(),cookie:"at_dash_sess=sample",matrixToken:"second")
+        let team = try JSONDecoder().decode(Team.self,from:Data(#"{"name":"t","teamName":"blue","humanMembers":["alice"]}"#.utf8))
+        let data = Data("text".utf8)
+        let saved = try await api.saveToTeam(linked, team:team, human:"alice", directory:.task, name:"报告.txt", data:data, mime:"text/plain")
+        #expect(saved.id == "teams/blue/shared/任务文件/abc-报告.txt")
+        #expect(saved.displayName == "abc-报告.txt")
+        let filename = "\(UUID().uuidString)-hello.png"
+        let image = TeamFile(team:"t",root:saved.root,components:["聊天附件",filename],directory:false,size:13)
+        #expect(image.displayName == "hello.png")
+        #expect(image.id.hasSuffix(filename))
+        #expect(TeamFile(team:"t",root:saved.root,components:["docs",filename],directory:false,size:13).displayName == filename)
+        let personal = try await api.saveToPersonal(linked, human:"alice", directory:.chat, name:"报告.txt", data:data, mime:"text/plain")
+        #expect(personal.name.hasSuffix("-报告.txt"))
+        #expect(UUID(uuidString:String(personal.name.prefix(36))) != nil)
+        for name in ["../other", "a\nb", "a\"b"] {
+            await #expect(throws: APIError.self) {
+                try await api.saveToTeam(linked, team:team, human:"alice", directory:.task, name:name, data:data, mime:"text/plain")
+            }
+        }
+        await #expect(throws: APIError.self) {
+            try await api.saveToTeam(linked, team:team, human:"eve", directory:.task, name:"other", data:data, mime:"text/plain")
+        }
+    }
+
+    @Test func historicalTeamReferencesRequireExactFallbackAndVisibleWorkspace() throws {
+        let team = try JSONDecoder().decode(Team.self,from:Data(#"{"name":"dev","teamName":"blue"}"#.utf8))
+        let file = TeamFile(team:"dev",root:"teams/blue/shared/",components:["文档","a\"；文件键：.txt"],directory:false,size:nil)
+        let second = TeamFile(team:"dev",root:file.root,components:["b.pdf"],directory:false,size:nil)
+        func parsed(_ text: String, _ value: JSONValue? = nil, teams: [Team] = []) -> [TeamFile] {
+            let message = ChatMessage(id:"$1",sender:"@a:s",timestamp:1,body:text,
+                                      content:value.map { [TeamFile.contentKey:$0] } ?? [:])
+            return TeamFile.references(in:message,teams:teams)
+        }
+        let body = TeamFile.body("检查",references:[file,second])
+        #expect(parsed(body,teams:[team]) == [file,second])
+        #expect(parsed(body).isEmpty)
+        #expect(parsed(body,TeamFile.payload([second]),teams:[team]) == [second])
+        #expect(parsed(body,.object(["refs":.array([.null])]),teams:[team]).isEmpty)
+        let invalid = [body + "\n",body + "!",body.replacingOccurrences(of:"blue/",with:"red/"),
+                       body.replacingOccurrences(of:"文档/",with:"../"),body.replacingOccurrences(of:"团队工作空间",with:"Worker工作空间"),
+                       body.replacingOccurrences(of:"b.pdf",with:"b\\u002epdf"),body + String(repeating:"\n" + String(body.split(separator:"\n").last!),count:19)]
+        for text in invalid { #expect(parsed(text,teams:[team]).isEmpty) }
+    }
+
+    @Test func teamReferencesBindToReadableRootAndOnlyStripExactSuffix() throws {
+        let team = try JSONDecoder().decode(Team.self,from:Data(#"{"name":"t","teamName":"blue"}"#.utf8))
+        let ref = TeamFile(team:"t",root:"teams/blue/shared/",components:["docs","a\".txt"],directory:false,size:7)
+        let refs = [ref]
+        let body = TeamFile.body("请检查", references:refs)
+        #expect(body == "请检查\n\n引用的工作空间文件（请读取这些指定文件，不要重新选择文件）：\n- 文件名：\"a\\\".txt\"；团队工作空间 \"t\"；文件键：\"teams/blue/shared/docs/a\\\".txt\"")
+        #expect(TeamFile.displayBody(body, references:refs) == "请检查")
+        #expect(TeamFile.displayBody(body + "!", references:refs) == body + "!")
+        #expect(TeamFile.displayBody(TeamFile.body("", references:refs),references:refs) == "")
+        let envelope = TeamFile.payload(refs)
+        #expect(TeamFile.references(envelope, teams:[team]) == refs)
+        #expect(TeamFile.references(envelope, teams:[]).isEmpty)
+        let item = try #require(ref.reference.object)
+        for key in ["teams/blue/shared/../a\".txt","teams/t/shared/a\".txt","teams/blue/shared/other"] {
+            var invalid = item
+            invalid["key"] = .string(key)
+            #expect(TeamFile.references(.array([.object(invalid)]),teams:[team]).isEmpty)
+        }
+        #expect(TeamFile.references(.array(Array(repeating:ref.reference,count:25)),teams:[team]).count == 20)
+    }
+
+    @Test func dashboardFailsClosedOnOtherAccountOrMissingLogin() async throws {
+        let api = client { request in
+            if request.url?.path.contains("/auth/login") == true {
+                return (200, #"{"success":true,"mode":"matrix","user":{"username":"alice"},"matrix":{"userId":"@alice:other","accessToken":"wrong"}}"#)
+            }
+            #expect(request.url?.path.contains("/logout") == true)
+            return (200,"{}")
+        }
+        let original = try session()
+        await #expect(throws: APIError.self) { try await api.connectDashboard(original, password:"test") }
+        await #expect(throws: APIError.self) { try await api.dashboardAvatar(original, name:"default", agent:true) }
+    }
+
+    @Test func terminalAndRevisionTasksCannotSendCancellation() async throws {
+        let api = client { _ in
+            Issue.record("无效状态不得提交取消")
+            return (409,"{}")
+        }
+        let actor = try JSONDecoder().decode(Profile.self,from:Data(#"{"name":"alice","permissionLevel":2,"accessibleTeams":["eng"]}"#.utf8))
+        let team = try JSONDecoder().decode(Team.self,from:Data(#"{"name":"eng","teamName":"blue"}"#.utf8))
+        func task(_ status: String) -> BoardTask {
+            BoardTask(id:"blue//main",taskID:"main",projectID:"",teamID:"blue",title:"Test",projectTitle:"",
+                      status:status,assignee:"a",roomID:"!test:server",summary:nil)
+        }
+        for state in ["unknown","completed","done","success","cancelled","canceled","blocked","failed","error","revision"] {
+            let t = task(state)
+            #expect(!t.mayCancel(profile:actor, userID:"@alice:s", teams:[team],main:true))
+            await #expect(throws:APIError.self) { try await api.cancel(session(),task:t,main:true,reason:"reason") }
+        }
+        let records = try JSONDecoder().decode([TaskRecord].self, from: Data(#"""
+        [
+          {"task_id":"a","main_task_id":"main","task_kind":"execution","team_id":"blue","status":"revision"},
+          {"task_id":"b","main_task_id":"main","task_kind":"execution","team_id":"blue","status":"completed"},
+          {"task_id":"c","main_task_id":"main","task_kind":"execution","team_id":"red","status":"in_progress"},
+          {"task_id":"d","main_task_id":"main","task_kind":"execution","team_id":"blue","status":"assigned"},
+          {"task_id":"e","main_task_id":"main","task_kind":"execution","team_id":"blue","status":"unknown"}
+        ]
+        """#.utf8))
+        #expect(task("cancelled").unsettledExecutions(in:records).map(\.task_id) == ["d","e"])
+        let t = task("submitted")
+        #expect(t.mayCancel(profile:actor,userID:"@alice:s",teams:[team],main:true))
+        #expect(!t.mayCancel(profile:actor,userID:"@alice:s",teams:[],main:true))
+        #expect(!t.mayCancel(profile:actor,userID:"@alice:s",teams:[team],main:false))
+        await #expect(throws:APIError.self) { try await api.cancel(session(),task:t,main:true,reason:"  ") }
+    }
+
+    @Test func roomChangesRecheckServerPermissionsAndRejectActiveRoomDeletion() async throws {
+        let api = client { request in
+            let path = request.url?.path ?? ""
+            if request.httpMethod == "GET" {
+                #expect(path.hasSuffix("/archive"))
+                if path.contains("locked") { return (200,#"{"is_task_room":true,"archived":true,"can_archive":false,"can_delete":false}"#) }
+                if path.contains("active") { return (200,#"{"is_task_room":true,"archived":false,"can_archive":true,"can_delete":true}"#) }
+                return (200,#"{"is_task_room":true,"archived":true,"can_archive":true,"can_delete":true}"#)
+            }
+            #expect(request.httpMethod == "POST")
+            #expect(path.hasSuffix("/archived/unarchive") || path.hasSuffix("/archived/delete"))
+            return (200,"{}")
+        }
+        let original = try session()
+        for action in [RoomAction.archive, .unarchive, .delete] {
+            await #expect(throws:APIError.self) { try await api.changeArchive(original,room:"locked",action:action) }
+        }
+        await #expect(throws:APIError.self) { try await api.changeArchive(original,room:"active",action:.delete) }
+        try await api.changeArchive(original,room:"archived",action:.unarchive)
+        try await api.changeArchive(original,room:"archived",action:.delete)
+    }
+
+    @Test func deleteFailurePropagatesEvenAfterSuccessfulPermissionCheck() async throws {
+        for status in [409, 502, 503] {
+            let api = client { request in
+                if request.httpMethod == "GET" {
+                    return (200,#"{"is_task_room":true,"archived":true,"can_archive":true,"can_delete":true}"#)
+                }
+                #expect(request.url?.path.hasSuffix("/target/delete") == true)
+                return (status,#"{"error":"未完成清理"}"#)
+            }
+            do {
+                try await api.changeArchive(session(),room:"target",action:.delete)
+                Issue.record("未完成的删除不能显示为成功")
+            } catch APIError.http(let code,let message) {
+                #expect(code == status)
+                #expect(message == "未完成清理")
+            }
+        }
+    }
+
+    @Test func lifecycleChecksRightsAndKeepsReasonAndTeam() async throws {
+        let api = client { request in
+            if request.httpMethod == "GET" {
+                return (200, #"{"is_task_room":true,"archived":false,"can_archive":true,"can_delete":false}"#)
+            }
+            #expect(request.url?.path == "/prefix/api/v1/tasks/main/cancel")
+            #expect(request.url?.query == "team=blue")
+            let body = try JSONDecoder().decode([String:String].self, from: request.bodyData)
+            #expect(body == ["reason":"停止测试"])
+            return (200, #"{"projection":"pending","task":{"status":"cancelled"}}"#)
+        }
+        let status = try await api.archiveStatus(session(), room: "!r:s")
+        #expect(status.permits(.archive))
+        #expect(!status.permits(.unarchive))
+        #expect(!status.permits(.delete))
+        let task = BoardTask(id:"blue//main", taskID:"main", projectID:"", teamID:"blue", title:"T",
+                             projectTitle:"", status:"assigned", assignee:"w", roomID:"!r:s", summary:nil)
+        let reply = try await api.cancel(session(), task: task, main: true, reason: "  停止测试 ")
+        #expect(reply["projection"]?.string == "pending")
+    }
+
+    @Test func groupTransactionBelongsInURLNotEventContent() async throws {
+        let api = client { request in
+            #expect(request.url?.path.hasSuffix("/send/com.agentteams.group_control/agentteams_group_aabb") == true)
+            let body = try JSONDecoder().decode([String:JSONValue].self, from: request.bodyData)
+            #expect(body["transaction_id"] == nil)
+            #expect(body["msgtype"] == .string("m.text"))
+            #expect(body["action"] == .string("steer"))
+            return (200, #"{"event_id":"$g"}"#)
+        }
+        try await api.groupControl(session(), room:"!r:s", transactionID:"AA-BB",
+                                   content:["transaction_id":.string("aabb"),"action":.string("steer"),"body":.string("继续")])
+    }
+
+    @Test func imageWithCaptionAndProtectedDownload() async throws {
+        let api = client { request in
+            if request.httpMethod == "GET" {
+                #expect(request.url?.host == "matrix.example.com")
+                #expect(request.url?.path.hasSuffix("/media/download/other.example/id") == true)
+                return (200,"image")
+            }
+            let content = try JSONDecoder().decode([String:JSONValue].self, from: request.bodyData)
+            #expect(content["msgtype"] == .string("m.image"))
+            #expect(content["body"] == .string("配文"))
+            #expect(content["filename"] == .string("图.png"))
+            return (200, #"{"event_id":"$ok"}"#)
+        }
+        _ = try await api.send(session(), room: "!r:s", body: "配文", transactionID: "t",
+            extra: ["msgtype":.string("m.image"),"filename":.string("图.png"),"url":.string("mxc://other.example/id")])
+        let data = try await api.download(session(), mxc: "mxc://other.example/id")
+        #expect(data == Data("image".utf8))
+        await #expect(throws: APIError.self) { try await api.download(session(), mxc: "https://other.example/id") }
+    }
+
+    @Test func joinMustConfirmRequestedRoom() async throws {
+        let api = client { request in
+            #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
+            #expect(request.url?.path == "/_matrix/client/v3/join/!team:s")
+            return (200, #"{"room_id":"!other:s"}"#)
+        }
+        let s = try session()
+        await #expect(throws:APIError.self) { try await api.join(s,room:"!team:s") }
+    }
+
     @Test func loginUsesMatrixIdentityForControllerAndDoesNotPersistPassword() async throws {
         var paths: [String] = []
         let api = client { request in
@@ -95,6 +828,26 @@ struct APITests {
         #expect(try await api.sync(session(), since: "cursor+&/").next_batch == "next")
     }
 
+    @Test func reconnectUsesLastSuccessfulCursorAndAppliesReplacementWithoutClearingChat() async throws {
+        let account = try session()
+        var state = MatrixState()
+        let json = #"{"next_batch":"saved+&","rooms":{"join":{"!a:s":{"timeline":{"events":[{"type":"m.room.message","event_id":"$root","sender":"@a:s","origin_server_ts":1,"content":{"msgtype":"m.text","body":"开始"}}]}}}}}"#
+        state.apply(try JSONDecoder().decode(SyncResponse.self,from:Data(json.utf8)))
+        let offline = client { _ in throw URLError(.networkConnectionLost) }
+        await #expect(throws:URLError.self) { try await offline.sync(account,since:state.nextBatch) }
+        #expect(state.rooms["!a:s"]?.timeline.map(\.body) == ["开始"])
+        let recovery = client { request in
+            let query = URLComponents(url:request.url!,resolvingAgainstBaseURL:false)!.queryItems!
+            #expect(query.contains(URLQueryItem(name:"since",value:"saved+&")))
+            #expect(query.contains(URLQueryItem(name:"timeout",value:"0")))
+            return (200,#"{"next_batch":"next","rooms":{"join":{"!a:s":{"timeline":{"events":[{"type":"m.room.message","event_id":"$edit","sender":"@a:s","origin_server_ts":2,"content":{"msgtype":"m.text","body":"* 完成","m.relates_to":{"rel_type":"m.replace","event_id":"$root"},"m.new_content":{"msgtype":"m.text","body":"完成"}}}]}}}}}"#)
+        }
+        state.apply(try await recovery.sync(account,since:state.nextBatch,wait:false))
+        #expect(state.nextBatch == "next")
+        #expect(state.rooms["!a:s"]?.timeline.map(\.id) == ["$root"])
+        #expect(state.rooms["!a:s"]?.timeline.map(\.body) == ["完成"])
+    }
+
     @Test func serverFailureIsNotReportedAsEmptyTasks() async throws {
         let api = client { _ in (503, #"{"error":"storage unavailable"}"#) }
         do { _ = try await api.projects(session()); Issue.record("Expected error") }
@@ -128,7 +881,11 @@ private final class StubProtocol: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         do {
             let (status, body) = try Self.handler!(request)
-            let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+            var headers = ["Content-Type":"application/json"]
+            if request.url?.path.contains("/dashboard/api/auth/login") == true {
+                headers["Set-Cookie"] = "at_dash_sess=sample; Path=/; HttpOnly; SameSite=Lax"
+            }
+            let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: Data(body.utf8))
             client?.urlProtocolDidFinishLoading(self)

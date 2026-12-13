@@ -18,6 +18,386 @@ class ApiTest {
     private val api = ApiClient()
     private fun session() = AccountSession(server.url("/matrix/").toString(), server.url("/controller/").toString(), "test-token", "@alice:s")
     private fun enqueue(body: String, code: Int = 200) { server.enqueue(MockResponse().setResponseCode(code).setBody(body).addHeader("Content-Type", "application/json")) }
+    @Test fun sessionReceiptsUseMatrixV1AndStopIfThePageCursorRepeats() = runBlocking {
+        enqueue("""{"chunk":[{"event_id":"r1","type":"com.agentteams.session_receipt","content":{"version":1,"status":"read",
+            "m.relates_to":{"rel_type":"com.agentteams.session_receipt","event_id":"edit"}}}],"next_batch":"a+b"}""")
+        enqueue("""{"chunk":[{"event_id":"other","type":"m.room.message"}],"next_batch":"a+b"}""")
+        assertEquals(listOf("r1"), api.sessionReceipts(session(), "!r:s", "edit").map { it.event_id })
+        val path = server.takeRequest().requestUrl!!
+        assertEquals(listOf("matrix","_matrix","client","v1","rooms","!r:s","relations","edit","com.agentteams.session_receipt"), path.pathSegments)
+        assertEquals("b", path.queryParameter("dir"))
+        assertEquals("100", path.queryParameter("limit"))
+        assertEquals("a+b", server.takeRequest().requestUrl!!.queryParameter("from"))
+    }
+
+    @Test fun groupControlUsesDedicatedEventTypeAndFlatMatrixPayload() = runBlocking {
+        val run = ChatExecution("turn", "@agent:s", "running", group = true, media = true)
+        val txn = "abbadabb-0000-4000-8000-000000000001"
+        for (action in listOf("steer", "stop")) {
+            enqueue("""{"event_id":"sent"}""")
+            api.send(session(), "!r:s", "text", txn, "@agent:s", run.control(action, txn))
+            val request = server.takeRequest()
+            assertEquals(listOf("send", "com.agentteams.group_control", "agentteams_group_abbadabb000040008000000000000001"),
+                request.requestUrl?.pathSegments?.takeLast(3))
+            val body = json.parseToJsonElement(request.body.readUtf8()).jsonObject
+            assertEquals(action, body.text("action"))
+            assertEquals(1, body.getValue("version").jsonPrimitive.int)
+            assertEquals("turn", body.getValue("targets").jsonArray.single().jsonObject.text("run_id"))
+            assertEquals("@agent:s", body.getValue("targets").jsonArray.single().jsonObject.text("agent_id"))
+            assertNull(body["com.agentteams.group_control"])
+            assertNull(body["transaction_id"])
+        }
+        enqueue("""{"content_uri":"mxc://s/file"}""")
+        enqueue("""{"event_id":"sent"}""")
+        api.sendFile(session(), "!r:s", AttachmentDraft("file.png", FilePayload(byteArrayOf(1), "image/png")), txn, "@agent:s", "note", run.control("steer", txn))
+        server.takeRequest()
+        val media = server.takeRequest()
+        assertEquals("com.agentteams.group_control", media.requestUrl?.pathSegments?.dropLast(1)?.last())
+        val body = json.parseToJsonElement(media.body.readUtf8()).jsonObject
+        assertEquals("note", body.text("body"))
+        assertEquals("mxc://s/file", body.text("url"))
+        assertEquals("m.image", body.text("msgtype"))
+    }
+
+    @Test fun textEditNeverUploadsAnUnrelatedAttachment() = runBlocking {
+        val draft = AttachmentDraft("draft.txt", FilePayload(byteArrayOf(1), "text/plain"))
+        val edit = buildJsonObject {
+            putJsonObject("m.new_content") { put("msgtype", "m.text"); put("body", "edited") }
+            putJsonObject("m.relates_to") { put("rel_type", "m.replace"); put("event_id", "old") }
+        }
+        enqueue("""{"content_uri":"mxc://s/file"}""")
+        enqueue("""{"event_id":"sent"}""")
+        assertFailsWith<IllegalArgumentException> { api.sendFile(session(), "!r:s", draft, "edit", null, "* edited", edit) }
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun finishedRunDuringUploadDoesNotReceiveStaleControlOrImplicitNewMessage() = runBlocking {
+        val s = session()
+        val old = ChatExecution("turn", "@agent:s", "running", group = true, media = true)
+        var current = old
+        val txn = "abbadabb-0000-4000-8000-000000000001"
+        val draft = AttachmentDraft("photo.png", FilePayload(byteArrayOf(1), "image/png"))
+        enqueue("""{"content_uri":"mxc://s/photo"}""")
+        enqueue("""{"event_id":"new"}""")
+        assertFalse(api.sendFile(s, "!room:s", draft, txn, old.agentId, "note", old.control("steer", txn),
+            canSend = { current == old }, onProgress = { if (it == 100) current = old.copy(status = "completed") }))
+        assertEquals(1, server.requestCount)
+        assertEquals("upload", server.takeRequest().requestUrl!!.pathSegments.last())
+        assertTrue(api.sendFile(s, "!room:s", draft, "plain", old.agentId, "note"))
+        val request = server.takeRequest()
+        assertEquals("m.room.message", request.requestUrl!!.pathSegments.dropLast(1).last())
+        val content = json.parseToJsonElement(request.body.readUtf8()).jsonObject
+        assertEquals("mxc://s/photo", content.text("url"))
+        assertNull(content["targets"])
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun reminderBindsRoomAndRevisionAndDoesNotOverwriteSummaryOnConflict() = runBlocking {
+        val scope = mapOf("team" to "dev-team")
+        val body = """{"owner":"leader","revision":"r1","roomId":"!r:s",
+            "context":{"enabled":true,"everySeconds":10800,"summary":"keep","lastMessageId":"digest"}}"""
+        enqueue(body)
+        val view = api.reminder(session(), scope, "!r:s")
+        assertEquals("digest", view.context.lastMessageId)
+        assertEquals("/controller/api/v1/assistant/context?team=dev-team", server.takeRequest().path)
+        enqueue("{}", 409)
+        assertEquals(409, assertFailsWith<ApiException> { api.saveReminder(session(), scope, view, false, 30) }.status)
+        val request = server.takeRequest()
+        assertEquals("PUT", request.method)
+        assertEquals("/controller/api/v1/assistant/context?team=dev-team", request.path)
+        assertEquals(json.parseToJsonElement("""{"owner":"leader","revision":"r1","enabled":false,"everySeconds":30}"""),
+            json.parseToJsonElement(request.body.readUtf8()))
+        enqueue(body)
+        assertFailsWith<IllegalArgumentException> { api.reminder(session(), scope, "!other:s") }
+        assertFailsWith<IllegalArgumentException> { api.saveReminder(session(), scope, view, true, 29) }
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test fun roomSearchScopesAndPaginatesWithoutIncludingForeignOrRedactedResults() = runBlocking {
+        enqueue("""{"search_categories":{"room_events":{"next_batch":"c+/&","results":[
+            {"result":{"event_id":"one","sender":"@a:s","type":"m.room.message","room_id":"!r:s","content":{"body":"report"}}},
+            {"result":{"event_id":"two","sender":"@a:s","type":"m.room.message","room_id":"!x:s","content":{"body":"other"}}},
+            {"result":{"event_id":"red","sender":"@a:s","type":"m.room.message","room_id":"!r:s","unsigned":{"redacted_because":{}}}}
+        ]}}}""")
+        val page = assertNotNull(api.searchRoom(session(), "!r:s", "report", "a+/&"))
+        assertEquals("c+/&", page.nextBatch)
+        assertEquals("one", page.events.single().event_id)
+        val request = server.takeRequest()
+        assertEquals("POST", request.method)
+        assertEquals("/matrix/_matrix/client/v3/search", request.requestUrl?.encodedPath)
+        assertEquals("a+/&", request.requestUrl?.queryParameter("next_batch"))
+        val query = json.parseToJsonElement(request.body.readUtf8()).jsonObject["search_categories"]!!.jsonObject["room_events"]!!.jsonObject
+        assertEquals("report", query.text("search_term"))
+        assertEquals("!r:s", query["filter"]!!.jsonObject["rooms"]!!.jsonArray.single().jsonPrimitive.content)
+        enqueue("""{"errcode":"M_SEARCH_DISABLED"}""", 400)
+        assertNull(api.searchRoom(session(), "!r:s", "report"))
+        enqueue("""{"errcode":"M_FORBIDDEN"}""", 403)
+        assertEquals(403, assertFailsWith<ApiException> { api.searchRoom(session(), "!r:s", "report") }.status)
+    }
+
+    @Test fun roomEventRequiresExactIdAndScope() = runBlocking {
+        enqueue("""{"type":"m.room.message","room_id":"!r:a","sender":"@a:a","event_id":"e+1"}""")
+        assertEquals("e+1", api.roomEvent(session(), "!r:a", "e+1")?.event_id)
+        val request = server.takeRequest()
+        assertEquals(listOf("matrix", "_matrix", "client", "v3", "rooms", "!r:a", "event", "e+1"), request.requestUrl?.pathSegments)
+        assertEquals("Bearer test-token", request.getHeader("Authorization"))
+        enqueue("""{"type":"m.room.message","room_id":"!r:a","event_id":"other"}""")
+        assertNull(api.roomEvent(session(), "!r:a", "e+1"))
+        enqueue("""{"type":"m.room.message","room_id":"!other:a","event_id":"e+1"}""")
+        assertNull(api.roomEvent(session(), "!r:a", "e+1"))
+    }
+
+    @Test fun workspacePreviewLimitDoesNotChangeOriginalAttachmentBytes() = runBlocking {
+        val bytes = "A".repeat(1024 * 1024 + 1)
+        val path = listOf("工作目录", "log.txt")
+        val account = session()
+        enqueue(bytes)
+        val limit = assertFailsWith<PreviewLimit> { api.workspaceFile(account, "alice", path, preview = true) }
+        val preview = server.takeRequest()
+        assertEquals(bytes.length.toLong(), limit.size)
+        enqueue(bytes)
+        val out = java.io.ByteArrayOutputStream()
+        limit.download(out)
+        assertEquals(preview.requestUrl, server.takeRequest().requestUrl)
+        assertEquals(bytes, out.toString("UTF-8"))
+        enqueue(bytes)
+        assertEquals(bytes, api.workspaceFile(account, "alice", path).bytes.decodeToString())
+    }
+
+    @Test fun previewBudgetMatchesDashboardDocumentAndArtifactRules() {
+        assertEquals(50L shl 20, previewBytes("report.PDF"))
+        assertEquals(50L shl 20, previewBytes("report.pptx", workspace = true))
+        assertEquals(1L shl 20, previewBytes("附件/a.md", workspace = true))
+        assertEquals(5L shl 20, previewBytes("report.md"))
+        assertEquals(64L shl 20, previewBytes("picture.png"))
+    }
+
+    @Test fun brokenExportIsNotAppendedToOrReportedAsComplete() = runBlocking {
+        val payload = "bytes".repeat(8192)
+        enqueue(payload)
+        val limit = assertFailsWith<PreviewLimit> {
+            api.transfer(ServerAddress(session().controller), listOf("file"), "token", file = true, maxBytes = 1024)
+        }
+        server.enqueue(MockResponse().setBody(payload).setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+        val out = java.io.ByteArrayOutputStream()
+        assertFailsWith<java.io.IOException> { limit.download(out) }
+        assertTrue(out.size() < payload.length)
+        assertEquals(2, server.requestCount)
+        enqueue(payload)
+        out.reset()
+        limit.download(out)
+        assertEquals(payload, out.toString("UTF-8"))
+    }
+
+    @Test fun oversizedPreviewStreamsOriginalFromSameAuthenticatedUrl() = runBlocking {
+        val body = "测试文件".repeat(6000)
+        val address = ServerAddress(session().controller)
+        server.enqueue(MockResponse().setChunkedBody(body, 1024))
+        val limit = assertFailsWith<PreviewLimit> {
+            api.transfer(address, listOf("files"), "token", file = true, maxBytes = 4096)
+        }
+        val first = server.takeRequest()
+        enqueue(body)
+        val output = java.io.ByteArrayOutputStream()
+        limit.download(output)
+        val second = server.takeRequest()
+        assertEquals(first.requestUrl, second.requestUrl)
+        assertEquals("Bearer token", second.getHeader("Authorization"))
+        assertEquals(body, output.toString("UTF-8"))
+        enqueue("forbidden", 403)
+        output.reset()
+        assertEquals(403, assertFailsWith<ApiException> { limit.download(output) }.status)
+        assertEquals(0, output.size())
+    }
+
+    @Test fun teamReferenceUsesListingRootAndSteersWithoutReuploadingBytes() = runBlocking {
+        val s = session()
+        val view = DashboardSession(s.userId, s.controller, "at_dash_sess=sample", "device")
+        enqueue("""{"root":"teams/蓝/shared/","objects":[{"key":"docs/readme.md","size":9}]}""")
+        val file = api.teamFiles(s, view, "blue", listOf("docs")).single()
+        server.takeRequest()
+        val ref = assertNotNull(file.reference)
+        assertEquals("teams/蓝/shared/docs/readme.md", ref.key)
+        assertEquals("blue", ref.workspace?.ownerName)
+        val txn = "abbadabb-0000-4000-8000-000000000001"
+        val run = ChatExecution("turn", "@agent:s", "running", group = true, media = false)
+        enqueue("""{"event_id":"sent"}""")
+        val fields = run.control("steer", txn).withReferences(listOf(ref))
+        api.send(s, "!r:s", referenceBody("查阅", listOf(ref)), txn, run.agentId, fields)
+        val request = server.takeRequest()
+        assertEquals("com.agentteams.group_control", request.requestUrl!!.pathSegments.dropLast(1).last())
+        val content = json.parseToJsonElement(request.body.readUtf8()).jsonObject
+        assertEquals("m.text", content.text("msgtype"))
+        assertEquals("steer", content.text("action"))
+        assertEquals(ref, content.fileReferences().single())
+        assertContains(content.text("body")!!, ref.key)
+        assertNull(content["url"])
+    }
+
+    @Test fun dashboardCookieOnlyForMatchingAccountAndScopedFiles() = runBlocking {
+        server.enqueue(MockResponse().addHeader("Set-Cookie", "at_dash_sess=sample; HttpOnly; Path=/")
+            .setBody("""{"success":true,"matrix":{"userId":"@alice:s","accessToken":"dashboard-device"}}"""))
+        val view = api.dashboardLogin(session(), "secret")
+        assertEquals("/controller/dashboard/api/auth/login/", server.takeRequest().path)
+        enqueue("""{"objects":[{"key":"docs/readme.md","size":9},{"key":"other/test"}]}""")
+        assertEquals("readme.md", api.teamFiles(session(), view, "blue", listOf("docs")).single().name)
+        val request = server.takeRequest()
+        assertEquals("at_dash_sess=sample", request.getHeader("Cookie"))
+        assertNull(request.getHeader("Authorization"))
+        assertEquals("docs/", request.requestUrl?.queryParameter("prefix"))
+        assertEquals("blue", request.requestUrl?.queryParameter("team"))
+        assertFailsWith<IllegalArgumentException> { api.teamFiles(session(), view, "blue", listOf("..")) }
+        Unit
+    }
+
+    @Test fun teamRefreshKeepsDisplayOrderAndMatchingLeaderForDuplicateTitles() = runBlocking {
+        val teams = listOf(
+            """{"name":"alpha","teamName":"Studio","leaderName":"panda"}""",
+            """{"name":"bravo","teamName":"Studio","leaderName":"otter"}""",
+            """{"name":"charlie","teamName":"Design","leaderName":"fox"}""",
+        )
+        for (rows in listOf(teams, teams.reversed())) {
+            enqueue("""{"teams":[${rows.joinToString(",")}]}""")
+            assertEquals(listOf("charlie/fox", "alpha/panda", "bravo/otter"),
+                api.teams(session()).map { "${it.name}/${it.leaderName}" })
+        }
+    }
+
+    @Test fun teamListingOmitsOnlyEmptyStorageMarkers() = runBlocking {
+        val s = session()
+        val view = DashboardSession(s.userId, s.controller, "at_dash_sess=sample", "device")
+        enqueue("""{"objects":[{"key":".agentteams-keep","size":0},{"key":".keep","size":0},
+            {"key":"empty.txt","size":0},{"key":".keep/","isPrefix":true,"size":0},
+            {"key":".agentteams-keep","size":8},{"key":".keep"}]}""")
+        assertEquals(listOf(WorkspaceFile("empty.txt", size = 0), WorkspaceFile(".keep", "directory", 0),
+            WorkspaceFile(".agentteams-keep", size = 8), WorkspaceFile(".keep")),
+            api.teamFiles(s, view, "blue", emptyList()))
+    }
+
+    @Test fun onlyTeamCookieExpiryRequiresStorageReauthentication() = runBlocking {
+        val s = session()
+        val view = DashboardSession(s.userId, s.controller, "at_dash_sess=expired", "old-device")
+        enqueue("{}", 401)
+        assertFailsWith<StorageLoginRequired> { api.teamFiles(s, view, "blue", emptyList()) }
+        enqueue("{}", 401)
+        assertFailsWith<StorageLoginRequired> { api.teamFile(s, view, "blue", listOf("qa.md")) }
+        enqueue("{}", 403)
+        assertEquals(403, assertFailsWith<ApiException> { api.teamFiles(s, view, "blue", emptyList()) }.status)
+        enqueue("{}", 401)
+        assertEquals(401, assertFailsWith<ApiException> { api.workspaceFiles(s, "alice", emptyList()) }.status)
+    }
+
+    @Test fun avatarUsesDashboardIdentityAndPublicPresetFallback() = runBlocking {
+        val s = session()
+        val view = DashboardSession(s.userId, s.controller, "at_dash_sess=test", "device")
+        enqueue("image")
+        api.avatar(s.copy(dashboard = view), AvatarKey("human", "alice"))
+        val request = server.takeRequest()
+        assertEquals("/controller/dashboard/api/agentteams/avatars/human/alice/", request.path)
+        assertEquals("at_dash_sess=test", request.getHeader("Cookie"))
+        enqueue("icon")
+        api.avatar(s, AvatarKey("agent", "default"))
+        val fallback = server.takeRequest()
+        assertEquals("/controller/dashboard/avatars/agentteams.png", fallback.path)
+        assertNull(fallback.getHeader("Cookie"))
+        assertNull(fallback.getHeader("Authorization"))
+    }
+
+    @Test fun privateAvatarExpiryOffersReconnectWithoutSendingCookieToPresets() = runBlocking {
+        val s = session()
+        val view = DashboardSession(s.userId, s.controller, "at_dash_sess=expired", "device")
+        val key = AvatarKey("human", "alice")
+        for (status in listOf(401, 403, 503)) {
+            enqueue("{}", status)
+            enqueue("public")
+            var expired = false
+            val image = api.avatar(s.copy(dashboard = view), key) { expired = true }
+            assertEquals("public", image.decodeToString())
+            assertEquals(status == 401, expired)
+            assertEquals(view.cookie, server.takeRequest().getHeader("Cookie"))
+            val preset = server.takeRequest()
+            assertEquals("/controller/dashboard/avatars/${key.preset()}.png", preset.path)
+            assertNull(preset.getHeader("Cookie"))
+            assertNull(preset.getHeader("Authorization"))
+        }
+    }
+
+    @Test fun roomDeletionRequiresAnExplicitReceiptAndReportsMembersLeftBehind() = runBlocking {
+        val eligible = """{"is_task_room":true,"archived":true,"can_delete":true}"""
+        for (response in listOf("{}", """{"deleted":false}""", """{"deleted":"true"}""")) {
+            enqueue(eligible)
+            enqueue(response)
+            assertFailsWith<IllegalStateException> { api.deleteArchived(session(), "!room:s") }
+        }
+        enqueue(eligible)
+        enqueue("""{"deleted":true,"failed_to_kick_users":["@elena:s","@li:s"]}""")
+        assertEquals(2, api.deleteArchived(session(), "!room:s"))
+        enqueue(eligible)
+        enqueue("""{"deleted":true,"failed_to_kick_users":[]}""")
+        assertEquals(0, api.deleteArchived(session(), "!room:s"))
+    }
+
+    @Test fun archiveListAndRoomPermissionsFollowAnotherDevicesChanges() = runBlocking {
+        val room = "!room:s"
+        for (archived in listOf(false, true, false)) {
+            val rows = if (archived) """{"room_id":"!room:s","can_archive":true}""" else ""
+            enqueue("""{"rooms":[$rows]}""")
+            enqueue("""{"is_task_room":true,"archived":$archived,"can_archive":true}""")
+            assertEquals(archived, api.archivedRooms(session()).any { it.room_id == room })
+            assertEquals(ArchiveStatus(archived, is_task_room = true, can_archive = true), api.archiveStatus(session(), room))
+            assertEquals("/controller/api/v1/task-rooms/archived", server.takeRequest().path)
+            assertEquals("/controller/api/v1/task-rooms/!room:s/archive", server.takeRequest().path)
+        }
+    }
+
+    @Test fun restoringARoomRequiresFreshConfirmationFromTheController() = runBlocking {
+        enqueue("{}")
+        enqueue("""{"is_task_room":true,"archived":true}""")
+        assertFailsWith<IllegalStateException> { api.setArchived(session(), "!room:s", false) }
+        assertEquals("/controller/api/v1/task-rooms/!room:s/unarchive", server.takeRequest().path)
+        assertEquals("GET", server.takeRequest().method)
+        enqueue("{}")
+        enqueue("""{"is_task_room":true}""")
+        assertFailsWith<IllegalStateException> { api.setArchived(session(), "!room:s", false) }
+        enqueue("{}")
+        enqueue("""{"is_task_room":true,"archived":false}""")
+        api.setArchived(session(), "!room:s", false)
+        assertEquals(6, server.requestCount)
+    }
+
+    @Test fun deletionRequiresFreshRoomRightsAndArchivedState() = runBlocking {
+        val s = session()
+        for (state in listOf("""{"is_task_room":true,"archived":true}""",
+            """{"is_task_room":true,"can_delete":true}""", """{"archived":true,"can_delete":true}""")) {
+            enqueue(state)
+            assertFailsWith<IllegalStateException> { api.deleteArchived(s, "!room:s") }
+            assertEquals("GET", server.takeRequest().method)
+        }
+        enqueue("""{"is_task_room":true,"archived":true,"can_delete":true}""")
+        enqueue("{}", 409)
+        assertEquals(409, assertFailsWith<ApiException> { api.deleteArchived(s, "!room:s") }.status)
+        assertEquals("/controller/api/v1/task-rooms/!room:s/archive", server.takeRequest().path)
+        val deletion = server.takeRequest()
+        assertEquals("POST", deletion.method)
+        assertEquals("/controller/api/v1/task-rooms/!room:s/delete", deletion.path)
+        assertEquals("{}", deletion.body.readUtf8())
+    }
+
+    @Test fun archivedHistoryStartsWithoutCursorAndContinuesBackward() = runBlocking {
+        enqueue("""{"chunk":[],"end":"cursor"}""")
+        val result = api.messages(session(), "!room:s", null)
+        assertEquals("cursor", result.end)
+        val url = server.takeRequest().requestUrl!!
+        assertNull(url.queryParameter("from"))
+        assertEquals("b", url.queryParameter("dir"))
+        assertEquals("50", url.queryParameter("limit"))
+        enqueue("""{"chunk":[]}""")
+        api.messages(session(), "!room:s", result.end, limit = 100)
+        val next = server.takeRequest().requestUrl!!
+        assertEquals("100", next.queryParameter("limit"))
+        assertEquals("cursor", next.queryParameter("from"))
+    }
+
     @After fun close() { server.shutdown() }
 
     @Test fun loginCarriesHumanTokenToControllerAndDoesNotStorePassword() = runBlocking {
@@ -37,13 +417,52 @@ class ApiTest {
         assertFalse(json.encodeToString(loggedIn).contains("secret"))
     }
 
+    @Test fun throttledLoginDoesNotBlameTheAddressOrResubmitCredentials() = runBlocking {
+        enqueue("""{"errcode":"M_LIMIT_EXCEEDED","retry_after_ms":4100,"error":"private detail"}""", 429)
+        val s = session()
+        val error = assertFailsWith<LoginFailure> { api.login(s.matrix, s.controller, "alice", "secret") }
+        assertEquals(LoginField.RATE_LIMIT, error.field)
+        assertEquals(4100L, assertIs<ApiException>(error.cause).retryAfterMs)
+        assertEquals("Matrix 请求过于频繁，请在 5 秒后重试", error.message)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun syncUnderstandsMatrixAndHttpThrottleDelays() = runBlocking {
+        fun reply(status: Int, body: String, header: String) {
+            server.enqueue(MockResponse().setResponseCode(status).setBody(body).addHeader("Retry-After", header))
+        }
+        reply(400, """{"errcode":"M_LIMIT_EXCEEDED","retry_after_ms":"8000"}""", "4")
+        reply(429, "{}", "7")
+        reply(429, """{"retry_after_ms":600000}""", "1")
+        reply(429, """{"retry_after_ms":-1}""", "invalid")
+        for (seconds in listOf(8, 7, 300, 30)) {
+            val failure = assertFailsWith<ApiException> { api.sync(session(), "since") }
+            assertEquals(seconds * 1000L, failure.retryAfterMs)
+            assertEquals("请求过于频繁，请在 ${seconds} 秒后重试", failure.message)
+        }
+        assertEquals(4, server.requestCount)
+    }
+
+    @Test fun signInLocatesBadCredentialsAndInvalidServiceResponse() = runBlocking {
+        val s = session()
+        enqueue("""{"errcode":"M_FORBIDDEN","error":"invalid credentials"}""", 403)
+        val denied = assertFailsWith<LoginFailure> { api.login(s.matrix, s.controller, "alice", "secret") }
+        assertEquals(LoginField.CREDENTIALS, denied.field)
+        assertFalse(denied.message.orEmpty().contains("secret"))
+        enqueue("<html></html>")
+        val bad = assertFailsWith<LoginFailure> { api.login(s.matrix, s.controller, "alice", "secret") }
+        assertEquals(LoginField.MATRIX, bad.field)
+        assertEquals(2, server.requestCount)
+    }
+
     @Test fun failedControllerAuthorizationRevokesNewToken() = runBlocking {
         enqueue("""{"access_token":"test-token","user_id":"@alice:s"}""")
         enqueue("""{"error":"Human not registered"}""", 403)
         enqueue("{}")
         val s = session()
-        val error = assertFailsWith<ApiException> { api.login(s.matrix, s.controller, "alice", "password") }
-        assertEquals(403, error.status)
+        val error = assertFailsWith<LoginFailure> { api.login(s.matrix, s.controller, "alice", "password") }
+        assertEquals(LoginField.CONTROLLER, error.field)
+        assertEquals(403, assertIs<ApiException>(error.cause).status)
         server.takeRequest(); server.takeRequest()
         assertEquals("/matrix/_matrix/client/v3/logout", server.takeRequest().path)
     }
@@ -60,12 +479,72 @@ class ApiTest {
         assertEquals("@worker:s", content.obj("m.mentions")?.get("user_ids")?.jsonArray?.single()?.jsonPrimitive?.content)
     }
 
+    @Test fun queuedReplyAndThreadKeepOriginalMatrixTargetsWithoutSteering() = runBlocking {
+        for ((reply, thread) in listOf("quote" to null, null to "parent", "child" to "parent")) {
+            enqueue("""{"event_id":"posted"}""")
+            val fields = messageRelations(reply, thread)
+            api.send(session(), "!r:s", "@bot next", "txn", "@bot:s", fields)
+            val request = server.takeRequest()
+            assertTrue(request.path!!.endsWith("/send/m.room.message/txn"))
+            val body = json.parseToJsonElement(request.body.readUtf8()).jsonObject
+            val relation = requireNotNull(body.obj("m.relates_to"))
+            assertEquals(reply ?: thread, relation.obj("m.in_reply_to")?.text("event_id"))
+            assertEquals(thread, relation.text("event_id"))
+            assertEquals(thread?.let { "m.thread" }, relation.text("rel_type"))
+            assertEquals("@bot:s", body.obj("m.mentions")?.get("user_ids")?.jsonArray?.single()?.jsonPrimitive?.content)
+            assertFalse("com.agentteams.control" in body || GROUP_CONTROL_EVENT in body)
+        }
+        assertTrue(messageRelations(null, null).isEmpty())
+    }
+
+    @Test fun workflowNeverMergesSameIdsFromDifferentTeams() = runBlocking {
+        val red = Project("same", "项目", "active", "red")
+        val blue = red.copy(team_id = "blue")
+        fun response(room: String, team: String = "", project: String = "same") =
+            """{"project_id":"$project","title":"项目","status":"active","team_id":"$team",
+                "nodes":[{"id":"t","name":"报告","status":"pending"}],
+                "tasks_detail":[{"task_id":"t","room_id":"!$room:s","status":"assigned"}]}"""
+        enqueue(response("a"))
+        enqueue(response("b", "blue"))
+        val rows = listOf(red, blue).flatMap { api.workflow(session(), it).boardTasks }
+        assertEquals(mapOf("red/same/t" to "!a:s", "blue/same/t" to "!b:s"), rows.associate { it.id to it.executionRoomId })
+        assertEquals(listOf(TaskStage.ASSIGNED, TaskStage.ASSIGNED), rows.map { it.stage })
+        for (team in listOf("red", "blue")) {
+            assertEquals(team, server.takeRequest().requestUrl!!.queryParameter("team"))
+        }
+        for (bad in listOf(response("a", "red"), response("b", "blue", "other"))) {
+            enqueue(bad)
+            assertFailsWith<java.io.IOException> { api.workflow(session(), blue) }
+        }
+    }
+
     @Test fun workflowCarriesTeamAndRawTaskDetails() = runBlocking {
         enqueue("""{"project_id":"same","title":"项目","status":"active","nodes":[],"tasks_detail":[]}""")
         api.workflow(session(), Project("same", "项目", "active", "team/a"))
         val url = server.takeRequest().requestUrl!!
         assertEquals("team/a", url.queryParameter("team"))
         assertEquals("true", url.queryParameter("includeTasks"))
+    }
+
+    @Test fun networkSwitchDiscardsOldConnectionAndPreservesCursor() = runBlocking {
+        enqueue("""{"next_batch":"cursor"}""")
+        val cursor = api.sync(session(), null).next_batch
+        assertEquals(0, server.takeRequest().sequenceNumber)
+        api.networkChanged()
+        enqueue("""{"next_batch":"recovered"}""")
+        assertEquals("recovered", api.sync(session(), cursor, catchUp = true).next_batch)
+        val request = server.takeRequest()
+        assertEquals(0, request.sequenceNumber)
+        assertEquals("cursor", request.requestUrl?.queryParameter("since"))
+        assertEquals("0", request.requestUrl?.queryParameter("timeout"))
+    }
+
+    @Test fun reconnectUsesCursorWithoutWaitingForNewMessages() = runBlocking {
+        enqueue("""{"next_batch":"newer"}""")
+        assertEquals("newer", api.sync(session(), "previous", catchUp = true).next_batch)
+        val url = server.takeRequest().requestUrl!!
+        assertEquals("previous", url.queryParameter("since"))
+        assertEquals("0", url.queryParameter("timeout"))
     }
 
     @Test fun syncEncodesCursorWithoutLeakingToken() = runBlocking {
@@ -75,6 +554,318 @@ class ApiTest {
         assertFalse(request.path!!.contains("test-token"))
         assertEquals("a+b&/", request.requestUrl?.queryParameter("since"))
         assertEquals("30000", request.requestUrl?.queryParameter("timeout"))
+    }
+
+    @Test fun taskFileUsesOriginalNestedPathAndVersionEvenWhenNamesMatch() = runBlocking {
+        enqueue("""{"files":[{"name":"evidence/A/result.md","artifactId":"first","version":"v1","size":180},
+            {"name":"evidence/B/result.md","artifactId":"second","version":"v2","size":0}]}""")
+        server.enqueue(MockResponse().setBody("").addHeader("Content-Type", "text/markdown"))
+        val task = BoardTask("blue//qa", "qa", "", "blue", "验证", "", "completed", "qa", null, null)
+        val entries = api.taskFiles(session(), task)
+        assertEquals(listOf("result.md", "result.md"), entries.map { it.displayName })
+        assertEquals("evidence/B", entries.last().directory)
+        assertEquals(0, api.taskFile(session(), task, entries.last()).bytes.size)
+        assertEquals("/controller/api/v1/tasks/qa/files?team=blue", server.takeRequest().path)
+        val request = server.takeRequest().requestUrl!!
+        assertEquals("evidence/B/result.md", request.queryParameter("name"))
+        assertEquals("second", request.queryParameter("artifactId"))
+        assertEquals("v2", request.queryParameter("version"))
+        assertEquals("blue", request.queryParameter("team"))
+    }
+
+    @Test fun legacyTextUsesServerSensitivityBeforeFullDownloadAndRespectsConflicts() = runBlocking {
+        val task = BoardTask("blue//qa", "qa", "", "blue", "验证", "", "completed", "qa", null, null)
+        val file = TaskFile("result.md", version = "v1")
+        assertTrue(api.taskFileSensitive(session(), task, file.copy(sensitive = true)))
+        assertFalse(api.taskFileSensitive(session(), task, file.copy(name = "image.png")))
+        assertEquals(0, server.requestCount)
+        enqueue("""{"name":"result.md","version":"v1","text":"example","sensitive":true}""")
+        assertTrue(api.taskFileSensitive(session(), task, file))
+        val url = server.takeRequest().requestUrl!!
+        assertEquals("text", url.queryParameter("view"))
+        assertEquals("blue", url.queryParameter("team"))
+        assertEquals("result.md", url.queryParameter("name"))
+        assertEquals("v1", url.queryParameter("version"))
+        enqueue("""{"text":"sample"}""")
+        assertFalse(api.taskFileSensitive(session(), task, file))
+        enqueue("{}", 409)
+        assertEquals(409, assertFailsWith<ApiException> { api.taskFileSensitive(session(), task, file) }.status)
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test fun confirmedDownloadKeepsScopeAndNeverFallsBackToAnotherVersion() = runBlocking {
+        enqueue("""{"files":[{"name":"dir/token.md","artifactId":"abc","version":"v1","sensitive":true}]}""")
+        val task = BoardTask("blue//qa", "qa", "", "blue", "验证", "", "completed", "qa", null, null)
+        val file = api.taskFiles(session(), task).single()
+        assertTrue(file.sensitive)
+        server.takeRequest()
+        val output = java.io.ByteArrayOutputStream()
+        enqueue("sample")
+        api.taskFile(session(), task, file, output)
+        assertEquals("sample", output.toString())
+        val url = server.takeRequest().requestUrl!!
+        assertEquals("blue", url.queryParameter("team"))
+        assertEquals("dir/token.md", url.queryParameter("name"))
+        assertEquals("abc", url.queryParameter("artifactId"))
+        assertEquals("v1", url.queryParameter("version"))
+        server.enqueue(MockResponse().setResponseCode(409))
+        output.reset()
+        assertEquals(409, assertFailsWith<ApiException> { api.taskFile(session(), task, file, output) }.status)
+        assertEquals(0, output.size())
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test fun projectTraceIncludesRelatedTasksButExecutionUsesMainTrace() = runBlocking {
+        val task = BoardTask("blue/p/step", "step", "p", "blue", "验证", "项目", "completed", "a", null, null)
+        enqueue("""{"traces":[],"gaps":["no_trace_for_task:step"],"retrieval_complete":true}""")
+        assertEquals("no_trace_for_task:step", api.taskTraces(session(), task).gaps.single())
+        assertEquals("/controller/api/v1/projects/p/tasks/step/traces?team=blue&includeRelated=true", server.takeRequest().path)
+        enqueue("""{"traces":[],"retrieval_complete":true}""")
+        api.taskTraces(session(), task.copy(kind = "execution", mainTaskId = "root"))
+        assertEquals("/controller/api/v1/tasks/root/traces?team=blue", server.takeRequest().path)
+    }
+
+    @Test fun taskActionsAndTraceUseTheSameTeamScope() = runBlocking {
+        enqueue("""{"projection":"applied"}""")
+        enqueue("""{"traces":[{"trace":{"id":"trace"},"observations":[]}],"retrieval_complete":true}""")
+        val task = BoardTask("blue//same", "same", "", "blue", "独立任务", "独立任务", "in_progress", "leader", null, null, kind = "main")
+        assertEquals("applied", api.cancelTask(session(), task, "不再执行"))
+        assertEquals("trace", api.taskTraces(session(), task).traces.single().trace.text("id"))
+        val action = server.takeRequest()
+        assertEquals("/controller/api/v1/tasks/same/cancel?team=blue", action.path)
+        assertEquals("POST", action.method)
+        assertEquals("Bearer test-token", action.getHeader("Authorization"))
+        assertEquals("不再执行", (json.parseToJsonElement(action.body.readUtf8()) as JsonObject).text("reason"))
+        assertEquals("/controller/api/v1/tasks/same/traces?team=blue", server.takeRequest().path)
+    }
+
+    @Test fun savingPreviewUploadsOriginalWithoutSecondMediaRequest() = runBlocking {
+        val file = FilePayload(byteArrayOf(0, 10, -1), "image/png")
+        val message = ChatMessage("event", "@worker:s", 0, "配文", buildJsonObject {
+            put("msgtype", "m.image"); put("url", "mxc://example.com/media-id"); put("filename", "头像.png")
+        })
+        enqueue("""{"path":"files/聊天附件/b8e1f80bd70ae078-头像.png","size":3}""")
+        val path = api.saveAttachment(session(), "alice", message, file)
+        val save = server.takeRequest()
+        assertEquals("PUT", save.method)
+        assertTrue(path.last().endsWith("-头像.png"))
+        assertEquals("image/png", save.getHeader("Content-Type"))
+        assertContentEquals(file.bytes, save.body.readByteArray())
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun personalCopyRequiresMatchingPathAndByteCount() = runBlocking {
+        val file = FilePayload("hi".encodeToByteArray(), "text/plain")
+        val message = ChatMessage("event", "@worker:s", 0, "a.txt", buildJsonObject {
+            put("msgtype", "m.file"); put("url", "mxc://example.com/media-id")
+        })
+        for (receipt in listOf("{}", """{"path":"files/other/a.txt","size":2}""",
+            """{"path":"files/聊天附件/b8e1f80bd70ae078-a.txt","size":1}""")) {
+            enqueue(receipt)
+            assertFailsWith<java.io.IOException> { api.saveAttachment(session(), "alice", message, file) }
+        }
+    }
+
+    @Test fun inlineImageLimitStillAllowsOpeningTheOriginal() = runBlocking {
+        val url = "mxc://example.com/picture"
+        val bytes = ByteArray(4 * 1024 * 1024 + 1) { 42 }
+        repeat(2) { server.enqueue(MockResponse().setBody(okio.Buffer().write(bytes)).setHeader("Content-Type", "image/png")) }
+        assertFailsWith<PreviewLimit> { api.attachment(session(), url, thumbnail = true) }
+        assertContentEquals(bytes, api.attachment(session(), url).bytes)
+        repeat(2) {
+            val request = server.takeRequest()
+            assertEquals("/matrix/_matrix/client/v1/media/download/example.com/picture", request.path)
+            assertEquals("Bearer test-token", request.getHeader("Authorization"))
+        }
+    }
+
+    @Test fun attachmentCanRoundTripThroughPersonalWorkspace() = runBlocking {
+        val file = "报告".encodeToByteArray()
+        server.enqueue(MockResponse().setBody("报告").addHeader("Content-Type", "text/plain"))
+        enqueue("""{"path":"files/聊天附件/b8e1f80bd70ae078-报告.txt","size":6}""")
+        val message = ChatMessage("event", "@worker:s", 0, "报告.txt", buildJsonObject {
+            put("msgtype", "m.file"); put("url", "mxc://example.com/media-id")
+        })
+        val savedPath = api.saveAttachment(session(), "alice", message)
+        val media = server.takeRequest()
+        assertEquals("/matrix/_matrix/client/v1/media/download/example.com/media-id", media.path)
+        assertEquals("Bearer test-token", media.getHeader("Authorization"))
+        val save = server.takeRequest()
+        assertEquals("PUT", save.method)
+        assertTrue(save.requestUrl!!.pathSegments.last().endsWith("-报告.txt"))
+        assertEquals(save.requestUrl!!.pathSegments.takeLast(2), savedPath)
+        assertEquals(listOf("alice", "files", "聊天附件"), save.requestUrl!!.pathSegments.dropLast(1).takeLast(3))
+        assertContentEquals(file, save.body.readByteArray())
+
+        enqueue("""{"content_uri":"mxc://example.com/uploaded"}""")
+        enqueue("""{"event_id":"sent"}""")
+        api.sendFile(session(), "!r:s", AttachmentDraft("报告.txt", FilePayload(file, "text/plain")), "send-report", null)
+        val upload = server.takeRequest()
+        assertEquals("/matrix/_matrix/media/v3/upload", upload.requestUrl!!.encodedPath)
+        assertEquals("报告.txt", upload.requestUrl!!.queryParameter("filename"))
+        assertContentEquals(file, upload.body.readByteArray())
+        val send = server.takeRequest()
+        assertTrue(send.path!!.endsWith("/send/m.room.message/send-report"))
+        val content = json.parseToJsonElement(send.body.readUtf8()) as JsonObject
+        assertEquals("m.file", content.text("msgtype"))
+        assertEquals("mxc://example.com/uploaded", content.text("url"))
+    }
+
+    @Test fun teamSaveReopensOnlyTheReturnedAttachmentKey() = runBlocking {
+        val s = session()
+        val view = DashboardSession(s.userId, s.controller, "at_dash_sess=test", "device")
+        val file = AttachmentDraftFile("pic.png", FilePayload(byteArrayOf(1, 2), "image/png"))
+        enqueue("""{"key":"聊天附件/uuid-pic.png"}""")
+        val path = api.saveTeamFile(s, view, "team", file)
+        assertEquals(listOf("聊天附件", "uuid-pic.png"), path)
+        assertEquals("聊天附件/", server.takeRequest().requestUrl?.queryParameter("prefix"))
+        enqueue("ok")
+        api.teamFile(s, view, "team", path)
+        assertEquals("聊天附件/uuid-pic.png", server.takeRequest().requestUrl?.queryParameter("key"))
+        for (invalid in listOf("聊天附件/../other", "elsewhere/pic.png", "聊天附件/")) {
+            enqueue("""{"key":"$invalid"}""")
+            assertFailsWith<java.io.IOException> { api.saveTeamFile(s, view, "team", file) }
+        }
+    }
+
+    @Test fun failedMessageReusesUploadAndTransactionOnlyInItsRoomAndAccount() = runBlocking {
+        val draft = AttachmentDraft("a.png", FilePayload(byteArrayOf(4, 7), "image/png"))
+        val s = session()
+        enqueue("""{"content_uri":"mxc://s/once"}""")
+        enqueue("{}", 503)
+        assertEquals(503, assertFailsWith<ApiException> { api.sendFile(s, "!a:s", draft, "same", null, "note") }.status)
+        enqueue("""{"event_id":"ok"}""")
+        api.sendFile(s, "!a:s", draft, "same", null, "note")
+        assertEquals("POST", server.takeRequest().method)
+        val failed = server.takeRequest()
+        val retried = server.takeRequest()
+        assertEquals("PUT", retried.method)
+        assertEquals(failed.path, retried.path)
+        assertEquals(failed.body.readUtf8(), retried.body.readUtf8())
+        for (current in listOf(s, session())) {
+            enqueue("""{"content_uri":"mxc://s/other"}""")
+            enqueue("""{"event_id":"sent"}""")
+            api.sendFile(current, "!b:s", draft, "next", null)
+            assertEquals("POST", server.takeRequest().method)
+            assertEquals("PUT", server.takeRequest().method)
+        }
+    }
+
+    @Test fun failedUploadDoesNotLoseDraftOrSendAnEmptyMessage() = runBlocking {
+        val draft = AttachmentDraft("a.png", FilePayload(byteArrayOf(4, 7), "image/png"))
+        val s = session()
+        enqueue("{}", 503)
+        assertFailsWith<ApiException> { api.sendFile(s, "!a:s", draft, "once", null, "note") }
+        enqueue("""{"content_uri":"mxc://s/saved"}""")
+        enqueue("""{"event_id":"ok"}""")
+        api.sendFile(s, "!a:s", draft, "once", null, "note")
+        val first = server.takeRequest()
+        val second = server.takeRequest()
+        assertEquals("POST", first.method)
+        assertEquals("POST", second.method)
+        assertContentEquals(first.body.readByteArray(), second.body.readByteArray())
+        assertEquals("PUT", server.takeRequest().method)
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test fun photoCaptionProgressAndMentionUseSingleEvent() = runBlocking {
+        enqueue("""{"content_uri":"mxc://s/img"}""")
+        enqueue("""{"event_id":"event"}""")
+        val progress = mutableListOf<Int>()
+        val bytes = ByteArray(180_000)
+        api.sendFile(session(), "!r:s", AttachmentDraft("pic.png", FilePayload(bytes, "image/png")), "once",
+            "@bot:s", "图片测试", onProgress = { progress.add(it) })
+        assertEquals(100, progress.last())
+        assertTrue(progress.size > 1 && progress.zipWithNext().all { it.first < it.second })
+        assertEquals(bytes.size.toLong(), server.takeRequest().bodySize)
+        val content = json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertEquals("图片测试", content.text("body"))
+        assertEquals("pic.png", content.text("filename"))
+        assertEquals("m.image", content.text("msgtype"))
+        assertEquals("@bot:s", content.obj("m.mentions")?.get("user_ids")?.jsonArray?.single()?.jsonPrimitive?.content)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun restrictedManagerListDoesNotHideAuthFailures() = runBlocking {
+        enqueue("{}", 403)
+        assertTrue(api.managers(session()).isEmpty())
+        enqueue("{}", 401)
+        assertEquals(401, assertFailsWith<ApiException> { api.managers(session()) }.status)
+    }
+
+    @Test fun recursiveFileListingFollowsOpaqueCursorsAndKeepsFullPaths() = runBlocking {
+        enqueue("""{"entries":[{"path":"files/one/doc.md","size":7}],"nextKey":"me/files/a+b"}""")
+        enqueue("""{"entries":[{"path":"files/two/doc.md","size":8},{"path":"files/../private"},{"path":"elsewhere"}],"nextKey":null}""")
+        val first = api.personalIndex(session(), "alice")
+        assertTrue(first.hasMore)
+        assertEquals(1, server.requestCount)
+        assertEquals("one", first.matches("one").first().second.name)
+        assertTrue(first.matches("one").first().second.isDirectory)
+        val files = api.personalIndex(session(), "alice", first)
+        assertFalse(files.hasMore)
+        assertEquals(listOf("one/doc.md", "two/doc.md"), files.matches("DOC").map { it.first.joinToString("/") })
+        assertEquals(8L, files.matches("two/doc").single().second.size)
+        assertEquals("1", server.takeRequest().requestUrl?.queryParameter("recursive"))
+        assertEquals("me/files/a+b", server.takeRequest().requestUrl?.queryParameter("cursor"))
+    }
+
+    @Test fun teamSearchPaginatesDirectoriesAndSkipsInvalidPrefixes() = runBlocking {
+        val s = session()
+        val view = DashboardSession(s.userId, s.controller, "at_dash_sess=test", "device")
+        val roots = (1..9).joinToString(",") { """{"key":"docs$it/","isPrefix":true}""" }
+        enqueue("""{"objects":[$roots,{"key":"docs1/","isPrefix":true},{"key":"../","isPrefix":true}]}""")
+        for (i in 1..9) enqueue("""{"objects":[{"key":"docs$i/page.md","size":$i},{"key":"other/root"}]}""")
+        val first = api.teamIndex(s, view, "blue")
+        assertTrue(first.hasMore)
+        assertEquals(8, server.requestCount)
+        assertEquals(7, first.matches("page").size)
+        val all = api.teamIndex(s, view, "blue", first)
+        assertFalse(all.hasMore)
+        assertEquals(9L, all.matches("docs9/page").single().second.size)
+        assertTrue(all.matches("docs1").first().second.isDirectory)
+        assertTrue(all.matches("other").isEmpty())
+        assertEquals(10, server.requestCount)
+        for (i in 0..9) {
+            val request = server.takeRequest()
+            assertEquals("blue", request.requestUrl?.queryParameter("team"))
+            assertEquals(if (i == 0) "" else "docs$i/", request.requestUrl?.queryParameter("prefix"))
+            assertEquals("at_dash_sess=test", request.getHeader("Cookie"))
+            assertNull(request.getHeader("Authorization"))
+        }
+    }
+
+    @Test fun searchStopsOnUnchangedCursorAndPropagatesAccessDenials() = runBlocking {
+        val s = session()
+        repeat(2) { enqueue("""{"entries":[],"nextKey":"repeat"}""") }
+        val first = api.personalIndex(s, "alice")
+        assertFailsWith<IllegalStateException> { api.personalIndex(s, "alice", first) }
+        val view = DashboardSession(s.userId, s.controller, "at_dash_sess=test", "device")
+        enqueue("{}", 403)
+        assertEquals(403, assertFailsWith<ApiException> { api.teamIndex(s, view, "blue") }.status)
+    }
+
+    @Test fun profileRefreshCanReconnectWhenAReusedConnectionBreaksBeforeHeaders() = runBlocking {
+        val profile = """{"name":"alice","permissionLevel":2}"""
+        enqueue(profile)
+        api.me(session())
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        enqueue(profile)
+        assertEquals("alice", api.me(session()).name)
+        assertEquals(3, server.requestCount)
+        val requests = List(3) { server.takeRequest() }
+        assertEquals(listOf(0, 1, 0), requests.map { it.sequenceNumber })
+        assertTrue(requests.all { it.method == "GET" && it.path == "/controller/api/v1/me" })
+    }
+
+    @Test fun aWriteWithNoResponseIsNotReplayedOnAnotherConnection() = runBlocking {
+        enqueue("""{"name":"alice","permissionLevel":2}""")
+        api.me(session())
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        enqueue("{}")
+        assertFailsWith<java.io.IOException> { api.logout(session()) }
+        assertEquals(2, server.requestCount)
+        server.takeRequest()
+        assertEquals("POST", server.takeRequest().method)
     }
 
     @Test fun serverFailuresDoNotTurnIntoEmptyTaskLists() = runBlocking {
