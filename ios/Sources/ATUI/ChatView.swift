@@ -1101,20 +1101,33 @@ private struct ChatScroll: ViewModifier {
     @Binding var following: Bool
     let reachedBottom: () -> Void
     @State private var interacting = false
+    @State private var readingProcess = false
 
     @ViewBuilder func body(content: Content) -> some View {
+        // An inline disclosure changes content height without delivering a new message.
+        let timeline = content.environment(\.inspectingProcess,Binding(get:{ readingProcess },set:{ inspecting in
+            guard following, inspecting else { return }
+            readingProcess = true
+            following = false
+        }))
         if #available(iOS 18, macOS 15, *) {
-            content.onScrollPhaseChange { _, phase, context in
+            timeline.onScrollPhaseChange { _, phase, context in
                 interacting = phase == .interacting || phase == .decelerating
-                if interacting { following = isNearBottom(context.geometry) }
+                if interacting {
+                    readingProcess = false
+                    following = isNearBottom(context.geometry)
+                }
             }.onScrollGeometryChange(for: Bool.self) { geometry in
                 isNearBottom(geometry)
             } action: { _, atBottom in
-                if atBottom && (interacting || following) { following = true; reachedBottom() }
-                else if interacting { following = false }
+                if atBottom && (interacting || following || readingProcess) {
+                    readingProcess = false
+                    following = true
+                    reachedBottom()
+                } else if interacting { following = false }
             }
         } else {
-            content
+            timeline
         }
     }
 

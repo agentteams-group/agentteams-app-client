@@ -376,6 +376,10 @@ extension RunProcess.Step {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var inspectingProcess: Binding<Bool> = .constant(false)
+}
+
 struct ProcessView: View {
     let process: RunProcess
     let store: AppStore
@@ -385,6 +389,7 @@ struct ProcessView: View {
     @State private var expanded = false
     @Environment(\.dynamicTypeSize) private var size
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.inspectingProcess) private var inspectingProcess
 
     var body: some View {
         let failures = process.failures
@@ -393,6 +398,7 @@ struct ProcessView: View {
         let wait = active ? store.runWait(message,room:roomID) : nil
         VStack(alignment:.leading,spacing:0) {
             Button {
+                if !expanded { inspectingProcess.wrappedValue = true }
                 withAnimation(reduced ? nil : .easeOut(duration:0.16)) { expanded.toggle() }
             } label: {
                 HStack(spacing:6) {
@@ -454,6 +460,7 @@ struct ProcessView: View {
 }
 
 private struct ToolView: View {
+    @Environment(\.inspectingProcess) private var inspectingProcess
     @State private var showFailure = false
     @State private var expanded = false
     @Environment(\.dynamicTypeSize) private var size
@@ -482,7 +489,10 @@ private struct ToolView: View {
         VStack(alignment:.leading,spacing:0) {
             Button {
                 if size.isAccessibilitySize && step.failed && !expanded { showFailure = true }
-                else { expanded.toggle() }
+                else {
+                    if !expanded { inspectingProcess.wrappedValue = true }
+                    expanded.toggle()
+                }
             } label: {
                 VStack(alignment:.leading,spacing:0) {
                     if let narration {

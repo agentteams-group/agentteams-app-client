@@ -507,6 +507,45 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testCompactExecutionTimeline() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_COMPACT_TIMELINE"] == "1",
+                          "Requires an already read assistant turn with a narration, one tool and a final answer.")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        try openAssistant(app,name:"AgentTeams 助手",throughReminder:false)
+        let summary = app.buttons.matching(NSPredicate(format:"identifier == 'chat.process' AND label CONTAINS '2 步' AND label CONTAINS '1 次工具调用'")).firstMatch
+        XCTAssertTrue(summary.wait(for:\.isHittable,toEqual:true,timeout:10))
+        XCTAssertEqual(summary.value as? String,"已折叠")
+        XCTAssertGreaterThanOrEqual(summary.frame.height,43.99)
+        let clock = app.staticTexts.matching(NSPredicate(format:"identifier BEGINSWITH 'chat.time.' AND label CONTAINS '耗时'")).firstMatch
+        XCTAssertTrue(clock.waitForExistence(timeout:5))
+        capture("turnFolded")
+        summary.tap()
+        let step = app.buttons["chat.tool"].firstMatch
+        XCTAssertTrue(step.wait(for:\.isHittable,toEqual:true,timeout:5))
+        XCTAssertEqual(step.frame.height,44,accuracy:1)
+        XCTAssertEqual(step.frame.minY,summary.frame.maxY,accuracy:1)
+        XCTAssertFalse(app.buttons["chat.summary"].exists)
+        XCTAssertFalse(app.buttons["复制参数"].exists)
+        capture("turnOpen")
+        let y = step.frame.minY
+        step.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.22)).tap()
+        XCTAssertTrue(app.buttons["复制参数"].waitForExistence(timeout:4))
+        XCTAssertTrue(app.buttons["复制结果"].waitForExistence(timeout:4))
+        capture("turnDetail")
+        XCTAssertEqual(step.frame.minY,y,accuracy:2)
+        XCTAssertTrue(step.isHittable)
+        step.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.78)).tap()
+        XCTAssertTrue(app.buttons["复制参数"].waitForNonExistence(timeout:4))
+        summary.tap()
+        XCTAssertTrue(step.waitForNonExistence(timeout:4))
+        XCTAssertEqual(summary.value as? String,"已折叠")
+        XCTAssertTrue(clock.exists)
+    }
+
+    @MainActor
     func testChatReadingAndMultilineDraft() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_HISTORY_DRAFT"] == "1",
