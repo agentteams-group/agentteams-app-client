@@ -49,6 +49,7 @@ public struct TaskEvent: Identifiable, Sendable {
                 else if ["in_progress","in-progress","running"].contains(to) { label = unchanged ? "更新执行状态" : "开始执行" }
                 else if to == "prepared" { label = "准备执行" }
                 else if to == "submitted" { label = "提交结果" }
+                else if to == "blocked" && action == "review_task" { label = "验收未通过 · 阻塞" }
                 else if to == "revision" { label = "要求返工" }
                 else if to == "completed" && action == "review_task" { label = "验收通过" }
                 else { label = TaskStage(status:to) == .unknown ? "任务更新" : TaskStage.label(to) }
@@ -87,7 +88,8 @@ extension APIClient {
     }
 
     // Keep independent node failures out of the successful history, so only missing nodes need retrying.
-    package func nodeHistory(_ s: AccountSession, task: BoardTask, ids: [String]) async -> [String:[String:JSONValue]] {
+    package func nodeHistory(_ s: AccountSession, task: BoardTask, ids: [String],
+                             attempts: [TaskAttempt] = []) async -> [String:[String:JSONValue]] {
         await withTaskGroup(of:(String,[String:JSONValue]?).self) { group in
             var result = [String:[String:JSONValue]]()
             var pending = Set(ids).makeIterator()
@@ -97,7 +99,9 @@ extension APIClient {
             }
             for _ in 0..<4 { enqueue() }
             for await (id, fields) in group {
-                result[id] = fields
+                if let fields, attempts.first(where:{ $0.id == id })?.matches(fields,task:task) != false {
+                    result[id] = fields
+                }
                 enqueue()
             }
             return result

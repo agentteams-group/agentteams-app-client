@@ -121,6 +121,29 @@ struct APITests {
         #expect(Set(result.keys) == ["legacy","late"])
     }
 
+    @Test func mismatchedArchivedReviewLeavesCurrentHistoryReadable() async throws {
+        let task = BoardTask(id:"blue//main",taskID:"main",projectID:"",teamID:"blue",title:"Test",
+                             projectTitle:"",status:"completed",assignee:"",roomID:nil,summary:nil)
+        let root: [String:JSONValue] = [
+            "tasks":.array([.object(["task_id":.string("current"),"revision_of":.string("old")])]),
+            "task_attempts":.object(["old":.object(["task_id":.string("old"),"task_kind":.string("execution"),
+                "assigned_to":.string("agent"),"submission_id":.string("answer"),"review_id":.string("r1"),"status":.string("revision")])])
+        ]
+        let attempts = TaskAttempt.history(root:root,current:["current"])
+        try #require(attempts.count == 1)
+        let api = client { request in
+            #expect(request.httpMethod == "GET")
+            #expect(request.url?.query == "team=blue")
+            if request.url?.path == "/prefix/api/v1/tasks/old/meta" {
+                return (200,#"{"task_id":"old","task_kind":"execution","team_id":"blue","main_task_id":"main","status":"revision","assigned_to":"agent","submission_id":"answer","review":{"review_id":"r2","submission_id":"answer","verdict":"fail"}}"#)
+            }
+            #expect(request.url?.path == "/prefix/api/v1/tasks/current/meta")
+            return (200,#"{"task_id":"current","team_id":"blue","main_task_id":"main"}"#)
+        }
+        let result = try await api.nodeHistory(session(),task:task,ids:["old","current"],attempts:attempts)
+        #expect(Set(result.keys) == ["current"])
+    }
+
     @Test func traceRespectsControllerPrefixTeamAndServiceFailure() async throws {
         let task = BoardTask(id:"blue//main",taskID:"main",projectID:"",teamID:"blue",title:"Test",
                              projectTitle:"",status:"completed",assignee:"",roomID:nil,summary:nil)

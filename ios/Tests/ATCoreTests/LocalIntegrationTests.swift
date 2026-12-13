@@ -467,11 +467,17 @@ func localTaskEventHistory() async throws {
         try #require(matches.count == 1)
         let task = try #require(matches.first)
         let snapshot = try await api.detail(TaskSnapshot.self,session,task:task).task
-        let ids = try #require(snapshot.nodes?.map(\.taskId))
-        try #require(!ids.isEmpty)
+        let active = try #require(snapshot.nodes?.map(\.taskId))
+        try #require(!active.isEmpty)
         let root = try await api.taskMetadata(session,task:task)
+        let attempts = TaskAttempt.history(root:root,current:Set(active))
+        if let count = env["AT_IOS_ATTEMPT_COUNT"] {
+            try #require(String(attempts.count) == count)
+        }
+        let ids = active + attempts.map(\.id)
+        #expect(Set(ids).count == ids.count)
         let start = ContinuousClock.now
-        let history = await api.nodeHistory(session,task:task,ids:ids)
+        let history = await api.nodeHistory(session,task:task,ids:ids,attempts:attempts)
         print("Node histories \(history.count)/\(ids.count), elapsed \(start.duration(to:.now))")
         #expect(Set(history.keys) == Set(ids))
         let timeline = TaskEvent.timeline(root:root,nodes:history)
@@ -480,6 +486,12 @@ func localTaskEventHistory() async throws {
             let single = try await api.detail([String:JSONValue].self,session,task:task,part:"meta",node:id)
             #expect(history[id] == single)
             expected += TaskEvent.timeline(root:single,nodes:[:]).count
+        }
+        for attempt in attempts {
+            #expect(history[attempt.id].map { attempt.matches($0,task:task) } == true)
+            let list = try await api.detail(ArtifactList.self,session,task:task,part:"files",node:attempt.id)
+            #expect((list.files ?? []).allSatisfy { ($0.taskId ?? attempt.id) == attempt.id })
+            print("Prior execution events",timeline.filter { $0.nodeID == attempt.id }.count,"files",list.files?.count ?? 0)
         }
         #expect(timeline.count == expected)
         #expect(Set(timeline.map(\.id)).count == expected)

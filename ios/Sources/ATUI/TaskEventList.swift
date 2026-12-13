@@ -10,7 +10,8 @@ struct TaskEventList: View {
     @Binding var selected: TaskNode?
     @State private var events: [TaskEvent] = []
     @State private var history: [String:[String:JSONValue]] = [:]
-    private var failed: Set<String> { Set(nodes.map(\.taskId)).subtracting(history.keys) }
+    let attempts: [TaskAttempt]
+    private var failed: Set<String> { Set(nodes.map(\.taskId)).union(attempts.map(\.id)).subtracting(history.keys) }
     @State private var loading = true
     @State private var retry = 0
 
@@ -23,6 +24,7 @@ struct TaskEventList: View {
                 if !size.isAccessibilitySize { Spacer() }
                 Text("最新在前").font(.meta).foregroundStyle(Color.muted)
             }
+            PriorAttempts(store:store,task:task,attempts:attempts,history:history)
             if !loading && !failed.isEmpty {
                 line {
                     Text("\(failed.count) 个节点暂无可读事件记录").foregroundStyle(Color.waiting)
@@ -51,6 +53,13 @@ struct TaskEventList: View {
                                         Image(systemName:"chevron.right")
                                     }.font(.meta).frame(minHeight:44)
                                 }.buttonStyle(.plain).accessibilityIdentifier("event.node")
+                            } else if let id = event.nodeID, let attempt = attempts.first(where:{ $0.id == id }) {
+                                NavigationLink {
+                                    AttemptDetails(store:store,task:task,attempt:attempt,cached:history[id])
+                                } label: {
+                                    Label("历史执行 · " + id.prefix(13),systemImage:"clock.arrow.circlepath")
+                                        .font(.meta).frame(minHeight:44)
+                                }.buttonStyle(.plain).accessibilityIdentifier("event.attempt")
                             }
                         }.padding(.bottom,event.nodeID == nil ? 14 : 4)
                     }
@@ -63,7 +72,7 @@ struct TaskEventList: View {
         guard let session = store.session else { return }
         loading = true
         events = TaskEvent.timeline(root:root,nodes:history)
-        let result = await store.api.nodeHistory(session,task:task,ids:Array(failed))
+        let result = await store.api.nodeHistory(session,task:task,ids:Array(failed),attempts:attempts)
         guard !Task.isCancelled, session.id == store.session?.id else { return }
         history.merge(result) { _, new in new }
         events = TaskEvent.timeline(root:root,nodes:history)

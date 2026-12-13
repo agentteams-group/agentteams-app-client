@@ -191,7 +191,7 @@ struct TaskDetailView: View {
         .task(id:traceRequest) { if traceRequest != 0 { await loadTrace() } }
         .onChange(of:selected?.taskId) { _, id in if let id { focusedNode = id } }
         .sheet(item: $selected) { node in
-            NodePage(store: store, task: task, node: node, nodes: nodes)
+            NodePage(store: store, task: task, node: node, nodes: nodes, root:meta)
         }
     }
 
@@ -349,7 +349,8 @@ struct TaskDetailView: View {
         if let trace { TaskTracePanel(report:trace) }
         Divider()
         if !loading {
-            TaskEventList(store:store,task:task,root:meta,nodes:nodes,selected:$selected)
+            TaskEventList(store:store,task:task,root:meta,nodes:nodes,selected:$selected,
+                          attempts:TaskAttempt.history(root:meta,current:Set(nodes.map(\.taskId))))
         }
     }
 
@@ -403,6 +404,7 @@ private struct NodePage: View {
     let task: BoardTask
     let node: TaskNode
     let nodes: [TaskNode]
+    let root: [String:JSONValue]
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -414,7 +416,7 @@ private struct NodePage: View {
     }
 
     private func page(_ item: TaskNode) -> some View {
-        NodeDetails(store:store,task:task,node:item,nodes:nodes)
+        NodeDetails(store:store,task:task,node:item,nodes:nodes,attempts:TaskAttempt.history(root:root,current:[item.taskId]))
             .detailBar("节点详情").toolbar { Button("完成") { dismiss() } }
     }
 }
@@ -424,6 +426,7 @@ private struct NodeDetails: View {
     let task: BoardTask
     let node: TaskNode
     let nodes: [TaskNode]
+    let attempts: [TaskAttempt]
     @State private var files: [WorkspaceFile] = []
     @State private var summary: String?
     @State private var summaryError: String?
@@ -455,6 +458,7 @@ private struct NodeDetails: View {
                     ErrorBanner(text:"执行结果 · " + summaryError)
                     Button("重试") { retry += 1 }.buttonStyle(ActionStyle(primary:false))
                 }
+                PriorAttempts(store:store,task:task,attempts:attempts,history:[:])
                 dependencies("上游",ids:node.dependsOn ?? [])
                 dependencies("下游",ids:nodes.filter { $0.dependsOn?.contains(node.taskId) == true }.map(\.taskId))
                 Divider()

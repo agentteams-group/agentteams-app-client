@@ -700,6 +700,56 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testPriorAttempts() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_ATTEMPT_TASK"] != nil, "Requires a completed task with replaced executions.")
+        continueAfterFailure = false
+        let title = try XCTUnwrap(env["AT_IOS_ATTEMPT_TASK"])
+        let counts = try XCTUnwrap(env["AT_IOS_ATTEMPT_FILES"]).components(separatedBy:",")
+        let progress = try XCTUnwrap(env["AT_IOS_ACTIVE_COUNT"])
+        let app = XCUIApplication()
+        if let size = env["AT_IOS_AX_SIZE"] {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName",size]
+        }
+        app.launch()
+        XCTAssertTrue(app.buttons["工作台"].waitForExistence(timeout:12))
+        app.buttons["工作台"].tap()
+        let task = app.buttons.matching(NSPredicate(format:"label CONTAINS %@",title)).firstMatch
+        XCTAssertTrue(task.waitForExistence(timeout:10))
+        task.tap()
+        let completed = app.staticTexts["子任务 · \(progress) / \(progress)"]
+        XCTAssertTrue(completed.waitForExistence(timeout:10))
+        app.buttons["事件"].tap()
+        let toggle = app.buttons["历史执行 · \(counts.count)"]
+        XCTAssertTrue(toggle.waitForExistence(timeout:10))
+        toggle.tap()
+        let links = app.buttons.matching(identifier:"attempt.link")
+        XCTAssertTrue(links.firstMatch.waitForExistence(timeout:5))
+        XCTAssertEqual(links.count,counts.count)
+        capture("previous")
+        var ids = Set<String>()
+        for (index, count) in counts.enumerated() {
+            let link = links.element(boundBy:index)
+            if !link.isHittable { app.swipeUp(velocity:.slow) }
+            link.tap()
+            XCTAssertTrue(app.staticTexts["历史执行"].waitForExistence(timeout:6))
+            let id = app.staticTexts["attempt.id"]
+            XCTAssertTrue(id.waitForExistence(timeout:6))
+            XCTAssertTrue(ids.insert(id.label).inserted)
+            XCTAssertTrue(app.staticTexts["验收未通过 · 阻塞"].waitForExistence(timeout:6))
+            let files = app.staticTexts["节点产物 · " + count]
+            for _ in 0..<5 where !files.isHittable { app.swipeUp(velocity:.slow) }
+            XCTAssertTrue(files.waitForExistence(timeout:5))
+            capture("prior\(index)")
+            app.navigationBars.buttons.firstMatch.tap()
+            XCTAssertTrue(toggle.waitForExistence(timeout:6))
+        }
+        app.buttons["概要"].tap()
+        XCTAssertTrue(completed.waitForExistence(timeout:6))
+        capture("active")
+    }
+
+    @MainActor
     func testTaskEventsWithUnavailableTrace() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_EVENT_COUNT"] != nil,

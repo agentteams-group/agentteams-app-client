@@ -228,3 +228,8 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 - iOS 文件能力限于个人和授权团队。Worker 工作区、无来源、结构字段无效或文本不完全匹配时不从正文推断下载目标，保留原文。引用预览只折叠可验证的后缀，没有配文时显示文件名。未改发送体、Matrix 事务、工作区目录约定和 ATCore 的公开接口，无 UIKit 依赖。
 - 原先入队时验证引用，出队前只检查提及对象。现在普通发送和群聊控制都用当前可见团队重新解析并核对整个引用载荷。团队消失或目录变化时保留失败项，不重发为纯文本。校验基于客户端最近取得的团队列表，服务端权限仍由协作文件接口判定。
 - Dashboard 的 src/app/api/agentteams/collaboration-files/route.ts 第 133 行对缺失 actor 返回 401。团队文件接口的 401 只提示重新验证 Dashboard，保持 Matrix 会话和输入草稿，403 仍按无权限处理。预览前重新核对团队与根目录，登录恢复后重读目录，不重放写操作。
+
+### 历史执行与节点事件
+
+- Controller 74de68f38 的 internal/server/task_replacement.go 第 17–27、64–97、123–187 行在主任务 task_attempts 按旧 task_id 存档，替换节点通过 revision_of 关联，多个新节点可以共享一个旧执行。task_review.go 第 187–217 行将拒绝的结果区分为 blocked 和 revision。Dashboard 89eda67 的 src/components/dashboard/sections/task-event-timeline.tsx 提供当前节点的时间排序和返工语义。iOS 在原有时间线上补读可追溯的旧执行。
+- ATCore 增加包内 TaskAttempt，nodeHistory 增加默认空数组参数。继续使用 GET /api/v1/tasks/{id}/meta 和 files 的团队作用域。只从当前计划回溯，过滤当前 ID、非法路径、循环、孤立项与重复分支。合并前复核主任务、团队、项目、执行人、状态、提交和验收 ID。校验失败的记录不混入时间线，可单独重试。未改公共模型、进度、拓扑、服务端或共享写入约定，无 UIKit 依赖。
