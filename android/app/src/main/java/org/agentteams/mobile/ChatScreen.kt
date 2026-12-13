@@ -411,9 +411,9 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
         }
     }
 
-    LaunchedEffect(seek, ready, room?.previousBatch, seekError, thread) {
+    LaunchedEffect(seek, ready, room?.previousBatch, seekError, thread, loadingHistory) {
         val event = seek ?: return@LaunchedEffect
-        if (!ready || seekError != null) return@LaunchedEffect
+        if (!ready || loadingHistory || seekError != null) return@LaunchedEffect
         follow = false
         val match = visible.find { it.containsEvent(event) }
         if (match != null) {
@@ -725,7 +725,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                                 }
                             })
                         mic()
-                        Action(if (state.sending) "发送中" else if (failed) "重试" else if (canSteer) "发送补充" else "发送", sendEnabled, primary = true) {
+                        Action(if (state.sending) "发送中" else if (failed) "重试" else "发送", sendEnabled, primary = true) {
                             submit()
                         }
                     }

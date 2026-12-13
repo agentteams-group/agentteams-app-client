@@ -841,7 +841,7 @@ struct ChatView: View {
                     }
                 }
                 #endif
-                Button(sending ? "发送中" : retryQueue != nil ? "重试排队" : draft.failed ? "重试" : target == .message ? "发送" : "发送补充") {
+                Button(sending ? "发送中" : retryQueue != nil ? "重试排队" : draft.failed ? "重试" : "发送") {
                     #if os(iOS)
                     if canSendVoice {
                         voice.stop(send:.init(route:target,transaction:store.drafts[key]?.transaction))

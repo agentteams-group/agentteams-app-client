@@ -85,12 +85,17 @@ extension RoomFeed {
         let recipients = item.recipients(members)
         let target = latestID[item.id] ?? item.id
         let thread = item.content.thread ?? original.thread ?? "main"
+        let controls = original.rows("targets")
+        let controlAgents = Set(controls.compactMap { control -> String? in
+            let id = control.text("agent_id")
+            return id.hasPrefix("@") && id.contains(":") && id != item.sender && !control.text("run_id").isEmpty ? id : nil
+        })
         var agentStates: [String:Bool] = [:]
         for event in evidence[target] ?? [] {
             guard let sender = event.sender else { continue }
             if event.type == "com.agentteams.group_control_ack" {
                 guard event.content.text("status") == "accepted",room.events[item.id]?.type == "com.agentteams.group_control",
-                      original.rows("targets").contains(where:{
+                      target == item.id,controlAgents.count == controls.count,controls.contains(where:{
                           $0.text("agent_id") == sender && $0.text("run_id") == event.content.text("run_id")
                       }) else { continue }
                 agentStates[sender] = true
@@ -100,13 +105,13 @@ extension RoomFeed {
         return members.compactMap { member in
             let id = member.text("user_id")
             guard !id.isEmpty,seen.insert(id).inserted,recipients?.contains(id) != false else { return nil }
+            let label = member.text("display_name")
             let read: Bool
             if let state = agentStates[id] { read = state }
             else {
                 let tracksMatrixReads = member.text("kind") != "agent" && !agents.contains(id) &&
                     (member.text("kind") == "human" || humans.contains(id))
                 if !tracksMatrixReads {
-                    let label = member.text("display_name")
                     return includeUnconfirmed ? MessageReader(id:id,name:label.isEmpty ? id : label,read:false) : nil
                 }
                 // A user may have a thread receipt on one device and a room-wide receipt on another.
@@ -116,7 +121,6 @@ extension RoomFeed {
                         (target == item.id && (room.events[position.event]?.timestamp ?? 0) > item.timestamp)
                 }
             }
-            let label = member.text("display_name")
             return MessageReader(id:id,name:label.isEmpty ? id : label,read:read)
         }
     }

@@ -79,7 +79,8 @@ private const val slidesPage = """<!doctype html><meta name="viewport" content="
                     count = it
                     if (it > 0 && page >= it) page = it - 1
                 })
-                if (wide && count > 1) LazyColumn(Modifier.width(48.dp).fillMaxHeight(),
+                if (wide && count > 1) LazyColumn(Modifier.width(48.dp).fillMaxHeight()
+                    .semantics { contentDescription = "幻灯片页码" },
                     horizontalAlignment = Alignment.CenterHorizontally) {
                     items((0 until count).toList()) { index ->
                         val selected = index == page

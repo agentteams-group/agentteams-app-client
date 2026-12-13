@@ -23,8 +23,17 @@ class FilePreviewTest {
         val second = "第 2 / $count 页"
         compose.setContent { AppTheme { FilePreviewDialog(request) {} } }
         compose.waitUntil(25000) { compose.onAllNodesWithText(first).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText(first).performClick()
-        compose.onNode(hasText("下一页") and hasAnyAncestor(isPopup())).performClick()
+        if (arguments.getString("atWideSlides") == "1") {
+            val pages = compose.onNodeWithContentDescription("幻灯片页码")
+            pages.performScrollToNode(hasContentDescription("第 $count 页"))
+            compose.onNodeWithContentDescription("第 $count 页").performClick().assertIsSelected()
+            compose.onNodeWithText("第 $count / $count 页").assertExists()
+            pages.performScrollToNode(hasContentDescription("第 2 页"))
+            compose.onNodeWithContentDescription("第 2 页").performClick().assertIsSelected()
+        } else {
+            compose.onNodeWithText(first).performClick()
+            compose.onNode(hasText("下一页") and hasAnyAncestor(isPopup())).performClick()
+        }
         compose.onNodeWithText(second).performClick()
         compose.onNodeWithText("查看本页文字").performClick()
         compose.waitUntil(8000) { compose.onAllNodesWithText("第 2 页文字").fetchSemanticsNodes().isNotEmpty() }

@@ -119,14 +119,15 @@ class InteractionCardTest {
             putJsonObject("m.new_content") { put("msgtype", "m.text"); put("body", "改后") }
         }, "edit", user.userId, midnight + 1)
         val target = buildJsonObject { put("agent_id", agent.matrixUserID); put("run_id", "turn") }
-        val steer = MatrixEvent(GROUP_CONTROL_EVENT, buildJsonObject {
+        val origin = ChatRoom("r", fullMembership = true, members = mapOf(user.userId to "我", agent.matrixUserID to "Agent"))
+        val steer = MatrixEvent(GROUP_CONTROL_EVENT, origin.withAudience(buildJsonObject {
             put("version", 1); put("action", "steer"); put("body", "补充")
             put("targets", JsonArray(listOf(target)))
-        }, "request", user.userId, midnight)
+        }, setOf(agent.matrixUserID), setOf(user.userId)), "request", user.userId, midnight)
         val ack = MatrixEvent("com.agentteams.group_control_ack", buildJsonObject {
             put("version", 1); put("request_event_id", "request"); put("run_id", "turn"); put("status", "accepted")
         }, "ack", agent.matrixUserID, midnight + 2)
-        var room by mutableStateOf(ChatRoom("r").ingest(listOf(previous, steer, edit)))
+        var room by mutableStateOf(origin.ingest(listOf(previous, steer, edit)))
         compose.setContent {
             val state = AppState(session = user, selectedRoom = destination, workers = listOf(agent),
                 matrix = MatrixState(rooms = mapOf("r" to room)))
@@ -135,14 +136,15 @@ class InteractionCardTest {
         compose.onNodeWithText("改后").assertIsDisplayed()
         compose.onNodeWithText("昨天").assertIsDisplayed()
         compose.onNodeWithText("23:59", substring = true).assertIsDisplayed()
-        val accepted = compose.onNodeWithText("已补充至当前轮", substring = true)
+        val accepted = compose.onNodeWithText("已读 1")
         accepted.assertDoesNotExist()
+        compose.onNodeWithText("已读 0").assertIsDisplayed()
         compose.runOnIdle { room = room.ingest(listOf(ack, previous.copy(event_id = "older", origin_server_ts = midnight - 1000))) }
         compose.onAllNodesWithText("昨天").assertCountEquals(1)
         compose.onAllNodesWithText("今天").assertCountEquals(1)
         accepted.assertIsDisplayed()
         val multi = steer.copy(content = JsonObject(steer.content + ("targets" to JsonArray(listOf(target, target)))))
-        compose.runOnIdle { room = ChatRoom("r").ingest(listOf(multi, ack)) }
+        compose.runOnIdle { room = origin.ingest(listOf(multi, ack)) }
         accepted.assertDoesNotExist()
     }
 

@@ -15,8 +15,46 @@ private extension View {
             onScrollPhaseChange { previous,next in
                 if next == .idle && (previous == .interacting || previous == .decelerating) { action() }
             }
-        } else { self }
+        } else {
+            background { LegacyHistoryScroll(onEnd:action).allowsHitTesting(false) }
+        }
     }
+}
+
+private struct LegacyHistoryScroll: NSViewRepresentable {
+    let onEnd: () -> Void
+
+    final class Listener: NSView {
+        var onEnd: (() -> Void)?
+        private var monitor: Any?
+        private var settled: DispatchWorkItem?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            settled?.cancel()
+            monitor = nil
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching:.scrollWheel) { [weak self] event in
+                if let self,event.window == self.window,event.scrollingDeltaY != 0,
+                   self.bounds.contains(self.convert(event.locationInWindow,from:nil)) {
+                    self.settled?.cancel()
+                    let work = DispatchWorkItem { [weak self] in self?.onEnd?() }
+                    self.settled = work
+                    DispatchQueue.main.asyncAfter(deadline:.now() + .milliseconds(200),execute:work)
+                }
+                return event
+            }
+        }
+
+        deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            settled?.cancel()
+        }
+    }
+
+    func makeNSView(context:Context) -> Listener { Listener() }
+    func updateNSView(_ view:Listener,context:Context) { view.onEnd = onEnd }
 }
 
 struct ReadingSpot: Equatable {
@@ -723,7 +761,7 @@ struct Composer: View {
                     recordingTarget = (signed.account.id,draft.transaction,destination)
                 }.disabled(voice.session.holdsSend || busy)
             }
-            Button(!busy && draft.attempt != nil ? "重试" : draft.edit != nil ? "更新" : run?.steer == true ? "发送补充" : "发送") { submit() }
+            Button(!busy && draft.attempt != nil ? "重试" : draft.edit != nil ? "更新" : "发送") { submit() }
                 .buttonStyle(Primary()).disabled(!canSend)
         }
     }
