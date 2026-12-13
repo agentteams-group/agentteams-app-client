@@ -41,18 +41,31 @@ struct Attachment {
             throw ImportError(providers.isEmpty ? "没有可粘贴的图片。" : "请一次添加一个附件。")
         }
         let types = provider.registeredTypeIdentifiers.compactMap { UTType($0) }
-        guard let type = types.first(where:{ $0.conforms(to:.image) }) ?? types.first(where:{
+        func load(_ type: UTType) async throws -> Data {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { continuation in
+                provider.loadDataRepresentation(forTypeIdentifier:type.identifier) { bytes, error in
+                    if let bytes { continuation.resume(returning:bytes) }
+                    else { continuation.resume(throwing:error ?? CocoaError(.fileReadUnknown)) }
+                }
+            }
+        }
+        // One item can offer several image encodings alongside a URL or caption.
+        let images = types.filter { $0.conforms(to:.image) }
+        for (index,type) in images.enumerated() {
+            do {
+                let data = try await load(type)
+                return try photo(data,name:provider.suggestedName ?? "照片")
+            } catch {
+                if index == images.count - 1 || error is CancellationError { throw error }
+            }
+        }
+        guard let type = types.first(where:{
             !imagesOnly && $0.conforms(to:.data) && !$0.conforms(to:.url)
         }) else {
             throw ImportError(imagesOnly ? "没有可粘贴的图片。" : "请从“选择文件”添加原件。")
         }
-        let data: Data = try await withCheckedThrowingContinuation { continuation in
-            provider.loadDataRepresentation(forTypeIdentifier:type.identifier) { bytes, error in
-                if let bytes { continuation.resume(returning:bytes) }
-                else { continuation.resume(throwing:error ?? CocoaError(.fileReadUnknown)) }
-            }
-        }
-        if type.conforms(to:.image) { return try photo(data,name:provider.suggestedName ?? "照片") }
+        let data = try await load(type)
         var name = ((provider.suggestedName ?? "附件") as NSString).lastPathComponent
         if (name as NSString).pathExtension.isEmpty, let ext = type.preferredFilenameExtension { name += "." + ext }
         return Attachment(name:name,mime:type.preferredMIMEType ?? "application/octet-stream",data:data)
@@ -211,10 +224,11 @@ struct AttachButton: View {
             Button("选择文件") { picker = .file }
             #if os(iOS)
             Button("选择照片") { picker = .photo }
-            Button("粘贴图片") {
-                let items = UIPasteboard.general.itemProviders.filter { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
+            PasteButton(supportedContentTypes:[.image]) { items in
                 Task { await store.receiveAttachment(items,for:draftKey,imagesOnly:true) }
-            }.disabled(store.drafts[draftKey]?.attachment != nil)
+            }
+            .accessibilityLabel("粘贴图片")
+            .disabled(store.drafts[draftKey]?.attachment != nil)
             #endif
         } label: { Image(systemName: "plus").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width: 44, height: 44) }
         .accessibilityLabel("添加附件")

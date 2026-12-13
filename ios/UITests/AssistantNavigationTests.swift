@@ -1096,6 +1096,43 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(app.buttons["发送"].isEnabled)
     }
 
+    #if targetEnvironment(simulator)
+    @MainActor
+    func testPasteDraft() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["AT_IOS_PASTE_DRAFT"] == "1",
+                          "Requires a signed-in isolated simulator with one test PNG copied from another app.")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let assistant = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "AgentTeams 助手")).firstMatch
+        XCTAssertTrue(assistant.waitForExistence(timeout:20))
+        assistant.tap()
+        let caption = app.textFields["chat.composer"]
+        XCTAssertTrue(caption.waitForExistence(timeout:8))
+        XCTAssertFalse(app.buttons["发送"].isEnabled)
+        caption.tap()
+        caption.typeText("Paste check")
+        let preview = app.buttons["draft.preview"]
+        let paste = app.buttons["粘贴图片"]
+        app.buttons["添加附件"].tap()
+        XCTAssertTrue(paste.waitForExistence(timeout:5) && paste.isEnabled)
+        capture("menu")
+        paste.tap()
+        XCTAssertTrue(preview.waitForExistence(timeout:6) && preview.label.contains(".png"))
+        XCTAssertEqual(caption.value as? String,"Paste check")
+        capture("draft")
+        preview.tap()
+        XCTAssertTrue(app.staticTexts["待发送附件"].waitForExistence(timeout:6))
+        XCTAssertTrue(app.images.firstMatch.waitForExistence(timeout:6))
+        capture("preview")
+        edgeBack(app)
+        app.buttons["移除"].tap()
+        XCTAssertTrue(preview.waitForNonExistence(timeout:4))
+        XCTAssertEqual(caption.value as? String,"Paste check")
+        capture("removed")
+    }
+    #endif
+
     @MainActor
     func testPhotoDraft() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["AT_IOS_PHOTO_DRAFT"] == "1",
@@ -1116,7 +1153,7 @@ final class AssistantNavigationTests: XCTestCase {
             attach.tap()
             let picker = app.buttons["选择照片"]
             XCTAssertTrue(picker.waitForExistence(timeout:5))
-            XCTAssertEqual(app.buttons["粘贴图片"].isEnabled,!replacing)
+            if replacing { XCTAssertFalse(app.buttons["粘贴图片"].isEnabled) }
             if !replacing { capture("attachmentMenu") }
             picker.tap()
         }

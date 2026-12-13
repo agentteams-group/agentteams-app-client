@@ -37,6 +37,33 @@ struct AttachmentImportTests {
         #expect(throws: CocoaError.self) { try Attachment.photo(Data("corrupt".utf8)) }
     }
 
+    @Test func imageImportTriesOtherEncodingsOfTheSameItem() async throws {
+        let url = try #require(Bundle.module.url(forResource:"animal-1",withExtension:"png"))
+        let png = try Data(contentsOf:url)
+        let item = provider(Data("invalid".utf8),type:.heic,name:"avatar.heic")
+        item.registerDataRepresentation(forTypeIdentifier:UTType.jpeg.identifier,visibility:.all) { completion in
+            completion(nil,CocoaError(.fileReadUnknown))
+            return nil
+        }
+        item.registerDataRepresentation(forTypeIdentifier:UTType.png.identifier,visibility:.all) { completion in
+            completion(png,nil)
+            return nil
+        }
+        for paste in [true,false] {
+            let file = try await Attachment.imported([item],imagesOnly:paste)
+            #expect(file.data == png && file.mime == "image/png" && file.name == "avatar.png")
+        }
+    }
+
+    @Test func brokenImageDoesNotFallBackToItsCaption() async throws {
+        let item = provider(Data("invalid".utf8),type:.jpeg)
+        item.registerDataRepresentation(forTypeIdentifier:UTType.plainText.identifier,visibility:.all) { completion in
+            completion(Data("caption".utf8),nil)
+            return nil
+        }
+        await #expect(throws: Error.self) { try await Attachment.imported([item],imagesOnly:false) }
+    }
+
     @Test func fileRepresentationKeepsOriginalBytes() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
         let data = Data("%PDF-test".utf8)
