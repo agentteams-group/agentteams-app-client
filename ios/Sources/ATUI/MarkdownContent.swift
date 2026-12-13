@@ -68,13 +68,18 @@ struct MarkdownContent: View {
         }
         // A simulator without Apple Color Emoji otherwise paints an empty box.
         visible = mentions.render(visible)
-        guard text.characters.contains("✅") else { return Text(visible) }
+        let hasCheck = text.characters.contains("✅")
+        let hasURL = text.range(of:"https://") != nil || text.range(of:"http://") != nil
+        guard hasCheck || hasURL else { return Text(visible) }
         while let range = visible.range(of:"✅") {
             var mark = AttributedString("✓")
             mark.foregroundColor = Color.running
             visible.replaceSubrange(range,with:mark)
         }
-        return Text(visible).accessibilityLabel(Text(mentions.render(text)))
+        let spoken = String(mentions.render(text).characters)
+            .replacingOccurrences(of:"https://",with:" HTTPS ")
+            .replacingOccurrences(of:"http://",with:" HTTP ")
+        return Text(visible).accessibilityLabel(Text(verbatim:spoken))
     }
 
     var body: some View {
@@ -87,6 +92,7 @@ struct MarkdownContent: View {
                     HStack(alignment:.firstTextBaseline,spacing:5) {
                         Text(verbatim:marker).fixedSize().accessibilityHidden(marker == "•")
                         rendered(content).fixedSize(horizontal:false,vertical:true)
+                            .frame(maxWidth:.infinity,alignment:.leading)
                     }
                     .accessibilityElement(children:.combine)
                 case .heading(let title):
