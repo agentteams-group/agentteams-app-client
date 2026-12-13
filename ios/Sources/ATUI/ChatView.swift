@@ -796,7 +796,9 @@ struct ChatView: View {
                     Button {
                         showMentions.toggle()
                     } label: {
-                        Image(systemName:"at").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width:44,height:44).contentShape(Rectangle())
+                        Image(systemName:"at").dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                            .padding(.trailing,draft.edit == nil ? 14 : 0)
+                            .frame(width:44,height:44).contentShape(Rectangle())
                     }.accessibilityLabel("提及成员")
                         .disabled(!canCompose || draft.busy || sending)
                     if size.isAccessibilitySize { Spacer(minLength:0) } else { messageField.disabled(!canCompose) }
@@ -840,10 +842,10 @@ struct ChatView: View {
 
     private var messageField: some View {
         let text = Binding(get:{ draft.text },set:{ if draft.text != $0 { draft.text = $0 } })
-        let prompt = Text("写消息…").foregroundColor(.muted)
+        let prompt = Text("输入消息…").foregroundColor(.muted)
         return Group {
             if #available(iOS 18, macOS 15, *) {
-                TextField("写消息…",text:text,selection:Binding(get:{
+                TextField("输入消息…",text:text,selection:Binding(get:{
                     guard let range = selection, range.upperBound <= draft.text.endIndex,
                           range.lowerBound.samePosition(in:draft.text) != nil, range.upperBound.samePosition(in:draft.text) != nil
                     else { return nil }
@@ -852,7 +854,7 @@ struct ChatView: View {
                     if case .selection(let range) = value?.indices { selection = range } else { selection = nil }
                 }),prompt:prompt,axis:.vertical)
             } else {
-                TextField("写消息…",text:text,prompt:prompt,axis:.vertical)
+                TextField("输入消息…",text:text,prompt:prompt,axis:.vertical)
             }
         }
             .font(.chatBody)
@@ -860,7 +862,7 @@ struct ChatView: View {
             .focused($composerFocused)
             .frame(minHeight:44).contentShape(Rectangle())
             .onTapGesture { composerFocused = true }
-            .accessibilityLabel("写消息")
+            .accessibilityLabel("输入消息")
             .accessibilityIdentifier("chat.composer")
     }
 
