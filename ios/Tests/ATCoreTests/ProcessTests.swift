@@ -148,6 +148,50 @@ struct ProcessTests {
         #expect(message.segments.last?.process?.current["timing_estimated"] == nil)
     }
 
+    @Test func answerSegmentsRetainEditsToolsAndOriginsUntilFinal() throws {
+        var room = ChatRoom(id:"!room:s")
+        func preview(_ i: Int, _ text: String, segment: Bool = true) -> MatrixEvent {
+            event(i,[["type":.string("text"),"text":.string(text)]],extra:[
+                "body":.string(text),"msgtype":.string("m.notice"),"org.agentteams.streaming":.bool(true),
+                "org.agentteams.answer_preview":.bool(true),"org.agentteams.answer_segment":.bool(segment)])
+        }
+        let revision = event(3,[],extra:["m.relates_to":.object(["rel_type":.string("m.replace"),"event_id":.string("$2")]),
+                                        "m.new_content":.object(preview(2,"第一段\n").content)])
+        room.ingest([preview(1,"收到",segment:false),preview(2,"第一"),revision,event(4,[start]),preview(5,"第二段")])
+        let rows = room.conversation(agents:[agent])
+        #expect(rows.map(\.id) == ["$4","$5"])
+        #expect(rows.first?.process?.calls == 1)
+        let answer = try #require(rows.last)
+        #expect(answer.message.body == "第一段\n\n第二段")
+        #expect(answer.message.blocks.first?["text"] == .string(answer.message.body))
+        #expect(answer.eventIDs == ["$2","$3","$5"])
+        #expect(room.messages.last?.body == "第二段")
+        room.ingest([event(6,[],extra:["body":.string("最终修订"),"msgtype":.string("m.text"),"org.agentteams.run_id":.string(run)])])
+        #expect(room.timeline.map(\.id) == ["$4","$6"])
+        #expect(room.timeline.last?.body == "最终修订")
+    }
+
+    @Test func answerSegmentsAreScopedToThreadAndSupplement() {
+        var room = ChatRoom(id:"!room:s")
+        func part(_ index: Int, thread: Bool = false, supplement: Bool = false) -> MatrixEvent {
+            let text = JSONValue.string("段落 \(index)")
+            var meta: [String:JSONValue] = ["version":.string("1"),"run_id":.string(run),
+                "blocks":.array([.object(["type":.string("text"),"text":text])])]
+            if supplement { meta["supplement_event_id"] = .string("$input") }
+            var fields: [String:JSONValue] = ["org.agentteams.run":.object(meta),"body":text,
+                "org.agentteams.streaming":.bool(true),"org.agentteams.answer_preview":.bool(true),
+                "org.agentteams.answer_segment":.bool(true)]
+            if thread { fields["m.relates_to"] = .object(["rel_type":.string("m.thread"),"event_id":.string("$root")]) }
+            return event(index,[],extra:fields)
+        }
+        room.ingest([part(1),part(2,thread:true),part(3,supplement:true),part(4)])
+        #expect(room.timeline.map(\.body) == ["段落 2","段落 3","段落 1\n段落 4"])
+        let final: JSONValue = .object(["run_id":.string(run),"supplement_event_id":.string("$input")])
+        room.ingest([event(5,[],extra:["body":.string("完成"),"org.agentteams.run":final])])
+        #expect(room.timeline.map(\.body) == ["段落 2","完成"])
+        #expect(room.conversation(agents:[agent]).last?.eventIDs == ["$1","$3","$4","$5"])
+    }
+
     @Test func persistedTeamReplyEndsPreviewAndQuietMarkerInEitherOrder() {
         let preview = event(1,[["type":.string("text"),"text":.string("预览")]],extra:[
             "org.agentteams.answer_preview":.bool(true), "org.agentteams.streaming":.bool(true)])

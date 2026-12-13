@@ -131,20 +131,23 @@ public struct ConversationRow: Identifiable, Sendable {
 }
 
 extension ChatRoom {
+    struct RunKey: Hashable {
+        let sender, run: String
+        let thread: String?
+    }
+
     public func conversation(agents: Set<String>, thread: String? = nil) -> [ConversationRow] {
-        let visible = visibleMessages(mergeTools: false).filter { thread == nil || $0.id == thread || $0.threadID == thread }
+        let (messages,sources) = visibleMessages(mergeTools: false)
+        let visible = messages.filter { thread == nil || $0.id == thread || $0.threadID == thread }
         var rows = [ConversationRow]()
-        struct RunKey: Hashable {
-            let sender, run: String
-            let thread: String?
-        }
         var folds = [RunKey:[Int]]()
         var owners = [RunKey:[String:Int]]()
         var notices = [ChatMessage]()
         var approvals = [(Int, Approval)]()
         var questions = [(Int, QuestionRequest)]()
         for message in visible {
-            let ids: Set = [message.id, message.latestID]
+            var ids: Set = [message.id, message.latestID]
+            if let segments = sources[message.id] { ids.formUnion(segments) }
             let plain = ConversationRow(message: message, eventIDs: ids)
             guard agents.contains(message.sender) else {
                 rows.append(plain)

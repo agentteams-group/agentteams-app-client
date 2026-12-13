@@ -308,3 +308,8 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 
 - Dashboard 96881f2 的 ChatRoom.tsx 和 hooks/useOutboundMessages.ts 用 m.reference 指向提问或审批卡。src/lib/hitl-inbox.ts 的 relatedEventIdOf 优先取 m.in_reply_to，接受 m.reference，排除单独的 m.thread。当前本机 Codex Harness 镜像 cac8f6dec9b6 的 bridge.py 通过 com.agentteams.answer 处理决定和提问，执行结果由 Agent 回执确认。
 - ATCore 的 ChatMessage.submittedAnswer 增加 m.reference 读取，限于同账号对原卡的结构化答复，保留已有请求、Agent 和上下文校验。普通消息的 replyID、引用展示、发出格式和公开接口不变。共用该代码的 macOS 读端也可识别此类答复。没有新增依赖。
+
+### F14、F15 · Codex 分段正文
+
+- main-dev 的 Codex Harness 镜像 cac8f6dec9b6 在 tool_progress.py 第 141–155、265–272 行标出 answer_preview 和 answer_segment。client.py 的 final_answer 以换行连接各段。本机 Dashboard 镜像 4c1d87324696 的 src/lib/chat-ir/assemble.ts 第 266–279、314–320、838–844 行按补充事件分组，在 Matrix 编辑归并后连接明确标记的正文段。
+- ATCore 只在展示层合并同发送人、运行、话题和补充目标的流式单文本块。正文和文本块同步更新，保留分段原事件与生效编辑的定位标识。同话题的持久终稿收起该轮各次补充的预览。原始消息、公开签名、收发格式和依赖未变。macOS 若复用 timeline 或 conversation，可直接读取合并后的预览。自行处理分段的客户端应继续以原始 messages 为输入。

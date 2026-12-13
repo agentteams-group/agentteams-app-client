@@ -80,7 +80,7 @@ extension ChatMessage {
     }
 
     fileprivate var finalAnswer: Bool {
-        guard !streaming, threadID == nil, content["org.agentteams.answer_preview"] != .bool(true) else { return false }
+        guard !streaming, content["org.agentteams.answer_preview"] != .bool(true) else { return false }
         if content["org.agentteams.progress_only"] != .bool(true) { return !body.isEmpty }
         guard content["msgtype"] == .string("m.text") else { return false }
         if replyID != nil && content["org.agentteams.reply_txn"]?.string?.hasPrefix("matrix-reply:") == true { return true }
@@ -199,13 +199,35 @@ extension ChatRoom {
         }
     }
 
-    public var timeline: [ChatMessage] { visibleMessages(mergeTools: true) }
+    public var timeline: [ChatMessage] { visibleMessages(mergeTools: true).messages }
 
-    func visibleMessages(mergeTools: Bool) -> [ChatMessage] {
+    func visibleMessages(mergeTools: Bool) -> (messages:[ChatMessage], sources:[String:Set<String>]) {
+        struct AnswerKey: Hashable {
+            let turn: RunKey
+            let supplement: String?
+
+            init(_ message: ChatMessage, _ run: String) {
+                turn = RunKey(sender:message.sender,run:run,thread:message.threadID)
+                let target = message.content["org.agentteams.run"]?.object?["supplement_event_id"]?.string
+                supplement = target?.hasPrefix("$") == true ? target : nil
+            }
+        }
         let all = messages
         var wakes: [String: String] = [:]
         var notices = [String:(phase:Int, id:String)]()
+        // Supplements split live text, but the persisted answer closes the entire turn.
+        var finals = [RunKey:String]()
+        var segments = [AnswerKey:[ChatMessage]]()
         for m in all {
+            if let run = m.runID, !run.isEmpty {
+                if m.finalAnswer {
+                    finals[RunKey(sender:m.sender,run:run,thread:m.threadID)] = m.id
+                } else if m.content["org.agentteams.answer_segment"] == .bool(true),
+                          m.content["org.agentteams.answer_preview"] == .bool(true), m.streaming,
+                          m.attachment == nil, m.blocks.count == 1, m.blocks.first?["type"] == .string("text") {
+                    segments[AnswerKey(m,run),default:[]].append(m)
+                }
+            }
             if m.assistantWake { wakes["codex:message:\(id):\(m.id)"] = m.sender }
             guard let data = m.execution, let run = data["run_id"]?.string else { continue }
             let key = m.sender + "/" + run
@@ -214,8 +236,7 @@ extension ChatRoom {
             notices[key] = (phase,m.id)
         }
         var tools = Set<String>()
-        let finals = Set(all.compactMap { m in m.runID.flatMap { m.finalAnswer ? m.sender + "/" + $0 : nil } })
-        var previews = Set<String>()
+        var previews = Set<AnswerKey>()
         let visible = all.reversed().filter { m in
             if m.assistantWake { return false }
             if let run = m.runID, wakes[run] == m.sender, m.content["org.agentteams.progress_only"] == .bool(true),
@@ -224,20 +245,37 @@ extension ChatRoom {
                 m.content["org.agentteams.approval"] == nil && m.content["org.agentteams.answer_preview"] == nil { return false }
             if m.content["com.agentteams.control"]?.object?["action"] == .string("stop") { return false }
             if let run = m.execution?["run_id"]?.string { return notices[m.sender + "/" + run]?.id == m.id }
-            guard let run = m.runID else { return true }
-            let key = m.sender + "/" + run
+            guard let run = m.runID, !run.isEmpty else { return true }
             if m.blocks.count == 1, let block = m.blocks.first {
-                if block["type"] == .string("error"), block["payload"]?.object?["kind"] == .string("quiet"), finals.contains(key) { return false }
+                if block["type"] == .string("error"), block["payload"]?.object?["kind"] == .string("quiet"),
+                   finals[RunKey(sender:m.sender,run:run,thread:m.threadID)] != nil { return false }
                 if mergeTools, block["type"] == .string("tool_call"), let call = block["tool_call_id"]?.string, !call.isEmpty {
-                    return tools.insert(key + "/" + call).inserted
+                    return tools.insert(m.sender + "/" + run + "/" + call).inserted
                 }
             }
             if m.content["org.agentteams.answer_preview"] == .bool(true) {
-                return !finals.contains(key) && previews.insert(key).inserted
+                let key = AnswerKey(m,run)
+                return finals[key.turn] == nil && previews.insert(key).inserted
             }
             return true
         }
-        return visible.reversed()
+        // Matrix edits are already resolved. Join only explicit native answer segments, never acknowledgements.
+        var sources = [String:Set<String>]()
+        var joined = [String:ChatMessage]()
+        for (key,parts) in segments {
+            guard let last = parts.last else { continue }
+            let target = finals[key.turn] ?? last.id
+            sources[target,default:[]].formUnion(parts.flatMap { [$0.id,$0.latestID] })
+            guard finals[key.turn] == nil, parts.count > 1, var run = last.content["org.agentteams.run"]?.object else { continue }
+            let body = parts.map(\.body).joined(separator:"\n").trimmingCharacters(in:.whitespacesAndNewlines)
+            var content = last.content
+            run["blocks"] = .array([.object(["type":.string("text"),"text":.string(body)])])
+            content["org.agentteams.run"] = .object(run)
+            content["body"] = .string(body)
+            joined[last.id] = ChatMessage(id:last.id,sender:last.sender,timestamp:last.timestamp,body:body,
+                                          latestID:last.latestID,updatedAt:last.updatedAt,content:content)
+        }
+        return (visible.reversed().map { joined[$0.id] ?? $0 },sources)
     }
 }
 
