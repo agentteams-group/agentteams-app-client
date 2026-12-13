@@ -4,6 +4,36 @@ import ATCore
 @testable import ATUI
 
 struct HistoryAnchorTests {
+    @Test func previewRevisionsAndCoalescedAnswersUseDifferentPresentation() throws {
+        let events = try JSONDecoder().decode([MatrixEvent].self,from:Data(#"""
+        [
+          {"type":"m.room.message","event_id":"$q","sender":"@u:s","origin_server_ts":1,"content":{"msgtype":"m.text","body":"提问"}},
+          {"type":"m.room.message","event_id":"$a","sender":"@a:s","origin_server_ts":1000,"content":{"msgtype":"m.notice","org.agentteams.run_id":"r","org.agentteams.streaming":true,"org.agentteams.answer_preview":true,"body":"第一段"}},
+          {"type":"m.room.message","event_id":"$b","sender":"@a:s","origin_server_ts":1800,"content":{"m.relates_to":{"rel_type":"m.replace","event_id":"$a"},"m.new_content":{"msgtype":"m.notice","org.agentteams.run_id":"r","org.agentteams.streaming":true,"org.agentteams.answer_preview":true,"body":"第一段，第二段"}}},
+          {"type":"m.room.message","event_id":"$c","sender":"@a:s","origin_server_ts":3000,"content":{"msgtype":"m.text","org.agentteams.run_id":"r","body":"第一段，第二段"}}
+        ]
+        """#.utf8))
+        var room = ChatRoom(id:"!r:s")
+        let live = TimelineCache(), batched = TimelineCache()
+        func rows(_ cache: TimelineCache) -> [ConversationRow] { cache.rows(in:room,agents:["@a:s"],thread:nil) }
+        room.ingest([events[0]])
+        _ = rows(batched)
+        room.ingest([events[1]])
+        #expect(rows(live).last?.message.body == "第一段")
+        room.ingest([events[2]])
+        #expect(rows(live).last?.id == "$a")
+        #expect(rows(live).last?.message.body == "第一段，第二段")
+        room.ingest([events[3]])
+        #expect(rows(live).map(\.id) == ["$q","$c"])
+        #expect(live.progressiveID == nil)
+        #expect(live.turnDurations["$c"] == "耗时 2 秒")
+        _ = rows(batched)
+        #expect(batched.progressiveID == "$c")
+        let history = TimelineCache()
+        _ = rows(history)
+        #expect(history.progressiveID == nil)
+    }
+
     @Test func automaticAgentLinksDoNotBecomeVisibleQuotes() throws {
         let events = try JSONDecoder().decode([MatrixEvent].self,from:Data(#"""
         [

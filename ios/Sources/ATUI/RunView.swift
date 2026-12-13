@@ -8,6 +8,7 @@ struct RunView: View {
     @Binding var draft: Draft
     let searchSummary: String?
     var actions: AnyView?
+    var progressive = false
     var body: some View {
         if let execution = message.execution {
             let reported = execution["status"]?.string ?? ""
@@ -31,7 +32,8 @@ struct RunView: View {
                     switch block["type"]?.string {
                     case "text":
                         AgentText(store: store, text: block["text"]?.string ?? message.body,
-                                  sender: store.matrix.rooms[roomID]?.members[message.sender] ?? message.sender)
+                                  sender: store.matrix.rooms[roomID]?.members[message.sender] ?? message.sender,
+                                  streaming:message.streaming,progressive:progressive)
                     case "review.report":
                         if let report = ReviewReport(block["payload"]?.object ?? block) {
                             ReviewCard(store:store,roomID:roomID,message:message,report:report,draft:$draft)
@@ -682,6 +684,10 @@ struct AgentText: View {
     let store: AppStore
     let text: String
     let sender: String
+    var streaming = false
+    var progressive = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var shown: String?
 
     var body: some View {
         if let link = TaskLink(text) {
@@ -691,6 +697,19 @@ struct AgentText: View {
             } else {
                 Label("当前任务列表中未找到此任务", systemImage: "doc.text.magnifyingglass")
                     .font(.meta).foregroundStyle(Color.muted)
+            }
+        } else if !reduced && (streaming || progressive) {
+            let chunk = max(1,(text.count + 39) / 40)
+            let initial = streaming ? text : String(text.prefix(chunk))
+            let visible = shown.flatMap { text.hasPrefix($0) ? $0 : nil } ?? (shown == nil ? initial : text)
+            answer(visible).task(id:text) {
+                shown = visible
+                var rest = text.dropFirst(visible.count)
+                while !rest.isEmpty {
+                    do { try await Task.sleep(for:.milliseconds(24)) } catch { return }
+                    shown?.append(contentsOf:rest.prefix(chunk))
+                    rest = rest.dropFirst(chunk)
+                }
             }
         } else { answer(text) }
     }

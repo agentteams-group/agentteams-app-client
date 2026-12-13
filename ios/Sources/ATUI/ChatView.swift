@@ -420,6 +420,7 @@ struct ChatView: View {
                         .onDisappear { if #unavailable(iOS 18, macOS 15) { following = false } }
                 }.padding(.horizontal, 12).padding(.vertical, 7)
                 .onGeometryChange(for:Int.self) { Int($0.size.height.rounded()) } action: { _ in
+                    if #available(iOS 18, macOS 15, *) { return }
                     guard following, ready, !loadingHistory, !locating, thread == nil, scrollTarget == nil,
                           store.path.last == .room(destination) else { return }
                     proxy.scrollTo("bottom",anchor:.bottom)
@@ -427,8 +428,12 @@ struct ChatView: View {
             }
             .onGeometryChange(for:CGFloat.self) { $0.frame(in:.global).minY + $0.safeAreaInsets.top } action: { frames.top = $0 }
             .scrollDismissesKeyboard(.interactively)
-            .defaultScrollAnchor(destination.event == nil && thread == nil && readPosition == .latest ? .bottom : .top)
-            .modifier(ChatScroll(following: $following) { newMessages = false; acknowledge() })
+            .modifier(ChatScroll(following:$following, jump:scrollTarget == "bottom",
+                                 track:ready && !loadingHistory && !locating && thread == nil && !timelineCovered &&
+                                    scrollTarget == nil && store.path.last == .room(destination)) {
+                newMessages = false
+                acknowledge()
+            })
             #if os(iOS)
             .onReceive(NotificationCenter.default.publisher(for:UIResponder.keyboardWillShowNotification)) { _ in
                 visibleReply = nil
@@ -450,7 +455,7 @@ struct ChatView: View {
                     $0.message.sender == store.session?.userID && $0.eventIDs.contains(latest)
                 }) { return }
                 if following && thread == nil && !locating && !loadingHistory {
-                    proxy.scrollTo("bottom", anchor: .bottom)
+                    if #unavailable(iOS 18, macOS 15) { proxy.scrollTo("bottom", anchor: .bottom) }
                     acknowledge()
                 } else { newMessages = true }
             }
@@ -488,6 +493,7 @@ struct ChatView: View {
                 let alignTop = size.isAccessibilitySize && (search || destination.event == target)
                 let alignment: UnitPoint = following ? .bottom : (alignTop ? .top : .center)
                 withAnimation(reduced || following || locating ? nil : .easeOut(duration:0.2),completionCriteria:.removed) {
+                    if #available(iOS 18, macOS 15, *), target == "bottom" { return }
                     proxy.scrollTo(anchor,anchor:alignment)
                 } completion: {
                     // Once the tool appears it owns the final position, even for a very tall process.
@@ -533,6 +539,7 @@ struct ChatView: View {
         return MessageBubble(store: store, message: message, process: process, roomID: destination.id,
                       searchSummary:searchSummary,elapsed:elapsed,
                       assistant:destination.target == message.sender,
+                      progressive:following && ready && !loadingHistory && timelineCache.progressiveID == message.id,
                       actions:control.map { AnyView(executionActions($0)) },
                       receipt:mine ? results.supplementSummary ?? readers.summary : nil,
                       dismissKeyboard:{ composerFocused = false },
@@ -931,7 +938,11 @@ struct ChatView: View {
                                        transactionID: outgoing.transaction, extra: extra)
         }
         guard sessionID == store.session?.id, store.drafts[originalKey]?.transaction == outgoing.transaction else { return }
-        if success { store.drafts[originalKey] = outgoing.restoredDraft; showMentions = false; scrollTarget = "bottom" }
+        if success {
+            store.drafts[originalKey] = outgoing.restoredDraft
+            showMentions = false
+            if !following || thread != nil { scrollTarget = "bottom" }
+        }
         else {
             store.drafts[originalKey]?.failed = true
             store.drafts[originalKey]?.failedRoute = target
@@ -1029,12 +1040,14 @@ extension ChatRoom {
 
 // A composer edit can redraw ChatView without changing any timeline inputs.
 final class TimelineCache {
-    private var snapshot: (revision:UUID, agents:Set<String>, thread:String?, rows:[ConversationRow])?
+    private var snapshot: (room:String, revision:UUID, agents:Set<String>, thread:String?, rows:[ConversationRow])?
     private(set) var turnDurations: [String:String] = [:]
+    private(set) var progressiveID: String?
 
     func rows(in room: ChatRoom?, agents: Set<String>, thread: String?) -> [ConversationRow] {
         guard let room, let revision = room.messageRevision else {
             snapshot = nil
+            progressiveID = nil
             turnDurations = [:]
             return room?.conversation(agents:agents,thread:thread) ?? []
         }
@@ -1043,7 +1056,16 @@ final class TimelineCache {
         }
         let rows = room.conversation(agents:agents,thread:thread)
         turnDurations = Self.durations(in:rows,messages:room.messages)
-        snapshot = (revision,agents,thread,rows)
+        // A single sync can include both preview and final. Never replay an observed stream or history.
+        if let prior = snapshot, prior.room == room.id, prior.thread == thread, prior.agents == agents,
+           let previous = prior.rows.last?.message, let answer = rows.last?.message,
+           answer.id != previous.id, answer.timestamp >= previous.timestamp, agents.contains(answer.sender),
+           let run = answer.runID, answer.execution == nil, !answer.streaming, !answer.stopped,
+           answer.content["msgtype"] == .string("m.text"), !answer.body.isEmpty,
+           !prior.rows.contains(where:{ $0.message.sender == answer.sender && $0.message.runID == run && $0.message.streaming }) {
+            progressiveID = answer.id
+        } else if progressiveID != rows.last?.id { progressiveID = nil }
+        snapshot = (room.id,revision,agents,thread,rows)
         return rows
     }
 
@@ -1156,8 +1178,31 @@ private struct HistoryOffset: UIViewRepresentable {
 }
 #endif
 
+// Use the measured scroll edge instead of repeatedly targeting a lazy row with an estimated offset.
+@available(iOS 18, macOS 15, *)
+private struct BottomEdge: ViewModifier {
+    let jump, track: Bool
+    @State private var position = ScrollPosition()
+
+    func body(content: Content) -> some View {
+        content.defaultScrollAnchor(.top,for:.alignment)
+            .scrollPosition($position)
+            .onChange(of:jump) { _, requested in
+                if requested { position.scrollTo(edge:.bottom) }
+            }
+            .onScrollGeometryChange(for:CGFloat.self) { geometry in
+                let end = geometry.contentSize.height + geometry.contentInsets.bottom
+                guard end + geometry.contentInsets.top > geometry.containerSize.height else { return 0 }
+                return (end - geometry.visibleRect.maxY).rounded()
+            } action: { _, distance in
+                if track && abs(distance) > 1 { position.scrollTo(edge:.bottom) }
+            }
+    }
+}
+
 private struct ChatScroll: ViewModifier {
     @Binding var following: Bool
+    let jump, track: Bool
     let reachedBottom: () -> Void
     @State private var interacting = false
     @State private var readingProcess = false
@@ -1170,7 +1215,8 @@ private struct ChatScroll: ViewModifier {
             following = false
         }))
         if #available(iOS 18, macOS 15, *) {
-            timeline.onScrollPhaseChange { _, phase, context in
+            timeline.modifier(BottomEdge(jump:jump,track:track && following && !interacting && !readingProcess))
+            .onScrollPhaseChange { _, phase, context in
                 interacting = phase == .interacting || phase == .decelerating
                 if interacting {
                     readingProcess = false
@@ -1290,6 +1336,7 @@ private struct MessageBubble: View {
     let searchSummary: String?
     let elapsed: String?
     let assistant: Bool
+    let progressive: Bool
     let actions: AnyView?
     let receipt: String?
     let dismissKeyboard: () -> Void
@@ -1336,11 +1383,11 @@ private struct MessageBubble: View {
                 if let process {
                     ProcessView(process:process,store:store,roomID:roomID,message:message,searchSummary:searchSummary,actions:actions)
                 } else if agent && (message.execution != nil || !message.blocks.isEmpty) {
-                    RunView(store: store, roomID: roomID, message: message, draft:$draft,searchSummary:searchSummary,actions:actions)
+                    RunView(store: store, roomID: roomID, message: message, draft:$draft,searchSummary:searchSummary,actions:actions,progressive:progressive)
                 } else if agent, let id = message.assignment, let task = store.tasks.first(where: { $0.taskID == id && $0.roomID == roomID }) {
                     TaskCard(store: store, task: task, sender: name)
                 } else if agent && !displayText.isEmpty {
-                    AgentText(store: store, text: displayText, sender: name)
+                    AgentText(store: store, text: displayText, sender: name,streaming:message.streaming,progressive:progressive)
                 } else if !displayText.isEmpty {
                     MessageText(text: displayText, mine: mine)
                 }

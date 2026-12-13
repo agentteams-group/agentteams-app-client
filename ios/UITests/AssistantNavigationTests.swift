@@ -534,8 +534,9 @@ final class AssistantNavigationTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         try openAssistant(app,name:"AgentTeams 助手",throughReminder:false)
-        let summary = app.buttons.matching(NSPredicate(format:"identifier == 'chat.process' AND label CONTAINS '2 步' AND label CONTAINS '1 次工具调用'")).firstMatch
-        XCTAssertTrue(summary.wait(for:\.isHittable,toEqual:true,timeout:10))
+        let matches = app.buttons.matching(NSPredicate(format:"identifier == 'chat.process' AND label CONTAINS '2 步' AND label CONTAINS '1 次工具调用'"))
+        XCTAssertTrue(matches.firstMatch.waitForExistence(timeout:10))
+        let summary = try XCTUnwrap(matches.allElementsBoundByIndex.last { $0.isHittable && $0.frame.minY >= app.navigationBars.firstMatch.frame.maxY })
         XCTAssertEqual(summary.value as? String,"已折叠")
         XCTAssertGreaterThanOrEqual(summary.frame.height,43.99)
         let clock = app.staticTexts.matching(NSPredicate(format:"identifier BEGINSWITH 'chat.time.' AND label CONTAINS '耗时'")).firstMatch
