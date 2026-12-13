@@ -4,6 +4,23 @@ import Testing
 @testable import ATUI
 
 struct RoomContextTests {
+    @Test func supplementStatusDoesNotClaimEveryTargetAccepted() {
+        let yes = SupplementReceipt(id:"@a:x",status:.accepted,receiptID:"$ok")
+        let no = SupplementReceipt(id:"@b:x",status:.rejected("run_ended"),receiptID:"$no")
+        let unknown = SupplementReceipt(id:"@c:x",status:.unconfirmed,receiptID:nil)
+        #expect([SupplementReceipt]().supplementSummary == nil)
+        #expect([yes].supplementSummary == "已补充到当前轮")
+        #expect([no].supplementSummary == "补充被拒绝")
+        #expect([unknown].supplementSummary == "补充待确认")
+        #expect([yes,unknown].supplementSummary == "已接受 1/2")
+        #expect([yes,no,unknown].supplementSummary == "已接受 1/3 · 已拒绝 1")
+        #expect(no.detail == "补充被拒绝 · 本轮已结束")
+        #expect(unknown.detail == "暂无补充回执")
+        #expect(SupplementReceipt(id:no.id,status:.rejected("run_ending"),receiptID:no.receiptID).detail == "补充被拒绝 · 本轮正在结束")
+        #expect(SupplementReceipt(id:no.id,status:.rejected("native_control_rejected"),receiptID:no.receiptID).detail == "运行时拒绝了补充")
+        #expect(SupplementReceipt(id:no.id,status:.rejected("unknown"),receiptID:no.receiptID).detail == "补充被拒绝")
+    }
+
     @Test func receiptCounts() {
         let read = MessageReader(id:"@a:x",name:"甲",read:true,receiptID:nil)
         let unread = MessageReader(id:"@b:x",name:"乙",read:false,receiptID:nil)

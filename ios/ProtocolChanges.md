@@ -252,3 +252,9 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 - Dashboard 89eda67 的 src/lib/direct-execution.ts、group-execution.ts 与 docs/chat-message-queue.md。私聊从 m.room.message 的 com.agentteams.control 读 action、agent_id 和 run_id。群聊从 com.agentteams.group_control 的 version 1 与唯一 targets 项读取。保持排队只存内存，停止请求和停止回执均不触发自动出队。
 - AgentTeams 74de68f38 的 shared/lib/runtime_control.py 第 12–43 行和 shared/lib/group_matrix.py 第 98–118、189–196 行。群控回执 com.agentteams.group_control_ack 通过 request_event_id、run_id、发送人绑定请求。仅匹配原目标的 rejected 才解除该条请求造成的等待，不将拒绝记为已读。Codex Harness d8e658f 的 src/agentteams_codex/bridge.py 第 675–681、986–1002 行与 managed_matrix.py 第 338–343、400 行，停止请求与执行结束分开。界面仅由执行通知确认已停止。
 - ATCore 保留公开 groupControl 接口及原请求格式，包内 sendGroupControl 返回 Matrix 的 event_id，用于 HTTP 先于同步时关联拒绝。ChatRoom 从当前已加载的本人事件恢复等待，排除其他房间、其他发送人、非当前执行、编辑和撤回。同步缺页且尚未加载到原请求时不推断停止。没有新增持久化记录，未引入 UIKit。
+
+### F11、F23 群聊补充的逐目标回执
+
+- Dashboard 89eda67 的 src/lib/group-execution.ts、src/lib/message-read-status.ts 第 37–42、79–96 行和 src/app/api/matrix/rooms/[roomId]/send/route.ts 第 38–48 行。补充是 com.agentteams.group_control v1 的 steer。接受需要 Agent 发送的 com.agentteams.group_control_ack 指向请求事件和目标运行。accepted 可以作为该 Agent 的已读依据。普通 session_receipt、m.read 和其他目标的回执不能证明已接受。
+- AgentTeams 74de68f38 的 shared/lib/runtime_control.py 第 12–43 行检查目标唯一、正文和运行 ID 非空。shared/lib/group_matrix.py 第 109–116、192–196 行有 accepted、rejected 和 run_ended。逐项核对本机 main-dev-worker-dev-team-tester 使用的 agentteams-harness-codex local-20261213011012。/opt/agentteams/codex/src/agentteams_codex/bridge.py 第 687–699、1401–1417、1706–1715 行，确认会话已记入后才接受，还可能收到 run_ending、native_control_rejected。/opt/agentteams/scripts/lib/group_matrix.py 第 23–26、133–143、159–203 行表明部分请求可能由服务端恢复排队，不一定立即回执。仅据实际回执显示，未知原因不推断，未回执不自动重投。停止使用同一事件类型，但 action 不同。
+- ATCore 包内增加 SupplementReceipt，结果按原 targets 顺序返回。接受和拒绝均关联房间、请求事件、完整 Matrix 账号及运行。拒绝索引改按请求事件分组，保持停止控制原判断，显式丢弃撤回回执。未改发送载荷、公开模型、同步过滤器或请求路径，不含 UIKit。直接控制不推测群控结果。

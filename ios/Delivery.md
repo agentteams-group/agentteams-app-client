@@ -26,7 +26,7 @@
 |F20|任务派发卡|任务关联|模拟器已从助手回复打开真实五节点任务，未命中旧链接保留原文|
 |F21|任务与子任务进度|步骤进度|已核对 5/5 和拓扑，实测单节点由待开始到运行、取消。待验收到阻塞、卡片与看板和详情一致已实测。返工待验|
 |F22|运行时能力|运行能力|本机 3 个助手房间的直接和群聊控制能力已核对，跨 Harness 待验|
-|F23|当前轮补充|补充|回放实测双人 Leader 默认补充。目标变化、媒体能力及多 Agent 定向补充请求契约通过，Android 发出的真实文件补充已在 iOS 定位、验回执和预览，iOS 主动发附件补充及多目标实发待验|
+|F23|当前轮补充|补充|回放实测双人 Leader 默认补充。目标变化、媒体能力及多 Agent 定向补充请求契约通过，4 条真实单目标群控补充的接受回执已核对，含 Android 发出的文件。多目标和拒绝有契约测试与独立界面预览，iOS 主动发送、真实拒绝及多目标实发待验|
 |F24|排队|独立队列|35 组真实历史完成回执去重通过。回放实测顺序、提前发送失败、重试和移除。附件失败重试保留排队目标及群控确认仅移除对应失败项单测通过，团队引用失权拦截已测，真实自动发送待验|
 |F25|停止|停止确认|两组真实群控停止请求和回执与原文核对通过。跨页定位已实测。隔离应用重启回放已验，重复、拒绝、撤回和乱序有契约测试。iOS 发起真实停止待验|
 |F26|Ask User|已有选项与提交，缺终态保留|已接说明、推荐项、答复确认与超时。单选、多选、文字、指定答复人、原位更新后旧答复拦截已测，真实问答待验|
@@ -508,3 +508,13 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - 使用本机真实历史的四条事件做独立离线 UI 回放。应用外壳、显示名、头像和手动载入按钮只用于预览。第一次截图中输入栏正等待，执行摘要仍为执行中。调整后 stopPlay4 浅色 18.991 秒，stopPlayAX3 深色最大辅助字号 11.559 秒。执行中可见补充、排队和停止，重新启动并载入包含请求的历史后这三个入口消失，摘要和输入栏均显示停止中。载入终态后原文保留。对照 lime-mobile.png 的输入区与 streaming-reply.png，辅助字号下将操作移至执行对象下方。见 build/current/stop-replay-final- 和 stop-replay-ax-final- 系列。已卸载回放应用、清理其工程和临时事件文件，恢复浅色。没有使用真实在线执行验证跨设备并发。
 - 正式工程 testStoppedReplyHistory 在 iPhone 17 Pro 模拟器 26.3.1 使用 AT_IOS_LIVE_UI=1、AT_IOS_SEARCH_ROOM=dev-team助手、AT_IOS_STOP_REPLY=60。搜索匹配包含「秒」的回复，绑定结果事件 ID 检查原气泡已停止、无旧停止按钮、回到最新。stopRecall1 用时 18.359 秒，最终 stopRecall2 用时 19.017 秒。见 build/current/stop-real-final-stopSearch.png、stop-real-final-stopReceipt.png、stop-real-final-stopLatest.png。Xcode 报告 DTServiceHubClient 连接失败时只恢复本次模拟器被暂停的测试和应用进程。
 - Xcode 26.3、Swift 6.2.4、Simulator SDK 26.2。scripts/check.sh 通过，218 项常规测试通过，17 项按条件跳过。上述两项本机协议测试与界面测试另行执行。模拟器 ZIP 解压验签通过，arm64、x86_64 双架构，已核对安装、解压与原始构建动态库一致。不含独立回放入口。重新启动后恢复头像，见 build/current/avatars-stop-final.png。AgentTeamsMobile-simulator.zip 的 SHA-256 为 b2547f2636fbf0f991b24e418fd81f2790900e3b1ac57d8278230ea5340b1841。
+
+### F11、F23、F49、F50 补充结果和已读状态
+
+- 2026-12-13。本人补充仍在原气泡右侧，单目标区分已补充、待确认和被拒绝。多个目标显示已接受数量及拒绝数。长按打开阅读状态，每个目标显示头像、名称、完整 Matrix ID、补充结果与已有的阅读证据。无接受回执时不据一般已读、普通回复或运行结束推断接受。回执晚到不重发内容，不覆盖后续草稿。
+- 新增检查先复现空白正文、重复目标仍会被算作已读的问题。按 Dashboard 和 Harness 的请求条件校验后通过。覆盖回执先到、重复、撤回、错误房间、同名不同域、错误运行、版本、一般阅读事件和非群控消息。既有停止回执和重试用例共同回归。
+- 本机 127.0.0.1:18080，AT_IOS_SUPPLEMENT_HISTORY=1 在团队群聊与助手单聊读取初始同步和至多六页历史。localSupplementReceipts 独立比对原始回执，4 条本人请求均为单目标接受。AT_IOS_STEER_FILE=android-check.txt 和 AT_IOS_TEAM=dev-team 单独登录，翻 4 页找到 15 字节原附件，确认接受回执 ID 与文件回复发送者一致。两项共 0.399 秒。build/current/steer-cross-final.txt 与此前三端比对的 cross-ios-final.txt 逐字节一致。没有向任何会话发送指令。
+- 对照 lime-mobile.png、streaming-reply.png 的头像方向、消息时间和紧凑操作。旧界面 steerBefore 只有已读，无法找到已接受补充。改后 steerAckUX1 浅色 26.466 秒通过。深色最大辅助字号 steerAckLarge1 找到回执后未滚动到配文下方的附件。测试补充等待面板消失和滚动动作，steerAckLarge2 耗时 33.042 秒，已打开原件，截图见 build/current/steer-dark-final-readers.png、steer-dark-final-fileRow.png、steer-dark-final-attachment.png。
+- 独立应用 steerMix2 的三目标示例预览用时 15.692 秒，两个同名不同域的 review 分别接受和拒绝，tester 无回执。已检查摘要 1/3、各账号和本轮已结束原因。见 build/current/steer-example-final-summary.png、steer-example-final-detail.png。已卸载临时应用并清理工程，恢复浅色。多目标与拒绝尚无真实样本。
+- iPhone 17 Pro 模拟器 26.3.1 上正式工程最终复测 steerAckUX2 浅色 27.444 秒。搜索、定位、长按、展示头像与完整账号、补充和已读依据、返回、预览复测通过。见 build/current/steer-real-final-history.png、steer-real-final-located.png、steer-real-final-readers.png、steer-real-final-attachment.png。DTServiceHubClient 连接异常时只恢复本次模拟器暂停的测试与应用进程。
+- Xcode 26.3、Swift 6.2.4、Simulator SDK 26.2。scripts/check.sh 通过，221 项常规测试通过，18 项按条件跳过。两项本机历史协议测试和上述模拟器 UI 测试另行执行。ZIP 解压验签通过，arm64 和 x86_64 双架构，动态库与原始构建和安装目录逐字节相同，未含独立预览标识。重启后恢复账号与头像，见 build/current/avatars-steer-final.png。AgentTeamsMobile-simulator.zip 的 SHA-256 为 0b46854f26163de482b63c72834dd3918c7160436a4067cf12e6b0a2f440bbcf。

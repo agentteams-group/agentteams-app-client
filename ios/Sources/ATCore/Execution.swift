@@ -161,11 +161,12 @@ extension ChatRoom {
         }
         guard !requests.isEmpty else { return .none }
         guard execution.group else { return .waiting }
-        for (id,rejection) in messageReceipts.rejections where !removed.contains(id) &&
-            rejection.agent == execution.agent && rejection.run == execution.run {
-            requests.remove(rejection.request)
+        let rejected = requests.allSatisfy { request in
+            messageReceipts.rejections[request]?.contains { key, proof in
+                !removed.contains(key) && proof.agent == execution.agent && proof.run == execution.run
+            } == true
         }
-        return requests.isEmpty ? .rejected : .waiting
+        return rejected ? .rejected : .waiting
     }
 
     package func canQueue(_ execution: Execution, user: String, assistant: String?) -> Bool {

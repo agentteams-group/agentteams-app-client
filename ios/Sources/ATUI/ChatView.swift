@@ -159,16 +159,7 @@ struct ChatView: View {
         .sheet(isPresented: $context) { roomContext }
         .sheet(item:$reading) { selected in
             NavigationStack {
-                let agents = Set(store.allAssistants.compactMap(\.matrixUserID))
-                let current = room?.messages.first { $0.id == selected.id }
-                let readers = current.flatMap { room?.readers(of:$0,agents:agents,humans:store.humanIDs) } ?? []
-                List(readers) { reader in
-                    HStack {
-                        Avatar(store:store,roomID:destination.id,userID:reader.id,side:26)
-                        LabeledContent(reader.name,value:reader.read ? "已读" : "未读")
-                    }
-                }
-                .overlay { if readers.isEmpty { Text("暂无阅读状态").foregroundStyle(Color.muted) } }
+                receiptList(selected)
                 .detailBar("阅读状态").toolbar { Button("返回会话") { reading = nil } }
             }.presentationDetents([.medium,.large])
         }
@@ -206,6 +197,39 @@ struct ChatView: View {
                 }
             }
         }
+    }
+
+    private func receiptList(_ selected: ChatMessage) -> some View {
+        let agents = Set(store.allAssistants.compactMap(\.matrixUserID))
+        let current = room?.messages.first { $0.id == selected.id }
+        let readers = current.flatMap { room?.readers(of:$0,agents:agents,humans:store.humanIDs) } ?? []
+        let results = current.flatMap { room?.supplementReceipts(for:$0) } ?? []
+        let others = readers.filter { reader in !results.contains { $0.id == reader.id } }
+        return List {
+            ForEach(results) { result in
+                let reader = readers.first { $0.id == result.id }
+                let name = reader?.name ?? room?.members[result.id] ?? result.id
+                let read = reader.map { $0.read ? " · 已读" : " · 未读" } ?? ""
+                HStack {
+                    Avatar(store:store,roomID:destination.id,userID:result.id,side:26)
+                    VStack(alignment:.leading,spacing:3) {
+                        Text(name).font(.copy)
+                        if name != result.id {
+                            Text(result.id).font(.meta).foregroundStyle(Color.muted)
+                        }
+                        Text(result.detail + read).font(.meta)
+                            .foregroundStyle(result.status == .accepted ? Color.running : Color.waiting)
+                    }
+                }
+            }
+            ForEach(others) { reader in
+                HStack {
+                    Avatar(store:store,roomID:destination.id,userID:reader.id,side:26)
+                    LabeledContent(reader.name,value:reader.read ? "已读" : "未读")
+                }
+            }
+        }
+        .overlay { if readers.isEmpty && results.isEmpty { Text("暂无阅读状态").foregroundStyle(Color.muted) } }
     }
 
     private var roomContext: some View {
@@ -415,8 +439,9 @@ struct ChatView: View {
     private func bubble(_ message: ChatMessage, process: RunProcess?, agents: Set<String>, humans: Set<String>) -> some View {
         let mine = message.sender == store.session?.userID
         let readers = mine ? room?.readers(of:message,agents:agents,humans:humans) ?? [] : []
+        let results = mine ? room?.supplementReceipts(for:message) ?? [] : []
         return MessageBubble(store: store, message: message, process: process, roomID: destination.id,
-                      receipt:mine ? readers.summary : nil,
+                      receipt:mine ? results.supplementSummary ?? readers.summary : nil,
                       draft: Binding(get: { draft }, set: { draft = $0 })) { id in
             Task { await locate(id) }
         }
@@ -445,7 +470,7 @@ struct ChatView: View {
                 }
                 Button("撤回", role: .destructive) { retract = message }
             }
-            if !readers.isEmpty { Button("阅读状态") { reading = message } }
+            if !readers.isEmpty || !results.isEmpty { Button("阅读状态") { reading = message } }
         }
     }
 
@@ -914,6 +939,35 @@ private struct ChatScroll: ViewModifier {
     private func isNearBottom(_ geometry: ScrollGeometry) -> Bool {
         HistoryFrames.isNearBottom(contentHeight:geometry.contentSize.height, visibleEnd:geometry.visibleRect.maxY,
                                    bottomInset:geometry.contentInsets.bottom)
+    }
+}
+
+extension SupplementReceipt {
+    var detail: String {
+        switch status {
+        case .accepted: return "已接受补充"
+        case .unconfirmed: return "暂无补充回执"
+        case .rejected("run_ended"): return "补充被拒绝 · 本轮已结束"
+        case .rejected("run_ending"): return "补充被拒绝 · 本轮正在结束"
+        case .rejected("native_control_rejected"): return "运行时拒绝了补充"
+        case .rejected: return "补充被拒绝"
+        }
+    }
+}
+
+extension Array where Element == SupplementReceipt {
+    var supplementSummary: String? {
+        guard let first else { return nil }
+        if count == 1 {
+            switch first.status {
+            case .accepted: return "已补充到当前轮"
+            case .unconfirmed: return "补充待确认"
+            case .rejected: return "补充被拒绝"
+            }
+        }
+        let accepted = filter { $0.status == .accepted }.count
+        let rejected = count - accepted - filter { $0.status == .unconfirmed }.count
+        return "已接受 \(accepted)/\(count)" + (rejected == 0 ? "" : " · 已拒绝 \(rejected)")
     }
 }
 

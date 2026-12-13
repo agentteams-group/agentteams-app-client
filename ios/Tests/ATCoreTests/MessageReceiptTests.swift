@@ -19,10 +19,65 @@ struct MessageReceiptTests {
     }
 
     private var control: MatrixEvent {
-        event("$q","com.agentteams.group_control",["version":.number(1),"action":.string("steer"),
+        event("$q","com.agentteams.group_control",["version":.number(1),"action":.string("steer"),"body":.string("继续"),
               "com.agentteams.read_audience":audience("@bot:x","@me:x","@bot:x"),
               "targets":.array([.object(["agent_id":.string("@bot:x"),"run_id":.string("r")]),
                                 .object(["agent_id":.string("@other:x"),"run_id":.string("s")])])])
+    }
+
+    @Test func groupSupplementResultsKeepEachTargetAndItsOwnReceipt() throws {
+        var room = ChatRoom(id:"!a:x")
+        let rejection = event("$reject","com.agentteams.group_control_ack",[
+            "version":.number(1),"request_event_id":.string("$q"),"status":.string("rejected"),
+            "run_id":.string("s"),"reason":.string("run_ended")],from:"@other:x")
+        room.ingest([rejection,control,rejection])
+        let message = try #require(room.messages.first)
+        let pending = room.supplementReceipts(for:message)
+        #expect(pending.map(\.id) == ["@bot:x","@other:x"])
+        #expect(pending.map(\.status) == [.unconfirmed,.rejected("run_ended")])
+        #expect(room.readers(of:message).isEmpty)
+        room.ingest([ack(),ack()])
+        let results = room.supplementReceipts(for:message)
+        #expect(results.map(\.status) == [.accepted,.rejected("run_ended")])
+        #expect(results.map(\.receiptID) == ["$ack","$reject"])
+        #expect(room.readers(of:message).map(\.id) == ["@bot:x"])
+        room.ingest([event("$undo","m.room.redaction",["redacts":.string("$reject")]),rejection])
+        #expect(room.supplementReceipts(for:message).map(\.status) == [.accepted,.unconfirmed])
+        room.ingest([event("$remove","m.room.redaction",["redacts":.string("$q")])])
+        #expect(room.supplementReceipts(for:message).isEmpty)
+    }
+
+    @Test func ordinaryReadsAndUnrelatedReceiptsDoNotConfirmSupplements() throws {
+        let type = "com.agentteams.session_receipt"
+        let read = event("$read",type,["version":.number(1),"status":.string("read"),
+                         "m.relates_to":.object(["rel_type":.string(type),"event_id":.string("$q")])],from:"@bot:x")
+        var foreign = ack()
+        foreign.room_id = "!b:x"
+        for invalid in [foreign,ack("@bot:y"),ack(run:"s"),ack(status:"stopped"),ack(version:2),
+                        ack("@bot:y",status:"rejected"),ack(run:"s",status:"rejected")] {
+            var room = ChatRoom(id:"!a:x")
+            room.ingest([control,read,invalid])
+            let message = try #require(room.messages.first)
+            #expect(room.readers(of:message).first?.read == true)
+            #expect(room.supplementReceipts(for:message).map(\.status) == [.unconfirmed,.unconfirmed])
+        }
+        var room = ChatRoom(id:"!a:x")
+        room.ingest([event("$q","m.room.message",control.content),ack()])
+        let ordinary = try #require(room.messages.first)
+        #expect(room.supplementReceipts(for:ordinary).isEmpty)
+        var duplicate = control.content
+        let target = JSONValue.object(["agent_id":.string("@bot:x"),"run_id":.string("r")])
+        duplicate["targets"] = .array([target,target])
+        room.ingest([event("$q",control.type,duplicate)])
+        let malformed = try #require(room.messages.first)
+        #expect(room.supplementReceipts(for:malformed).isEmpty)
+        #expect(room.readers(of:malformed).isEmpty)
+        var empty = control.content
+        empty["body"] = .string("   ")
+        room.ingest([event("$q",control.type,empty)])
+        let blank = try #require(room.messages.first)
+        #expect(room.supplementReceipts(for:blank).isEmpty)
+        #expect(room.readers(of:blank).isEmpty)
     }
 
     @Test func acceptanceBeforeRequestAndRedaction() throws {

@@ -1,7 +1,7 @@
 import Foundation
 import CryptoKit
 import Testing
-import ATCore
+@testable import ATCore
 
 // Opt-in only. This sends one message to the local Manager in a verified two-person room.
 @Test(.enabled(if: ProcessInfo.processInfo.environment["AT_IOS_LOCAL_DM"] == "1"))
@@ -538,6 +538,73 @@ func localTaskEventHistory() async throws {
     try await api.logout(session)
 }
 
+// Compare each group supplement with raw Matrix acknowledgements, without sending or marking read.
+@Test(.enabled(if:ProcessInfo.processInfo.environment["AT_IOS_SUPPLEMENT_HISTORY"] == "1"))
+func localSupplementReceipts() async throws {
+    let env = ProcessInfo.processInfo.environment
+    let address = try ServerAddress("http://127.0.0.1:18080")
+    let api = APIClient()
+    let session = try await api.login(matrix:address,controller:address,username:#require(env["AT_IOS_USER"]),
+                                      password:#require(env["AT_IOS_PASSWORD"]))
+    do {
+        let teams = try await api.teams(session).teams ?? []
+        let rooms = Set(teams.compactMap(\.teamRoomID) + teams.compactMap(\.leaderDMRoomID))
+        let snapshot = try await api.sync(session,since:nil)
+        var messages = 0, multiple = 0, accepted = 0, rejected = 0, unknown = 0
+        for (id,joined) in snapshot.rooms?.join ?? [:] where rooms.contains(id) {
+            var events = joined.timeline?.events ?? []
+            var cursor = joined.timeline?.prev_batch
+            for _ in 0..<6 {
+                guard let from = cursor else { break }
+                let page = try await api.messages(session,room:id,from:from)
+                guard let chunk = page.chunk, !chunk.isEmpty else { break }
+                events += chunk
+                cursor = page.end == from ? nil : page.end
+            }
+            var room = ChatRoom(id:id)
+            room.ingest(events)
+            let removed = Set(events.filter { $0.type == "m.room.redaction" }.compactMap { $0.redacts ?? $0.content["redacts"]?.string })
+            let replies = events.filter { $0.type == "com.agentteams.group_control_ack" &&
+                $0.unsigned?.redacted_because == nil && !removed.contains($0.event_id ?? "") &&
+                $0.content["version"] == .number(1) }
+            for message in room.messages where message.sender == session.userID && message.id == message.latestID {
+                guard let raw = room.events[message.id], raw.type == "com.agentteams.group_control",
+                      raw.content["action"] == .string("steer"), case .array(let targets) = raw.content["targets"] else { continue }
+                let results = room.supplementReceipts(for:message)
+                try #require(results.count == targets.count)
+                messages += 1
+                if targets.count > 1 { multiple += 1 }
+                for (target,result) in zip(targets,results) {
+                    #expect(target.object?["agent_id"] == .string(result.id))
+                    let run = try #require(target.object?["run_id"]?.string)
+                    let matches = replies.filter { ack in
+                        ack.sender == result.id && ack.content["request_event_id"]?.string == message.id &&
+                            ack.content["run_id"]?.string == run
+                    }
+                    let statuses = Set(matches.compactMap { $0.content["status"]?.string })
+                    switch result.status {
+                    case .unconfirmed:
+                        #expect(statuses.isDisjoint(with:["accepted","rejected"]) && result.receiptID == nil)
+                        unknown += 1
+                    case .accepted:
+                        #expect(statuses == ["accepted"] && matches.contains { $0.event_id == result.receiptID })
+                        accepted += 1
+                    case .rejected(let reason):
+                        #expect(statuses == ["rejected"] && matches.contains { $0.event_id == result.receiptID && $0.content["reason"]?.string == reason })
+                        rejected += 1
+                    }
+                }
+            }
+        }
+        print("Supplement requests \(messages), multiple \(multiple), accepted \(accepted), rejected \(rejected), unconfirmed \(unknown)")
+        try #require(messages > 0 && accepted > 0)
+    } catch {
+        try? await api.logout(session)
+        throw error
+    }
+    try await api.logout(session)
+}
+
 // Read a previously sent group supplement. Do not send a command, join a room or advance a marker.
 @Test(.enabled(if:ProcessInfo.processInfo.environment["AT_IOS_STEER_FILE"] != nil))
 func localFileSupplementHistory() async throws {
@@ -587,6 +654,10 @@ func localFileSupplementHistory() async throws {
         print("F50 reply",digest(reply.id,reply.sender,reply.body))
         let reader = try #require(room.readers(of:request).first { $0.id == reply.sender })
         #expect(reader.read)
+        let results = room.supplementReceipts(for:request)
+        #expect(results.map(\.id) == [reply.sender])
+        #expect(results.first?.status == .accepted)
+        #expect(results.first?.receiptID == reader.receiptID)
         print("F50 accepted",digest(try #require(reader.receiptID)))
     } catch {
         try? await api.logout(session)

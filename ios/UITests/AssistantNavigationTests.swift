@@ -349,6 +349,7 @@ final class AssistantNavigationTests: XCTestCase {
         let team = try XCTUnwrap(env["AT_IOS_TEAM"])
         continueAfterFailure = false
         let app = XCUIApplication()
+        if let size = env["AT_IOS_AX_SIZE"] { app.launchArguments += ["-UIPreferredContentSizeCategoryName",size] }
         app.launch()
         openReadTeamRoom(app,team:team,showMembers:true)
         let open = app.buttons["搜索会话"]
@@ -374,11 +375,16 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(details.waitForExistence(timeout:5))
         details.tap()
         XCTAssertTrue(app.buttons["返回会话"].waitForExistence(timeout:5))
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS '已读'")).firstMatch.exists)
+        let accepted = app.staticTexts.matching(NSPredicate(format:"label CONTAINS '已接受补充' AND label CONTAINS '已读'")).firstMatch
+        XCTAssertTrue(accepted.waitForExistence(timeout:5))
         capture("readers")
-        app.buttons["返回会话"].tap()
+        let back = app.buttons["返回会话"]
+        back.tap()
+        XCTAssertTrue(back.waitForNonExistence(timeout:5))
         let file = app.buttons.matching(NSPredicate(format:"label CONTAINS %@",name)).firstMatch
+        for _ in 0..<3 where !file.isHittable { app.scrollViews.firstMatch.swipeUp(velocity:.slow) }
         XCTAssertTrue(file.wait(for:\.isHittable,toEqual:true,timeout:5))
+        capture("fileRow")
         file.tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH 'FILE_'")).firstMatch.waitForExistence(timeout:8))
         capture("attachment")

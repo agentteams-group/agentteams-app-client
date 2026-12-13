@@ -6,6 +6,13 @@ package struct MessageReader: Identifiable, Sendable {
     package var acceptedSupplement = false
 }
 
+package struct SupplementReceipt: Identifiable, Sendable {
+    package enum Status: Equatable, Sendable { case unconfirmed, accepted, rejected(String?) }
+    package let id: String
+    package let status: Status
+    package let receiptID: String?
+}
+
 struct MessageReceipts: Sendable {
     struct Evidence: Sendable {
         let sender: String
@@ -14,7 +21,7 @@ struct MessageReceipts: Sendable {
     }
 
     var evidence = [String:[String:Evidence]]()
-    var rejections = [String:(agent:String,run:String,request:String)]()
+    var rejections = [String:[String:(agent:String,run:String,reason:String?)]]()
     var removed = Set<String>()
     var positions = [String:[String:String]]()
 
@@ -45,7 +52,9 @@ struct MessageReceipts: Sendable {
             } else {
                 guard let target = content["request_event_id"]?.string, target.hasPrefix("$"),
                       let run = content["run_id"]?.string, !run.isEmpty else { return }
-                if status == "rejected" { rejections[id] = (sender,run,target) }
+                if status == "rejected" {
+                    rejections[target,default:[:]][id] = (sender,run,content["reason"]?.string)
+                }
                 if status == "accepted" { evidence[target,default:[:]][id] = Evidence(sender:sender,read:true,run:run) }
             }
         default: break
@@ -54,23 +63,55 @@ struct MessageReceipts: Sendable {
 }
 
 extension ChatRoom {
+    private func supplementTargets(for message: ChatMessage) -> [(agent:String,run:String)] {
+        guard let request = events[message.id], request.type == "com.agentteams.group_control",
+              request.state_key == nil, request.room_id == nil || request.room_id == id,
+              request.sender == message.sender, request.unsigned?.redacted_because == nil,
+              message.latestID == message.id, !messageReceipts.removed.contains(message.id),
+              request.content["version"] == .number(1), request.content["action"] == .string("steer"),
+              request.content["body"]?.string?.contains(where:{ !$0.isWhitespace }) == true,
+              case .array(let targets) = request.content["targets"] else { return [] }
+        var seen = Set<String>()
+        var valid = [(agent:String,run:String)]()
+        for target in targets {
+            guard let agent = target.object?["agent_id"]?.string, agent.hasPrefix("@"), agent.contains(":"),
+                  agent != message.sender, seen.insert(agent).inserted,
+                  let run = target.object?["run_id"]?.string, run.contains(where:{ !$0.isWhitespace }) else { return [] }
+            valid.append((agent,run))
+        }
+        return valid
+    }
+
+    package func supplementReceipts(for message: ChatMessage) -> [SupplementReceipt] {
+        supplementTargets(for:message).map { agent, run in
+            let accepted = messageReceipts.evidence[message.id]?.first { key, proof in
+                proof.run == run && proof.sender == agent && !messageReceipts.removed.contains(key)
+            }
+            let rejected = messageReceipts.rejections[message.id]?.first { key, proof in
+                proof.run == run && proof.agent == agent && !messageReceipts.removed.contains(key)
+            }
+            if let rejected {
+                return SupplementReceipt(id:agent,status:.rejected(rejected.value.reason),receiptID:rejected.key)
+            }
+            return SupplementReceipt(id:agent,status:accepted == nil ? .unconfirmed : .accepted,receiptID:accepted?.key)
+        }
+    }
+
     package func readers(of message: ChatMessage, agents: Set<String> = [], humans: Set<String> = []) -> [MessageReader] {
         let target = message.latestID.isEmpty ? message.id : message.latestID
         guard let original = events[message.id], original.unsigned?.redacted_because == nil,
               original.room_id == nil || original.room_id == id,
               !messageReceipts.removed.contains(message.id), !messageReceipts.removed.contains(target) else { return [] }
         let content = original.content
+        let supplements = supplementTargets(for:message)
         var states = [String:MessageReader]()
         for (key, proof) in messageReceipts.evidence[target] ?? [:] {
             let user = proof.sender
             guard !messageReceipts.removed.contains(key), user != message.sender else { continue }
             var accepted = false
             if let run = proof.run {
-                guard original.type == "com.agentteams.group_control", content["version"] == .number(1),
-                      content["action"] == .string("steer"), case .array(let targets) = content["targets"],
-                      targets.contains(where:{ $0.object?["agent_id"] == .string(user) && $0.object?["run_id"] == .string(run) })
-                else { continue }
-                accepted = targets.count == 1
+                guard supplements.contains(where:{ $0.agent == user && $0.run == run }) else { continue }
+                accepted = supplements.count == 1
             }
             if accepted || states[user]?.read != true {
                 states[user] = MessageReader(id:user,name:members[user] ?? user,read:proof.read,receiptID:key,acceptedSupplement:accepted)
