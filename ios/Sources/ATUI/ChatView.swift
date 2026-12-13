@@ -333,6 +333,7 @@ struct ChatView: View {
         let agents = Set(store.allAssistants.compactMap(\.matrixUserID))
         let humans = store.humanIDs
         let messages = timelineCache.rows(in:room,agents:agents,thread:thread)
+        let turnDurations = timelineCache.turnDurations
         let last = room?.latestEventID
         return ScrollViewReader { proxy in
             ScrollView {
@@ -369,7 +370,8 @@ struct ChatView: View {
                                 }
                             }
                             let match = searchSummary.flatMap { searchTarget == nil && row.eventIDs.contains($0.event) ? $0.step : nil }
-                            bubble(message, process: row.process, agents: agents, humans: humans, searchSummary:match)
+                            bubble(message, process: row.process, agents: agents, humans: humans,
+                                   searchSummary:match,elapsed:turnDurations[row.id])
                                 .background {
                                     if index < 3 || draft.reply == message.id {
                                         GeometryReader { geometry in
@@ -513,12 +515,13 @@ struct ChatView: View {
         }
     }
 
-    private func bubble(_ message: ChatMessage, process: RunProcess?, agents: Set<String>, humans: Set<String>, searchSummary: String?) -> some View {
+    private func bubble(_ message: ChatMessage, process: RunProcess?, agents: Set<String>, humans: Set<String>,
+                        searchSummary: String?, elapsed: String?) -> some View {
         let mine = message.sender == store.session?.userID
         let readers = mine ? room?.readers(of:message,agents:agents,humans:humans) ?? [] : []
         let results = mine ? room?.supplementReceipts(for:message) ?? [] : []
         return MessageBubble(store: store, message: message, process: process, roomID: destination.id,
-                      searchSummary:searchSummary,
+                      searchSummary:searchSummary,elapsed:elapsed,
                       receipt:mine ? results.supplementSummary ?? readers.summary : nil,
                       dismissKeyboard:{ composerFocused = false },
                       draft: Binding(get: { draft }, set: { draft = $0 })) { id in
@@ -969,18 +972,58 @@ extension ChatRoom {
 // A composer edit can redraw ChatView without changing any timeline inputs.
 final class TimelineCache {
     private var snapshot: (revision:UUID, agents:Set<String>, thread:String?, rows:[ConversationRow])?
+    private(set) var turnDurations: [String:String] = [:]
 
     func rows(in room: ChatRoom?, agents: Set<String>, thread: String?) -> [ConversationRow] {
         guard let room, let revision = room.messageRevision else {
             snapshot = nil
+            turnDurations = [:]
             return room?.conversation(agents:agents,thread:thread) ?? []
         }
         if let snapshot, snapshot.revision == revision, snapshot.agents == agents, snapshot.thread == thread {
             return snapshot.rows
         }
         let rows = room.conversation(agents:agents,thread:thread)
+        turnDurations = Self.durations(in:rows)
         snapshot = (revision,agents,thread,rows)
         return rows
+    }
+
+    // Match the observed turn, never the initiating user's timestamp or the sum of tool times.
+    private static func durations(in rows: [ConversationRow]) -> [String:String] {
+        struct Turn: Hashable {
+            let sender, run: String
+            let thread: String?
+        }
+        var starts = [Turn:Double]()
+        var labels = [String:String]()
+        for row in rows {
+            let message = row.message
+            guard let run = message.runID, !run.isEmpty else { continue }
+            let key = Turn(sender:message.sender,run:run,thread:message.threadID)
+            if let process = row.process {
+                if starts[key] == nil, message.timestamp > 0, process.status == nil || process.status == "completed" {
+                    starts[key] = message.timestamp
+                }
+                continue
+            }
+            guard let start = starts[key], message.updatedAt > start,
+                  !message.streaming, !message.stopped, message.execution == nil,
+                  message.content["org.agentteams.answer_preview"] != .bool(true),
+                  message.content["org.agentteams.approval"] == nil,
+                  message.content["msgtype"] == .string("m.text"),
+                  message.blocks.isEmpty ? message.content["org.agentteams.progress_only"] != .bool(true) && !message.body.isEmpty :
+                      message.blocks.contains(where:{ $0["type"] == .string("text") && $0["isStreaming"] != .bool(true) }),
+                  let seconds = Int(exactly:((message.updatedAt - start) / 1000).rounded(.down)) else { continue }
+            starts[key] = nil
+            var parts = [String]()
+            if seconds >= 86400 { parts.append("\(seconds / 86400) 天") }
+            if seconds >= 3600 { parts.append("\(seconds / 3600 % 24) 小时") }
+            if seconds >= 60 { parts.append("\(seconds / 60 % 60) 分") }
+            parts.append(String(format:seconds >= 60 ? "%02d 秒" : "%d 秒",seconds % 60))
+            labels[row.id] = "耗时 " + parts.joined(separator:" ")
+        }
+        return labels
     }
 }
 
@@ -1124,9 +1167,10 @@ struct MessageHeader: View {
     let name: String
     let process: Bool
     let receipt: String?
+    var elapsed: String? = nil
     @Environment(\.dynamicTypeSize) private var size
 
-    private var date: Date { Date(timeIntervalSince1970:message.timestamp / 1000) }
+    private var date: Date { Date(timeIntervalSince1970:(elapsed == nil ? message.timestamp : message.updatedAt) / 1000) }
     var status: String? {
         if let receipt { return receipt }
         guard !process else { return nil }
@@ -1137,7 +1181,7 @@ struct MessageHeader: View {
         }
         return nil
     }
-    var spoken: String { [name,date.formatted(),status].compactMap { $0 }.joined(separator:"、") }
+    var spoken: String { [name,date.formatted(),status,elapsed].compactMap { $0 }.joined(separator:"、") }
 
     var body: some View {
         let mine = receipt != nil
@@ -1145,9 +1189,10 @@ struct MessageHeader: View {
             ? AnyLayout(VStackLayout(alignment:mine ? .trailing : .leading,spacing:2))
             : AnyLayout(HStackLayout(spacing:7))
         layout {
-            if !mine { Text(name).fontWeight(.medium) }
+            if !mine && elapsed == nil { Text(name).fontWeight(.medium) }
             if !mine, let status { Text(status).font(.meta).foregroundStyle(message.streaming ? Color.running : .muted) }
             Text(date,style:.time).font(.meta).foregroundStyle(Color.muted).fixedSize()
+            if let elapsed { Text(elapsed).font(.meta).monospacedDigit().foregroundStyle(Color.muted) }
             if mine, let status {
                 Text(status).font(.meta).foregroundStyle(Color.muted)
             }
@@ -1165,6 +1210,7 @@ private struct MessageBubble: View {
     let process: RunProcess?
     let roomID: String
     let searchSummary: String?
+    let elapsed: String?
     let receipt: String?
     let dismissKeyboard: () -> Void
     @Binding var draft: Draft
@@ -1176,7 +1222,9 @@ private struct MessageBubble: View {
         HStack(alignment: .top, spacing: 8) {
             if mine { Spacer(minLength: 28) } else { Avatar(store: store, roomID: roomID, userID: message.sender, side: 28) }
             VStack(alignment: mine ? .trailing : .leading, spacing: 3) {
-                if !mine {
+                if elapsed != nil {
+                    Text(name).fontWeight(.medium)
+                } else if !mine {
                     MessageHeader(message:message,name:name,process:process != nil,receipt:nil)
                 }
                 if process == nil, let id = message.replyID {
@@ -1244,8 +1292,8 @@ private struct MessageBubble: View {
                         }
                     }
                 }
-                if mine {
-                    MessageHeader(message:message,name:name,process:false,receipt:receipt)
+                if mine || elapsed != nil {
+                    MessageHeader(message:message,name:name,process:false,receipt:receipt,elapsed:elapsed)
                 }
                 if let approval {
                     TimelineView(.explicit(decisionDates(approval.expiresAt))) { _ in

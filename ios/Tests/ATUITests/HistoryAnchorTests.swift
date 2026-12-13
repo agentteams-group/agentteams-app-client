@@ -4,6 +4,41 @@ import ATCore
 @testable import ATUI
 
 struct HistoryAnchorTests {
+    @Test func elapsedUsesFirstVisibleRunStepAndFinalRevisionOnly() throws {
+        let events = try JSONDecoder().decode([MatrixEvent].self,from:Data(#"""
+        [
+          {"type":"m.room.message","event_id":"$step","sender":"@a:s","origin_server_ts":19695,
+           "content":{"org.agentteams.run":{"version":"1","run_id":"r","blocks":[{"type":"thinking","content":"查团队"}]}}},
+          {"type":"m.room.message","event_id":"$tool","sender":"@a:s","origin_server_ts":20593,
+           "content":{"org.agentteams.run":{"version":"1","run_id":"r","blocks":[{"type":"tool_call","tool_call_id":"c","status":"succeeded","started_at":1,"finished_at":4}]}}},
+          {"type":"m.room.message","event_id":"$other","sender":"@b:s","origin_server_ts":21000,
+           "content":{"msgtype":"m.text","org.agentteams.run_id":"r","body":"另一位助手"}},
+          {"type":"m.room.message","event_id":"$thread","sender":"@a:s","origin_server_ts":22000,
+           "content":{"msgtype":"m.text","org.agentteams.run_id":"r","body":"另一话题","m.relates_to":{"rel_type":"m.thread","event_id":"$root"}}},
+          {"type":"m.room.message","event_id":"$live","sender":"@a:s","origin_server_ts":41898,
+           "content":{"msgtype":"m.text","org.agentteams.run_id":"r","body":"查看中","org.agentteams.streaming":true}},
+          {"type":"m.room.message","event_id":"$end","sender":"@a:s","origin_server_ts":43263,
+           "content":{"m.relates_to":{"rel_type":"m.replace","event_id":"$live"},"m.new_content":{"msgtype":"m.text","org.agentteams.run_id":"r","body":"2 个团队"}}},
+          {"type":"m.room.redaction","event_id":"$hide","redacts":"$end","origin_server_ts":45000,"content":{}}
+        ]
+        """#.utf8))
+        var room = ChatRoom(id:"!r:s")
+        let cache = TimelineCache()
+        func durations() -> [String:String] {
+            _ = cache.rows(in:room,agents:["@a:s","@b:s"],thread:nil)
+            return cache.turnDurations
+        }
+        room.ingest(Array(events.prefix(5)))
+        #expect(durations().isEmpty)
+        room.ingest([events[5]])
+        #expect(durations() == ["$live":"耗时 23 秒"])
+        _ = cache.rows(in:room,agents:["@a:s"],thread:"$root")
+        #expect(cache.turnDurations.isEmpty)
+        #expect(durations()["$live"] == "耗时 23 秒")
+        room.ingest([events[6]])
+        #expect(durations().isEmpty)
+    }
+
     @Test func timelineReusesOnlyUnchangedMessages() throws {
         let events = try JSONDecoder().decode([MatrixEvent].self,from:Data(#"""
         [
