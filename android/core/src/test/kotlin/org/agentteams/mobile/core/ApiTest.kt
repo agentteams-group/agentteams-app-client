@@ -322,6 +322,36 @@ class ApiTest {
         }
     }
 
+    @Test fun roomDeletionRequiresAnExplicitReceiptAndReportsMembersLeftBehind() = runBlocking {
+        val eligible = """{"is_task_room":true,"archived":true,"can_delete":true}"""
+        for (response in listOf("{}", """{"deleted":false}""", """{"deleted":"true"}""")) {
+            enqueue(eligible)
+            enqueue(response)
+            assertFailsWith<IllegalStateException> { api.deleteArchived(session(), "!room:s") }
+        }
+        enqueue(eligible)
+        enqueue("""{"deleted":true,"failed_to_kick_users":["@elena:s","@li:s"]}""")
+        assertEquals(2, api.deleteArchived(session(), "!room:s"))
+        enqueue(eligible)
+        enqueue("""{"deleted":true,"failed_to_kick_users":[]}""")
+        assertEquals(0, api.deleteArchived(session(), "!room:s"))
+    }
+
+    @Test fun restoringARoomRequiresFreshConfirmationFromTheController() = runBlocking {
+        enqueue("{}")
+        enqueue("""{"is_task_room":true,"archived":true}""")
+        assertFailsWith<IllegalStateException> { api.setArchived(session(), "!room:s", false) }
+        assertEquals("/controller/api/v1/task-rooms/!room:s/unarchive", server.takeRequest().path)
+        assertEquals("GET", server.takeRequest().method)
+        enqueue("{}")
+        enqueue("""{"is_task_room":true}""")
+        assertFailsWith<IllegalStateException> { api.setArchived(session(), "!room:s", false) }
+        enqueue("{}")
+        enqueue("""{"is_task_room":true,"archived":false}""")
+        api.setArchived(session(), "!room:s", false)
+        assertEquals(6, server.requestCount)
+    }
+
     @Test fun deletionRequiresFreshRoomRightsAndArchivedState() = runBlocking {
         val s = session()
         for (state in listOf("""{"is_task_room":true,"archived":true}""",

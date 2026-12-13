@@ -25,6 +25,7 @@ import org.agentteams.mobile.core.text
 import org.agentteams.mobile.core.AvatarKey
 import org.agentteams.mobile.core.Team
 import org.agentteams.mobile.core.roomTask
+import org.agentteams.mobile.core.deletionTasks
 
 @Composable internal fun TeamRoomsScreen(state: AppState, model: AppViewModel) {
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
@@ -124,32 +125,30 @@ import org.agentteams.mobile.core.roomTask
             if (!archiveBusy && archived.isEmpty() && archiveError == null) item { Text("暂无已归档房间") }
             archiveError?.let { item { ErrorBanner(it) } }
             items(archived, key = { it.room_id }) { room ->
-                ListItem(headlineContent = { Text(room.name ?: room.room_id) },
-                    modifier = Modifier.clickable(enabled = !archiveBusy) { archiveOpen = false; model.openRoom(room.room_id, room.name) },
-                    trailingContent = {
-                        Row {
-                            if (room.can_archive) Action("恢复", !archiveBusy) {
-                                runArchive { model.setArchived(listOf(room.room_id), false); "已恢复协作房间" }
-                            }
-                            if (room.can_delete) Action("删除", !archiveBusy, danger = true) { deletion = room }
-                        }
-                    })
+                ArchiveRow(room, state, archiveBusy,
+                    open = { title -> archiveOpen = false; model.openRoom(room.room_id, title) },
+                    task = { id -> archiveOpen = false; model.openTask(id) },
+                    restore = { runArchive { model.setArchived(listOf(room.room_id), false); "已恢复协作房间" } },
+                    delete = { deletion = room })
             }
         }
     }
     deletion?.let { room ->
-        val tasks = state.tasks.filter { it.executionRoomId == room.room_id }
+        val tasks = state.tasks.deletionTasks(room.room_id)
+        val block = state.deletionBlock(room.room_id)
         AlertDialog(onDismissRequest = { deletion = null }, title = { Text("永久删除协作房间？") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text(room.name ?: room.room_id)
+                    room.name?.let { Text(it) }
+                    Text(room.room_id, style = MaterialTheme.typography.bodySmall)
+                    block?.let { ErrorBanner(it) }
                     tasks.forEach { Text("· ${it.title}") }
                     Text("所有成员的房间消息和关联任务文件将永久删除，无法恢复。请先将需要的文件保存到个人或团队文件区。")
                 }
             }, confirmButton = {
-                Action("永久删除", danger = true) {
+                Action("永久删除", enabled = block == null, danger = true) {
                     deletion = null
-                    runArchive { model.deleteArchived(room.room_id); "已永久删除房间和关联任务文件" }
+                    runArchive { model.deleteArchived(room.room_id) }
                 }
             }, dismissButton = { Action("取消") { deletion = null } })
     }
@@ -180,4 +179,25 @@ import org.agentteams.mobile.core.roomTask
         Text(name, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface)
         Text(role, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
+}
+
+@Composable internal fun ArchiveRow(room: ArchivedRoom, state: AppState, busy: Boolean,
+    open: (String) -> Unit, task: (String) -> Unit, restore: () -> Unit, delete: () -> Unit) {
+    val main = state.tasks.singleOrNull { it.executionRoomId == room.room_id && it.kind != "execution" && it.parentTaskId == null }
+    val title = main?.title ?: room.name ?: room.room_id
+    val block = if (room.can_delete) state.deletionBlock(room.room_id) else null
+    ListItem(headlineContent = { Text(title) },
+        supportingContent = {
+            Column {
+                block?.let { Text(it) }
+                if (main != null) Action("任务与产物", !busy) { task(main.id) }
+            }
+        },
+        modifier = Modifier.clickable(enabled = !busy) { open(title) },
+        trailingContent = {
+            Row {
+                if (room.can_archive) Action("恢复", !busy, click = restore)
+                if (room.can_delete) Action("删除", !busy && block == null, danger = true, click = delete)
+            }
+        })
 }

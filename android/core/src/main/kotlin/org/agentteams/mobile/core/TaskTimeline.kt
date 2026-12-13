@@ -48,6 +48,14 @@ fun BoardTask.currentStep(steps: List<BoardTask>): BoardTask? {
     return steps.firstOrNull { it.stage == TaskStage.PENDING && finished.containsAll(it.dependencies) }
 }
 
+// Controller task_room_file_cleanup.go removes direct room bindings and their main_task_id dependents.
+fun List<BoardTask>.deletionTasks(room: String): List<BoardTask> {
+    val bound = filter { it.executionRoomId == room }.mapTo(mutableSetOf()) { it.teamId to it.taskId }
+    return filter { it.executionRoomId == room || (it.teamId to it.mainTaskId) in bound }
+}
+
+val BoardTask.allowsRoomDeletion get() = status in setOf("completed", "revision", "blocked", "cancelled")
+
 fun Team.roomTask(tasks: List<BoardTask>, room: String) = tasks.singleOrNull {
     it.executionRoomId == room && matches(it.teamId) && it.kind != "execution" && it.parentTaskId == null
 }

@@ -15,6 +15,30 @@ import org.junit.Test
 class TeamRolesTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun permanentDeletionReflectsPermissionsAndLiveExecutionState() {
+        val room = ArchivedRoom("!r:s", "仅测试", can_archive = true, can_delete = true)
+        val task = BoardTask("team//t", "t", "", "team", "测试任务", "", "completed", "", null, null, executionRoomId = room.room_id)
+        val node = task.copy(id = "team//n", taskId = "n", mainTaskId = "t", executionRoomId = null, status = "in_progress")
+        val initial = AppState(teams = listOf(Team("team")), archivedRooms = listOf(room), tasks = listOf(task), taskIndexComplete = true)
+        val state = mutableStateOf(initial)
+        var opened = ""
+        compose.setContent { ArchiveRow(state.value.archivedRooms.single(), state.value, false, {}, { opened = it }, {}, {}) }
+        compose.onNodeWithText("测试任务").assertIsDisplayed()
+        compose.onNodeWithText("任务与产物").performClick()
+        compose.runOnIdle { check(opened == task.id) }
+        compose.onNodeWithText("删除").assertIsEnabled()
+        compose.runOnIdle { state.value = initial.copy(tasks = listOf(task, node)) }
+        compose.onNodeWithText("删除").assertIsNotEnabled()
+        compose.onNodeWithText("恢复").assertIsEnabled()
+        compose.runOnIdle { state.value = initial.copy(taskIndexComplete = false) }
+        compose.onNodeWithText("删除").assertIsNotEnabled()
+        compose.runOnIdle { state.value = initial.copy(archivedRooms = listOf(room.copy(can_delete = false))) }
+        compose.onNodeWithText("删除").assertDoesNotExist()
+        compose.runOnIdle { state.value = initial.copy(tasks = listOf(task, task.copy(taskId = "t2", id = "team//t2"))) }
+        compose.onNodeWithText("任务与产物").assertDoesNotExist()
+        compose.onNodeWithText("仅测试").assertIsDisplayed()
+    }
+
     @Test fun openRolesFollowCurrentRosterAcrossRecreation() {
         val model = AppViewModel(SessionVault(InstrumentationRegistry.getInstrumentation().targetContext))
         val team = Team("dev-team", teamRoomID = "r", leaderName = "old-lead")

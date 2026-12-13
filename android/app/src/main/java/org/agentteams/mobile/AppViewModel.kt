@@ -42,6 +42,13 @@ data class AppState(
     val selectedTab: Int = 0, val taskHistory: List<String> = emptyList(),
 ) {
     fun archived(room: String) = archivedRooms.any { it.room_id == room }
+    fun deletionBlock(id: String): String? = when {
+        archivedRooms.none { it.room_id == id && it.can_delete } -> "房间状态或权限已变化，请刷新"
+        !taskIndexComplete -> "任务列表尚未同步完整，请刷新后再删除"
+        tasks.deletionTasks(id).any { !it.allowsRoomDeletion } -> "请先取消或完成关联任务"
+        else -> null
+    }
+
     fun writable(room: String, type: String = "m.room.message"): Boolean {
         val user = session?.userId ?: return false
         val chat = matrix.rooms[room] ?: return false
@@ -424,21 +431,24 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
             updateFor(s) { state -> state.copy(archivedRooms = rooms.filterNot { it.room_id in state.deletedRooms }, archiveLoaded = true) }
         } finally { archiveLock.unlock() }
     }
-    suspend fun deleteArchived(id: String) {
+    suspend fun deleteArchived(id: String): String {
         val s = activeSession()
-        check(mutable.value.archivedRooms.any { it.room_id == id && it.can_delete })
-        api.deleteArchived(s, id)
+        mutable.value.deletionBlock(id)?.let { error(it) }
+        val missed = api.deleteArchived(s, id)
         updateFor(s) { state ->
+            val removed = state.tasks.deletionTasks(id).toSet()
             state.copy(
                 deletedRooms = state.deletedRooms + id,
                 archivedRooms = state.archivedRooms.filterNot { it.room_id == id },
                 matrix = state.matrix.copy(rooms = state.matrix.rooms - id, invites = state.matrix.invites - id),
-                tasks = state.tasks.filterNot { it.executionRoomId == id },
+                tasks = state.tasks.filterNot { it in removed },
                 attention = state.attention.filterNot { it.item.room_id == id },
                 attachments = state.attachments - id, queues = state.queues - id,
             )
         }
         if (current(s)) refresh()
+        return if (missed == 0) "已永久删除房间和关联任务文件"
+            else "房间和关联任务文件已删除，$missed 名成员未能移出"
     }
     suspend fun setArchived(rooms: List<String>, archived: Boolean) {
         val s = activeSession()

@@ -9,6 +9,22 @@ class TaskTimelineTest {
         title = "验收节点", executionRoomId = "!n:s", assignee = "tester", runId = "x517")
     private val all = listOf(child, root)
 
+    @Test fun roomDeletionIncludesLinkedExecutionsButNotSourceRoomsOrOtherTeams() {
+        val main = root.copy(executionRoomId = "!r:s", sourceRoomId = "!dm:s")
+        val linked = child.copy(mainTaskId = main.taskId)
+        val unrelated = linked.copy(teamId = "other")
+        val tasks = listOf(main, linked, unrelated)
+        assertEquals(listOf(main, linked), tasks.deletionTasks("!r:s"))
+        assertEquals(listOf(linked, unrelated), tasks.deletionTasks("!n:s"))
+        assertTrue(tasks.deletionTasks("!dm:s").isEmpty())
+        for (status in listOf("submitted", "in_progress", "planned", "unknown")) {
+            assertFalse(linked.copy(status = status).allowsRoomDeletion)
+        }
+        for (status in listOf("completed", "cancelled", "blocked", "revision")) {
+            assertTrue(linked.copy(status = status).allowsRoomDeletion)
+        }
+    }
+
     @Test fun executionRoomUsesItsOnlyMainTaskRegardlessOfIndexOrder() {
         val team = Team("team")
         val main = root.copy(kind = "main", executionRoomId = "!r:s")

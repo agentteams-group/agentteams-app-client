@@ -207,13 +207,18 @@ suspend fun ApiClient.archiveStatus(s: AccountSession, room: String): ArchiveSta
     json.decodeFromString(controller(s, listOf("task-rooms", room, "archive")))
 suspend fun ApiClient.archivedRooms(s: AccountSession): List<ArchivedRoom> =
     json.decodeFromString<ArchivedRooms>(controller(s, listOf("task-rooms", "archived"))).rooms
-suspend fun ApiClient.deleteArchived(s: AccountSession, room: String) {
+suspend fun ApiClient.deleteArchived(s: AccountSession, room: String): Int {
     val status = archiveStatus(s, room)
     check(status.is_task_room && status.archived && status.can_delete) { "房间状态或权限已变化，无法删除" }
-    controller(s, listOf("task-rooms", room, "delete"), method = "POST", body = buildJsonObject {})
+    val response = controller(s, listOf("task-rooms", room, "delete"), method = "POST", body = buildJsonObject {})
+    val result = json.parseToJsonElement(response) as? JsonObject
+    check(result?.get("deleted") == JsonPrimitive(true)) { "服务端未确认删除，请刷新归档列表" }
+    return (result["failed_to_kick_users"] as? JsonArray)?.size ?: 0
 }
 suspend fun ApiClient.setArchived(s: AccountSession, room: String, archived: Boolean) {
     controller(s, listOf("task-rooms", room, if (archived) "archive" else "unarchive"), method = "POST", body = buildJsonObject {})
+    val status = json.parseToJsonElement(controller(s, listOf("task-rooms", room, "archive"))) as? JsonObject
+    check(status?.get("is_task_room") == JsonPrimitive(true) && status["archived"] == JsonPrimitive(archived)) { "房间归档状态未更新，请刷新后重试" }
 }
 // Dashboard document-preview.ts, preview-limit.ts and files/file-detail.tsx use separate inline limits.
 internal fun previewBytes(name: String, workspace: Boolean = false): Long {
