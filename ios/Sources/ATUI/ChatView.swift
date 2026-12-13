@@ -11,8 +11,10 @@ struct ChatView: View {
     @State private var voice = SpeechInput()
     @State private var previewDraft: UUID?
     private var voiceBusy: Bool { voice.draft.busy }
+    private var recordingBar: Bool { voice.draft.showsRecordingBar }
     #else
     private var voiceBusy: Bool { false }
+    private var recordingBar: Bool { false }
     #endif
     @State private var showQueue = false
     @State private var showMentions = false
@@ -653,7 +655,7 @@ struct ChatView: View {
             if let user = draft.mention {
                 Button((room?.mentionToken(user) ?? user) + " ×") { draft.mention = nil }.frame(minHeight:44)
             }
-            if canCompose, let room, let user = store.session?.userID,
+            if canCompose, !recordingBar, let room, let user = store.session?.userID,
                showMentions || (composerFocused && draft.mentionQuery(at:cursor) != nil) {
                 MentionChoices(store:store,room:room,user:user,query:draft.mentionQuery(at:cursor) ?? "") { choice in
                     showMentions = false
@@ -674,21 +676,23 @@ struct ChatView: View {
                 composerFocused = true
             }.id(key)
             #endif
-            if size.isAccessibilitySize {
+            if size.isAccessibilitySize && !recordingBar {
                 messageField.disabled(!canCompose).padding(.horizontal,10).background(Color.canvas,in:RoundedRectangle(cornerRadius:13))
             }
             HStack(spacing: 0) {
-                if draft.edit == nil {
-                    AttachButton(store:store, picker:$attachmentPicker, target:destination.name, draftKey:key,
-                                 references:Binding(get:{ draft.references },set:{ draft.references = $0 })).id(key).disabled(!canCompose || draft.busy || sending)
+                if !recordingBar {
+                    if draft.edit == nil {
+                        AttachButton(store:store, picker:$attachmentPicker, target:destination.name, draftKey:key,
+                                     references:Binding(get:{ draft.references },set:{ draft.references = $0 })).id(key).disabled(!canCompose || draft.busy || sending)
+                    }
+                    Button {
+                        showMentions.toggle()
+                    } label: {
+                        Image(systemName:"at").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width:44,height:44).contentShape(Rectangle())
+                    }.accessibilityLabel("提及成员")
+                        .disabled(!canCompose || draft.busy || sending)
+                    if size.isAccessibilitySize { Spacer(minLength:0) } else { messageField.disabled(!canCompose) }
                 }
-                Button {
-                    showMentions.toggle()
-                } label: {
-                    Image(systemName:"at").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width:44,height:44).contentShape(Rectangle())
-                }.accessibilityLabel("提及成员")
-                    .disabled(!canCompose || draft.busy || sending)
-                if size.isAccessibilitySize { Spacer(minLength:0) } else { messageField.disabled(!canCompose) }
                 #if os(iOS)
                 VoiceButton(voice:voice,scope:key)
                     .id("voice/" + key).disabled(!voiceBusy && (!canCompose || !ready || draft.busy || sending || draft.edit != nil))

@@ -1,4 +1,7 @@
 import Foundation
+import SwiftUI
+import AVFoundation
+import Accelerate
 
 enum SpeechLanguage: String, CaseIterable {
     case chinese = "中文", english = "English", system = "系统语言"
@@ -21,6 +24,7 @@ struct SpeechDraft {
     var text = ""
     var failure: String?
     var busy: Bool { phase != .ready }
+    var showsRecordingBar: Bool { phase == .recording || phase == .transcribing }
     var accepted: String? {
         let trimmed = text.trimmingCharacters(in:.whitespacesAndNewlines)
         return phase == .editing && !trimmed.isEmpty ? trimmed : nil
@@ -60,16 +64,77 @@ struct SpeechDraft {
     }
 }
 
+@MainActor @Observable
+final class SpeechWaveform {
+    private(set) var heights = [CGFloat](repeating:2,count:40)
+    @ObservationIgnored private var interval = 0.0
+    @ObservationIgnored private var peak: Float = 0
+
+    nonisolated static func rms(_ buffer: AVAudioPCMBuffer) -> Float {
+        guard buffer.frameLength > 0, let channel = buffer.floatChannelData?[0] else { return 0 }
+        var level: Float = 0
+        vDSP_rmsqv(channel,vDSP_Stride(buffer.stride),&level,vDSP_Length(buffer.frameLength))
+        return level
+    }
+
+    func receive(rms: Float, seconds: Double) {
+        peak = max(peak,rms)
+        interval += seconds
+        guard interval >= 0.05 else { return }
+        interval.formTruncatingRemainder(dividingBy:0.05)
+        // Match Dashboard's 50 ms columns, silence floor and 2–22 pt range.
+        heights.removeFirst()
+        heights.append(2 + 20 * CGFloat(sqrt(min(1,max(0,peak - 0.004) * 8))))
+        peak = 0
+    }
+}
+
+struct RecordingControls: View {
+    let wave: SpeechWaveform
+    let started: Date?
+    let local: Bool
+    let cancel, stop: () -> Void
+
+    var body: some View {
+        HStack(spacing:0) {
+            Button(action:cancel) {
+                Image(systemName:"xmark").font(.system(size:14))
+                    .frame(width:44,height:44).contentShape(Rectangle())
+            }.accessibilityLabel("取消语音输入")
+            if let started {
+                Text(started,style:.timer).font(.meta).monospacedDigit().fixedSize()
+                    .foregroundStyle(Color.muted).accessibilityLabel(local ? "本地录音中" : "录音中")
+                let heights = wave.heights
+                Canvas { context, size in
+                    let pitch = size.width / CGFloat(heights.count)
+                    let width = min(2,pitch * 0.55)
+                    for (i,height) in heights.enumerated() {
+                        let rect = CGRect(x:(CGFloat(i) + 0.5) * pitch - width / 2,
+                                          y:(size.height - height) / 2,width:width,height:height)
+                        context.fill(Path(roundedRect:rect,cornerRadius:width / 2),with:.color(Color.muted.opacity(0.55)))
+                    }
+                }.frame(height:24).padding(.leading,8).accessibilityHidden(true)
+                Button(action:stop) {
+                    Image(systemName:"stop.fill").font(.system(size:12)).foregroundStyle(Color.black)
+                        .frame(width:32,height:32).background(Color.rgb(0xDADADD),in:Circle())
+                        .frame(width:44,height:44).contentShape(Rectangle())
+                }.accessibilityLabel("完成录音").accessibilityHint("停止录音并转写")
+            } else {
+                ProgressView("正在转写…").controlSize(.small).frame(maxWidth:.infinity)
+            }
+        }.buttonStyle(.plain).foregroundStyle(Color.ink)
+    }
+}
+
 #if os(iOS)
-import SwiftUI
 import Speech
-import AVFoundation
 
 @MainActor @Observable
 final class SpeechInput {
     var draft = SpeechDraft()
     var presented = false
     var started: Date?
+    var waveform = SpeechWaveform()
     private var engine: AVAudioEngine?
     private var recognizer: SFSpeechRecognizer?
     private var job: SFSpeechRecognitionTask?
@@ -129,7 +194,14 @@ final class SpeechInput {
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.requiresOnDeviceRecognition = localOnly || recognizer.supportsOnDeviceRecognition
             request.shouldReportPartialResults = true
-            input.installTap(onBus:0,bufferSize:1024,format:format) { buffer, _ in request.append(buffer) }
+            let wave = SpeechWaveform()
+            waveform = wave
+            input.installTap(onBus:0,bufferSize:1024,format:format) { buffer, _ in
+                request.append(buffer)
+                let level = SpeechWaveform.rms(buffer)
+                let seconds = Double(buffer.frameLength) / buffer.format.sampleRate
+                Task { @MainActor in wave.receive(rms:level,seconds:seconds) }
+            }
             self.engine = engine
             try engine.start()
             recognize(request,using:recognizer)
@@ -207,30 +279,27 @@ struct VoiceStatus: View {
     var body: some View {
         VStack(alignment:.leading,spacing:2) {
             if !voice.presented && voice.draft.scope == scope && (voice.draft.busy || voice.draft.failure != nil) {
-                if size.isAccessibilitySize, let failure = voice.draft.failure {
-                    Text(failure).font(.meta).foregroundStyle(Color.waiting).fixedSize(horizontal:false,vertical:true)
-                }
-                HStack(spacing:6) {
-                    if !size.isAccessibilitySize, let failure = voice.draft.failure {
-                        Text(failure).foregroundStyle(Color.waiting)
-                    } else if let start = voice.started {
-                        if !size.isAccessibilitySize {
-                            Image(systemName:"waveform").foregroundStyle(Color.running)
+                if voice.draft.showsRecordingBar {
+                    if !original.isEmpty {
+                        Text(original).modifier(ChatBodyFont()).lineLimit(2).truncationMode(.head)
+                    }
+                } else if let failure = voice.draft.failure {
+                    if size.isAccessibilitySize {
+                        Text(failure).font(.meta).foregroundStyle(Color.waiting).fixedSize(horizontal:false,vertical:true)
+                    }
+                    HStack(spacing:6) {
+                        if !size.isAccessibilitySize { Text(failure).foregroundStyle(Color.waiting) }
+                        Spacer(minLength:0)
+                        if voice.draft.accepted != nil {
+                            Button("采用片段") { append(usePartial:true) }.buttonStyle(ActionStyle(primary:false))
                         }
-                        Text(voice.local && !size.isAccessibilitySize ? "本地录音中" : "录音中")
-                            .accessibilityLabel(voice.local ? "本地录音中" : "录音中")
-                        Text(start,style:.timer).monospacedDigit()
-                    } else if voice.draft.phase == .transcribing {
-                        ProgressView("正在转写…").controlSize(.small)
+                        Button { voice.reset() } label: {
+                            Text(voice.draft.busy ? "取消" : "关闭")
+                                .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                        }.accessibilityLabel(voice.draft.busy ? "取消语音输入" : "关闭语音提示")
                     }
-                    Spacer(minLength:0)
-                    if voice.draft.failure != nil, voice.draft.accepted != nil {
-                        Button("采用片段") { append(usePartial:true) }.buttonStyle(ActionStyle(primary:false))
-                    }
-                    Button { voice.reset() } label: {
-                        Text(voice.draft.busy ? "取消" : "关闭")
-                            .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
-                    }.accessibilityLabel(voice.draft.busy ? "取消语音输入" : "关闭语音提示")
+                } else if voice.draft.phase == .requesting {
+                    ProgressView("正在确认录音权限…").controlSize(.small)
                 }
                 if !voice.draft.text.isEmpty {
                     Text(voice.draft.text).lineLimit(size.isAccessibilitySize ? 1 : 2).truncationMode(.head).foregroundStyle(Color.muted)
@@ -297,22 +366,27 @@ struct VoiceButton: View {
     }
 
     var body: some View {
-        let recording = voice.draft.phase == .recording
-        Button {
-            if recording { voice.stop(); return }
-            voice.prepare(language,scope:scope)
-            if voice.authorized && voice.local {
-                let prompt = voice.draft.id
-                Task { await voice.start(localOnly:true,prompt:prompt) }
-            } else { voice.presented = true }
-        } label: {
-            Image(systemName:recording ? "stop.circle.fill" : "mic").dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                .frame(width:44,height:44).contentShape(Rectangle())
-        }.accessibilityLabel(recording ? "完成录音" : "语音输入")
-        .accessibilityValue(voice.authorized ? "已授权" : "未授权")
-        .accessibilityHint(recording ? "停止录音并转写" : "长按选择识别语言")
-        .disabled(voice.draft.busy && !recording)
-        .contextMenu { if !voice.draft.busy { languages } }
+        HStack(spacing:0) {
+            if voice.draft.showsRecordingBar {
+                RecordingControls(wave:voice.waveform,started:voice.started,local:voice.local,
+                                  cancel:voice.reset,stop:voice.stop)
+            } else {
+                Button {
+                    voice.prepare(language,scope:scope)
+                    if voice.authorized && voice.local {
+                        let prompt = voice.draft.id
+                        Task { await voice.start(localOnly:true,prompt:prompt) }
+                    } else { voice.presented = true }
+                } label: {
+                    Image(systemName:"mic").dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                        .frame(width:44,height:44).contentShape(Rectangle())
+                }.accessibilityLabel("语音输入")
+                .accessibilityValue(voice.authorized ? "已授权" : "未授权")
+                .accessibilityHint("长按选择识别语言")
+                .disabled(voice.draft.busy)
+                .contextMenu { if !voice.draft.busy { languages } }
+            }
+        }
         .sheet(isPresented:$voice.presented) {
             VStack(alignment:.leading,spacing:10) {
                 HStack {

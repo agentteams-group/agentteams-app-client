@@ -1,8 +1,45 @@
 import Foundation
+import AVFoundation
 import Testing
 @testable import ATUI
 
 struct SpeechDraftTests {
+    @Test func waveformMeasuresOnlyValidAudioFrames() throws {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate:48000,channels:1))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat:format,frameCapacity:4))
+        #expect(SpeechWaveform.rms(buffer) == 0)
+        buffer.frameLength = 2
+        let channel = try #require(buffer.floatChannelData?[0])
+        channel[0] = -0.125
+        channel[1] = 0.125
+        channel[2] = 1
+        channel[3] = 1
+        #expect(SpeechWaveform.rms(buffer) == 0.125)
+    }
+
+    @MainActor @Test func waveformUsesRecentAudioWithDashboardNoiseFloorAndClipping() {
+        let wave = SpeechWaveform()
+        #expect(wave.heights == Array(repeating:2,count:40))
+        wave.receive(rms:0.004,seconds:0.05)
+        #expect(wave.heights.last == 2)
+        wave.receive(rms:0.03525,seconds:0.02)
+        #expect(wave.heights.last == 2)
+        wave.receive(rms:0,seconds:0.031)
+        #expect(abs(wave.heights.last! - 12) < 0.01)
+        wave.receive(rms:1,seconds:0.05)
+        #expect(wave.heights.last == 22)
+        for _ in 0..<40 { wave.receive(rms:0,seconds:0.05) }
+        #expect(wave.heights == Array(repeating:2,count:40))
+    }
+
+    @Test func recordingBarOnlyReplacesComposerWhileCapturingOrFinishing() {
+        var draft = SpeechDraft()
+        for phase in [SpeechDraft.Phase.ready,.requesting,.recording,.transcribing,.editing] {
+            draft.phase = phase
+            #expect(draft.showsRecordingBar == (phase == .recording || phase == .transcribing))
+        }
+    }
+
     @Test func autoAppendOnlyOnceToTheOriginalRoomAndThread() {
         var speech = SpeechDraft(scope:"!team:s|$topic")
         #expect(!speech.busy)
