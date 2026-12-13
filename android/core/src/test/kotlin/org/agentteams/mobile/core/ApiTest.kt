@@ -735,6 +735,30 @@ class ApiTest {
         assertEquals(403, assertFailsWith<ApiException> { api.teamIndex(s, view, "blue") }.status)
     }
 
+    @Test fun profileRefreshCanReconnectWhenAReusedConnectionBreaksBeforeHeaders() = runBlocking {
+        val profile = """{"name":"alice","permissionLevel":2}"""
+        enqueue(profile)
+        api.me(session())
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        enqueue(profile)
+        assertEquals("alice", api.me(session()).name)
+        assertEquals(3, server.requestCount)
+        val requests = List(3) { server.takeRequest() }
+        assertEquals(listOf(0, 1, 0), requests.map { it.sequenceNumber })
+        assertTrue(requests.all { it.method == "GET" && it.path == "/controller/api/v1/me" })
+    }
+
+    @Test fun aWriteWithNoResponseIsNotReplayedOnAnotherConnection() = runBlocking {
+        enqueue("""{"name":"alice","permissionLevel":2}""")
+        api.me(session())
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        enqueue("{}")
+        assertFailsWith<java.io.IOException> { api.logout(session()) }
+        assertEquals(2, server.requestCount)
+        server.takeRequest()
+        assertEquals("POST", server.takeRequest().method)
+    }
+
     @Test fun serverFailuresDoNotTurnIntoEmptyTaskLists() = runBlocking {
         enqueue("""{"error":"storage unavailable"}""", 503)
         val error = assertFailsWith<ApiException> { api.projects(session()) }

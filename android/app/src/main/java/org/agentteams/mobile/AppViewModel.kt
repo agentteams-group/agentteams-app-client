@@ -9,6 +9,16 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.json.*
 import org.agentteams.mobile.core.*
 
+internal fun refreshError(label: String, error: Exception): String {
+    val reason = when (error) {
+        is java.net.SocketTimeoutException -> "连接超时，请稍后刷新"
+        is java.net.UnknownHostException, is java.net.ConnectException -> "无法连接服务，请检查网络和服务地址"
+        is java.net.SocketException -> "连接已中断，请检查网络后刷新"
+        else -> error.localizedMessage ?: "加载失败，请稍后刷新"
+    }
+    return "$label：$reason"
+}
+
 data class QueuedMessage(
     val text: String, val target: String?, val transaction: String, val execution: ChatExecution,
     val attachment: AttachmentDraft?, val extra: JsonObject, val failed: Boolean = false, val lastReleasedRun: String? = null,
@@ -319,7 +329,7 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
         updateFor(s) { it.copy(loading = true) }
         val errors = mutableListOf<String>()
         suspend fun <T> load(label: String, block: suspend () -> T): T? = try { block() }
-            catch (error: Exception) { if (error is CancellationException) throw error; errors += "$label：${error.localizedMessage}"; null }
+            catch (error: Exception) { if (error is CancellationException) throw error; errors += refreshError(label, error); null }
         try {
             load("账号") { api.me(s) }?.let { value -> updateFor(s) { it.copy(profile = value) } }
             load("Manager") { api.managers(s) }?.let { value -> updateFor(s) { it.copy(managers = value) } }

@@ -53,8 +53,8 @@ class ApiClient {
     .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).callTimeout(60, TimeUnit.SECONDS).build()
 
-    // A document picker may outlive a pooled connection. Only retry idempotent downloads before headers.
-    private val downloads = client.newBuilder().retryOnConnectionFailure(true).build()
+    // A document picker may outlive a pooled connection. Only GET may reconnect before headers.
+    private val reads = client.newBuilder().retryOnConnectionFailure(true).build()
 
     // The Controller can spend up to 90 seconds collecting all authorized Trace pages.
     private val traces = client.newBuilder().readTimeout(100, TimeUnit.SECONDS).callTimeout(120, TimeUnit.SECONDS).build()
@@ -83,14 +83,14 @@ class ApiClient {
     internal suspend fun transfer(server: ServerAddress, path: List<String>, token: String?, method: String = "GET",
         query: Map<String, String> = emptyMap(), content: RequestBody? = null, file: Boolean = false,
         cookie: String? = null, maxBytes: Long = 64L * 1024 * 1024, output: OutputStream? = null,
-        transport: OkHttpClient = client, onHeaders: (Headers) -> Unit = {}): FilePayload = withContext(Dispatchers.IO) {
+        transport: OkHttpClient = if (method == "GET") reads else client, onHeaders: (Headers) -> Unit = {}): FilePayload = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(server.url(path, query)).header("Accept", if (file) "*/*" else "application/json")
             .apply {
                 if (token != null) header("Authorization", "Bearer $token")
                 if (cookie != null) header("Cookie", cookie)
             }.method(method, content).build()
         val response = suspendCancellableCoroutine { continuation ->
-            val call = (if (output != null && method == "GET") downloads else transport).newCall(request)
+            val call = transport.newCall(request)
             if (output != null) call.timeout().clearTimeout()
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {

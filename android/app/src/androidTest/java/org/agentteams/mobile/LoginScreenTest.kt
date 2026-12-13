@@ -14,6 +14,17 @@ import org.junit.Assert.assertNull
 class LoginScreenTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun resourceRefreshExplainsNetworkFailuresWithoutHidingPermissionErrors() {
+        assertEquals("账号：连接已中断，请检查网络后刷新",
+            refreshError("账号", java.net.SocketException("Software caused connection abort")))
+        assertEquals("任务看板：连接超时，请稍后刷新",
+            refreshError("任务看板", java.net.SocketTimeoutException("timeout")))
+        assertEquals("我的团队：无法连接服务，请检查网络和服务地址",
+            refreshError("我的团队", java.net.UnknownHostException("example.invalid")))
+        val denied = org.agentteams.mobile.core.ApiException(403, "cannot list manager")
+        assertEquals("Manager：${denied.localizedMessage}", refreshError("Manager", denied))
+    }
+
     @Test fun conversationAnnouncesNameAndUnreadCountWithoutAvatarInitial() {
         compose.setContent {
             AppTheme {

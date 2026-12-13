@@ -53,7 +53,7 @@
 | F47 | 永久删除 | 缺永久删除 | 已验收 · 两个临时任务房间分别删除后，meta 和文件均不可访问，原有 20 条记录保留 |
 | F48 | 连接恢复与失败 | 有前台同步，需补重连和会话隔离 | 已验收 · 断网保留原内容与草稿，补齐 52 次编辑，普通消息和队列重试只发一次。Matrix 401 重登恢复原任务。Dashboard 401 在文件页和账号页分别实测重连，保持 Matrix 登录 |
 | F49 | 系统交互与无障碍 | 需重做主题及无障碍适配 | 已验收 · 320dp、1.3 倍字、深色、关闭动画、输入法、返回、键盘和焦点恢复通过。TalkBack 普通话实听助手列表、未读、选中状态、工作台与任务详情，系统无障碍焦点和滚动到达节点产物。 |
-| F50 | 跨端走查 | 待真实账号跨端联调 | 待验证 · 同一 main-dev 双角色登录与 #1853 拓扑到协作房间已核对。Mac 通过视图状态切换，未验证鼠标操作。第 2、3、5、6 组仍缺完整三端操作证据。测试成员与临时权限已清理 |
+| F50 | 跨端走查 | 待真实账号跨端联调 | 待验证 · main-dev 双角色与 #1853 拓扑到协作房间已对照，5 份原件三端摘要相同。第 2、3、6 组仍缺完整三端操作，第 5 组还缺 Apple 系统导出与历史附件保存全流程。Mac 部分操作通过状态切换。临时成员和文件已清理 |
 
 ## 阶段 1
 
@@ -576,3 +576,12 @@
 - 08:33 在临时测试内用 performClick 点击长记录时发生一次 SnapshotStateObserver 并发异常，见 observer-failure.log。系统点击重跑、独立启动正式调试包点击同一项并返回都通过。尚未定位并发原因。临时登录文件与主应用共用了 Keystore 别名，首台模拟器随后需要重新登录，已重连 Matrix 与 Dashboard，见 time-verified、time-main。后续探针需隔离应用身份或密钥。第二台登录有效。
 - Xcode 测试构建期间磁盘耗尽，08:20 OrbStack 因 StorageFull 停止。只压缩本工作区可复原的旧中间 APK，08:22 恢复原有栈。08:35 再次核对 21 条任务 ID 和状态摘要、两团队、8 个 Worker、1 个 Human 与 19 个已加入的房间，见 after.log。启动时 Manager 模型检查一度报网络错误。08:41 从 Android 发到仅有本人和 Manager 的会话，收到 ANDROID_RECOVERY_0841，见 time-sent 和 time-manager。原有 Trace Collector 写入目录权限错误在中断前已有，未更改服务配置。
 - timelineFinal 构建通过，150 项核心测试、51 项设备测试全部通过，lint 0 错误、9 个警告。两台设备安装包与交付 APK 的 SHA-256 一致。F23 的图片补充回执与 F31 的真实审查报告仍待上游支持。
+
+## F41、F42、F43、F48、F50 同一批文件与导出返回
+
+- 12 月 13 日 08:43–09:00，main-dev，Controller 98d433d68ffd，Dashboard local-20261213011936，Codex Harness local-20261213011012，Team Admin 账号。见交付目录 file-ui.html、tests/file-ui/comparison.txt 和 cleanup.txt。核心库、客户端与探针均在 Android 工作区构建，未修改其他客户端。iOS 用 90bc9d6 的隔离工程，macOS 用 5fa75dc 的 SwiftUI 视图。
+- F50 第 5 组。以个人根目录已有的 draft-pr-body.md、此前从历史消息保存的 Paste-avatar.png 和 dev-team #185 的实现节点 index.html 为样本。另通过 PUT /api/v1/humans/{human}/files/{filename} 上传两页 PDF 与中文 PPTX。校验五个原件的字节数及 SHA-256，服务端、Android 系统导出、iOS 下载临时文件和 Mac 的 WorkFile.read 原件全部相符。节点 HTML 与个人任务文件副本也一致。两份临时文件核对字节后移入个人回收站，未清空回收站。递归列表恢复至原有六个文件及大小。模拟器仅移除五份哈希相符的本轮下载。
+- Android 15 API 35，71fbdab 导出 PDF、PPTX，中间调试包 3a65f1fbdacd 导出 Markdown，最终包 d6ca80330a1b 复测五种预览和翻页，导出 HTML 和 PNG。手机预览保留返回、原件下载和当前页码，长文件名换行。对照 docs-root 至 docs-clean，退出文件预览后原行仍选中。Android 按执行节点展示该任务的两个文件，iOS 主任务下合并九个文件并标注节点，Mac 选择相同执行节点列出两个文件。
+- iOS 26.3.1 独立模拟器，XCUI 通过登录、我的文件、PDF 和 PPTX 第二页、Markdown、历史图片、产物 HTML 及退出，耗时 77.345 秒。采集分享前的临时文件摘要，见 ios.sha。已删除本次的专用模拟器。macOS 27.2.1 通过状态切换打开文件浏览与预览，在测试窗口内投递鼠标事件翻页，并从产物页点击团队、执行节点和 index.html，见 mac-html.log。Mac 离屏截图缺少 PDF 正文和部分 WebKit 图层。另取 PDFKit 当前页缩略图，日志记录两次页码和文本长度。PPTX、HTML 用 WKWebView 实际渲染区域截图。未验证 Apple 的系统导出面板、两端各自从历史消息执行保存的全流程及 Mac PDF 窗口最终合成。
+- F48。导出返回后两次出现账号刷新连接中断。doc-issue 为原英文异常，doc-notice 为改后中文指引。保留网络中断、超时、服务地址与 API 权限错误的区别。doc-off、doc-online 为第二台设备飞行模式及恢复。MockWebServer 在复用连接收到请求后、响应头返回前断开，GET /api/v1/me 原先抛 EOF。允许普通 GET 走 OkHttp 已有的连接失败恢复逻辑，Trace 独立超时和取消机制保留，POST 和 PUT 等写操作不启用传输层重试。测试确认刷新在新连接成功，POST 注销请求只发一次，原有写入中断测试继续通过。见 docRetryRed.log、docRetryGreen.log。真实服务两次系统导出返回后未再出现刷新错误，未直接观测真机网络层的重试次数。
+- docRecovered 构建成功，152 项核心测试、52 项设备测试通过，lint 0 个错误、9 个警告。两个模拟器与交付 APK 的 SHA-256 同为 d6ca80330a1b3f753785b256f35530967398c21330e71c02914437046a3a5fd9。F23 图片补充回执与 F31 的 review.report 仍需真实上游事件复测。
