@@ -9,6 +9,24 @@ class TaskTimelineTest {
         title = "验收节点", executionRoomId = "!n:s", assignee = "tester", runId = "x517")
     private val all = listOf(child, root)
 
+    @Test fun roomUpdatesRespectRouteScopeBaselineAndArchive() {
+        val flow = json.decodeFromString<Workflow>("""{"project_id":"project","team_id":"team","title":"项目","status":"active",
+            "source_room_id":"!a:s","reply_route":{"channel":"matrix","target_session":"room:!b:s"},
+            "nodes":[{"id":"root","name":"主任务","status":"active"}]}""")
+        val parent = flow.boardTasks.single()
+        val other = child.copy(id = "other/project/node", teamId = "other", status = "active")
+        val initial = RoomProgress().refresh(listOf(parent, child, other), emptySet())
+        assertTrue(initial.pending.isEmpty())
+        val next = initial.refresh(listOf(parent, child.copy(status = "active")), emptySet())
+        assertEquals(setOf("!a:s", "!b:s"), next.pending.keys)
+        assertEquals(setOf(root.id), next.pending["!b:s"])
+        val read = next.read("!a:s")
+        assertEquals(setOf("!b:s"), read.pending.keys)
+        assertTrue(read.refresh(listOf(parent, child), setOf("!n:s")).pending.isEmpty())
+        val unrelated = flow.copy(reply_route = json.decodeFromString("""{"channel":"other","target_session":"room:!b:s"}"""))
+        assertFalse(unrelated.boardTasks.single().fromRoom("!b:s"))
+    }
+
     @Test fun roomDeletionIncludesLinkedExecutionsButNotSourceRoomsOrOtherTeams() {
         val main = root.copy(executionRoomId = "!r:s", sourceRoomId = "!dm:s")
         val linked = child.copy(mainTaskId = main.taskId)

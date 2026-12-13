@@ -85,7 +85,9 @@ data class BoardTask(
     val executionRoomId: String? = null, val sourceRoomId: String? = null,
     val parentTaskId: String? = null, val dependencies: List<String> = emptyList(), val kind: String? = null,
     val created: String = "", val runId: String = "", val mainTaskId: String? = null, val revisionOf: String? = null,
+    val workflowRooms: Set<String> = emptySet(),
 ) {
+    fun fromRoom(room: String) = sourceRoomId == room || room in workflowRooms
     val stage: TaskStage get() = TaskStage.from(status)
     val scope: Map<String, String> get() = if (teamId.isEmpty()) emptyMap() else mapOf("team" to teamId)
     val canCancel: Boolean get() = stage in setOf(TaskStage.PENDING, TaskStage.ASSIGNED, TaskStage.ACTIVE, TaskStage.REVIEW) &&
@@ -114,17 +116,20 @@ fun BoardTask.activityTime(rooms: Map<String, Long>): Long {
     @Serializable data class Detail(
         val task_id: String, val status: String = "", val assigned_to: String = "",
         val room_id: String = "", val source_room_id: String = "", val summary: String? = null,
-        val parent_task_id: String? = null, val depends_on: List<String>? = null, val task_kind: String? = null,
+        val parent_task_id: String? = null, val depends_on: List<String>? = null, val task_kind: String? = null, val project_id: String = "",
     )
     val boardTasks: List<BoardTask> get() = nodes.map { node ->
-        val detail = tasks_detail.firstOrNull { it.task_id == node.id }
+        val detail = tasks_detail.firstOrNull { it.task_id == node.id && (it.project_id.isBlank() || it.project_id == project_id) }
         val execution = matrixRoomId(detail?.room_id)
-        val origin = listOf(detail?.source_room_id, source_room_id, reply_route.text("room_id")).firstNotNullOfOrNull(::matrixRoomId)
+        val route = reply_route.takeIf { it.text("channel") == "matrix" }
+        val rooms = listOf(detail?.source_room_id, source_room_id, route?.text("target_session"),
+            reply_route.takeIf { it.text("channel") in setOf(null, "matrix") }?.text("room_id")).mapNotNull(::matrixRoomId)
+        val origin = rooms.firstOrNull()
         BoardTask("$team_id/$project_id/${node.id}", node.id, project_id, team_id, node.name, title,
             detail?.status?.takeIf { it.isNotEmpty() } ?: node.status,
             listOf(detail?.assigned_to, node.assignee).firstOrNull { !it.isNullOrEmpty() } ?: "未分配",
             execution ?: origin, detail?.summary, execution, origin, detail?.parent_task_id ?: node.parent_task_id,
-            detail?.depends_on ?: edges.filter { it.target == node.id }.map { it.source }, detail?.task_kind)
+            detail?.depends_on ?: edges.filter { it.target == node.id }.map { it.source }, detail?.task_kind, workflowRooms = rooms.toSet())
     }
 }
 

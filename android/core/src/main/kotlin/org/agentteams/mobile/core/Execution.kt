@@ -156,6 +156,31 @@ private fun collapseSteps(group: List<ChatMessage>): ChatMessage {
         revisionId = group.last().revisionId, sourceIds = group.flatMap { it.sourceIds + it.id + it.revisionId }.toSet())
 }
 
+fun turnSeconds(rows: List<ChatMessage>, originals: List<ChatMessage>, agents: Set<String>): Map<String, Long> {
+    val starts = mutableMapOf<Triple<String, String, String?>, Long>()
+    val elapsed = mutableMapOf<String, Long>()
+    fun ChatMessage.key() = runId?.takeIf { it.isNotBlank() && sender in agents }?.let { Triple(sender, it, threadId) }
+    for (row in originals) {
+        if (row.content["org.agentteams.answer_preview"] == JsonPrimitive(true) && row.timestamp > 0)
+            starts.putIfAbsent(row.key() ?: continue, row.timestamp)
+    }
+    for (row in rows) {
+        val key = row.key() ?: continue
+        if (row.blocks.isNotEmpty() && row.blocks.all { it.text("type") in setOf("thinking", "tool_call") }) {
+            if (row.timestamp > 0) starts[key] = minOf(starts[key] ?: Long.MAX_VALUE, row.timestamp)
+            continue
+        }
+        val start = starts[key] ?: continue
+        val end = row.editedAt ?: row.timestamp
+        if (end > start && row.isAnswerText && !row.streaming && !row.stopped && row.executionNotice == null &&
+            row.content.text("msgtype") == "m.text" && "org.agentteams.approval" !in row.content) {
+            elapsed[row.id] = (end - start) / 1000
+            starts.remove(key)
+        }
+    }
+    return elapsed
+}
+
 private val placeholderBody = Regex("处理中[.。…]*")
 
 private val ChatMessage.processMarker: Boolean

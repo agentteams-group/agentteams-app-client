@@ -64,6 +64,8 @@ fun List<ChatMessage>.topic(anchor: String): MessageTopic {
 }
 @Serializable data class MessagePage(val chunk: List<MatrixEvent> = emptyList(), val end: String? = null, val state: List<MatrixEvent> = emptyList())
 data class RoomSearchPage(val events: List<MatrixEvent>, val nextBatch: String?)
+private val replyFallback = Regex("""^(?:> [^\r\n]*\r?\n)+\r?\n""")
+
 data class ChatMessage(val id: String, val sender: String, val timestamp: Long, val body: String, val content: JsonObject,
     val sourceIds: Set<String> = emptySet(), val stopped: Boolean = false,
     val revisionId: String = id, val relation: JsonObject? = content.obj("m.relates_to"), val ended: Boolean = false,
@@ -74,7 +76,15 @@ data class ChatMessage(val id: String, val sender: String, val timestamp: Long, 
     val decisionActivity: List<ChatMessage> = emptyList(),
 ) {
     val fileRefs by lazy { content.fileReferences(body) }
-    val displayBody get() = body.withoutReferenceSuffix(fileRefs)
+    val displayBody get() = withoutQuote(body).withoutReferenceSuffix(fileRefs)
+    fun withoutQuote(text: String) = if (replyId != null && text.startsWith("> <@"))
+        text.replaceFirst(replyFallback, "") else text
+    fun quoteId(agent: Boolean): String? {
+        if (relation?.get("is_falling_back") == JsonPrimitive(true) || relation?.text("rel_type") == "m.replace") return null
+        val automatic = !runId.isNullOrBlank() || content.text("org.agentteams.reply_txn")?.startsWith("matrix-reply:") == true
+        return replyId.takeUnless { agent && automatic && threadId == null && !body.startsWith("> <@") &&
+            content.text("formatted_body")?.startsWith("<mx-reply>") != true }
+    }
     val runId: String? = content.obj("org.agentteams.run")?.text("run_id") ?: content.text("org.agentteams.run_id")
     val blocks: List<JsonObject> = content.obj("org.agentteams.run")?.let { run ->
         val legacy = when (run["version"]) {

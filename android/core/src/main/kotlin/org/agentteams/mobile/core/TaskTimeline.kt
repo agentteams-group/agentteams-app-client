@@ -79,6 +79,30 @@ fun boardRows(tasks: List<BoardTask>, archived: Set<String>, search: String): Ma
     }
 }
 
+// One in-memory baseline per account. Partial refreshes must not create or acknowledge updates.
+class RoomProgress(
+    private val baseline: Map<String, Map<String, Map<String, String>>>? = null,
+    val pending: Map<String, Set<String>> = emptyMap(),
+) {
+    fun read(room: String) = RoomProgress(baseline, pending - room)
+
+    fun refresh(tasks: List<BoardTask>, archived: Set<String>): RoomProgress {
+        val next = mutableMapOf<String, MutableMap<String, Map<String, String>>>()
+        for ((task, children) in boardRows(tasks, archived, "")) {
+            val statuses = (children + task).associate { it.id to it.status }
+            for (room in task.workflowRooms + listOfNotNull(task.sourceRoomId)) {
+                next.getOrPut(room) { mutableMapOf() }[task.id] = statuses
+            }
+        }
+        val changed = next.mapValues { (room, rows) ->
+            rows.keys.filterTo(mutableSetOf()) { id ->
+                id in pending[room].orEmpty() || (baseline != null && baseline[room]?.get(id) != rows[id])
+            }
+        }.filterValues { it.isNotEmpty() }
+        return RoomProgress(next, changed)
+    }
+}
+
 private fun instant(value: String?) = value?.let { runCatching { Instant.parse(it) }.getOrNull() }
 
 private fun elapsedBetween(start: Instant?, end: Instant?): String? {
