@@ -100,6 +100,36 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testAssistantRoleScope() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_SCOPE_ROLE"] != nil,
+                          "Requires a signed-in platform admin or ordinary member with a joined team.")
+        let team = try XCTUnwrap(env["AT_IOS_TEAM"])
+        let role = try XCTUnwrap(env["AT_IOS_SCOPE_ROLE"])
+        continueAfterFailure = false
+        XCTAssertTrue(["platform","member"].contains(role))
+        let app = XCUIApplication()
+        app.launch()
+        let issue = app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "部分数据暂不可用")).firstMatch
+        XCTAssertTrue(app.buttons["我的团队"].waitForExistence(timeout:15))
+        app.buttons["我的团队"].tap()
+        let row = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", team)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout:12))
+        capture("roleTeams")
+        app.buttons["工作台"].tap()
+        XCTAssertTrue(app.buttons["已归档任务房间"].waitForExistence(timeout:10))
+        XCTAssertFalse(issue.exists)
+        capture("roleBoard")
+        app.buttons["助手"].tap()
+        let heading = role == "platform" ? "平台助手" : "暂无可访问的助手"
+        XCTAssertTrue(app.staticTexts[heading].waitForExistence(timeout:10))
+        XCTAssertEqual(app.staticTexts["平台助手"].exists,role == "platform")
+        if role == "member" { XCTAssertFalse(app.staticTexts["团队助手"].exists) }
+        XCTAssertFalse(issue.exists)
+        capture("roleAssistants")
+    }
+
+    @MainActor
     func testNavigationAccessibility() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_TEAM"] != nil,

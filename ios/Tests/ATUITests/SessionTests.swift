@@ -294,6 +294,82 @@ struct SessionTests {
         }
     }
 
+    @Test func expiredPlatformSessionCannotRestorePrivateDraftAfterDowngrade() async throws {
+        let (store,_) = try setup()
+        let id = "!manager:s"
+        store.managers = [try JSONDecoder().decode(Assistant.self,from:Data(
+            #"{"name":"default","roomID":"!manager:s","matrixUserID":"@manager:s"}"#.utf8))]
+        store.drafts[id + "|"] = Draft(text:"private")
+        await store.refresh()
+        #expect(store.session == nil)
+        _ = await store.login(matrix:address,controller:address,username:"alice",password:"pass")
+        store.matrix.nextBatch = "sync"
+        store.matrix.rooms[id] = ChatRoom(id:id)
+        await store.refresh()
+        #expect(store.drafts[id + "|"] == nil)
+        #expect(store.rooms.allSatisfy { $0.id != id })
+        await store.logout()
+        _ = await store.login(matrix:address,controller:address + "/different",username:"alice",password:"pass")
+        store.matrix.rooms[id] = ChatRoom(id:id)
+        await store.refresh()
+        #expect(store.rooms.contains { $0.id == id })
+    }
+
+    @Test func teamAdminSkipsPlatformDirectoryButKeepsLeaderAndGroup() async throws {
+        let (store,_) = try setup(token:"team-admin")
+        store.matrix.rooms["!team:s"] = ChatRoom(id:"!team:s")
+        await store.refresh()
+        #expect(store.resourceErrors.isEmpty)
+        #expect(store.assistantRooms.map(\.id) == [leader.id])
+        #expect(store.rooms.contains { $0.id == "!team:s" })
+        #expect(store.workers.count == 1)
+    }
+
+    @Test func removedTeamCannotReopenLeaderAsOrdinaryRoom() async throws {
+        for token in ["denied-team","removed-team"] {
+            let (store,_) = try setup(token:token)
+            store.teams = [try JSONDecoder().decode(Team.self,from:Data(
+                #"{"name":"dev","leaderDMRoomID":"!private:s","admin":{"name":"alice","matrixUserId":"@alice:s"}}"#.utf8))]
+            await store.refresh()
+            #expect(store.resourceErrors.isEmpty == (token == "removed-team"))
+            #expect(store.teams.isEmpty && store.assistantRooms.isEmpty)
+            #expect(store.drafts.isEmpty && store.path == [.team("dev")])
+            await store.refresh()
+            #expect(store.matrix.rooms[leader.id] != nil)
+            #expect(!store.canPost(leader.id))
+            store.openRoom(leader.id)
+            #expect(store.path == [.team("dev")])
+        }
+    }
+
+    @Test func lostPlatformAccessCannotReopenManagerAsOrdinaryRoom() async throws {
+        for token in ["member","denied-admin","offline-admin"] {
+            let (store,_) = try setup(token:token)
+            let room = RoomDestination(id:"!manager:s",name:"平台助手",target:"@manager:s")
+            store.managers = [try JSONDecoder().decode(Assistant.self,from:Data(
+                #"{"name":"default","roomID":"!manager:s","matrixUserID":"@manager:s"}"#.utf8))]
+            store.matrix.rooms[room.id] = ChatRoom(id:room.id)
+            store.matrix.rooms["!team:s"] = ChatRoom(id:"!team:s")
+            store.path = [.room(room)]
+            store.drafts[room.id + "|"] = Draft(text:"未发送")
+            await store.refresh()
+            #expect(store.resourceErrors.isEmpty == (token == "member"))
+            if token == "offline-admin" {
+                #expect(store.assistantRooms.contains { $0.id == room.id })
+                #expect(store.drafts[room.id + "|"]?.text == "未发送")
+                continue
+            }
+            #expect(store.managers.isEmpty)
+            #expect(store.path.isEmpty && store.drafts[room.id + "|"] == nil)
+            #expect(!store.canPost(room.id))
+            store.openRoom(room.id)
+            #expect(store.path.isEmpty)
+            if token == "member" { #expect(store.assistantRooms.isEmpty) }
+            store.openRoom("!team:s")
+            #expect(store.path.count == 1)
+        }
+    }
+
     @Test func changedRoleClosesPrivateRouteAndBlocksPost() async throws {
         let (store,_) = try setup()
         await store.refresh()
@@ -555,7 +631,23 @@ private final class LoginProtocol: URLProtocol, @unchecked Sendable {
             if request.value(forHTTPHeaderField:"Authorization") == "Bearer expired" { status = 401 }
             else if url.path.contains("/forbidden/") { status = 403 }
             else if url.path.contains("/unknown/") { status = 404 }
+            else if ["Bearer denied-admin","Bearer offline-admin"].contains(request.value(forHTTPHeaderField:"Authorization")) {
+                body = #"{"name":"alice","permissionLevel":1}"#
+            }
             else { body = #"{"name":"alice","permissionLevel":2}"# }
+        case "managers":
+            switch request.value(forHTTPHeaderField:"Authorization") {
+            case "Bearer team-admin","Bearer member":
+                Issue.record("A non-platform account requested the Manager directory")
+                status = 403
+            case "Bearer denied-admin": status = 403
+            case "Bearer offline-admin": status = 503
+            default: break
+            }
+        case "teams" where request.value(forHTTPHeaderField:"Authorization") == "Bearer denied-team": status = 403
+        case "teams" where request.value(forHTTPHeaderField:"Authorization") == "Bearer removed-team": body = #"{"teams":[]}"#
+        case "teams" where request.value(forHTTPHeaderField:"Authorization") == "Bearer member":
+            body = #"{"teams":[{"name":"dev","teamRoomID":"!team:s","leaderDMRoomID":"!private:s","admin":{"name":"other","matrixUserId":"@other:s"}}]}"#
         case "teams": body = #"{"teams":[{"name":"dev","teamName":"研发","teamRoomID":"!team:s","leaderName":"leader","leaderDMRoomID":"!private:s","admin":{"name":"alice","matrixUserId":"@alice:s"}}]}"#
         case "workers": body = #"{"workers":[{"name":"leader","team":"dev","matrixUserID":"@leader:s"}]}"#
         case "archived": body = #"{"rooms":[]}"#

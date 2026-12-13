@@ -79,7 +79,14 @@ public final class AppStore {
     var matrix = MatrixState()
     private(set) var respondingToInvites = Set<String>()
     private(set) var inviteErrors: [String:String] = [:]
-    var managers: [Assistant] = []
+    // Matrix may still list a private room after the Controller removes its directory entry.
+    @ObservationIgnored private var knownAssistantRooms = Set<String>()
+    var managers: [Assistant] = [] {
+        didSet {
+            knownAssistantRooms.formUnion(managers.compactMap(\.roomID))
+            knownAssistantRooms.formUnion(managers.compactMap(\.leaderDMRoomID))
+        }
+    }
     var workers: [Assistant] = []
     var archived: [ArchivedRoomList.Room] = []
     var archiveError: String?
@@ -110,7 +117,9 @@ public final class AppStore {
     var sending: Bool { !sendingRooms.isEmpty }
     func sending(in room: String) -> Bool { sendingRooms[room] != nil }
     func sending(_ item: QueuedMessage, room: String) -> Bool { sendingRooms[room]?.transaction == item.id }
-    var teams: [Team] = []
+    var teams: [Team] = [] {
+        didSet { knownAssistantRooms.formUnion(teams.compactMap(\.leaderDMRoomID)) }
+    }
     var path: [Route] = []
     var workspace = 0
     var fileFolders: [String:[String]] = [:]
@@ -169,7 +178,7 @@ public final class AppStore {
         if managers.contains(where: { $0.roomID == id || $0.leaderDMRoomID == id }) {
             return profile?.permissionLevel == 1
         }
-        return true
+        return !knownAssistantRooms.contains(id)
     }
 
     var rooms: [ChatRoom] { matrix.rooms.values.filter { allowsRoom($0.id) }.sorted { $0.lastActivity > $1.lastActivity } }
@@ -267,6 +276,7 @@ public final class AppStore {
             do { try vault.save(s) }
             catch { try? await api.logout(s); self.error = error.localizedDescription; return false }
             if let previous = expiredSession, previous.userID != s.userID || previous.controller != s.controller || previous.matrix != s.matrix {
+                knownAssistantRooms = []
                 drafts = [:]
                 restorePath = []
                 selectedTab = 0
@@ -297,6 +307,7 @@ public final class AppStore {
         do { try vault.clear() }
         catch { self.error = error.localizedDescription; return }
         reset()
+        knownAssistantRooms = []
         expiredSession = nil
         drafts = [:]
         restorePath = []
@@ -464,16 +475,28 @@ public final class AppStore {
             if (error as? APIError)?.isUnauthorized == true { expire(s); return }
             failures.append("账号：\(connectionMessage(error))")
         }
+        guard session?.id == s.id, !Task.isCancelled else { return }
+        if profile?.permissionLevel != 1 { managers = [] }
         do {
             let value = try await api.teams(s)
             guard session?.id == s.id, !Task.isCancelled else { return }
             teams = value.teams ?? []
-        } catch { failures.append("团队：\(error.localizedDescription)") }
-        do {
-            let value = try await api.managers(s)
+        } catch {
             guard session?.id == s.id, !Task.isCancelled else { return }
-            managers = value.managers ?? []
-        } catch { failures.append("Manager：\(error.localizedDescription)") }
+            if case APIError.http(403,_) = error { teams = [] }
+            failures.append("团队：\(error.localizedDescription)")
+        }
+        if profile?.permissionLevel == 1 {
+            do {
+                let value = try await api.managers(s)
+                guard session?.id == s.id, !Task.isCancelled else { return }
+                managers = value.managers ?? []
+            } catch {
+                guard session?.id == s.id, !Task.isCancelled else { return }
+                if case APIError.http(403,_) = error { managers = [] }
+                failures.append("Manager：\(error.localizedDescription)")
+            }
+        }
         do {
             let value = try await api.workers(s)
             guard session?.id == s.id, !Task.isCancelled else { return }
