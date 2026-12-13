@@ -36,7 +36,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -57,6 +60,7 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
 
 @Composable internal fun FilePreviewDialog(request: PreviewRequest,
     actions: (@Composable (FilePayload, Boolean) -> Unit)? = null, close: () -> Unit) {
+    val filename = remember(request) { displayFilename(request.name) }
     var confirmed by remember(request) { mutableStateOf(false) }
     var warning by remember(request) { mutableStateOf(false) }
     var ready by remember(request) { mutableStateOf<PreviewFile?>(null) }
@@ -69,9 +73,9 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
                 warning = true
                 return@LaunchedEffect
             }
-            ready = PreviewFile(request.name, request.load())
+            ready = PreviewFile(filename, request.load())
         } catch (limit: PreviewLimit) {
-            ready = PreviewFile(request.name, FilePayload(ByteArray(0), limit.mime), limit)
+            ready = PreviewFile(filename, FilePayload(ByteArray(0), limit.mime), limit)
         } catch (failure: Exception) {
             if (failure is CancellationException) throw failure
             failed = failure
@@ -79,7 +83,7 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
     }
     if (warning && !confirmed) {
         AlertDialog(onDismissRequest = close,
-            title = { Text(safeFilename(request.name), style = MaterialTheme.typography.titleMedium) },
+            title = { Text(filename, style = MaterialTheme.typography.titleMedium) },
             text = { Text("可能含有敏感信息，请确认后查看。") },
             confirmButton = { Action("确认查看", primary = true) { confirmed = true } },
             dismissButton = { Action("取消", click = close) })
@@ -91,10 +95,13 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
             Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Action("返回", !busy.value) { close() }
-                    Text("文件预览", style = MaterialTheme.typography.titleSmall)
+                    Text("文件预览", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                    val clipboard = LocalClipboardManager.current
+                    Action("复制文件名") { clipboard.setText(AnnotatedString(filename)) }
                 }
                 HorizontalDivider()
-                Text(safeFilename(request.name), Modifier.padding(top = 16.dp).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+                Text(filename, Modifier.padding(top = 8.dp).semantics { heading() },
+                    style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                 val file = ready
                 if (file != null) key(request) { FilePreviewContent(file, busy, actions) }
                 else PreviewStatus(failed) { attempt++ }
@@ -335,12 +342,12 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
     var busy by processing
     val safe = safeFilename(file.name)
     val mime = file.payload.mime.substringBefore(';')
-    val isPdf = mime == "application/pdf" || safe.endsWith(".pdf", ignoreCase = true)
-    val ext = safe.substringAfterLast('.').lowercase()
+    val ext = file.name.substringAfterLast('.').lowercase()
+    val isPdf = mime == "application/pdf" || ext == "pdf"
     val isImage = mime.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "gif")
     var source by remember { mutableStateOf(false) }
     val text = remember(file) {
-        if (file.payload.mime.startsWith("text/") || safe.substringAfterLast('.').lowercase() in setOf("md", "txt", "json", "csv", "log", "html", "htm", "kt", "js", "py", "go", "ts", "css", "yml", "yaml", "sh", "xml", "java", "rs", "sql", "tsx")) {
+        if (file.payload.mime.startsWith("text/") || ext in setOf("md", "txt", "json", "csv", "log", "html", "htm", "kt", "js", "py", "go", "ts", "css", "yml", "yaml", "sh", "xml", "java", "rs", "sql", "tsx")) {
             val bytes = file.payload.bytes
             bytes.decodeToString(endIndex = minOf(bytes.size, 128 * 1024)) + if (bytes.size > 128 * 1024) "\n… 可导出查看全文" else ""
         } else null

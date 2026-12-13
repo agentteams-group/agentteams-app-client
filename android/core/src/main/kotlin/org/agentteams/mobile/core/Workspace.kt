@@ -182,9 +182,11 @@ fun taskTopology(task: BoardTask, tasks: List<BoardTask>): List<List<BoardTask>>
     return rows
 }
 
-fun safeFilename(filename: String): String {
+fun safeFilename(filename: String) = displayFilename(filename).take(150)
+
+fun displayFilename(filename: String): String {
     val name = filename.replace('\\', '/').substringAfterLast('/').filterNot(Char::isISOControl)
-    return name.takeUnless { it.isEmpty() || it == "." || it == ".." }?.take(150) ?: "附件"
+    return name.takeUnless { it.isEmpty() || it == "." || it == ".." } ?: "附件"
 }
 
 val ChatMessage.attachment: String? get() = content.text("url")?.takeIf {

@@ -10,6 +10,31 @@ import org.junit.Test
 class FilePreviewTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun longTitleUsesOneLineAndCanBeCopiedWithoutEllipsis() {
+        val name = "meeting-".repeat(21) + ".md"
+        val request = PreviewRequest("reports/$name") { FilePayload("预览正文".encodeToByteArray(), "text/markdown") }
+        var clipboard: android.content.ClipboardManager? = null
+        compose.setContent {
+            clipboard = androidx.compose.ui.platform.LocalContext.current.getSystemService(android.content.ClipboardManager::class.java)
+            AppTheme { FilePreviewDialog(request) {} }
+        }
+        val results = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        compose.onNodeWithText(name).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(results) }
+        check(results.single().lineCount == 1 && results.single().isLineEllipsized(0))
+        compose.onNodeWithText("下载原文件").assertIsDisplayed()
+        compose.onNodeWithText("源码").assertIsDisplayed()
+        val original = compose.runOnIdle { clipboard?.primaryClip }
+        try {
+            compose.onNodeWithText("复制文件名").performClick()
+            compose.runOnIdle { check(clipboard?.primaryClip?.getItemAt(0)?.text?.toString() == name) }
+        } finally {
+            compose.runOnIdle {
+                if (original != null) clipboard?.setPrimaryClip(original)
+                else if (android.os.Build.VERSION.SDK_INT >= 28) clipboard?.clearPrimaryClip()
+            }
+        }
+    }
+
     @Test fun loadKeepsTheSameWindowAndBackTarget() {
         val payload = kotlinx.coroutines.CompletableDeferred<FilePayload>()
         val request = PreviewRequest("probe.py") { payload.await() }

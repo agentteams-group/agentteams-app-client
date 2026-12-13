@@ -195,11 +195,14 @@ import org.agentteams.mobile.core.*
     }
     val tools = calls.filterNotNull()
     val failed = tools.count { it.failed }
+    val mixed = tools.isNotEmpty() && tools.size < blocks.size
+    var showThinking by rememberSaveable { mutableStateOf(false) }
     val current = tools.lastOrNull { streaming && it.running } ?: tools.lastOrNull()
     val title = if (current == null) "思考摘要" else listOfNotNull(current.action,
-        current.target ?: current.name.takeIf { it.isNotBlank() }).joinToString(" · ")
+        current.target ?: current.shortName).joinToString(" · ")
     val status = runLabel ?: current?.statusLabel(streaming) ?: if (streaming) "正在输出…" else "查看"
-    OutlinedCard(Modifier.fillMaxWidth()) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().bringIntoViewRequester(header).semantics { stateDescription = if (expanded) "已展开" else "已收起" }
             .clickable(role = Role.Button, onClickLabel = if (expanded) "收起执行过程" else "展开执行过程") {
                 expanded = !expanded
@@ -208,27 +211,45 @@ import org.agentteams.mobile.core.*
                     header.bringIntoView()
                 }
             }
-            .heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            Icon(Icons.Outlined.Build, null, Modifier.size(15.dp))
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (tools.isNotEmpty()) Text("${tools.size} 次调用 · $failed 次失败", style = MaterialTheme.typography.bodySmall,
-                    color = if (failed > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+            .heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(Icons.Outlined.Build, null, Modifier.size(14.dp), tint = muted)
+            if (mixed && expanded) Box(Modifier.weight(1f)) {
+                Action(if (showThinking) "收起思考" else "查看思考") {
+                    showThinking = !showThinking
+                    scope.launch {
+                        withFrameNanos { }
+                        header.bringIntoView()
+                    }
+                }
+            } else Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+                color = if (streaming) LocalContentColor.current else muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (tools.isNotEmpty()) {
+                val count = if (failed > 0 && tools.size > 1) "${tools.size} 次调用 · $failed 次失败" else "${tools.size} 次调用"
+                Text(count, style = MaterialTheme.typography.bodySmall,
+                    color = if (failed > 0) MaterialTheme.colorScheme.error else muted)
             }
-            Text(status, style = MaterialTheme.typography.bodySmall,
-                color = if (runLabel == null && current?.failed == true) MaterialTheme.colorScheme.error else LocalContentColor.current)
+            if (!(failed > 0 && tools.size > 1 && runLabel == null && !streaming)) {
+                Text(status, style = MaterialTheme.typography.bodySmall, color = when {
+                    runLabel == null && current?.failed == true -> MaterialTheme.colorScheme.error
+                    streaming -> MaterialTheme.colorScheme.tertiary
+                    else -> muted
+                })
+            }
             Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                null, Modifier.size(16.dp))
+                null, Modifier.size(16.dp), tint = muted)
         }
         if (expanded) blocks.forEachIndexed { index, block ->
-            HorizontalDivider()
             val step = calls[index]
-            if (step == null) {
-                val text = (block.obj("payload") ?: block).text("content").orEmpty()
-                SelectionContainer { Text(text, Modifier.padding(9.dp)) }
-            } else key(step.data.text("tool_call_id") ?: index) {
-                ToolDetails(step, streaming, index == focusedIndex)
+            key(step?.data?.text("tool_call_id") ?: index) {
+                if (step != null) {
+                    HorizontalDivider()
+                    ToolDetails(step, streaming, index == focusedIndex)
+                } else if (!mixed || showThinking) {
+                    HorizontalDivider()
+                    val text = (block.obj("payload") ?: block).text("content").orEmpty()
+                    SelectionContainer { Text(text, Modifier.padding(9.dp)) }
+                }
             }
         }
     }
@@ -259,7 +280,7 @@ import org.agentteams.mobile.core.*
         }
         .heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 5.dp), verticalArrangement = Arrangement.Center) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(listOfNotNull(step.action, step.name.takeIf { it.isNotBlank() }).joinToString(" · "),
+            Text(listOfNotNull(step.action, if (details) step.name.takeIf { it.isNotBlank() } else step.shortName).joinToString(" · "),
                 Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
                 color = if (active && step.running) tint else LocalContentColor.current)
             Text(step.statusLabel(active) + (step.durationMs?.let { " · $it ms" } ?: ""),
@@ -267,8 +288,8 @@ import org.agentteams.mobile.core.*
             Icon(if (details) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                 null, Modifier.padding(start = 4.dp).size(16.dp), tint = muted)
         }
-        step.target?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-        if (!details) step.summary?.let {
+        if (details || !step.failed || step.summary == null) step.target?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        if (!details && (step.failed || step.target == null)) step.summary?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = tint, maxLines = if (step.failed) 2 else 1, overflow = TextOverflow.Ellipsis)
         }
     }

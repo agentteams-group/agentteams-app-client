@@ -24,6 +24,7 @@ class ToolStep(val data: JsonObject) {
     val name = data.text("tool_name").orEmpty()
     private val tool = name.lowercase().replace('-', '_').replace(' ', '_')
     private val task = tool == "teamharness.task" || tool == "mcp__teamharness__task"
+    val shortName = name.takeUnless { task || it.isBlank() }
     val arguments = data["arguments"] ?: data["args"]
     private val args = arguments.record()
     private val taskAction = if (task) args?.text("action") else null

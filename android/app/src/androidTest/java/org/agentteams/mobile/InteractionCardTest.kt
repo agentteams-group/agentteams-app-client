@@ -55,6 +55,18 @@ class InteractionCardTest {
         compose.onNodeWithText("3").assertExists()
     }
 
+    @Test fun longDraftKeepsSizeAndPreviewWithinReach() {
+        val model = offlineModel()
+        val room = RoomDestination("r", "会话")
+        val draft = AttachmentDraft("报告".repeat(45) + ".txt", FilePayload("内容".encodeToByteArray(), "text/plain"))
+        val state = AppState(selectedRoom = room, attachments = mapOf("r" to draft))
+        compose.setContent { AppTheme { Box(Modifier.width(320.dp)) { ChatScreen(state, model, room) } } }
+        compose.onNodeWithText("6 B", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("移除").assertIsDisplayed()
+        compose.onNodeWithText(draft.name).assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNodeWithText("内容").assertIsDisplayed()
+    }
+
     @Test fun chatWarningAllowsOnlyAgentAndMatchingTaskToOfferDownload() {
         val model = offlineModel()
         val bot = Assistant("bot", matrixUserID = "@bot:s")
@@ -501,6 +513,56 @@ class InteractionCardTest {
         compose.onNodeWithText(output).assertHeightIsEqualTo(folded)
     }
 
+    @Test fun chatTextUsesFourteenSpOnBothSides() {
+        compose.setContent { AppTheme {
+            androidx.compose.foundation.layout.Column {
+                MessageText("我的问题", true) {}
+                MessageText("对方的回复", false) {}
+            }
+        } }
+        for (text in listOf("我的问题", "对方的回复")) {
+            val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            compose.onNodeWithText(text, useUnmergedTree = true)
+                .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            assertEquals(14f, layouts.single().layoutInput.style.fontSize.value)
+        }
+    }
+
+    @Test fun completedCallsUseOneLineAndOmitZeroFailures() {
+        val calls = List(3) { buildJsonObject {
+            put("type", "tool_call"); put("status", "succeeded"); put("tool_name", "read_file")
+        } }
+        compose.setContent { AppTheme { Box(Modifier.width(300.dp)) { RunSteps(calls, false) } } }
+        compose.onNodeWithText("0 次失败", substring = true).assertDoesNotExist()
+        val count = compose.onNodeWithText("3 次调用", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val status = compose.onNodeWithText("已完成", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertEquals(status.top, count.top)
+        compose.onNode(hasStateDescription("已收起")).assertHeightIsEqualTo(48.dp).performClick()
+        compose.onAllNodes(hasStateDescription("详情已收起")).assertCountEquals(3)
+    }
+
+    @Test fun mixedStepsOpenOnTheToolsAndKeepThinkingAvailableInOrder() {
+        val thought = buildJsonObject { put("type", "thinking"); put("content", "检查上下文") }
+        val tool = buildJsonObject {
+            put("type", "tool_call"); put("status", "failed"); put("tool_name", "teamharness.task")
+            putJsonObject("arguments") { put("action", "create") }
+            put("error", "缺少任务标题")
+        }
+        compose.setContent { AppTheme { RunSteps(listOf(thought, tool), false) } }
+        compose.onNodeWithText("创建任务").performClick()
+        compose.onNodeWithText("缺少任务标题").assertIsDisplayed()
+        compose.onNodeWithText("检查上下文").assertDoesNotExist()
+        compose.onNodeWithText("查看思考").performClick()
+        val thinking = compose.onNodeWithText("检查上下文").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val step = compose.onNodeWithText("创建任务")
+        assertTrue(thinking.bottom <= step.getUnclippedBoundsInRoot().top)
+        step.performClick()
+        compose.onNodeWithText("创建任务 · teamharness.task").assertIsDisplayed()
+        compose.onNodeWithText("收起思考").performClick()
+        compose.onNodeWithText("检查上下文").assertDoesNotExist()
+        compose.onNodeWithText("复制参数").assertIsDisplayed()
+    }
+
     @Test fun shortToolFieldsShareTheCopyRowAndKeepFullTouchTargets() {
         val step = buildJsonObject {
             put("type", "tool_call"); put("tool_name", "bash"); put("status", "succeeded")
@@ -725,6 +787,8 @@ class InteractionCardTest {
                 ApprovalCard(request, false, requestStatus("approved", 1, true, true)) { _, _ -> error("settled") }
             }
         }
+        compose.onNodeWithText("Allow this tool?").assertDoesNotExist()
+        compose.onNodeWithText("已允许").assertHeightIsEqualTo(48.dp).performClick()
         compose.onNodeWithText("Allow this tool?").assertExists()
         compose.onNodeWithText("github").assertExists()
         compose.onNodeWithText("已允许").assertExists()

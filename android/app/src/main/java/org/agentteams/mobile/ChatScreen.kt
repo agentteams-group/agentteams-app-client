@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import kotlinx.serialization.json.*
 import androidx.compose.material.icons.filled.Lock
@@ -483,7 +484,17 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
             }
             attachment?.let {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("${it.name} · ${it.file.mime} · ${it.file.bytes.size} B", Modifier.weight(1f).clickable { draftPreview = PreviewRequest(it.name) { it.file } }, maxLines = 2)
+                    Column(Modifier.weight(1f).heightIn(min = 48.dp).clickable(onClickLabel = "预览附件") {
+                        draftPreview = PreviewRequest(it.name) { it.file }
+                    }, verticalArrangement = Arrangement.Center) {
+                        Text(it.name, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(it.file.mime, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${it.file.bytes.size} B", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                     Action("移除", !state.sending) { inputError = null; model.attach(destination.id, null); transaction = UUID.randomUUID().toString() }
                 }
             }
@@ -557,10 +568,10 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                                 event.isCtrlPressed || event.isAltPressed || event.isMetaPressed) return@onPreviewKeyEvent false
                             focus.moveFocus(if (event.isShiftPressed) FocusDirection.Previous else FocusDirection.Next)
                         }, maxLines = 6,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                    textStyle = chatBody.copy(color = MaterialTheme.colorScheme.onSurface),
                     decorationBox = { input ->
                         Box(Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.CenterStart) {
-                            if (draft.isEmpty()) Text(if (canSteer) "补充当前任务…" else "写消息…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (draft.isEmpty()) Text(if (canSteer) "补充当前任务…" else "写消息…", style = chatBody, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             input()
                         }
                     })
@@ -639,7 +650,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
             } else {
                 if (!ready && roomError == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                 val (today, zone) = rememberChatDay()
-                LazyColumn(Modifier.fillMaxSize().historyAnchor(list, follow), state = list, reverseLayout = true, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                LazyColumn(Modifier.fillMaxSize().historyAnchor(list, follow), state = list, reverseLayout = true, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                     itemsIndexed(messages.asReversed(), key = { _, message -> message.previewId ?: message.id },
                         contentType = { _, message ->
                             when {
@@ -654,10 +665,12 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                             ?.let { (it.obj("payload") ?: it).text("tool_call_id") }
                         val bg = if (hit != null && focusedCall == null) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent
                         fun ChatMessage.displayTime() = previewId?.let { room?.events?.get(it)?.origin_server_ts } ?: timestamp
-                        val previous = messages.getOrNull(messages.lastIndex - index - 1)?.displayTime()
-                        TimelineEntry(message.displayTime(), previous, today, zone, Modifier.background(bg).semantics { isTraversalGroup = true }) { time ->
+                        val previous = messages.getOrNull(messages.lastIndex - index - 1)
+                        val process = message.processOnly(agents)
+                        val gap = if (process || previous?.processOnly(agents) == true) 0.dp else 9.dp
+                        TimelineEntry(message.displayTime(), previous?.displayTime(), today, zone, Modifier.padding(top = gap).background(bg).semantics { isTraversalGroup = true }) { time ->
                             val waitingForDecision = waiting != null && execution?.appliesTo(message) == true
-                            MessageBubble(message, time, state, model, thumbnails, waitingForDecision, runLabel.takeIf { message.id == summaryId }, focusedCall, ::locate, preview = { referencePreview = it }, review = { text ->
+                            MessageBubble(message, time, state, model, thumbnails, previous, waitingForDecision, runLabel.takeIf { message.id == summaryId }, focusedCall, ::locate, preview = { referencePreview = it }, review = { text ->
                                 if (!canReplaceDraft()) {
                                     inputError = "请先处理当前草稿或引用，再选择审查问题"
                                 } else {
@@ -871,11 +884,14 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
         .combinedClickable(onClickLabel = "打开消息菜单", onLongClick = openMenu, onClick = openMenu)
         .padding(horizontal = 9.dp, vertical = 6.dp)) {
         if (body.contains(markdownToken) || hasTable(body)) MarkdownText(body, onMessage = openMenu)
-        else Text(body)
+        else Text(body, style = chatBody)
     }
 }
 
-@Composable private fun MessageBubble(message: ChatMessage, time: String, state: AppState, model: AppViewModel, thumbnails: ChatThumbnails, waitingForDecision: Boolean, runLabel: String?, focusedCall: String?, locate: (String) -> Unit, preview: (FileReference) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
+private fun ChatMessage.processOnly(agents: Set<String>) = sender in agents && !stopped && replyId == null &&
+    blocks.isNotEmpty() && blocks.all { it.text("type") == "thinking" || it.text("type") == "tool_call" }
+
+@Composable private fun MessageBubble(message: ChatMessage, time: String, state: AppState, model: AppViewModel, thumbnails: ChatThumbnails, previous: ChatMessage?, waitingForDecision: Boolean, runLabel: String?, focusedCall: String?, locate: (String) -> Unit, preview: (FileReference) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
     val mine = message.sender == state.session?.userId
     val room = state.matrix.rooms[state.selectedRoom?.id]
     val name = if (mine) "你" else room?.members?.get(message.sender)?.removePrefix("@")?.substringBefore(':') ?: message.sender
@@ -903,11 +919,16 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
             room.rejectedSupplement(message.id, message.sender, state.agentIds)
         else null
     }
+    val process = message.processOnly(state.agentIds)
+    val directReply = message.replyId?.takeIf { !mine && previous?.containsEvent(it) == true }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (!mine) Avatar(name, true, state.avatarKey(message.sender))
+        if (process && previous?.sender == message.sender) Spacer(Modifier.width(28.dp))
+        else if (!mine) Box(if (process) Modifier.padding(top = 10.dp).semantics { contentDescription = "$name · $time" } else Modifier) {
+            Avatar(name, true, state.avatarKey(message.sender))
+        }
         Column(Modifier.weight(1f), horizontalAlignment = if (mine) Alignment.End else Alignment.Start, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Row(Modifier.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (!mine) Text(name, style = MaterialTheme.typography.labelMedium)
+            if (!process) Row(Modifier.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (!mine) Text(name, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
                 val status = when {
                     message.stopped -> "已停止"
                     message.streaming && !waitingForDecision -> "正在输出…"
@@ -920,6 +941,8 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
                 Text(status, if (tracked) Modifier.clickable(onClickLabel = "查看阅读状态") { showReaders = true } else Modifier,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                 if (mine) Text(name, style = MaterialTheme.typography.labelMedium)
+                if (directReply != null) Text("↳ 原消息", Modifier.clickable(onClickLabel = "定位原消息") { locate(directReply) },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
             rejected?.let { result ->
                 val reason = when {
@@ -935,9 +958,10 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
                     }
                 }
             }
-            message.replyId?.let { id ->
+            if (directReply == null) message.replyId?.let { id ->
                 Text("↳ " + (room?.messages?.find { it.containsEvent(id) }?.quotedBody ?: "原消息已撤回或尚未加载"),
-                    Modifier.clickable { locate(id) }, maxLines = 2, style = MaterialTheme.typography.bodySmall)
+                    Modifier.clickable { locate(id) }, maxLines = if (mine) 2 else 1, overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
             val request = if (room != null && state.assistants.any { it.matrixUserID == message.sender })
                 Approval.parse(message, room.id) else null
@@ -1197,6 +1221,24 @@ internal class ChatThumbnails {
     }
 }
 
+@Composable private fun DecisionHistory(summary: String, status: String, title: String = summary, content: @Composable () -> Unit) {
+    var expanded by rememberSaveable(status) { mutableStateOf(false) }
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Column {
+        Row(Modifier.fillMaxWidth().semantics { stateDescription = if (expanded) "已展开" else "已收起" }
+            .clickable(role = Role.Button, onClickLabel = if (expanded) "收起记录" else "展开记录") { expanded = !expanded }
+            .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(if (expanded) title else summary, Modifier.weight(1f), maxLines = if (expanded) Int.MAX_VALUE else 1,
+                overflow = TextOverflow.Ellipsis, color = muted)
+            Text(status, style = MaterialTheme.typography.bodySmall,
+                color = if (status == "已拒绝") MaterialTheme.colorScheme.error else muted)
+            Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, Modifier.size(16.dp), tint = muted)
+        }
+        if (expanded) content()
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun QuestionCard(request: QuestionRequest, user: String, sending: Boolean, status: String?,
                                       submittedAnswer: String? = null,
@@ -1209,29 +1251,30 @@ internal class ChatThumbnails {
     var custom by rememberSaveable { mutableStateOf<Map<String, String>>(emptyMap()) }
     var sent by rememberSaveable { mutableStateOf<String?>(null) }
     val answer = (submittedAnswer ?: sent)?.removePrefix("【干预答复】")?.trim()
+    val settled = status == "已答复" || status == "已取消" || status == "已超时"
     val editable = status == null && answer == null && !sending && !submitting
     fun changed() {
         failed = false
         transaction = UUID.randomUUID().toString()
     }
-    OutlinedCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("提问 · ${request.sender}", style = MaterialTheme.typography.labelMedium)
+    @Composable fun Body() {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (!settled) Text("提问 · ${request.sender}", style = MaterialTheme.typography.labelMedium)
             if (answer != null || status != null) {
                 request.questions.forEach { question ->
-                    Text(question.text)
+                    Text(question.text, style = chatBody)
                     if (answer == null && question.options.isNotEmpty()) {
                         Text(question.options.joinToString(" · ") { it.label }, style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                if (!answer.isNullOrBlank()) Text(answer, style = MaterialTheme.typography.bodyMedium)
-                Text(status ?: "已提交，等待运行时确认", style = MaterialTheme.typography.labelSmall)
+                if (!answer.isNullOrBlank()) Text(answer, style = chatBody)
+                if (!settled) Text(status ?: "已提交，等待运行时确认", style = MaterialTheme.typography.labelSmall)
                 return@Column
             }
             val response = request.response(selected, custom, user)
             if (failed) ErrorBanner("答复未送达，内容已保留")
             request.questions.forEachIndexed { index, question ->
-                Text(if (question.multiSelect) "${question.text}（可多选）" else question.text)
+                Text(if (question.multiSelect) "${question.text}（可多选）" else question.text, style = chatBody)
                 val freeText = question.options.isEmpty() || question.id in custom
                 if (freeText) OutlinedTextField(custom[question.id].orEmpty(), {
                     changed()
@@ -1272,6 +1315,9 @@ internal class ChatThumbnails {
             }
         }
     }
+    if (settled && status != null) {
+        DecisionHistory(answer?.takeIf { it.isNotBlank() } ?: request.questions.first().text, status, "提问 · ${request.sender}") { Body() }
+    } else OutlinedCard(Modifier.fillMaxWidth()) { Body() }
 }
 
 @Composable private fun QuestionChoice(option: QuestionOption, chosen: Boolean, multi: Boolean, enabled: Boolean, toggle: () -> Unit) {
@@ -1298,10 +1344,11 @@ internal class ChatThumbnails {
     val approveId = rememberSaveable(approval.id) { UUID.randomUUID().toString() }
     val rejectId = rememberSaveable(approval.id) { UUID.randomUUID().toString() }
     val scope = rememberCoroutineScope()
-    OutlinedCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    val settled = status == "已允许" || status == "已拒绝" || status == "已取消" || status == "已超时"
+    @Composable fun Body() {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             var details by rememberSaveable(approval.id) { mutableStateOf(false) }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (!settled) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("工具审批 · ${approval.tool}", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
                 if (submitting) Text("正在提交…")
                 else if (status != null) Text(status, style = MaterialTheme.typography.labelSmall)
@@ -1317,7 +1364,7 @@ internal class ChatThumbnails {
                 }
             }
             approval.riskDetails?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            approval.prompt?.let { Text(it) }
+            approval.prompt?.let { Text(it, style = chatBody) }
             remember(approval.parameters) { approval.scopeLabel }?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -1338,6 +1385,9 @@ internal class ChatThumbnails {
             }
         }
     }
+    if (settled && status != null) key(approval.id) {
+        DecisionHistory("工具审批 · ${approval.tool}", status) { Body() }
+    } else OutlinedCard(Modifier.fillMaxWidth()) { Body() }
     if (status == null) choice?.let { approve ->
         AlertDialog(onDismissRequest = { choice = null }, title = { Text(if (approve) "批准这次工具调用？" else "拒绝这次工具调用？") },
             text = { Text("${approval.sender} · ${approval.tool}\n仅处理请求 ${approval.requestId}，结果将发送到当前协作房间。") },
@@ -1385,7 +1435,11 @@ internal fun markdownRenderer(context: android.content.Context, tables: Boolean)
     // TableRowSpan draws over non-breaking spaces, so expose the original cells to screen readers.
     val layout = if (tables) modifier.fillMaxWidth().semantics { contentDescription = body } else modifier
     AndroidView(modifier = layout, factory = { TextView(it).apply {
-        textSize = 12f; includeFontPadding = false
+        textSize = if (onMessage == null) 12f else chatBody.fontSize.value
+        includeFontPadding = false
+        if (onMessage != null) androidx.core.widget.TextViewCompat.setLineHeight(this,
+            android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,
+                chatBody.lineHeight.value, resources.displayMetrics).toInt())
     } }, update = { view ->
         view.setTextColor(color)
         view.setLinkTextColor(linkColor)
