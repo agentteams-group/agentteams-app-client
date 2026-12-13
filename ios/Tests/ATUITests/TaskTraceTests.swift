@@ -4,6 +4,39 @@ import ATCore
 @testable import ATUI
 
 struct TaskTraceTests {
+    @Test func traceTimelineOrdersParentsFirstAndSharesOneScaleWithinARun() throws {
+        let data = try JSONDecoder().decode(JSONValue.self,from:Data(#"""
+        {"task_id":"root","traces":[
+          {"trace":{"id":"a","metadata":{"agentteams.run.id":"r"}},"observations":[
+            {"id":"child","parentObservationId":"parent","startTime":"2026-12-01T00:00:00Z","endTime":"2026-12-01T00:00:02Z"},
+            {"id":"parent","startTime":"2026-12-01T00:00:00Z","endTime":"2026-12-01T00:00:06Z"},
+            {"id":"nested","parentObservationId":"child","startTime":"2026-12-01T00:00:01Z","endTime":"2026-12-01T00:00:02Z"}]},
+          {"trace":{"id":"b","metadata":{"agentteams.run.id":"r"}},"observations":[
+            {"id":"child","parentObservationId":"parent","startTime":"2026-12-01T00:00:04Z","endTime":"2026-12-01T00:00:08Z"}]}]}
+        """#.utf8))
+        let report = try TaskTraceReport(data,taskID:"root",teamID:nil)
+        let run = try #require(report.agents.first?.runs.first)
+        let steps = run.entries.flatMap(\.steps)
+        #expect(steps.map(\.id) == ["parent","child","nested","child"])
+        #expect(steps.map(\.depth) == [0,1,2,0])
+        #expect(run.interval(for:steps[2]) == 0.125...0.25)
+        #expect(run.interval(for:steps[3]) == 0.5...1)
+    }
+
+    @Test func traceTimelineGuardsCyclesAndDoesNotInventDurations() throws {
+        let data = try JSONDecoder().decode(JSONValue.self,from:Data(#"""
+        {"task_id":"root","traces":[{"trace":{"id":"a"},"observations":[
+          {"id":"a","parentObservationId":"b","startTime":"2026-12-01T00:00:00Z"},
+          {"id":"b","parentObservationId":"a","startTime":"2026-12-01T00:00:01Z","endTime":"2026-12-01T00:00:00Z"},
+          {"id":"c","parentObservationId":"c","endTime":"2026-12-01T00:00:04Z"}]}]}
+        """#.utf8))
+        let report = try TaskTraceReport(data,taskID:"root",teamID:nil)
+        let run = try #require(report.agents.first?.runs.first)
+        let steps = try #require(run.entries.first?.steps)
+        #expect(steps.map(\.depth) == [1,1,0])
+        #expect(steps.allSatisfy { run.interval(for:$0) == nil })
+    }
+
     @Test func traceRefreshKeepsThePreviousReportOnlyForConnectivityErrors() throws {
         let data = try JSONDecoder().decode(JSONValue.self,from:Data(#"""
         {"task_id":"root","traces":[{"trace":{"id":"previous"}}]}

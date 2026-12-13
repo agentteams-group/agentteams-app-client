@@ -718,3 +718,11 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - 深色最大辅助字号 UICTContentSizeCategoryAccessibilityXXXL。denseAX 跨页定位思考摘要时偏到前一段长消息，改为用实际命中的摘要定位。命令失败标记移到操作名旁边，行高从 162.33 降至 110.33 pt。denseSearchAX2 的草稿 12.356 秒、命令展开和收起 53.939 秒，均通过。另一条 get_commit 展开后，原因和结果复制入口相距约 1,500 pt，原先的同屏检查不适用。改为按实际位置逐项滚动后，denseSearchAX3 滚到结果附近时列表跳到 00:23 的另一条消息。辅助字号下改用独立失败详情，成功调用与常规字号继续原位展开。没有更改系统字体设置。
 - 最终深色最大辅助字号 sheetAX，失败命令及退出码 38.711 秒、思考摘要定位和失败详情 53.802 秒。get_commit 行高 110.33 pt，滚至复制结果后点完成，返回前后行顶均为 285.67 pt。最终浅色 compactFinalLight，草稿 11.361 秒、命令 26.829 秒、跨页定位 37.235 秒。点击、滚动、折叠及位置断言通过。并排截图见 build/current/iOS-chat-density.html，含真实会话和单列标记的独立图集示例。仅用自动化检查辅助功能标签，未在真机实际听读 VoiceOver。
 - Xcode 26.3、Swift 6.2.4、iOS Simulator SDK 26.2，scripts/check.sh 通过，279 项中 258 通过、21 按条件跳过。部分 XCTest 结束后收集附加诊断时提示找不到 simctl，完整 Xcode 下的测试、截图导出、安装和启动均成功。build/current/AgentTeamsMobile-simulator.zip 含 arm64 和 x86_64，解压验签、安装后动态库与本次构建比对通过。SHA-256 为 b1eea00e058bf92221be63aa9cdcc4830c4f04fdc64a3d8cfa69f620d92823e4。
+
+### F37、F49 · Trace 步骤层级与并行耗时
+
+- Dashboard 89eda67 的 src/lib/tracing-types.ts 第 106–129 行按起点、父级深度排序，task-trace-panel.tsx 第 96–111 行用同一执行的起止时间定位各条 Trace。AgentTeams 74de68f38 的 task_tracing.go 第 129–151 行按 Trace 读取 observations，trace_browse_view.go 第 259 行使用 parentObservationId。只修改 ATUI 展示和测试，不改协议。
+- iOS 在同一 Trace 内计算层级，同一执行的不同 Trace 共享时间刻度。与 lime-mobile.png 的紧凑进度条和状态色对照，时间条放在步骤行右侧，触控高度至少 44 pt。失败行用红色叹号，详情内看原因。辅助字号下省去图条和缩进，保留时间与耗时。新增测试覆盖同刻父子、跨 Trace 同名步骤、循环引用和缺失或倒序时间。
+- iPhone 17 Pro、iOS 26.3.1，独立示例 axisBefore 12.175 秒、axisNew 12.189 秒、深色最大辅助字号 axisLarge 20.424 秒。原来同刻的子步骤排在父步骤前，新版顺序和缩进正确，8 秒内两条 Trace 的重叠区间对齐，点击失败步骤看到 HTTP 503 与输入输出，关闭后可查看下一条。见 build/current/axis-before-steps.png、axis-light-steps.png、axis-light-details.png、axis-dark-steps.png 和 axis-dark-details.png。临时应用已卸载。
+- 真实本机服务 axisService 26.385 秒。#1854 保留 39 条事件，查看、重试、收起 Trace 和节点详情往返通过。见 build/current/axis-live-traceRetry.png 和 axis-live-eventNode.png。Controller 仍提示需配置可观测性，采集器日志另报无法写入 /var/lib/otelcol/exporter_otlphttp_langfuse_traces。未修改部署，成功读取真实 Trace 待验。
+- Xcode 26.3、Swift 6.2.4、iOS Simulator SDK 26.2。scripts/check.sh 通过，281 项中 260 通过、21 按条件跳过。build/current/AgentTeamsMobile-simulator.zip 含 arm64 和 x86_64，解压验签、安装、动态库比对和启动通过，SHA-256 为 dddf9a184263a968f7aac607e68abc0d0f6c7c0a5798c6ea175cbc16444d8869。

@@ -51,8 +51,17 @@ struct TaskTraceReport {
     struct Run: Identifiable {
         let id: String
         let entries: [Entry]
+        let durationMS: Int?
         var start: Date? { entries.first?.start }
-        var durationMS: Int? { span(entries) }
+
+        func interval(for step: Step) -> ClosedRange<Double>? {
+            guard let start, let durationMS, durationMS > 0,
+                  let time = step.start, let length = step.milliseconds else { return nil }
+            let offset = (time.timeIntervalSince(start) * 1000).rounded()
+            let scale = Double(durationMS)
+            guard offset >= 0, offset <= scale else { return nil }
+            return (offset / scale)...min(1,(offset + Double(length)) / scale)
+        }
     }
 
     private static func span(_ entries: [Entry]) -> Int? {
@@ -74,6 +83,7 @@ struct TaskTraceReport {
         let id, traceID: String
         let fields: [String:JSONValue]
         let start, end: Date?
+        var depth = 0
         var name: String { fields["name"]?.string ?? fields["model"]?.string ?? fields["type"]?.string ?? "执行步骤" }
         private func attribute(_ key: String) -> JSONValue? {
             let meta = fields["metadata"]?.object
@@ -164,7 +174,17 @@ struct TaskTraceReport {
                     steps.append(Step(id:key,traceID:id,fields:fields, start:TaskEvent.date(fields["startTime"]), end:TaskEvent.date(fields["endTime"])))
                 }
             } else if let observations = item["observations"], observations != .null { throw APIError.invalidResponse }
-            steps.sort { ($0.start ?? .distantFuture) < ($1.start ?? .distantFuture) }
+            let observations = Dictionary(uniqueKeysWithValues:steps.map { ($0.id,$0) })
+            for index in steps.indices {
+                var path: Set = [steps[index].id]
+                var current = steps[index]
+                while let id = current.fields["parentObservationId"]?.string,
+                      let parent = observations[id], path.insert(id).inserted {
+                    steps[index].depth += 1
+                    current = parent
+                }
+            }
+            steps.sort { ($0.start ?? .distantFuture,$0.depth) < ($1.start ?? .distantFuture,$1.depth) }
             let start = [TaskEvent.date(trace["timestamp"]),steps.first?.start].compactMap { $0 }.min()
             let last = steps.compactMap { $0.end ?? $0.start }.max()
             return Entry(id:id,name:trace["name"]?.string ?? "Trace",agent:agent,task:owner,
@@ -176,7 +196,8 @@ struct TaskTraceReport {
         usage = Usage(entries)
         agents = Dictionary(grouping:entries,by:\.agent).map { agent, items in
             let runs = Dictionary(grouping:items,by:\.runID).map { key, rows in
-                Run(id:key,entries:rows.sorted { ($0.start ?? .distantFuture, $0.id) < ($1.start ?? .distantFuture, $1.id) })
+                Run(id:key,entries:rows.sorted { ($0.start ?? .distantFuture, $0.id) < ($1.start ?? .distantFuture, $1.id) },
+                    durationMS:Self.span(rows))
             }.sorted { ($0.start ?? .distantFuture, $0.id) < ($1.start ?? .distantFuture, $1.id) }
             return Agent(name:agent,usage:Usage(items),runs:runs)
         }.sorted { ($0.usage.tokens ?? -1) == ($1.usage.tokens ?? -1)
@@ -278,7 +299,7 @@ struct TaskTracePanel: View {
                 ForEach(agent.runs) { run in
                     DisclosureGroup {
                         ForEach(run.entries) { entry in
-                            trace(entry)
+                            trace(entry,run:run)
                         }
                     } label: {
                         VStack(alignment:.leading,spacing:3) {
@@ -332,7 +353,7 @@ struct TaskTracePanel: View {
         }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
     }
 
-    private func trace(_ entry: TaskTraceReport.Entry) -> some View {
+    private func trace(_ entry: TaskTraceReport.Entry, run: TaskTraceReport.Run) -> some View {
         VStack(alignment:.leading,spacing:4) {
             Text("\(entry.name) · \(entry.steps.count) 步").font(.bar)
             Text(entry.id).font(.meta.monospaced()).textSelection(.enabled)
@@ -341,22 +362,37 @@ struct TaskTracePanel: View {
             if entry.steps.isEmpty { Text("未采集到步骤").foregroundStyle(Color.muted) }
             ForEach(entry.steps) { step in
                 Button { selected = step } label: {
-                    HStack {
+                    HStack(spacing:6) {
+                        let failed = step.status == "失败"
+                        let icon = step.isTool ? "wrench" : step.fields["type"] == .string("GENERATION") ? "sparkles" : "waveform.path.ecg"
+                        Image(systemName:failed ? "exclamationmark.circle.fill" : icon)
+                            .font(.meta).foregroundStyle(failed ? Color.danger : Color.muted)
+                            .accessibilityLabel(failed ? "失败" : step.isTool ? "工具" : "步骤")
                         VStack(alignment:.leading,spacing:3) {
                             Text(step.name).lineLimit(size.isAccessibilitySize ? nil : 2)
                             let line = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:2)) : AnyLayout(HStackLayout())
                             line {
                                 if let start = step.start { Text(start,format:.dateTime.hour().minute().second()) }
                                 if let ms = step.milliseconds { Text(elapsed(ms)) }
-                                Text(step.status).foregroundStyle(step.status == "失败" ? Color.danger : Color.muted)
+                                if !failed { Text(step.status).foregroundStyle(Color.muted) }
                             }.font(.meta)
                             if let tokens = step.tokens {
                                 Text("\(tokens) Token" + (step.usageComplete ? "" : "（部分上报）")).font(.meta)
                             }
                         }
-                        Spacer()
+                        Spacer(minLength:0)
+                        if !size.isAccessibilitySize, let interval = run.interval(for:step) {
+                            GeometryReader { proxy in
+                                let width = proxy.size.width
+                                let bar = max(3,width * (interval.upperBound - interval.lowerBound))
+                                Capsule().fill(failed ? Color.danger : step.isTool ? Color.success : Color.muted)
+                                    .frame(width:bar).offset(x:min(width - bar,width * interval.lowerBound))
+                            }.frame(width:82,height:5).background(Color.line,in:Capsule())
+                                .accessibilityHidden(true)
+                        }
                         Image(systemName:"chevron.right").font(.meta)
-                    }.multilineTextAlignment(.leading).frame(minHeight:44).contentShape(Rectangle())
+                    }.padding(.leading,size.isAccessibilitySize ? 0 : CGFloat(min(3,step.depth)) * 10)
+                        .multilineTextAlignment(.leading).frame(minHeight:44).contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }
             DisclosureGroup {
