@@ -850,6 +850,71 @@ struct QueueTests {
         store.matrix.rooms[room]?.ingest([event])
     }
 
+    @Test func locatePublishesOnlyOnceAndRetainsConcurrentSync() async throws {
+        let store = try setup()
+        store.matrix.rooms[room]?.previousBatch = "a"
+        var cursors = [String]()
+        QueueProtocol.handle = { request in
+            let url = request.url!
+            #expect(request.httpMethod == "GET" && url.lastPathComponent == "messages")
+            let from = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?.first { $0.name == "from" }?.value
+            cursors.append(from ?? "")
+            if from == "a" {
+                QueueProtocol.state = #"{"chunk":[{"event_id":"$older","type":"m.room.message","sender":"@a:s","content":{"body":"first"}}],"end":"b"}"#
+            } else {
+                #expect(from == "b" && store.matrix.rooms[room]?.previousBatch == "a")
+                #expect(store.matrix.rooms[room]?.events["$older"] == nil)
+                try? ingest(store,"completed","first",10)
+                store.matrix.rooms[room]?.unread = 2
+                QueueProtocol.state = #"{"chunk":[{"event_id":"$hit","type":"m.room.message","sender":"@a:s","content":{"body":"second"}}],"end":"c"}"#
+            }
+            return 200
+        }
+        defer { QueueProtocol.handle = nil; QueueProtocol.state = nil }
+        try await store.olderMessages(room,until:"$hit")
+        try await store.olderMessages(room,until:"$hit")
+        let loaded = try #require(store.matrix.rooms[room])
+        #expect(cursors == ["a","b"])
+        #expect(loaded.previousBatch == "c" && loaded.unread == 2)
+        #expect(loaded.events["$hit"] != nil && loaded.events["$older"] != nil)
+        #expect(loaded.events["$10"] != nil && store.active(room).isEmpty)
+    }
+
+    @Test func partialSearchHistoryRetriesFromProgressAndStopsAtACycle() async throws {
+        let store = try setup()
+        store.matrix.rooms[room]?.previousBatch = "a"
+        var calls = 0
+        QueueProtocol.handle = { _ in
+            calls += 1
+            if calls == 2 { return 503 }
+            let next = calls == 4 ? "b" : calls == 3 ? "c" : "b"
+            QueueProtocol.state = """
+            {"chunk":[{"event_id":"$old","type":"m.room.message","sender":"@a:s","content":{"body":"first"}}],"end":"\(next)"}
+            """
+            return 200
+        }
+        defer { QueueProtocol.handle = nil; QueueProtocol.state = nil }
+        await #expect(throws:APIError.self) { try await store.olderMessages(room,until:"$missing") }
+        #expect(store.matrix.rooms[room]?.previousBatch == "b")
+        #expect(store.matrix.rooms[room]?.events["$old"] != nil)
+        try await store.olderMessages(room,until:"$missing")
+        #expect(calls == 4 && store.matrix.rooms[room]?.previousBatch == nil)
+    }
+
+    @Test func newerHistoryCursorDiscardsInFlightSearchPages() async throws {
+        let store = try setup()
+        store.matrix.rooms[room]?.previousBatch = "before"
+        QueueProtocol.handle = { _ in
+            store.matrix.rooms[room]?.previousBatch = "after"
+            QueueProtocol.state = #"{"chunk":[{"event_id":"$hit","type":"m.room.message","sender":"@a:s","content":{"body":"stale"}}],"end":"c"}"#
+            return 200
+        }
+        defer { QueueProtocol.handle = nil; QueueProtocol.state = nil }
+        try await store.olderMessages(room,until:"$hit")
+        #expect(store.matrix.rooms[room]?.previousBatch == "after")
+        #expect(store.matrix.rooms[room]?.events["$hit"] == nil)
+    }
+
     @Test func permissionChangeDuringRoomLoadWinsOverStaleState() async throws {
         let store = try setup()
         var calls = 0

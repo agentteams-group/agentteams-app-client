@@ -17,6 +17,18 @@ extension ChatRoom {
     }
 }
 
+extension ChatMessage {
+    func matchingSummary(_ term: String) -> String? {
+        guard !term.isEmpty else { return nil }
+        for segment in segments {
+            if let step = segment.process?.steps.first(where:{ $0.summaryText?.localizedCaseInsensitiveContains(term) == true }) {
+                return step.id
+            }
+        }
+        return nil
+    }
+}
+
 struct RoomSearchSnippet {
     let before, match, after: String
 
@@ -38,7 +50,7 @@ struct RoomSearchView: View {
     let room: ChatRoom
     let loadingHistory: Bool
     let older: () async -> Void
-    let select: (String) -> Void
+    let select: (String, String?) -> Void
 
     private struct Query: Equatable {
         var text = ""
@@ -96,13 +108,15 @@ struct RoomSearchView: View {
                                 row(message,term:term)
                             }
                         }
-                    }.frame(maxHeight:size.isAccessibilitySize ? 205 : 165)
+                    }.id(term)
                         .scrollDismissesKeyboard(.immediately)
                         .accessibilityIdentifier("search.results")
                 }
             }
         }
-        .padding(.horizontal,12).padding(.vertical,4).layoutPriority(1)
+        .padding(.horizontal,12).padding(.vertical,4)
+        .frame(maxHeight:term.isEmpty ? nil : .infinity,alignment:.top)
+        .background(Color.surface)
         .overlay(alignment:.bottom) { Divider() }
         .onAppear { focused = true }
         .task(id:request) {
@@ -139,7 +153,7 @@ struct RoomSearchView: View {
         let snippet = RoomSearchSnippet(body:message.body,term:term)
         let date = Date(timeIntervalSince1970:message.timestamp / 1000)
         let outside = room.events[message.id] == nil
-        return Button { select(message.id) } label: {
+        return Button { select(message.id,message.matchingSummary(term)) } label: {
             VStack(alignment:.leading,spacing:2) {
                 HStack {
                     Text(room.members[message.sender] ?? message.sender).lineLimit(1)

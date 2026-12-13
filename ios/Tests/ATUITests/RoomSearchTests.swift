@@ -121,6 +121,16 @@ struct RoomSearchTests {
         }
         #expect(extra.isEmpty)
         #expect(matches.contains { room.events[$0.id]?.type == "com.agentteams.group_control" })
+        // Seek the oldest indexed row and compare with independently paged, live history.
+        let oldest = try #require(matches.last { outside.contains($0.id) })
+        let initial = try #require(state.rooms[id])
+        try await store.olderMessages(id,until:oldest.id)
+        let located = try #require(store.matrix.rooms[id])
+        let row = try #require(located.timeline.first { $0.id == oldest.id })
+        #expect(row.body == current[oldest.id]?.body && row.sender == current[oldest.id]?.sender)
+        #expect(located.previousBatch != initial.previousBatch)
+        #expect(located.fullyRead == initial.fullyRead && located.unread == initial.unread)
+        print("History seek loaded \(located.events.count - initial.events.count) more events, retained read markers")
         print("Verified \(all.events.count) search hits by original and sender, including \(collapsed.count) folded revisions")
     } catch {
         try? await api.logout(s)

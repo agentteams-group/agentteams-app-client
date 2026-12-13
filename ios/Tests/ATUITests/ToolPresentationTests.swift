@@ -4,6 +4,24 @@ import Testing
 @testable import ATUI
 
 struct ToolPresentationTests {
+    @Test func searchRevealsOnlyTheMatchingVisibleSummary() throws {
+        let event = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"""
+        {"type":"m.room.message","event_id":"$hit","sender":"@a:s","content":{
+          "body":"Issue 1853","org.agentteams.run":{"version":"1","run_id":"test","blocks":[
+            {"type":"thinking","content":"Issue 1852"},
+            {"type":"tool_call","tool_call_id":"command","arguments":{"value":"1853"}},
+            {"type":"thinking","text":"Issue 1853"}
+          ]}}}
+        """#.utf8))
+        var room = ChatRoom(id:"!r:s")
+        room.ingest([event])
+        let message = try #require(room.messages.first)
+        #expect(message.matchingSummary("issue 1853") == "event:$hit:2")
+        #expect(message.matchingSummary("1852") == "event:$hit:0")
+        #expect(message.matchingSummary("command") == nil)
+        #expect(message.matchingSummary("") == nil)
+    }
+
     @Test func toolSummarySeparatesTheSourceFromTheOperation() {
         let github = toolLabel("github-agentteams-team.add_issue_comment")
         #expect(github.operation == "add_issue_comment")

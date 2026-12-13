@@ -391,23 +391,48 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    private func openAssistant(_ app: XCUIApplication, name: String, throughReminder: Bool) throws {
+        if throughReminder {
+            let panel = app.buttons.matching(NSPredicate(format:"label BEGINSWITH '待处理与提醒'")).firstMatch
+            XCTAssertTrue(panel.waitForExistence(timeout:15))
+            panel.tap()
+            let reminder = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH 'inbox.reminder/' AND label CONTAINS %@",name)).firstMatch
+            XCTAssertTrue(reminder.waitForExistence(timeout:5))
+            reminder.tap()
+            XCTAssertTrue(app.buttons["↓ 回到最新"].waitForExistence(timeout:10))
+        } else {
+            let room = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",name + "、")).firstMatch
+            XCTAssertTrue(room.waitForExistence(timeout:15))
+            room.tap()
+        }
+    }
+
+    @MainActor
     func testRoomSearchAcrossPages() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_SEARCH_ROOM"] != nil,
-                          "Requires a previously read assistant room with indexed history.")
+                          "Requires indexed history and either a previously read room or AT_IOS_REMINDER_DRAFT=1 with an unread reminder.")
         let name = try XCTUnwrap(env["AT_IOS_SEARCH_ROOM"])
         continueAfterFailure = false
         let app = XCUIApplication()
         if let size = env["AT_IOS_AX_SIZE"] { app.launchArguments += ["-UIPreferredContentSizeCategoryName",size] }
         app.launch()
-        let room = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",name + "、")).firstMatch
-        XCTAssertTrue(room.waitForExistence(timeout:15))
-        room.tap()
+        let preserveUnread = env["AT_IOS_REMINDER_DRAFT"] == "1"
+        try openAssistant(app,name:name,throughReminder:preserveUnread)
         let open = app.buttons["搜索会话"]
         XCTAssertTrue(open.wait(for:\.isEnabled,toEqual:true,timeout:10))
         open.tap()
         let field = app.textFields["搜索本会话消息"]
         XCTAssertTrue(field.waitForExistence(timeout:4))
+        if preserveUnread {
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout:5))
+            app.buttons["关闭搜索"].tap()
+            XCTAssertTrue(field.waitForNonExistence(timeout:5))
+            XCTAssertTrue(app.buttons["↓ 回到最新"].waitForExistence(timeout:5))
+            open.tap()
+            XCTAssertTrue(field.waitForExistence(timeout:5))
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout:5))
+        }
         field.tap()
         field.typeText("0")
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS '已加载'")).firstMatch.waitForExistence(timeout:4))
@@ -416,6 +441,14 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(more.wait(for:\.isEnabled,toEqual:true,timeout:12))
         let scope = app.staticTexts["search.scope"]
         XCTAssertTrue(scope.label.contains("本会话"))
+        let list = app.scrollViews["search.results"]
+        XCTAssertTrue(list.waitForExistence(timeout:4))
+        let keyboard = app.keyboards.firstMatch
+        let bottom = keyboard.exists ? keyboard.frame.minY : app.frame.maxY
+        XCTAssertLessThanOrEqual(list.frame.maxY,bottom + 1)
+        XCTAssertGreaterThan(list.frame.height,(bottom - list.frame.minY) * 0.8)
+        XCTAssertFalse(app.buttons["↓ 回到最新"].exists)
+        print("Search viewport",list.frame.height,"available",bottom - list.frame.minY)
         capture("searchPage")
         let prior = scope.label
         more.tap()
@@ -424,14 +457,18 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(app.buttons["搜索更早消息"].waitForExistence(timeout:10))
         let completeScope = scope.label
         capture("searchComplete")
-        let list = app.scrollViews["search.results"]
-        let remote = list.buttons.matching(NSPredicate(format:"identifier BEGINSWITH 'search.remote.'"))
+        let summary = env["AT_IOS_SEARCH_SUMMARY"]
+        let expected = summary ?? env["AT_IOS_SEARCH_EVENT"]
+        let remote = list.buttons.matching(expected.map { NSPredicate(format:"identifier == %@", "search.remote." + $0) }
+            ?? NSPredicate(format:"identifier BEGINSWITH 'search.remote.'"))
         var visible: XCUIElement?
         for _ in 0..<6 {
             let bounds = list.frame
             visible = remote.allElementsBoundByIndex.first { bounds.contains(CGPoint(x:$0.frame.midX,y:$0.frame.midY)) && $0.isHittable }
             if visible != nil { break }
-            list.swipeUp(velocity:.slow)
+            let from = list.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.75))
+            let to = list.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.25))
+            from.press(forDuration:0.05,thenDragTo:to,withVelocity:.slow,thenHoldForDuration:0.25)
         }
         let earlier = try XCTUnwrap(visible)
         XCTAssertTrue(earlier.label.contains("1853"))
@@ -443,7 +480,19 @@ final class AssistantNavigationTests: XCTestCase {
         let latest = app.buttons["↓ 回到最新"]
         XCTAssertTrue(latest.waitForExistence(timeout:20))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS '1853'")).firstMatch.waitForExistence(timeout:5))
+        if let summary {
+            let match = app.staticTexts.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS '1853'","chat.thinking.event:" + summary + ":")).firstMatch
+            XCTAssertTrue(match.wait(for:\.isHittable,toEqual:true,timeout:6))
+        } else if let expected {
+            XCTAssertTrue(app.staticTexts["chat.time." + expected].wait(for:\.isHittable,toEqual:true,timeout:6))
+        }
         capture("searchJump")
+        if preserveUnread {
+            edgeBack(app)
+            let panel = app.buttons.matching(NSPredicate(format:"label BEGINSWITH '待处理与提醒'")).firstMatch
+            XCTAssertTrue(panel.waitForExistence(timeout:5))
+            return
+        }
         latest.tap()
         XCTAssertTrue(latest.waitForNonExistence(timeout:6))
         capture("searchBack")
@@ -500,19 +549,7 @@ final class AssistantNavigationTests: XCTestCase {
         app.launch()
         let name = try XCTUnwrap(env["AT_IOS_APPROVAL_ROOM"])
         let preserveUnread = env["AT_IOS_REMINDER_DRAFT"] == "1"
-        if preserveUnread {
-            let panel = app.buttons.matching(NSPredicate(format:"label BEGINSWITH '待处理与提醒'")).firstMatch
-            XCTAssertTrue(panel.waitForExistence(timeout:15))
-            panel.tap()
-            let reminder = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH 'inbox.reminder/' AND label CONTAINS %@",name)).firstMatch
-            XCTAssertTrue(reminder.waitForExistence(timeout:5))
-            reminder.tap()
-            XCTAssertTrue(app.buttons["↓ 回到最新"].waitForExistence(timeout:10))
-        } else {
-            let room = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",name + "、")).firstMatch
-            XCTAssertTrue(room.waitForExistence(timeout:15))
-            room.tap()
-        }
+        try openAssistant(app,name:name,throughReminder:preserveUnread)
         let search = app.buttons["搜索会话"]
         XCTAssertTrue(search.waitForExistence(timeout:10))
         search.tap()

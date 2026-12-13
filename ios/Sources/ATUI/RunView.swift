@@ -6,6 +6,7 @@ struct RunView: View {
     let roomID: String
     let message: ChatMessage
     @Binding var draft: Draft
+    let searchSummary: String?
     var body: some View {
         if let execution = message.execution {
             let reported = execution["status"]?.string ?? ""
@@ -17,7 +18,7 @@ struct RunView: View {
             ForEach(message.segments) { segment in
                 let block = segment.block
                 if let process = segment.process {
-                    ProcessView(process:process,store:store,roomID:roomID,message:message)
+                    ProcessView(process:process,store:store,roomID:roomID,message:message,searchSummary:searchSummary)
                 } else {
                     switch block["type"]?.string {
                     case "text":
@@ -110,6 +111,10 @@ func toolLabel(_ title: String) -> (operation: String, source: String?) {
 }
 
 extension RunProcess.Step {
+    var summaryText: String? {
+        thinking ? data["content"]?.string ?? data["text"]?.string : nil
+    }
+
     var elapsedLabel: String? {
         guard case .number(let start) = data["started_at"], case .number(let end) = data["finished_at"],
               end > start else { return nil }
@@ -235,6 +240,7 @@ struct ProcessView: View {
     let store: AppStore
     let roomID: String
     let message: ChatMessage
+    let searchSummary: String?
     @State private var expanded = false
     @Environment(\.dynamicTypeSize) private var size
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -292,7 +298,8 @@ struct ProcessView: View {
             if expanded {
                 ForEach(process.steps) { step in
                     if step.thinking {
-                        ToolValue(text: step.data["content"]?.string ?? step.data["text"]?.string ?? "", code: false)
+                        ToolValue(text:step.summaryText ?? "",code:false,reveal:searchSummary == step.id)
+                            .accessibilityIdentifier("chat.thinking." + step.id)
                             .font(.meta).foregroundStyle(Color.muted).textSelection(.enabled)
                             .padding(.horizontal, 9).padding(.vertical, 4)
                     } else {
@@ -300,6 +307,8 @@ struct ProcessView: View {
                     }
                 }
             }
+        }.onChange(of:searchSummary,initial:true) { _, id in
+            if let id, process.steps.contains(where:{ $0.id == id }) { expanded = true }
         }.transaction { if reduced { $0.animation = nil; $0.disablesAnimations = true } }
     }
 }
@@ -392,11 +401,13 @@ struct ToolValue: View {
     let text: String
     var code = true
     var preview = false
+    var reveal = false
     @State private var all = false
     var body: some View {
         let long = text.prefix(601).count > 600 || text.prefix(600).filter { $0.isNewline }.count >= 8
         Text(long && !all ? String(text.prefix(600)) : text)
             .lineLimit(long && !all ? 8 : nil).font(code ? .meta.monospaced() : .meta).textSelection(.enabled)
+            .onChange(of:reveal,initial:true) { _, visible in if visible && long { all = true } }
         if long {
             Button { all.toggle() } label: {
                 Text(all ? "收起" : preview ? "展开预览" : "展开全文")

@@ -698,11 +698,30 @@ public final class AppStore {
         return (combined,page.next)
     }
 
-    func olderMessages(_ id: String) async throws {
-        guard let s = session, let from = matrix.rooms[id]?.previousBatch else { return }
-        let page = try await api.messages(s, room: id, from: from)
-        guard session?.id == s.id else { return }
-        matrix.rooms[id]?.prepend(page,from:from)
+    func olderMessages(_ id: String, until target: String? = nil) async throws {
+        guard let s = session, let start = matrix.rooms[id]?.previousBatch else { return }
+        var cursor: String? = start
+        var seen = Set<String>()
+        var events = [MatrixEvent]()
+        // Publish a jump once, merging into the latest sync state. Keep progress on a retryable failure.
+        defer {
+            if cursor != start, !Task.isCancelled, session?.id == s.id, allowsRoom(id),
+               matrix.rooms[id]?.previousBatch == start, matrix.rooms[id]?.encrypted == false {
+                matrix.rooms[id]?.prepend(events,end:cursor,from:start)
+            }
+        }
+        while let from = cursor {
+            try Task.checkCancellation()
+            guard session?.id == s.id, allowsRoom(id), matrix.rooms[id]?.previousBatch == start,
+                  matrix.rooms[id]?.encrypted == false else { return }
+            if let target, matrix.rooms[id]?.events[target] != nil { return }
+            seen.insert(from)
+            let page = try await api.messages(s,room:id,from:from)
+            let chunk = page.chunk ?? []
+            events += chunk
+            cursor = chunk.isEmpty || page.end.map(seen.contains) == true ? nil : page.end
+            guard let target, !chunk.contains(where:{ $0.event_id == target && $0.state_key == nil }) else { return }
+        }
     }
 
     private func latest(_ id: String) -> [Execution] {

@@ -28,6 +28,7 @@ struct ChatView: View {
     @State private var restoreAnchor: HistoryFrames.Anchor?
     @State private var searching = false
     @State private var searchTarget: String?
+    @State private var searchSummary: String?
     @State private var failedSearchTarget: String?
     @State private var thread: String?
     @State private var threadOrigin: String?
@@ -111,20 +112,25 @@ struct ChatView: View {
             }
             if room?.encrypted == true { Text("加密房间请使用支持端到端加密的客户端。") }
             else {
-                if searching, let room {
-                    RoomSearchView(store:store,room:room,loadingHistory:loadingHistory,older:older) { id in
-                        searching = false
-                        searchTarget = id
-                    }.id(store.session?.id)
-                }
-                if let thread {
+                if let thread, !searching {
                     Button("返回完整会话") { self.thread = nil; scrollTarget = threadOrigin ?? thread; threadOrigin = nil }.frame(minHeight: 44)
                 }
                 // Reserve space for an explicit jump. A live update must not resize the lazy list mid-edit.
                 timeline.safeAreaInset(edge:.bottom, spacing:0) {
-                    if newMessages && !showsReturn { latestButton }
+                    if !searching && newMessages && !showsReturn { latestButton }
                 }
-                if showsReturn { latestButton }
+                .allowsHitTesting(!searching)
+                .accessibilityHidden(searching)
+                .overlay(alignment:.top) {
+                    if searching, let room {
+                        RoomSearchView(store:store,room:room,loadingHistory:loadingHistory,older:older) { id, summary in
+                            searchSummary = summary
+                            searching = false
+                            searchTarget = id
+                        }.id(store.session?.id)
+                    }
+                }
+                if !searching && showsReturn { latestButton }
                 if searchTarget != nil && loadingHistory { ProgressView("正在定位历史消息…").font(.meta) }
                 if !ready && roomError == nil { ProgressView("正在连接房间…").padding() }
             }
@@ -190,6 +196,7 @@ struct ChatView: View {
         .onChange(of:phase) { _, active in if active == .active { acknowledge() } }
         .task { if !ready { await prepare() } }
         .onChange(of:searching) { _, active in
+            if active { searchSummary = nil }
             if !active && searchTarget == nil { acknowledge() }
         }
         .task(id:searchTarget) {
@@ -485,6 +492,7 @@ struct ChatView: View {
         let readers = mine ? room?.readers(of:message,agents:agents,humans:humans) ?? [] : []
         let results = mine ? room?.supplementReceipts(for:message) ?? [] : []
         return MessageBubble(store: store, message: message, process: process, roomID: destination.id,
+                      searchSummary:searchSummary,
                       receipt:mine ? results.supplementSummary ?? readers.summary : nil,
                       draft: Binding(get: { draft }, set: { draft = $0 })) { id in
             Task { await locate(id) }
@@ -877,11 +885,11 @@ struct ChatView: View {
 
     private func locate(_ id: String) async {
         locating = true; following = false; thread = nil
-        var seen = Set<String>()
-        while room?.events[id] == nil, let cursor = room?.previousBatch,
-              seen.insert(cursor).inserted, !Task.isCancelled {
-            await older()
-            if roomError != nil { locating = false; return }
+        if room?.events[id] == nil, room?.previousBatch != nil {
+            loadingHistory = true
+            defer { loadingHistory = false }
+            do { try await store.olderMessages(destination.id,until:id) }
+            catch { roomError = error.localizedDescription; locating = false; return }
         }
         guard !Task.isCancelled else { return }
         if let root = room?.canonicalID(id),
@@ -1111,6 +1119,7 @@ private struct MessageBubble: View {
     let message: ChatMessage
     let process: RunProcess?
     let roomID: String
+    let searchSummary: String?
     let receipt: String?
     @Binding var draft: Draft
     let locate: (String) -> Void
@@ -1144,9 +1153,9 @@ private struct MessageBubble: View {
                 let prompt = approval?.codexPrompt(message.body)
                 let displayText = prompt == nil ? TeamFile.displayBody(message.captionOrText, references:references) : ""
                 if let process {
-                    ProcessView(process:process,store:store,roomID:roomID,message:message)
+                    ProcessView(process:process,store:store,roomID:roomID,message:message,searchSummary:searchSummary)
                 } else if agent && (message.execution != nil || !message.blocks.isEmpty) {
-                    RunView(store: store, roomID: roomID, message: message, draft:$draft)
+                    RunView(store: store, roomID: roomID, message: message, draft:$draft,searchSummary:searchSummary)
                 } else if agent, let id = message.assignment, let task = store.tasks.first(where: { $0.taskID == id && $0.roomID == roomID }) {
                     TaskCard(store: store, task: task, sender: name)
                 } else if agent && !displayText.isEmpty {
