@@ -29,11 +29,18 @@ extension Color {
 
 extension Font {
     static let copy = Font.system(.caption)
-    static let chatBody = Font.system(.footnote)
     static let meta = Font.system(.caption2)
     static let section = Font.system(.subheadline).weight(.medium)
     static let heading = Font.custom("Helvetica Neue", size: 19, relativeTo: .headline).weight(.semibold)
     static let bar = Font.system(.footnote).weight(.medium)
+}
+
+struct ChatBodyFont: ViewModifier {
+    @ScaledMetric(relativeTo:.body) private var size: CGFloat = 14
+
+    func body(content: Content) -> some View {
+        content.font(.system(size:size))
+    }
 }
 
 struct ActionStyle: ButtonStyle {

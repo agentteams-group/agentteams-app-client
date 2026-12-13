@@ -553,6 +553,23 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    private func revealToolControl(_ target: XCUIElement, in app: XCUIApplication) {
+        let viewport = app.scrollViews.firstMatch.frame
+        let center = app.coordinate(withNormalizedOffset:.zero)
+        for _ in 0..<12 {
+            let rect = target.frame
+            if viewport.contains(rect) && target.isHittable { break }
+            let limit = viewport.height * 0.62
+            let delta = max(-limit,min(limit,rect.midY - viewport.midY))
+            let from = center.withOffset(CGVector(dx:viewport.minX + 24,dy:viewport.midY + delta / 2))
+            let to = center.withOffset(CGVector(dx:viewport.minX + 24,dy:viewport.midY - delta / 2))
+            from.press(forDuration:0.05,thenDragTo:to,withVelocity:.slow,thenHoldForDuration:0.25)
+        }
+        XCTAssertTrue(target.isHittable)
+        XCTAssertTrue(viewport.contains(target.frame))
+    }
+
+    @MainActor
     func testCommandSearchRevealsExactStep() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_COMMAND_EVENT"] != nil,
@@ -593,6 +610,9 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(app.buttons["↓ 回到最新"].exists)
         XCTAssertGreaterThanOrEqual(step.frame.height,43.99)
         let collapsed = step.frame
+        if env["AT_IOS_AX_SIZE"] == nil, code != "0" {
+            XCTAssertEqual(collapsed.height,44,accuracy:1)
+        }
         print("Command frame",collapsed)
         capture("commandHit")
         XCTAssertGreaterThanOrEqual(collapsed.minY,search.frame.maxY)
@@ -601,32 +621,26 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["execute_command"].waitForExistence(timeout:5))
         XCTAssertTrue(app.buttons["复制参数"].waitForExistence(timeout:5))
         XCTAssertTrue(app.buttons["复制结果"].waitForExistence(timeout:5))
+        if code != "0" {
+            XCTAssertTrue(app.staticTexts["失败 · 退出码 " + code].exists)
+        }
         capture("commandDetail")
-        XCTAssertEqual(step.frame.height,collapsed.height,accuracy:1)
-        XCTAssertEqual(step.frame.minY,collapsed.minY,accuracy:2)
-        XCTAssertGreaterThanOrEqual(app.staticTexts["execute_command"].frame.minY,step.frame.maxY - 1)
-        XCTAssertEqual(step.value as? String,"已展开")
+        let sheet = env["AT_IOS_AX_SIZE"] != nil && code != "0"
+        if !sheet {
+            XCTAssertEqual(step.frame.height,collapsed.height,accuracy:1)
+            XCTAssertEqual(step.frame.minY,collapsed.minY,accuracy:2)
+            XCTAssertGreaterThanOrEqual(app.staticTexts["execute_command"].frame.minY,step.frame.maxY - 1)
+            XCTAssertEqual(step.value as? String,"已展开")
+        }
         if env["AT_IOS_AX_SIZE"] != nil {
-            let viewport = app.scrollViews.firstMatch.frame
-            let center = app.coordinate(withNormalizedOffset:.zero)
-            for target in [app.buttons["复制参数"],app.buttons["复制结果"],step] {
-                for _ in 0..<6 {
-                    let rect = target.frame
-                    if viewport.contains(rect) && target.isHittable { break }
-                    let limit = viewport.height * 0.62
-                    let delta = max(-limit,min(limit,rect.midY - viewport.midY))
-                    let from = center.withOffset(CGVector(dx:viewport.minX + 24,dy:viewport.midY + delta / 2))
-                    let to = center.withOffset(CGVector(dx:viewport.minX + 24,dy:viewport.midY - delta / 2))
-                    from.press(forDuration:0.05,thenDragTo:to,withVelocity:.slow,thenHoldForDuration:0.25)
-                }
-                XCTAssertTrue(target.isHittable)
-                XCTAssertTrue(viewport.contains(target.frame))
+            for target in [app.buttons["复制参数"],app.buttons["复制结果"]] + (sheet ? [] : [step]) {
+                revealToolControl(target,in:app)
                 XCTAssertGreaterThanOrEqual(target.frame.height,43.99)
                 if target.label == "复制结果" { capture("commandOutput") }
             }
         }
-        let beforeCollapse = step.frame.minY
-        step.tap()
+        let beforeCollapse = sheet ? collapsed.minY : step.frame.minY
+        if sheet { app.buttons["tool.closeFailure"].tap() } else { step.tap() }
         XCTAssertTrue(app.buttons["复制参数"].waitForNonExistence(timeout:4))
         XCTAssertEqual(step.value as? String,"已折叠")
         XCTAssertEqual(step.frame.minY,beforeCollapse,accuracy:2)
@@ -735,33 +749,49 @@ final class AssistantNavigationTests: XCTestCase {
         capture("searchJump")
         if let tool = env["AT_IOS_FAILED_TOOL"], summary != nil {
             let step = app.buttons.matching(NSPredicate(format:"label CONTAINS %@ AND label CONTAINS '失败' AND NOT (label CONTAINS '次调用')",tool)).firstMatch
+            let large = env["AT_IOS_AX_SIZE"] != nil
+            if large {
+                XCTAssertTrue(step.waitForExistence(timeout:5))
+                revealToolControl(step,in:app)
+            }
             XCTAssertTrue(step.wait(for:\.isHittable,toEqual:true,timeout:5))
             let y = step.frame.minY
             XCTAssertGreaterThanOrEqual(step.frame.height,43.99)
             let prior = app.buttons.matching(NSPredicate(format:"label CONTAINS '获取任务上下文' AND label CONTAINS '成功'")).firstMatch
             XCTAssertTrue(prior.waitForExistence(timeout:3))
-            XCTAssertLessThanOrEqual(prior.frame.height,step.frame.height)
+            XCTAssertFalse(step.label.contains("failed to get commit"))
+            if env["AT_IOS_AX_SIZE"] == nil {
+                XCTAssertEqual(step.frame.height,44,accuracy:1)
+                XCTAssertEqual(prior.frame.height,step.frame.height,accuracy:1)
+            }
             XCTAssertGreaterThanOrEqual(y - prior.frame.maxY,0)
             print("AX failure step", y, step.frame.height, "prior", prior.frame.height, "gap", y - prior.frame.maxY)
             step.tap()
             let reason = app.staticTexts["失败原因"].firstMatch
+            if large {
+                XCTAssertTrue(reason.waitForExistence(timeout:5))
+                revealToolControl(reason,in:app)
+            }
             XCTAssertTrue(reason.wait(for:\.isHittable,toEqual:true,timeout:5))
             XCTAssertTrue(app.buttons["复制参数"].waitForExistence(timeout:3))
             let copy = app.buttons["复制结果"]
             XCTAssertTrue(copy.waitForExistence(timeout:3))
             capture("failureDetail")
-            if !copy.isHittable {
+            if large { revealToolControl(copy,in:app) }
+            else if !copy.isHittable {
                 let from = app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.71))
                 let to = app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.45))
                 from.press(forDuration:0.05,thenDragTo:to,withVelocity:.slow,thenHoldForDuration:0.25)
             }
             XCTAssertTrue(copy.wait(for:\.isHittable,toEqual:true,timeout:3))
             XCTAssertGreaterThanOrEqual(copy.frame.height,43.99)
-            XCTAssertFalse(copy.frame.intersects(latest.frame))
+            if !large { XCTAssertFalse(copy.frame.intersects(latest.frame)) }
             capture("failureResult")
-            XCTAssertTrue(step.isHittable)
-            let before = step.frame.minY
-            step.tap()
+            let before = large ? y : step.frame.minY
+            if large { app.buttons["tool.closeFailure"].tap() } else {
+                XCTAssertTrue(step.isHittable)
+                step.tap()
+            }
             XCTAssertTrue(reason.waitForNonExistence(timeout:4))
             print("AX failure collapsed", before, step.frame.minY)
             XCTAssertEqual(before,step.frame.minY,accuracy:2)

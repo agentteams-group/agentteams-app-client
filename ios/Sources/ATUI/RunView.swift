@@ -44,7 +44,7 @@ struct RunView: View {
                         } else if let status = block["status"]?.string, ["answered","expired","cancelled"].contains(status) {
                             Text(["answered":"已答复","expired":"已过期","cancelled":"已取消"][status] ?? status)
                         } else { Text(block["question"]?.string ?? message.body) }
-                    default: Text(block["text"]?.string ?? block["message"]?.string ?? message.body).font(.chatBody).textSelection(.enabled)
+                    default: Text(block["text"]?.string ?? block["message"]?.string ?? message.body).modifier(ChatBodyFont()).textSelection(.enabled)
                     }
                 }
             }
@@ -56,8 +56,8 @@ struct MessageText: View {
     let text: String
     let mine: Bool
     var body: some View {
-        MarkdownContent(source:text).font(.chatBody).lineSpacing(2)
-            .padding(.horizontal, 9).padding(.vertical, 6)
+        MarkdownContent(source:text).modifier(ChatBodyFont()).lineSpacing(1)
+            .padding(.horizontal, 8).padding(.vertical, 5)
             .background(mine ? Color.selected : Color.canvas, in: UnevenRoundedRectangle(
                 topLeadingRadius: mine ? 11 : 0, bottomLeadingRadius: 11, bottomTrailingRadius: 11, topTrailingRadius: mine ? 0 : 11))
     }
@@ -215,13 +215,11 @@ extension RunProcess.Step {
     }
 
     var detailSummary: String? {
-        if let reason = toolFailure, let line = reason.prefix(512).split(whereSeparator:\.isNewline).first {
-            return String(line)
-        }
-        if let commandLine, !failed || exitLabel != nil { return commandLine }
+        guard !failed else { return nil }
+        if let commandLine { return commandLine }
         let args = toolArguments(data)
         if ["success","succeeded","completed"].contains(data["status"]?.string ?? ""),
-           !failed, let receipt = taskReceipt {
+           let receipt = taskReceipt {
             let task = receipt["task"]?.object
             let accepted = (receipt["review"] ?? task?["review"])?.object?["accepted"]
             switch args["action"]?.string {
@@ -352,11 +350,17 @@ struct ProcessView: View {
         let label = toolLabel(title)
         let active = process.active
         let status = process.statusTitle
+        let failures = process.failures
         VStack(alignment: .leading, spacing: 3) {
             Button { expanded.toggle() } label: {
                 HStack(spacing: 7) {
-                    Image(systemName: "wrench.and.screwdriver").foregroundStyle(Color.muted)
-                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge).accessibilityHidden(true)
+                    if failures > 0 {
+                        Image(systemName:"exclamationmark.circle.fill").foregroundStyle(Color.danger)
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge).accessibilityLabel("\(failures) 次调用失败")
+                    } else {
+                        Image(systemName:"wrench.and.screwdriver").foregroundStyle(Color.muted)
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge).accessibilityHidden(true)
+                    }
                     let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:3)) : AnyLayout(HStackLayout())
                     layout {
                         VStack(alignment:.leading,spacing:2) {
@@ -365,9 +369,6 @@ struct ProcessView: View {
                             if process.calls > 0 {
                                 HStack(spacing:4) {
                                     Text("\(process.calls) 次调用").layoutPriority(1)
-                                    if process.failures > 0 {
-                                        Text("· \(process.failures) 次失败").foregroundStyle(Color.danger).layoutPriority(1)
-                                    }
                                     if let source = label.source {
                                         Text("· " + source).lineLimit(size.isAccessibilitySize ? nil : 1).accessibilityHidden(true)
                                     }
@@ -393,8 +394,8 @@ struct ProcessView: View {
                     }.frame(maxWidth:.infinity,alignment:.leading)
                     Image(systemName:expanded ? "chevron.down" : "chevron.right").font(.meta)
                         .dynamicTypeSize(...DynamicTypeSize.xxxLarge).foregroundStyle(Color.muted).accessibilityHidden(true)
-                }.multilineTextAlignment(.leading).padding(.horizontal,9).padding(.vertical,6)
-                    .frame(minHeight:46).background(Color.surface,in:RoundedRectangle(cornerRadius:9))
+                }.multilineTextAlignment(.leading).padding(.horizontal,9).padding(.vertical,4)
+                    .frame(minHeight:44).background(Color.surface,in:RoundedRectangle(cornerRadius:9))
                     .overlay { RoundedRectangle(cornerRadius:9).stroke(Color.line) }.contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityValue(expanded ? "已展开" : "已折叠")
             if expanded {
@@ -404,6 +405,12 @@ struct ProcessView: View {
                             .accessibilityIdentifier("chat.thinking." + step.id)
                             .font(.meta).foregroundStyle(Color.muted).textSelection(.enabled)
                             .padding(.horizontal, 9).padding(.vertical, 4)
+                            .background {
+                                if size.isAccessibilitySize, searchSummary == step.id {
+                                    Color.clear.id(SearchToolAnchor.id)
+                                        .preference(key:SearchToolAnchor.self,value:true)
+                                }
+                            }
                     } else {
                         let match = searchSummary == step.id
                         ToolView(step: step, ended: process.status.map { $0 != "running" && $0 != "stopping" } ?? false, match:match)
@@ -425,6 +432,7 @@ struct ProcessView: View {
 }
 
 private struct ToolView: View {
+    @State private var showFailure = false
     @State private var expanded = false
     @Environment(\.dynamicTypeSize) private var size
     let step: RunProcess.Step
@@ -441,12 +449,30 @@ private struct ToolView: View {
         let summary = VStack(alignment: .leading, spacing: 3) {
             let line = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:3)) : AnyLayout(HStackLayout())
             line {
-                Label(label.operation, systemImage: action.1).accessibilityLabel(action.0)
+                let failed = status == "failed"
+                let failureLabel = step.exitLabel.map { "失败，" + $0 } ?? "失败"
+                if failed && size.isAccessibilitySize {
+                    Label {
+                        Text(label.operation)
+                    } icon: {
+                        Image(systemName:"exclamationmark.circle.fill").foregroundStyle(Color.danger)
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    }.accessibilityLabel(action.0 + "，" + failureLabel)
+                } else {
+                    Label(label.operation,systemImage:action.1).accessibilityLabel(action.0)
+                }
                 if !size.isAccessibilitySize { Spacer() }
-                Text(["running":"执行中","succeeded":"成功","failed":"失败","cancelled":"已取消"][status] ?? "结果未确认")
-                    .foregroundStyle(status == "running" ? Color.running : status == "failed" ? Color.danger : status == "succeeded" ? Color.success : Color.muted)
-                if let exit = step.exitLabel {
-                    Text(exit).font(.meta).monospacedDigit().foregroundStyle(Color.muted)
+                if failed {
+                    if !size.isAccessibilitySize {
+                        Image(systemName:"exclamationmark.circle.fill").foregroundStyle(Color.danger)
+                            .accessibilityLabel(failureLabel)
+                    }
+                } else {
+                    Text(["running":"执行中","succeeded":"成功","cancelled":"已取消"][status] ?? "结果未确认")
+                        .foregroundStyle(status == "running" ? Color.running : status == "succeeded" ? Color.success : Color.muted)
+                    if let exit = step.exitLabel {
+                        Text(exit).font(.meta).monospacedDigit().foregroundStyle(Color.muted)
+                    }
                 }
                 if let elapsed = step.elapsedLabel {
                     Text(elapsed).font(.meta).monospacedDigit().foregroundStyle(Color.muted)
@@ -455,59 +481,79 @@ private struct ToolView: View {
             }
             let target = step.targetSummary
             if let detail = target ?? step.detailSummary {
-                let command = step.exitLabel != nil && step.toolFailure == nil
-                let lines = size.isAccessibilitySize ? (target == nil ? 2 : 5) : (status == "failed" && !command ? 2 : 1)
+                let command = step.exitLabel != nil
+                let lines = size.isAccessibilitySize ? (target == nil ? 2 : 5) : 1
                 Text(detail).lineLimit(lines)
                     .truncationMode(command || target != nil ? .middle : .tail)
                     .font(.meta).foregroundStyle(Color.muted)
             }
         }
         VStack(alignment:.leading,spacing:0) {
-            Button { expanded.toggle() } label: {
+            Button {
+                // At accessibility sizes an inline error and its payload can span multiple screens.
+                if size.isAccessibilitySize && status == "failed" && !expanded { showFailure = true }
+                else { expanded.toggle() }
+            } label: {
                 HStack(spacing:6) {
                     summary.frame(maxWidth:.infinity,alignment:.leading)
                     Image(systemName:expanded ? "chevron.down" : "chevron.right").font(.meta)
                         .dynamicTypeSize(...DynamicTypeSize.xxxLarge).foregroundStyle(Color.muted).accessibilityHidden(true)
                         .frame(width:size.isAccessibilitySize ? 18 : nil)
-                }.multilineTextAlignment(.leading).frame(minHeight:44)
-                    .padding(.vertical,4).contentShape(Rectangle())
+                }.multilineTextAlignment(.leading).padding(.vertical,4)
+                    .frame(minHeight:44).contentShape(Rectangle())
             }.buttonStyle(.plain)
                 .fixedSize(horizontal:false,vertical:size.isAccessibilitySize)
                 .accessibilityIdentifier(match ? "chat.tool.match" : "chat.tool")
                 .accessibilityValue(expanded ? "已展开" : "已折叠")
-            if expanded {
-                VStack(alignment: .leading, spacing: 3) {
-                    if label.operation != name { Text(name).font(.meta.monospaced()).textSelection(.enabled) }
-                    if let note = data["note"]?.string, !note.isEmpty {
-                        ToolValue(text:note,code:false)
-                    }
-                    let error = data["error"] ?? data["result"]?.object?["error"]
-                    let reason = step.toolFailure.map(JSONValue.string)
-                    ForEach(["reason","arguments","result","error"], id: \.self) { key in
-                        let value = switch key {
-                        case "reason": reason
-                        case "arguments": data[key] ?? data["args"]
-                        case "error": error == reason ? nil : error
-                        default: data[key]
-                        }
-                        if let value, value != .null {
-                            let title = ["arguments":"参数","result":"结果","reason":"失败原因","error":"错误详情"][key] ?? key
-                            let text = value.toolText
-                            let header = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:2)) : AnyLayout(HStackLayout())
-                            header {
-                                Text(title).fontWeight(.medium).foregroundStyle(key == "reason" ? Color.danger : Color.ink)
-                                if value.isToolPreview { Text("服务端仅提供预览").font(.meta).foregroundStyle(Color.waiting) }
-                                if !size.isAccessibilitySize { Spacer() }
-                                #if os(iOS)
-                                ToolCopyButton(title:value.isToolPreview ? "复制预览" : "复制" + title,text:text)
-                                #endif
-                            }
-                            ToolValue(text:text,code:key != "reason",preview:value.isToolPreview)
-                        }
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }
+            if expanded { details }
         }.padding(.horizontal, 9).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
+            .sheet(isPresented:$showFailure) {
+                NavigationStack {
+                    ScrollView { details.padding(.horizontal,14) }
+                        .font(.copy).detailBar(label.operation)
+                        .toolbar {
+                            ToolbarItem(placement:.confirmationAction) {
+                                Button("完成") { showFailure = false }.accessibilityIdentifier("tool.closeFailure")
+                            }
+                        }
+                }
+            }
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if step.failed {
+                Text(step.exitLabel.map { "失败 · " + $0 } ?? "失败").font(.meta).foregroundStyle(Color.danger)
+            }
+            if toolLabel(action.0).operation != name { Text(name).font(.meta.monospaced()).textSelection(.enabled) }
+            if let note = data["note"]?.string, !note.isEmpty {
+                ToolValue(text:note,code:false)
+            }
+            let error = data["error"] ?? data["result"]?.object?["error"]
+            let reason = step.toolFailure.map(JSONValue.string)
+            ForEach(["reason","arguments","result","error"], id: \.self) { key in
+                let value = switch key {
+                case "reason": reason
+                case "arguments": data[key] ?? data["args"]
+                case "error": error == reason ? nil : error
+                default: data[key]
+                }
+                if let value, value != .null {
+                    let title = ["arguments":"参数","result":"结果","reason":"失败原因","error":"错误详情"][key] ?? key
+                    let text = value.toolText
+                    let header = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:2)) : AnyLayout(HStackLayout())
+                    header {
+                        Text(title).fontWeight(.medium).foregroundStyle(key == "reason" ? Color.danger : Color.ink)
+                        if value.isToolPreview { Text("服务端仅提供预览").font(.meta).foregroundStyle(Color.waiting) }
+                        if !size.isAccessibilitySize { Spacer() }
+                        #if os(iOS)
+                        ToolCopyButton(title:value.isToolPreview ? "复制预览" : "复制" + title,text:text)
+                        #endif
+                    }
+                    ToolValue(text:text,code:key != "reason",preview:value.isToolPreview)
+                }
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

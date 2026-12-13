@@ -51,14 +51,16 @@ struct ToolPresentationTests {
         step.data["status"] = .string("failed")
         step.data["result"] = .object(["exit_code":.number(2),"output":.string("找不到文件\n请检查路径")])
         #expect(step.exitLabel == "退出码 2")
-        #expect(step.detailSummary == "ls -a")
+        #expect(step.commandSearchHint == "ls -a")
+        #expect(step.detailSummary == nil)
         #expect(step.toolFailure == nil)
         step.data["result"] = .object(["exit_code":.number(2),"output":.string(".\n..\nfile")])
-        #expect(step.detailSummary == "ls -a")
+        #expect(step.detailSummary == nil)
         step.data["result"] = .object(["exit_code":.number(2),"output":.string("")])
-        #expect(step.detailSummary == "ls -a")
+        #expect(step.detailSummary == nil)
         step.data["error"] = .string("无权访问")
-        #expect(step.detailSummary == "无权访问")
+        #expect(step.detailSummary == nil)
+        #expect(step.toolFailure == "无权访问")
         step.data["arguments"] = .object(["truncated":.bool(true),"preview":.string(#"{"command":"pwd"#)])
         #expect(step.commandLine == nil)
         #expect(step.commandSearchHint == "参数仅提供预览")
@@ -96,12 +98,12 @@ struct ToolPresentationTests {
         #expect(step.elapsedLabel == nil)
     }
 
-    @Test func failureNotesTakePrecedenceOverCommandArguments() {
+    @Test func collapsedFailuresHideNotesArgumentsAndResultPreviews() {
         var step = RunProcess.Step(id:"a",data:["tool_name":.string("execute_command"),"status":.string("failed"),
             "note":.string("缺少运行环境\n请检查设置"),"arguments":.object(["command":.string("pwd")])])
-        #expect(step.detailSummary == "缺少运行环境")
+        #expect(step.detailSummary == nil)
         step.data["result"] = .object(["preview":.string("部分输出\n第二行"),"truncated":.bool(true)])
-        #expect(step.detailSummary == "部分输出")
+        #expect(step.detailSummary == nil)
     }
 
     @Test func taskPreviewShowsTheTargetWithoutInferringAnOutcome() {
@@ -134,11 +136,22 @@ struct ToolPresentationTests {
         step.data["result"] = result(cause)
         #expect(step.toolFailure == nil)
         step.data["status"] = .string("failed")
-        #expect(step.detailSummary == "获取提交失败")
+        #expect(step.detailSummary == nil)
         #expect(step.toolFailure == cause)
         step.data["error"] = .string("权限不足\n请检查权限")
-        #expect(step.detailSummary == "权限不足")
+        #expect(step.detailSummary == nil)
         #expect(step.toolFailure == "权限不足\n请检查权限")
+    }
+
+    @Test func toolErrorInSuccessfulEnvelopeStaysOutOfCollapsedRow() {
+        let reason = String(repeating:"没有权限",count:300)
+        let result: JSONValue = .object(["isError":.bool(true),"error":.string(reason),"output":.string(reason)])
+        let step = RunProcess.Step(id:"mcp",data:["tool_name":.string("read_file"),"status":.string("succeeded"),
+            "arguments":.object(["path":.string("a.txt")]),"result":result])
+        #expect(step.failed)
+        #expect(step.targetSummary == nil)
+        #expect(step.detailSummary == nil)
+        #expect(step.toolFailure == reason)
     }
 
     @Test func fileAndSearchStepsKeepTheTargetSeparateFromTheResult() {
@@ -150,7 +163,8 @@ struct ToolPresentationTests {
             step.data["status"] = .string("failed")
             step.data["error"] = .string("文件不存在")
             #expect(step.targetSummary == nil)
-            #expect(step.detailSummary == "文件不存在")
+            #expect(step.detailSummary == nil)
+            #expect(step.toolFailure == "文件不存在")
         }
         var step = RunProcess.Step(id:"lookup",data:["tool_name":.string("web_search"),
             "arguments":.object(["query":.string("会话同步")]),"result":.string("网页标题")])
@@ -217,7 +231,8 @@ struct ToolPresentationTests {
         #expect(toolAction(step.data).0 == "提交任务结果")
         #expect(step.detailSummary == "已提交，待验收")
         step.data["result"] = .object(["ok":.bool(false),"message":.string("缺少输入")])
-        #expect(step.detailSummary == "缺少输入")
+        #expect(step.detailSummary == nil)
+        #expect(step.toolFailure == "缺少输入")
         step.data["args"] = .object(["action":.string("reject")])
         step.data["result"] = .object(["review":.object(["accepted":.bool(false)]),"mainProjection":.string("applied"),
                                       "replacementTaskId":.string("new")])

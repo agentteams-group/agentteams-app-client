@@ -133,7 +133,7 @@ struct ChatView: View {
                     if searching, let room {
                         RoomSearchView(store:store,room:room,loadingHistory:loadingHistory,older:older) { id, step in
                             searchSummary = step.map { (id,$0.id) }
-                            pendingToolJump = step?.thinking == false
+                            pendingToolJump = step.map { !$0.thinking || size.isAccessibilitySize } ?? false
                             searching = false
                             searchTarget = id
                         }.id(store.session?.id)
@@ -341,7 +341,7 @@ struct ChatView: View {
         let last = room?.latestEventID
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 9) {
+                LazyVStack(spacing: 7) {
                     if room?.previousBatch != nil {
                         Button(loadingHistory ? "加载中…" : "加载更早消息") {
                             Task {
@@ -726,7 +726,7 @@ struct ChatView: View {
                 TextField("写消息…",text:text,prompt:prompt,axis:.vertical)
             }
         }
-            .font(.chatBody)
+            .modifier(ChatBodyFont())
             .lineLimit(size.isAccessibilitySize ? 1...3 : 2...6).textFieldStyle(.plain).autocorrectionDisabled()
             .focused($composerFocused)
             .padding(.bottom,size.isAccessibilitySize ? 0 : 2)
@@ -1179,7 +1179,7 @@ private struct MessageBubble: View {
         let name = mine ? "你" : room?.members[message.sender] ?? message.sender.components(separatedBy: ":").first ?? message.sender
         HStack(alignment: .top, spacing: 8) {
             if mine { Spacer(minLength: 28) } else { Avatar(store: store, roomID: roomID, userID: message.sender, side: 28) }
-            VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
+            VStack(alignment: mine ? .trailing : .leading, spacing: 3) {
                 MessageHeader(message:message,name:name,process:process != nil,receipt:receipt)
                 if process == nil, let id = message.replyID {
                     let quote = room?.quote(id,teams:store.teams) ?? "原消息尚未加载"
