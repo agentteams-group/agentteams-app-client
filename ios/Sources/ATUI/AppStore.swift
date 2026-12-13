@@ -93,7 +93,7 @@ public final class AppStore {
     private var restorePath: [Route] = []
     var selectedTab = 0
     var queues: [String: [QueuedMessage]] = [:]
-    private var pendingStops: [String: Set<String>] = [:]
+    private var pendingStops: [String: [String:String]] = [:]
     private var releases: [String: QueueRelease] = [:]
     private var submittedApprovals: Set<String> = []
     private(set) var sendingDecisions = Set<String>()
@@ -381,7 +381,7 @@ public final class AppStore {
                 }
                 for room in Array(pendingStops.keys) {
                     let current = Set(active(room).map(\.id))
-                    pendingStops[room]?.formIntersection(current)
+                    pendingStops[room] = pendingStops[room]?.filter { current.contains($0.key) }
                     if pendingStops[room]?.isEmpty == true { pendingStops[room] = nil }
                 }
                 if !queues.isEmpty { Task { await drain() } }
@@ -694,8 +694,13 @@ public final class AppStore {
         latest(id).filter { $0.status == "running" || $0.status == "stopping" }
     }
 
+    func stopRequest(_ run: Execution, room: String) -> ChatRoom.StopRequest {
+        guard let user = session?.userID, let chat = matrix.rooms[room] else { return .none }
+        return chat.stopRequest(run,user:user,pendingID:pendingStops[room]?[run.id])
+    }
+
     func stopping(_ run: Execution, room: String) -> Bool {
-        run.status == "stopping" || pendingStops[room]?.contains(run.id) == true
+        stopRequest(run,room:room) == .waiting
     }
 
     private func clearQueue(_ room: String) {
@@ -810,6 +815,11 @@ public final class AppStore {
         }
     }
 
+    func stoppableTargets(_ draft: Draft, room: String) -> [Execution] {
+        let targets = Set(draft.targets)
+        return active(room).filter { $0.group && $0.stop && targets.contains($0.agent) && !stopping($0,room:room) }
+    }
+
     func sendRoute(_ draft: Draft, room: String, selected: Execution?) -> SendRoute {
         guard draft.edit == nil, !draft.text.trimmingCharacters(in:.whitespacesAndNewlines).hasPrefix("/") else { return .message }
         let runs: [Execution]
@@ -876,6 +886,7 @@ public final class AppStore {
                   (stop ? $0.stop : $0.steer && (extra["url"] == nil || $0.media)) })
         else { error = "执行状态已更新，请重新确认目标。"; return false }
         guard validDelivery(extra,room:room) else { return false }
+        var requestID: String?
         var content = extra.merging(run.control(stop: stop, transaction: transaction)) { _, new in new }
         if run.group {
             if !others.isEmpty {
@@ -885,15 +896,19 @@ public final class AppStore {
             if !stop, let chat = matrix.rooms[room] {
                 content["com.agentteams.read_audience"] = readAudience(chat,extra:content)
             }
-            let sent = await submit(s,room:room,transaction:transaction,group:true) { [api, content] in
-                try await api.groupControl(s, room: room, transactionID: transaction, content: content)
-            }
-            guard sent else { return false }
-        } else {
-            guard await send(room: room, text: text, target: nil, transactionID: transaction, extra: content) else { return false }
+        } else if !stop {
+            return await send(room:room,text:text,target:nil,transactionID:transaction,extra:content)
         }
-        guard session?.id == s.id else { return false }
-        if stop && active(room).contains(run) { pendingStops[room, default: []].insert(run.id) }
+        let sent = await submit(s,room:room,transaction:transaction,group:run.group) { [api, content] in
+            if run.group {
+                requestID = try await api.sendGroupControl(s,room:room,transactionID:transaction,content:content)
+            } else {
+                requestID = try await api.send(s,room:room,body:text,transactionID:transaction,extra:content)
+            }
+        }
+        guard sent, session?.id == s.id else { return false }
+        // A sync echo may have confirmed the send before HTTP returned. In that case the room already has the request.
+        if stop, let requestID, active(room).contains(run) { pendingStops[room, default: [:]][run.id] = requestID }
         return true
     }
 

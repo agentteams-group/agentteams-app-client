@@ -264,12 +264,17 @@ public final class APIClient: @unchecked Sendable {
     }
 
     public func groupControl(_ s: AccountSession, room: String, transactionID: String, content: [String: JSONValue]) async throws {
+        _ = try await sendGroupControl(s, room:room, transactionID:transactionID, content:content)
+    }
+
+    package func sendGroupControl(_ s: AccountSession, room: String, transactionID: String, content: [String: JSONValue]) async throws -> String {
         var payload = content
         let id = Self.groupTransactionID(transactionID, explicit:payload.removeValue(forKey:"transaction_id")?.string)
         if payload["msgtype"] == nil { payload["msgtype"] = .string("m.text") }
         let result = try await matrix([String: JSONValue].self, s, ["rooms", room, "send", "com.agentteams.group_control", id],
                                       method: "PUT", body: payload)
-        guard result["event_id"]?.string != nil else { throw APIError.invalidResponse }
+        guard let event = result["event_id"]?.string else { throw APIError.invalidResponse }
+        return event
     }
 
     public func redact(_ s: AccountSession, room: String, event: String, transactionID: String) async throws {

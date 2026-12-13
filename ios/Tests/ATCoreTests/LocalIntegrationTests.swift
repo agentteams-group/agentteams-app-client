@@ -374,11 +374,14 @@ func localStoppedReplies() async throws {
         let managers = try await api.managers(session).managers ?? []
         let workers = try await api.workers(session).workers ?? []
         let agents = Set((managers + workers).compactMap(\.matrixUserID))
+        let teams = try await api.teams(session).teams ?? []
+        let assistants = Set(managers.compactMap(\.roomID) + managers.compactMap(\.leaderDMRoomID) + teams.compactMap(\.leaderDMRoomID))
         var state = MatrixState()
         state.apply(try await api.sync(session,since:nil))
-        var verified = 0
+        var verified = 0, restored = 0, groups = 0
         for var room in state.rooms.values where !room.encrypted {
-            if let cursor = room.previousBatch {
+            for _ in 0..<(assistants.contains(room.id) ? 3 : 1) {
+                guard let cursor = room.previousBatch else { break }
                 room.prepend(try await api.messages(session,room:room.id,from:cursor),from:cursor)
             }
             for notice in room.messages where agents.contains(notice.sender) && notice.execution?["status"] == .string("stopped") {
@@ -392,11 +395,39 @@ func localStoppedReplies() async throws {
                 #expect(output.stopped && !output.streaming && output.body == preview.body)
                 let receipt = try #require(rows.first { $0.eventIDs.contains(notice.id) })
                 #expect(receipt.process?.status == "stopped" || receipt.message.execution?["status"] == .string("stopped"))
+                if let runID = notice.execution?["run_id"]?.string,
+                   let start = room.messages.first(where:{
+                       $0.sender == notice.sender && $0.execution?["run_id"] == .string(runID) &&
+                       $0.execution?["status"] == .string("running")
+                   }), let request = room.events.values.first(where:{ event in
+                       guard event.sender == session.userID, event.timestamp >= start.timestamp,
+                             event.timestamp <= notice.timestamp else { return false }
+                       if let control = event.content["com.agentteams.control"]?.object {
+                           return control["action"] == .string("stop") && control["run_id"] == .string(runID)
+                       }
+                       guard event.type == "com.agentteams.group_control", event.content["action"] == .string("stop"),
+                             case .array(let targets) = event.content["targets"] else { return false }
+                       return targets.first?.object?["run_id"] == .string(runID)
+                   }) {
+                    var replay = ChatRoom(id:room.id)
+                    replay.ingestRoomState(try await api.roomState(session,room:room.id))
+                    replay.ingest([try #require(room.events[start.id])])
+                    let active = try #require(replay.executions(user:session.userID,agents:agents).first)
+                    #expect(replay.stopRequest(active,user:session.userID) == .none)
+                    replay.ingest([request])
+                    #expect(replay.stopRequest(active,user:session.userID) == .waiting)
+                    #expect(replay.executions(user:session.userID,agents:agents).first?.status == "running")
+                    replay.ingest([try #require(room.events[notice.id])])
+                    #expect(replay.latestExecutions(user:session.userID,agents:agents).first?.status == "stopped")
+                    restored += 1
+                    if active.group { groups += 1 }
+                }
                 verified += 1
             }
         }
         print("Verified \(verified) stopped previews and matching execution receipts")
-        try #require(verified > 0)
+        print("Replayed \(restored) own stop requests including \(groups) group controls")
+        try #require(verified > 0 && restored > 0)
     } catch {
         try? await api.logout(session)
         throw error

@@ -604,33 +604,47 @@ struct ChatView: View {
             .accessibilityIdentifier("chat.composer")
     }
 
+    private func requestStop(_ run: Execution) {
+        Task { _ = await store.control(run,room:destination.id,stop:true,text:"停止当前执行",transaction:UUID().uuidString) }
+    }
+
     @ViewBuilder private var controls: some View {
         let items = store.queues[destination.id] ?? []
         if !runs.isEmpty || !items.isEmpty {
-            HStack(spacing: 6) {
+            let line = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:0)) : AnyLayout(HStackLayout(spacing:6))
+            line {
                 if let run = selectedRun {
-                    Text((store.stopping(run, room: destination.id) ? "停止中 · " : "执行中 · ") + (room?.members[run.agent] ?? run.agent))
-                        .foregroundStyle(Color.running).lineLimit(1)
-                    Spacer()
-                    if store.canQueue(run,room:destination.id) && !store.stopping(run, room: destination.id) {
-                        Button("排队") { Task { await send(route,queue:run) } }.buttonStyle(ActionStyle(primary: false))
-                            .disabled((draft.attachment == nil && draft.references.isEmpty && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || draft.edit != nil || draft.failedRoute != nil || sending || draft.busy || voiceBusy)
+                    let stop = store.stopRequest(run,room:destination.id)
+                    let status = stop == .waiting ? "停止中" : stop == .rejected ? "停止被拒绝" : "执行中"
+                    Text(status + " · " + (room?.members[run.agent] ?? run.agent))
+                        .foregroundStyle(stop == .rejected ? Color.waiting : Color.running)
+                        .lineLimit(size.isAccessibilitySize ? nil : 2)
+                    if !size.isAccessibilitySize { Spacer() }
+                    if stop != .waiting {
+                        HStack(spacing:6) {
+                            if store.canQueue(run,room:destination.id) {
+                                Button("排队") { Task { await send(route,queue:run) } }.buttonStyle(ActionStyle(primary: false))
+                                    .disabled((draft.attachment == nil && draft.references.isEmpty && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || draft.edit != nil || draft.failedRoute != nil || sending || draft.busy || voiceBusy)
+                            }
+                            if run.stop {
+                                Button("停止") { requestStop(run) }.buttonStyle(ActionStyle(primary:false)).disabled(sending)
+                            }
+                        }
                     }
-                    if run.stop && !store.stopping(run, room: destination.id) {
-                        Button("停止") {
-                            Task { _ = await store.control(run, room: destination.id, stop: true, text: "停止当前执行", transaction: UUID().uuidString) }
-                        }.buttonStyle(ActionStyle(primary: false)).disabled(sending)
+                } else if draft.targets.count > 1 && draft.edit == nil {
+                    let stoppable = store.stoppableTargets(draft,room:destination.id)
+                    let waiting = runs.filter { draft.targets.contains($0.agent) && store.stopping($0,room:destination.id) }
+                    if !waiting.isEmpty {
+                        Text("停止中 · " + waiting.map { room?.members[$0.agent] ?? $0.agent }.joined(separator:"、"))
+                            .foregroundStyle(Color.running)
+                    } else if case .supplement(_,let others) = route {
+                        Text("补充给 \(others.count + 1) 个 Agent").foregroundStyle(Color.running)
                     }
-                } else if case .supplement(let first,let others) = route {
-                    Text("补充给 \(others.count + 1) 个 Agent").foregroundStyle(Color.running)
-                    Spacer()
-                    let stoppable = ([first] + others).filter(\.stop)
+                    if !size.isAccessibilitySize { Spacer() }
                     if !stoppable.isEmpty {
                         Menu("停止") {
                             ForEach(stoppable) { run in
-                                Button(run.agent) {
-                                    Task { _ = await store.control(run,room:destination.id,stop:true,text:"停止当前执行",transaction:UUID().uuidString) }
-                                }
+                                Button(run.agent) { requestStop(run) }
                             }
                         }.frame(minHeight:44).disabled(sending)
                     }

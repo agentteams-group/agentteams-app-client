@@ -246,3 +246,9 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 - Controller 后端上下文限时 90 秒。首次 URLProtocol 测试中，仅改 URLSession 配置时拦截到的 URLRequest 超时为 60 秒。现只对 taskTraces 的 GET 显式指定 100 秒，资源上限 120 秒。未实测生产慢请求的总时长。其他请求未改，公开接口和 NoRedirect 策略不变。ATCore 无 UIKit 依赖。
 - Dashboard 89eda67 的 src/lib/task-tracing.ts 第 14–56 行、tracing-types.ts 第 56–90 行、task-trace-panel.tsx 的 Agent 选择和步骤详情。按 Agent 和 agentteams.run.id 聚合，同名运行在不同 Agent 下分开。起点取 Trace 时间和最早步骤，终点取最后已记录时间，不累加重叠耗时。只认 GENERATION 的正整数或零用量，分字段优先 usageDetails 再 usage，总量优先 total。部分值、全无上报和真实 0 区分。TOOL 或 gen_ai.operation.name=execute_tool 才计为工具，取消与 HTTP 失败分列状态。
 - Codex Harness d8e658f 的 src/agentteams_codex/native_telemetry.py 第 10–33 行记录 worker、run、任务与主任务标识。AgentTeams shared/lib/telemetry/at_telemetry.py 第 116–131 行提供 execute_tool 映射。直接属性和 metadata.attributes 均保留兼容。未从普通聊天消息反推 Trace 或模型用量。
+
+### F16、F22–F25 恢复已发出的停止请求
+
+- Dashboard 89eda67 的 src/lib/direct-execution.ts、group-execution.ts 与 docs/chat-message-queue.md。私聊从 m.room.message 的 com.agentteams.control 读 action、agent_id 和 run_id。群聊从 com.agentteams.group_control 的 version 1 与唯一 targets 项读取。保持排队只存内存，停止请求和停止回执均不触发自动出队。
+- AgentTeams 74de68f38 的 shared/lib/runtime_control.py 第 12–43 行和 shared/lib/group_matrix.py 第 98–118、189–196 行。群控回执 com.agentteams.group_control_ack 通过 request_event_id、run_id、发送人绑定请求。仅匹配原目标的 rejected 才解除该条请求造成的等待，不将拒绝记为已读。Codex Harness d8e658f 的 src/agentteams_codex/bridge.py 第 675–681、986–1002 行与 managed_matrix.py 第 338–343、400 行，停止请求与执行结束分开。界面仅由执行通知确认已停止。
+- ATCore 保留公开 groupControl 接口及原请求格式，包内 sendGroupControl 返回 Matrix 的 event_id，用于 HTTP 先于同步时关联拒绝。ChatRoom 从当前已加载的本人事件恢复等待，排除其他房间、其他发送人、非当前执行、编辑和撤回。同步缺页且尚未加载到原请求时不推断停止。没有新增持久化记录，未引入 UIKit。

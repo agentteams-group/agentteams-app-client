@@ -444,6 +444,47 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testStoppedReplyHistory() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_STOP_REPLY"] != nil,
+                          "Requires an existing stopped response in a previously read assistant room.")
+        let name = try XCTUnwrap(env["AT_IOS_SEARCH_ROOM"])
+        let query = try XCTUnwrap(env["AT_IOS_STOP_REPLY"])
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        if let size = env["AT_IOS_AX_SIZE"] { app.launchArguments += ["-UIPreferredContentSizeCategoryName",size] }
+        app.launch()
+        let room = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",name + "、")).firstMatch
+        XCTAssertTrue(room.waitForExistence(timeout:15))
+        room.tap()
+        let search = app.buttons["搜索会话"]
+        XCTAssertTrue(search.waitForExistence(timeout:10))
+        search.tap()
+        let field = app.textFields["搜索本会话消息"]
+        XCTAssertTrue(field.waitForExistence(timeout:5))
+        field.tap()
+        field.typeText(query)
+        let answer = app.scrollViews["search.results"].buttons.matching(
+            NSPredicate(format:"label CONTAINS %@ AND label CONTAINS '秒'",query)).firstMatch
+        XCTAssertTrue(answer.wait(for:\.isHittable,toEqual:true,timeout:12))
+        let eventID = String(answer.identifier.drop(while:{ $0 != "$" }))
+        XCTAssertTrue(eventID.hasPrefix("$"))
+        capture("stopSearch")
+        answer.tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout:5))
+        let header = app.staticTexts["chat.time." + eventID]
+        XCTAssertTrue(header.waitForExistence(timeout:20))
+        XCTAssertTrue(header.label.hasSuffix("、已停止"))
+        XCTAssertFalse(app.buttons["停止"].exists)
+        capture("stopReceipt")
+        let back = app.buttons["↓ 回到最新"]
+        XCTAssertTrue(back.wait(for:\.isHittable,toEqual:true,timeout:6))
+        back.tap()
+        XCTAssertTrue(back.waitForNonExistence(timeout:6))
+        capture("stopLatest")
+    }
+
+    @MainActor
     func testResolvedCodexApproval() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_APPROVAL_ROOM"] != nil,

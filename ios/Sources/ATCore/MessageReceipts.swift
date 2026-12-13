@@ -14,6 +14,7 @@ struct MessageReceipts: Sendable {
     }
 
     var evidence = [String:[String:Evidence]]()
+    var rejections = [String:(agent:String,run:String,request:String)]()
     var removed = Set<String>()
     var positions = [String:[String:String]]()
 
@@ -42,9 +43,10 @@ struct MessageReceipts: Sendable {
                       target.hasPrefix("$") else { return }
                 evidence[target,default:[:]][id] = Evidence(sender:sender,read:status == "read",run:nil)
             } else {
-                guard status == "accepted", let target = content["request_event_id"]?.string, target.hasPrefix("$"),
+                guard let target = content["request_event_id"]?.string, target.hasPrefix("$"),
                       let run = content["run_id"]?.string, !run.isEmpty else { return }
-                evidence[target,default:[:]][id] = Evidence(sender:sender,read:true,run:run)
+                if status == "rejected" { rejections[id] = (sender,run,target) }
+                if status == "accepted" { evidence[target,default:[:]][id] = Evidence(sender:sender,read:true,run:run) }
             }
         default: break
         }

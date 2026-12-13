@@ -8,7 +8,8 @@ struct RunView: View {
     @Binding var draft: Draft
     var body: some View {
         if let execution = message.execution {
-            let status = execution["status"]?.string ?? ""
+            let reported = execution["status"]?.string ?? ""
+            let status = reported == "running" && store.stopping(message,room:roomID) ? "stopping" : reported
             Label(runStatus[status] ?? message.body, systemImage: status == "completed" ? "checkmark.circle" : "circle.dotted")
                 .font(.meta).foregroundStyle(status == "running" ? Color.running : Color.muted)
         } else {
@@ -190,8 +191,13 @@ extension ChatMessage {
 }
 
 extension AppStore {
+    func stopping(_ message: ChatMessage, room: String) -> Bool {
+        active(room).contains { $0.matches(message,room:room) && stopping($0,room:room) }
+    }
+
     func runWait(_ step: ChatMessage, room: String) -> (title:String, deadline:Double?)? {
         guard let run = step.runID, !run.isEmpty, let chat = matrix.rooms[room] else { return nil }
+        if stopping(step,room:room) { return ("停止中",nil) }
         for event in chat.messages.reversed() where event.sender == step.sender && event.threadID == step.threadID {
             if event.runID == run {
                 for request in QuestionRequest.parse(event,roomID:room) {

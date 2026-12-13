@@ -8,6 +8,13 @@ public struct Execution: Equatable, Sendable, Identifiable {
     fileprivate var startedAt: Double?
     public var id: String { agent + "/" + run }
 
+    package func matches(_ message: ChatMessage, room: String) -> Bool {
+        guard message.sender == agent else { return false }
+        if let notice = message.execution { return notice["run_id"] == .string(run) }
+        guard let id = message.runID, !id.isEmpty else { return false }
+        return id == run || id == messageRunID || id == "codex:message:\(room):\(run)"
+    }
+
     public func control(stop: Bool, transaction: String) -> [String: JSONValue] {
         var target: [String: JSONValue] = ["agent_id": .string(agent), "run_id": .string(run)]
         let action = JSONValue.string(stop ? "stop" : "steer")
@@ -122,6 +129,43 @@ extension ChatRoom {
             guard let key = starts[agent] ?? last[agent] else { return nil }
             return byRun[key]
         }
+    }
+
+    package enum StopRequest { case none, waiting, rejected }
+
+    // A request from another device suppresses repeated actions but cannot end the run.
+    package func stopRequest(_ execution: Execution, user: String, pendingID: String? = nil) -> StopRequest {
+        if execution.status == "stopping" { return .waiting }
+        guard execution.status == "running", execution.stop else { return .none }
+        let removed = messageReceipts.removed
+        var requests = Set<String>()
+        if let pendingID, events[pendingID] == nil, !removed.contains(pendingID) { requests.insert(pendingID) }
+        for (key,event) in events where event.sender == user && key.hasPrefix("$") && !removed.contains(key) {
+            guard event.state_key == nil, event.room_id == nil || event.room_id == id,
+                  event.unsigned?.redacted_because == nil, event.replacementID == nil,
+                  event.timestamp >= (execution.startedAt ?? 0) else { continue }
+            let target: [String:JSONValue]?
+            if execution.group {
+                guard event.type == "com.agentteams.group_control", event.content["version"] == .number(1),
+                      event.content["action"] == .string("stop"),
+                      case .array(let targets) = event.content["targets"], targets.count == 1 else { continue }
+                target = targets.first?.object
+            } else {
+                guard event.type == "m.room.message" else { continue }
+                target = event.content["com.agentteams.control"]?.object
+                guard target?["action"] == .string("stop") else { continue }
+            }
+            if target?["agent_id"] == .string(execution.agent), target?["run_id"] == .string(execution.run) {
+                requests.insert(key)
+            }
+        }
+        guard !requests.isEmpty else { return .none }
+        guard execution.group else { return .waiting }
+        for (id,rejection) in messageReceipts.rejections where !removed.contains(id) &&
+            rejection.agent == execution.agent && rejection.run == execution.run {
+            requests.remove(rejection.request)
+        }
+        return requests.isEmpty ? .rejected : .waiting
     }
 
     package func canQueue(_ execution: Execution, user: String, assistant: String?) -> Bool {

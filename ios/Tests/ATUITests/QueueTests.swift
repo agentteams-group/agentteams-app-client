@@ -124,7 +124,17 @@ struct QueueTests {
         #expect(sent)
         let stopped = await store.control(runs[0],room:room,stop:true,text:"",transaction:"stop",others:[runs[1]])
         #expect(!stopped)
+        let stopA = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"""
+        {"event_id":"$stop-a","sender":"@u:s","type":"com.agentteams.group_control","origin_server_ts":3,
+         "content":{"action":"stop","version":1,"targets":[{"agent_id":"@a:s","run_id":"first"}]}}
+        """#.utf8))
+        store.matrix.rooms[room]?.ingest([stopA])
+        #expect(store.sendRoute(draft,room:room,selected:nil) == .message)
+        #expect(store.stopping(runs[0],room:room))
+        #expect(!store.stopping(runs[1],room:room))
+        #expect(store.stoppableTargets(draft,room:room) == [runs[1]])
         store.matrix.rooms[room]?.members["@b:s"] = nil
+        #expect(store.stoppableTargets(draft,room:room).isEmpty)
         let retry = await store.send(room:room,text:text,target:nil,transactionID:"retry",extra:extra)
         #expect(!retry && calls == 1)
         let edit: [String:JSONValue] = ["m.mentions":.object(["user_ids":.array([])]),"m.new_content":.object(extra)]
@@ -493,6 +503,78 @@ struct QueueTests {
         #expect(count == 0)
     }
 
+    @Test func directStopKeepsTheMatrixIDAndNeverReleasesAQueuedMessage() async throws {
+        let store = try setup()
+        let start = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"""
+        {"type":"m.room.message","event_id":"$direct","sender":"@a:s","origin_server_ts":2,
+         "content":{"com.agentteams.execution":{"run_id":"direct","status":"running","capabilities":["stop","steer"]}}}
+        """#.utf8))
+        store.matrix.rooms[room]?.ingest([start])
+        let item = try enqueue(store,"next")
+        let run = item.waitingFor
+        var paths = [String]()
+        QueueProtocol.handle = { request in paths.append(request.url!.path); return 200 }
+        defer { QueueProtocol.handle = nil }
+        let sent = await store.control(run,room:room,stop:true,text:"停止",transaction:"direct-stop")
+        #expect(sent && store.stopping(run,room:room))
+        await store.sendQueued(item,room:room,automatic:true)
+        #expect(paths == ["/_matrix/client/v3/rooms/!dm:s/send/m.room.message/direct-stop"])
+        #expect(store.queues[room]?.first?.id == item.id)
+        let redaction = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"""
+        {"type":"m.room.redaction","event_id":"$removed","sender":"@u:s","redacts":"$ok","content":{}}
+        """#.utf8))
+        store.matrix.rooms[room]?.ingest([redaction])
+        #expect(!store.stopping(run,room:room))
+    }
+
+    @Test func stopOnAnotherDeviceBlocksActionsUntilRejectionAndAllowsOneRetry() async throws {
+        let store = try setup()
+        let run = try #require(store.active(room).first)
+        var count = 0
+        QueueProtocol.handle = { _ in count += 1; return 200 }
+        defer { QueueProtocol.handle = nil }
+        let request = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"""
+        {"event_id":"$q","sender":"@u:s","type":"com.agentteams.group_control","origin_server_ts":2,
+         "content":{"action":"stop","version":1,"targets":[{"agent_id":"@a:s","run_id":"first"}]}}
+        """#.utf8))
+        store.matrix.rooms[room]?.ingest([request])
+        #expect(store.stopping(run,room:room))
+        let steps = try JSONDecoder().decode([MatrixEvent].self,from:Data(#"""
+        [{"type":"m.room.message","event_id":"$step","origin_server_ts":3,"sender":"@a:s",
+          "content":{"org.agentteams.run_id":"msg-first","body":"tool"}},
+         {"type":"m.room.message","event_id":"$other","origin_server_ts":4,"sender":"@a:s",
+          "content":{"org.agentteams.run_id":"msg-other","body":"tool"}}]
+        """#.utf8))
+        store.matrix.rooms[room]?.ingest(steps)
+        let rows = try #require(store.matrix.rooms[room]?.messages)
+        let step = try #require(rows.first { $0.id == "$step" })
+        let other = try #require(rows.first { $0.id == "$other" })
+        #expect(store.runWait(step,room:room)?.title == "停止中")
+        #expect(store.runWait(other,room:room) == nil)
+        let repeated = await store.control(run,room:room,stop:true,text:"停止",transaction:"duplicate")
+        let steer = await store.control(run,room:room,stop:false,text:"补充",transaction:"steer")
+        #expect(!repeated && !steer && count == 0)
+        func reject(_ target: String) throws -> MatrixEvent {
+            try JSONDecoder().decode(MatrixEvent.self,from:Data("""
+            {"event_id":"$ack\(target)","sender":"@a:s","type":"com.agentteams.group_control_ack",
+             "content":{"version":1,"request_event_id":"\(target)","run_id":"first","status":"rejected"}}
+            """.utf8))
+        }
+        store.matrix.rooms[room]?.ingest([try reject("$q")])
+        #expect(!store.stopping(run,room:room))
+        #expect(store.runWait(step,room:room) == nil)
+        let retry = await store.control(run,room:room,stop:true,text:"停止",transaction:"retry")
+        #expect(retry && count == 1)
+        #expect(store.stopping(run,room:room))
+        store.matrix.rooms[room]?.ingest([try reject("$ok")])
+        #expect(!store.stopping(run,room:room))
+        try ingest(store,"stopping","first",4)
+        let stopping = try #require(store.active(room).first)
+        #expect(store.stopping(stopping,room:room))
+        try ingest(store,"stopped","first",5)
+        #expect(store.active(room).isEmpty)
+    }
+
     @Test func stopRequiresRuntimeReceiptAndBlocksRepeatActions() async throws {
         let store = try setup()
         let run = try #require(store.active(room).first)
@@ -643,7 +725,18 @@ private final class QueueProtocol: URLProtocol, @unchecked Sendable {
             guard let chat = store.matrix.rooms[id], !chat.encrypted,
                   Set(chat.members.keys) == [s.userID,assistant] else { continue }
             var release = QueueRelease()
-            for event in room.timeline?.events ?? [] where event.sender == assistant {
+            var history = room.timeline?.events ?? []
+            var cursor = room.timeline?.prev_batch
+            for _ in 0..<3 {
+                guard let from = cursor else { break }
+                let page = try await api.messages(s,room:id,from:from)
+                guard let events = page.chunk, !events.isEmpty else { break }
+                history.insert(contentsOf:events.reversed(),at:0)
+                cursor = page.end == from ? nil : page.end
+            }
+            var seen = Set<String>()
+            for event in history where event.sender == assistant && event.content["com.agentteams.execution"] != nil {
+                guard let key = event.event_id, seen.insert(key).inserted else { continue }
                 let current = try #require(store.matrix.rooms[id])
                 let active = store.active(id)
                 let target = current.controlTarget(active,mention:nil,reply:nil,single:false)

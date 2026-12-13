@@ -10,6 +10,64 @@ struct ExecutionTests {
         """.utf8))
     }
 
+    private func stopEvent(_ run: Execution, id: String = "$request", user: String = "@u:s") -> MatrixEvent {
+        MatrixEvent(event_id:id,sender:user,type:run.group ? "com.agentteams.group_control" : "m.room.message",
+                    origin_server_ts:12,state_key:nil,redacts:nil,content:run.control(stop:true,transaction:"tx"))
+    }
+
+    @Test(arguments:[true,false])
+    func pendingStopIsScopedToTheOriginalSenderRoomAndRun(_ group: Bool) throws {
+        var room = ChatRoom(id:"!r:s")
+        room.members = ["@u:s":"U","@a:s":"A"]
+        room.ingest([try event("$start","running","one",10,group:group)])
+        func current() throws -> Execution {
+            try #require(room.executions(user:"@u:s",agents:["@a:s"]).first)
+        }
+        let run = try current()
+        var wrongRoom = stopEvent(run,id:"$wrong")
+        wrongRoom.room_id = "!other:s"
+        var removed = stopEvent(run,id:"$removed")
+        removed.unsigned = .init(transaction_id:nil,redacted_because:.object([:]))
+        let edited = MatrixEvent(event_id:"$edit",sender:"@u:s",type:"m.room.message",origin_server_ts:14,state_key:nil,
+            redacts:nil,content:["m.relates_to":.object(["rel_type":.string("m.replace"),"event_id":.string("$original")]),
+                                 "m.new_content":.object(stopEvent(run).content)])
+        room.ingest([wrongRoom,removed,edited,stopEvent(run,id:"$other",user:"@other:s")])
+        #expect(room.stopRequest(run,user:"@u:s") == .none)
+        #expect(room.stopRequest(run,user:"@u:s",pendingID:"$removed") == .none)
+        room.ingest([stopEvent(run)])
+        #expect(room.stopRequest(run,user:"@u:s") == .waiting)
+        #expect(try current().status == "running")
+        room.ingest([MatrixEvent(event_id:"$redact",sender:"@u:s",type:"m.room.redaction",origin_server_ts:15,
+                                  state_key:nil,redacts:"$request",content:[:])])
+        #expect(room.stopRequest(run,user:"@u:s") == .none)
+        room.ingest([stopEvent(run,id:"$again"),try event("$next","running","two",16,group:group)])
+        let next = try current()
+        #expect(room.stopRequest(next,user:"@u:s") == .none)
+    }
+
+    @Test func onlyMatchingGroupRejectionsReleaseTheStopButton() throws {
+        var room = ChatRoom(id:"!r:s")
+        room.members = ["@u:s":"U","@a:s":"A"]
+        room.ingest([try event("$start","running","one",10,group:true)])
+        let run = try #require(room.executions(user:"@u:s",agents:["@a:s"]).first)
+        func reject(_ id: String, sender: String = "@a:s", run: String = "one", target: String = "$request") -> MatrixEvent {
+            MatrixEvent(event_id:id,sender:sender,type:"com.agentteams.group_control_ack",origin_server_ts:13,
+                        state_key:nil,redacts:nil,content:["version":.number(1),"request_event_id":.string(target),
+                            "run_id":.string(run),"status":.string("rejected")])
+        }
+        room.ingest([reject("$bad",sender:"@other:s"),reject("$late",run:"zero"),reject("$wrong",target:"$different"),
+                     stopEvent(run)])
+        #expect(room.stopRequest(run,user:"@u:s") == .waiting)
+        room.ingest([reject("$ack")])
+        #expect(room.stopRequest(run,user:"@u:s") == .rejected)
+        #expect(room.stopRequest(run,user:"@u:s",pendingID:"$retry") == .waiting)
+        room.ingest([reject("$second",target:"$retry"),stopEvent(run,id:"$retry")])
+        #expect(room.stopRequest(run,user:"@u:s") == .rejected)
+        room.ingest([MatrixEvent(event_id:"$redact",sender:"@a:s",type:"m.room.redaction",origin_server_ts:17,
+                                  state_key:nil,redacts:"$second",content:[:])])
+        #expect(room.stopRequest(run,user:"@u:s") == .waiting)
+    }
+
     @Test func controlsRequireVerifiedMembershipAndCurrentRun() throws {
         var room = ChatRoom(id: "!r:s")
         room.members = ["@u:s":"U","@a:s":"A"]
