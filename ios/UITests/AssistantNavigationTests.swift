@@ -599,6 +599,38 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testPublishedArtifactSearch() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_PUBLISHED_FILE"] != nil,
+                          "Requires a read assistant conversation with a published artifact.")
+        let name = try XCTUnwrap(env["AT_IOS_PUBLISHED_FILE"])
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        if let size = env["AT_IOS_AX_SIZE"] { app.launchArguments += ["-UIPreferredContentSizeCategoryName",size] }
+        app.launch()
+        try openAssistant(app,name:try XCTUnwrap(env["AT_IOS_SEARCH_ROOM"]),throughReminder:false)
+        let search = app.buttons["搜索会话"]
+        XCTAssertTrue(search.wait(for:\.isEnabled,toEqual:true,timeout:10))
+        search.tap()
+        let field = app.textFields["搜索本会话消息"]
+        XCTAssertTrue(field.waitForExistence(timeout:5))
+        field.typeText("teamharness.artifact")
+        let hit = app.scrollViews["search.results"].buttons.matching(NSPredicate(format:"value == %@",name)).firstMatch
+        XCTAssertTrue(hit.wait(for:\.isHittable,toEqual:true,timeout:12))
+        capture("publishedSearch")
+        hit.tap()
+        let step = app.buttons["chat.tool.match"]
+        XCTAssertTrue(step.wait(for:\.isHittable,toEqual:true,timeout:12))
+        XCTAssertTrue(step.label.contains("发布产物 · " + name))
+        XCTAssertGreaterThanOrEqual(step.frame.height,43.99)
+        capture("publishedStep")
+        step.tap()
+        XCTAssertTrue(app.staticTexts["teamharness.artifact"].waitForExistence(timeout:6))
+        XCTAssertTrue(app.buttons["复制结果"].waitForExistence(timeout:5))
+        capture("publishedDetails")
+    }
+
+    @MainActor
     func testExternalToolSearch() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_EXTERNAL_SEARCH"] == "1",

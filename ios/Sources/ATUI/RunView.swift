@@ -91,6 +91,10 @@ private func normalizedToolName(_ name: String) -> String {
 func toolAction(_ data: [String: JSONValue]) -> (String, String) {
     let name = data["tool_name"]?.string ?? "工具调用"
     let value = normalizedToolName(name)
+    if ["teamharness.artifact","mcp__teamharness__artifact"].contains(value),
+       toolArguments(data)["action"] == .string("publish_file") { return ("发布产物","square.and.arrow.up") }
+    if ["teamharness.message","mcp__teamharness__message"].contains(value),
+       toolArguments(data)["action"] == .string("send") { return ("发送消息","paperplane") }
     if ["teamharness.task","mcp__teamharness__task"].contains(value) {
         let action = toolArguments(data)["action"]?.string ?? ""
         let title = ["get":"获取任务上下文", "create":"创建任务", "plan":"制定执行计划", "amend":"更新执行要求",
@@ -182,6 +186,30 @@ extension RunProcess.Step {
         let args = toolArguments(data)
         let target: String?
         if let source = label.source {
+            if source == "teamharness" {
+                guard data["status"] == .string("succeeded"),
+                      ["publish_file","files_list","files_read","files_get"].contains(args["action"]?.string ?? ""),
+                      let receipt = harnessReceipt else { return nil }
+                func filename(_ value: JSONValue?) -> String? {
+                    guard let path = value?.string, !path.contains(where:\.isNewline),
+                          let last = path.split(separator:"/").last else { return nil }
+                    return String(last.prefix(512))
+                }
+                if action == "artifact", args["action"] == .string("publish_file"),
+                   receipt["ok"] == .bool(true), let file = receipt["artifact"]?.object,
+                   file["status"] == .string("published"), file["eventId"]?.string?.hasPrefix("$") == true {
+                    return filename(file["filename"])
+                }
+                guard action == "task", let id = args["taskId"]?.string, !id.isEmpty,
+                      receipt["taskId"] == .string(id) else { return nil }
+                switch args["action"]?.string {
+                case "files_list":
+                    guard case .array(let files) = receipt["files"] else { return nil }
+                    return "\(files.count) 个文件"
+                case "files_get","files_read": return filename(receipt["name"])
+                default: return nil
+                }
+            }
             guard source == "github" || source.hasPrefix("github-") else { return nil }
             switch action {
             case "get_file_contents", "create_or_update_file": target = args["path"]?.string
@@ -227,6 +255,18 @@ extension RunProcess.Step {
         guard !failed else { return nil }
         if let commandLine { return commandLine }
         let args = toolArguments(data)
+        if let name = data["tool_name"]?.string, toolLabel(name).source == "teamharness" {
+            switch (toolLabel(name).operation,args["action"]?.string) {
+            case ("artifact","publish_file"), ("task","files_list"), ("task","files_read"), ("task","files_get"):
+                return targetSummary
+            case ("message","send"):
+                guard data["status"] == .string("succeeded"), let receipt = harnessReceipt,
+                      receipt["ok"] == .bool(true), receipt["dryRun"] != .bool(true),
+                      receipt["messageId"]?.string?.hasPrefix("$") == true else { return nil }
+                return "已发送到会话"
+            default: break
+            }
+        }
         if ["success","succeeded","completed"].contains(data["status"]?.string ?? ""),
            let receipt = taskReceipt {
             let task = receipt["task"]?.object

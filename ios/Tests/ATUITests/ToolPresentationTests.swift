@@ -4,6 +4,47 @@ import Testing
 @testable import ATUI
 
 struct ToolPresentationTests {
+    @Test func receiptSummariesKeepFileNamesButHidePathsAndMessageContents() {
+        var step = RunProcess.Step(id:"file",data:["tool_name":.string("teamharness.artifact"),
+            "arguments":.object(["action":.string("publish_file"),"path":.string("/private/draft")]),
+            "status":.string("succeeded"),"result":.object(["content":.array([.object(["type":.string("text"),
+                "text":.string(#"{"ok":true,"artifact":{"filename":"报告.pptx","status":"published","eventId":"$sent"}}"#)])])])])
+        #expect(step.lineTitle == "发布产物 · 报告.pptx")
+        #expect(step.toolSearchHint == "报告.pptx")
+        #expect(step.detailSummary == "报告.pptx")
+        step.data["result"] = .object(["ok":.bool(true),"artifact":.object([
+            "status":.string("published"),"filename":.string("missing-event.txt")])])
+        #expect(step.lineTitle == "发布产物")
+        #expect(step.detailSummary == nil)
+        step.data["result"] = .object(["ok":.bool(false),"error":.string("无权限")])
+        #expect(step.lineTitle == "发布产物")
+        #expect(step.toolFailure == "无权限")
+        step.data["tool_name"] = .string("mcp__teamharness__message")
+        step.data["arguments"] = .string(#"{"action":"send","message":"正文"}"#)
+        step.data["result"] = .object(["ok":.bool(true),"dryRun":.bool(true)])
+        #expect(step.lineTitle == "发送消息")
+        #expect(step.detailSummary == nil)
+        step.data["result"] = .object(["ok":.bool(true),"messageId":.string("$sent")])
+        #expect(step.detailSummary == "已发送到会话")
+    }
+
+    @Test func fileActionsShowOnlyMatchingTaskResults() {
+        var step = RunProcess.Step(id:"list",data:["tool_name":.string("teamharness.task"),
+            "arguments":.object(["action":.string("files_list"),"taskId":.string("t")]),
+            "status":.string("succeeded"),"result":.object(["taskId":.string("t"),"files":.array([])])])
+        #expect(step.lineTitle == "查看产物列表 · 0 个文件")
+        step.data["arguments"] = .object(["action":.string("files_read"),"taskId":.string("t")])
+        step.data["result"] = .object(["taskId":.string("t"),"name":.string("folder/result.md"),"text":.string("content")])
+        #expect(step.lineTitle == "读取产物内容 · result.md")
+        step.data["arguments"] = .object(["action":.string("files_get"),"taskId":.string("different")])
+        #expect(step.lineTitle == "下载产物")
+        #expect(step.detailSummary == nil)
+        step.data["arguments"] = .object(["action":.string("files_get"),"taskId":.string("t")])
+        #expect(step.lineTitle == "下载产物 · result.md")
+        step.data["status"] = .string("running")
+        #expect(step.lineTitle == "下载产物")
+    }
+
     @Test func narrationSharesATapTargetOnlyWithTheFollowingTool() throws {
         let event = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"""
         {"type":"m.room.message","event_id":"$p","sender":"@a:s","content":{

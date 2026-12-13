@@ -7,11 +7,11 @@ public struct RunProcess: Sendable {
         public var thinking: Bool { data["type"] == .string("thinking") }
         public var failed: Bool {
             ["error", "failed"].contains(data["status"]?.string ?? "") ||
-                data["result"]?.object?["isError"] == .bool(true) || taskReceipt?["ok"] == .bool(false)
+                data["result"]?.object?["isError"] == .bool(true) || harnessReceipt?["ok"] == .bool(false)
         }
         public var failureReason: String? {
             guard failed else { return nil }
-            let receipt = taskReceipt ?? data["result"]?.object ?? [:]
+            let receipt = harnessReceipt ?? data["result"]?.object ?? [:]
             let error = (data["error"] ?? receipt["error"])
             return [receipt["message"], error?.object?["message"], error, receipt["reason"], error?.object?["code"]]
                 .compactMap { $0?.string }.first { !$0.isEmpty }
@@ -20,6 +20,13 @@ public struct RunProcess: Sendable {
         package var taskReceipt: [String: JSONValue]? {
             guard let name = data["tool_name"]?.string?.lowercased(),
                   ["teamharness.task", "mcp__teamharness__task"].contains(name) else { return nil }
+            return harnessReceipt
+        }
+
+        package var harnessReceipt: [String: JSONValue]? {
+            guard let name = data["tool_name"]?.string?.lowercased(),
+                  ["teamharness.task","mcp__teamharness__task","teamharness.artifact","mcp__teamharness__artifact",
+                   "teamharness.message","mcp__teamharness__message"].contains(name) else { return nil }
             func record(_ value: JSONValue?) -> [String: JSONValue]? {
                 if let text = value?.string { return try? JSONDecoder().decode([String: JSONValue].self, from: Data(text.utf8)) }
                 return value?.object

@@ -177,6 +177,18 @@ struct ProcessTests {
         #expect(process.steps.first?.failureReason == "缺少团队")
     }
 
+    @Test func harnessDeliveryFailureOverridesSuccessfulTransportOnlyForKnownTools() {
+        for tool in ["teamharness.artifact","mcp__teamharness__message","other.message"] {
+            let step = RunProcess.Step(id:"call",data:[
+                "tool_name":.string(tool),"status":.string("succeeded"),
+                "result":.object(["content":.array([.object(["type":.string("text"),
+                    "text":.string(#"{"ok":false,"error":"发送未确认"}"#)])])])])
+            #expect(step.failed == (tool != "other.message"))
+            #expect(step.failureReason == (tool == "other.message" ? nil : "发送未确认"))
+            #expect(step.taskReceipt == nil)
+        }
+    }
+
     @Test func roomSummarySkipsInternalThinkingAndShowsLatestVisibleText() {
         var room = ChatRoom(id:"!room:s")
         room.ingest([event(1,[],extra:["body":.string("提问")]),

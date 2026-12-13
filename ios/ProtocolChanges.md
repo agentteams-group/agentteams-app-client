@@ -298,3 +298,8 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 
 - 本机平台助手 13:34 和 14:45 的 com.agentteams.execution 完成通知通过 message_id 指向同账号的最终 m.text，run_id 对应正文的 org.agentteams.run_id 或房间限定的 Codex run。Dashboard 89eda67 的 src/lib/chat-ir/assemble.ts 在 projectTurn 中合并同轮输出、步骤和来源事件。
 - ATCore 仅调整 ChatRoom.conversation 展示分组。已有过程仍优先接收回执。无过程时仅合并同发送者、同话题、同执行且明确指向已加载非流式正文的 completed，保留 eventIDs。缺正文、失败、停止、跨账号均不按此规则隐藏。原始 messages、控制请求、公开签名与依赖未改。
+
+### F17、F18 · 消息和产物工具回执
+
+- AgentTeams e5b4cc001 的 plugins/teamharness/mcp/artifact/publish.py 以 published 生成 ok 并返回 artifact.eventId、filename。message_tool.py 在 dryRun 时可返回 ok 而没有发消息，真实 Matrix 发送需要 messageId。common/task_cli.py 定义 files_list、files_read、files_get 的 taskId 参数。本机历史中同任务回执分别有 files 数组、name、name 和 localPath。只取公开文件名，摘要不使用工作区路径。
+- ATCore 的 RunProcess.Step 新增包内只读 harnessReceipt，共用已有 MCP 解析。保留 taskReceipt 的原有作用范围。teamharness.message、teamharness.artifact 及其 mcp__teamharness__ 写法收到 ok 为 false 时，failed 和 failureReason 反映实际失败。第三方工具不解释此字段。未改变公开签名、请求或协议字段，未添加 UI 依赖。
