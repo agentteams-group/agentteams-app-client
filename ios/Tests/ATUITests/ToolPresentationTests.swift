@@ -4,6 +4,29 @@ import Testing
 @testable import ATUI
 
 struct ToolPresentationTests {
+    @Test func narrationSharesATapTargetOnlyWithTheFollowingTool() throws {
+        let event = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"""
+        {"type":"m.room.message","event_id":"$p","sender":"@a:s","content":{
+          "body":"progress","org.agentteams.run":{"version":"1","run_id":"r","blocks":[
+            {"type":"thinking","content":"查一下团队"},
+            {"type":"tool_call","tool_call_id":"a","tool_name":"bash","status":"succeeded"},
+            {"type":"tool_call","tool_call_id":"b","tool_name":"read","status":"failed"},
+            {"type":"thinking","content":"正在整理"}
+          ]}}}
+        """#.utf8))
+        var room = ChatRoom(id:"!r:s")
+        room.ingest([event])
+        let process = try #require(room.messages.first?.segments.first?.process)
+        let rows = process.displaySteps()
+        #expect(rows.map(\.id) == ["call:a","call:b","event:$p:3"])
+        #expect(rows[0].narration?.summaryText == "查一下团队")
+        #expect(rows[1].narration == nil && rows[1].step.failed)
+        #expect(rows[2].step.thinking)
+        #expect(process.compactCounts == "4 步 · 2 次工具调用")
+        #expect(process.displaySteps(revealing:"event:$p:0").map(\.id) == process.steps.map(\.id))
+        #expect(process.displaySteps(revealing:"call:a").map(\.id) == rows.map(\.id))
+    }
+
     @Test func compactProcessCountsVisibleStepsAndDeduplicatesToolReceipts() throws {
         let event = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"""
         {"type":"m.room.message","event_id":"$process","sender":"@a:s","content":{

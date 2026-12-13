@@ -754,3 +754,9 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - 视觉高度 30pt、点击高度至少 44pt 的执行摘要默认收起。完成后列步数和工具次数，运行时显示当前动作或等待状态。可见摘要独立占一步，回执按原调用去重。成功命令显示首行，失败只标红色感叹号，点开仍有参数、返回内容、退出码和已提供的错误详情。保留大字号失败详情页、搜索命中展开与原服务端数据。没有改变协议。
 - Swift 6.4.2 命令行工具配套 macOS 27.2 SDK 缺 SwiftUIMacros。改用已安装的 macOS 26.5 SDK 和 SwiftPM native 构建，27 个套件共 287 项，266 项通过、21 项跳过。工具展示测试包含同一调用的开始与失败回执、失败不披露命令及结果、成功展示命令首行、空思考摘要。辅助功能 UI 测试同步更新，尚未跑 iOS。
 - build/current/preview-native-folded.png 和 preview-native-open.png 为 334pt 宽的 SwiftUI 组件示例，使用本机 macOS 渲染检查折叠、展开、行内代码和时间线。未使用真机或 iOS 模拟器，未验收完整会话、键盘、动态字号、深色和搜索回跳。旧版模拟器包不包含本次界面改动。Xcode 27.2 的 App Store 安装被 Apple 账户认证超时阻塞。未变更网络配置，未开放端口。
+
+### F16–F19 执行步骤间距
+
+- 按 Dashboard 89eda67 的 run-process-disclosure.tsx 第 89–101 行核对说明与调用的顺序。原先说明和命令各占 44pt，短文本间隙过大。现在紧邻调用的可见说明与该工具合用整行按钮，两行各至少 22pt，点任一行可看完整说明和详情。不同工具仍分别可点。保留原始两步的计数、失败标识、单独的进行中步骤及搜索命中摘要的独立定位。
+- 对照 build/current/spacing-before.png 与 spacing-after-open.png，同宽组件示例从 616px 降到 528px（2 倍图），少占 44pt。spacing-after-folded.png 为折叠版。仅为 macOS SwiftUI 组件预览，未据此通过 iPhone 验收。
+- SwiftPM 使用本机 macOS 26.5 SDK，267 项通过，21 项跳过。新增覆盖合并范围、相邻工具不合并、末尾说明独立、搜索命中原摘要。iOS SDK 暂不可用，App Store 本次下载请求已取消，待用户完成 Apple 登录。

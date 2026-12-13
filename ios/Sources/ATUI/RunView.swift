@@ -335,6 +335,26 @@ extension AppStore {
 }
 
 extension RunProcess {
+    struct DisplayStep: Identifiable {
+        let step: Step
+        let narration: Step?
+        var id: String { step.id }
+    }
+
+    // Keep a searched summary independently addressable, even when followed by a tool.
+    func displaySteps(revealing match: String? = nil) -> [DisplayStep] {
+        var rows = [DisplayStep]()
+        for step in steps {
+            var narration: Step?
+            if !step.thinking, let prior = rows.last?.step, prior.thinking, prior.id != match,
+               !prior.failed, !prior.running, prior.summaryText?.isEmpty == false {
+                narration = rows.removeLast().step
+            }
+            rows.append(DisplayStep(step:step,narration:narration))
+        }
+        return rows
+    }
+
     var compactCounts: String {
         let count = calls
         return "\(steps.count) 步" + (count > 0 ? " · \(count) 次工具调用" : "")
@@ -412,10 +432,12 @@ struct ProcessView: View {
                                      failures > 0 ? "\(failures) 次调用失败" : nil].compactMap { $0 }.joined(separator:"，"))
                 .accessibilityValue(expanded ? "已展开" : "已折叠")
             if expanded {
-                ForEach(process.steps) { step in
-                    let match = searchSummary == step.id
-                    ToolView(step:step, ended:process.status.map { $0 != "running" && $0 != "stopping" } ?? false,
-                             match:match,first:step.id == process.steps.first?.id,last:step.id == process.steps.last?.id)
+                let rows = process.displaySteps(revealing:searchSummary)
+                ForEach(rows) { row in
+                    let match = searchSummary == row.id
+                    ToolView(step:row.step,narration:row.narration,
+                             ended:process.status.map { $0 != "running" && $0 != "stopping" } ?? false,
+                             match:match,first:row.id == rows.first?.id,last:row.id == rows.last?.id)
                         .overlay {
                             if match {
                                 RoundedRectangle(cornerRadius:8).stroke(Color.running)
@@ -436,6 +458,7 @@ private struct ToolView: View {
     @State private var expanded = false
     @Environment(\.dynamicTypeSize) private var size
     let step: RunProcess.Step
+    let narration: RunProcess.Step?
     private var data: [String: JSONValue] { step.data }
     let ended, match, first, last: Bool
     private var name: String { data["tool_name"]?.string ?? "工具" }
@@ -461,38 +484,37 @@ private struct ToolView: View {
                 if size.isAccessibilitySize && step.failed && !expanded { showFailure = true }
                 else { expanded.toggle() }
             } label: {
-                HStack(spacing:5) {
-                    Image(systemName:status.icon).foregroundStyle(status.color)
-                        .font(.footnote).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                        .frame(width:18).background(Color.surface,in:Circle())
-                    let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:3)) : AnyLayout(HStackLayout(spacing:5))
-                    layout {
-                        if let elapsed {
-                            Label(elapsed,systemImage:"clock").font(.meta).monospacedDigit()
-                                .foregroundStyle(Color.muted).fixedSize(horizontal:!size.isAccessibilitySize,vertical:true)
-                        }
-                        HStack(spacing:4) {
-                            if !step.thinking { Image(systemName:action.1).font(.meta).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
-                            Text(verbatim:title).lineLimit(size.isAccessibilitySize ? 4 : 1)
-                                .foregroundStyle(step.thinking ? Color.muted : Color.ink)
-                        }.frame(maxWidth:.infinity,alignment:.leading)
+                VStack(alignment:.leading,spacing:0) {
+                    if let narration {
+                        HStack(spacing:5) {
+                            marker("checkmark.circle",color:.ink)
+                            Text(verbatim:narration.lineTitle).foregroundStyle(Color.muted)
+                                .lineLimit(size.isAccessibilitySize ? 4 : 1)
+                        }.frame(minHeight:22).background { connector(start:first,end:false) }
                     }
-                    Image(systemName:expanded ? "chevron.down" : "chevron.right").font(.meta)
-                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge).foregroundStyle(Color.muted)
-                }.font(.copy).padding(.trailing,6).padding(.vertical,3)
-                    .multilineTextAlignment(.leading).frame(minHeight:44).contentShape(Rectangle())
+                    HStack(spacing:5) {
+                        marker(status.icon,color:status.color)
+                        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:3)) : AnyLayout(HStackLayout(spacing:5))
+                        layout {
+                            if let elapsed {
+                                Label(elapsed,systemImage:"clock").font(.meta).monospacedDigit()
+                                    .foregroundStyle(Color.muted).fixedSize(horizontal:!size.isAccessibilitySize,vertical:true)
+                            }
+                            HStack(spacing:4) {
+                                if !step.thinking { Image(systemName:action.1).font(.meta).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
+                                Text(verbatim:title).lineLimit(size.isAccessibilitySize ? 4 : 1)
+                                    .foregroundStyle(step.thinking ? Color.muted : Color.ink)
+                            }.frame(maxWidth:.infinity,alignment:.leading)
+                        }
+                        Image(systemName:expanded ? "chevron.down" : "chevron.right").font(.meta)
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge).foregroundStyle(Color.muted)
+                    }.frame(minHeight:narration == nil ? 44 : 22)
+                        .background { connector(start:first && narration == nil,end:last) }
+                }.font(.copy).padding(.trailing,6)
+                    .multilineTextAlignment(.leading).contentShape(Rectangle())
             }.buttonStyle(.plain)
-                .background(alignment:.leading) {
-                    if !first || !last {
-                        GeometryReader { bounds in
-                            let half = bounds.size.height / 2
-                            Color.line.frame(width:1,height:first || last ? half : bounds.size.height)
-                                .offset(x:8.5,y:first ? half : 0)
-                        }
-                    }
-                }
                 .accessibilityIdentifier(step.thinking ? "chat.summary" : match ? "chat.tool.match" : "chat.tool")
-                .accessibilityLabel([operation,title == operation ? nil : title,status.title,step.exitLabel,elapsed]
+                .accessibilityLabel([narration?.lineTitle,operation,title == operation ? nil : title,status.title,step.exitLabel,elapsed]
                     .compactMap { $0 }.joined(separator:"，"))
                 .accessibilityValue(expanded ? "已展开" : "已折叠")
             if expanded {
@@ -526,8 +548,27 @@ private struct ToolView: View {
         }
     }
 
+    private func marker(_ icon: String, color: Color) -> some View {
+        Image(systemName:icon).foregroundStyle(color)
+            .font(.footnote).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .frame(width:18).background(Color.surface,in:Circle())
+    }
+
+    @ViewBuilder private func connector(start: Bool, end: Bool) -> some View {
+        if !start || !end {
+            GeometryReader { bounds in
+                let half = bounds.size.height / 2
+                Color.line.frame(width:1,height:start || end ? half : bounds.size.height)
+                    .offset(x:8.5,y:start ? half : 0)
+            }
+        }
+    }
+
     private var details: some View {
         VStack(alignment: .leading, spacing: 3) {
+            if let text = narration?.summaryText {
+                ToolValue(text:text,code:false).foregroundStyle(Color.muted)
+            }
             if step.failed {
                 Text(step.exitLabel.map { "失败 · " + $0 } ?? "失败").font(.meta).foregroundStyle(Color.danger)
             } else if let exit = step.exitLabel {
