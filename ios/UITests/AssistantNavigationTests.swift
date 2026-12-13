@@ -569,7 +569,7 @@ final class AssistantNavigationTests: XCTestCase {
         let summary = try XCTUnwrap(matches.allElementsBoundByIndex.last { $0.isHittable && $0.frame.minY >= app.navigationBars.firstMatch.frame.maxY })
         XCTAssertEqual(summary.value as? String,"已折叠")
         XCTAssertGreaterThanOrEqual(summary.frame.height,43.99)
-        let clock = app.staticTexts.matching(NSPredicate(format:"identifier BEGINSWITH 'chat.time.' AND label CONTAINS '耗时'")).firstMatch
+        let clock = app.staticTexts.matching(NSPredicate(format:"identifier BEGINSWITH 'chat.time.' AND label CONTAINS '用时'")).firstMatch
         XCTAssertTrue(clock.waitForExistence(timeout:5))
         capture("turnFolded")
         summary.tap()

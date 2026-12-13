@@ -1079,7 +1079,7 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
                     message.stopped -> "已停止"
                     message.streaming && !waitingForDecision -> "正在输出…"
                     accepted -> "$time 已补充至当前轮" + if (read) " · 已读" else ""
-                    elapsed != null -> "$time · 耗时 " + if (elapsed < 60) "$elapsed 秒" else "${elapsed / 60} 分 ${elapsed % 60} 秒"
+                    elapsed != null -> "$time · 用时 " + if (elapsed < 60) "$elapsed 秒" else "${elapsed / 60} 分 ${elapsed % 60} 秒"
                     readers.isNotEmpty() -> "$time ${readers.readSummary()}"
                     read -> "$time 已读"
                     mine -> "$time 已发送"
