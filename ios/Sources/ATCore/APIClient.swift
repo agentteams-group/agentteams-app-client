@@ -223,6 +223,15 @@ public final class APIClient: @unchecked Sendable {
         return result
     }
 
+    package func reminderPrefix(_ s: AccountSession, room: String, event: String) async -> String? {
+        guard room.hasPrefix("!"), event.hasPrefix("$"),
+              let parent = try? await perform(MatrixEvent.self,server:s.matrix,
+                  path:["_matrix","client","v3","rooms",room,"event",event],token:s.accessToken,
+                  method:"GET",query:[:],body:nil,timeout:3.5),
+              parent.event_id == event, parent.room_id == room else { return nil }
+        return parent.reminderPrefix(in:room,recipient:s.userID)
+    }
+
     public func roomState(_ s: AccountSession, room: String) async throws -> [MatrixEvent] {
         try await matrix([MatrixEvent].self, s, ["rooms", room, "state"])
     }

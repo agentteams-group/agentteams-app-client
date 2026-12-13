@@ -23,6 +23,21 @@ public struct MatrixEvent: Codable, Sendable {
         return id == (group ? APIClient.groupTransactionID(transaction) : transaction)
     }
 
+    package func reminderPrefix(in room: String, recipient: String) -> String? {
+        guard type == "m.room.message", state_key == nil, replacementID == nil, room_id == nil || room_id == room,
+              unsigned?.redacted_because == nil, let sender, sender != recipient, sender.hasPrefix("@"),
+              sender.count > 1, !sender.contains(where:{ $0.isWhitespace || $0 == "<" || $0 == ">" }),
+              content["msgtype"] == .string("m.text"), let text = content["body"]?.string,
+              let marker = content["org.agentteams.assistant_reminder"]?.object,
+              marker["recipient"] == .string(recipient), marker["requestId"]?.string?.isEmpty == false else { return nil }
+        // Dashboard limits the original text before normalizing line endings.
+        var units = text.utf16.prefix(12_000)
+        if let last = units.last, (0xD800...0xDBFF).contains(last) { units = units.dropLast() }
+        let quote = String(decoding:units,as:UTF16.self).replacingOccurrences(of:"\r\n",with:"\n")
+            .replacingOccurrences(of:"\r",with:"\n").replacingOccurrences(of:"\n",with:"\n> ")
+        return "> <\(sender)> \(quote)\n\n"
+    }
+
     public var timestamp: Double { origin_server_ts ?? 0 }
     public var replacementID: String? {
         let relation = content["m.relates_to"]?.object
@@ -63,6 +78,21 @@ public struct MessagePage: Decodable, Sendable {
     public let chunk: [MatrixEvent]?
     public let end: String?
     public let state: [MatrixEvent]?
+}
+
+extension Dictionary where Key == String, Value == JSONValue {
+    package var explicitReply: String? {
+        guard let relation = self["m.relates_to"]?.object, relation["is_falling_back"] != .bool(true),
+              relation["rel_type"] != .string("m.replace"),
+              let event = relation["m.in_reply_to"]?.object?["event_id"]?.string, event.hasPrefix("$") else { return nil }
+        return event
+    }
+
+    var replyDisplayBody: String {
+        let body = self["body"]?.string ?? ""
+        guard body.hasPrefix("> <@"), explicitReply != nil else { return body }
+        return body.replacingOccurrences(of:#"^(?:> [^\r\n]*\r?\n)+\r?\n"#,with:"",options:.regularExpression)
+    }
 }
 
 public struct ChatMessage: Identifiable, Sendable {
@@ -275,7 +305,7 @@ public struct ChatRoom: Identifiable, Sendable {
             var content = edit?.content["m.new_content"]?.object ?? event.content
             content["m.relates_to"] = event.content["m.relates_to"]
             var message = ChatMessage(id:id, sender:event.sender ?? "", timestamp:event.timestamp,
-                                      body:content["body"]?.string ?? "", latestID:edit?.event_id ?? id,
+                                      body:content.replyDisplayBody, latestID:edit?.event_id ?? id,
                                       updatedAt:edit?.timestamp ?? event.timestamp, content:content)
             if edit != nil { message.recoverToolTiming(from:event) }
             if let stop = stopTime(edit ?? event) ?? stopTime(event) {

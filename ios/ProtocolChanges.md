@@ -275,3 +275,9 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 - 对照 agentteams-dashboard 89eda67 的 src/components/dashboard/sections/task-detail-page.tsx 和 task-node-artifacts.tsx。选中节点默认查看子任务概要。文件范围可选当前任务、当前计划中的执行或全部节点。按执行 ID 查询，保留同名文件的来源、artifactId 和 version，排除 kind 为 input 的记录。仅当节点为 pending 且目录返回 404 时显示空目录。
 - 对照 AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_files.go，GetTaskFiles 在 GET /api/v1/tasks/{id}/files?team={team} 返回 taskId、files；下载仍使用原先的 artifactId 或 name 及 version。iOS 复用 APIClient.detail，不增加协议字段。上层概览仍使用快照和目录合并，节点页独立读取实际目录，避免仅依赖最终交付清单漏掉中间文件。
 - ATCore 的 ArtifactList 增加包内可选 taskId，APIClient 增加包内 nodeOutputs，原公开接口不变。旧响应省略 taskId 时沿用请求 ID，目录或文件明确属于其他执行时拒绝整个目录。任务概览和全局产物的 outputFiles、历史执行目录同样不展示 input。仅依赖 Foundation。新旧版本和失败路径均有契约测试。
+
+### F09、F11、F32、F48 主动提醒引用与已读回执
+
+- 对照 Dashboard 89eda67 的 src/app/api/matrix/rooms/[roomId]/send/route.ts 第 54–81 行与 src/hooks/use-matrix.ts 第 861–876 行。AgentTeams e5b4cc001 的 agentteams-controller/internal/server/assistant_delivery.go 第 91–98 行写入 org.agentteams.assistant_reminder。shared/lib/qwenpaw_matrix_sync.py 第 125–168 行、shared/lib/worker_matrix_raw.py 第 47–77 行读取消息正文。只发 m.in_reply_to 时，仅消费 body 的运行时会缺少被引用的提醒内容。
+- ATCore 新增包内 APIClient.reminderPrefix、MatrixEvent.reminderPrefix 和 explicitReply，保留原公开接口。显式文字引用本人收到的提醒时，以登录获得的完整 Matrix 用户 ID 核对 recipient，使用同一会话 GET /_matrix/client/v3/rooms/{roomId}/event/{eventId}，超时 3.5 秒。核对房间、事件、发送者、requestId、撤回状态及本地摘录。验证通过才在 body 前逐行引用原文，最多 12000 个 UTF-16 单元，避免切断代理对。核验不可用时保留正常的 m.in_reply_to 和用户输入。普通回复、话题自动回退、编辑、问答和附件不请求提醒正文。权限或补充目标变化会中止本次提交。
+- ChatMessage 在存在显式回复关系时去掉 Matrix 纯文本引用前缀，原始事件和 content 仍保留，避免与原消息卡片重复显示。ATUI 的 markRead 向界面传递写入错误，重试仍用既有 read_markers 与 receipt 逻辑。未新增服务端接口、字段或平台专用 ATCore 依赖。

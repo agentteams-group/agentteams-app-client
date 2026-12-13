@@ -97,6 +97,45 @@ struct ConversationTests {
         #expect(room.latestMention(for:"@me:s") == nil)
     }
 
+    @Test func reminderContextTruncatesInUTF16AndNeverIncludesOtherRecipients() throws {
+        func event(_ text: String, sender: String = "@leader:s") -> MatrixEvent {
+            MatrixEvent(event_id:"$d",sender:sender,type:"m.room.message",origin_server_ts:1,
+                        state_key:nil,redacts:nil,content:["msgtype":.string("m.text"),"body":.string(text),
+                            "org.agentteams.assistant_reminder":.object(["recipient":.string("@u:s"),"requestId":.string("1")])],
+                        room_id:"!r:s")
+        }
+        let long = String(repeating:"x",count:11999)
+        #expect(event(long + "😀end").reminderPrefix(in:"!r:s",recipient:"@u:s") == "> <@leader:s> " + long + "\n\n")
+        #expect(event("first\rsecond\r\nthird").reminderPrefix(in:"!r:s",recipient:"@u:s") ==
+                "> <@leader:s> first\n> second\n> third\n\n")
+        #expect(event("one").reminderPrefix(in:"!r:other",recipient:"@u:s") == nil)
+        #expect(event("one").reminderPrefix(in:"!r:s",recipient:"@u:other") == nil)
+        #expect(event("one",sender:"@u:s").reminderPrefix(in:"!r:s",recipient:"@u:s") == nil)
+        #expect(event("one",sender:"@a:s>\n> x").reminderPrefix(in:"!r:s",recipient:"@u:s") == nil)
+    }
+
+    @Test func matrixReplyDisplaysOnlyTheNewTextButKeepsTheRelationAndRawBody() throws {
+        let quoted = "> <@a:s> Title\r\n> another line\r\n\r\nMy answer\n> manual"
+        let reply: JSONValue = .object(["event_id":.string("$parent")])
+        var room = ChatRoom(id:"!r:s")
+        func message(_ body: String, _ relation: [String:JSONValue]) -> MatrixEvent {
+            MatrixEvent(event_id:"$reply",sender:"@u:s",type:"m.room.message",origin_server_ts:1,
+                        state_key:nil,redacts:nil,content:["body":.string(body),"m.relates_to":.object(relation)])
+        }
+        room.ingest([message(quoted,["m.in_reply_to":reply])])
+        #expect(room.messages.first?.body == "My answer\n> manual")
+        #expect(room.messages.first?.replyID == "$parent")
+        #expect(room.events["$reply"]?.content["body"] == .string(quoted))
+        room.ingest([message(quoted,[:])])
+        #expect(room.messages.first?.body == quoted)
+        room.ingest([message(quoted,["m.in_reply_to":reply,"rel_type":.string("m.thread"),"is_falling_back":.bool(true)])])
+        #expect(room.messages.first?.body == quoted)
+        for literal in ["> <@a:s> manual\nno blank","> Manual block\n\nbody","> <@a:s> quote\nnot a quote\n\nbody"] {
+            room.ingest([message(literal,["m.in_reply_to":reply])])
+            #expect(room.messages.first?.body == literal)
+        }
+    }
+
     @Test func memberAvatarIsScopedToFullIDAndClearsOnLeave() throws {
         let batch = try JSONDecoder().decode(EventBatch.self, from: Data(#"{"events":[{"type":"m.room.member","state_key":"@a:s","content":{"membership":"join","avatar_url":"mxc://s/image"}},{"type":"m.room.member","state_key":"@a:s","content":{"membership":"leave"}}]}"#.utf8))
         var room = ChatRoom(id: "r")

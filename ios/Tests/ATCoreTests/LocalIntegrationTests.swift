@@ -772,3 +772,37 @@ func localRoomPowerLevels() async throws {
     }
     try await api.logout(s)
 }
+
+// Confirm Matrix's event endpoint agrees with initial sync, without sending a reply or a read marker.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["AT_IOS_VERIFY_DIGEST"] == "1"))
+func localReminderReplyContext() async throws {
+    let env = ProcessInfo.processInfo.environment
+    let address = try ServerAddress("http://127.0.0.1:18080")
+    let api = APIClient()
+    let s = try await api.login(matrix:address,controller:address,username:#require(env["AT_IOS_USER"]),
+                                password:#require(env["AT_IOS_PASSWORD"]))
+    do {
+        var state = MatrixState()
+        state.apply(try await api.sync(s,since:nil))
+        var verified = 0, unread = 0, replies = 0
+        for room in state.rooms.values where !room.encrypted {
+            for event in room.events.values {
+                guard let id = event.event_id, let marker = event.content["org.agentteams.assistant_reminder"]?.object,
+                      marker["recipient"] == .string(s.userID), !room.wasRedacted(id) else { continue }
+                let cached = try #require(event.reminderPrefix(in:room.id,recipient:s.userID))
+                let fresh = await api.reminderPrefix(s,room:room.id,event:id)
+                #expect(fresh == cached)
+                #expect(cached.hasSuffix("\n\n") && cached.hasPrefix("> <@"))
+                verified += 1
+            }
+            unread += room.reminders(for:s.userID).count
+            replies += room.messages.filter { $0.replyID != nil && $0.content["body"]?.string?.hasPrefix("> <@") == true }.count
+        }
+        print("Observed reminder contexts=\(verified) unread=\(unread) quoted replies=\(replies)")
+        try #require(verified > 0)
+    } catch {
+        try? await api.logout(s)
+        throw error
+    }
+    try await api.logout(s)
+}
