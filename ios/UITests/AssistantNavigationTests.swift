@@ -1746,6 +1746,13 @@ final class AssistantNavigationTests: XCTestCase {
         row.tap()
         XCTAssertTrue(app.buttons["源码"].waitForExistence(timeout:10))
         capture("preview")
+        let source = app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH '节点 / '")).firstMatch
+        let bytes = app.staticTexts["preview.bytes"]
+        XCTAssertTrue(source.exists && bytes.exists)
+        let titleFrame = source.frame
+        let sizeFrame = bytes.frame
+        XCTAssertTrue(sizeFrame.minY >= titleFrame.maxY || sizeFrame.minX >= titleFrame.maxX + 8,
+                      "The node title needs a clear gap or its own line above the file size.")
         edgeBack(app)
         XCTAssertTrue(row.wait(for:\.isHittable,toEqual:true,timeout:6))
         XCTAssertEqual(scope.label,"全部节点")
@@ -2343,8 +2350,16 @@ final class AssistantNavigationTests: XCTestCase {
         let row = button(file)
         if let assistant = env["AT_IOS_SLIDE_CHAT"] {
             try openAssistant(app,name:assistant,throughReminder:false)
-            XCTAssertTrue(app.buttons["会话上下文"].waitForExistence(timeout:12))
-            for _ in 0..<8 where !row.isHittable { app.swipeDown(velocity:.slow) }
+            let search = app.buttons["搜索会话"]
+            XCTAssertTrue(search.wait(for:\.isEnabled,toEqual:true,timeout:12))
+            search.tap()
+            let field = app.textFields["搜索本会话消息"]
+            XCTAssertTrue(field.waitForExistence(timeout:5))
+            field.typeText(file)
+            let hit = app.scrollViews["search.results"].buttons.matching(NSPredicate(format:"label BEGINSWITH %@",file)).firstMatch
+            XCTAssertTrue(hit.wait(for:\.isHittable,toEqual:true,timeout:12))
+            hit.tap()
+            XCTAssertTrue(row.wait(for:\.isHittable,toEqual:true,timeout:12))
         } else {
             XCTAssertTrue(app.buttons["工作台"].waitForExistence(timeout:12))
             app.buttons["工作台"].tap()

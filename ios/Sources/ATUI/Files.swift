@@ -241,6 +241,7 @@ private struct FilePreviewPage: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     let label = origin.map { "节点 / " + $0 } ?? file.source
+                    let bytes = file.size.map { ByteCountFormatter.string(fromByteCount:$0,countStyle:.file) }
                     if let target, let parent = target.task(in:store.tasks) {
                         let short = target.nodeID == nil ? "所属任务" : "所属节点"
                         let title = target.nodeID == nil ? "任务 / " + parent.title : label
@@ -255,14 +256,21 @@ private struct FilePreviewPage: View {
                             }.frame(minHeight:44).contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityIdentifier("artifact.origin")
                         .accessibilityLabel(title).accessibilityHint("打开" + short)
+                        Spacer()
+                        if let bytes { Text(bytes) }
                     } else {
                         ViewThatFits(in:.horizontal) {
-                            Text(label)
-                            ScrollView(.horizontal) { Text(label).fixedSize() }
+                            HStack(spacing:0) {
+                                Text(label)
+                                Spacer(minLength:12)
+                                if let bytes { Text(bytes).accessibilityIdentifier("preview.bytes") }
+                            }
+                            VStack(alignment:.leading,spacing:2) {
+                                ScrollView(.horizontal) { Text(label).fixedSize() }
+                                if let bytes { Text(bytes).accessibilityIdentifier("preview.bytes") }
+                            }
                         }
                     }
-                    Spacer()
-                    if let size = file.size { Text(ByteCountFormatter.string(fromByteCount:size,countStyle:.file)) }
                 }.font(.meta).foregroundStyle(Color.muted)
                 if file.displayName != file.name || file.name.contains("/") {
                     DisclosureGroup("存储文件名") { Text(file.name).textSelection(.enabled) }.font(.meta)
