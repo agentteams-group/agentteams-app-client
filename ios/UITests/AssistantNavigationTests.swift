@@ -62,7 +62,7 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertEqual(app.staticTexts["chat.heading"].label,"AgentTeams 助手、平台助手")
         let composer = app.textFields["chat.composer"]
         XCTAssertTrue(composer.exists)
-        XCTAssertEqual(composer.label,"写消息")
+        XCTAssertEqual(composer.label,"输入消息")
         let fields = markers.firstMatch.label.components(separatedBy:"、")
         XCTAssertGreaterThanOrEqual(fields.count,2)
         XCTAssertFalse(fields[0].isEmpty)
@@ -609,10 +609,22 @@ final class AssistantNavigationTests: XCTestCase {
         let send = app.buttons["发送"]
         XCTAssertTrue(input.wait(for:\.isEnabled,toEqual:true,timeout:10))
         XCTAssertTrue(send.exists && !send.isEnabled)
-        XCTAssertTrue(["","写消息…"].contains(input.value as? String ?? ""))
+        XCTAssertTrue(["","输入消息…"].contains(input.value as? String ?? ""))
+        let attach = app.buttons["添加附件"]
+        let mention = app.buttons["提及成员"]
+        XCTAssertEqual(attach.frame.maxX,mention.frame.minX,accuracy:0.01)
         let header = app.staticTexts.matching(NSPredicate(format:"identifier BEGINSWITH 'chat.time.'")).firstMatch
         XCTAssertTrue(header.waitForExistence(timeout:5))
         capture("chatReading")
+        attach.tap()
+        let files = app.buttons["选择文件"]
+        XCTAssertTrue(files.waitForExistence(timeout:4))
+        app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.25)).tap()
+        XCTAssertTrue(files.waitForNonExistence(timeout:4))
+        mention.tap()
+        let close = app.buttons["关闭成员选择"]
+        XCTAssertTrue(close.waitForExistence(timeout:4))
+        close.tap()
         input.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout:5))
         let sample = "AgentTeams\n12345"
@@ -625,7 +637,7 @@ final class AssistantNavigationTests: XCTestCase {
         capture("chatDraft")
         input.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:sample.count))
         XCTAssertFalse(send.isEnabled)
-        XCTAssertTrue(["","写消息…"].contains(input.value as? String ?? ""))
+        XCTAssertTrue(["","输入消息…"].contains(input.value as? String ?? ""))
     }
 
     @MainActor
@@ -808,7 +820,7 @@ final class AssistantNavigationTests: XCTestCase {
             XCTAssertTrue(input.waitForExistence(timeout:4))
             let send = app.buttons["发送"]
             XCTAssertTrue(send.exists && !send.isEnabled)
-            XCTAssertTrue(["","写消息…"].contains(input.value as? String ?? ""))
+            XCTAssertTrue(["","输入消息…"].contains(input.value as? String ?? ""))
             input.tap()
             let sample = "12345678901234567890"
             input.typeText(sample)

@@ -235,7 +235,10 @@ struct AttachButton: View {
             .accessibilityLabel("粘贴图片")
             .disabled(store.drafts[draftKey]?.attachment != nil)
             #endif
-        } label: { Image(systemName: "plus").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width: 44, height: 44) }
+        } label: {
+            Image(systemName: "plus").dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .padding(.leading,14).frame(width:44,height:44).contentShape(Rectangle())
+        }
         .accessibilityLabel("添加附件")
         .sheet(isPresented: presented(.workspace)) {
             NavigationStack {
