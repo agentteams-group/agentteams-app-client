@@ -83,7 +83,6 @@ private struct PageBar: View {
 
 struct SlidesPreview: View {
     @Environment(\.verticalSizeClass) private var heightClass
-    @ScaledMetric(relativeTo:.body) private var controlsWidth = 176.0
     let url: URL
     @State private var compatible: FileDownload?
     @State private var attempted = false
@@ -109,55 +108,69 @@ struct SlidesPreview: View {
             QuickPreview(url:url)
         } else {
             let wide = heightClass == .compact
-            let layout = wide ? AnyLayout(HStackLayout(spacing:8)) : AnyLayout(VStackLayout(alignment:.leading,spacing:6))
+            let layout = wide ? AnyLayout(HStackLayout(spacing:0)) : AnyLayout(VStackLayout(alignment:.leading,spacing:6))
             layout {
                 SlideCanvas(url:compatible?.url ?? url, view:$view, count:$count, overlappingText:$overlappingText)
                     .background(Color.canvas)
                     .overlay { if count == nil { ProgressView("载入幻灯片…") } }
                 if wide {
-                    ViewThatFits(in:.vertical) {
-                        controls.fixedSize(horizontal:false,vertical:true)
-                        ScrollView { controls }
-                    }.frame(width:min(controlsWidth,260))
+                    if let count, count > 1 {
+                        SlideIndex(page:page,count:count,move:move)
+                    }
                 } else {
                     controls
+                }
+            }.toolbar {
+                if wide, let count, let scroll = view?.scrollView {
+                    ToolbarItemGroup(placement:.topBarLeading) {
+                        Menu {
+                            Button("放大",systemImage:"plus.magnifyingglass") { zoom(scroll,by:1.4) }
+                            Button("缩小",systemImage:"minus.magnifyingglass") { zoom(scroll,by:1 / 1.4) }
+                            Button("适合页面",systemImage:"arrow.up.left.and.arrow.down.right") { fit(scroll) }
+                            if compatible != nil { Text("兼容预览 · 下载和分享保留原件") }
+                        } label: {
+                            Text("\(page + 1) / \(count)").font(.copy.monospacedDigit()).lineLimit(1)
+                                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                        }.accessibilityLabel("缩放，第 \(page + 1) 页，共 \(count) 页")
+                        if !overlappingText.isEmpty { textLink.labelStyle(.iconOnly) }
+                    }
                 }
             }
         }
     }
 
+    private var textLink: some View {
+        NavigationLink {
+            ScrollView {
+                Text(verbatim:overlappingText).modifier(ChatBodyFont()).textSelection(.enabled)
+                    .frame(maxWidth:.infinity,alignment:.leading).padding(14)
+                    .accessibilityIdentifier("slide.text")
+            }.detailBar("第 \(page + 1) 页文字")
+        } label: {
+            Label("文字重叠 · 查看本页文字",systemImage:"doc.plaintext")
+        }.accessibilityLabel("查看本页文字")
+    }
+
     private var controls: some View {
         VStack(alignment:.leading,spacing:6) {
             if !overlappingText.isEmpty {
-                NavigationLink {
-                    ScrollView {
-                        Text(verbatim:overlappingText).modifier(ChatBodyFont()).textSelection(.enabled)
-                            .frame(maxWidth:.infinity,alignment:.leading).padding(14)
-                            .accessibilityIdentifier("slide.text")
-                    }.detailBar("第 \(page + 1) 页文字")
-                } label: {
-                    ViewThatFits(in:.horizontal) {
-                        Label("文字重叠 · 查看本页文字",systemImage:"doc.plaintext")
-                            .fixedSize(horizontal:heightClass == .compact,vertical:true)
-                        Text("查看本页文字")
-                    }.font(.meta).frame(minHeight:44).contentShape(Rectangle())
-                }.accessibilityLabel("查看本页文字")
+                textLink.font(.meta).frame(minHeight:44).contentShape(Rectangle())
             } else if compatible != nil {
-                let note = "兼容预览 · 下载和分享保留原件"
-                ViewThatFits(in:.horizontal) {
-                    Text(note).fixedSize(horizontal:heightClass == .compact,vertical:true)
-                    Text("兼容预览").accessibilityLabel(note)
-                }.font(.meta).foregroundStyle(Color.muted)
-                    .frame(minHeight:heightClass == .compact ? 44 : nil)
+                Text("兼容预览 · 下载和分享保留原件").font(.meta).foregroundStyle(Color.muted)
             }
             if let count, let scroll = view?.scrollView {
-                PageBar(page:page,count:count,move:move,smaller:{
-                    scroll.setZoomScale(scroll.zoomScale / 1.4, animated:true)
-                },larger:{
-                    scroll.setZoomScale(scroll.zoomScale * 1.4, animated:true)
-                },fit:{ scroll.setZoomScale(scroll.minimumZoomScale,animated:true) })
+                PageBar(page:page,count:count,move:move,smaller:{ zoom(scroll,by:1 / 1.4) },
+                        larger:{ zoom(scroll,by:1.4) },fit:{ fit(scroll) })
             }
         }
+    }
+
+    private func zoom(_ scroll: UIScrollView, by factor: CGFloat) {
+        scroll.setZoomScale(scroll.zoomScale * factor,animated:true)
+    }
+
+    private func fit(_ scroll: UIScrollView) {
+        scroll.setZoomScale(scroll.minimumZoomScale,animated:true)
     }
 
     private func move(_ index: Int) {
@@ -172,6 +185,72 @@ struct SlidesPreview: View {
             view.scrollView.setZoomScale(view.scrollView.minimumZoomScale,animated:false)
             view.scrollView.setContentOffset(.zero,animated:false)
         }
+    }
+}
+
+private struct SlideIndex: View {
+    let page, count: Int
+    let move: (Int) -> Void
+    @GestureState private var hovering: Int?
+
+    var body: some View {
+        GeometryReader { proxy in
+            let step = min(20,proxy.size.height / CGFloat(count))
+            if step >= 10 {
+                VStack(spacing:0) {
+                    ForEach(0..<count,id:\.self) { index in
+                        dot(index).frame(width:44,height:step)
+                            .overlay(alignment:.leading) {
+                                if hovering == index {
+                                    Text("\(index + 1)").font(.copy.monospacedDigit()).foregroundStyle(Color.surface)
+                                        .padding(.horizontal,8).padding(.vertical,4).background(Color.ink,in:Capsule())
+                                        .fixedSize().offset(x:-30)
+                                }
+                            }
+                    }
+                }
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance:0)
+                    .updating($hovering) { value, state, _ in state = index(value.location.y,step) }
+                    .onEnded { move(index($0.location.y,step)) })
+                .accessibilityElement(children:.ignore)
+                .accessibilityIdentifier("slides.index")
+                .accessibilityLabel("\(page + 1) / \(count)")
+                .accessibilityAdjustableAction { direction in
+                    switch direction {
+                    case .increment: move(page + 1)
+                    case .decrement: move(page - 1)
+                    @unknown default: break
+                    }
+                }
+                .frame(maxHeight:.infinity)
+            } else {
+                ScrollViewReader { reader in
+                    ScrollView {
+                        LazyVStack(spacing:0) {
+                            ForEach(0..<count,id:\.self) { index in
+                                Button { move(index) } label: {
+                                    dot(index).frame(width:44,height:22).contentShape(Rectangle())
+                                }.accessibilityLabel("第 \(index + 1) 页")
+                                    .accessibilityAddTraits(index == page ? .isSelected : [])
+                                    .id(index)
+                            }
+                        }
+                    }.onAppear { reader.scrollTo(page,anchor:.center) }
+                }
+            }
+        }.frame(width:44)
+    }
+
+    private func index(_ y: CGFloat, _ step: CGFloat) -> Int {
+        min(count - 1,max(0,Int(y / step)))
+    }
+
+    private func dot(_ index: Int) -> some View {
+        let selected = index == (hovering ?? page)
+        let diameter: CGFloat = selected ? 8 : 4
+        return Circle().fill(selected ? Color.ink : Color.muted.opacity(0.48))
+            .frame(width:diameter,height:diameter)
     }
 }
 

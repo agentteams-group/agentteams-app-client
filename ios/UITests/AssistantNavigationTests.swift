@@ -2303,19 +2303,33 @@ final class AssistantNavigationTests: XCTestCase {
     private func checkPresentationPages(_ app: XCUIApplication, row: XCUIElement, pages: String, wide: Bool) throws {
         let env = ProcessInfo.processInfo.environment
         let next = app.buttons["下一页"], previous = app.buttons["上一页"]
-        XCTAssertFalse(previous.isEnabled)
+        let rail = app.descendants(matching:.any)["slides.index"]
+        if !wide { XCTAssertFalse(previous.isEnabled) }
         let allPages = env["AT_IOS_ALL_SLIDES"] == "1"
         let total = try XCTUnwrap(Int(pages))
         XCTAssertGreaterThanOrEqual(total,2)
-        let firstNext = next.frame
+        let firstNext = wide ? rail.frame : next.frame
+        func select(_ number: Int, back: Bool = false) {
+            if wide {
+                rail.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:(CGFloat(number) - 0.5) / CGFloat(total))).tap()
+                XCTAssertTrue(rail.wait(for:\.label,toEqual:"\(number) / " + pages,timeout:4))
+            } else {
+                let button = back ? previous : next
+                XCTAssertTrue(button.isHittable)
+                button.tap()
+                XCTAssertTrue(app.staticTexts["\(number) / " + pages].waitForExistence(timeout:4))
+            }
+        }
+        if wide {
+            select(total)
+            select(1)
+        }
         if allPages { capture(wide ? "turnDeckLandscape1" : "turnSlide1") }
         for index in 2...(allPages ? total : 2) {
-            XCTAssertTrue(next.isHittable)
-            next.tap()
-            XCTAssertTrue(app.staticTexts["\(index) / " + pages].waitForExistence(timeout:4))
+            select(index)
             if wide {
                 capture("turnDeckLandscape\(index)")
-                let frame = next.frame
+                let frame = rail.frame
                 XCTAssertEqual(firstNext.midX,frame.midX,accuracy:1,"Page \(index)")
                 XCTAssertEqual(firstNext.midY,frame.midY,accuracy:1,"Page \(index)")
             } else {
@@ -2337,11 +2351,12 @@ final class AssistantNavigationTests: XCTestCase {
         }
         if allPages {
             XCTAssertFalse(app.buttons["查看本页文字"].exists)
-            XCTAssertFalse(next.isEnabled)
-            previous.tap()
-            XCTAssertTrue(app.staticTexts["\(total - 1) / " + pages].waitForExistence(timeout:4))
-            XCTAssertEqual(firstNext.midX,next.frame.midX,accuracy:1)
-            XCTAssertEqual(firstNext.midY,next.frame.midY,accuracy:1)
+            if !wide {
+                XCTAssertFalse(next.isEnabled)
+                XCTAssertEqual(firstNext.midX,next.frame.midX,accuracy:1)
+                XCTAssertEqual(firstNext.midY,next.frame.midY,accuracy:1)
+            }
+            select(total - 1,back:true)
             if wide {
                 XCUIDevice.shared.orientation = .portrait
                 XCTAssertTrue(app.staticTexts["\(total - 1) / " + pages].waitForExistence(timeout:4))
@@ -2440,22 +2455,31 @@ final class AssistantNavigationTests: XCTestCase {
                 }
             }
             device.orientation = .landscapeLeft
-            XCTAssertTrue(app.buttons["适合页面"].wait(for:\.isHittable,toEqual:true,timeout:5))
+            let rail = app.descendants(matching:.any)["slides.index"]
+            XCTAssertTrue(rail.waitForExistence(timeout:5))
+            XCTAssertLessThanOrEqual(rail.frame.width,44)
+            let canvas = app.webViews.firstMatch
+            XCTAssertGreaterThan(canvas.frame.height,app.frame.height * 0.72)
+            XCTAssertGreaterThan(canvas.frame.width,app.frame.width * 0.74)
+            capture("turnDeckWide")
+            checkFit()
             if env["AT_IOS_ALL_SLIDES"] == "1" {
-                app.buttons["上一页"].tap()
-                XCTAssertTrue(first.waitForExistence(timeout:4))
                 try checkPresentationPages(app,row:row,pages:pages,wide:true)
                 return
             }
-            capture("turnDeckWide")
-            checkFit()
-            app.buttons["适合页面"].tap()
-            app.buttons["下一页"].tap()
-            XCTAssertTrue(app.staticTexts["3 / " + pages].waitForExistence(timeout:4))
+            let total = try XCTUnwrap(Int(pages))
+            let second = rail.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:1.5 / CGFloat(total)))
+            let third = rail.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:2.5 / CGFloat(total)))
+            third.tap()
+            XCTAssertTrue(rail.wait(for:\.label,toEqual:"3 / " + pages,timeout:4))
             capture("turnDeckWideNext")
             checkFit()
-            app.buttons["上一页"].tap()
-            XCTAssertTrue(app.staticTexts["2 / " + pages].waitForExistence(timeout:4))
+            third.press(forDuration:0.2,thenDragTo:second)
+            XCTAssertTrue(rail.wait(for:\.label,toEqual:"2 / " + pages,timeout:4))
+            app.buttons["文件操作"].tap()
+            XCTAssertTrue(app.buttons["下载或分享"].wait(for:\.isHittable,toEqual:true,timeout:5))
+            capture("turnDeckActions")
+            app.buttons["文件操作"].tap()
             device.orientation = .portrait
             XCTAssertLessThan(app.frame.width,app.frame.height)
         }

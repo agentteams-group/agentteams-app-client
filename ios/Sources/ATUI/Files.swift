@@ -236,44 +236,58 @@ private struct FilePreviewPage: View {
     private var writable: [Team] { store.teams.filter { $0.includes(human: store.profile?.name ?? "") } }
     private var ext: String { (file.name as NSString).pathExtension.lowercased() }
 
+    #if os(iOS)
+    @Environment(\.verticalSizeClass) private var heightClass
+    @State private var showingActions = false
+    private var wideSlides: Bool {
+        guard heightClass == .compact, ["ppt","pptx"].contains(ext), let download else { return false }
+        return failure == nil && !PreviewLimit.exceeded(ext,size:download.size)
+    }
+    private var hideDetails: Bool { wideSlides && !showingActions }
+    #else
+    private var hideDetails: Bool { false }
+    #endif
+
     var body: some View {
         Group {
             VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    let label = origin.map { "节点 / " + $0 } ?? file.source
-                    let bytes = file.size.map { ByteCountFormatter.string(fromByteCount:$0,countStyle:.file) }
-                    if let target, let parent = target.task(in:store.tasks) {
-                        let short = target.nodeID == nil ? "所属任务" : "所属节点"
-                        let title = target.nodeID == nil ? "任务 / " + parent.title : label
-                        NavigationLink {
-                            if let task = target.task(in:store.tasks) {
-                                TaskDetailView(store:store,task:task,entry:target)
-                            } else { Text("任务已不可访问") }
-                        } label: {
-                            HStack(spacing:4) {
-                                Text(size.isAccessibilitySize ? short : title).lineLimit(2).multilineTextAlignment(.leading)
-                                Image(systemName:"chevron.right").dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                            }.frame(minHeight:44).contentShape(Rectangle())
-                        }.buttonStyle(.plain).accessibilityIdentifier("artifact.origin")
-                        .accessibilityLabel(title).accessibilityHint("打开" + short)
-                        Spacer()
-                        if let bytes { Text(bytes) }
-                    } else {
-                        ViewThatFits(in:.horizontal) {
-                            HStack(spacing:0) {
-                                Text(label)
-                                Spacer(minLength:12)
-                                if let bytes { Text(bytes).accessibilityIdentifier("preview.bytes") }
-                            }
-                            VStack(alignment:.leading,spacing:2) {
-                                ScrollView(.horizontal) { Text(label).fixedSize() }
-                                if let bytes { Text(bytes).accessibilityIdentifier("preview.bytes") }
+                if !hideDetails {
+                    HStack {
+                        let label = origin.map { "节点 / " + $0 } ?? file.source
+                        let bytes = file.size.map { ByteCountFormatter.string(fromByteCount:$0,countStyle:.file) }
+                        if let target, let parent = target.task(in:store.tasks) {
+                            let short = target.nodeID == nil ? "所属任务" : "所属节点"
+                            let title = target.nodeID == nil ? "任务 / " + parent.title : label
+                            NavigationLink {
+                                if let task = target.task(in:store.tasks) {
+                                    TaskDetailView(store:store,task:task,entry:target)
+                                } else { Text("任务已不可访问") }
+                            } label: {
+                                HStack(spacing:4) {
+                                    Text(size.isAccessibilitySize ? short : title).lineLimit(2).multilineTextAlignment(.leading)
+                                    Image(systemName:"chevron.right").dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                                }.frame(minHeight:44).contentShape(Rectangle())
+                            }.buttonStyle(.plain).accessibilityIdentifier("artifact.origin")
+                            .accessibilityLabel(title).accessibilityHint("打开" + short)
+                            Spacer()
+                            if let bytes { Text(bytes) }
+                        } else {
+                            ViewThatFits(in:.horizontal) {
+                                HStack(spacing:0) {
+                                    Text(label)
+                                    Spacer(minLength:12)
+                                    if let bytes { Text(bytes).accessibilityIdentifier("preview.bytes") }
+                                }
+                                VStack(alignment:.leading,spacing:2) {
+                                    ScrollView(.horizontal) { Text(label).fixedSize() }
+                                    if let bytes { Text(bytes).accessibilityIdentifier("preview.bytes") }
+                                }
                             }
                         }
+                    }.font(.meta).foregroundStyle(Color.muted)
+                    if file.displayName != file.name || file.name.contains("/") {
+                        DisclosureGroup("存储文件名") { Text(file.name).textSelection(.enabled) }.font(.meta)
                     }
-                }.font(.meta).foregroundStyle(Color.muted)
-                if file.displayName != file.name || file.name.contains("/") {
-                    DisclosureGroup("存储文件名") { Text(file.name).textSelection(.enabled) }.font(.meta)
                 }
                 if linkDashboard { DashboardConnection(store:store,expired:true) }
                 if let failure {
@@ -300,36 +314,38 @@ private struct FilePreviewPage: View {
                                 .frame(minHeight:44)
                         }
                     } else if let state { Text(state).font(.meta) }
-                    HStack {
-                        ShareLink(item:url) {
-                            Label(size.isAccessibilitySize && file.destination != nil ? "分享" : "下载或分享",
-                                  systemImage:"square.and.arrow.up")
-                                .accessibilityLabel("下载或分享")
-                                .frame(minHeight:44).contentShape(Rectangle())
-                        }
-                        Spacer()
-                        if file.destination != nil {
-                            Menu {
-                                Button("保存到我的文件") { Task { await save(url) } }
-                                if !writable.isEmpty {
-                                    Section("保存到团队文件区") {
-                                        ForEach(writable) { team in
-                                            Button(team.title) { confirmTeam = team }
+                    if !hideDetails {
+                        HStack {
+                            ShareLink(item:url) {
+                                Label(size.isAccessibilitySize && file.destination != nil ? "分享" : "下载或分享",
+                                      systemImage:"square.and.arrow.up")
+                                    .accessibilityLabel("下载或分享")
+                                    .frame(minHeight:44).contentShape(Rectangle())
+                            }
+                            Spacer()
+                            if file.destination != nil {
+                                Menu {
+                                    Button("保存到我的文件") { Task { await save(url) } }
+                                    if !writable.isEmpty {
+                                        Section("保存到团队文件区") {
+                                            ForEach(writable) { team in
+                                                Button(team.title) { confirmTeam = team }
+                                            }
                                         }
                                     }
+                                } label: {
+                                    Text(saving ? "保存中…" : size.isAccessibilitySize ? "保存" : "保存到文件区")
+                                        .accessibilityLabel(saving ? "保存中…" : "保存到文件区")
+                                        .foregroundStyle(Color.rgb(0x22252A))
+                                        .padding(.horizontal,10).padding(.vertical,6)
+                                        .background(Color.lime,in:RoundedRectangle(cornerRadius:8))
+                                        .frame(minHeight:44)
+                                }.disabled(saving)
+                                .confirmationDialog("保存后团队成员可见",isPresented:Binding(get:{ confirmTeam != nil },set:{ if !$0 { confirmTeam = nil } }),
+                                                    titleVisibility:.visible,presenting:confirmTeam) { team in
+                                    Button("保存到 " + team.title) { Task { await save(url, team:team) } }
+                                    Button("取消", role:.cancel) {}
                                 }
-                            } label: {
-                                Text(saving ? "保存中…" : size.isAccessibilitySize ? "保存" : "保存到文件区")
-                                    .accessibilityLabel(saving ? "保存中…" : "保存到文件区")
-                                    .foregroundStyle(Color.rgb(0x22252A))
-                                    .padding(.horizontal,10).padding(.vertical,6)
-                                    .background(Color.lime,in:RoundedRectangle(cornerRadius:8))
-                                    .frame(minHeight:44)
-                            }.disabled(saving)
-                            .confirmationDialog("保存后团队成员可见",isPresented:Binding(get:{ confirmTeam != nil },set:{ if !$0 { confirmTeam = nil } }),
-                                                titleVisibility:.visible,presenting:confirmTeam) { team in
-                                Button("保存到 " + team.title) { Task { await save(url, team:team) } }
-                                Button("取消", role:.cancel) {}
                             }
                         }
                     }
@@ -339,8 +355,23 @@ private struct FilePreviewPage: View {
                         .buttonStyle(ActionStyle(primary:false))
                 } else { ProgressView(requestedOriginal ? "正在下载原件…" : "正在加载…") }
             }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .padding(.horizontal, 14).detailBar((file.displayName as NSString).lastPathComponent)
-        }.task(id: retry) { if download == nil { await load() } }
+                .padding(.horizontal, hideDetails ? 0 : 14)
+                .background { if hideDetails { Color.canvas.ignoresSafeArea() } }
+                .detailBar((file.displayName as NSString).lastPathComponent)
+        }
+        #if os(iOS)
+        .toolbar {
+            if wideSlides {
+                ToolbarItem(placement:.topBarTrailing) {
+                    Button("文件操作",systemImage:showingActions ? "xmark" : "ellipsis") {
+                        showingActions.toggle()
+                    }
+                }
+            }
+        }
+        .onChange(of:wideSlides) { _, _ in showingActions = false }
+        #endif
+        .task(id: retry) { if download == nil { await load() } }
         .onChange(of:store.session?.dashboardID) { _, id in
             guard id != nil else { return }
             if linkDashboard {

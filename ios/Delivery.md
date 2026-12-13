@@ -974,3 +974,10 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 
 - iPhone 17 Pro 模拟器从真实助手聊天卡片打开两份 PPTX，翻页、放大、适配后经系统分享面板保存到“我的 iPhone”，返回第一页和聊天。testTaskPresentation 仅在模拟器上同时指定 AT_IOS_SLIDE_SHARE 和 AT_IOS_SLIDE_SAVE_LOCAL 为 1 时执行本地导出，检查系统本地存储提供方标识。需预先保证本地没有同名文件。未写入云端、个人或团队文件区。
 - PPTExport27b 修订版 27115 字节，PPTExportOrig27b 原版 33036 字节。退出预览后分别与 build/WaveProbe/verified-fixed.pptx、build/nacos-live.pptx 用 cmp 对比一致，均通过 ZIP 校验且各含 21 张幻灯片。系统保存对话框截图在 build/current 下，后缀为 turnDeckLocal.png。保留两份模拟器本地副本，此项不验证外部应用兼容性。
+
+### F41、F42、F49 · 12 月 13 日横屏圆点选页
+
+- DotsBase27 旧版没有竖排选页入口。横屏 PPT/PPTX 现将 176–260 pt 的操作列改为宽 44 pt 的触控区，普通圆点直径 4 pt，选中 8 pt。点按或沿圆点滑动后松手跳页，提供读屏增减操作。每页不足 10 pt 时改用可滚动圆点列。左上页码菜单可缩放、适配，文字重叠页在旁边显示文字入口。右上角展开文件信息、下载或分享及可用的保存操作。竖屏保留前后页与缩放，PDF 不改。
+- iPhone 17 Pro 模拟器 iOS 26.3，平台助手真实会话。Dots27b 浅色 27 KB、DotsAX27b 深色最大辅助字号 33 KB。第 2 页旋转后检查画布和文字边界，直接跳末页、回首页、逐页点到第 21 页。第 13 页打开文字核对内容后返回。两次均从第 20 页转回竖屏后侧滑回到聊天附件。42 张截图逐张检查选中圆点位置一致。同一修订版第 2 页标题蓝条从 913 px 增至 1192 px，宽度增加约 31%。仅对比同一台模拟器同一页。
+- build/current/AgentTeams-PPTX-Dots.html 使用实测截图，Chrome 已验证两套圆点、拖选、文字截图和窄屏宽度。build/current/AgentTeams-PPT-dots-iPhone.zip 和 AgentTeams-PPT-dots-simulator.zip 已校验签名和压缩包。Xcode 27.2，SwiftPM 297 项通过、21 项按条件跳过。配对 iPhone 17 不在线，未安装。仍有工程方向警告。更长文稿的滚动列和实际 VoiceOver 操作待验。
+- DotsFinal27 在横屏点选第 3 页并拖回第 2 页，展开和收起文件操作，转回竖屏、打开系统分享面板、返回聊天均通过。截图 build/current/DotsFinal27-turnDeckWide.png、DotsFinal27-turnDeckActions.png。
