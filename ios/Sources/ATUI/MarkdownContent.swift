@@ -60,9 +60,12 @@ struct MarkdownContent: View {
     @ScaledMetric(relativeTo:.caption) private var cellWidth = 152.0
 
     private func rendered(_ text: AttributedString) -> Text {
-        // A simulator without Apple Color Emoji otherwise paints an empty box.
-        guard text.characters.contains("✅") else { return Text(text) }
         var visible = text
+        for (intent,range) in text.runs[\.inlinePresentationIntent] where intent?.contains(.code) == true {
+            visible[range].backgroundColor = Color.canvas
+        }
+        // A simulator without Apple Color Emoji otherwise paints an empty box.
+        guard text.characters.contains("✅") else { return Text(visible) }
         while let range = visible.range(of:"✅") {
             var mark = AttributedString("✓")
             mark.foregroundColor = Color.running

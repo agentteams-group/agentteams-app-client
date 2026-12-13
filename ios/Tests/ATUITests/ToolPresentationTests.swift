@@ -4,6 +4,37 @@ import Testing
 @testable import ATUI
 
 struct ToolPresentationTests {
+    @Test func compactProcessCountsVisibleStepsAndDeduplicatesToolReceipts() throws {
+        let event = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"""
+        {"type":"m.room.message","event_id":"$process","sender":"@a:s","content":{
+          "body":"progress","org.agentteams.run":{"version":"1","run_id":"r","blocks":[
+            {"type":"thinking","content":"查询团队\n与成员"},
+            {"type":"tool_call","tool_call_id":"c","tool_name":"bash","arguments":{"command":"pwd"},"status":"running"},
+            {"type":"tool_call","tool_call_id":"c","status":"failed","error":"sensitive error"}
+          ]}}}
+        """#.utf8))
+        var room = ChatRoom(id:"!r:s")
+        room.ingest([event])
+        let process = try #require(room.messages.first?.segments.first?.process)
+        #expect(process.compactCounts == "2 步 · 1 次工具调用")
+        #expect(process.failures == 1)
+        #expect(process.steps.first?.lineTitle == "查询团队")
+        #expect(process.steps.last?.lineTitle == "运行命令")
+        #expect(process.steps.last?.toolFailure == "sensitive error")
+    }
+
+    @Test func compactStepShowsTheActionWithoutLeakingFailedOutput() {
+        var step = RunProcess.Step(id:"a",data:["tool_name":.string("execute_command"),
+            "status":.string("failed"),"result":.string("sensitive error")])
+        #expect(step.lineTitle == "运行命令")
+        step.data["arguments"] = .object(["command":.string("ls -la\npwd")])
+        #expect(step.lineTitle == "运行命令")
+        step.data["status"] = .string("succeeded")
+        #expect(step.lineTitle == "ls -la")
+        step.data = ["type":.string("thinking"),"content":.string(" \n ")]
+        #expect(step.lineTitle == "思考摘要")
+    }
+
     @Test func searchRevealsOnlyTheMatchingVisibleSummary() throws {
         let event = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"""
         {"type":"m.room.message","event_id":"$hit","sender":"@a:s","content":{

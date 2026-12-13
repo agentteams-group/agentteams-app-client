@@ -1150,7 +1150,6 @@ struct MessageHeader: View {
             Text(date,style:.time).font(.meta).foregroundStyle(Color.muted).fixedSize()
             if mine, let status {
                 Text(status).font(.meta).foregroundStyle(Color.muted)
-                Text(name).fontWeight(.medium)
             }
         }
         .accessibilityElement(children:.ignore)
@@ -1177,7 +1176,9 @@ private struct MessageBubble: View {
         HStack(alignment: .top, spacing: 8) {
             if mine { Spacer(minLength: 28) } else { Avatar(store: store, roomID: roomID, userID: message.sender, side: 28) }
             VStack(alignment: mine ? .trailing : .leading, spacing: 3) {
-                MessageHeader(message:message,name:name,process:process != nil,receipt:receipt)
+                if !mine {
+                    MessageHeader(message:message,name:name,process:process != nil,receipt:nil)
+                }
                 if process == nil, let id = message.replyID {
                     let quote = room?.quote(id,teams:store.teams) ?? "原消息尚未加载"
                     Button { locate(id) } label: {
@@ -1242,6 +1243,9 @@ private struct MessageBubble: View {
                             }
                         }
                     }
+                }
+                if mine {
+                    MessageHeader(message:message,name:name,process:false,receipt:receipt)
                 }
                 if let approval {
                     TimelineView(.explicit(decisionDates(approval.expiresAt))) { _ in

@@ -58,8 +58,7 @@ struct MessageText: View {
     var body: some View {
         MarkdownContent(source:text).modifier(ChatBodyFont()).lineSpacing(1)
             .padding(.horizontal, 8).padding(.vertical, 5)
-            .background(mine ? Color.selected : Color.canvas, in: UnevenRoundedRectangle(
-                topLeadingRadius: mine ? 11 : 0, bottomLeadingRadius: 11, bottomTrailingRadius: 11, topTrailingRadius: mine ? 0 : 11))
+            .background(mine ? Color.selected : Color.canvas, in: RoundedRectangle(cornerRadius:14))
     }
 }
 
@@ -335,6 +334,28 @@ extension AppStore {
     }
 }
 
+extension RunProcess {
+    var compactCounts: String {
+        let count = calls
+        return "\(steps.count) 步" + (count > 0 ? " · \(count) 次工具调用" : "")
+    }
+}
+
+extension RunProcess.Step {
+    var lineTitle: String {
+        if thinking {
+            let first = summaryText?.prefix(512).split(whereSeparator:\.isNewline).first
+            let line = first?.trimmingCharacters(in:.whitespaces) ?? ""
+            return line.isEmpty ? "思考摘要" : line
+        }
+        let name = toolLabel(toolAction(data).0).operation
+        guard !failed else { return name }
+        if let commandLine { return commandLine }
+        guard let target = targetSummary else { return name }
+        return name + " · " + target
+    }
+}
+
 struct ProcessView: View {
     let process: RunProcess
     let store: AppStore
@@ -346,83 +367,62 @@ struct ProcessView: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        let title = process.actionTitle
-        let label = toolLabel(title)
-        let active = process.active
-        let status = process.statusTitle
         let failures = process.failures
-        VStack(alignment: .leading, spacing: 3) {
-            Button { expanded.toggle() } label: {
-                HStack(spacing: 7) {
-                    if failures > 0 {
-                        Image(systemName:"exclamationmark.circle.fill").foregroundStyle(Color.danger)
-                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge).accessibilityLabel("\(failures) 次调用失败")
-                    } else {
-                        Image(systemName:"wrench.and.screwdriver").foregroundStyle(Color.muted)
-                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge).accessibilityHidden(true)
-                    }
-                    let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:3)) : AnyLayout(HStackLayout())
+        let counts = process.compactCounts
+        let active = process.active
+        let wait = active ? store.runWait(message,room:roomID) : nil
+        VStack(alignment:.leading,spacing:0) {
+            Button {
+                withAnimation(reduced ? nil : .easeOut(duration:0.16)) { expanded.toggle() }
+            } label: {
+                HStack(spacing:6) {
+                    Image(systemName:"list.bullet.indent").accessibilityHidden(true)
+                    let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:2)) : AnyLayout(HStackLayout(spacing:6))
                     layout {
-                        VStack(alignment:.leading,spacing:2) {
-                            Text(label.operation).font(.copy.weight(.medium)).lineLimit(size.isAccessibilitySize ? nil : 2)
-                                .accessibilityLabel(title)
-                            if process.calls > 0 {
-                                HStack(spacing:4) {
-                                    Text("\(process.calls) 次调用").layoutPriority(1)
-                                    if let source = label.source {
-                                        Text("· " + source).lineLimit(size.isAccessibilitySize ? nil : 1).accessibilityHidden(true)
-                                    }
-                                }.font(.meta).foregroundStyle(Color.muted)
+                        Text("执行过程").font(.copy.weight(.medium)).foregroundStyle(Color.ink)
+                            .fixedSize(horizontal:!size.isAccessibilitySize,vertical:true)
+                        if let waiting = wait {
+                            TimelineView(.explicit(decisionDates(waiting.deadline))) { _ in
+                                Text(store.runWait(message,room:roomID)?.title ?? process.statusTitle).foregroundStyle(Color.waiting)
+                            }
+                        } else if active {
+                            Text(process.statusTitle + " · " + toolLabel(process.actionTitle).operation)
+                                .lineLimit(size.isAccessibilitySize ? nil : 1).foregroundStyle(Color.running)
+                        } else {
+                            Text(counts).lineLimit(size.isAccessibilitySize ? nil : 1).monospacedDigit()
+                            if process.status == "completed" {
+                                Image(systemName:"checkmark").foregroundStyle(Color.success).accessibilityHidden(true)
+                            } else if process.status != nil && process.status != "failed" {
+                                Text(process.statusTitle)
                             }
                         }
-                        if !size.isAccessibilitySize { Spacer(minLength:0) }
-                        Group {
-                            if active, let wait = store.runWait(message,room:roomID) {
-                                TimelineView(.explicit(decisionDates(wait.deadline))) { _ in
-                                    if let current = store.runWait(message,room:roomID) {
-                                        Text(current.title).foregroundStyle(Color.waiting)
-                                    } else { Text(status).foregroundStyle(Color.running) }
-                                }
-                            } else {
-                                if process.status == "completed" {
-                                    Label(status,systemImage:"checkmark").foregroundStyle(Color.success)
-                                } else {
-                                    Text(status).foregroundStyle(active ? Color.running : process.status == "failed" ? Color.danger : Color.muted)
-                                }
-                            }
-                        }.font(.meta).fixedSize(horizontal:!size.isAccessibilitySize,vertical:true)
-                    }.frame(maxWidth:.infinity,alignment:.leading)
-                    Image(systemName:expanded ? "chevron.down" : "chevron.right").font(.meta)
-                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge).foregroundStyle(Color.muted).accessibilityHidden(true)
-                }.multilineTextAlignment(.leading).padding(.horizontal,9).padding(.vertical,4)
-                    .frame(minHeight:44).background(Color.surface,in:RoundedRectangle(cornerRadius:9))
-                    .overlay { RoundedRectangle(cornerRadius:9).stroke(Color.line) }.contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityValue(expanded ? "已展开" : "已折叠")
+                    }
+                    if failures > 0 || process.status == "failed" {
+                        Image(systemName:"exclamationmark.circle.fill").foregroundStyle(Color.danger)
+                    }
+                    Spacer(minLength:0)
+                    Image(systemName:expanded ? "chevron.down" : "chevron.right").accessibilityHidden(true)
+                }.font(.meta).foregroundStyle(Color.muted).multilineTextAlignment(.leading)
+                    .padding(.horizontal,8).padding(.vertical,6)
+                    .frame(minHeight:30).background(Color.canvas,in:RoundedRectangle(cornerRadius:8))
+                    .frame(minHeight:44).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .accessibilityIdentifier("chat.process")
+                .accessibilityLabel(["执行过程",counts,process.actionTitle,wait?.title ?? process.statusTitle,
+                                     failures > 0 ? "\(failures) 次调用失败" : nil].compactMap { $0 }.joined(separator:"，"))
+                .accessibilityValue(expanded ? "已展开" : "已折叠")
             if expanded {
                 ForEach(process.steps) { step in
-                    if step.thinking {
-                        ToolValue(text:step.summaryText ?? "",code:false,reveal:searchSummary == step.id)
-                            .accessibilityIdentifier("chat.thinking." + step.id)
-                            .font(.meta).foregroundStyle(Color.muted).textSelection(.enabled)
-                            .padding(.horizontal, 9).padding(.vertical, 4)
-                            .background {
-                                if size.isAccessibilitySize, searchSummary == step.id {
-                                    Color.clear.id(SearchToolAnchor.id)
-                                        .preference(key:SearchToolAnchor.self,value:true)
-                                }
+                    let match = searchSummary == step.id
+                    ToolView(step:step, ended:process.status.map { $0 != "running" && $0 != "stopping" } ?? false,
+                             match:match,first:step.id == process.steps.first?.id,last:step.id == process.steps.last?.id)
+                        .overlay {
+                            if match {
+                                RoundedRectangle(cornerRadius:8).stroke(Color.running)
+                                    .allowsHitTesting(false).id(SearchToolAnchor.id)
+                                    .preference(key:SearchToolAnchor.self,value:true)
                             }
-                    } else {
-                        let match = searchSummary == step.id
-                        ToolView(step: step, ended: process.status.map { $0 != "running" && $0 != "stopping" } ?? false, match:match)
-                            .overlay {
-                                if match {
-                                    RoundedRectangle(cornerRadius:9).stroke(Color.running)
-                                        .allowsHitTesting(false)
-                                        .id(SearchToolAnchor.id)
-                                        .preference(key:SearchToolAnchor.self,value:true)
-                                }
-                            }
-                    }
+                        }
                 }
             }
         }.onChange(of:searchSummary,initial:true) { _, id in
@@ -437,93 +437,104 @@ private struct ToolView: View {
     @Environment(\.dynamicTypeSize) private var size
     let step: RunProcess.Step
     private var data: [String: JSONValue] { step.data }
-    let ended: Bool
-    let match: Bool
+    let ended, match, first, last: Bool
     private var name: String { data["tool_name"]?.string ?? "工具" }
     private var action: (String, String) { toolAction(data) }
-    var body: some View {
-        let raw = data["status"]?.string ?? ""
-        let label = toolLabel(action.0)
-        let canonical = ["in_progress":"running","success":"succeeded","completed":"succeeded","error":"failed"][raw] ?? raw
-        let status = step.failed ? "failed" : ended && canonical == "running" ? "" : canonical
-        let summary = VStack(alignment: .leading, spacing: 3) {
-            let line = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:3)) : AnyLayout(HStackLayout())
-            line {
-                let failed = status == "failed"
-                let failureLabel = step.exitLabel.map { "失败，" + $0 } ?? "失败"
-                if failed && size.isAccessibilitySize {
-                    Label {
-                        Text(label.operation)
-                    } icon: {
-                        Image(systemName:"exclamationmark.circle.fill").foregroundStyle(Color.danger)
-                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                    }.accessibilityLabel(action.0 + "，" + failureLabel)
-                } else {
-                    Label(label.operation,systemImage:action.1).accessibilityLabel(action.0)
-                }
-                if !size.isAccessibilitySize { Spacer() }
-                if failed {
-                    if !size.isAccessibilitySize {
-                        Image(systemName:"exclamationmark.circle.fill").foregroundStyle(Color.danger)
-                            .accessibilityLabel(failureLabel)
-                    }
-                } else {
-                    Text(["running":"执行中","succeeded":"成功","cancelled":"已取消"][status] ?? "结果未确认")
-                        .foregroundStyle(status == "running" ? Color.running : status == "succeeded" ? Color.success : Color.muted)
-                    if let exit = step.exitLabel {
-                        Text(exit).font(.meta).monospacedDigit().foregroundStyle(Color.muted)
-                    }
-                }
-                if let elapsed = step.elapsedLabel {
-                    Text(elapsed).font(.meta).monospacedDigit().foregroundStyle(Color.muted)
-                        .fixedSize(horizontal:!size.isAccessibilitySize,vertical:true)
-                }
-            }
-            let target = step.targetSummary
-            if let detail = target ?? step.detailSummary {
-                let command = step.exitLabel != nil
-                let lines = size.isAccessibilitySize ? (target == nil ? 2 : 5) : 1
-                Text(detail).lineLimit(lines)
-                    .truncationMode(command || target != nil ? .middle : .tail)
-                    .font(.meta).foregroundStyle(Color.muted)
-            }
+
+    private var state: (icon:String, title:String, color:Color) {
+        if step.failed { return ("exclamationmark.circle.fill","失败",.danger) }
+        if step.running && !ended { return ("circle.dotted","执行中",.running) }
+        if step.thinking || ["success","succeeded","completed"].contains(data["status"]?.string ?? "") {
+            return ("checkmark.circle","成功",.ink)
         }
+        if data["status"] == .string("cancelled") { return ("minus.circle","已取消",.muted) }
+        return ("questionmark.circle","结果未确认",.muted)
+    }
+
+    var body: some View {
+        let status = state
+        let title = step.lineTitle
+        let operation = step.thinking ? "思考摘要" : action.0
+        let elapsed = step.elapsedLabel
         VStack(alignment:.leading,spacing:0) {
             Button {
-                // At accessibility sizes an inline error and its payload can span multiple screens.
-                if size.isAccessibilitySize && status == "failed" && !expanded { showFailure = true }
+                if size.isAccessibilitySize && step.failed && !expanded { showFailure = true }
                 else { expanded.toggle() }
             } label: {
-                HStack(spacing:6) {
-                    summary.frame(maxWidth:.infinity,alignment:.leading)
-                    Image(systemName:expanded ? "chevron.down" : "chevron.right").font(.meta)
-                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge).foregroundStyle(Color.muted).accessibilityHidden(true)
-                        .frame(width:size.isAccessibilitySize ? 18 : nil)
-                }.multilineTextAlignment(.leading).padding(.vertical,4)
-                    .frame(minHeight:44).contentShape(Rectangle())
-            }.buttonStyle(.plain)
-                .fixedSize(horizontal:false,vertical:size.isAccessibilitySize)
-                .accessibilityIdentifier(match ? "chat.tool.match" : "chat.tool")
-                .accessibilityValue(expanded ? "已展开" : "已折叠")
-            if expanded { details }
-        }.padding(.horizontal, 9).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
-            .sheet(isPresented:$showFailure) {
-                NavigationStack {
-                    ScrollView { details.padding(.horizontal,14) }
-                        .font(.copy).detailBar(label.operation)
-                        .toolbar {
-                            ToolbarItem(placement:.confirmationAction) {
-                                Button("完成") { showFailure = false }.accessibilityIdentifier("tool.closeFailure")
-                            }
+                HStack(spacing:5) {
+                    Image(systemName:status.icon).foregroundStyle(status.color)
+                        .font(.footnote).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                        .frame(width:18).background(Color.surface,in:Circle())
+                    let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:3)) : AnyLayout(HStackLayout(spacing:5))
+                    layout {
+                        if let elapsed {
+                            Label(elapsed,systemImage:"clock").font(.meta).monospacedDigit()
+                                .foregroundStyle(Color.muted).fixedSize(horizontal:!size.isAccessibilitySize,vertical:true)
                         }
+                        HStack(spacing:4) {
+                            if !step.thinking { Image(systemName:action.1).font(.meta).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
+                            Text(verbatim:title).lineLimit(size.isAccessibilitySize ? 4 : 1)
+                                .foregroundStyle(step.thinking ? Color.muted : Color.ink)
+                        }.frame(maxWidth:.infinity,alignment:.leading)
+                    }
+                    Image(systemName:expanded ? "chevron.down" : "chevron.right").font(.meta)
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge).foregroundStyle(Color.muted)
+                }.font(.copy).padding(.trailing,6).padding(.vertical,3)
+                    .multilineTextAlignment(.leading).frame(minHeight:44).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .background(alignment:.leading) {
+                    if !first || !last {
+                        GeometryReader { bounds in
+                            let half = bounds.size.height / 2
+                            Color.line.frame(width:1,height:first || last ? half : bounds.size.height)
+                                .offset(x:8.5,y:first ? half : 0)
+                        }
+                    }
                 }
+                .accessibilityIdentifier(step.thinking ? "chat.summary" : match ? "chat.tool.match" : "chat.tool")
+                .accessibilityLabel([operation,title == operation ? nil : title,status.title,step.exitLabel,elapsed]
+                    .compactMap { $0 }.joined(separator:"，"))
+                .accessibilityValue(expanded ? "已展开" : "已折叠")
+            if expanded {
+                Group {
+                    if step.thinking {
+                        ToolValue(text:step.summaryText ?? "",code:false,reveal:match)
+                            .accessibilityIdentifier("chat.thinking." + step.id)
+                            .foregroundStyle(Color.muted)
+                    } else {
+                        details.padding(8).background(Color.canvas,in:RoundedRectangle(cornerRadius:8))
+                    }
+                }.padding(.leading,23).padding(.bottom,5)
+                    .background(alignment:.leading) {
+                        if !last { Color.line.frame(width:1).offset(x:8.5) }
+                    }
             }
+        }
+        .onChange(of:match,initial:true) { _, selected in
+            if selected && step.thinking { expanded = true }
+        }
+        .sheet(isPresented:$showFailure) {
+            NavigationStack {
+                ScrollView { details.padding(.horizontal,14) }
+                    .font(.copy).detailBar(toolLabel(operation).operation)
+                    .toolbar {
+                        ToolbarItem(placement:.confirmationAction) {
+                            Button("完成") { showFailure = false }.accessibilityIdentifier("tool.closeFailure")
+                        }
+                    }
+            }
+        }
     }
 
     private var details: some View {
         VStack(alignment: .leading, spacing: 3) {
             if step.failed {
                 Text(step.exitLabel.map { "失败 · " + $0 } ?? "失败").font(.meta).foregroundStyle(Color.danger)
+            } else if let exit = step.exitLabel {
+                Text(exit).font(.meta).foregroundStyle(Color.muted)
+            }
+            if let summary = step.detailSummary, summary != step.commandLine, summary != step.targetSummary {
+                Text(verbatim:summary).font(.meta).lineLimit(2).foregroundStyle(Color.muted)
             }
             if toolLabel(action.0).operation != name { Text(name).font(.meta.monospaced()).textSelection(.enabled) }
             if let note = data["note"]?.string, !note.isEmpty {
@@ -608,14 +619,19 @@ struct AgentText: View {
 
     var body: some View {
         if let link = TaskLink(text) {
-            if !link.text.isEmpty { MessageText(text: link.text, mine: false) }
+            if !link.text.isEmpty { answer(link.text) }
             if let task = link.resolve(in: store.tasks) {
                 TaskCard(store: store, task: task, sender: sender)
             } else {
                 Label("当前任务列表中未找到此任务", systemImage: "doc.text.magnifyingglass")
                     .font(.meta).foregroundStyle(Color.muted)
             }
-        } else { MessageText(text: text, mine: false) }
+        } else { answer(text) }
+    }
+
+    private func answer(_ text: String) -> some View {
+        MarkdownContent(source:text).modifier(ChatBodyFont()).lineSpacing(2)
+            .fixedSize(horizontal:false,vertical:true)
     }
 }
 
