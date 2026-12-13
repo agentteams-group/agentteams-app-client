@@ -83,11 +83,11 @@ struct MarkdownContent: View {
                 switch blocks[index] {
                 case .text(let content): rendered(content)
                 case .heading(let title):
-                    rendered(title).font(.bar.weight(.semibold)).padding(.top,index == 0 ? 0 : 4)
+                    rendered(title).font(.headline).padding(.top,index == 0 ? 0 : 4)
                         .accessibilityAddTraits(.isHeader)
                 case .code(let code):
                     ScrollView(.horizontal) {
-                        Text(verbatim:code).font(.copy.monospaced()).textSelection(.enabled)
+                        Text(verbatim:code).font(.subheadline.monospaced()).textSelection(.enabled)
                             .fixedSize(horizontal:true,vertical:false).padding(7)
                     }.background(Color.line.opacity(0.6),in:RoundedRectangle(cornerRadius:6))
                 case .table(let rows):

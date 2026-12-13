@@ -855,7 +855,7 @@ struct ChatView: View {
                 TextField("写消息…",text:text,prompt:prompt,axis:.vertical)
             }
         }
-            .modifier(ChatBodyFont())
+            .font(.body)
             .lineLimit(size.isAccessibilitySize ? 1...3 : 1...6).textFieldStyle(.plain).autocorrectionDisabled()
             .focused($composerFocused)
             .frame(minHeight:44).contentShape(Rectangle())
@@ -1490,7 +1490,7 @@ struct MessageHeader: View {
             ? AnyLayout(VStackLayout(alignment:mine ? .trailing : .leading,spacing:2))
             : AnyLayout(HStackLayout(spacing:7))
         layout {
-            if !mine && !hideName && elapsed == nil { Text(name).fontWeight(.medium) }
+            if !mine && !hideName && elapsed == nil { Text(name).font(.bar) }
             if !mine, let status { Text(status).font(.meta).foregroundStyle(message.streaming ? Color.running : .muted) }
             Text(date,style:.time).font(.meta).foregroundStyle(Color.muted).fixedSize()
             if let elapsed { Text("· " + elapsed).font(.meta).monospacedDigit().foregroundStyle(Color.muted) }
@@ -1532,7 +1532,7 @@ private struct MessageBubble: View {
             if mine { Spacer(minLength: 28) } else if !assistant { Avatar(store: store, roomID: roomID, userID: message.sender, side: 28) }
             VStack(alignment: mine ? .trailing : .leading, spacing: 3) {
                 if !assistant && elapsed != nil {
-                    Text(name).fontWeight(.medium)
+                    Text(name).font(.bar)
                 } else if !assistant && !mine {
                     MessageHeader(message:message,name:name,process:process != nil,receipt:nil)
                 }
@@ -1550,7 +1550,7 @@ private struct MessageBubble: View {
                 if process == nil {
                     let missing = mentions.missing(in:message.body)
                     if !missing.isEmpty {
-                        Text(mentions.render(AttributedString(missing.joined(separator:"、")))).font(.copy)
+                        Text(mentions.render(AttributedString(missing.joined(separator:"、")))).font(.body)
                     }
                 }
                 let references = TeamFile.references(in:message,teams:store.teams)

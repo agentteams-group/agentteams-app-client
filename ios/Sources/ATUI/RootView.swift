@@ -176,8 +176,8 @@ private struct ConversationRow: View {
                 Avatar(store: store, roomID: id)
                 content {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(title).fontWeight(.medium)
-                        Text(last?.listSummary ?? "暂无消息").font(.meta).foregroundStyle(Color.muted).lineLimit(size.isAccessibilitySize ? 2 : 1)
+                        Text(title).font(.section)
+                        Text(last?.listSummary ?? "暂无消息").font(.copy).foregroundStyle(Color.muted).lineLimit(size.isAccessibilitySize ? 2 : 1)
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     details {
                         if let last { Text(Date(timeIntervalSince1970: last.updatedAt / 1000), style: .time).foregroundStyle(Color.muted) }
