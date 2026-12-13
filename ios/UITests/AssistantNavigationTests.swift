@@ -1814,30 +1814,39 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(room.waitForExistence(timeout:15))
         room.tap()
         XCTAssertTrue(app.buttons["搜索会话"].waitForExistence(timeout:10))
-        let older = app.buttons["加载更早消息"]
         let timeline = app.scrollViews.firstMatch
         XCTAssertTrue(timeline.waitForExistence(timeout:8))
         let timestamps = timeline.staticTexts.matching(NSPredicate(format:"identifier BEGINSWITH 'chat.time.'"))
+        XCTAssertTrue(timestamps.firstMatch.waitForExistence(timeout:6))
+        func loaded() throws -> Int {
+            let value = try XCTUnwrap(timeline.value as? String)
+            return try XCTUnwrap(Int(value.filter(\.isNumber)))
+        }
+        var count = try loaded()
+        capture("historyOpened")
         for page in 1...4 {
             for _ in 0..<20 {
-                if older.exists && older.isHittable { break }
                 timeline.swipeDown(velocity:.fast)
+                XCTAssertFalse(app.buttons["加载更早消息"].exists)
+                if try loaded() > count { break }
             }
-            XCTAssertTrue(older.wait(for:\.isHittable,toEqual:true,timeout:4))
-            let first = timestamps.firstMatch
-            XCTAssertTrue(first.waitForExistence(timeout:4))
-            let key = first.identifier
-            let before = first.frame.minY
-            capture("historyBefore\(page)")
-            older.tap()
-            let marker = timeline.staticTexts[key]
-            let found = marker.waitForExistence(timeout:6)
+            let next = try loaded()
+            XCTAssertGreaterThan(next,count)
+            let hint = app.staticTexts["下拉查看更早消息"]
             capture("historyAfter\(page)")
-            XCTAssertTrue(found)
-            XCTAssertFalse(older.exists && older.isHittable)
+            XCTAssertFalse(hint.exists && hint.isHittable, "Jumped to the beginning of the older page")
+            // A long answer can leave its timestamp below the screen.
+            let marker = try XCTUnwrap(timestamps.allElementsBoundByIndex.first(where: { $0.isHittable }) ??
+                timeline.buttons.matching(identifier:"chat.process").allElementsBoundByIndex.first(where: { $0.isHittable }))
+            let before = marker.frame.minY
+            let label = marker.label
+            XCTAssertTrue(marker.isHittable)
+            XCTAssertEqual(try loaded(),next)
+            XCTAssertEqual(marker.label,label)
             let after = marker.frame.minY
-            print("Page \(page) anchor before \(before) after \(after)")
+            print("Page \(page) rows \(count) → \(next), anchor \(before) → \(after)")
             XCTAssertEqual(before,after,accuracy:2)
+            count = next
         }
     }
 

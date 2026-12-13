@@ -4,6 +4,34 @@ import ATCore
 @testable import ATUI
 
 struct HistoryAnchorTests {
+    @Test func historyOnlyLoadsAfterUserScrollAtVisibleTop() {
+        // The navigation bar can push the resting content offset below zero.
+        #expect(HistoryFrames.reachedTop(offset:-104,topInset:104,userScroll:true))
+        #expect(HistoryFrames.reachedTop(offset:-120,topInset:104,userScroll:true))
+        #expect(HistoryFrames.reachedTop(offset:1,topInset:0,userScroll:true))
+        #expect(!HistoryFrames.reachedTop(offset:-66,topInset:104,userScroll:true))
+        #expect(!HistoryFrames.reachedTop(offset:-104,topInset:104,userScroll:false))
+    }
+
+    @Test func historyPrefersVisibleAnswerWhenToolRowsCanRegroup() throws {
+        let events = try JSONDecoder().decode([MatrixEvent].self,from:Data(#"""
+        [
+          {"type":"m.room.message","event_id":"$tool","sender":"@agent:s","origin_server_ts":1,
+           "content":{"org.agentteams.run":{"version":"1","run_id":"r","blocks":[{"type":"tool_call","tool_name":"execute_command","tool_call_id":"a","status":"running"}]}}},
+          {"type":"m.room.message","event_id":"$answer","sender":"@agent:s","origin_server_ts":2,"content":{"body":"结果"}}
+        ]
+        """#.utf8))
+        var room = ChatRoom(id:"!r:s")
+        room.ingest(events)
+        let ids = HistoryFrames.candidates(room.conversation(agents:["@agent:s"]))
+        let frames = HistoryFrames()
+        frames.record("$tool",frame:CGRect(x:0,y:70,width:300,height:40),viewport:600,screenY:180)
+        #expect(frames.anchor(ids,highlighted:nil)?.id == "$tool")
+        frames.record("$answer",frame:CGRect(x:0,y:117,width:300,height:700),viewport:600,screenY:227)
+        #expect(frames.anchor(ids,highlighted:nil)?.id == "$answer")
+        #expect(frames.anchor(ids,highlighted:"$tool")?.id == "$tool")
+    }
+
     @Test func previewRevisionsAndCoalescedAnswersUseDifferentPresentation() throws {
         let events = try JSONDecoder().decode([MatrixEvent].self,from:Data(#"""
         [

@@ -28,6 +28,9 @@ struct ChatView: View {
     @State private var ready = false
     @State private var roomError: String?
     @State private var loadingHistory = false
+    @State private var failedHistoryCursor: String?
+    @State private var legacyPull: Date?
+    @State private var legacyAtTop = false
     @State private var frames = HistoryFrames()
     @State private var timelineCache = TimelineCache()
     @State private var restoreAnchor: HistoryFrames.Anchor?
@@ -223,8 +226,8 @@ struct ChatView: View {
             }.presentationDetents([.medium,.large])
         }
         .onAppear { visible = true; acknowledge() }
-        .onDisappear { visible = false; showMentions = false }
-        .onChange(of:key) { showMentions = false; selection = nil }
+        .onDisappear { visible = false; showMentions = false; restoreAnchor = nil }
+        .onChange(of:key) { showMentions = false; selection = nil; restoreAnchor = nil; legacyPull = nil }
         .onChange(of:draft.edit) { showMentions = false; selection = nil }
         .onChange(of:phase) { _, active in if active == .active { acknowledge() } }
         .task { if !ready { await prepare() } }
@@ -359,21 +362,31 @@ struct ChatView: View {
             }?.id
         }
         let last = room?.latestEventID
+        let firstIDs = HistoryFrames.candidates(messages)
+        let loadHistory = { pageBack(firstIDs) }
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 7) {
-                    if room?.previousBatch != nil {
-                        Button(loadingHistory ? "加载中…" : "加载更早消息") {
-                            Task {
-                                let cursor = room?.previousBatch
-                                let anchor = frames.anchor(messages.prefix(3).map(\.id),highlighted:highlighted)
-                                await older()
-                                if cursor != room?.previousBatch, let anchor,
-                                   frames.anchor([anchor.id],highlighted:nil) == anchor {
-                                    restoreAnchor = anchor
-                                }
+                    if let cursor = room?.previousBatch {
+                        Group {
+                            if loadingHistory {
+                                HStack(spacing:6) { ProgressView().controlSize(.small); Text("加载中…") }
+                            } else if failedHistoryCursor == cursor {
+                                Button("加载失败，点按重试") { pageBack(firstIDs,retry:true) }
+                                    .frame(minHeight:44)
+                            } else {
+                                Text("下拉查看更早消息")
+                                    .accessibilityAction(named:"加载更早消息",loadHistory)
                             }
-                        }.frame(minHeight: 44).disabled(loadingHistory)
+                        }.font(.meta).foregroundStyle(Color.muted).frame(minHeight:44)
+                        #if os(iOS)
+                        .background { HistoryOffset(anchor:$restoreAnchor,frames:frames,saved:nil).allowsHitTesting(false) }
+                        #endif
+                        .onGeometryChange(for:Bool.self) { geometry in
+                            if #available(iOS 18, macOS 15, *) { return false }
+                            return geometry.frame(in:.global).minY >= frames.top - 4
+                        } action: { legacyAtTop = $0 }
+                        .onDisappear { legacyAtTop = false }
                     }
                     ForEach(Array(messages.enumerated()), id: \.element.id) { index, row in
                         let message = row.message
@@ -410,7 +423,7 @@ struct ChatView: View {
                                 #if os(iOS)
                                 .background {
                                     if let saved = restoreAnchor, row.eventIDs.contains(saved.id) {
-                                        HistoryOffset(anchor:$restoreAnchor,saved:saved).allowsHitTesting(false)
+                                        HistoryOffset(anchor:$restoreAnchor,frames:frames,saved:saved).allowsHitTesting(false)
                                     }
                                 }
                                 #endif
@@ -440,14 +453,23 @@ struct ChatView: View {
                     proxy.scrollTo("bottom",anchor:.bottom)
                 }
             }
+            .accessibilityValue("已加载 \(messages.count) 条消息")
             .onGeometryChange(for:CGFloat.self) { $0.frame(in:.global).minY + $0.safeAreaInsets.top } action: { frames.top = $0 }
             .scrollDismissesKeyboard(.interactively)
-            .modifier(ChatScroll(following:$following, jump:scrollTarget == "bottom",
+            .modifier(ChatScroll(following:$following, legacyPull:$legacyPull, reachedTop:loadHistory, jump:scrollTarget == "bottom",
                                  track:ready && !loadingHistory && !locating && thread == nil && !timelineCovered &&
                                     scrollTarget == nil && store.path.last == .room(destination)) {
                 newMessages = false
                 acknowledge()
             })
+            .task(id:legacyAtTop ? legacyPull : nil) {
+                guard let pull = legacyPull, legacyAtTop, Date().timeIntervalSince(pull) < 2 else { return }
+                // iOS 17 has no scroll phases. Let the pull spring back before measuring the row.
+                try? await Task.sleep(for:.milliseconds(350))
+                guard !Task.isCancelled else { return }
+                legacyPull = nil
+                loadHistory()
+            }
             #if os(iOS)
             .onReceive(NotificationCenter.default.publisher(for:UIResponder.keyboardWillShowNotification)) { _ in
                 visibleReply = nil
@@ -476,16 +498,23 @@ struct ChatView: View {
             .onChange(of: ready) { _, connected in
                 if connected && following && destination.event == nil { acknowledge() }
             }
-            .task(id:restoreAnchor) {
-                guard let saved = restoreAnchor else { return }
+            .onChange(of:restoreAnchor) { _, saved in
+                guard let saved else { return }
                 guard let row = messages.first(where:{ $0.eventIDs.contains(saved.id) }) else {
                     restoreAnchor = nil
                     return
                 }
-                await Task.yield()
-                guard !Task.isCancelled else { return }
-                proxy.scrollTo(row.id,anchor:UnitPoint(x:0.5,y:saved.alignment))
-                #if !os(iOS)
+                let alignment = UnitPoint(x:0.5,y:saved.alignment)
+                proxy.scrollTo(row.id,anchor:alignment)
+                #if os(iOS)
+                // A page of long replies can leave the target outside the estimated
+                // visible range. Retry after the lazy stack measures the first layout.
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.10) {
+                    guard restoreAnchor == saved else { return }
+                    guard frames.stillReading else { restoreAnchor = nil; return }
+                    proxy.scrollTo(row.id,anchor:.top)
+                }
+                #else
                 restoreAnchor = nil
                 #endif
             }
@@ -965,6 +994,44 @@ struct ChatView: View {
         }
     }
 
+    private var canPageBack: Bool {
+        visible && ready && phase == .active && !timelineCovered && !locating && searchTarget == nil &&
+            scrollTarget == nil && restoreAnchor == nil && store.path.last == .room(destination)
+    }
+
+    private func pageBack(_ firstIDs: [String], retry: Bool = false) {
+        guard canPageBack, !loadingHistory, let cursor = room?.previousBatch,
+              retry || failedHistoryCursor != cursor else { return }
+        let scope = key
+        loadingHistory = true
+        failedHistoryCursor = nil
+        Task {
+            defer { loadingHistory = false }
+            do { try await store.olderMessages(destination.id) }
+            catch {
+                if key == scope { failedHistoryCursor = cursor }
+                return
+            }
+            // The final spring-back layout can arrive after the idle phase. Read the
+            // last visible position of the old rows before SwiftUI lays out the new page.
+            guard key == scope, canPageBack, cursor != room?.previousBatch,
+                  let anchor = frames.anchor(firstIDs,highlighted:highlighted) else { return }
+            #if os(iOS)
+            guard frames.stillReading else { return }
+            frames.holdVisiblePage()
+            #endif
+            following = false
+            restoreAnchor = anchor
+            #if os(iOS)
+            // Also release the cover if a sync removes the target during layout.
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.35) {
+                if restoreAnchor == anchor { restoreAnchor = nil }
+                frames.releasePage()
+            }
+            #endif
+        }
+    }
+
     private func older() async {
         guard !loadingHistory else { return }
         loadingHistory = true
@@ -1010,7 +1077,7 @@ struct ChatView: View {
             if !store.readOnly.contains(destination.id) { try await store.loadRoom(destination.id) }
             guard !Task.isCancelled else { return }
             if destination.event == nil && !destination.mention {
-                // Keep the available timeline and manual pagination if the optional backfill fails.
+                // Keep the available timeline and pagination if the optional backfill fails.
                 try? await store.loadTaskContext(destination.id)
                 try Task.checkCancellation()
             }
@@ -1137,6 +1204,40 @@ final class TimelineCache {
 final class HistoryFrames {
     var top: CGFloat = 0
 
+    #if os(iOS)
+    weak var scroll: UIScrollView?
+    private weak var cover: UIView?
+
+    @MainActor var stillReading: Bool {
+        scroll?.isTracking != true && scroll?.isDecelerating != true
+    }
+
+    // Keep the visible page in place during the lazy stack's estimated layout pass.
+    @MainActor func holdVisiblePage() {
+        guard let scroll, let parent = scroll.superview,
+              let snapshot = scroll.snapshotView(afterScreenUpdates:false) else { return }
+        let page = UIView(frame:scroll.frame)
+        page.backgroundColor = UIColor(Color.surface)
+        snapshot.frame = page.bounds
+        page.addSubview(snapshot)
+        page.isUserInteractionEnabled = false
+        page.accessibilityElementsHidden = true
+        parent.insertSubview(page,aboveSubview:scroll)
+        cover = page
+    }
+
+    @MainActor func releasePage() { cover?.removeFromSuperview() }
+    #endif
+
+    static func reachedTop(offset: CGFloat, topInset: CGFloat, userScroll: Bool) -> Bool {
+        userScroll && offset + topInset <= 12
+    }
+
+    static func candidates(_ rows: [ConversationRow]) -> [String] {
+        // A process at the page boundary may fold into a different row after prepending.
+        rows.prefix(3).sorted { $0.process == nil && $1.process != nil }.map(\.id)
+    }
+
     static func isNearBottom(contentHeight: CGFloat, visibleEnd: CGFloat, bottomInset: CGFloat) -> Bool {
         // SwiftUI includes the area under the composer and keyboard in visibleRect.
         contentHeight + bottomInset - visibleEnd <= 28
@@ -1169,7 +1270,8 @@ final class HistoryFrames {
 // the real bubble is laid out, unless the reader has already started scrolling.
 private struct HistoryOffset: UIViewRepresentable {
     @Binding var anchor: HistoryFrames.Anchor?
-    let saved: HistoryFrames.Anchor
+    let frames: HistoryFrames
+    let saved: HistoryFrames.Anchor?
 
     final class Probe: UIView {
         var restore: ((UIView) -> Void)?
@@ -1183,12 +1285,14 @@ private struct HistoryOffset: UIViewRepresentable {
     func makeUIView(context: Context) -> Probe {
         let view = Probe()
         view.restore = { view in
-            guard anchor == saved else { return }
-            defer { anchor = nil }
             guard let window = view.window else { return }
             var parent = view.superview
             while let current = parent, !(current is UIScrollView) { parent = current.superview }
-            guard let scroll = parent as? UIScrollView, !scroll.isTracking, !scroll.isDecelerating else { return }
+            guard let scroll = parent as? UIScrollView else { return }
+            guard let saved else { frames.scroll = scroll; return }
+            guard anchor == saved else { return }
+            defer { anchor = nil; frames.releasePage() }
+            guard !scroll.isTracking, !scroll.isDecelerating else { return }
             let delta = saved.correction(at:view.convert(.zero,to:window).y)
             if abs(delta) > 0.5 { scroll.contentOffset.y += delta }
         }
@@ -1223,6 +1327,8 @@ private struct BottomEdge: ViewModifier {
 
 private struct ChatScroll: ViewModifier {
     @Binding var following: Bool
+    @Binding var legacyPull: Date?
+    let reachedTop: () -> Void
     let jump, track: Bool
     let reachedBottom: () -> Void
     @State private var interacting = false
@@ -1237,11 +1343,16 @@ private struct ChatScroll: ViewModifier {
         }))
         if #available(iOS 18, macOS 15, *) {
             timeline.modifier(BottomEdge(jump:jump,track:track && following && !interacting && !readingProcess))
-            .onScrollPhaseChange { _, phase, context in
+            .onScrollPhaseChange { previous, phase, context in
                 interacting = phase == .interacting || phase == .decelerating
                 if interacting {
                     readingProcess = false
                     following = isNearBottom(context.geometry)
+                } else if phase == .idle,
+                          HistoryFrames.reachedTop(offset:context.geometry.contentOffset.y,
+                                                   topInset:context.geometry.contentInsets.top,
+                                                   userScroll:previous == .interacting || previous == .decelerating) {
+                    reachedTop()
                 }
             }.onScrollGeometryChange(for: Bool.self) { geometry in
                 isNearBottom(geometry)
@@ -1253,7 +1364,9 @@ private struct ChatScroll: ViewModifier {
                 } else if interacting { following = false }
             }
         } else {
-            timeline
+            timeline.simultaneousGesture(DragGesture().onEnded { drag in
+                legacyPull = drag.translation.height > abs(drag.translation.width) ? Date() : nil
+            })
         }
     }
 
