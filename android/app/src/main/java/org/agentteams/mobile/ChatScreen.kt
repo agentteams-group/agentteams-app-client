@@ -177,6 +177,14 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     var follow by rememberSaveable { mutableStateOf(destination.eventId == null) }
     val context = LocalContext.current
     var filesOpen by rememberSaveable { mutableStateOf(false) }
+    var referencePreview by remember(destination.id) { mutableStateOf<FileReference?>(null) }
+    var referencesOpen by rememberSaveable { mutableStateOf(false) }
+    val referenceTeam = remember(state.teams, state.tasks, destination.id) { state.referenceTeam(destination.id) }
+    var refs by rememberSaveable(destination.id, stateSaver = referenceSaver) { mutableStateOf(emptyList<FileReference>()) }
+    referencePreview?.let { ref ->
+        ReferencePreview(ref, referenceTeam, state, model) { referencePreview = null }
+    }
+    val refsAllowed = refs.all { it.belongsTo(referenceTeam) }
     var attachmentsOpen by remember { mutableStateOf(false) }
     var inputError by remember { mutableStateOf<String?>(null) }
     var sendingFile by remember { mutableStateOf(false) }
@@ -215,7 +223,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     val route = control.draftRoute(target, reply, thread, editing, attachment?.name)
     val changedRoute = failed && failedRoute != route
     val valid = ready && writable && (target.isEmpty() || target in members) && !state.sending && !sendingFile &&
-        (draft.isNotBlank() || attachment != null) && !changedRoute && (!failed || state.syncReady)
+        (draft.isNotBlank() || attachment != null || refs.isNotEmpty()) && refsAllowed && !changedRoute && (!failed || state.syncReady)
     val stopTransaction = rememberSaveable(execution?.agentId, execution?.runId, stopRequest?.rejection) { UUID.randomUUID().toString() }
     fun pickFile(uri: android.net.Uri?) {
         if (uri != null) {
@@ -256,7 +264,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
         }
     }
     val document = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), ::pickFile)
-    fun canReplaceDraft() = draft.isEmpty() && attachment == null && editing == null && reply == null &&
+    fun canReplaceDraft() = draft.isEmpty() && refs.isEmpty() && attachment == null && editing == null && reply == null &&
         !sendingFile && !state.sending
 
     fun recover(message: ChatMessage) {
@@ -283,7 +291,8 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                     return@launch
                 }
                 target = recipient
-                draft = rejected.text
+                refs = message.fileRefs
+                draft = rejected.text.withoutReferenceSuffix(refs)
                 reply = message.replyId
                 topicAnchor = message.threadId
                 if (file != null) model.attach(id, file)
@@ -434,7 +443,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                 Action("取消", !state.sending) {
                     reply = null
                     inputError = null
-                    if (editing != null) draft = ""
+                    if (editing != null) { draft = ""; refs = emptyList() }
                     editing = null
                     transaction = UUID.randomUUID().toString()
                 }
@@ -457,6 +466,13 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                                 onClick = { target = id; transaction = UUID.randomUUID().toString(); menu = false })
                         }
                     }
+                }
+            }
+            if (refs.isNotEmpty()) {
+                if (!refsAllowed) ErrorBanner("无法确认引用文件所属团队，请移除后重新选择")
+                ReferenceDraft(refs, !state.sending) { ref ->
+                    refs = refs - ref
+                    transaction = UUID.randomUUID().toString()
                 }
             }
             attachment?.let {
@@ -488,9 +504,9 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                         style = MaterialTheme.typography.bodySmall)
                     if (running) {
                         Action("排队", valid && !failed && editing == null) {
-                            model.enqueue(destination.id, QueuedMessage(draft.trim(), target.ifBlank { null }, transaction,
-                                execution, attachment, messageRelations(reply, thread)))
-                            draft = ""; reply = null; transaction = UUID.randomUUID().toString()
+                            model.enqueue(destination.id, QueuedMessage(referenceBody(draft.trim(), refs), target.ifBlank { null }, transaction,
+                                execution, attachment, messageRelations(reply, thread).withReferences(refs)))
+                            draft = ""; refs = emptyList(); reply = null; transaction = UUID.randomUUID().toString()
                             model.attach(destination.id, null)
                         }
                         if (execution.stop && controlAllowed) Action("停止", ready && synced && !state.sending, danger = true) {
@@ -514,6 +530,8 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                 Box {
                     IconButton(onClick = { attachmentsOpen = true }, enabled = attachable) { Icon(Icons.Outlined.Add, "附件") }
                     DropdownMenu(expanded = attachmentsOpen, onDismissRequest = { attachmentsOpen = false }) {
+                        if (referenceTeam != null) DropdownMenuItem(text = { Text("引用团队文件") },
+                            onClick = { attachmentsOpen = false; referencesOpen = true })
                         DropdownMenuItem(text = { Text("从我的文件选择") }, onClick = { attachmentsOpen = false; filesOpen = true })
                         DropdownMenuItem(text = { Text("照片") }, onClick = { attachmentsOpen = false; document.launch(arrayOf("image/*")) })
                         DropdownMenuItem(text = { Text("上传设备文件") }, onClick = { attachmentsOpen = false; document.launch(arrayOf("*/*")) })
@@ -546,15 +564,15 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                 }, error = { inputError = it })
                 Action(if (state.sending) "发送中" else if (failed) "重试" else if (canSteer) "发送补充" else "发送", valid && (!canSteer || (synced && controlAllowed)), primary = true) {
                     inputError = null
-                    val text = draft.trim()
+                    val text = referenceBody(draft.trim(), refs)
                     val submittedId = transaction
                     val editId = editing
                     val extra = buildJsonObject {
                         control?.forEach { (key, value) -> put(key, value) }
                         if (editId != null) {
-                            putJsonObject("m.new_content") { put("msgtype", "m.text"); put("body", text) }
+                            put("m.new_content", buildJsonObject { put("msgtype", "m.text"); put("body", text) }.withReferences(refs))
                             putJsonObject("m.relates_to") { put("rel_type", "m.replace"); put("event_id", editId) }
-                        } else messageRelations(reply, thread).forEach { (key, value) -> put(key, value) }
+                        } else messageRelations(reply, thread).withReferences(refs).forEach { (key, value) -> put(key, value) }
                     }
                     scope.launch {
                         if (model.state.value.execution(destination.id, target) != execution) {
@@ -566,6 +584,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                         if (!sent && transaction == submittedId) failedRoute = route
                         if (sent) {
                             model.attach(destination.id, null)
+                            refs = emptyList()
                             if (transaction == submittedId) {
                                 draft = ""
                                 transaction = UUID.randomUUID().toString()
@@ -625,7 +644,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                         val previous = messages.getOrNull(messages.lastIndex - index - 1)?.timestamp
                         TimelineEntry(message.timestamp, previous, today, zone, Modifier.background(bg).semantics { isTraversalGroup = true }) { time ->
                             val waitingForDecision = waiting != null && execution?.appliesTo(message) == true
-                            MessageBubble(message, time, state, model, waitingForDecision, runLabel.takeIf { message.id == summaryId }, focusedCall, ::locate, review = { text ->
+                            MessageBubble(message, time, state, model, waitingForDecision, runLabel.takeIf { message.id == summaryId }, focusedCall, ::locate, preview = { referencePreview = it }, review = { text ->
                                 if (!canReplaceDraft()) {
                                     inputError = "请先处理当前草稿或引用，再选择审查问题"
                                 } else {
@@ -647,7 +666,8 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                                         }
                                         inputError = null
                                         editing = message.id
-                                        draft = message.body
+                                        draft = message.displayBody
+                                        refs = message.fileRefs
                                     }
                                     "撤回" -> redacting = message.id
                                 }
@@ -711,15 +731,34 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                     locate(entry.id)
                 }
             }
+            items(visible.asReversed().filter { it.fileRefs.isNotEmpty() }) { entry ->
+                entry.fileRefs.forEach { ref ->
+                    SummaryRow(ref.name, "引用 · ${entry.sender}", account = state.avatarKey(entry.sender)) {
+                        contextOpen = false
+                        locate(entry.id)
+                    }
+                }
+            }
             item { SectionTitle("最近活动") }
             items(visible.asReversed().filter { it.body.isNotBlank() && (it.isReminder || it.content["org.agentteams.progress_only"] != JsonPrimitive(true)) }.take(10)) { entry ->
                 val sender = room?.members?.get(entry.sender) ?: entry.sender
                 val time = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(entry.timestamp))
-                SummaryRow(sender, entry.body, time, account = state.avatarKey(entry.sender)) {
+                SummaryRow(sender, entry.displayBody, time, account = state.avatarKey(entry.sender)) {
                     contextOpen = false
                     locate(entry.id)
                 }
             }
+        }
+    }
+    if (referencesOpen && referenceTeam != null) ModalBottomSheet(onDismissRequest = { referencesOpen = false },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        ReferencePicker(model, state, referenceTeam, refs) { picked ->
+            if (refs != picked) {
+                refs = picked
+                transaction = UUID.randomUUID().toString()
+                inputError = null
+            }
+            referencesOpen = false
         }
     }
     if (filesOpen) ModalBottomSheet(onDismissRequest = { filesOpen = false }) {
@@ -801,7 +840,9 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
                 Column(Modifier.weight(1f)) {
                     Text(label, style = MaterialTheme.typography.bodySmall,
                         color = if (entry.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(listOfNotNull(entry.attachment?.name, entry.text).joinToString(" "))
+                    val refs = entry.extra.fileReferences()
+                    Text(listOfNotNull(entry.attachment?.name, entry.text.withoutReferenceSuffix(refs)).joinToString(" "))
+                    refs.forEach { Text("引用 · ${it.name}", style = MaterialTheme.typography.bodySmall) }
                 }
                 Action(if (entry.failed) "重试" else "立即发送", enabled && !sending) { dispatch(entry) }
                 Action("移除", !sending) { remove(entry) }
@@ -821,7 +862,7 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
     }
 }
 
-@Composable private fun MessageBubble(message: ChatMessage, time: String, state: AppState, model: AppViewModel, waitingForDecision: Boolean, runLabel: String?, focusedCall: String?, locate: (String) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
+@Composable private fun MessageBubble(message: ChatMessage, time: String, state: AppState, model: AppViewModel, waitingForDecision: Boolean, runLabel: String?, focusedCall: String?, locate: (String) -> Unit, preview: (FileReference) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
     val mine = message.sender == state.session?.userId
     val room = state.matrix.rooms[state.selectedRoom?.id]
     val name = if (mine) "你" else room?.members?.get(message.sender)?.removePrefix("@")?.substringBefore(':') ?: message.sender
@@ -845,7 +886,7 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
             room?.groupAck(message.id, state.agentIds)?.content?.text("status") == "accepted"
     }
     val rejected = remember(room?.events, room?.members, state.agentIds, steer, message.id) {
-        if (steer && !accepted && room != null)
+        if (steer && !accepted)
             room.rejectedSupplement(message.id, message.sender, state.agentIds)
         else null
     }
@@ -887,13 +928,14 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
             }
             val request = if (room != null && state.assistants.any { it.matrixUserID == message.sender })
                 Approval.parse(message, room.id) else null
-            val link = remember(message.body) { taskLink(message.body) }
+            val text = message.displayBody.ifBlank { if (message.fileRefs.isEmpty()) "" else "引用 ${message.fileRefs.size} 个工作空间文件" }
+            val link = remember(text) { taskLink(text) }
             val linkedTask = if (room != null) link?.resolve(room.id, state.tasks) else null
             Box {
                 if (message.blocks.isNotEmpty()) RunContent(message, state, model, link, linkedTask != null, runLabel, focusedCall, review) { menu = true }
-                else if (request?.prompt == null && message.body.isNotBlank()) MessageText(message.body, mine) { menu = true }
+                else if (request?.prompt == null && text.isNotBlank()) MessageText(text, mine) { menu = true }
                 if (menu) DropdownMenu(expanded = true, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(text = { Text("复制") }, onClick = { clipboard.setText(AnnotatedString(message.body)); menu = false })
+                    DropdownMenuItem(text = { Text("复制") }, onClick = { clipboard.setText(AnnotatedString(text)); menu = false })
                     if (tracked) DropdownMenuItem(text = { Text("阅读状态") }, onClick = { menu = false; showReaders = true })
                     val actions = mutableListOf("话题")
                     if (room != null && state.writable(room.id)) {
@@ -920,6 +962,10 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
                         StepProgress(children, state.taskIndexComplete)
                     }
                 }
+            }
+            if (message.fileRefs.isNotEmpty()) {
+                val owner = room?.let { state.referenceTeam(it.id) }
+                message.fileRefs.forEach { ReferencedFile(it, owner, preview) }
             }
             if (message.attachment != null) ChatAttachment(message, state, model)
             for (delivery in message.relatedFiles) key(delivery.id) {

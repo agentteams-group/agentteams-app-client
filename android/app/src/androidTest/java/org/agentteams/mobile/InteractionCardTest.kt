@@ -70,6 +70,43 @@ class InteractionCardTest {
         accepted.assertDoesNotExist()
     }
 
+    @Test fun teamReferencesFollowTheMessageRevisionAndRecheckScopeOnRestore() {
+        val user = AccountSession("matrix", "controller", "", "@me:s")
+        val room = RoomDestination("r", "蓝")
+        val ref = FileReference("说明.md", "teams/蓝/shared/文档/说明.md", 33, FileReference.Scope("team", "blue"))
+        val original = MatrixEvent("m.room.message", buildJsonObject {
+            put("body", referenceBody("原文", listOf(ref))); put("msgtype", "m.text")
+        }.withReferences(listOf(ref)), "root", user.userId, 1)
+        val replacement = MatrixEvent("m.room.message", buildJsonObject {
+            putJsonObject("m.relates_to") { put("rel_type", "m.replace"); put("event_id", "root") }
+            put("m.new_content", buildJsonObject { put("body", referenceBody("改后", listOf(ref))) }.withReferences(listOf(ref)))
+        }, "next", user.userId, 2)
+        val chat = ChatRoom(room.id).ingest(listOf(original, replacement))
+        val team = Team("blue", "蓝", teamRoomID = room.id)
+        val state = AppState(session = user, selectedRoom = room, matrix = MatrixState(rooms = mapOf(room.id to chat)))
+        val model = offlineModel()
+        var teams by mutableStateOf(listOf(team))
+        val restore = StateRestorationTester(compose)
+        restore.setContent { AppTheme { ChatScreen(state.copy(teams = teams), model, room) } }
+        compose.onNodeWithText("文件键", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("查看路径").performClick()
+        compose.onNodeWithText(ref.key).assertIsDisplayed()
+        compose.onNodeWithText("预览").performClick()
+        compose.onNodeWithText("Dashboard 密码").assertIsDisplayed()
+        compose.onNodeWithText("返回会话").performClick()
+        compose.onNodeWithText("改后").performClick()
+        compose.onNodeWithText("编辑").performClick()
+        restore.emulateSavedInstanceStateRestore()
+        compose.onNodeWithContentDescription("消息输入框").assertTextContains("改后")
+        compose.onNodeWithText("引用 · 说明.md").assertIsDisplayed()
+        compose.runOnIdle { teams = listOf(team.copy(name = "other")) }
+        compose.onNodeWithText("预览").assertDoesNotExist()
+        compose.onNodeWithText("无法确认引用文件所属团队，请移除后重新选择").assertIsDisplayed()
+        compose.onNodeWithText("发送").assertIsNotEnabled()
+        compose.onNodeWithText("取消").performClick()
+        compose.onNodeWithText("引用 · 说明.md").assertDoesNotExist()
+    }
+
     @Test fun editingAnEarlierMessageKeepsUnsentTextAndFiles() {
         val model = offlineModel()
         val user = AccountSession("matrix", "controller", "", "@me:s")

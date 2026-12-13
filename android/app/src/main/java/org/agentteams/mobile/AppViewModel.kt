@@ -38,6 +38,11 @@ data class AppState(
         return room !in deletedRooms && !archived(room) && !chat.encrypted && chat.canSend(user, type)
     }
 
+    fun referenceTeam(room: String): Team? {
+        val owners = tasks.filter { it.executionRoomId == room }.map { it.teamId }.toSet()
+        return teams.singleOrNull { it.teamRoomID == room || it.leaderDMRoomID == room || owners.any(it::matches) }
+    }
+
     fun execution(room: String, target: String, queued: ChatExecution? = null): ChatExecution? {
         val user = session?.userId ?: return null
         val agents = agentIds
@@ -586,6 +591,11 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
         val s = snapshot.session ?: return false
         val type = if (extra.obj(GROUP_CONTROL_EVENT) != null) GROUP_CONTROL_EVENT else "m.room.message"
         if (snapshot.sending || !snapshot.writable(room, type)) return false
+        val refs = (extra.obj("m.new_content") ?: extra).fileReferences()
+        if (refs.isNotEmpty()) {
+            val team = snapshot.referenceTeam(room) ?: return false
+            if (refs.any { !it.belongsTo(team) }) return false
+        }
         if (controlRun != null && !snapshot.controlReady(room, controlRun)) return false
         val chat = snapshot.matrix.rooms.getValue(room)
         val fields = chat.withAudience(extra, snapshot.agentIds, snapshot.humanIds)

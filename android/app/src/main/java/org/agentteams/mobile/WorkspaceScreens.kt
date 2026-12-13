@@ -135,7 +135,36 @@ internal class PreviewRequest(val name: String, val load: suspend () -> FilePayl
     Action(if (state.storageExpired) "重新连接" else "连接", password.isNotEmpty() && !state.busy, primary = true) { login(password); password = "" }
 }
 
-@Composable private fun Directory(model: AppViewModel, team: String?, select: (suspend (List<String>, String?) -> Unit)?) {
+@Composable internal fun ReferencePicker(
+    model: AppViewModel, state: AppState, team: Team, initial: List<FileReference>, done: (List<FileReference>) -> Unit,
+) {
+    var picked by rememberSaveable(team.name, stateSaver = referenceSaver) { mutableStateOf(initial) }
+    val keys = picked.map { it.key }.toSet()
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("引用团队文件 · ${team.title}", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            Action("完成（${picked.size}）", primary = true) { done(picked) }
+        }
+        if (state.session?.dashboard == null || state.storageExpired) {
+            StorageConnection(state, model::loginStorage)
+        } else Directory(model, team.name, null, keys) { file ->
+            val ref = file.reference
+            when {
+                ref == null || !ref.belongsTo(team) -> "无法确认文件归属，请刷新或改用附件"
+                ref.key !in keys && picked.size >= MAX_FILE_REFS -> "一次最多引用 $MAX_FILE_REFS 个文件"
+                else -> {
+                    picked = if (ref.key in keys) picked.filterNot { it.key == ref.key } else picked + ref
+                    null
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun Directory(
+    model: AppViewModel, team: String?, select: (suspend (List<String>, String?) -> Unit)?,
+    selectedKeys: Set<String> = emptySet(), toggle: ((WorkspaceFile) -> String?)? = null,
+) {
     var directory by rememberSaveable { mutableStateOf(listOf<String>()) }
     var query by rememberSaveable { mutableStateOf("") }
     var mode by rememberSaveable { mutableIntStateOf(0) }
@@ -191,6 +220,10 @@ internal class PreviewRequest(val name: String, val load: suspend () -> FilePayl
             return
         }
         error = null
+        if (toggle != null) {
+            error = toggle(entry)
+            return
+        }
         selectedPath = path
         if (select == null) {
             preview = PreviewRequest(entry.name) { model.workspaceFile(path, team) }
@@ -249,12 +282,12 @@ internal class PreviewRequest(val name: String, val load: suspend () -> FilePayl
         items(matches, key = { (path, entry) -> path.joinToString("/") + if (entry.isDirectory) "/" else "" }) { (path, entry) ->
             val meta = if (entry.isDirectory) "文件夹" else entry.size?.let { "$it B" } ?: "文件"
             val prefix = if (searching && path.size > 1) path.dropLast(1).joinToString("/") + " · " else ""
-            val activeFile = selectedPath == path && !entry.isDirectory
+            val activeFile = if (toggle == null) selectedPath == path && !entry.isDirectory else entry.reference?.key in selectedKeys
             val row = Modifier.semantics { selected = activeFile }.clickable { open(entry, path) }
                 .then(if (activeFile) Modifier.background(MaterialTheme.colorScheme.primaryContainer) else Modifier)
             if (mode == 2) Column(row.heightIn(min = 48.dp).padding(12.dp)) {
                 Icon(if (entry.isDirectory) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile, null)
-                Text(entry.name)
+                Text(if (toggle != null && activeFile) "✓ ${entry.name}" else entry.name)
                 Text(prefix + meta, style = MaterialTheme.typography.bodySmall)
             } else {
                 val depth = if (mode == 1 && !searching) (path.size - directory.size - 1).coerceIn(0, 6) else 0
@@ -265,7 +298,7 @@ internal class PreviewRequest(val name: String, val load: suspend () -> FilePayl
                     Icon(if (entry.isDirectory) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile,
                         null, Modifier.size(21.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     Column {
-                        Text(arrow + entry.name)
+                        Text(if (toggle != null && activeFile) "✓ ${entry.name}" else arrow + entry.name)
                         Text(prefix + meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }

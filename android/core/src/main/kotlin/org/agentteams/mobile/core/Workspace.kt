@@ -80,7 +80,8 @@ import java.text.Collator
 @Serializable data class ArchiveStatus(val archived: Boolean = false, val is_task_room: Boolean = false, val can_archive: Boolean = false, val can_delete: Boolean = false)
 @Serializable data class ArchivedRoom(val room_id: String, val name: String? = null, val can_archive: Boolean = false, val room_meta: JsonObject? = null, val can_delete: Boolean = false)
 @Serializable data class ArchivedRooms(val rooms: List<ArchivedRoom> = emptyList())
-@Serializable data class WorkspaceFile(val name: String, val type: String = "file", val size: Long? = null) {
+@Serializable data class WorkspaceFile(val name: String, val type: String = "file", val size: Long? = null,
+    @kotlinx.serialization.Transient val reference: FileReference? = null) {
     val isDirectory: Boolean get() = type == "directory"
 }
 @Serializable data class WorkspaceFiles(val entries: List<WorkspaceFile> = emptyList())
@@ -127,8 +128,9 @@ fun SyncResponse.hasTaskDispatch(agents: Set<String>) = rooms.join.values.any { 
 }
 
 val ChatMessage.quotedBody: String get() {
-    val link = taskLink(body) ?: return body
-    return body.replace(link.markdown, "").trim().ifEmpty { "查看任务" }
+    val text = displayBody
+    val link = taskLink(text) ?: return text
+    return text.replace(link.markdown, "").trim().ifEmpty { "查看任务" }
 }
 
 fun taskTopology(task: BoardTask, tasks: List<BoardTask>): List<List<BoardTask>> {

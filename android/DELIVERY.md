@@ -47,7 +47,7 @@
 | F41 | 预览格式 | 缺文件格式预览 | 已验收 · 图片、文本、Markdown、HTML、JSON 及源码、Python、Shell、PDF、PPTX、旧版 PPT 已走查。旧版 PPT 字号与列表符号存在差异，详见下文 |
 | F42 | 文件预览状态 | 缺预览状态 | 已验收 · 真实大文件下载、断网重试与清理、未知格式、404、加载与返回保留选中已走查。403 通过设备和契约测试，未改真实文件权限 |
 | F43 | 保存到文件区 | 缺保存到文件区 | 已验收 · 历史和当前附件保存后从聊天与「我的文件」重新打开，与原图、系统导出一致。三端协议实现列出并读取同一路径的个人、dev-team 副本，SHA-256 一致 |
-| F44 | 文件选入会话 | 缺工作区选取 | 已验收 · 从个人文件选择后携带配文实发，收到 FILE_OK。从团队文件选图，预览后返回同一房间，原图、配文和收件人均保留 |
+| F44 | 文件选入会话 | 缺工作区选取 | 已验收 · 个人文件配文实发收到 FILE_OK。团队附件草稿、团队工作区多选引用、跨房隔离、预览、过期重连已走查，Tester 回传文件校验值匹配 |
 | F45 | 取消任务 | 缺取消 | 已验收 · 用独立主任务填写原因取消，Controller 复查主任务和节点均 cancelled |
 | F46 | 归档与恢复 | 缺归档和恢复 | 已验收 · 归档只读、看板隐藏、范围过滤、恢复输入通过，另验证已完成任务归档后主任务和节点产物保留可下载 |
 | F47 | 永久删除 | 缺永久删除 | 已验收 · 两个临时任务房间分别删除后，meta 和文件均不可访问，原有 20 条记录保留 |
@@ -548,3 +548,12 @@
 - F44 从附件菜单进入 dev-team 的「聊天附件」，选择 Paste-avatar.png，类型 image/png，29,553 字节，SHA-256 为 8a086201e7bb454d462ef90bc8e063728c00a5772c1453db549f9e6749665fc7。picker-file、picker-draft、picker-preview 和 picker-return 记录选择、预览和返回。离开再进入群聊后，配文、定向成员和文件仍在，测试通过界面移除图片并清空配文，未发送。测试源码及日志见 tests/team-picker。
 - F49 在 AgentTeams_TalkBack_API35 的真实群聊用方向键聚焦，回听普通话「07:28 已补充至当前轮」，按回车打开阅读状态，目标 dev-team-tester 为已读。见 day-status、day-receipt、tests/talkback/tb-status.webm 和 tb-status-listen.wav。未授予电话权限，验收后还原常驻读屏关闭状态。重启验证时的安装摘要另存为 installed-at-reboot.txt。
 - dayFinal 构建、144 项核心测试与 47 项设备测试通过，lint 0 错误 9 警告。两台模拟器和 Debug APK SHA-256 一致，前缀 91ea79de0938。仅开发并验证 Android，F31 和 F50 的外部验收条件未改变。
+
+## F08、F23、F24、F44、F50 团队工作区文件引用
+
+- 12 月 13 日 07:53–08:02，Android 15 API 35，两台模拟器连接 main-dev。原「从我的文件选择」保留附件发送能力。当前房间能唯一匹配团队时，附件菜单新增「引用团队文件」，沿用团队文件目录、搜索、列表、树和网格。勾选后保留文件名、原路径、大小和所属团队，支持逐个移除。个人文件仍按附件发送。
+- 协议依据为 Dashboard 96881f2 的 src/lib/file-refs.ts、src/lib/a2ui/normalize.ts、chat/ChatRoom.tsx、chat/components/FileRefPickerDialog.tsx 和 collaboration-files/route.ts。读取受权列表的 root 和相对 key，发送 com.agentteams.file_refs.refs 和 Harness 可读的正文后缀。接收端也识别裸数组和旧纯文本格式，只在精确匹配时折叠。引用最多 20 项，Worker 引用只展示信息。预览和发送会复核团队、目录及文件名，文件访问仍由 Dashboard 鉴权。已补测冒用显示名、跨团队同名、路径越界、编辑恢复、引用和分组补充的载荷。排队保留同一载荷，本次没有再实发一轮排队。
+- ref-menu、ref-two、ref-draft、ref-restored 记录选两张、撤掉一张、跨房间再返回。实际从 Android 向 dev-team 的测试 Agent 定向发送一次。ref-path、ref-preview、ref-response 记录唯一 m.text 的结构字段、原图和回复。无媒体 URL。原图 29,553 字节，配文未提供摘要，dev-team-tester 返回 SHA-256 前 12 位 8a086201e7bb，与独立下载一致。
+- 第二台模拟器最初没有团队文件会话。首次连接成功后未恢复原预览，改为会话页持有预览状态，避免键盘出现时原行离屏丢失。使这台设备本次测试的 Dashboard 会话到期后再次点击预览，在对话框重新连接，自动显示原图。见 ref-connect、ref-connected。深色 1.3 倍字号下重新打开同一条引用、展开路径并预览，见 ref-dark-response、ref-dark-preview。已恢复浅色及 1.0 倍字号。
+- tests/file-references/cross/final.log 保存跨端复测结果。iOS 04533d3 核心库解析后再编码，正文与原事件一致。macOS 5fa75dc 通过 RoomFeed 读取事件，以 WorkFile 下载对应团队文件，未验证其界面支持引用卡片。两端与 Android 的账号、请求、引用、文件和关联回复五项摘要相同。F50 仍缺同部署六组界面走查。F23 的图片确认和 F31 的真实审查报告仍需上游支持。
+- refsFinal 构建和 APK 复装通过。147 项核心测试、48 项设备测试通过，lint 0 错误、9 警告。两台模拟器安装包 SHA-256 前缀 2021732883ba。真实服务专用验证程序和日志在本地交付目录中，未编进最终测试包。

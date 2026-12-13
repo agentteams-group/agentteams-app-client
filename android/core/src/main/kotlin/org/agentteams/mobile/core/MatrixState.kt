@@ -71,6 +71,8 @@ data class ChatMessage(val id: String, val sender: String, val timestamp: Long, 
     val editedAt: Long? = null,
     val executionNotice: JsonObject? = content.obj("com.agentteams.execution"),
 ) {
+    val fileRefs by lazy { content.fileReferences(body) }
+    val displayBody get() = body.withoutReferenceSuffix(fileRefs)
     val runId: String? = content.obj("org.agentteams.run")?.text("run_id") ?: content.text("org.agentteams.run_id")
     val blocks: List<JsonObject> = content.obj("org.agentteams.run")?.takeIf {
         val version = it.text("version")
@@ -154,7 +156,7 @@ data class RoomTimeline(val events: Map<String, MatrixEvent> = emptyMap(), priva
         visible?.takeIf { it.first == agents }?.let { return it.second }
         val rows = visibleTimeline(messages, agents).filter {
             it.body.isNotBlank() || it.attachment != null || it.content.obj("org.agentteams.run") != null ||
-                it.content.obj("org.agentteams.approval") != null
+                it.content.obj("org.agentteams.approval") != null || it.fileRefs.isNotEmpty()
         }
         visible = agents.toSet() to rows
         return rows

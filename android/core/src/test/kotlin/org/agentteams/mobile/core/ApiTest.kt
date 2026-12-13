@@ -210,6 +210,30 @@ class ApiTest {
         assertEquals(0, output.size())
     }
 
+    @Test fun teamReferenceUsesListingRootAndSteersWithoutReuploadingBytes() = runBlocking {
+        val s = session()
+        val view = DashboardSession(s.userId, s.controller, "at_dash_sess=sample", "device")
+        enqueue("""{"root":"teams/蓝/shared/","objects":[{"key":"docs/readme.md","size":9}]}""")
+        val file = api.teamFiles(s, view, "blue", listOf("docs")).single()
+        server.takeRequest()
+        val ref = assertNotNull(file.reference)
+        assertEquals("teams/蓝/shared/docs/readme.md", ref.key)
+        assertEquals("blue", ref.workspace?.ownerName)
+        val txn = "abbadabb-0000-4000-8000-000000000001"
+        val run = ChatExecution("turn", "@agent:s", "running", group = true, media = false)
+        enqueue("""{"event_id":"sent"}""")
+        val fields = run.control("steer", txn).withReferences(listOf(ref))
+        api.send(s, "!r:s", referenceBody("查阅", listOf(ref)), txn, run.agentId, fields)
+        val request = server.takeRequest()
+        assertEquals("com.agentteams.group_control", request.requestUrl!!.pathSegments.dropLast(1).last())
+        val content = json.parseToJsonElement(request.body.readUtf8()).jsonObject
+        assertEquals("m.text", content.text("msgtype"))
+        assertEquals("steer", content.text("action"))
+        assertEquals(ref, content.fileReferences().single())
+        assertContains(content.text("body")!!, ref.key)
+        assertNull(content["url"])
+    }
+
     @Test fun dashboardCookieOnlyForMatchingAccountAndScopedFiles() = runBlocking {
         server.enqueue(MockResponse().addHeader("Set-Cookie", "at_dash_sess=sample; HttpOnly; Path=/")
             .setBody("""{"success":true,"matrix":{"userId":"@alice:s","accessToken":"dashboard-device"}}"""))
