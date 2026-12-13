@@ -130,6 +130,29 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testBottomNavigationHitTargets() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["AT_IOS_LIVE_UI"] == "1",
+                          "Requires an already signed-in simulator.")
+        let app = XCUIApplication()
+        app.launch()
+        let tabs = ["助手","我的团队","工作台"].map { app.buttons[$0] }
+        XCTAssertTrue(tabs[0].waitForExistence(timeout:12))
+        let frames = tabs.map(\.frame)
+        for index in tabs.indices {
+            let frame = frames[index]
+            XCTAssertEqual(frame.width,frames[0].width,accuracy:1)
+            XCTAssertEqual(frame.midY,frames[0].midY,accuracy:1)
+            XCTAssertGreaterThanOrEqual(frame.height,44)
+            XCTAssertGreaterThanOrEqual(frame.width,44)
+            if index > 0 { XCTAssertGreaterThanOrEqual(frame.minX,frames[index-1].maxX) }
+            tabs[index].coordinate(withNormalizedOffset:CGVector(dx:0.15,dy:0.5)).tap()
+            XCTAssertTrue(tabs[index].isSelected)
+            capture("bottom-tab-\(index)")
+        }
+        tabs[0].tap()
+    }
+
+    @MainActor
     func testNavigationAccessibility() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_TEAM"] != nil,

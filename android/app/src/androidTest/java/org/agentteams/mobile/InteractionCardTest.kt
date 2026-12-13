@@ -363,10 +363,12 @@ class InteractionCardTest {
     }
 
     @Test fun readDetailsSeparateIdenticalNamesAndKeepEvidenceWhenRefreshFails() {
-        val members = listOf(ReadMember("@sam:a", "Sam", true), ReadMember("@sam:b", "Sam", false))
+        val members = listOf(ReadMember("@sam:b", "Sam", false), ReadMember("@sam:a", "Sam", true))
         assertEquals("已读 1 · 未读 1", members.readSummary())
-        assertEquals("已读", members.take(1).readSummary())
-        assertEquals("未读", members.takeLast(1).readSummary())
+        assertEquals("已读 1", members.readSummary(group = true))
+        assertEquals("已读 0", members.take(1).readSummary(group = true))
+        assertEquals("已读", members.takeLast(1).readSummary())
+        assertEquals("未读", members.take(1).readSummary())
         var count = 0
         var closed = false
         compose.setContent {
@@ -378,6 +380,8 @@ class InteractionCardTest {
         }
         compose.onNodeWithText("未能刷新阅读状态").assertIsDisplayed()
         compose.onAllNodesWithText("Sam").assertCountEquals(2)
+        assertTrue(compose.onNodeWithText("@sam:a", useUnmergedTree = true).getUnclippedBoundsInRoot().top <
+            compose.onNodeWithText("@sam:b", useUnmergedTree = true).getUnclippedBoundsInRoot().top)
         compose.onNodeWithText("@sam:a").assertIsDisplayed()
         compose.onNodeWithText("@sam:b").assertIsDisplayed()
         compose.onNodeWithText("重试").performClick()
@@ -516,7 +520,7 @@ class InteractionCardTest {
         compose.onNodeWithText(output).assertHeightIsEqualTo(folded)
     }
 
-    @Test fun chatTextUsesFourteenSpOnBothSides() {
+    @Test fun chatTextUsesSixteenSpOnBothSides() {
         compose.setContent { AppTheme {
             androidx.compose.foundation.layout.Column {
                 MessageText("我的问题", true) {}
@@ -527,8 +531,26 @@ class InteractionCardTest {
             val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
             compose.onNodeWithText(text, useUnmergedTree = true)
                 .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
-            assertEquals(14f, layouts.single().layoutInput.style.fontSize.value)
+            assertEquals(16f, layouts.single().layoutInput.style.fontSize.value)
         }
+    }
+
+    @Test fun renderedMentionUsesTheExactMatrixIDAndLeavesLinksAndCodeAlone() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val message = ChatMessage("event", "@agent:s", 0, "", buildJsonObject {
+            putJsonObject("m.mentions") { putJsonArray("user_ids") { add(JsonPrimitive("@alex:one")) } }
+        })
+        val members = mapOf("@alex:one" to "甲同事", "@alex:two" to "乙同事")
+        var selected: String? = null
+        val mentions = MessageMentions(members, message) { selected = it }
+        val markdown = markdownRenderer(context, false).toMarkdown(
+            "请 @alex:two 和 @alex，保留 `@alex:two`、name@alex:two、[@alex:two](https://example.com)。"
+        )
+        val rendered = mentions.render(markdown, android.graphics.Color.BLUE)
+        assertEquals("请 @乙同事 和 @甲同事，保留 @alex:two、name@alex:two、@alex:two。", rendered.toString().replace("\u00a0", ""))
+        val span = rendered.getSpans(2, 6, android.text.style.ClickableSpan::class.java).first()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { span.onClick(android.view.View(context)) }
+        assertEquals("@alex:two", selected)
     }
 
     @Test fun draggingHandleDoesNotOpenOrClearTheTaskIndicator() {

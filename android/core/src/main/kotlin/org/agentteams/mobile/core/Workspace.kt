@@ -68,7 +68,8 @@ import java.text.Collator
     val reviewNote get() = task_review?.takeIf {
         !submission_id.isNullOrBlank() && it.text("submissionId") == submission_id && status != null && it.text("status") == status
     }?.text("note")?.takeIf(String::isNotBlank)
-    fun originEvent(room: String) = task_origin?.takeIf { matrixRoomId(it.text("room_id")) == room }
+    val originRoomId: String? get() = matrixRoomId(task_origin?.text("room_id"))
+    fun originEvent(room: String) = task_origin?.takeIf { originRoomId == room }
         ?.text("event_id")?.takeIf(String::isNotBlank)
     val executionRoomId: String? get() = matrixRoomId(room_id)
 }

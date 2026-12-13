@@ -201,6 +201,7 @@ data class ChatRoom(
     val previousBatch: String? = null, val timeline: RoomTimeline = RoomTimeline(),
     val powerLevels: JsonObject? = null, val fullMembership: Boolean = false,
     val threadReceipts: Map<Pair<String, String>, String> = emptyMap(),
+    val historyCursors: Map<String, String> = emptyMap(), val historyExhausted: Boolean = false,
 ) {
     val events get() = timeline.events
 
@@ -219,7 +220,15 @@ data class ChatRoom(
             if (event.room_id.isNotEmpty() && event.room_id != id) continue
             if (event.event_id.isNotEmpty() && (event.isRedacted || event.event_id !in merged)) merged[event.event_id] = event
         }
-        return copy(timeline = timeline.copy(events = merged), previousBatch = page.end.takeIf { page.chunk.isNotEmpty() && it != from })
+        val previous = page.end.takeIf { page.chunk.isNotEmpty() && it != from }
+        return copy(timeline = timeline.copy(events = merged), previousBatch = previous,
+            historyCursors = rememberCursor(from, page.chunk), historyExhausted = previous == null)
+    }
+
+    internal fun rememberCursor(cursor: String?, chunk: List<MatrixEvent>): Map<String, String> {
+        if (cursor == null) return historyCursors
+        val first = chunk.firstOrNull { it.type == "m.room.message" && it.replacementId == null && it.event_id.isNotEmpty() }
+        return if (first == null) historyCursors else historyCursors + (first.event_id to cursor)
     }
 
     fun ingest(incoming: List<MatrixEvent>): ChatRoom {
@@ -400,8 +409,10 @@ data class MatrixState(
         }
         response.rooms.join.forEach { (id, joined) ->
             var room = nextRooms[id] ?: ChatRoom(id)
-            room = if (joined.timeline.limited) room.copy(timeline = room.timeline.afterGap(), fullMembership = false, previousBatch = joined.timeline.prev_batch)
-                else room.copy(previousBatch = room.previousBatch ?: joined.timeline.prev_batch)
+            room = if (joined.timeline.limited) room.copy(timeline = room.timeline.afterGap(), fullMembership = false,
+                previousBatch = joined.timeline.prev_batch, historyCursors = emptyMap(), historyExhausted = false)
+                else room.copy(previousBatch = if (room.historyExhausted) null else room.previousBatch ?: joined.timeline.prev_batch)
+            room = room.copy(historyCursors = room.rememberCursor(joined.timeline.prev_batch, joined.timeline.events.asReversed()))
             room = room.ingest(joined.state.events + joined.timeline.events + joined.ephemeral.events + joined.account_data.events)
             joined.unread_notifications?.let { room = room.copy(unread = it.notification_count, highlights = it.highlight_count) }
             nextRooms[id] = room; nextInvites.remove(id)

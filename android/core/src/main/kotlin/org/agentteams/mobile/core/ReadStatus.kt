@@ -49,7 +49,8 @@ internal fun ChatRoom.hasRead(user: String, message: ChatMessage): Boolean {
     return id == message.revisionId || message.revisionId == message.id && (events[id]?.origin_server_ts ?: -1) > message.timestamp
 }
 
-fun ChatRoom.readMembers(message: ChatMessage, agents: Set<String>, humans: Set<String> = emptySet()): List<ReadMember> {
+fun ChatRoom.readMembers(message: ChatMessage, agents: Set<String>, humans: Set<String> = emptySet(),
+    includeUnconfirmed: Boolean = false): List<ReadMember> {
     val root = events[message.id] ?: return emptyList()
     val snapshot = root.content.obj(READ_AUDIENCE) ?: return emptyList()
     if (snapshot["version"] != JsonPrimitive(1)) return emptyList()
@@ -65,9 +66,9 @@ fun ChatRoom.readMembers(message: ChatMessage, agents: Set<String>, humans: Set<
         val read = when {
             accepted == user -> true
             receipts != null -> receipts.any { it.content.text("status") == "read" }
-            user in agents || member.text("kind") == "agent" -> return@mapNotNull null
+            user in agents || member.text("kind") == "agent" -> if (includeUnconfirmed) false else return@mapNotNull null
             user in humans || member.text("kind") == "human" -> hasRead(user, message)
-            else -> return@mapNotNull null
+            else -> if (includeUnconfirmed) false else return@mapNotNull null
         }
         ReadMember(user, member.text("display_name")?.takeIf(String::isNotBlank) ?: user.removePrefix("@").substringBefore(':'), read)
     }

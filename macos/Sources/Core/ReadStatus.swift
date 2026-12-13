@@ -75,7 +75,8 @@ extension RoomFeed {
         return ack.text("reason") == "run_ended" ? .ended : .rejected
     }
 
-    func readers(_ item: ChatMessage,in room: ChatRoom,positions: ReadPositions,agents: Set<String>,humans: Set<String>) -> [MessageReader] {
+    func readers(_ item: ChatMessage,in room: ChatRoom,positions: ReadPositions,agents: Set<String>,humans: Set<String>,
+                 includeUnconfirmed:Bool = false) -> [MessageReader] {
         // Edits have a new receipt target but retain the audience of the original.
         guard let original = room.events[item.id]?.content,
               let audience = original["com.agentteams.read_audience"]?.object,
@@ -102,8 +103,12 @@ extension RoomFeed {
             let read: Bool
             if let state = agentStates[id] { read = state }
             else {
-                guard member.text("kind") != "agent",!agents.contains(id),
-                      member.text("kind") == "human" || humans.contains(id) else { return nil }
+                let tracksMatrixReads = member.text("kind") != "agent" && !agents.contains(id) &&
+                    (member.text("kind") == "human" || humans.contains(id))
+                if !tracksMatrixReads {
+                    let label = member.text("display_name")
+                    return includeUnconfirmed ? MessageReader(id:id,name:label.isEmpty ? id : label,read:false) : nil
+                }
                 // A user may have a thread receipt on one device and a room-wide receipt on another.
                 read = [thread,nil].contains { scope in
                     guard let position = positions[ReaderKey(user:id,thread:scope)] else { return false }

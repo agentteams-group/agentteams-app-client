@@ -82,6 +82,14 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                         taskId != null -> "task:$taskId"
                         else -> "home"
                     }
+                    val savedRoomRoutes = remember { mutableMapOf<String, String>() }
+                    val revokedRooms = state.knownPrivateRooms.filterNot(state::canAccessRoom)
+                    LaunchedEffect(route, revokedRooms) {
+                        if (room != null) savedRoomRoutes[route] = room.id
+                        savedRoomRoutes.entries.removeAll { (key, id) ->
+                            (id in revokedRooms).also { if (it) holder.removeState(key) }
+                        }
+                    }
                     val images = remember(state.session, state.storageExpired) {
                         val session = requireNotNull(state.session)
                         model.images(if (state.storageExpired) session.copy(dashboard = null) else session)
@@ -162,7 +170,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
             if (pending) IconButton(onClick = { pending = false }) { Icon(Icons.Default.Close, "返回") }
             Text(if (pending) "待我处理" else titles[tab], Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
             if (!pending && tab != 2) {
-                val count = state.reminders.size + state.questions.size + state.approvals.size + state.attention.size + state.matrix.invites.size + state.rooms.sumOf { it.highlights }
+                val count = state.reminders.size + state.questions.size + state.approvals.size + state.attention.size + state.invites.size + state.rooms.sumOf { it.highlights }
                 IconButton(onClick = { pending = true }) {
                     BadgedBox(badge = { if (count > 0) Badge { Text("$count") } }) { Icon(Icons.Outlined.Notifications, "待我处理") }
                 }
@@ -225,6 +233,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                 Column { StorageConnection(state, model::loginStorage) }
             } else Text("Dashboard 已连接 · 账号头像和团队文件", style = MaterialTheme.typography.bodySmall)
             Text("登录凭据由 Android Keystore 加密保护，密码不会保存。", style = MaterialTheme.typography.bodySmall)
+            OutlinedButton(onClick = model::clearMessageCache, enabled = !state.busy) { Text("清除消息缓存") }
             OutlinedButton(onClick = { confirm = true }, enabled = !state.busy) { Text("退出登录") }
             Spacer(Modifier.height(16.dp))
         }
@@ -264,9 +273,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                 ListItem(headlineContent = { Text(approval.tool) }, leadingContent = { Icon(Icons.Default.PanTool, null) }, supportingContent = { Text("进入房间查看并处理") })
             }
         }
-        item { SectionTitle("房间邀请 · ${state.matrix.invites.size}") }
-        if (state.matrix.invites.isEmpty()) item { EmptyRow("没有新的房间邀请") }
-        items(state.matrix.invites.entries.toList(), key = { it.key }) { invite ->
+        item { SectionTitle("房间邀请 · ${state.invites.size}") }
+        if (state.invites.isEmpty()) item { EmptyRow("没有新的房间邀请") }
+        items(state.invites.entries.toList(), key = { it.key }) { invite ->
             OutlinedCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(invite.value)

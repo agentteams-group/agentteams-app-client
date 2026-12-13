@@ -279,7 +279,7 @@ struct VoicePanel: View {
                 Spacer()
                 if state.canInsert { Button("保留部分文字",action:insert).fixedSize() }
             }
-        }.lineLimit(1).font(.system(size:14)).frame(minHeight:28)
+        }.lineLimit(1).font(.system(size:16)).frame(minHeight:28)
     }
 }
 

@@ -12,7 +12,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val factory = viewModelFactory { initializer { AppViewModel(SessionVault(applicationContext)) } }
+        val factory = viewModelFactory { initializer {
+            AppViewModel(SessionVault(applicationContext), messageCache = MessageCache(cacheDir.resolve("room-messages")))
+        } }
         setContent { AppRoot(viewModel(factory = factory)) }
     }
 }

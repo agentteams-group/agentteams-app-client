@@ -97,7 +97,8 @@ extension ChatRoom {
         }
     }
 
-    package func readers(of message: ChatMessage, agents: Set<String> = [], humans: Set<String> = []) -> [MessageReader] {
+    package func readers(of message: ChatMessage, agents: Set<String> = [], humans: Set<String> = [],
+                         includeUnconfirmed: Bool = false) -> [MessageReader] {
         let target = message.latestID.isEmpty ? message.id : message.latestID
         guard let original = events[message.id], original.unsigned?.redacted_because == nil,
               original.room_id == nil || original.room_id == id,
@@ -140,8 +141,11 @@ extension ChatRoom {
             if let state = states[user] {
                 return MessageReader(id:user,name:name,read:state.read,receiptID:state.receiptID,acceptedSupplement:state.acceptedSupplement)
             }
-            guard member["kind"] != .string("agent"), !agents.contains(user),
-                  member["kind"] == .string("human") || humans.contains(user) else { return nil }
+            let tracksMatrixReads = member["kind"] != .string("agent") && !agents.contains(user) &&
+                (member["kind"] == .string("human") || humans.contains(user))
+            if !tracksMatrixReads {
+                return includeUnconfirmed ? MessageReader(id:user,name:name,read:false,receiptID:nil) : nil
+            }
             let marker = position(user)
             let later = marker.flatMap { events[$0]?.origin_server_ts } ?? 0
             let read = marker == target || (target == message.id && later > message.timestamp)

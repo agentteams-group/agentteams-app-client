@@ -9,6 +9,14 @@ private extension View {
             defaultScrollAnchor(.bottom,for:.initialOffset).defaultScrollAnchor(.top,for:.alignment)
         } else { defaultScrollAnchor(.bottom) }
     }
+
+    @ViewBuilder func whenUserScrollEnds(_ action: @escaping () -> Void) -> some View {
+        if #available(macOS 15,*) {
+            onScrollPhaseChange { previous,next in
+                if next == .idle && (previous == .interacting || previous == .decelerating) { action() }
+            }
+        } else { self }
+    }
 }
 
 struct ReadingSpot: Equatable {
@@ -49,8 +57,16 @@ struct Timeline: View {
     private var bottom: Bool { atEdge || lastVisible }
     @State private var newContent = false
     @State private var older = false
+    @State private var olderFailed = false
+    @State private var historyAtTop = false
+    @State private var readingTarget = UUID()
+    @State private var previewAnchor: (ReadingSpot, UUID)?
+    @State private var enteredAt = Date()
+    @State private var noticedTasks = Set<String>()
+    @State private var newTasks: [String] = []
     @State private var retract: ChatMessage?
     @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var draft: Draft { store.drafts[room.id] ?? Draft() }
     var title: String { row.title }
 
@@ -69,61 +85,9 @@ struct Timeline: View {
             return search.isEmpty || bubble.text.localizedCaseInsensitiveContains(search) || feed.matchesTool(item.id,query:search)
         }
         let receipt = feed.receipt
+        let pendingReply = room.awaitingAssistantReply(in:visible.map(\.message),user:store.user,agents:store.agentIDs)
         VStack(spacing:0) {
-            HStack {
-                ReturnButton(store:store)
-                if !row.assistant && compact {
-                    Button { roomsOpen.toggle() } label: { Image(systemName:"sidebar.left") }
-                        .help("选择会话").accessibilityLabel("选择会话")
-                        .popover(isPresented:$roomsOpen) {
-                            RoomList(store:store,rooms:store.conversations.filter { $0.assistant == row.assistant }) {
-                                roomsOpen = false
-                            }.frame(width:285,height:395)
-                        }
-                } else if !row.assistant {
-                    let label = listHidden ? "显示会话列表" : "隐藏会话列表"
-                    Button { listHidden.toggle() } label: { Image(systemName:"sidebar.left") }
-                        .help(label).accessibilityLabel(label)
-                }
-                Avatar(store:store,name:title,pictures:store.pictures(room))
-                VStack(alignment:.leading,spacing:3) {
-                    Text(title).font(.system(size:15,weight:.medium)).lineLimit(1).help(title)
-                    Text(row.subtitle).font(.system(size:12)).foregroundStyle(Color.muted).lineLimit(1)
-                }
-                Spacer()
-                if !room.encrypted {
-                    if let boundary,search.isEmpty,draft.thread == nil {
-                        Button("上次读到这里",systemImage:"arrow.up.to.line") {
-                            self.boundary = nil
-                            destination = boundary
-                        }.labelStyle(.iconOnly).help("上次读到这里")
-                    }
-                    if !bottom && search.isEmpty && draft.thread == nil {
-                        Button(newContent ? "新消息" : "回到最新",systemImage:"arrow.down.to.line") {
-                            destination = "end"
-                        }.buttonStyle(Primary()).controlSize(.small).fixedSize()
-                    }
-                    InboxButton(store:store,rooms:[row],aggregate:false)
-                }
-                if !room.encrypted {
-                    Button {
-                        if searching { searchFocused = true }
-                        else { searchOrigin = bottom ? "end" : tracker.top?.id; searching = true }
-                    } label: { Image(systemName:"magnifyingglass") }
-                        .keyboardShortcut("f").help("搜索当前房间").accessibilityLabel("搜索当前房间")
-                }
-                if row.assistant && !room.encrypted {
-                    Button { infoTab = "任务"; members = true } label: {
-                        Image(systemName:"checklist").overlay(alignment:.topTrailing) {
-                            if store.taskUpdates.pending[room.id] != nil { Circle().fill(Color.danger).frame(width:6,height:6).offset(x:3,y:-2) }
-                        }
-                    }.help("会话任务").accessibilityLabel(store.taskUpdates.pending[room.id] == nil ? "会话任务" : "会话任务有更新")
-                    Button { infoTab = "文件"; members = true } label: { Image(systemName:"folder") }
-                        .help("会话文件").accessibilityLabel("会话文件")
-                }
-                Button { infoTab = "成员"; members.toggle() } label: { Image(systemName:"ellipsis.circle") }
-                    .help("会话详情").accessibilityLabel("会话详情").popover(isPresented:$members) { context }
-            }.buttonStyle(.plain).padding(.horizontal,16).frame(height:54)
+            header
             if searching {
                 HStack {
                     TextField("搜索当前房间",text:$search).textFieldStyle(.roundedBorder)
@@ -172,18 +136,19 @@ struct Timeline: View {
                     if searching && !search.isEmpty {
                         searchResults(proxy)
                     }
-                    ScrollView {
+                    let scroll = ScrollView {
                         LazyVStack(alignment:.leading,spacing:0) {
-                            if room.previousBatch != nil {
-                                Button(older ? "加载中…" : "加载更早消息") {
-                                    Task {
-                                        older = true
-                                        let anchor = visible.first?.id
-                                        await store.older(room.id)
-                                        older = false
-                                        if let anchor { proxy.scrollTo(anchor,anchor:.top) }
-                                    }
-                                }.disabled(older).buttonStyle(.plain).foregroundStyle(.secondary).frame(maxWidth:.infinity)
+                            if room.previousBatch != nil && !searching {
+                                Button(older ? "加载中…" : olderFailed ? "加载历史失败，点按重试" : "加载更早消息") {
+                                    loadOlder(proxy)
+                                }.disabled(older).buttonStyle(.plain).foregroundStyle(.secondary)
+                                    .frame(maxWidth:.infinity,minHeight:26)
+                                    .contentShape(Rectangle())
+                                    .onGeometryChange(for:Bool.self) { marker in
+                                        guard let viewport = marker.bounds(of:.scrollView) else { return false }
+                                        return viewport.minY >= -1 && viewport.minY < marker.size.height
+                                    } action: { historyAtTop = $0 }
+                                    .onDisappear { historyAtTop = false }
                             }
                             if visible.isEmpty && (controls.isEmpty || !search.isEmpty || draft.thread != nil) {
                                 Text(search.isEmpty ? "暂无消息" : "未找到匹配消息").foregroundStyle(.secondary).frame(maxWidth:.infinity)
@@ -192,7 +157,7 @@ struct Timeline: View {
                                 let grouped = !searching && index > 0 && feed.groups(item,after:visible[index-1],user:store.user)
                                 let more = !item.message.runKey.isEmpty && !searching && index+1 < visible.count && feed.groups(visible[index+1],after:item,user:store.user)
                                 bubble(item,grouped:grouped,more:more,feed:feed,proxy:proxy,canWrite:writable,canRedact:canRedact,
-                                       live:controls.first { $0.anchor == item.id }?.run)
+                                       live:controls.first { $0.anchor == item.id }?.run,awaitingReply:pendingReply?.id == item.message.id)
                                     .padding(.top,grouped ? 5 : 10)
                                     .onGeometryChange(for:CGFloat?.self) { row in
                                         guard let viewport = row.bounds(of:.scrollView),
@@ -237,8 +202,21 @@ struct Timeline: View {
                             atEdge = visible
                         }
                     }
+                    let anchored = scroll.whenUserScrollEnds {
+                        if historyAtTop && !olderFailed { loadOlder(proxy) }
+                    }
                     .onChange(of:bottom) { _,visible in if visible { newContent = false } }
-                    .chatAlignment()
+                    .onChange(of:store.preview?.id) { previous,next in
+                        if previous == nil,next != nil,!bottom,!searching,let spot = tracker.top {
+                            previewAnchor = (spot,readingTarget)
+                        } else if next == nil,let (spot,target) = previewAnchor {
+                            previewAnchor = nil
+                            if readingTarget == target,store.selected == room.id,!searching {
+                                proxy.scrollTo(spot.id,anchor:UnitPoint(x:0.5,y:spot.anchor))
+                            }
+                        }
+                    }
+                    let restored = anchored.chatAlignment()
                     .onChange(of:searching) { _,open in
                         guard !open,let saved = searchOrigin else { return }
                         searchOrigin = nil
@@ -261,13 +239,14 @@ struct Timeline: View {
                             store.reading[room.id,default:[:]][draft.thread ?? ""] = bottom ? nil : tracker.top
                         }
                     }
-                    .onChange(of:store.inboxJump,initial:true) { _,jump in
+                    restored.onChange(of:store.inboxJump,initial:true) { _,jump in
                         guard let jump,jump.room == room.id else { return }
                         store.inboxJump = nil
                         destination = jump.event
                     }
                     .onChange(of:destination) { _,target in
                         guard let target else { return }
+                        readingTarget = UUID()
                         destination = nil
                         if target == "end" {
                             boundary = nil
@@ -275,6 +254,8 @@ struct Timeline: View {
                         } else { jump(target,proxy:proxy) }
                     }
                     .onChange(of:draft.thread) { _,thread in
+                        readingTarget = UUID()
+                        olderFailed = false
                         if let thread { proxy.scrollTo(thread,anchor:.top) }
                         else if let saved = returnID { proxy.scrollTo(saved,anchor:.top); returnID = nil }
                         else if let last = visible.last { proxy.scrollTo(last.id,anchor:.bottom) }
@@ -308,6 +289,22 @@ struct Timeline: View {
             }
         }
         .task(id:room.id) { await store.loadState(room.id) }
+        .onChange(of:store.tasks) { _,_ in
+            guard row.assistant,store.taskIndexComplete,store.selected == room.id else { return }
+            let fresh = store.records.filter { task in
+                guard task.main,task.parent.isEmpty,task.sourceRoom == room.id,!store.isArchived(task.room),
+                      let date = TaskEvent.date(task.raw["created_at"]),date >= enteredAt else { return false }
+                return noticedTasks.insert(task.id).inserted
+            }
+            guard !fresh.isEmpty,draft.thread == nil,!searching else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration:0.52)) { newTasks = fresh.map(\.title) }
+        }
+        .task(id:newTasks) {
+            guard !newTasks.isEmpty else { return }
+            do { try await Task.sleep(for:.seconds(6)) } catch { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration:0.15)) { newTasks = [] }
+        }
+        .onDisappear { store.cacheRoom(room.id,trim:true) }
         .onChange(of:composerFocused) { _,focused in
             guard focused,appendOnFocus else { return }
             appendOnFocus = false
@@ -329,6 +326,88 @@ struct Timeline: View {
                     guard item.sender == store.user,store.canPost(room.id),store.canPost(room.id,event:"m.room.redaction") else { return }
                     _ = try await store.api.matrixJSON(s,["rooms",room.id,"redact",item.id,UUID().uuidString],method:"PUT",body:[:])
                 }}
+            }
+        }
+    }
+
+    private var header: some View {
+        HStack {
+            ReturnButton(store:store)
+            if !row.assistant && compact {
+                Button { roomsOpen.toggle() } label: { Image(systemName:"sidebar.left") }
+                    .help("选择会话").accessibilityLabel("选择会话")
+                    .popover(isPresented:$roomsOpen) {
+                        RoomList(store:store,rooms:store.conversations.filter { $0.assistant == row.assistant }) {
+                            roomsOpen = false
+                        }.frame(width:285,height:395)
+                    }
+            } else if !row.assistant {
+                let label = listHidden ? "显示会话列表" : "隐藏会话列表"
+                Button { listHidden.toggle() } label: { Image(systemName:"sidebar.left") }
+                    .help(label).accessibilityLabel(label)
+            }
+            Avatar(store:store,name:title,pictures:store.pictures(room))
+            VStack(alignment:.leading,spacing:3) {
+                Text(title).font(.system(size:15,weight:.medium)).lineLimit(1).help(title)
+                Text(row.subtitle).font(.system(size:12)).foregroundStyle(Color.muted).lineLimit(1)
+            }
+            Spacer()
+            if !room.encrypted {
+                if let boundary,search.isEmpty,draft.thread == nil {
+                    Button("上次读到这里",systemImage:"arrow.up.to.line") {
+                        self.boundary = nil
+                        destination = boundary
+                    }.labelStyle(.iconOnly).help("上次读到这里")
+                }
+                if !bottom && search.isEmpty && draft.thread == nil {
+                    Button(newContent ? "新消息" : "回到最新",systemImage:"arrow.down.to.line") {
+                        destination = "end"
+                    }.buttonStyle(Primary()).controlSize(.small).fixedSize()
+                }
+                InboxButton(store:store,rooms:[row],aggregate:false)
+            }
+            if !room.encrypted {
+                Button {
+                    if searching { searchFocused = true }
+                    else { searchOrigin = bottom ? "end" : tracker.top?.id; searching = true }
+                } label: { Image(systemName:"magnifyingglass") }
+                    .keyboardShortcut("f").help("搜索当前房间").accessibilityLabel("搜索当前房间")
+            }
+            if row.assistant && !room.encrypted {
+                if let title = newTasks.first {
+                    Button { newTasks = []; infoTab = "任务"; members = true } label: {
+                        Label(newTasks.count > 1 ? "\(newTasks.count) 个任务已创建" : "任务已创建",systemImage:"checklist")
+                            .font(.caption).padding(6).background(Color.lime.opacity(0.24),in:RoundedRectangle(cornerRadius:6))
+                    }.help(title).transition(.move(edge:.trailing).combined(with:.opacity))
+                }
+                Button { newTasks = []; infoTab = "任务"; members = true } label: {
+                    Image(systemName:"checklist").overlay(alignment:.topTrailing) {
+                        if store.taskUpdates.pending[room.id] != nil { Circle().fill(Color.danger).frame(width:6,height:6).offset(x:3,y:-2) }
+                    }
+                }.help("会话任务").accessibilityLabel(store.taskUpdates.pending[room.id] == nil ? "会话任务" : "会话任务有更新")
+                Button { infoTab = "文件"; members = true } label: { Image(systemName:"folder") }
+                    .help("会话文件").accessibilityLabel("会话文件")
+            }
+            Button { infoTab = "成员"; members.toggle() } label: { Image(systemName:"ellipsis.circle") }
+                .help("会话详情").accessibilityLabel("会话详情").popover(isPresented:$members) { context }
+        }.buttonStyle(.plain).padding(.horizontal,16).frame(height:54)
+    }
+
+    private func loadOlder(_ proxy: ScrollViewProxy) {
+        guard !older,!searching,store.hydrated.contains(room.id),!store.missingHistory(room.id),
+              store.matrix.rooms[room.id]?.previousBatch != nil else { return }
+        older = true
+        olderFailed = false
+        let saved = tracker.top
+        let target = readingTarget
+        let thread = draft.thread
+        Task {
+            let loaded = await store.older(room.id,thread:thread,skipInvisiblePages:true)
+            older = false
+            guard store.selected == room.id,readingTarget == target,!searching else { return }
+            olderFailed = !loaded
+            if let saved {
+                proxy.scrollTo(saved.id,anchor:UnitPoint(x:0.5,y:saved.anchor))
             }
         }
     }
@@ -404,25 +483,30 @@ struct Timeline: View {
                            }),search:search,live:live,stop:stop)
     }
 
-    func bubble(_ entry: ChatBubble, grouped:Bool, more:Bool, feed: RoomFeed, proxy: ScrollViewProxy,canWrite:Bool,canRedact:Bool,live:Execution?) -> some View {
+    func bubble(_ entry: ChatBubble, grouped:Bool, more:Bool, feed: RoomFeed, proxy: ScrollViewProxy,canWrite:Bool,canRedact:Bool,
+                live:Execution?,awaitingReply:Bool = false) -> some View {
         let item = entry.message
         let file = store.chatFile(item,in:room.id)
         let all = feed.messages
         let mine = item.sender == store.user
+        let peer = row.assistant ? store.assistantPeer(in:room) : nil
+        let recipient = item.redundantAssistantRecipient(user:store.user,peer:peer)
+        let visibleText = item.hidingAssistantAddress(in:entry.text,recipient:recipient)
+        let groupReadStatus = store.matrix.usesGroupReadStatus(room:room.id,assistant:row.assistant)
         let direct = !mine && row.assistant && store.agentIDs.contains(item.sender) &&
             room.members.keys.allSatisfy { $0 == store.user || $0 == item.sender }
         let name = mine ? "你" : room.members[item.sender] ?? item.sender
         let hasStatus = entry.streaming || item.notice(for:store.user) != nil || feed.stopped.contains(item.id) ||
             feed.stopped.contains(entry.id) || feed.phases[item.id] == .unavailable
         let time = Date(timeIntervalSince1970:item.timestamp/1000)
-        return HStack(alignment:.top,spacing:9) {
+        let content = HStack(alignment:.top,spacing:9) {
             if mine { Spacer(minLength:32) }
             else if !direct && grouped { Color.clear.frame(width:30,height:1) }
             else if !direct { Avatar(store:store,name:name,pictures:[store.portrait(item.sender,in:room)],size:30) }
             VStack(alignment:mine ? .trailing : .leading,spacing:4) {
                 if !mine && !grouped && (!direct || hasStatus) {
                     HStack(spacing:9) {
-                        if !mine && !direct { Text(name).fontWeight(.medium) }
+                        if !mine && !direct { Text(name).font(.system(size:15,weight:.medium)) }
                         Text(time,format:.dateTime.hour().minute()).font(.system(size:12)).foregroundStyle(Color.muted)
                             .help(time.formatted())
                         if feed.stopped.contains(item.id) || feed.stopped.contains(entry.id) { Text("已停止").foregroundStyle(.secondary) }
@@ -437,7 +521,11 @@ struct Timeline: View {
                     }.font(.system(size:13))
                 }
                 if let ref = item.visibleReply(agent:store.agentIDs.contains(item.sender)) {
-                    Button("↪ " + (all.first { $0.id == ref }?.body ?? "原消息暂不可用")) {
+                    let original = all.first { $0.id == ref }
+                    let quote = original.map { source in
+                        source.hidingAssistantAddress(in:source.body,recipient:source.redundantAssistantRecipient(user:store.user,peer:peer))
+                    }
+                    Button("↪ " + (quote ?? "原消息暂不可用")) {
                         jump(ref,proxy:proxy)
                     }.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
@@ -458,8 +546,8 @@ struct Timeline: View {
                 }
                 if !entry.text.isEmpty && file?.name != entry.text && file?.path != entry.text && !(item.processOnly && feed.process[item.id] != nil)
                     && item.content["com.agentteams.execution"] == nil {
-                    Text((try? AttributedString(markdown:entry.text,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(entry.text)).textSelection(.enabled).lineSpacing(4)
-                        .font(.system(size:14)).fixedSize(horizontal:false,vertical:true).padding(.horizontal,direct ? 0 : 10).padding(.vertical,direct ? 2 : 6)
+                    ChatMemberText(store:store,room:room,message:item,text:visibleText,hiddenRecipient:recipient).lineSpacing(4)
+                        .font(.system(size:16)).fixedSize(horizontal:false,vertical:true).padding(.horizontal,direct ? 0 : 10).padding(.vertical,direct ? 2 : 6)
                         .help(time.formatted())
                         .background(direct ? Color.clear : mine ? Color.chosen : Color.canvas,in:RoundedRectangle(cornerRadius:11))
                         .environment(\.openURL,OpenURLAction { url in
@@ -477,9 +565,9 @@ struct Timeline: View {
                 if mine || (direct && !more && !hasStatus && !item.processOnly && live == nil && !entry.text.isEmpty) {
                     HStack(spacing:6) {
                         Text(Date(timeIntervalSince1970:max(item.timestamp,item.updatedAt)/1000),format:.dateTime.hour().minute())
-                        if mine { ReadStatus(store:store,room:room,feed:feed,item:item) }
+                        if mine { ReadStatus(store:store,room:room,feed:feed,item:item,group:groupReadStatus) }
                         else if let seconds = feed.elapsed[item.id] { Text("· 用时 \(seconds) 秒") }
-                    }.font(.system(size:11)).foregroundStyle(Color.muted)
+                    }.font(.system(size:12)).foregroundStyle(Color.muted)
                 }
             }
             if mine { Avatar(store:store,name:"我",pictures:[store.portrait(item.sender,in:room)],size:30) }
@@ -512,6 +600,17 @@ struct Timeline: View {
                     Button("编辑") { store.drafts[room.id] = draft.editing(item); focusDraft() }
                 }
                 if canRedact { Button("撤回",role:.destructive) { retract = item } }
+            }
+        }
+        return VStack(alignment:.leading,spacing:5) {
+            content
+            if awaitingReply {
+                TimelineView(.explicit([.distantPast,item.assistantWaitDeadline])) { clock in
+                    if clock.date < item.assistantWaitDeadline {
+                        ProgressView().controlSize(.small).accessibilityLabel("助手已读，等待回复")
+                            .padding(.leading,row.assistant ? 0 : 38)
+                    }
+                }
             }
         }
     }
@@ -606,11 +705,11 @@ struct Composer: View {
             } label: { Label("提及成员",systemImage:"at").labelStyle(.iconOnly) }.menuStyle(.borderlessButton).fixedSize().help("提及成员")
                 .disabled(busy || draft.edit != nil)
             if !draft.target.isEmpty { Text(room.members[draft.target] ?? draft.target).lineLimit(1).font(.caption) }
-            TextField(run?.steer == true ? "补充当前任务…" : "写消息…",text:Binding(get:{draft.text},set:{ value in
+            TextField(run?.steer == true ? "补充当前任务…" : "输入消息…",text:Binding(get:{draft.text},set:{ value in
                 store.drafts[room.id,default:Draft()].text = value
                 store.drafts[room.id]?.transaction = UUID().uuidString
             }),axis:.vertical)
-                .font(.system(size:14)).lineLimit(1...6).textFieldStyle(.plain).focused($focused)
+                .font(.system(size:16)).lineLimit(1...6).textFieldStyle(.plain).focused($focused)
                 .onPasteCommand(of:[.image]) { providers in
                     guard let item = providers.first else { return }
                     Task { await readAttachment { _ in try await Attachment.pasted(item) } }

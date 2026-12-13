@@ -18,6 +18,45 @@ class ReadStatusTest {
             putJsonObject("m.relates_to") { put("rel_type", "com.agentteams.session_receipt"); put("event_id", target) }
         }, status + target + sender, sender)
 
+    @Test fun conversationPresentationUsesRoomKindAndExactAddress() {
+        val smaller = room.copy(members = mapOf(root.sender to "我", bot to "助手"))
+        val matrix = MatrixState(rooms = mapOf(room.id to smaller))
+        assertTrue(matrix.usesGroupReadStatus(room.id, assistant = false))
+        assertFalse(matrix.usesGroupReadStatus(room.id, assistant = true))
+        val direct = matrix.copy(directRooms = mapOf(bot to listOf(room.id)))
+        assertFalse(direct.usesGroupReadStatus(room.id, assistant = false))
+        assertTrue(direct.copy(rooms = mapOf(room.id to room)).usesGroupReadStatus(room.id, assistant = false))
+        val text = "@bot 请继续，@helper"
+        val message = ChatMessage("question", root.sender, 1, text, buildJsonObject {
+            putJsonObject("m.mentions") { putJsonArray("user_ids") { add(bot); add("@helper:b") } }
+        })
+        assertEquals("请继续，@helper", message.hidingAssistantAddress(text, message.redundantAssistantRecipient(root.sender, bot)))
+        assertEquals(text, message.hidingAssistantAddress(text, null))
+        assertEquals(text, message.hidingAssistantAddress(text, "@bot:other"))
+        assertEquals("请问 @bot", message.hidingAssistantAddress("请问 @bot", bot))
+        assertEquals(text, message.body)
+    }
+
+    @Test fun groupReceiptsKeepOriginalMembersAndWaitForFirstAgentActivity() {
+        val outgoing = root.copy(content = JsonObject(content + ("msgtype" to JsonPrimitive("m.text"))))
+        val joined = room.copy(members = room.members + ("@new:b" to "新成员"))
+            .ingest(listOf(outgoing, ack("read", sender = user), ack("read", sender = "@new:b")))
+        val readers = joined.readMembers(joined.messages.first(), agents, includeUnconfirmed = true)
+        assertEquals(mapOf(user to true, bot to false, "@old:a" to false), readers.associate { it.id to it.read })
+        assertNull(joined.awaitingAssistantReply(joined.messages, outgoing.sender, agents))
+        val acknowledged = joined.ingest(listOf(ack("read")))
+        assertEquals(outgoing.event_id, acknowledged.awaitingAssistantReply(acknowledged.messages, outgoing.sender, agents)?.id)
+        val reply = MatrixEvent("m.room.message",buildJsonObject {
+            put("msgtype","m.notice")
+            putJsonObject("org.agentteams.run") {
+                put("version","1")
+                putJsonArray("blocks") { addJsonObject { put("type","text"); put("text","首段") } }
+            }
+        },"preview",bot,20)
+        val started = acknowledged.ingest(listOf(reply))
+        assertNull(started.awaitingAssistantReply(started.messages, outgoing.sender, agents))
+    }
+
     @Test fun lazySyncMembershipIsNotACompleteSnapshot() {
         val fields = buildJsonObject { put("body", "hello") }
         assertSame(fields, room.copy(fullMembership = false).withAudience(fields, agents, emptySet()))

@@ -14,6 +14,14 @@ func checkTools() throws {
     let refusal:JSONValue = .object(["truncated":.bool(false),"preview":.string(#"{"content":[{"type":"text","text":"{\"ok\":false,\"message\":\"需要补充材料\"}"}]}"#)])
     let failed = step("mcp__teamharness__task",.object(["action":.string("accept")]),"succeeded",refusal)
     precondition(failed.failed && failed.summary == "需要补充材料" && !failed.running)
+    let send:JSONValue = .object(["action":.string("send")])
+    precondition(step("teamharness.message",send,"succeeded",.object(["ok":.bool(false),"message":.string("投递失败")])).failed)
+    precondition(step("teamharness.message",send,"succeeded",.object(["ok":.bool(true),"dryRun":.bool(true),"messageId":.string("$preview")])).summary.isEmpty)
+    precondition(step("teamharness.message",send,"succeeded",.object(["ok":.bool(true),"messageId":.string("$sent")])).summary == "已发送到会话")
+    let uploaded = step("mcp__teamharness__artifact",.object(["action":.string("publish_file"),"path":.string("/workspace/private/deck.pptx")]),
+                        "succeeded",.object(["ok":.bool(true),"artifact":.object([
+                            "status":.string("published"),"eventId":.string("$upload"),"filename":.string("/workspace/private/deck.pptx")])]))
+    precondition(uploaded.target.isEmpty && uploaded.summary == "deck.pptx")
     let command = step("execute_command",.object(["command":.string("make test")]),"success",.object(["exit_code":.number(0),"output":.string("完毕")]))
     precondition(command.title == "执行命令" && command.target == "make test" && command.summary == "退出码 0")
     let plain = step("custom",.null,"",.string("已返回内容\n第二行"))

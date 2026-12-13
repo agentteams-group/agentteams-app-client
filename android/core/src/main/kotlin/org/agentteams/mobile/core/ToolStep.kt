@@ -24,10 +24,13 @@ class ToolStep(val data: JsonObject) {
     val name = data.text("tool_name").orEmpty()
     private val tool = name.lowercase().replace('-', '_').replace(' ', '_')
     private val task = tool == "teamharness.task" || tool == "mcp__teamharness__task"
-    val shortName = name.takeUnless { task || it.isBlank() }
+    private val artifact = tool == "teamharness.artifact" || tool == "mcp__teamharness__artifact"
+    private val message = tool == "teamharness.message" || tool == "mcp__teamharness__message"
+    private val harness = task || artifact || message
+    val shortName = name.takeUnless { harness || it.isBlank() }
     val arguments = data["arguments"] ?: data["args"]
     private val args = arguments.record()
-    private val taskAction = if (task) args?.text("action") else null
+    private val taskAction = args?.text("action")
     private val github = if (tool.startsWith("github_")) tool.substringAfter('.', "") else ""
     val action = when (tool) {
         "read", "read_file" -> "读取文件"
@@ -40,6 +43,8 @@ class ToolStep(val data: JsonObject) {
         "task", "delegate" -> "派发任务"
         else -> when {
             task -> taskActions[taskAction] ?: "任务操作"
+            artifact && taskAction == "publish_file" -> "发布产物"
+            message && taskAction == "send" -> "发送消息"
             github == "get_file_contents" -> if (args?.text("path") in setOf(".", "/")) "列出目录" else "读取文件"
             github == "push_files" -> "批量写入文件"
             github == "create_or_update_file" -> "写入文件"
@@ -49,15 +54,18 @@ class ToolStep(val data: JsonObject) {
             else -> "工具调用"
         }
     }
-    val target = listOf("title", "filePath", "file_path", "path", "file", "query", "command", "value")
-        .firstNotNullOfOrNull { args?.text(it)?.trim()?.takeIf(String::isNotBlank) }?.substringBefore('\n')
-        ?: if (task) args?.text("taskId") else null
+    val target = when {
+        task && taskAction !in setOf("files_list", "files_read", "files_get", "files_put") -> args?.text("title") ?: args?.text("taskId")
+        harness -> null
+        else -> listOf("title", "filePath", "file_path", "path", "file", "query", "command", "value")
+            .firstNotNullOfOrNull { args?.text(it)?.trim()?.takeIf(String::isNotBlank) }?.substringBefore('\n')
+    }
 
     private val result = data["result"].record()
     private val envelope = if (result?.get("truncated") == JsonPrimitive(false)) result["preview"].record() ?: result else result
     private val text = (envelope?.get("content") as? JsonArray)?.filterIsInstance<JsonObject>()
         ?.firstOrNull { it.text("type") == "text" }?.text("text")
-    private val receipt = if (task) envelope?.get("structuredContent").record() ?: text?.let { JsonPrimitive(it).record() } ?: envelope else null
+    private val receipt = if (harness) envelope?.get("structuredContent").record() ?: text?.let { JsonPrimitive(it).record() } ?: envelope else null
     private val status = data.text("status")
     val failed = status in failures || result?.get("isError") == JsonPrimitive(true) ||
         envelope?.get("isError") == JsonPrimitive(true) || receipt?.get("ok") == JsonPrimitive(false)
@@ -86,10 +94,27 @@ class ToolStep(val data: JsonObject) {
             return "找到 $count 项" + if (response["incomplete_results"] == JsonPrimitive(true)) "，结果不完整" else ""
         }
         if (receipt == null || status !in successes) return null
+        fun filename(path: String?) = path?.takeUnless { '\n' in it || '\r' in it }
+            ?.substringAfterLast('/')?.substringAfterLast('\\')?.takeIf(String::isNotBlank)?.take(512)
+        if (artifact && taskAction == "publish_file") {
+            val file = receipt.obj("artifact")
+            return filename(file?.text("filename")).takeIf {
+                receipt["ok"] == JsonPrimitive(true) && file?.text("status") == "published" &&
+                    file.text("eventId")?.startsWith('$') == true
+            }
+        }
+        if (message && taskAction == "send") return "已发送到会话".takeIf {
+            receipt["ok"] == JsonPrimitive(true) && receipt["dryRun"] != JsonPrimitive(true) &&
+                receipt.text("messageId")?.startsWith('$') == true
+        }
         val item = receipt.obj("task")
         val review = receipt.obj("review") ?: item?.obj("review")
         return when (taskAction) {
-            "files_list" -> (receipt["files"] as? JsonArray)?.let { "收到 ${it.size} 份产物" }
+            "files_list" -> (receipt["files"] as? JsonArray)?.takeIf { receipt.text("taskId") == args?.text("taskId") && !args?.text("taskId").isNullOrBlank() }
+                ?.let { "${it.size} 个文件" }
+            "files_get", "files_read" -> filename(receipt.text("name")).takeIf {
+                receipt.text("taskId") == args?.text("taskId") && !args?.text("taskId").isNullOrBlank()
+            }
             "submit" -> when {
                 item?.text("status") == "submitted" -> "已提交，待验收"
                 item?.text("status") == "completed" && item.obj("handoff") != null -> "已提交并交接"
@@ -109,6 +134,7 @@ class ToolStep(val data: JsonObject) {
 
     val summary: String? by lazy {
         resultLabel()?.let { return@lazy it }
+        if (harness && !failed) return@lazy null
         val value = receipt ?: envelope
         sequenceOf(value?.text("message"), value?.obj("error")?.text("message"), value?.text("error"),
             value?.text("reason"), value?.obj("error")?.text("code"), data.text("error"), value?.text("output"),

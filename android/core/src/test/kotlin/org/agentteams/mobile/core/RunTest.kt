@@ -160,9 +160,28 @@ class RunTest {
         assertEquals("验收通过", step("accept", """{"review":{"accepted":true}}""").summary)
         assertEquals("待返工", step("reject", """{"review":{"accepted":false},"mainProjection":"applied","replacementTaskId":"new"}""").summary)
         assertEquals("主任务已完结", step("complete", """{"task":{"status":"completed"}}""").summary)
-        assertEquals("收到 2 份产物", step("files_list", """{"files":[{},{}]}""").summary)
+        assertEquals("2 个文件", step("files_list", """{"taskId":"task-1","files":[{},{}]}""").summary)
+        assertNull(step("files_list", """{"taskId":"other","files":[{},{}]}""").summary)
         assertEquals("bad", step("accept", """{"ok":false,"message":"bad","review":{"accepted":true}}""").summary)
         assertNull(step("accept", """{}""").summary)
+    }
+
+    @Test fun harnessDeliveryRequiresAReceiptAndDoesNotExposeWorkspacePaths() {
+        fun step(tool: String, action: String, receipt: String) = ToolStep(buildJsonObject {
+            put("tool_name", "mcp__teamharness__${tool}")
+            put("status", "succeeded")
+            putJsonObject("arguments") { put("action", action); put("path", "/workspace/private/deck.pptx") }
+            putJsonObject("result") { put("structuredContent", json.parseToJsonElement(receipt)) }
+        })
+        val failed = step("message", "send", """{"ok":false,"message":"投递失败"}""")
+        assertTrue(failed.failed)
+        assertEquals("投递失败", failed.summary)
+        assertNull(step("message", "send", """{"ok":true,"dryRun":true,"messageId":"${'$'}fake"}""").summary)
+        assertNull(step("message", "send", """{"ok":true}""").summary)
+        assertEquals("已发送到会话", step("message", "send", """{"ok":true,"messageId":"${'$'}event"}""").summary)
+        val file = step("artifact", "publish_file", """{"ok":true,"artifact":{"status":"published","eventId":"${'$'}file","filename":"/workspace/private/deck.pptx"}}""")
+        assertNull(file.target)
+        assertEquals("deck.pptx", file.summary)
     }
 
     @Test fun reviewDraftKeepsSelectedIssueOrderAndOriginalEvent() {

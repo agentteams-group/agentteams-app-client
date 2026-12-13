@@ -317,16 +317,37 @@ struct FilePreview: View {
     @State private var attempt = 0
     @State private var office: OfficePreview?
     @State private var loading = true
+    private var slides: Bool { ["pptx","ppt"].contains(file.type) }
     var body: some View {
         VStack(alignment:.leading,spacing:14) {
             HStack {
                 VStack(alignment:.leading) {
                     Text(file.displayName).fontWeight(.medium).lineLimit(1)
-                    Text(file.detail + " · " + file.origin).font(.caption).foregroundStyle(.secondary)
-                        .lineLimit(1).truncationMode(.middle).help(file.origin)
+                    if slides {
+                        Text(file.detail).font(.caption).foregroundStyle(.secondary)
+                        Text(file.origin).font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle).help(file.origin)
+                    } else {
+                        Text(file.detail + " · " + file.origin).font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle).help(file.origin)
+                    }
                 }
                 Spacer()
-                Button(file.sensitive ? "确认下载" : "下载原文件") { Task { await download() } }.disabled(loading || saving)
+                if slides && !file.sensitive {
+                    Menu {
+                        Button("下载原文件") { Task { await download() } }
+                        if let office { ShareLink(item:office.original,preview:SharePreview(file.displayName)) }
+                        if let data {
+                            Menu("保存副本") {
+                                Button("个人文件") { saveSlide(data,to:"") }
+                                ForEach(destinations,id:\.self) { team in Button(team) { saveSlide(data,to:team) } }
+                            }
+                        }
+                    } label: { Label("文件操作",systemImage:"ellipsis").labelStyle(.iconOnly) }
+                        .fixedSize().disabled(loading || saving)
+                } else {
+                    Button(file.sensitive ? "确认下载" : "下载原文件") { Task { await download() } }.disabled(loading || saving)
+                }
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)
             }
             Divider()
@@ -350,7 +371,7 @@ struct FilePreview: View {
                     if let copy { Button("在我的文件中查看") { store.showCopy(copy) } }
                 }
             }
-            if let data {
+            if let data,!slides {
                 HStack {
                     Picker("保存到",selection:$destination) {
                         Text("个人文件").tag("")
@@ -367,6 +388,11 @@ struct FilePreview: View {
             if file.sensitive { loading = false }
             else { await load() }
         }
+    }
+
+    private func saveSlide(_ data:Data,to place:String) {
+        destination = place
+        Task { await save(data) }
     }
     @ViewBuilder func content(_ data: Data) -> some View {
         if file.type == "pdf" {
@@ -407,7 +433,7 @@ struct FilePreview: View {
             try Task.checkCancellation()
             guard login.account.id == store.session?.id else { return }
             if ["pptx","ppt","docx","xlsx"].contains(file.type) {
-                let preview = try await OfficePreview(bytes,type:file.type)
+                let preview = try await OfficePreview(bytes,type:file.type,name:file.displayName)
                 try Task.checkCancellation()
                 guard login.account.id == store.session?.id else { return }
                 office = preview

@@ -80,19 +80,23 @@ struct ToolActivity:Identifiable {
         let result = block["result"] ?? block["output"]
         let outer = result?.record ?? [:]
         let taskTool = ["teamharness.task","mcp__teamharness__task"].contains(tool)
+        let artifactTool = ["teamharness.artifact","mcp__teamharness__artifact"].contains(tool)
+        let messageTool = ["teamharness.message","mcp__teamharness__message"].contains(tool)
+        let harness = taskTool || artifactTool || messageTool
         let action = args.text("action")
         let label = Self.action(tool:tool,type:type,task:taskTool,action:action)
         title = label.0.isEmpty ? (name.isEmpty ? "工具调用" : name) : label.0
         symbol = label.1
         let targets = taskTool ? ["taskId","artifactId","title"] :
             ["path","file_path","directory","query","command","cmd","url","taskId","name","target"]
-        target = Self.firstLine(targets.map { args.text($0) })
+        let privatePath = artifactTool || messageTool || (taskTool && ["files_list","files_read","files_get","files_put"].contains(action))
+        target = privatePath ? "" : Self.firstLine(targets.map { args.text($0) })
         let envelope = outer["truncated"] == .bool(false) ? outer["preview"]?.record ?? outer : outer
         let receipt = envelope["structuredContent"]?.record ??
             envelope.rows("content").first { $0.text("type") == "text" }?["text"]?.record ?? envelope
         let state = block.text("status")
         let failure = outer["isError"] == .bool(true) || envelope["isError"] == .bool(true) ||
-            (taskTool && receipt["ok"] == .bool(false)) || ["error","failed"].contains(state)
+            (harness && receipt["ok"] == .bool(false)) || ["error","failed"].contains(state)
         if type == "thinking" || type == "error" { status = "" }
         else if failure { status = "失败" }
         else if ["succeeded","success","completed"].contains(state) { status = "已完成" }
@@ -107,20 +111,37 @@ struct ToolActivity:Identifiable {
             summary = Self.firstLine([receipt.text("message"),receipt["error"]?.object?.text("message") ?? "",
                                       receipt.text("error"),receipt.text("reason"),block.text("error"),block.text("message"),
                                       result?.string ?? "",receipt.text("output"),block.text("note")])
-        } else if taskTool && status == "已完成" {
+        } else if harness && status == "已完成" {
             let task = receipt["task"]?.object
             let review = receipt["review"]?.object ?? task?["review"]?.object
+            let matchesTask = taskTool && !args.text("taskId").isEmpty && args.text("taskId") == receipt.text("taskId")
             switch action {
+            case "publish_file" where artifactTool && receipt["ok"] == .bool(true):
+                let file = receipt["artifact"]?.object
+                summary = file?.text("status") == "published" && file?.text("eventId").hasPrefix("$") == true
+                    ? Self.filename(file?.text("filename") ?? "") : ""
+            case "send" where messageTool && receipt["ok"] == .bool(true) && receipt["dryRun"] != .bool(true):
+                summary = receipt.text("messageId").hasPrefix("$") ? "已发送到会话" : ""
+            case "files_list" where matchesTask:
+                if case .array(let files) = receipt["files"] { summary = "\(files.count) 个文件" }
+                else { summary = "" }
+            case "files_read", "files_get":
+                summary = matchesTask ? Self.filename(receipt.text("name")) : ""
             case "submit" where task?.text("status") == "submitted": summary = "已提交，待验收"
             case "accept" where review?["accepted"] == .bool(true): summary = "验收通过"
             case "reject" where review?["accepted"] == .bool(false):
                 summary = receipt.text("mainProjection") == "applied" && !receipt.text("replacementTaskId").isEmpty ? "待返工" : "已退回提交"
             case "complete" where task?.text("status") == "completed": summary = "主任务已完结"
             case "cancel" where task?.text("status") == "cancelled": summary = "任务已取消"
-            default: summary = Self.firstLine([receipt.text("message")])
+            default: summary = ""
             }
         } else if case .number(let code) = outer["exit_code"],let exit = Int(exactly:code) { summary = "退出码 \(exit)" }
         else { summary = Self.firstLine([receipt.text("summary"),receipt.text("message"),result?.string ?? "",block.text("note")]) }
+    }
+
+    private static func filename(_ path:String) -> String {
+        guard !path.contains(where:\.isNewline) else { return "" }
+        return String(path.split(whereSeparator:{ $0 == "/" || $0 == "\\" }).last?.prefix(512) ?? "")
     }
 
     private static func firstLine(_ values:[String]) -> String {
@@ -134,6 +155,9 @@ struct ToolActivity:Identifiable {
     private static func action(tool:String,type:String,task:Bool,action:String) -> (String,String) {
         if type == "thinking" { return ("思考摘要","text.alignleft") }
         if type == "error" { return ("执行异常","exclamationmark.triangle") }
+        if ["teamharness.artifact","mcp__teamharness__artifact"].contains(tool),action == "publish_file" {
+            return ("发布产物","square.and.arrow.up")
+        }
         if task {
             let actions = ["get":"获取任务上下文","create":"创建任务","plan":"制定执行计划","amend":"更新执行要求",
                            "begin":"开始执行任务","submit":"提交任务结果","accept":"验收任务结果","reject":"退回任务结果",

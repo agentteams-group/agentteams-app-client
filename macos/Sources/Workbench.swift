@@ -232,30 +232,17 @@ struct TaskPanel: View {
                 Spacer()
                 Text(item.stage).font(.system(size:13)).foregroundStyle(stageColor(item.stage))
             }
-            HStack {
-                Picker("详情",selection:$store.work.tab) {
-                    ForEach(["概要","拓扑","事件"],id:\.self) { Text($0) }
-                }.labelsHidden().pickerStyle(.segmented).fixedSize()
-                Spacer(minLength:4)
-                if !item.room.isEmpty && !archived && store.canPost(item.room) {
-                    Button { Task { await store.openHistory(item.room) } } label: {
-                        Image(systemName:"bubble.left.and.bubble.right").frame(width:22,height:24)
-                    }.help("进入协作房间").accessibilityLabel("进入协作房间")
+            ViewThatFits(in:.horizontal) {
+                HStack {
+                    detailTabs
+                    Spacer(minLength:4)
+                    detailActions
                 }
-                let source = item.sourceRoom.isEmpty ? WorkItemRecord.roomID(meta.text("source_room_id")) : item.sourceRoom
-                if !source.isEmpty {
-                    let event = detail.text("originEventId")
-                    let label = event.hasPrefix("$") ? "定位来源消息" : "进入来源会话"
-                    Button {
-                        store.openRoom(source)
-                        if store.selected == source,event.hasPrefix("$") {
-                            store.inboxJump = InboxJump(room:source,event:event)
-                        }
-                    } label: { Image(systemName:"scope").frame(width:22,height:24) }
-                        .help(label).accessibilityLabel(Text(label))
+                VStack(alignment:.trailing,spacing:4) {
+                    detailTabs.frame(maxWidth:.infinity,alignment:.leading)
+                    detailActions
                 }
-                TaskActions(store:store,room:item.room,title:item.title,permissions:permissions,targets:targets,reload:load)
-            }.buttonStyle(.plain)
+            }
             ScrollView {
                 VStack(alignment:.leading,spacing:10) {
                     ForEach(errors,id:\.self) { Text($0).foregroundStyle(Color.danger).font(.caption) }
@@ -275,6 +262,39 @@ struct TaskPanel: View {
             }
         }.padding(20).frame(maxWidth:.infinity,maxHeight:.infinity)
         .task(id:[item.status,item.room,String(store.isArchived(item.room))]) { await load() }
+    }
+
+    private var detailTabs: some View {
+        Picker("详情",selection:$store.work.tab) {
+            ForEach(["概要","拓扑","事件"],id:\.self) { Text($0) }
+        }.labelsHidden().pickerStyle(.segmented).fixedSize()
+    }
+
+    private var detailActions: some View {
+        let taskRoom = item.room.isEmpty ? WorkItemRecord.roomID(detail.text("roomId")) : item.room
+        let origin = meta["task_origin"]?.object
+        let source = [item.sourceRoom,meta.text("source_room_id"),origin?.text("room_id") ?? ""]
+            .first { !$0.isEmpty }.map(WorkItemRecord.roomID) ?? ""
+        let event = detail["originEventId"]?.string ?? (WorkItemRecord.roomID(origin?.text("room_id") ?? "") == source
+            ? origin?.text("event_id") ?? "" : "")
+        return HStack {
+            if !archived,store.conversations.contains(where:{ $0.id == taskRoom }) {
+                Button { store.openRoom(taskRoom) } label: {
+                    Image(systemName:"text.bubble").frame(width:22,height:24)
+                }.help("进入任务房间").accessibilityLabel("进入任务房间")
+            }
+            if store.conversations.contains(where:{ $0.id == source }) {
+                let label = event.hasPrefix("$") ? "进入来源会话并定位来源消息" : "进入来源会话"
+                Button {
+                    store.openRoom(source)
+                    if store.selected == source,event.hasPrefix("$") {
+                        store.inboxJump = InboxJump(room:source,event:event)
+                    }
+                } label: { Image(systemName:"arrowshape.turn.up.left").frame(width:22,height:24) }
+                    .help(label).accessibilityLabel(Text(label))
+            }
+            TaskActions(store:store,room:item.room,title:item.title,permissions:permissions,targets:targets,reload:load)
+        }.buttonStyle(.plain).fixedSize()
     }
 
     func load() async {
