@@ -188,22 +188,29 @@ extension AppStore {
 
 struct AttachButton: View {
     let store: AppStore
-    @State private var selecting = false
+    enum Picker { case workspace, file, photo }
+    @Binding var picker: Picker?
     let target: String
     let draftKey: String
     @Binding var references: [TeamFile]
-    @State private var importing = false
     @State private var failure: String?
     #if os(iOS)
-    @State private var pickingPhoto = false
     @State private var photo: PhotosPickerItem?
     #endif
+
+    func presented(_ kind: Picker) -> Binding<Bool> {
+        Binding(get:{ picker == kind },set:{ open in
+            if open { picker = kind }
+            else if picker == kind { picker = nil }
+        })
+    }
+
     var body: some View {
         Menu {
-            Button("我的文件") { selecting = true }
-            Button("选择文件") { importing = true }
+            Button("我的文件") { picker = .workspace }
+            Button("选择文件") { picker = .file }
             #if os(iOS)
-            Button("选择照片") { pickingPhoto = true }
+            Button("选择照片") { picker = .photo }
             Button("粘贴图片") {
                 let items = UIPasteboard.general.itemProviders.filter { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
                 Task { await store.receiveAttachment(items,for:draftKey,imagesOnly:true) }
@@ -211,11 +218,11 @@ struct AttachButton: View {
             #endif
         } label: { Image(systemName: "plus").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width: 44, height: 44) }
         .accessibilityLabel("添加附件")
-        .sheet(isPresented: $selecting) {
+        .sheet(isPresented: presented(.workspace)) {
             NavigationStack {
                 FileBrowser(store: store) { picked in
                     guard let session = store.session else { return }
-                    selecting = false
+                    picker = nil
                     if case let .team(file) = picked {
                         guard !references.contains(where:{ $0.id == file.id }) else { return }
                         guard file.name.utf16.count <= 256, references.count < 20 else {
@@ -234,10 +241,10 @@ struct AttachButton: View {
                             }
                         } catch { failure = error.localizedDescription }
                     }
-                }.detailBar("选入 " + target).toolbar { Button("取消") { selecting = false } }
+                }.detailBar("选入 " + target).toolbar { Button("取消") { picker = nil } }
             }
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
+        .fileImporter(isPresented: presented(.file), allowedContentTypes: [.data]) { result in
             Task {
                 do {
                     let url = try result.get()
@@ -254,7 +261,7 @@ struct AttachButton: View {
             }
         }
         #if os(iOS)
-        .photosPicker(isPresented:$pickingPhoto,selection:$photo,matching:.images,preferredItemEncoding:.current)
+        .photosPicker(isPresented:presented(.photo),selection:$photo,matching:.images,preferredItemEncoding:.current)
         .task(id: photo) {
             guard let photo else { return }
             defer { self.photo = nil }

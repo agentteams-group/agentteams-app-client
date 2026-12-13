@@ -35,6 +35,7 @@ struct ChatView: View {
     @State private var threadOrigin: String?
     @State private var context = false
     @State private var reading: ChatMessage?
+    @State private var attachmentPicker: AttachButton.Picker?
     @State private var previewReference: TeamFile?
     @State private var following = true
     @State private var newMessages = false
@@ -72,6 +73,11 @@ struct ChatView: View {
         }
     }
 
+    private var timelineCovered: Bool {
+        searching || context || reading != nil || attachmentPicker != nil || retract != nil ||
+            (showQueue && size.isAccessibilitySize)
+    }
+
     private var showsReturn: Bool {
         readPosition == .unavailable || ((highlighted != nil || readPosition.target != nil) && !following && thread == nil)
     }
@@ -89,7 +95,7 @@ struct ChatView: View {
             .frame(maxWidth:.infinity,alignment:.trailing).padding(.trailing,12).background(Color.surface)
     }
 
-    var body: some View {
+    private var conversation: some View {
         VStack(spacing: 0) {
             SyncFailure(store:store)
             if let error = roomError {
@@ -146,6 +152,10 @@ struct ChatView: View {
             }
             else if room?.encrypted != true && !searching { composer }
         }
+    }
+
+    var body: some View {
+        conversation
         .toolbar {
             ToolbarItem(placement: .principal) {
                 let role = destination.target == nil ? "\(room?.members.count ?? 0) 位成员" : destination.team.map { "团队助手 · " + $0 } ?? "平台助手"
@@ -161,7 +171,10 @@ struct ChatView: View {
                 }
             }
             ToolbarItem {
-                Button { searching.toggle() } label: {
+                Button {
+                    if !searching { searchSummary = nil }
+                    searching.toggle()
+                } label: {
                     Image(systemName:searching ? "xmark" : "magnifyingglass")
                 }.accessibilityLabel(searching ? "关闭搜索" : "搜索会话")
                     .disabled(!ready || room?.encrypted == true || locating || searchTarget != nil)
@@ -197,9 +210,8 @@ struct ChatView: View {
         .onChange(of:draft.edit) { showMentions = false; selection = nil }
         .onChange(of:phase) { _, active in if active == .active { acknowledge() } }
         .task { if !ready { await prepare() } }
-        .onChange(of:searching) { _, active in
-            if active { searchSummary = nil }
-            if !active && searchTarget == nil { acknowledge() }
+        .onChange(of:timelineCovered) { _, covered in
+            if !covered { acknowledge() }
         }
         .task(id:searchTarget) {
             guard let id = searchTarget else { return }
@@ -484,7 +496,8 @@ struct ChatView: View {
     }
 
     private func acknowledge() {
-        guard visible, ready, following, !searching, searchTarget == nil, !locating, readPosition != .unavailable, phase == .active, !context, thread == nil,
+        guard visible, ready, following, !timelineCovered, searchTarget == nil, scrollTarget == nil, !locating,
+              readPosition != .unavailable, phase == .active, thread == nil,
               store.path.last == .room(destination), !store.readOnly.contains(destination.id),
               let event = room?.latestEventID, room?.fullyRead != event, marking == nil else { return }
         marking = event
@@ -660,7 +673,7 @@ struct ChatView: View {
             }
             HStack(spacing: 0) {
                 if draft.edit == nil {
-                    AttachButton(store:store, target:destination.name, draftKey:key,
+                    AttachButton(store:store, picker:$attachmentPicker, target:destination.name, draftKey:key,
                                  references:Binding(get:{ draft.references },set:{ draft.references = $0 })).id(key).disabled(!canCompose || draft.busy || sending)
                 }
                 Button {

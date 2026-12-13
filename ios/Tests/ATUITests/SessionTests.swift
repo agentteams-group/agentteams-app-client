@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import SwiftUI
 @testable import ATCore
 @testable import ATUI
 
@@ -29,6 +30,26 @@ struct SessionTests {
         store.selectedTab = 1
         store.thumbnails.setObject(NSData(),forKey:"test")
         return (store,vault)
+    }
+
+    @Test func attachmentDismissalOnlyUncoversChatForCurrentPicker() throws {
+        let (store,_) = try setup()
+        var current: AttachButton.Picker?
+        let button = AttachButton(store:store,picker:Binding(get:{ current },set:{ current = $0 }),
+                                  target:leader.name,draftKey:leader.id + "|",references:.constant([]))
+        let workspace = button.presented(.workspace)
+        let file = button.presented(.file)
+        let photo = button.presented(.photo)
+        workspace.wrappedValue = true
+        #expect(current == .workspace)
+        file.wrappedValue = true
+        workspace.wrappedValue = false
+        #expect(current == .file && file.wrappedValue)
+        photo.wrappedValue = true
+        file.wrappedValue = false
+        #expect(current == .photo && photo.wrappedValue)
+        photo.wrappedValue = false
+        #expect(current == nil)
     }
 
     @Test func searchCannotLeaveJoinedUnencryptedRoomScope() async throws {
