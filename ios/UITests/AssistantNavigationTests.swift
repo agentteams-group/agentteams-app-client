@@ -487,6 +487,40 @@ final class AssistantNavigationTests: XCTestCase {
             XCTAssertTrue(app.staticTexts["chat.time." + expected].wait(for:\.isHittable,toEqual:true,timeout:6))
         }
         capture("searchJump")
+        if let tool = env["AT_IOS_FAILED_TOOL"], summary != nil {
+            let step = app.buttons.matching(NSPredicate(format:"label CONTAINS %@ AND label CONTAINS '失败' AND NOT (label CONTAINS '次调用')",tool)).firstMatch
+            XCTAssertTrue(step.wait(for:\.isHittable,toEqual:true,timeout:5))
+            let y = step.frame.minY
+            XCTAssertGreaterThanOrEqual(step.frame.height,43.99)
+            let prior = app.buttons.matching(NSPredicate(format:"label CONTAINS '获取任务上下文' AND label CONTAINS '成功'")).firstMatch
+            XCTAssertTrue(prior.waitForExistence(timeout:3))
+            XCTAssertLessThanOrEqual(prior.frame.height,step.frame.height)
+            XCTAssertGreaterThanOrEqual(y - prior.frame.maxY,0)
+            print("AX failure step", y, step.frame.height, "prior", prior.frame.height, "gap", y - prior.frame.maxY)
+            step.tap()
+            let reason = app.staticTexts["失败原因"].firstMatch
+            XCTAssertTrue(reason.wait(for:\.isHittable,toEqual:true,timeout:5))
+            XCTAssertTrue(app.buttons["复制参数"].waitForExistence(timeout:3))
+            let copy = app.buttons["复制结果"]
+            XCTAssertTrue(copy.waitForExistence(timeout:3))
+            capture("failureDetail")
+            if !copy.isHittable {
+                let from = app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.71))
+                let to = app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.45))
+                from.press(forDuration:0.05,thenDragTo:to,withVelocity:.slow,thenHoldForDuration:0.25)
+            }
+            XCTAssertTrue(copy.wait(for:\.isHittable,toEqual:true,timeout:3))
+            XCTAssertGreaterThanOrEqual(copy.frame.height,43.99)
+            XCTAssertFalse(copy.frame.intersects(latest.frame))
+            capture("failureResult")
+            XCTAssertTrue(step.isHittable)
+            let before = step.frame.minY
+            step.tap()
+            XCTAssertTrue(reason.waitForNonExistence(timeout:4))
+            print("AX failure collapsed", before, step.frame.minY)
+            XCTAssertEqual(before,step.frame.minY,accuracy:2)
+            capture("failureCollapsed")
+        }
         if preserveUnread {
             edgeBack(app)
             let panel = app.buttons.matching(NSPredicate(format:"label BEGINSWITH '待处理与提醒'")).firstMatch

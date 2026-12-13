@@ -54,6 +54,43 @@ struct ToolPresentationTests {
         #expect(step.detailSummary == "部分输出")
     }
 
+    @Test func taskPreviewShowsTheTargetWithoutInferringAnOutcome() {
+        let raw = #"{"_meta":{"agentteams.task":{"effect":"committed"},"ok":true"#
+        var step = RunProcess.Step(id:"get",data:["tool_name":.string("teamharness.task"),"status":.string("succeeded"),
+            "arguments":.object(["action":.string("get"),"taskId":.string("task-42")]),
+            "result":.object(["preview":.string(raw),"truncated":.bool(true)])])
+        #expect(step.detailSummary == "任务 · task-42")
+        #expect(step.data["result"]?.toolText == raw)
+        step.data["arguments"] = .object(["action":.string("amend"),"task_id":.string("t")])
+        #expect(step.detailSummary == "任务 · t")
+        step.data["arguments"] = nil
+        #expect(step.detailSummary == "仅提供结果预览")
+        step.data["result"] = .object(["preview":.string("[INFO] 开始执行"),"truncated":.bool(true)])
+        #expect(step.detailSummary == "[INFO] 开始执行")
+        step.data["result"] = .string("[]"+String(repeating:" ",count:520)+"尾段")
+        #expect(step.detailSummary != "0 条结果")
+    }
+
+    @Test func emptyListAndFailedTextBlockAreReadableWithoutLosingThePayload() {
+        func result(_ text: String) -> JSONValue {
+            .object(["content":.array([.object(["type":.string("text"),"text":.string(text)])])])
+        }
+        var step = RunProcess.Step(id:"external",data:["status":.string("succeeded"),"result":result(" []\n")])
+        #expect(step.detailSummary == "0 条结果")
+        #expect(step.data["result"] == result(" []\n"))
+        step.data["result"] = .array([])
+        #expect(step.detailSummary == "0 条结果")
+        let cause = "获取提交失败\n" + String(repeating:"详情",count:500)
+        step.data["result"] = result(cause)
+        #expect(step.toolFailure == nil)
+        step.data["status"] = .string("failed")
+        #expect(step.detailSummary == "获取提交失败")
+        #expect(step.toolFailure == cause)
+        step.data["error"] = .string("权限不足\n请检查权限")
+        #expect(step.detailSummary == "权限不足")
+        #expect(step.toolFailure == "权限不足\n请检查权限")
+    }
+
     @Test func toolKindUsesOperationNotSubstring() {
         let expected = ["list-directory":"列出目录","read_file":"读取文件","Write":"写入文件",
                         "apply_patch":"应用补丁","WebSearch":"网页搜索","execute_command":"运行命令",

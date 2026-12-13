@@ -20,7 +20,7 @@
 |F14|消息块合并|有编辑合并，缺有序块与撤回重放|提问按块序嵌入、编辑、混合块及引用终稿去重通过测试，团队终稿已在模拟器核对。插话之后的工具回执按轮次和调用更新原行，跨线程隔离已测|
 |F15|首段与流式|流式标记、上翻、断线|首段、终稿、重放、停止与断线后编辑契约通过，跨页终稿实测。本机 Matrix 自测房间验证连续编辑、上翻保持位置、未读、键盘输入和后台恢复终稿。真实 Agent 运行中断网和多方交错待验|
 |F16|执行摘要|运行摘要|同一外部调用的折叠行从 57.7 降至 46 pt，保留来源和状态。模拟器已见整轮完成且一项调用失败。两行摘要默认折叠，展开和触控高度已验。等待审批、答复及回执已有单测。停止中与输入栏一致，已用历史事件回放，实时等待态待验|
-|F17|工具列表和详情|工具详情|同一工具步骤从 54.7 降至 52 pt，操作名与来源分开，展开可读全名。模拟器已展开任务与外部调用、参数、耗时、失败原因、结果全文。估算和精确耗时隔离通过测试。独立剪贴板回读参数与结果通过，通用剪贴板待验|
+|F17|工具列表和详情|工具详情|四次调用的历史消息已验证空列表、任务预览和单步失败。失败行最多两行摘要，展开先读原因，收起保留位置。同一工具步骤从 54.7 降至 52 pt，操作名与来源分开，展开可读全名。模拟器已展开任务与外部调用、参数、耗时、失败原因、结果全文。估算和精确耗时隔离通过测试。独立剪贴板回读参数与结果通过，通用剪贴板待验|
 |F18|工具类别|工具类型|实测创建任务和 MCP 外部工具。文件、目录、命令、网页搜索及未知类别已做单测，其他类别真服务待验|
 |F19|可见思考摘要|可见摘要|已用本机团队助手历史从跨页搜索打开含 4 次工具调用的思考摘要。模拟器已验证折叠和展开|
 |F20|任务派发卡|任务关联|模拟器已从助手回复打开真实五节点任务，未命中旧链接保留原文|
@@ -604,3 +604,12 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - 首轮进入提醒后，房间状态请求约 19 ms，整理 15 行约 0.17–1.71 ms，匹配 41 条约 1.0–1.3 ms。另用 searchWarm1 连续打开两次搜索，点击到收到键盘即将显示的通知分别为 234 和 71 ms，期间最长主线程回调间隔 235.3 和 82.5 ms。该轮后续自动滑动越过目标，未作为完整 UI 验收。改用拖动半屏后停住的方式定位。已移除临时测量代码。真机首次键盘延迟与连贯滚动待测。
 - iPhone 17 Pro iOS 26.3.1，127.0.0.1:18080。searchReveal1 确认归属 4 次工具调用的思考摘要命中。移除计时后，searchRevealAX 深色最大辅助字号 testRoomSearchAcrossPages 38.368 秒通过，键盘上方结果区 290 pt，命中摘要可见。searchFinalLight 默认字号同一测试 36.504 秒通过，验证关闭再打开、滚动、原事件时间戳可点击、侧滑返回。testResolvedCodexApproval 32.329 秒通过，正常历史工具保持折叠，展开、查看参数和结果、展开全文仍可用。通过 AT_IOS_REMINDER_DRAFT=1 从提醒进入，AT_IOS_SEARCH_EVENT 或 AT_IOS_SEARCH_SUMMARY 可指定被验证的远端事件 ID。两条提醒未读保留，全程未发送消息。
 - Xcode 26.3、Swift 6.2.4、iOS Simulator SDK 26.2。scripts/check.sh 通过，243 项通过、21 项按需跳过，另行启用本机 AT_IOS_ROOM_SEARCH=1 通过。独立分支仅修改 ios/。本地 build/current/iOS-visual-review.html 已增加搜索前后对照，合计 34 张截图。build/current/AgentTeamsMobile-simulator.zip 的 SHA-256 为 225cf965fc092b4fa6f4bf333450dbbd651dced74e0042200e01c82510251ca2。arm64 和 x86_64 模拟器包解压、验签、与构建及已安装动态库逐字节比对成功，恢复浅色。
+
+### F16、F17、F49 · 多次调用中的单步失败
+
+- 本机服务已有一组 4 次调用的历史记录。通过单独登录只读核对 Matrix 搜索与历史分页，核对后退出。list_pull_requests 在 result.content 的 text 返回空数组。两次 teamharness.task 的 result 为 preview 和 truncated，arguments 提供 taskId。get_commit 的 status 为 failed，原因在 content 的 text 中，未单独提供 error。整轮状态保持完成，单步失败单独计数。
+- 核对 Dashboard 89eda67 的 views/toolcalls/task-tool.ts、tool-call-card.tsx 和 AgentTeams e5b4cc001 的 plugins/teamharness/mcp/server.py。只改 ATUI 展示，不改变 ATCore、共享模型、请求和状态判定。截断的结构化任务预览显示目标，详情保留服务端预览标识和复制入口。没有解读截断数据中的内部字段。失败摘要保留首行，允许换行显示到两行，详情优先显示原因，原始参数和结果可分别复制。
+- 单元测试覆盖 taskId 与 task_id、空数组、长错误、明确错误优先、服务端预览、以方括号开头的日志与非空长输出。曾将前 512 个字符裁切后恰好为 [] 的输出误判为空，且误隐藏了 [INFO] 日志，两个回归测试先失败，修复后通过。
+- 本机 AT_IOS_ROOM_SEARCH=1 再次通过。8 页历史，41 条展示消息与原文和发送者一致，向前定位增加 170 个事件且保留已读标记。UI 使用 AT_IOS_LIVE_UI=1、AT_IOS_REMINDER_DRAFT=1、AT_IOS_SEARCH_ROOM 指定助手、AT_IOS_SEARCH_SUMMARY 指定含思考摘要和 4 次调用的历史事件、AT_IOS_FAILED_TOOL=get_commit。只通过提醒查看历史、滚动与侧滑返回，未提交消息、复制会话内容或重新执行。
+- iPhone 17 Pro iOS 26.3.1，testRoomSearchAcrossPages 在 failureLight3 浅色 45.856 秒、failureDark3 深色 45.682 秒通过。两种模式默认字号下，相邻成功行和失败行均为 52 pt，间距 3 pt。第二行可见 No commit found，文字左对齐。展开后下滑查看参数和结果，复制结果区域至少 44 pt 高且与回到最新不相交，收起前后失败行顶部均在 258 pt。以上为指定样本的位置和 UI 测试总耗时，未测真机帧率。返回后两条提醒仍在，已切回浅色。
+- Xcode 26.3、Swift 6.2.4、iOS Simulator SDK 26.2。scripts/check.sh 构建通过，245 项通过，21 项按条件跳过。另行启用本机搜索契约通过。build/current/iOS-visual-review.html 现有 40 张本地真实截图。build/current/AgentTeamsMobile-simulator.zip 的 SHA-256 为 e83a42093119dee4ef7a781eb87ba422bc9aa9b95b7652405402bebe6d40eeb6。已解压验签、安装启动并比对构建、解压和安装的动态库，包含 arm64 和 x86_64。

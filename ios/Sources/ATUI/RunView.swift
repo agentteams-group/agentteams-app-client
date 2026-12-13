@@ -124,8 +124,20 @@ extension RunProcess.Step {
         return (data["timing_estimated"] == .bool(true) ? "约 " : "") + duration
     }
 
+    private var resultText: String? {
+        guard case .array(let blocks) = data["result"]?.object?["content"] else { return nil }
+        return blocks.lazy.compactMap(\.object).first { $0["type"] == .string("text") }?["text"]?.string
+    }
+
+    var toolFailure: String? {
+        guard failed else { return nil }
+        return failureReason ?? resultText
+    }
+
     var detailSummary: String? {
-        if let reason = failureReason { return reason }
+        if let reason = toolFailure, let line = reason.prefix(512).split(whereSeparator:\.isNewline).first {
+            return String(line)
+        }
         let args = toolArguments(data)
         if ["success","succeeded","completed"].contains(data["status"]?.string ?? ""),
            !failed, let receipt = taskReceipt {
@@ -143,15 +155,22 @@ extension RunProcess.Step {
             }
         }
         let result = data["result"]
-        var summary = result?.string ?? result?.object?["output"]?.string
-        if case .array(let blocks) = result?.object?["content"] {
-            summary = blocks.compactMap(\.object).first { $0["type"] == .string("text") }?["text"]?.string ?? summary
+        var summary = resultText ?? result?.string ?? result?.object?["output"]?.string
+        if result == .array([]) { return "0 条结果" }
+        if let summary, summary.utf8.count <= 512, summary.trimmingCharacters(in:.whitespacesAndNewlines) == "[]" {
+            return "0 条结果"
         }
-        if result?.isToolPreview == true { summary = result?.toolText }
+        if result?.isToolPreview == true {
+            summary = result?.toolText
+            if summary?.prefix(512).first(where:{ !$0.isWhitespace }) == "{" {
+                if let id = (args["taskId"] ?? args["task_id"])?.string, !id.isEmpty { return "任务 · " + id }
+                summary = nil
+            }
+        }
         if summary?.isEmpty != false { summary = data["note"]?.string }
         if let line = summary?.prefix(512).split(whereSeparator:\.isNewline).first { return String(line) }
-        return ["title","path","filePath","file_path","file","command","query","q","url","task_id","value"]
-            .compactMap { args[$0]?.string }.first { !$0.isEmpty }
+        return ["title","path","filePath","file_path","file","command","query","q","url","taskId","task_id","value"]
+            .compactMap { args[$0]?.string }.first { !$0.isEmpty } ?? (result?.isToolPreview == true ? "仅提供结果预览" : nil)
     }
 }
 
@@ -328,27 +347,31 @@ private struct ToolView: View {
         DisclosureGroup {
             VStack(alignment: .leading, spacing: 3) {
                 if label.operation != name { Text(name).font(.meta.monospaced()).textSelection(.enabled) }
-                if let reason = step.failureReason {
-                    Text("失败原因 · " + reason).foregroundStyle(Color.danger).textSelection(.enabled)
-                }
                 if let note = data["note"]?.string, !note.isEmpty {
                     ToolValue(text:note,code:false)
                 }
-                ForEach(["arguments","result","error"], id: \.self) { key in
-                    let fallback = key == "arguments" ? data["args"] : key == "error" ? data["result"]?.object?["error"] : nil
-                    if let value = data[key] ?? fallback, value != .null {
-                        let title = ["arguments":"参数","result":"结果","error":"失败原因"][key] ?? key
+                let error = data["error"] ?? data["result"]?.object?["error"]
+                let reason = step.toolFailure.map(JSONValue.string)
+                ForEach(["reason","arguments","result","error"], id: \.self) { key in
+                    let value = switch key {
+                    case "reason": reason
+                    case "arguments": data[key] ?? data["args"]
+                    case "error": error == reason ? nil : error
+                    default: data[key]
+                    }
+                    if let value, value != .null {
+                        let title = ["arguments":"参数","result":"结果","reason":"失败原因","error":"错误详情"][key] ?? key
                         let text = value.toolText
                         let header = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:2)) : AnyLayout(HStackLayout())
                         header {
-                            Text(title).fontWeight(.medium)
+                            Text(title).fontWeight(.medium).foregroundStyle(key == "reason" ? Color.danger : Color.ink)
                             if value.isToolPreview { Text("服务端仅提供预览").font(.meta).foregroundStyle(Color.waiting) }
                             if !size.isAccessibilitySize { Spacer() }
                             #if os(iOS)
                             ToolCopyButton(title:value.isToolPreview ? "复制预览" : "复制" + title,text:text)
                             #endif
                         }
-                        ToolValue(text:text,preview:value.isToolPreview)
+                        ToolValue(text:text,code:key != "reason",preview:value.isToolPreview)
                     }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
@@ -366,7 +389,8 @@ private struct ToolView: View {
                     }
                 }
                 if let detail = step.detailSummary {
-                    Text(detail).lineLimit(1).font(.meta).foregroundStyle(Color.muted)
+                    Text(detail).lineLimit(status == "failed" ? 2 : 1).multilineTextAlignment(.leading)
+                        .font(.meta).foregroundStyle(Color.muted)
                 }
             }.frame(minHeight: 44)
         }.padding(.horizontal, 9).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
