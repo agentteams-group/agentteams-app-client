@@ -45,6 +45,44 @@ struct QueueTests {
         """.utf8))
     }
 
+    @Test func activeExecutionTracksMembershipAndPermissionsEvenWithUnchangedMessages() throws {
+        let store = try setup()
+        let running = try #require(store.active(room).first)
+        let revision = store.matrix.rooms[room]?.messageRevision
+        store.matrix.rooms[room]?.fullyRead = "$1"
+        #expect(store.active(room) == [running])
+        store.matrix.rooms[room]?.members["@a:s"] = nil
+        store.matrix.rooms[room]?.members["@a:other"] = "Leader"
+        #expect(store.active(room).isEmpty)
+        store.matrix.rooms[room]?.members["@a:s"] = "Leader"
+        #expect(store.active(room) == [running])
+        let managers = store.managers
+        store.managers = []
+        #expect(store.active(room).isEmpty)
+        store.managers = managers
+        #expect(store.active(room) == [running])
+        store.readOnly.insert(room)
+        #expect(store.active(room).isEmpty)
+        store.readOnly.remove(room)
+        store.matrix.rooms[room]?.encrypted = true
+        #expect(store.active(room).isEmpty)
+        store.matrix.rooms[room]?.encrypted = false
+        #expect(store.active(room) == [running])
+        let profile = store.profile
+        store.profile = nil
+        #expect(store.active(room).isEmpty)
+        #expect(store.matrix.rooms[room]?.messageRevision == revision)
+        store.profile = profile
+        #expect(store.active(room) == [running])
+        let snapshot = store.matrix.rooms[room]
+        try ingest(store,"completed","first",2)
+        #expect(store.active(room).isEmpty)
+        store.matrix.rooms[room] = snapshot
+        #expect(store.active(room) == [running])
+        store.matrix.rooms[room]?.events["$1"] = nil
+        #expect(store.active(room).isEmpty)
+    }
+
     @Test func readAudienceRequiresFullStateAndUsesExactMemberIDs() throws {
         let store = try setup()
         store.teams = try JSONDecoder().decode([Team].self,from:Data(#"""

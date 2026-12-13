@@ -126,6 +126,8 @@ public final class AppStore {
     var selectedTab = 0
     var queues: [String: [QueuedMessage]] = [:]
     private var pendingStops: [String: [String:String]] = [:]
+    @ObservationIgnored private var executionSnapshot: (room:String, revision:UUID, user:String,
+                                                       members:Set<String>, agents:Set<String>, runs:[Execution])?
     private var releases: [String: QueueRelease] = [:]
     private var submittedApprovals: Set<String> = []
     private(set) var sendingDecisions = Set<String>()
@@ -326,6 +328,7 @@ public final class AppStore {
         attention = []
         for pending in sendingRooms.values { pending.request.cancel() }
         queues = [:]; pendingStops = [:]; releases = [:]; sendingRooms = [:]
+        executionSnapshot = nil
         submittedApprovals = []; sendingDecisions = []
         path = []
         resourceErrors = []
@@ -786,7 +789,19 @@ public final class AppStore {
 
     private func latest(_ id: String) -> [Execution] {
         guard let session, allowsRoom(id), !readOnly.contains(id), let room = matrix.rooms[id], !room.encrypted else { return [] }
-        return room.latestExecutions(user: session.userID, agents: Set(allAssistants.compactMap(\.matrixUserID)))
+        let agents = Set(allAssistants.compactMap(\.matrixUserID))
+        // The composer and multiple visible rows ask for the same runs during a layout pass.
+        // Membership and the agent directory can change independently of the message revision.
+        if let snapshot = executionSnapshot, snapshot.room == id, snapshot.revision == room.messageRevision,
+           snapshot.user == session.userID, snapshot.agents == agents,
+           snapshot.members.count == room.members.count, snapshot.members.isSuperset(of:room.members.keys) {
+            return snapshot.runs
+        }
+        let runs = room.latestExecutions(user:session.userID,agents:agents)
+        if let revision = room.messageRevision {
+            executionSnapshot = (id,revision,session.userID,Set(room.members.keys),agents,runs)
+        }
+        return runs
     }
 
     func active(_ id: String) -> [Execution] {

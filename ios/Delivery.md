@@ -866,3 +866,9 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - 模拟器截图见 build/current/Fixed27a-turnDeckFirst.png、Fixed27final-turnDeckFirst.png、Fixed27final-turnDeckSecond.png、Fixed27final-turnDeckThird.png、Fixed27final-turnDeckZoom.png、Shelf27fixed-turnFiles.png、Shelf27fixed-turnFilePreview.png。
 - Shelf27return 在任务详情侧滑返回时卡在转场，超时后结束了该次模拟器进程。采样显示主线程在反复布局。相同版本随后 Shelf27fixed 和 Shelf27again 连续两次返回通过，后者复测同一任务及旧版 33 KB PPTX 在文件列表中的打开和翻页。该卡顿偶发，根因待确认。
 - Xcode 真机 Debug 构建、核签、安装至 iPhone 17 及安装列表回读均通过。未直接查看真机显示。保留 iPad 方向警告。模拟器包 build/current/AgentTeamsMobile-simulator-fixed27.zip 已解压验证签名、比对应用动态库。
+
+### F13、F16、F22、F49 任务详情返回和执行状态查询
+
+- Shelf27return 卡住时的主线程采样可见 SwiftUI 布局中重复调用 RunView、stopping 和 latestExecutions。现仅在房间、消息修订、登录用户、成员 ID 集合与助手 ID 集合均一致时复用上一次执行列表。每次查询仍重新检查房间可见性、只读和加密状态，停止回执独立读取，账号重置时清除。没有修改共享协议。
+- QueueTests 新增同一批消息下换成员、移除助手、只读、加密、失权、终态、回放和直接改事件的检查。SwiftPM 284 项通过、21 项按需跳过。临时 Debug 测量使用 501 条事件含一次运行，连续查询 1,000 次由 113.35 ms 降至 2.33 ms。两次都返回 1,000 次运行结果。已移除测时代码，不代表实际转场耗时。
+- testConversationShelf 增加 AT_IOS_REPEAT_TASK_RETURN=1。在本机真实平台助手打开同一个制作 PPT 任务并侧滑返回 5 次，然后从文件列表预览 PPT。iPhone 17 Pro 模拟器 iOS 26.3，Repeat27base 为 3.02 至 3.09 秒，Repeat27after 为 3.03 至 3.10 秒，计时包括自动化手势及可点击等待。改动前后均未再次卡住，未证明已解决原先的偶发卡顿。截图见 build/current/Repeat27after-turnReturned.png、Repeat27after-turnFilePreview.png。

@@ -2137,17 +2137,25 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(tasks.waitForExistence(timeout:3))
         XCTAssertTrue(files.isHittable)
         capture("turnShelf")
-        tasks.tap()
-        let card = app.buttons.matching(NSPredicate(format:"label CONTAINS %@",title)).firstMatch
-        let found = card.waitForExistence(timeout:8)
-        capture("turnTasks")
-        XCTAssertTrue(found)
-        card.tap()
-        XCTAssertTrue(app.staticTexts["任务详情"].waitForExistence(timeout:6))
-        edgeBack(app)
-        XCTAssertTrue(toggle.waitForExistence(timeout:6))
-        if !files.exists { toggle.tap() }
-        XCTAssertTrue(files.waitForExistence(timeout:6))
+        let visits = env["AT_IOS_REPEAT_TASK_RETURN"] == "1" ? 5 : 1
+        for visit in 1...visits {
+            tasks.tap()
+            let card = app.buttons.matching(NSPredicate(format:"label CONTAINS %@",title)).firstMatch
+            let found = card.waitForExistence(timeout:8)
+            if visit == 1 { capture("turnTasks") }
+            XCTAssertTrue(found)
+            card.tap()
+            XCTAssertTrue(app.staticTexts["任务详情"].waitForExistence(timeout:6))
+            let start = ProcessInfo.processInfo.systemUptime
+            edgeBack(app)
+            XCTAssertTrue(toggle.wait(for:\.isHittable,toEqual:true,timeout:6))
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            print("Task return",visit,"seconds including gesture",elapsed)
+            XCTAssertLessThan(elapsed,8)
+            if !files.exists { toggle.tap() }
+            XCTAssertTrue(files.wait(for:\.isHittable,toEqual:true,timeout:6))
+        }
+        capture("turnReturned")
         files.tap()
         XCTAssertTrue(app.staticTexts["会话文件"].waitForExistence(timeout:5))
         let row = app.buttons.matching(NSPredicate(format:"identifier == 'chat.file' AND label CONTAINS %@",file)).firstMatch
