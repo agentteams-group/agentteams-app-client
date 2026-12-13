@@ -294,7 +294,9 @@ private struct FilePreviewPage: View {
                     } else if let state { Text(state).font(.meta) }
                     HStack {
                         ShareLink(item:url) {
-                            Label("下载或分享",systemImage:"square.and.arrow.up")
+                            Label(size.isAccessibilitySize && file.destination != nil ? "分享" : "下载或分享",
+                                  systemImage:"square.and.arrow.up")
+                                .accessibilityLabel("下载或分享")
                                 .frame(minHeight:44).contentShape(Rectangle())
                         }
                         Spacer()
@@ -309,7 +311,9 @@ private struct FilePreviewPage: View {
                                     }
                                 }
                             } label: {
-                                Text(saving ? "保存中…" : "保存到文件区").foregroundStyle(Color.rgb(0x22252A))
+                                Text(saving ? "保存中…" : size.isAccessibilitySize ? "保存" : "保存到文件区")
+                                    .accessibilityLabel(saving ? "保存中…" : "保存到文件区")
+                                    .foregroundStyle(Color.rgb(0x22252A))
                                     .padding(.horizontal,10).padding(.vertical,6)
                                     .background(Color.lime,in:RoundedRectangle(cornerRadius:8))
                                     .frame(minHeight:44)

@@ -1118,10 +1118,11 @@ final class AssistantNavigationTests: XCTestCase {
     @MainActor
     func testDocumentDraft() throws {
         let env = ProcessInfo.processInfo.environment
-        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_LOCAL_PDF"] != nil,
-                          "Requires a three-page PDF in the simulator Files picker. No send.")
+        let file = env["AT_IOS_LOCAL_DOCUMENT"] ?? env["AT_IOS_LOCAL_PDF"]
+        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && file != nil,
+                          "Requires a three-page PDF or presentation in the simulator Files picker. No send.")
         continueAfterFailure = false
-        let name = try XCTUnwrap(env["AT_IOS_LOCAL_PDF"])
+        let name = try XCTUnwrap(file)
         XCTAssertFalse(name.isEmpty)
         let app = XCUIApplication()
         if let size = env["AT_IOS_AX_SIZE"] {
@@ -1136,10 +1137,10 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertFalse(app.buttons["发送"].isEnabled)
         app.buttons["添加附件"].tap()
         app.buttons["选择文件"].tap()
-        let file = app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS %@",name)).firstMatch
-        XCTAssertTrue(file.waitForExistence(timeout:8))
+        let picked = app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS %@",name)).firstMatch
+        XCTAssertTrue(picked.waitForExistence(timeout:8))
         capture("draftFiles")
-        file.tap()
+        picked.tap()
         let preview = app.buttons["draft.preview"]
         XCTAssertTrue(preview.waitForExistence(timeout:8))
         XCTAssertTrue(preview.label.contains(name))
@@ -1149,24 +1150,35 @@ final class AssistantNavigationTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(button.frame.height,44)
         }
         caption.tap()
-        caption.typeText("PDF draft")
+        caption.typeText("Document draft")
         capture("draftCaption")
         preview.tap()
         XCTAssertTrue(app.staticTexts["待发送附件"].waitForExistence(timeout:6))
         XCTAssertTrue(app.staticTexts["1 / 3"].waitForExistence(timeout:6))
         XCTAssertFalse(app.buttons["发送"].exists)
+        XCTAssertFalse(app.buttons["上一页"].isEnabled)
         app.buttons["下一页"].tap()
         XCTAssertTrue(app.staticTexts["2 / 3"].waitForExistence(timeout:4))
         capture("draftPage")
+        app.buttons["放大"].tap()
+        app.buttons["适合页面"].tap()
+        app.buttons["下一页"].tap()
+        XCTAssertTrue(app.staticTexts["3 / 3"].waitForExistence(timeout:4))
+        XCTAssertFalse(app.buttons["下一页"].isEnabled)
+        app.buttons["上一页"].tap()
+        XCTAssertTrue(app.staticTexts["2 / 3"].waitForExistence(timeout:4))
         edgeBack(app)
         XCTAssertTrue(preview.waitForExistence(timeout:6))
-        XCTAssertEqual(caption.value as? String,"PDF draft")
+        XCTAssertEqual(caption.value as? String,"Document draft")
         XCTAssertTrue(preview.label.contains(name))
         capture("draftBack")
         remove.coordinate(withNormalizedOffset:CGVector(dx:0.08,dy:0.5)).tap()
         XCTAssertTrue(preview.waitForNonExistence(timeout:5))
-        XCTAssertEqual(caption.value as? String,"PDF draft")
+        XCTAssertEqual(caption.value as? String,"Document draft")
         XCTAssertTrue(app.buttons["发送"].isEnabled)
+        caption.coordinate(withNormalizedOffset:CGVector(dx:0.95,dy:0.5)).tap()
+        caption.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:"Document draft".count))
+        XCTAssertFalse(app.buttons["发送"].isEnabled)
     }
 
     #if targetEnvironment(simulator)
@@ -2190,9 +2202,42 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(delivered)
         row.tap()
         XCTAssertTrue(app.staticTexts["1 / " + pages].waitForExistence(timeout:15))
-        app.buttons["下一页"].tap()
-        XCTAssertTrue(app.staticTexts["2 / " + pages].waitForExistence(timeout:4))
-        capture("turnFilePreview")
+        let next = app.buttons["下一页"], previous = app.buttons["上一页"]
+        XCTAssertFalse(previous.isEnabled)
+        let allPages = env["AT_IOS_ALL_SLIDES"] == "1"
+        let total = try XCTUnwrap(Int(pages))
+        XCTAssertGreaterThanOrEqual(total,2)
+        let firstNext = next.frame
+        if allPages { capture("turnSlide1") }
+        for index in 2...(allPages ? total : 2) {
+            XCTAssertTrue(next.isHittable)
+            next.tap()
+            XCTAssertTrue(app.staticTexts["\(index) / " + pages].waitForExistence(timeout:4))
+            capture(index == 2 ? "turnFilePreview" : "turnSlide\(index)")
+            if env["AT_IOS_OVERLAP_PAGE"] == String(index) {
+                let link = app.buttons["查看本页文字"]
+                XCTAssertTrue(link.wait(for:\.isHittable,toEqual:true,timeout:4))
+                link.tap()
+                let text = app.staticTexts["slide.text"]
+                XCTAssertTrue(text.waitForExistence(timeout:5))
+                for word in try XCTUnwrap(env["AT_IOS_OVERLAP_WORDS"]).components(separatedBy:",") {
+                    XCTAssertTrue(text.label.contains(word),word)
+                }
+                capture("turnSlideText")
+                edgeBack(app)
+                XCTAssertTrue(link.wait(for:\.isHittable,toEqual:true,timeout:5))
+            }
+        }
+        if allPages {
+            XCTAssertFalse(app.buttons["查看本页文字"].exists)
+            XCTAssertFalse(next.isEnabled)
+            previous.tap()
+            XCTAssertTrue(app.staticTexts["\(total - 1) / " + pages].waitForExistence(timeout:4))
+            XCTAssertEqual(firstNext.midX,next.frame.midX,accuracy:1)
+            XCTAssertEqual(firstNext.midY,next.frame.midY,accuracy:1)
+            edgeBack(app)
+            XCTAssertTrue(row.wait(for:\.isHittable,toEqual:true,timeout:6))
+        }
     }
 
     @MainActor

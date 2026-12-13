@@ -57,7 +57,10 @@ private struct PageBar: View {
     private var paging: some View {
         HStack(spacing:0) {
             control("上一页","chevron.left") { move(page - 1) }.disabled(page == 0)
-            Text("\(page + 1) / \(count)").monospacedDigit()
+            // Reserve both digit columns so paging never moves the next button.
+            Text("\(count) / \(count)").hidden()
+                .overlay { Text("\(page + 1) / \(count)") }
+                .monospacedDigit()
             control("下一页","chevron.right") { move(page + 1) }.disabled(page + 1 >= count)
         }
     }
@@ -83,6 +86,7 @@ struct SlidesPreview: View {
     @State private var compatible: FileDownload?
     @State private var attempted = false
     @State private var view: WKWebView?
+    @State private var overlappingText = ""
     @State private var page = 0
     @State private var count: Int?
 
@@ -102,10 +106,23 @@ struct SlidesPreview: View {
         } else if count == 0 {
             QuickPreview(url:url)
         } else {
-            SlideCanvas(url:compatible?.url ?? url, view:$view, count:$count)
+            SlideCanvas(url:compatible?.url ?? url, view:$view, count:$count, overlappingText:$overlappingText)
                 .background(Color.canvas)
                 .overlay { if count == nil { ProgressView("载入幻灯片…") } }
-            if compatible != nil { Text("兼容预览 · 下载和分享保留原件").font(.meta).foregroundStyle(Color.muted) }
+            if !overlappingText.isEmpty {
+                NavigationLink {
+                    ScrollView {
+                        Text(verbatim:overlappingText).modifier(ChatBodyFont()).textSelection(.enabled)
+                            .frame(maxWidth:.infinity,alignment:.leading).padding(14)
+                            .accessibilityIdentifier("slide.text")
+                    }.detailBar("第 \(page + 1) 页文字")
+                } label: {
+                    Label("文字重叠 · 查看本页文字",systemImage:"doc.plaintext")
+                        .font(.meta).frame(minHeight:44).contentShape(Rectangle())
+                }.accessibilityLabel("查看本页文字")
+            } else if compatible != nil {
+                Text("兼容预览 · 下载和分享保留原件").font(.meta).foregroundStyle(Color.muted)
+            }
             if let count, let scroll = view?.scrollView {
                 PageBar(page:page,count:count,move:move,smaller:{
                     scroll.setZoomScale(scroll.zoomScale / 1.4, animated:true)
@@ -119,10 +136,11 @@ struct SlidesPreview: View {
     private func move(_ index: Int) {
         guard let view, let count, (0..<count).contains(index) else { return }
         view.evaluateJavaScript(SlideCanvas.show(index),in:nil,in:.defaultClient) { result in
-            guard case .success(let value) = result, value as? Int == count else {
+            guard case .success(let info as [String:Any]) = result, info["count"] as? Int == count else {
                 self.count = 0
                 return
             }
+            overlappingText = info["text"] as? String ?? ""
             page = index
             view.scrollView.setZoomScale(view.scrollView.minimumZoomScale,animated:false)
             view.scrollView.setContentOffset(.zero,animated:false)
@@ -134,6 +152,7 @@ private struct SlideCanvas: UIViewRepresentable {
     let url: URL
     @Binding var view: WKWebView?
     @Binding var count: Int?
+    @Binding var overlappingText: String
 
     // WebKit's Office importer currently emits one div.slide per page. Fall back to
     // Quick Look if another OS or presentation format uses different markup.
@@ -149,10 +168,28 @@ private struct SlideCanvas: UIViewRepresentable {
             }
             pages.forEach((slide,i) => slide.style.display = i === \(index) ? '' : 'none');
             const current = pages[\(index)];
-            if (current && getComputedStyle(current).backgroundColor === 'rgba(0, 0, 0, 0)') {
+            if (!current) return 0;
+            // Keep translucent imported shapes on their own slide.
+            current.style.willChange = 'transform';
+            if (getComputedStyle(current).backgroundColor === 'rgba(0, 0, 0, 0)') {
                 current.style.backgroundColor = 'white';
             }
-            return pages.length;
+            const frames = new Set();
+            let overlap = false;
+            for (const box of current.children) {
+                const text = box.firstElementChild;
+                if (!text || !text.querySelector('p') || !box.clientHeight) continue;
+                if (text.textContent.trim()) {
+                    const frame = [box.offsetLeft,box.offsetTop,box.clientWidth,box.clientHeight].join(',');
+                    if (frames.has(frame)) overlap = true;
+                    frames.add(frame);
+                }
+                if (text.scrollHeight > box.clientHeight && !text.style.transform) {
+                    text.style.transformOrigin = 'top left';
+                    text.style.transform = 'scale(' + (box.clientHeight / text.scrollHeight) + ')';
+                }
+            }
+            return {count: pages.length, text: overlap ? current.innerText : ''};
         })()
         """
     }
@@ -190,8 +227,9 @@ private struct SlideCanvas: UIViewRepresentable {
         func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
             view.evaluateJavaScript(SlideCanvas.show(0),in:nil,in:.defaultClient) { [weak self] result in
                 guard let self else { return }
-                if case .success(let value) = result, let total = value as? Int, total > 0 {
+                if case .success(let info as [String:Any]) = result, let total = info["count"] as? Int, total > 0 {
                     canvas.view = view
+                    canvas.overlappingText = info["text"] as? String ?? ""
                     canvas.count = total
                 } else { canvas.count = 0 }
             }

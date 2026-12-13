@@ -879,3 +879,9 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - iPhone 17 Pro 模拟器 iOS 26.3 连接本机服务。Tabs27before 记录旧布局，Tabs27a 在修复 Nacos PPT 任务上验证图标与标签中心对齐、44 pt 点击区、长内容滚动、房间返回事件、来源返回拓扑、归档确认后退出。最大辅助字号初次未找到屏外目标，Tabs27ax2 改选当前首项 #1854，深色两项测试均通过。没有提交归档、删除或取消。新位置的恢复及删除仍待实测。
 - ShelfAX27a 复现拖动灯泡意外展开，改为优先处理全局坐标拖动。Shelf27plain 浅色半屏通过。ShelfAX27c 文件名已经换行，但来源在半屏下沿。辅助字号默认用全高，ShelfAX27d 深色最大字号通过拖动不展开、收展不换位置、任务详情返回和 27 KB PPTX 翻至第 2 页。截图在 build/current，文件名前缀为上述测试名，后缀有 turnOverview、turnActions、turnFiles、turnFilePreview。
 - Xcode 27.2，SwiftPM 284 项通过，21 项跳过。签名构建覆盖安装到 iPhone 17，已回读 AgentTeams，未直接查看手机屏幕。模拟器包 build/current/AgentTeamsMobile-simulator-tabs27.zip 已解压核签和比对动态库。iPad 方向警告仍在。进展红点和曾经的偶发返回卡顿仍待真实变更和长期验证。
+
+### F13、F30、F41、F42、F49 · 12 月 13 日会话演示文稿复测
+
+- iPhone 17 Pro 模拟器连本机 Matrix，在会话文件打开 Nacos 修订版 27 KB（Shape27final，浅色）与原版 33 KB（Shape27ax，深色最大辅助字号），各翻 21 页，检查第 13 页“查看本页文字”及返回列表。实图可在本地 build/current/AgentTeams-iOS-PPTX-Review.html 按页对照。
+- 两份文稿存在重复形状编号，部分文本框编号溢出。临时预览副本只处理符合条件且没有动画和编号引用的页面。修复后第 4 页橙色不再残留到第 5、10、11、13 页。第 13 页原稿 5 个文本框位置重叠，原布局保留，另可展开读到 api、naming、config、core 等文字。分享和保存继续使用原件。最大字号下从个位到两位页码时翻页按钮保持原位。
+- 早先服务器测试样本已清理，另用模拟器文件选择器从草稿打开本地 PDF、PPT、PPTX（LocalPDF27a、LocalPPT27a、LocalPPTX27a），翻页、缩放、还原、返回和保留配文通过，未发送。Xcode 27.2，SwiftPM 284 项通过，21 项跳过。上述结果不代表全部 Office 版式或真机验收。

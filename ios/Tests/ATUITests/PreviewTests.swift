@@ -30,7 +30,14 @@ struct PreviewTests {
         try put("ppt/theme/theme1.xml","<a:theme/>")
         try put("ppt/slides/slide1.xml","<sld:sld \(drawing) \(drawing)><sld:r><a:rPr><a:b /></a:rPr><a:t>标题</a:t></sld:r></sld:sld>")
         let existing = #"<Relationships><Relationship Id="custom" Target="../slideLayouts/slideLayout1.xml"/></Relationships>"#
-        try put("ppt/slides/slide2.xml","<sld:sld/>")
+        let rect = #"<sld:cNvPr id="1" name="Rect" />"#
+        let shapes = rect + #"<sld:cNvPr id="281473115684928004" name="TextBox" />"# + rect
+        try put("ppt/slides/slide2.xml","<sld:sld>\(shapes)</sld:sld>")
+        try put("ppt/slides/slide3.xml","<sld:sld>\(shapes)</sld:sld>")
+        let timed = "<sld:sld>\(shapes)<sld:timing><sld:spTgt spid=\"1\" /></sld:timing></sld:sld>"
+        let ordinary = #"<sld:sld><sld:cNvPr id="8" name="Rect" /></sld:sld>"#
+        try put("ppt/slides/slide4.xml",timed)
+        try put("ppt/slides/slide5.xml",ordinary)
         try put("ppt/slides/_rels/slide2.xml.rels",existing)
         let bytes = try #require(input.data)
         let original = try FileDownload(previewing:bytes,name:"原件.pptx")
@@ -52,6 +59,11 @@ struct PreviewTests {
         #expect(try read("[Content_Types].xml").components(separatedBy:type).count == 2)
         #expect(try read("ppt/slides/_rels/slide1.xml.rels").contains("../slideLayouts/slideLayout1.xml"))
         #expect(try read("ppt/slides/_rels/slide2.xml.rels") == existing)
+        let drawings = try read("ppt/slides/slide2.xml") + read("ppt/slides/slide3.xml")
+        let ids = drawings.matches(of: #/cNvPr id="(\d+)"/#).compactMap { UInt32($0.output.1) }
+        #expect(Set(ids).count == 6)
+        #expect(try read("ppt/slides/slide4.xml") == timed)
+        #expect(try read("ppt/slides/slide5.xml") == ordinary)
         if hasMaster {
             #expect(repaired.contains(master))
             #expect(try read("ppt/slideMasters/slideMaster1.xml") == "<sld:sldMaster/>")

@@ -93,9 +93,10 @@ enum PresentationPreview {
 
     private static func preview(_ parts: [String:String], name: String) throws -> FileDownload? {
         let output = try Archive(accessMode:.create)
+        var shapeID = 1
         for (path,xml) in parts {
             try Task.checkCancellation()
-            let bytes = Data((path.hasPrefix("ppt/slides/slide") ? normalizedSlide(xml) : xml).utf8)
+            let bytes = Data((path.hasPrefix("ppt/slides/slide") ? normalizedSlide(xml,shapeID:&shapeID) : xml).utf8)
             try output.addEntry(with:path,type:.file,uncompressedSize:Int64(bytes.count),compressionMethod:.deflate) {
                 bytes.subdata(in:Int($0)..<(Int($0) + $1))
             }
@@ -104,8 +105,18 @@ enum PresentationPreview {
         return try FileDownload(previewing:data,name:name)
     }
 
-    private static func normalizedSlide(_ xml: String) -> String {
+    private static func normalizedSlide(_ xml: String, shapeID: inout Int) -> String {
         var slide = xml
+        // This exporter reuses ID 1 for every rectangle and overflows UInt32 for text.
+        // Only renumber its plain drawings without references to other shape IDs.
+        if xml.contains(#"<sld:cNvPr id="1" name="Rect""#),
+           !xml.contains("spid="), !xml.contains("Cxn"), !xml.contains("timing"),
+           xml.contains(#/<sld:cNvPr id="\d{11,}" name="TextBox"/#) {
+            slide = xml.replacing(#/<sld:cNvPr id="\d+"/#) { _ in
+                shapeID += 1
+                return "<sld:cNvPr id=\"\(shapeID)\""
+            }
+        }
         let drawing = #" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main""#
         if let root = slide.range(of:"<sld:sld "), let end = slide[root.upperBound...].firstIndex(of:">"),
            let first = slide.range(of:drawing,range:root.lowerBound..<end),
