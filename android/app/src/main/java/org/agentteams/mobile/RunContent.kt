@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Build
@@ -19,6 +21,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
@@ -241,23 +246,47 @@ import org.agentteams.mobile.core.*
             Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                 null, Modifier.size(16.dp), tint = muted)
         }
-        if (expanded) blocks.forEachIndexed { index, block ->
-            val step = calls[index]
-            key(step?.data?.text("tool_call_id") ?: index) {
-                if (step != null) {
-                    HorizontalDivider()
-                    ToolDetails(step, streaming, index == focusedIndex)
-                } else if (!mixed || showThinking) {
-                    HorizontalDivider()
+        if (expanded) {
+            val indices = blocks.indices.filter { !mixed || showThinking || calls[it] != null }
+            fun stepKey(index: Int): Any = calls[index]?.data?.text("tool_call_id")?.takeIf { it.isNotBlank() } ?: index
+            @Composable fun Step(index: Int, reveal: (() -> Unit)? = null) {
+                val step = calls[index]
+                HorizontalDivider()
+                if (step != null) ToolDetails(step, streaming, index == focusedIndex, reveal)
+                else {
+                    val block = blocks[index]
                     val text = (block.obj("payload") ?: block).text("content").orEmpty()
                     SelectionContainer { Text(text, Modifier.padding(9.dp)) }
+                }
+            }
+            if (tools.size <= 6) {
+                for (index in indices) key(stepKey(index)) { Step(index) }
+            } else {
+                val start = if (focusedIndex >= 0) focusedIndex else calls.indexOfLast { streaming && it?.running == true }
+                val list = rememberLazyListState(indices.indexOf(start).coerceAtLeast(0))
+                LaunchedEffect(focusedIndex) {
+                    if (focusedIndex >= 0) list.scrollToItem(indices.indexOf(focusedIndex))
+                }
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 288.dp).drawWithContent {
+                    drawContent()
+                    val info = list.layoutInfo
+                    if (info.totalItemsCount > 0) {
+                        val unit = size.height / info.totalItemsCount
+                        val width = 2.dp.toPx()
+                        drawRect(muted.copy(alpha = 0.5f), Offset(size.width - width, list.firstVisibleItemIndex * unit),
+                            Size(width, info.visibleItemsInfo.size * unit))
+                    }
+                }, state = list) {
+                    items(indices.size, key = { "${indices[it]}:${stepKey(indices[it])}" }) { position ->
+                        Step(indices[position]) { list.requestScrollToItem(position) }
+                    }
                 }
             }
         }
     }
 }
 
-@Composable private fun ToolDetails(step: ToolStep, active: Boolean, focused: Boolean) {
+@Composable private fun ToolDetails(step: ToolStep, active: Boolean, focused: Boolean, reveal: (() -> Unit)?) {
     val row = remember { BringIntoViewRequester() }
     LaunchedEffect(focused) {
         if (focused) row.bringIntoView()
@@ -275,9 +304,12 @@ import org.agentteams.mobile.core.*
         .semantics { stateDescription = if (details) "详情已展开" else "详情已收起" }
         .clickable(role = Role.Button, onClickLabel = if (details) "收起详情" else "展开详情") {
             details = !details
-            if (details) scope.launch {
-                withFrameNanos { }
-                row.bringIntoView()
+            if (details) {
+                reveal?.invoke()
+                scope.launch {
+                    withFrameNanos { }
+                    row.bringIntoView()
+                }
             }
         }
         .heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 5.dp), verticalArrangement = Arrangement.Center) {
@@ -291,7 +323,7 @@ import org.agentteams.mobile.core.*
                 null, Modifier.padding(start = 4.dp).size(16.dp), tint = muted)
         }
         if (details || !step.failed || step.summary == null) step.target?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-        if (!details && (step.failed || step.target == null)) step.summary?.let {
+        if (step.failed || (!details && step.target == null)) step.summary?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = tint, maxLines = if (step.failed) 2 else 1, overflow = TextOverflow.Ellipsis)
         }
     }

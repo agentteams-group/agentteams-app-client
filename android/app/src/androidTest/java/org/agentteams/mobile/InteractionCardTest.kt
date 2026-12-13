@@ -599,6 +599,57 @@ class InteractionCardTest {
         compose.onNodeWithText("终端 · bash").assertDoesNotExist()
     }
 
+    @Test fun expandedFailureNearTheBottomShowsItsReasonBeforeTheArguments() {
+        val steps = List(10) { index -> buildJsonObject {
+            put("type", "tool_call"); put("tool_call_id", "reused"); put("tool_name", "step$index")
+            put("status", if (index == 4) "failed" else "succeeded")
+            putJsonObject("arguments") { put("path", "file$index") }
+            if (index == 4) putJsonObject("result") { put("message", "找不到文件") }
+        } }
+        compose.setContent { AppTheme { RunSteps(steps, false) } }
+        compose.onNode(hasStateDescription("已收起")).performClick()
+        compose.onNodeWithText("工具调用 · step4").performClick()
+        val summary = compose.onNodeWithText("找不到文件").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val args = compose.onNodeWithText("复制参数").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue(summary.bottom <= args.top)
+        compose.onNodeWithText("复制结果").assertIsDisplayed()
+    }
+
+    @Test fun longToolListKeepsTheReplyVisibleAndCanReachEveryCall() {
+        val steps = List(92) { index -> buildJsonObject {
+            put("type", "tool_call"); put("tool_call_id", "t$index"); put("tool_name", "tool$index")
+            put("status", if (index == 91) "running" else "succeeded")
+            put("result", "结果$index")
+        } }
+        var focus by mutableStateOf<String?>(null)
+        compose.setContent {
+            AppTheme {
+                LazyColumn(Modifier.height(440.dp), reverseLayout = true) {
+                    item { Text("后续回复") }
+                    item { RunSteps(steps, true, focusedCall = focus) }
+                }
+            }
+        }
+        compose.onNode(hasStateDescription("已收起")).performClick()
+        compose.onNode(hasText("工具调用 · tool91") and hasStateDescription("详情已收起")).assertIsDisplayed()
+        compose.onNodeWithText("后续回复").assertIsDisplayed()
+        compose.onNode(hasStateDescription("已展开")).assertIsDisplayed()
+        assertTrue(compose.onAllNodes(hasStateDescription("详情已收起")).fetchSemanticsNodes().size < 12)
+        val calls = compose.onNode(hasScrollToIndexAction() and hasAnyAncestor(hasScrollToIndexAction()))
+        calls.performScrollToIndex(41)
+        compose.onNodeWithText("工具调用 · tool41").assertIsDisplayed().performClick()
+        compose.onNodeWithText("结果41").assertIsDisplayed()
+        calls.performScrollToIndex(0)
+        compose.onNodeWithText("工具调用 · tool0").assertIsDisplayed()
+        compose.runOnIdle { focus = "t41" }
+        compose.onNodeWithText("结果41").assertIsDisplayed()
+        compose.runOnIdle { focus = null }
+        compose.onNodeWithText("结果41").assertIsDisplayed()
+        compose.onNode(hasStateDescription("已展开")).performClick()
+        compose.onNodeWithText("后续回复").assertIsDisplayed()
+        compose.onNodeWithText("结果41").assertDoesNotExist()
+    }
+
     @Test fun locatedCallIsVisibleInALongReversedTimelineAndRemainsExpanded() {
         val steps = List(24) { index -> buildJsonObject {
             put("type", "tool_call"); put("tool_call_id", "t$index"); put("tool_name", "tool$index")
