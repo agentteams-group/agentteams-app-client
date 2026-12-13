@@ -85,9 +85,10 @@ struct MarkdownContent: View {
                 case .text(let content): rendered(content)
                 case .listItem(let marker,let content):
                     HStack(alignment:.firstTextBaseline,spacing:5) {
-                        Text(verbatim:marker).fixedSize()
+                        Text(verbatim:marker).fixedSize().accessibilityHidden(marker == "•")
                         rendered(content).fixedSize(horizontal:false,vertical:true)
                     }
+                    .accessibilityElement(children:.combine)
                 case .heading(let title):
                     rendered(title).font(.headline).padding(.top,index == 0 ? 0 : 4)
                         .accessibilityAddTraits(.isHeader)
