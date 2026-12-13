@@ -30,6 +30,21 @@ enum BrowserFile: Hashable, Identifiable {
             }
         }
     }
+    // Preview and sharing must both recheck access after the download.
+    @MainActor func original(in store: AppStore, session: AccountSession) async throws -> FileDownload? {
+        let result: FileDownload
+        switch self {
+        case .workspace(let entry):
+            result = try await store.api.localFile(session,file:entry)
+        case .team(let entry):
+            guard entry.isVisible(in:store.teams) else { return nil }
+            result = try await store.api.localFile(session,file:entry)
+            guard entry.isVisible(in:store.teams), store.session?.dashboardID == session.dashboardID else { return nil }
+        }
+        guard !Task.isCancelled, store.session?.id == session.id else { return nil }
+        return result
+    }
+
     var destination: SaveDirectory? {
         guard case let .workspace(file) = self else { return nil }
         switch file.source { case .artifact: return .task; case .matrix: return .chat; case .personal: return nil }

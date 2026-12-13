@@ -702,3 +702,9 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - 确认窗口打开后改为只读，浅色 writeGuard1 21.284 秒，深色 writeGuardFinal 22.422 秒通过。确认时按最新团队名称、根目录和成员资格校验，未发起上传，菜单仅余个人文件。以上场景只用于验证客户端收到权限变化后的处理，真实跨账号撤权及团队写入仍待验。测试应用已卸载，临时服务已停止。部分 Xcode 测试后附加诊断报告找不到 simctl，完整 Xcode 路径下的应用操作、结果包与附件导出均成功。
 - 真实服务验证 使用 127.0.0.1:18080。accessLive 中 testRoomPhotoGallery 29.288 秒通过，已读 dev-team 群切换第二张、打开原件、侧滑返回保留选择。testWorkspaceImageEdgeBack 首次因 Dashboard 登录过期失败，Matrix 会话保持正常。accessRenew1 的安全输入未完成，accessRenew2 通过一次性本机管道辅助填写安全框，点击正式验证按钮、恢复目录并从团队文件打开历史图片，21.247 秒通过。管道、临时逻辑及该构建产品已清理。正式代码 teamAccessFinal 用 AT_IOS_TEAM=dev-team 和 AT_IOS_TEAM_IMAGE=Paste-avatar.png 搜索文件，17.757 秒通过。30 KB 原件来自团队聊天附件，下载按钮可用，返回后搜索词与结果保留。真实服务及隔离截图分组见本地 build/current/iOS-file-access.html（18 张）。
 - Xcode 26.3、Swift 6.2.4、模拟器 SDK 26.2、iPhone 17 Pro iOS 26.3.1。scripts/check.sh 通过，257 项通过、21 项按条件跳过。新增测试覆盖同名不同目录、同目录不同团队、可读但不可写和撤权。仅改 ATUI、测试和验收记录。模拟器双架构包解压验签、安装启动和动态库比对均通过，SHA-256 为 5440eeacc423fbc880567a9b6977aff0d083b37a8611fd1fc480418c71d479ae。
+
+### F13、F30、F44 · 图集直接分享选中原件
+
+- 主图右下角改为 34 pt 分享图标、44 pt 热区，主图其他位置仍可打开原件。分享时重新请求当前文件并复用预览的权限校验，系统面板关闭后释放临时原件。没有把缩略图作为原件分享。未修改 ATCore 和服务端。
+- iPhone 17 Pro、iOS 26.3.1，真实 127.0.0.1:18080 已读 dev-team 群。shareLive1 30.598 秒，发现列表箭头挤占预览区，隐藏了图集行的多余箭头。shareLive2 量得 43.999999999999886 pt，断言与其他按钮统一允许 0.01 pt 浮点误差。shareLive3 用时 33.467 秒，切到第二个媒体地址，系统面板显示对应 30 KB PNG，取消后保留选择，点主图和侧滑返回通过。未向任何人分享。见 build/current/share-live-switched.png、share-live-shareSheet.png 和 share-live-photoBack.png。
+- 单消息八图仅为本机回环服务的独立样例。旧版 inlineShareRed 找不到入口，inlineShare1 浅色 17.366 秒、inlineShareDark 深色 18.448 秒，分享面板对应第二张 lime-mac-dark.png，返回后横滑选到第八张。shareGuards1 23.196 秒，延迟四秒期间切到第一张，未误弹第二张的分享面板。第二张再次分享返回 403，撤下主图、缩略图和分享入口，重新查看成功后恢复。见 share-example-share.png、share-dark-selected.png 和 share-guard-locked.png。真实单条多图、多人权限变化与外部分享投递未验。checkInlineShare 的 Swift 测试 257 通过、21 条件跳过，模拟器构建通过。

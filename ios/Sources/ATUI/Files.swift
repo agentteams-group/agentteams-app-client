@@ -336,15 +336,7 @@ private struct FilePreviewPage: View {
         failure = nil
         guard requestedOriginal || !PreviewLimit.exceeded(ext,size:file.size) else { return }
         do {
-            let result: FileDownload
-            switch file {
-            case let .workspace(entry): result = try await store.api.localFile(s,file:entry)
-            case let .team(entry):
-                guard entry.isVisible(in:store.teams) else { return }
-                result = try await store.api.localFile(s,file:entry)
-                guard entry.isVisible(in:store.teams), store.session?.dashboardID == s.dashboardID else { return }
-            }
-            guard !Task.isCancelled, store.session?.id == s.id else { return }
+            guard let result = try await file.original(in:store,session:s) else { return }
             if !PreviewLimit.exceeded(ext,size:result.size),
                PreviewContent.isText(ext) {
                 if result.size <= 2_000_000 {

@@ -41,15 +41,20 @@ struct ChatImageGallery: View {
                     Color.canvas.aspectRatio(16/9,contentMode:.fit)
                         .overlay { thumbnail(current) }
                         .clipShape(RoundedRectangle(cornerRadius:13))
-                        .overlay(alignment:.bottomTrailing) {
-                            Image(systemName:"arrow.up.left.and.arrow.down.right")
-                                .font(.system(size:13,weight:.medium)).frame(width:32,height:32)
-                                .background(.regularMaterial,in:Circle()).padding(8)
-                        }
                         .contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                }.buttonStyle(.plain).navigationLinkIndicatorVisibility(.hidden)
                     .accessibilityLabel((unavailable.contains(current) ? "图片不可用，重新查看 " : "查看原图 ") + current.displayName)
                     .accessibilityIdentifier("gallery.open")
+                    #if os(iOS)
+                    .overlay(alignment:.bottomTrailing) {
+                        if previews[current] != nil {
+                            GalleryShareButton(store:store,file:current) {
+                                previews[current] = nil
+                                unavailable.insert(current)
+                            }.id(current).padding(4)
+                        }
+                    }
+                    #endif
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal) {
                         LazyHStack(spacing:4) {
@@ -152,3 +157,55 @@ struct ChatImageGallery: View {
         return try Data(contentsOf:file.url)
     }
 }
+
+#if os(iOS)
+private struct GalleryShareButton: View {
+    let store: AppStore
+    let file: BrowserFile
+    let onUnavailable: () -> Void
+    @State private var preparing = false
+    @State private var sheet: ImageShareSheet?
+    @State private var failed = false
+
+    var body: some View {
+        Button { preparing = true } label: {
+            Group {
+                if preparing { ProgressView().controlSize(.small) }
+                else { Image(systemName:"square.and.arrow.up").font(.system(size:15,weight:.medium)) }
+            }
+            .frame(width:34,height:34).background(.regularMaterial,in:Circle())
+            .frame(width:44,height:44).contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(preparing)
+            .accessibilityLabel((preparing ? "正在下载 " : "分享原图 ") + file.displayName)
+            .accessibilityIdentifier("gallery.share")
+            .task(id:preparing) {
+                guard preparing else { return }
+                defer { preparing = false }
+                guard let session = store.session else { return }
+                do {
+                    guard let original = try await file.original(in:store,session:session) else { return }
+                    sheet = ImageShareSheet(original:original)
+                } catch {
+                    guard !Task.isCancelled, session.id == store.session?.id else { return }
+                    if case APIError.http(let status,_) = error, [401,403,404].contains(status) {
+                        onUnavailable()
+                    } else { failed = true }
+                }
+            }
+            .sheet(item:$sheet) { $0.presentationDetents([.medium,.large]) }
+            .alert("原图下载失败，请重试",isPresented:$failed) { Button("好",role:.cancel) {} }
+    }
+}
+
+// Retain the temporary original until the system sheet closes.
+private struct ImageShareSheet: UIViewControllerRepresentable, Identifiable {
+    let original: FileDownload
+    var id: URL { original.url }
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems:[original.url],applicationActivities:nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+#endif
