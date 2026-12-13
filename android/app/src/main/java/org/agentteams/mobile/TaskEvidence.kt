@@ -40,12 +40,14 @@ import java.time.format.DateTimeFormatter
     var refresh by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var failed by remember { mutableStateOf(false) }
+    val previous = remember(children) {
+        children.mapNotNull { it.previousAttempt() }.distinctBy { it.id }
+            .filterNot { old -> children.any { it.id == old.id } }
+    }
     LaunchedEffect(children, refresh) {
         loading = true
         failed = false
         val loaded = mutableMapOf<BoardTask, TaskMetadata>()
-        val previous = children.mapNotNull { it.previousAttempt() }.distinctBy { it.id }
-            .filterNot { old -> children.any { it.id == old.id } }
         for (child in children + previous) {
             if (child.stage == TaskStage.PENDING && child.executionRoomId == null && child.created.isEmpty()) continue
             try {
@@ -65,18 +67,32 @@ import java.time.format.DateTimeFormatter
         loading = false
     }
     val events = remember(task, meta, nodes) { taskEvents(task, meta, nodes) }
-    val clock = remember { DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").withZone(ZoneId.systemDefault()) }
-    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+    val previousIds = remember(previous) { previous.mapTo(mutableSetOf()) { it.id } }
     if (failed) {
         ErrorBanner("部分节点事件未能读取")
         Action("重试", !loading) { refresh++ }
     }
     if (events.isEmpty() && !loading && !failed) Text("暂无已记录的事件")
-    else if (events.isNotEmpty()) SectionTitle("事件时间线 · ${events.size}")
+    else TimelineRows(task, events, previousIds, loading, model::openTask)
+}
+
+@Composable internal fun TimelineRows(task: BoardTask, events: List<TaskEvent>, previousIds: Set<String>,
+    loading: Boolean, openTask: (String) -> Unit) {
+    val clock = remember { DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").withZone(ZoneId.systemDefault()) }
+    if (loading) {
+        SectionTitle("正在加载事件…")
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+    } else if (events.isNotEmpty()) {
+        val count = events.count { it.task.id in previousIds }
+        val suffix = if (count == 0) "" else "（含返工前 $count 条）"
+        SectionTitle("事件时间线 · ${events.size}$suffix")
+    }
     events.forEach { event ->
         val node = event.task
         val open = node.id != task.id
-        Column(Modifier.fillMaxWidth().then(if (open) Modifier.clickable(onClickLabel = "打开子任务") { model.openTask(node.id) }
+        val prior = node.id in previousIds
+        val label = if (prior) "打开返工前记录" else "打开子任务"
+        Column(Modifier.fillMaxWidth().then(if (open) Modifier.clickable(onClickLabel = label) { openTask(node.id) }
             else Modifier).heightIn(min = 48.dp).padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row {
                 Text("● ", color = event.stage.color())
@@ -84,7 +100,7 @@ import java.time.format.DateTimeFormatter
                 Text(clock.format(event.time), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             val actor = event.actorLabel
-            Text(listOfNotNull(if (open) node.title else "当前任务", actor).joinToString(" · "),
+            Text(listOfNotNull(if (prior) "返工前" else null, if (open) node.title else "当前任务", actor).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             event.note?.takeIf { it.isNotBlank() }?.let { Text(it) }
         }

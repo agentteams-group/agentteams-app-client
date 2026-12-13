@@ -53,7 +53,7 @@
 | F47 | 永久删除 | 缺永久删除 | 已验收 · 两个临时任务房间分别删除后，meta 和文件均不可访问，原有 20 条记录保留 |
 | F48 | 连接恢复与失败 | 有前台同步，需补重连和会话隔离 | 已验收 · 断网保留原内容与草稿，补齐 52 次编辑，普通消息和队列重试只发一次。Matrix 401 重登恢复原任务。Dashboard 401 在文件页和账号页分别实测重连，保持 Matrix 登录 |
 | F49 | 系统交互与无障碍 | 需重做主题及无障碍适配 | 已验收 · 320dp、1.3 倍字、深色、关闭动画、输入法、返回、键盘和焦点恢复通过。TalkBack 普通话实听助手列表、未读、选中状态、工作台与任务详情，系统无障碍焦点和滚动到达节点产物。 |
-| F50 | 跨端走查 | 待真实账号跨端联调 | 待验证 · 同部署、双角色、三端核心库核对通过。管理员 21 条任务、普通成员 6 条，文件一致。已清理账号和房间权限。尚缺 iOS 与 macOS 同部署六组界面走查 |
+| F50 | 跨端走查 | 待真实账号跨端联调 | 待验证 · 同一 main-dev 双角色登录与 #1853 拓扑到协作房间已核对。Mac 通过视图状态切换，未验证鼠标操作。第 2、3、5、6 组仍缺完整三端操作证据。测试成员与临时权限已清理 |
 
 ## 阶段 1
 
@@ -566,3 +566,13 @@
 - flag-row、flag-confirm、flag-preview、flag-global 记录从交付卡进入所属节点、取消、再次确认、预览和工作台产物页。比照手机稿保留文件行尺寸和辅助字号，以警告图标及文字说明风险。系统保存界面跟随设备语言。列表已标记时确认前不获取文件内容。对未标记的普通文本按 task_files.go 第 186–198 行先检查 view=text 返回的敏感标记，最多检查首 32 KiB，增加一次预览请求。旧文本动态标记仅有契约测试。
 - 只归档并删除本次测试新建的独立任务房间。再次拉取完整任务列表，与原有 21 条 ID 一致，节点文件列表返回 404。flag-after 显示原会话仍保留消息，失去任务归属后撤下下载入口。已按 SHA-256 校验后移除设备下载样本。实测代码与日志在 tests/flagged-delivery，未编入交付 APK。
 - flagFinal 构建、150 项核心测试、50 项设备测试通过。lint 0 错误、9 警告，含依赖更新、调试包明文连接、allowBackup 和位图 API 建议。两台 API 35 模拟器与交付 APK 的 SHA-256 前缀均为 8f052e701945。复核 Codex Harness main 仍为 d37714c，Dashboard 的 review.report 定义仍标注消费侧先行。F23 图片回执、F31 真实审查报告和 F50 三端同部署界面验收仍待验证。
+
+## F37、F50 双角色登录与 #1853 任务回溯
+
+- 12 月 13 日 08:17–08:42，沿用 main-dev 的 Controller 98d433d68ffd、Dashboard local-20261213011936 和 Codex Harness local-20261213011012。见交付目录 role-ui.html 和 tests/role-ui。Android 15 API 35 用 3985ee1 验证普通成员，管理员复测用 SHA-256 前缀 ac5c9ca31c9a 的 APK。iOS 26.3.1 取 90bc9d6 快照在专用模拟器用 XCUI 登录、导航并退出。macOS 27.2.1 取 5fa75dc 生产登录逻辑与 SwiftUI 视图，切换选择状态后离屏取图，未验证鼠标操作。所有探针在 Android 构建目录，未修改 Apple 工作区。对照结论只覆盖这些版本。
+- 第 1 组。普通成员只加入 dev-team，可见 4 个 Worker、6 个任务，无助手私聊，个人目录为空。三端「工作台 → 我的文件」可见团队知识、项目、报告、任务和聊天附件目录。iOS 把无权列出 Manager 显示为部分数据不可用，见 member-ios-permission。Team Admin 可见两个团队、8 个 Worker、1 个 Manager、21 个任务。Mac 个人根目录截图少一行 ios-preview，任务列表包含子任务，手机看板按主任务收拢。测试账号已移除，Human 列表、房间成员和权限逐项与基线一致，见 cleanup.txt。专用 iOS 模拟器已删除。
+- 第 4 组。三端均显示 #1853 完成、6/6，拓扑进入独立复测节点，查看概要、36 项文件和 AC8_repo_regression_pytest.txt，核对事件并返回同一协作房间。Android 拓扑含主任务。GET /api/v1/tasks/{id}/meta?team=agentteams-team 显示主任务 4 条历史加创建时间，当前 6 个节点共 31 条历史。revision_of 关联的旧执行 exec-fe1559bd4f772be1aa204f9a8ab21b61 另有 5 条阻塞过程，见 history.log。该版 Mac 的 Workbench.swift 展示主任务 4 条，iOS 的 TaskEventList.swift 汇集当前 36 条，Android 包含返工前共 41 条。
+- Android 保留原有历史来源。节点加载中显示进度，加载后列明返工前条数，旧记录增加「返工前」前缀及独立读屏操作名，点击同名节点仍分别进入对应执行。time-events、time-revision、time-execution、time-back 记录正常启动 APK 的详情和返回原位置。沿用手机稿紧凑字号和 48 dp 热区。新增同名执行及加载阶段的 Compose 测试。
+- 08:33 在临时测试内用 performClick 点击长记录时发生一次 SnapshotStateObserver 并发异常，见 observer-failure.log。系统点击重跑、独立启动正式调试包点击同一项并返回都通过。尚未定位并发原因。临时登录文件与主应用共用了 Keystore 别名，首台模拟器随后需要重新登录，已重连 Matrix 与 Dashboard，见 time-verified、time-main。后续探针需隔离应用身份或密钥。第二台登录有效。
+- Xcode 测试构建期间磁盘耗尽，08:20 OrbStack 因 StorageFull 停止。只压缩本工作区可复原的旧中间 APK，08:22 恢复原有栈。08:35 再次核对 21 条任务 ID 和状态摘要、两团队、8 个 Worker、1 个 Human 与 19 个已加入的房间，见 after.log。启动时 Manager 模型检查一度报网络错误。08:41 从 Android 发到仅有本人和 Manager 的会话，收到 ANDROID_RECOVERY_0841，见 time-sent 和 time-manager。原有 Trace Collector 写入目录权限错误在中断前已有，未更改服务配置。
+- timelineFinal 构建通过，150 项核心测试、51 项设备测试全部通过，lint 0 错误、9 个警告。两台设备安装包与交付 APK 的 SHA-256 一致。F23 的图片补充回执与 F31 的真实审查报告仍待上游支持。

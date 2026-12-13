@@ -16,6 +16,8 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.ColorUtils
 import org.agentteams.mobile.core.TaskStage
+import org.agentteams.mobile.core.TaskEvent
+import java.time.Instant
 import org.agentteams.mobile.core.traceChunks
 import org.agentteams.mobile.core.TraceRow
 import org.agentteams.mobile.core.TaskTraceBundle
@@ -32,6 +34,28 @@ import org.junit.Test
 
 class TaskGraphTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun timelineDistinguishesOlderExecutionFromItsSameNamedReplacement() {
+        val task = BoardTask("blue//root", "root", "", "blue", "任务", "", "completed", "agent", null, null)
+        val node = task.copy(id = "blue//new", taskId = "new", title = "复核")
+        val old = node.copy(id = "blue//old", taskId = "old")
+        val event = TaskEvent(node, Instant.EPOCH, 1, "开始执行", TaskStage.ACTIVE)
+        var loading by mutableStateOf(true)
+        var opened = ""
+        compose.setContent {
+            Column {
+                TimelineRows(task, listOf(event, event.copy(task = old)), setOf(old.id), loading) { opened = it }
+            }
+        }
+        compose.onNodeWithText("正在加载事件…").assertExists()
+        compose.onNodeWithText("事件时间线 · 2", substring = true).assertDoesNotExist()
+        compose.runOnIdle { loading = false }
+        compose.onNodeWithText("事件时间线 · 2（含返工前 1 条）").assertExists()
+        compose.onNodeWithText("返工前 · 复核").performClick()
+        compose.runOnIdle { check(opened == old.id) }
+        compose.onNodeWithText("复核").performClick()
+        compose.runOnIdle { check(opened == node.id) }
+    }
 
     @Test fun projectSelectionSurvivesSearchAndRestoreUntilTheProjectDisappears() {
         val red = BoardTask("red/p/id", "id", "p", "red", "任务乙", "交付", "completed", "qa", "!a:s", null)
