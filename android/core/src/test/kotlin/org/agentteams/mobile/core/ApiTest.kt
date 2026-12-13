@@ -337,6 +337,19 @@ class ApiTest {
         assertEquals(0, api.deleteArchived(session(), "!room:s"))
     }
 
+    @Test fun archiveListAndRoomPermissionsFollowAnotherDevicesChanges() = runBlocking {
+        val room = "!room:s"
+        for (archived in listOf(false, true, false)) {
+            val rows = if (archived) """{"room_id":"!room:s","can_archive":true}""" else ""
+            enqueue("""{"rooms":[$rows]}""")
+            enqueue("""{"is_task_room":true,"archived":$archived,"can_archive":true}""")
+            assertEquals(archived, api.archivedRooms(session()).any { it.room_id == room })
+            assertEquals(ArchiveStatus(archived, is_task_room = true, can_archive = true), api.archiveStatus(session(), room))
+            assertEquals("/controller/api/v1/task-rooms/archived", server.takeRequest().path)
+            assertEquals("/controller/api/v1/task-rooms/!room:s/archive", server.takeRequest().path)
+        }
+    }
+
     @Test fun restoringARoomRequiresFreshConfirmationFromTheController() = runBlocking {
         enqueue("{}")
         enqueue("""{"is_task_room":true,"archived":true}""")

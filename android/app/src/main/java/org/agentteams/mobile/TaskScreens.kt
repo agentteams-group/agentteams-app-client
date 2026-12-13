@@ -239,15 +239,18 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
     var cancellation by remember { mutableStateOf<String?>(null) }
     var reason by rememberSaveable { mutableStateOf("") }
     var cancel by remember { mutableStateOf(false) }
-    var archive by remember { mutableStateOf(false) }
     var showTrace by rememberSaveable { mutableStateOf(false) }
-    var archives by remember { mutableStateOf<Map<String, ArchiveStatus>>(emptyMap()) }
     val scope = rememberCoroutineScope()
     val graph = remember(task, state.tasks) { taskTopology(task, state.tasks) }
     val children = remember(task, state.tasks) { task.subtasks(state.tasks) }
     val targets = children.ifEmpty { listOf(task) }
     val rooms = targets.mapNotNull { it.executionRoomId }
     val archiveIds = if (rooms.size == targets.size) rooms.distinct() else emptyList()
+    val roomArchives = state.archivedRooms.filter { it.room_id in archiveIds }
+    var archives by remember(archiveIds) { mutableStateOf<Map<String, ArchiveStatus>>(emptyMap()) }
+    // Keep the button's height while rechecking permissions without reusing an old confirmation.
+    var archiveReady by remember(archiveIds, roomArchives) { mutableStateOf(false) }
+    var archive by remember(archiveIds, roomArchives, archives) { mutableStateOf(false) }
     val active = (children + task).any { it.stage !in setOf(TaskStage.CANCELLED, TaskStage.COMPLETED, TaskStage.FAILED) }
     val canArchive = archiveIds.isNotEmpty() && archiveIds.all { archives[it]?.let { room -> room.is_task_room && room.can_archive } == true }
     val archived = archiveIds.isNotEmpty() && archiveIds.all { archives[it]?.archived == true }
@@ -258,6 +261,7 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
             try { id to model.archiveStatus(id) }
             catch (failure: ApiException) { if (failure.status == 404) null else throw failure }
         }.toMap()
+        archiveReady = true
     }
     fun perform(action: suspend () -> Unit) {
         working = true; error = null
@@ -282,9 +286,13 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
         try { files = model.taskFiles(task) }
         catch (failure: Exception) { if (failure is CancellationException) throw failure; filesError = failure.localizedMessage }
     }
-    LaunchedEffect(archiveIds) {
+    LaunchedEffect(archiveIds, roomArchives) {
         try { archiveStatus() }
-        catch (failure: Exception) { if (failure is CancellationException) throw failure; error = failure.localizedMessage }
+        catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            archives = emptyMap()
+            error = failure.localizedMessage
+        }
     }
     var page by rememberSaveable { mutableIntStateOf(0) }
     var nodeId by rememberSaveable { mutableStateOf(task.id) }
@@ -393,7 +401,9 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
     }
     cancellation?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     if (canCancel) OutlinedButton(onClick = { cancel = true }, enabled = !working) { Text("取消任务") }
-    if (canArchive) OutlinedButton(onClick = { archive = true }, enabled = !working) { Text(if (archived) "恢复归档房间" else "归档协作房间") }
+    if (canArchive) OutlinedButton(onClick = { archive = true }, enabled = !working && archiveReady) {
+        Text(if (!archiveReady) "正在核对权限…" else if (archived) "恢复归档房间" else "归档协作房间")
+    }
     if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
     error?.let { ErrorBanner(it) }
     preview?.let { FilePreviewDialog(it) { preview = null } }

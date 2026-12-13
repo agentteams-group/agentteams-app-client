@@ -53,7 +53,7 @@
 | F47 | 永久删除 | 缺永久删除 | 已验收 · 运行中禁删，确认列出关联记录，核对删除回执。最新一轮 3 条记录的 meta 和 files 全部 404，原 21 条任务状态、团队、房间不变 |
 | F48 | 连接恢复与失败 | 有前台同步，需补重连和会话隔离 | 已验收 · 断网保留原内容与草稿，补齐 52 次编辑，普通消息和队列重试只发一次。Matrix 401 重登恢复原任务。Dashboard 401 在文件页和账号页实测重连。429 延迟解析及登录提示已通过契约和设备测试，未触发 Android 真服务限流 |
 | F49 | 系统交互与无障碍 | 需重做主题及无障碍适配 | 已验收 · 320dp、1.3 倍字、深色、关闭动画、输入法、返回、键盘和焦点恢复通过。TalkBack 普通话实听助手列表、未读、选中状态、工作台与任务详情，系统无障碍焦点和滚动到达节点产物。 |
-| F50 | 跨端走查 | 待真实账号跨端联调 | 待验证 · main-dev 双角色、助手补充和排队、群聊配图及定位、历史附件保存、系统导出、#1853 均已对照。Android 取消及删除测试任务，iOS 恢复、Mac 再归档。仍缺该部署群聊结构化答复和 Apple 各端单独取消、删除。Mac 部分操作通过状态切换 |
+| F50 | 跨端走查 | 待真实账号跨端联调 | 待验证 · main-dev 双角色、助手补充和排队、群聊配图及定位、历史附件保存、系统导出、#1853 均已对照。Android 和 Mac 分别完成任务取消、归档、恢复及删除。仍缺该部署群聊结构化答复、iOS 单独取消及删除。Mac 部分操作通过客户端方法驱动 |
 
 ## 阶段 1
 
@@ -623,3 +623,12 @@
 - dev-team 最近 150 条原始事件含编辑，检查 m.new_content 后统计到字符串版本 1 的思考 10、工具调用 8、正文 3、错误 2，见 tests/group/versions.log。两台 Android 15 API 35 模拟器复测群聊、执行摘要展开、本人和成员头像。未找到 review.report 生产者，Dashboard protocol.ts:135 仍标注消费侧先行。Codex Harness main 5125cc5 的 saved_message 仍只匹配单条 input_text，F23 和 F31 保留待验证。
 - F50 第 5 组补证。基于 macOS 5fa75dc 的原始 FilePreview 和 main-dev 账号，在 Android 构建目录创建独立应用窗口。两次用系统下载面板保存 iOS 发布的历史图片。第一次选择了不同于脚本预期的临时目录，实物逐字节比对通过。第二次统一目标目录后自动校验、截图和退出成功。两份导出和 Android 原件均为 29,553 字节，SHA-256 均为 8a086201e7bb454d462ef90bc8e063728c00a5772c1453db549f9e6749665fc7，与 iOS 导出相同。见 group.html、tests/group/gb-mac.log 及 mac-downloads.txt。此结果补齐图片系统导出，不推断 Apple 每种文档都经过系统面板。
 - reviewVersion 构建及 164 项核心、55 项设备测试通过，lint 0 错误 9 警告，两个安装包 SHA-256 前缀 43fa63de6433。未改其他客户端或共享策略。
+
+## F45–F47、F50 Mac 发起取消与删除，Android 同步更新
+
+- 12 月 13 日 10:04–10:16。main-dev，Android 15、macOS 5fa75dc、Codex Harness，沿用 dev-team 的管理员账号。见 mac-cycle.html 和 tests/mac-cycle。只在 Android 构建目录生成本地测试程序，Mac 用 WorkItemRecord.canCancel、APIClient.cancelTask、RoomOperation.allowed 和 Workspace.changeRoom 驱动实际客户端请求及 SwiftUI 视图。未手动点击 Mac 破坏性操作菜单。
+- 共享协议问题。发到 dev-team Leader 双人会话的两次新建请求均未产生任务。检查 Matrix /messages 和 Leader 原生会话的事件关联，09:06 成功的一轮有对应 Task input references，10:05 的两个 m.text 只见事件 ID，工具报 choose an inputId supplied by the framework。检查 main-dev 容器 /opt/agentteams/codex/src/agentteams_codex/task_protocol.py:54–66、bridge.py:1092–1103、1164–1180、managed_matrix.py:97–113、396。普通会话把引用附加到 instructions，无提及的群聊经 leader_intake 可把当前 inputId 加入消息上下文。确认仍为 21 条后从 dev-team 无提及群聊发送，观察到对应引用并成功新建。未伪造 inputId、重置会话、修改 Worker 或改变发送协议。见 private-refs.log 和 team-refs.log 的字段计数，不据此推断所有私聊都会失败。
+- 独立测试任务 AndroidQA-MacLife-1004。首节点交付 life.md，第二节点执行中。Mac 取消回执为 applied，Android 拓扑自动显示 1/2 已完成，主任务和第二个节点已取消。未验证工具进程立即退出。两端都从归档房间读到 MAC1004，Mac 多次回读 7 字节摘要相同。
+- Android 353c683 停留在详情时，另一端归档后超过一次 15 秒前台刷新周期仍显示归档按钮，见 mcycle-stale-confirm。旧逻辑只在房间 ID 改变时查询权限。现在按关联房间的归档记录更新权限，废弃旧确认框。中间包 bb89d947c5aa 先移除按钮导致页面上跳，最终包在核对期间保留禁用按钮。mcycle-before-restore 至 mcycle-after-archive 两个方向均在原位置切换，未点击 Android 确认。补充列表和单房间状态的连续响应契约测试。
+- 删除前再次核对独立测试房间、3 个测试 ID、成员、权限、两个取消及一个完成的状态、仅一份自建文件的版本摘要，原 21 条任务不属于该房间。Mac 删除后 3 组 meta 与 files 均为 404，归档列表为空，原任务 ID、状态、团队、房间不变。Android 收起操作，提示返回看板。保留来源会话历史。
+- mStable 构建成功，165 项核心测试与 55 项设备测试通过，lint 0 错误 9 警告。两台模拟器和 Debug APK 的 SHA-256 前缀相同，均为 f4eadc856411。
