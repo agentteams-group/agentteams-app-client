@@ -948,3 +948,10 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - 16 并行节点只用于独立应用预览。GraphWide27 的 31% 全图缩放下字太小，GraphWide27b 调整后最小比例为 60%，实测首节点 85.33 × 44.67 pt。横滑至最后一列，点上沿内侧 2 pt 打开第 16 项，核对执行 ID。截图见 build/current/GraphWide27b-graphWideLeft.png、GraphWide27b-graphWideRight.png 和 GraphWide27b-graphWideNode.png。测试应用已移除，临时回环服务已关闭。
 - 最终版 GraphFinal27 真实 #1853，双指放大、缩小均未误开节点，适配后点中心打开，关闭后节点仍为选中状态。缩到 60% 后首节点 85.33 × 60.67 pt，点上沿内侧 2 pt 再次进入子任务概要。截图 build/current/GraphFinal27-graphFit.png、GraphFinal27-graphMinimum.png、GraphFinal27-graphTap.png。GraphFinalDark27 真实 #1854，深色最大辅助字号，从首个节点切到全部 10 份产物，打开 analysis-notes.md 并侧滑返回，原文件行位置误差在 2 pt 内，切回节点后返回拓扑。截图前缀 GraphFinalDark27，模拟器已恢复浅色。
 - Xcode 27.2、Swift 6.4.2、模拟器 SDK 27.2。SwiftPM 常规 297 项通过，21 项按需跳过，另行运行 GraphScope27 的 2 项真实测试通过。build/current/AgentTeamsMobile-simulator-graph27.zip 含 arm64 和 x86_64，解包验签和动态库比对通过。真机 Debug 构建和签名检查通过，仍有 iPad 方向警告，未装到真机。真实宽图、真机点按和完整读屏待验。
+
+### F07、F13、F41、F42 · 12 月 13 日从聊天历史直接打开演示文稿
+
+- 在 iOS 26.3 的 iPhone 17 Pro 模拟器连接本机 Matrix，平台助手第三次慢速上翻时主线程在 SwiftUI 布局中持续占用单核。PPTScrollBase27 复现。诊断时第 14 行保持 43.33 pt，列表估算高度在 2309 和 2382 pt 之间反复变化。尚未点开附件。调整表格横向滚动和关闭旧版高度观测均无效，已撤回。诊断日志未进入交付代码。
+- iOS 18 及以上对最多 50 条可见消息行使用实际布局，超过时仍按需绘制。50 取自单页 Matrix 事件上限，实际合并后行数通常更少。未改 ATCore、分页游标、服务端或 PPTX 原件。iOS 17 仍依赖底部标记按需出现和消失，保留原路径。
+- PPTPagesDeep27 使用 AT_IOS_HISTORY_PAGES=6，上翻自动加载，显示行数 8 → 17 → 30 → 38 → 47 → 57 → 68。六页分别在加载后复查可见标记，位置均未继续漂移。PPTScrollBound27 验证会话搜索定位。PPTDirect27 使用 AT_IOS_SLIDE_SCROLL=1，前四次慢滑、后四次快滑，直接点击 nacos-introduction-fixed.pptx，出现 1 / 21，前进到第 3 页、放大、适配、退回第 1 页和侧滑返回原卡片均通过。实图见 build/current/PPTDirect27-turnDeckList.png、PPTDirect27-turnDeckThird.png 和 PPTPagesDeep27-historyAfter5.png。
+- Xcode 27.2 通过模拟器和本地开发签名构建。SwiftPM 297 项通过，21 项按需跳过。build/current/AgentTeams-PPT-scroll-iPhone.zip 和 AgentTeams-PPT-scroll-simulator.zip 均已验证签名及压缩包完整性。未连接真机，未验证 iOS 17、超长图文会话及实时新增跨越 50 行时的展开状态。

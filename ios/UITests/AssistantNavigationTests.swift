@@ -1908,7 +1908,8 @@ final class AssistantNavigationTests: XCTestCase {
         }
         var count = try loaded()
         capture("historyOpened")
-        for page in 1...4 {
+        let pages = Int(env["AT_IOS_HISTORY_PAGES"] ?? "") ?? 4
+        for page in 1...pages {
             for _ in 0..<20 {
                 timeline.swipeDown(velocity:.fast)
                 XCTAssertFalse(app.buttons["加载更早消息"].exists)
@@ -2352,13 +2353,22 @@ final class AssistantNavigationTests: XCTestCase {
             try openAssistant(app,name:assistant,throughReminder:false)
             let search = app.buttons["搜索会话"]
             XCTAssertTrue(search.wait(for:\.isEnabled,toEqual:true,timeout:12))
-            search.tap()
-            let field = app.textFields["搜索本会话消息"]
-            XCTAssertTrue(field.waitForExistence(timeout:5))
-            field.typeText(file)
-            let hit = app.scrollViews["search.results"].buttons.matching(NSPredicate(format:"label BEGINSWITH %@",file)).firstMatch
-            XCTAssertTrue(hit.wait(for:\.isHittable,toEqual:true,timeout:12))
-            hit.tap()
+            if env["AT_IOS_SLIDE_SCROLL"] == "1" {
+                for swipe in 0..<16 {
+                    if row.exists && row.isHittable { break }
+                    app.swipeDown(velocity:swipe < 4 ? .slow : .fast)
+                    XCTAssertTrue(search.isHittable)
+                    if swipe == 3 { capture("turnDeckHistory") }
+                }
+            } else {
+                search.tap()
+                let field = app.textFields["搜索本会话消息"]
+                XCTAssertTrue(field.waitForExistence(timeout:5))
+                field.typeText(file)
+                let hit = app.scrollViews["search.results"].buttons.matching(NSPredicate(format:"label BEGINSWITH %@",file)).firstMatch
+                XCTAssertTrue(hit.wait(for:\.isHittable,toEqual:true,timeout:12))
+                hit.tap()
+            }
             XCTAssertTrue(row.wait(for:\.isHittable,toEqual:true,timeout:12))
         } else {
             XCTAssertTrue(app.buttons["工作台"].waitForExistence(timeout:12))

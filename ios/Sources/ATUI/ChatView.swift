@@ -350,6 +350,16 @@ struct ChatView: View {
         }
     }
 
+    // A short page of mixed-height replies can make LazyVStack oscillate between
+    // height estimates after a prepend. Measure up to one Matrix page directly.
+    @ViewBuilder private func timelineStack<Content: View>(count: Int, @ViewBuilder content: () -> Content) -> some View {
+        if #available(iOS 18, macOS 15, *), count <= 50 {
+            VStack(spacing:7,content:content)
+        } else {
+            LazyVStack(spacing:7,content:content)
+        }
+    }
+
     private var timeline: some View {
         let agents = Set(store.allAssistants.compactMap(\.matrixUserID))
         let humans = store.humanIDs
@@ -367,7 +377,7 @@ struct ChatView: View {
         let loadHistory = { pageBack(firstIDs,before:first) }
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 7) {
+                timelineStack(count:messages.count) {
                     if let cursor = room?.previousBatch {
                         Group {
                             if loadingHistory {
