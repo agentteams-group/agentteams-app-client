@@ -7,6 +7,9 @@ struct TaskActions: View {
     let name: String
     var task: BoardTask?
     var main = false
+    var tab: Binding<Int>?
+    var source: String?
+    var originEvent: String?
     @State private var status: RoomArchiveStatus?
     @State private var pending: RoomAction?
     @State private var failure: String?
@@ -46,8 +49,53 @@ struct TaskActions: View {
         }
     }
 
+    private var shortcuts: some View {
+        HStack(spacing:0) {
+            if let room, !store.readOnly.contains(room) {
+                Button { store.openRoom(room,name:name) } label: {
+                    shortcut("进入协作房间","bubble.left.and.bubble.right")
+                }
+            }
+            if let source, !source.isEmpty {
+                Button {
+                    let id = source.hasPrefix("room:") ? String(source.dropFirst(5)) : source
+                    store.openRoom(id,event:originEvent)
+                } label: {
+                    shortcut(originEvent == nil ? "进入来源会话" : "定位来源消息","scope")
+                }
+            }
+            if allowed || !roomActions.isEmpty {
+                Menu {
+                    archiveButtons
+                    if allowed {
+                        Button("取消任务", systemImage:"xmark.circle", role:.destructive) { confirm = true }
+                    }
+                } label: { shortcut("更多任务操作","ellipsis") }
+                .disabled(busy)
+            }
+        }.buttonStyle(.plain).foregroundStyle(Color.muted)
+    }
+
+    private func shortcut(_ title: String, _ icon: String) -> some View {
+        Image(systemName:icon).font(.system(size:16,weight:.medium))
+            .frame(width:44,height:44).contentShape(Rectangle()).accessibilityLabel(title)
+    }
+
     var body: some View {
         VStack(alignment:.leading, spacing:5) {
+            if let tab {
+                let tabs = Tabs(labels:["概要","拓扑","事件"],selected:tab)
+                ViewThatFits(in:.horizontal) {
+                    HStack(spacing:0) {
+                        tabs
+                        shortcuts.background(alignment:.bottom) { Color.line.frame(height:0.5) }
+                    }
+                    VStack(alignment:.trailing,spacing:0) {
+                        tabs
+                        shortcuts
+                    }
+                }
+            }
             if let cancellationStatus { Text(cancellationStatus).foregroundStyle(failed ? Color.waiting : Color.muted) }
             if let failure {
                 ErrorBanner(text: failure)
@@ -56,19 +104,6 @@ struct TaskActions: View {
             if status?.archived == true { Text("已归档 · 只读").foregroundStyle(Color.muted) }
             if task == nil {
                 HStack { archiveButtons }.labelStyle(.titleOnly).buttonStyle(ActionStyle(primary:false)).disabled(busy)
-            }
-        }
-        .toolbar {
-            if task != nil, allowed || !roomActions.isEmpty {
-                ToolbarItem(placement:.primaryAction) {
-                    Menu {
-                        archiveButtons
-                        if allowed {
-                            Button("取消任务", systemImage:"xmark.circle", role:.destructive) { confirm = true }
-                        }
-                    } label: { Label("更多任务操作", systemImage:"ellipsis") }
-                    .disabled(busy)
-                }
             }
         }
         .alert("取消任务？", isPresented:$confirm) {

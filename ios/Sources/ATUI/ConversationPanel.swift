@@ -50,7 +50,7 @@ struct ConversationTools: View {
                 Capsule().fill(.regularMaterial).overlay(Capsule().stroke(Color.line))
                     .shadow(color:.black.opacity(0.09),radius:4,y:2).padding(expanded ? 3 : 7)
             }
-            .simultaneousGesture(DragGesture().updating($drag) { value,offset,_ in
+            .highPriorityGesture(DragGesture(coordinateSpace:.global).updating($drag) { value,offset,_ in
                 offset = value.translation.height
             }.onEnded { value in
                 if travel > 0 { position = min(1,max(0,position + value.translation.height / travel)) }
@@ -65,6 +65,7 @@ struct ConversationPanel: View {
     let roomID: String
     let item: ConversationShelf
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var height = PresentationDetent.medium
     @State private var preview: BrowserFile?
 
@@ -87,7 +88,8 @@ struct ConversationPanel: View {
             .toolbar { Button("完成") { dismiss() } }
             .foregroundStyle(Color.ink).font(.copy)
         }
-        .presentationDetents([.medium,.large],selection:$height)
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium,.large],
+                             selection:typeSize.isAccessibilitySize ? .constant(.large) : $height)
         .presentationDragIndicator(.visible)
     }
 
@@ -120,6 +122,7 @@ func conversationFiles(_ room: ChatRoom, agents: Set<String>, teams: [Team]) -> 
 }
 
 private struct ConversationFiles: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let store: AppStore
     let room: ChatRoom
     let open: (BrowserFile) -> Void
@@ -150,7 +153,7 @@ private struct ConversationFiles: View {
                     let stamp = time.formatted(date:Calendar.current.isDateInToday(time) ? .omitted : .numeric,time:.shortened)
                     Button { open(file) } label: {
                         FileRow(store:store,item:file,origin:sender + " · " + stamp)
-                            .metadata.contentShape(Rectangle())
+                            .metadata(largeText:typeSize.isAccessibilitySize).contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityIdentifier("chat.file")
                 }
                 if let error { ErrorBanner(text:error) }

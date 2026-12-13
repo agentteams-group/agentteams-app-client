@@ -872,3 +872,10 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - Shelf27return 卡住时的主线程采样可见 SwiftUI 布局中重复调用 RunView、stopping 和 latestExecutions。现仅在房间、消息修订、登录用户、成员 ID 集合与助手 ID 集合均一致时复用上一次执行列表。每次查询仍重新检查房间可见性、只读和加密状态，停止回执独立读取，账号重置时清除。没有修改共享协议。
 - QueueTests 新增同一批消息下换成员、移除助手、只读、加密、失权、终态、回放和直接改事件的检查。SwiftPM 284 项通过、21 项按需跳过。临时 Debug 测量使用 501 条事件含一次运行，连续查询 1,000 次由 113.35 ms 降至 2.33 ms。两次都返回 1,000 次运行结果。已移除测时代码，不代表实际转场耗时。
 - testConversationShelf 增加 AT_IOS_REPEAT_TASK_RETURN=1。在本机真实平台助手打开同一个制作 PPT 任务并侧滑返回 5 次，然后从文件列表预览 PPT。iPhone 17 Pro 模拟器 iOS 26.3，Repeat27base 为 3.02 至 3.09 秒，Repeat27after 为 3.03 至 3.10 秒，计时包括自动化手势及可点击等待。改动前后均未再次卡住，未证明已解决原先的偶发卡顿。截图见 build/current/Repeat27after-turnReturned.png、Repeat27after-turnFilePreview.png。
+
+### 12 月 13 日 · F13、F21、F35、F38、F41、F45–F47、F49 操作移至标签栏与会话大字模式
+
+- 以此次布局覆盖此前导航栏方案。协作房间、来源和更多按顺序固定在概要、拓扑、事件右侧，窄屏或大字放不下时靠右另起一行。取消、归档、恢复和删除沿用原有条件和确认。未修改 ATCore 或服务接口。
+- iPhone 17 Pro 模拟器 iOS 26.3 连接本机服务。Tabs27before 记录旧布局，Tabs27a 在修复 Nacos PPT 任务上验证图标与标签中心对齐、44 pt 点击区、长内容滚动、房间返回事件、来源返回拓扑、归档确认后退出。最大辅助字号初次未找到屏外目标，Tabs27ax2 改选当前首项 #1854，深色两项测试均通过。没有提交归档、删除或取消。新位置的恢复及删除仍待实测。
+- ShelfAX27a 复现拖动灯泡意外展开，改为优先处理全局坐标拖动。Shelf27plain 浅色半屏通过。ShelfAX27c 文件名已经换行，但来源在半屏下沿。辅助字号默认用全高，ShelfAX27d 深色最大字号通过拖动不展开、收展不换位置、任务详情返回和 27 KB PPTX 翻至第 2 页。截图在 build/current，文件名前缀为上述测试名，后缀有 turnOverview、turnActions、turnFiles、turnFilePreview。
+- Xcode 27.2，SwiftPM 284 项通过，21 项跳过。签名构建覆盖安装到 iPhone 17，已回读 AgentTeams，未直接查看手机屏幕。模拟器包 build/current/AgentTeamsMobile-simulator-tabs27.zip 已解压核签和比对动态库。iPad 方向警告仍在。进展红点和曾经的偶发返回卡顿仍待真实变更和长期验证。

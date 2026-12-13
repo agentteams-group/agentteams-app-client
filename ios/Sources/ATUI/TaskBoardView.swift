@@ -172,8 +172,9 @@ struct TaskDetailView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if !size.isAccessibilitySize { title.padding(.horizontal,14).padding(.top,6) }
-            Tabs(labels: ["概要","拓扑","事件"], selected: $tab).padding(.horizontal, 14)
-            TaskActions(store:store,room:task.roomID,name:task.title,task:task,main:record?.task_kind == "main")
+            TaskActions(store:store,room:task.roomID,name:task.title,task:task,main:record?.task_kind == "main",
+                        tab:$tab,source:record?.source_room_id ?? meta["source_room_id"]?.string,
+                        originEvent:snapshot?.originEventId)
                 .padding(.horizontal,14)
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -194,21 +195,6 @@ struct TaskDetailView: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(14)
             }.id(tab).refreshable { refresh += 1 }
         }.background(Color.surface).detailBar("任务详情")
-        .toolbar {
-            ToolbarItemGroup(placement:.primaryAction) {
-                if let id = task.roomID, !store.readOnly.contains(id) {
-                    Button("进入协作房间",systemImage:"bubble.left.and.bubble.right") {
-                        store.openRoom(id,name:task.title)
-                    }
-                }
-                if let source = record?.source_room_id ?? meta["source_room_id"]?.string, !source.isEmpty {
-                    let id = source.hasPrefix("room:") ? String(source.dropFirst(5)) : source
-                    Button(snapshot?.originEventId == nil ? "进入来源会话" : "定位来源消息",systemImage:"scope") {
-                        store.openRoom(id,event:snapshot?.originEventId)
-                    }
-                }
-            }
-        }
         .task(id:revision) { await load() }
         .task(id:trace.request) { if let request = trace.request { await loadTrace(request) } }
         .onChange(of:store.session?.id) { trace = TaskTraceLoad() }

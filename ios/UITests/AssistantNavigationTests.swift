@@ -1422,15 +1422,27 @@ final class AssistantNavigationTests: XCTestCase {
         let task = app.buttons.matching(NSPredicate(format:"label CONTAINS %@",title)).firstMatch
         XCTAssertTrue(task.waitForExistence(timeout:10))
         task.tap()
-        let bar = app.navigationBars.buttons
-        let source = bar["定位来源消息"]
-        let more = bar["更多任务操作"]
+        let source = app.buttons["定位来源消息"]
+        let more = app.buttons["更多任务操作"]
+        let room = app.buttons["进入协作房间"]
         XCTAssertTrue(source.wait(for:\.isHittable,toEqual:true,timeout:10))
         XCTAssertTrue(more.wait(for:\.isHittable,toEqual:true,timeout:6))
-        XCTAssertTrue(bar["进入协作房间"].isHittable)
+        capture("turnOverview")
+        let events = app.buttons["事件"]
+        for action in [room,source,more] {
+            XCTAssertTrue(action.isHittable)
+            XCTAssertGreaterThanOrEqual(action.frame.width,43.99)
+            XCTAssertGreaterThanOrEqual(action.frame.height,43.99)
+            XCTAssertFalse(app.navigationBars.buttons[action.label].exists)
+            if env["AT_IOS_AX_SIZE"] == nil {
+                XCTAssertEqual(action.frame.midY,events.frame.midY,accuracy:1)
+                XCTAssertGreaterThanOrEqual(action.frame.minX,events.frame.maxX)
+            }
+        }
+        XCTAssertLessThanOrEqual(room.frame.maxX,source.frame.minX + 0.1)
+        XCTAssertLessThanOrEqual(source.frame.maxX,more.frame.minX + 0.1)
         XCTAssertFalse(app.scrollViews.buttons["归档"].exists)
         XCTAssertFalse(app.scrollViews.buttons["取消任务"].exists)
-        capture("turnOverview")
         more.tap()
         XCTAssertTrue(app.buttons["归档"].waitForExistence(timeout:4))
         capture("turnActions")
@@ -1472,8 +1484,9 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(task.waitForExistence(timeout:10))
         task.tap()
         XCTAssertTrue(app.staticTexts["任务结果"].waitForExistence(timeout:12))
-        let room = app.navigationBars.buttons["进入协作房间"]
+        let room = app.buttons["进入协作房间"]
         XCTAssertTrue(room.wait(for:\.isHittable,toEqual:true,timeout:5))
+        XCTAssertFalse(app.navigationBars.buttons["进入协作房间"].exists)
         capture("turnTaskTop")
         let top = room.frame.midY
         app.swipeUp()
@@ -2118,6 +2131,7 @@ final class AssistantNavigationTests: XCTestCase {
         let pages = try XCTUnwrap(env["AT_IOS_SLIDE_COUNT"])
         continueAfterFailure = false
         let app = XCUIApplication()
+        if let size = env["AT_IOS_AX_SIZE"] { app.launchArguments += ["-UIPreferredContentSizeCategoryName",size] }
         app.launch()
         try openAssistant(app,name:"AgentTeams 助手",throughReminder:false)
         let toggle = app.buttons["chat.tools"]
@@ -2126,9 +2140,18 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(toggle.waitForExistence(timeout:12))
         XCTAssertFalse(tasks.exists || files.exists)
         capture("turnCollapsed")
+        let beforeDrag = toggle.frame.midY
+        let grip = toggle.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
+        grip.press(forDuration:0.1,thenDragTo:grip.withOffset(CGVector(dx:0,dy:100)))
+        XCTAssertFalse(tasks.exists || files.exists)
         let y = toggle.frame.midY
+        XCTAssertGreaterThan(y,beforeDrag + 60)
         toggle.tap()
         XCTAssertTrue(tasks.waitForExistence(timeout:3))
+        for button in [toggle,tasks,files] {
+            XCTAssertGreaterThanOrEqual(button.frame.width,43.99)
+            XCTAssertGreaterThanOrEqual(button.frame.height,43.99)
+        }
         XCTAssertEqual(toggle.frame.midY,y,accuracy:1)
         toggle.tap()
         XCTAssertTrue(files.waitForNonExistence(timeout:3))
@@ -2158,6 +2181,9 @@ final class AssistantNavigationTests: XCTestCase {
         capture("turnReturned")
         files.tap()
         XCTAssertTrue(app.staticTexts["会话文件"].waitForExistence(timeout:5))
+        if env["AT_IOS_AX_SIZE"]?.contains("Accessibility") == true {
+            XCTAssertLessThan(app.staticTexts["会话文件"].frame.midY,app.frame.midY)
+        }
         let row = app.buttons.matching(NSPredicate(format:"identifier == 'chat.file' AND label CONTAINS %@",file)).firstMatch
         let delivered = row.waitForExistence(timeout:10)
         capture("turnFiles")

@@ -7,6 +7,7 @@ import WebKit
 #endif
 
 struct FileRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let store: AppStore
     let file: BrowserFile
     private var origin: String?
@@ -34,23 +35,26 @@ struct FileRow: View {
                         .background(Color.canvas,in:RoundedRectangle(cornerRadius:10))
                     Text(file.name).font(.meta).lineLimit(1).truncationMode(.middle).frame(maxWidth:174)
                 }.accessibilityElement(children:.combine).accessibilityLabel("查看原图 " + file.name)
-            } else { metadata }
+            } else { metadata(largeText:typeSize.isAccessibilitySize) }
         }.buttonStyle(.plain)
     }
 
-    var metadata: some View {
+    func metadata(largeText: Bool) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "doc.text").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width:26)
             VStack(alignment: .leading, spacing: 2) {
-                Text(file.displayName).lineLimit(2).truncationMode(.middle).multilineTextAlignment(.leading)
-                HStack {
-                    if case let .team(entry) = file { Text(entry.team).lineLimit(1) }
+                Text(file.displayName).lineLimit(largeText ? nil : 2).truncationMode(.middle)
+                let layout = largeText ? AnyLayout(VStackLayout(alignment:.leading,spacing:2)) : AnyLayout(HStackLayout())
+                layout {
+                    if case let .team(entry) = file { Text(entry.team).lineLimit(largeText ? nil : 1) }
                     if case let .workspace(entry) = file, entry.isResult { Text("结果文件") }
-                    Text((file.name as NSString).pathExtension.uppercased())
-                    if let size = file.size { Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)) }
-                    if showOrigin, let origin { Text(origin).lineLimit(1).multilineTextAlignment(.leading) }
+                    HStack {
+                        Text((file.name as NSString).pathExtension.uppercased())
+                        if let size = file.size { Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)) }
+                    }
+                    if showOrigin, let origin { Text(origin).lineLimit(largeText ? nil : 1) }
                 }.foregroundStyle(Color.muted).font(.meta)
-            }
+            }.multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:largeText)
             Spacer()
             if !inList { Image(systemName: "chevron.right").font(.meta).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
         }.frame(minHeight: 44).padding(.horizontal, 8).background(Color.canvas, in: RoundedRectangle(cornerRadius: 8))
