@@ -19,9 +19,7 @@ struct PriorAttempts: View {
             }.buttonStyle(.plain)
             if expanded {
                 ForEach(attempts) { attempt in
-                    NavigationLink {
-                        AttemptDetails(store:store,task:task,attempt:attempt,cached:history[attempt.id])
-                    } label: {
+                    AttemptButton(store:store,task:task,attempt:attempt,cached:history[attempt.id]) {
                         HStack {
                             VStack(alignment:.leading,spacing:3) {
                                 Text(attempt.title).multilineTextAlignment(.leading)
@@ -31,7 +29,7 @@ struct PriorAttempts: View {
                             Status(value:attempt.status)
                             Image(systemName:"chevron.right").font(.meta)
                         }.frame(minHeight:44)
-                    }.buttonStyle(.plain).accessibilityIdentifier("attempt.link")
+                    }.accessibilityIdentifier("attempt.link")
                 }
                 Divider()
             }
@@ -39,7 +37,27 @@ struct PriorAttempts: View {
     }
 }
 
-struct AttemptDetails: View {
+struct AttemptButton<Label: View>: View {
+    let store: AppStore
+    let task: BoardTask
+    let attempt: TaskAttempt
+    let cached: [String:JSONValue]?
+    @ViewBuilder let label: () -> Label
+    @State private var presented = false
+
+    var body: some View {
+        Button { presented = true } label: { label().contentShape(Rectangle()) }
+            .buttonStyle(.plain)
+            .sheet(isPresented:$presented) {
+                NavigationStack {
+                    AttemptDetails(store:store,task:task,attempt:attempt,cached:cached)
+                        .toolbar { Button("完成") { presented = false } }
+                }.font(.copy)
+            }
+    }
+}
+
+private struct AttemptDetails: View {
     let store: AppStore
     let task: BoardTask
     let attempt: TaskAttempt
@@ -48,6 +66,7 @@ struct AttemptDetails: View {
     @State private var files: [WorkspaceFile]?
     @State private var failure: String?
     @State private var retry = 0
+    @State private var fullNote = false
 
     var body: some View {
         ScrollView {
@@ -63,7 +82,12 @@ struct AttemptDetails: View {
                         Text("验收人 · " + reviewer).foregroundStyle(Color.muted)
                     }
                     if let note = review["note"]?.string, !note.isEmpty {
-                        Text(note).textSelection(.enabled)
+                        let long = note.prefix(181).count > 180 || note.prefix(180).filter(\.isNewline).count >= 5
+                        Text(note).lineLimit(long && !fullNote ? 5 : nil).textSelection(.enabled)
+                        if long {
+                            Button(fullNote ? "收起" : "展开验收意见") { fullNote.toggle() }
+                                .buttonStyle(ActionStyle(primary:false))
+                        }
                     }
                     if let summary = meta["summary"]?.string, !summary.isEmpty {
                         DisclosureGroup("原执行结果") { MarkdownContent(source:summary).textSelection(.enabled) }

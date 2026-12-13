@@ -54,12 +54,10 @@ struct TaskEventList: View {
                                     }.font(.meta).frame(minHeight:44)
                                 }.buttonStyle(.plain).accessibilityIdentifier("event.node")
                             } else if let id = event.nodeID, let attempt = attempts.first(where:{ $0.id == id }) {
-                                NavigationLink {
-                                    AttemptDetails(store:store,task:task,attempt:attempt,cached:history[id])
-                                } label: {
+                                AttemptButton(store:store,task:task,attempt:attempt,cached:history[id]) {
                                     Label("历史执行 · " + id.prefix(13),systemImage:"clock.arrow.circlepath")
                                         .font(.meta).frame(minHeight:44)
-                                }.buttonStyle(.plain).accessibilityIdentifier("event.attempt")
+                                }.accessibilityIdentifier("event.attempt")
                             }
                         }.padding(.bottom,event.nodeID == nil ? 14 : 4)
                     }

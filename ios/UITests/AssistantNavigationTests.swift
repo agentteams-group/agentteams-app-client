@@ -762,8 +762,18 @@ final class AssistantNavigationTests: XCTestCase {
             for _ in 0..<5 where !files.isHittable { app.swipeUp(velocity:.slow) }
             XCTAssertTrue(files.waitForExistence(timeout:5))
             capture("prior\(index)")
-            app.navigationBars.buttons.firstMatch.tap()
-            XCTAssertTrue(toggle.waitForExistence(timeout:6))
+            if index == counts.count - 1, let name = env["AT_IOS_PRIOR_MARKDOWN"] {
+                let file = app.buttons.matching(NSPredicate(format:"label CONTAINS %@",name)).firstMatch
+                for _ in 0..<4 where !file.isHittable { app.swipeUp(velocity:.slow) }
+                XCTAssertTrue(file.waitForExistence(timeout:5))
+                file.tap()
+                XCTAssertTrue(app.buttons["源码"].waitForExistence(timeout:8))
+                capture("priorFile")
+                app.navigationBars.buttons.firstMatch.tap()
+                XCTAssertTrue(files.waitForExistence(timeout:6))
+            }
+            app.buttons["完成"].tap()
+            XCTAssertTrue(links.firstMatch.waitForExistence(timeout:6))
         }
         app.buttons["概要"].tap()
         XCTAssertTrue(completed.waitForExistence(timeout:6))
