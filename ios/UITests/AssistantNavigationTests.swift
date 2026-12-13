@@ -700,6 +700,27 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testColdConnectionRetry() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["AT_IOS_COLD_RETRY"] == "1",
+                          "Requires a signed-in device with first Matrix and profile requests interrupted.")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.staticTexts["正在重新连接"].waitForExistence(timeout:8))
+        XCTAssertFalse(app.staticTexts["正在连接…"].exists)
+        XCTAssertFalse(app.buttons["部分数据暂不可用"].exists)
+        let retry = app.buttons["立即重试"]
+        XCTAssertTrue(retry.wait(for:\.isEnabled,toEqual:true,timeout:6))
+        XCTAssertGreaterThanOrEqual(retry.frame.height + 0.001,44)
+        capture("coldOffline")
+        retry.tap()
+        XCTAssertTrue(app.staticTexts["平台助手"].waitForExistence(timeout:9))
+        XCTAssertFalse(retry.exists)
+        XCTAssertTrue(app.buttons["账号与连接"].exists)
+        capture("coldRecovered")
+    }
+
+    @MainActor
     func testPriorAttempts() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_ATTEMPT_TASK"] != nil, "Requires a completed task with replaced executions.")

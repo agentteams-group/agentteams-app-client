@@ -25,14 +25,24 @@ public struct RootView: View {
                             }.accessibilityLabel("账号与连接")
                         }.padding(.horizontal, 16)
                         RoomDeletionNotice(store:store)
-                        SyncFailure(store:store)
-                        if !store.resourceErrors.isEmpty {
+                        if store.initialConnectionError == nil { SyncFailure(store:store) }
+                        if !store.resourceErrors.isEmpty && store.profile != nil && store.matrix.nextBatch != nil {
                             DisclosureGroup("部分数据暂不可用") {
                                 ForEach(store.resourceErrors, id: \.self) { Text($0) }
                                 Button("重试") { Task { await store.refresh() } }
                             }.padding(10).background(Color.waiting.opacity(0.1))
                         }
-                        if store.profile == nil || store.matrix.nextBatch == nil {
+                        if let message = store.initialConnectionError {
+                            ScrollView {
+                                VStack(spacing:10) {
+                                    Image(systemName:"wifi.exclamationmark").foregroundStyle(Color.muted)
+                                    Text("正在重新连接").font(.bar)
+                                    Text(message).foregroundStyle(Color.muted).multilineTextAlignment(.center)
+                                    Button("立即重试") { Task { await store.retryConnection() } }
+                                        .buttonStyle(ActionStyle(primary:false)).disabled(store.loading)
+                                }.padding(20)
+                            }.defaultScrollAnchor(.center).frame(maxWidth:.infinity,maxHeight:.infinity)
+                        } else if store.profile == nil || store.matrix.nextBatch == nil {
                             ProgressView("正在连接…").frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else {
                             let inbox = store.inboxItems

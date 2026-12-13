@@ -14,12 +14,12 @@ struct SessionTests {
     let address = "https://test.invalid/base"
     let leader = RoomDestination(id:"!private:s",name:"研发助手",target:"@leader:s",team:"dev")
 
-    private func setup() throws -> (AppStore,MemoryVault) {
+    private func setup(token: String = "expired") throws -> (AppStore,MemoryVault) {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [LoginProtocol.self]
         let server = try ServerAddress(address)
         let vault = MemoryVault()
-        let session = AccountSession(matrix:server,controller:server,accessToken:"expired",userID:"@alice:s")
+        let session = AccountSession(matrix:server,controller:server,accessToken:token,userID:"@alice:s")
         vault.save(session)
         let api = APIClient(transport:URLSession(configuration:config))
         let store = AppStore(session:session,api:api,vault:vault)
@@ -293,6 +293,25 @@ struct SessionTests {
         #expect(store.inviteErrors.isEmpty)
     }
 
+    @Test func firstConnectionRetryRefreshesMissingProfileAndOnlyRestartsFailedSync() async throws {
+        for matrixFailed in [true,false] {
+            let (store,vault) = try setup(token:"fresh")
+            let initial = store.syncRetry
+            store.resourceErrors = ["账号暂不可用"]
+            if matrixFailed { store.syncError = "暂时无法连接服务器" }
+            else { store.matrix.nextBatch = "keep" }
+            #expect(store.initialConnectionError == (matrixFailed ? store.syncError : store.resourceErrors.first))
+            await store.retryConnection()
+            #expect((initial != store.syncRetry) == matrixFailed)
+            #expect(store.profile != nil)
+            #expect(store.matrix.nextBatch == (matrixFailed ? nil : "keep"))
+            #expect(store.session?.id == vault.saved?.id)
+            #expect(store.drafts["!private:s|"]?.text == "private")
+            store.matrix.nextBatch = "ready"
+            #expect(store.initialConnectionError == nil)
+        }
+    }
+
     @Test func syncThrottleKeepsCursorAndDraftWhenSuspended() async throws {
         let (store,_) = try setup()
         let session = try #require(store.session)
@@ -304,6 +323,9 @@ struct SessionTests {
         #expect(until.timeIntervalSinceNow > 20)
         sync.cancel()
         await sync.value
+        let initial = store.syncRetry
+        await store.retryConnection()
+        #expect(store.syncRetry == initial)
         #expect(store.syncLimitedUntil == until)
         #expect(store.matrix.nextBatch == "keep")
         #expect(store.drafts["!private:s|"]?.text == "private")

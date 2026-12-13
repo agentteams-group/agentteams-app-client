@@ -344,6 +344,17 @@ public final class AppStore {
         }
     }
 
+    var initialConnectionError: String? {
+        guard profile == nil || matrix.nextBatch == nil, syncLimitedUntil == nil else { return nil }
+        return syncError ?? (profile == nil ? resourceErrors.first : nil)
+    }
+
+    func retryConnection() async {
+        guard syncLimitedUntil == nil else { return }
+        if syncError != nil { syncRetry = UUID() }
+        if profile == nil || !resourceErrors.isEmpty { await refresh() }
+    }
+
     func syncContinuously(_ s: AccountSession) async {
         var delay = 1
         while !Task.isCancelled && session?.id == s.id {
@@ -410,7 +421,7 @@ public final class AppStore {
             profile = value
         } catch {
             if (error as? APIError)?.isUnauthorized == true { expire(s); return }
-            failures.append("账号：\(error.localizedDescription)")
+            failures.append("账号：\(connectionMessage(error))")
         }
         do {
             let value = try await api.teams(s)
