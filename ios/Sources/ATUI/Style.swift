@@ -28,6 +28,7 @@ extension Color {
 }
 
 extension Font {
+    static let chatBody = Font.system(.callout)
     static let copy = Font.system(.footnote)
     static let meta = Font.system(.caption)
     static let section = Font.system(.callout).weight(.medium)

@@ -54,7 +54,7 @@ struct RunView: View {
                         } else if let status = block["status"]?.string, ["answered","expired","cancelled"].contains(status) {
                             Text(["answered":"已答复","expired":"已过期","cancelled":"已取消"][status] ?? status)
                         } else { Text(block["question"]?.string ?? message.body) }
-                    default: Text(block["text"]?.string ?? block["message"]?.string ?? message.body).font(.body).textSelection(.enabled)
+                    default: Text(block["text"]?.string ?? block["message"]?.string ?? message.body).font(.chatBody).textSelection(.enabled)
                     }
                 }
             }
@@ -66,7 +66,7 @@ struct MessageText: View {
     let text: String
     let mine: Bool
     var body: some View {
-        MarkdownContent(source:text).font(.body).lineSpacing(1)
+        MarkdownContent(source:text).font(.chatBody).lineSpacing(1)
             .padding(.horizontal, 8).padding(.vertical, 5)
             .background(mine ? Color.selected : Color.canvas, in: RoundedRectangle(cornerRadius:14))
     }
@@ -766,7 +766,7 @@ struct AgentText: View {
     }
 
     private func answer(_ text: String) -> some View {
-        MarkdownContent(source:text).font(.body).lineSpacing(2)
+        MarkdownContent(source:text).font(.chatBody).lineSpacing(2)
             .fixedSize(horizontal:false,vertical:true)
     }
 }

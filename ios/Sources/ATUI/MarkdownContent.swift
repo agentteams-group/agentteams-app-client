@@ -81,7 +81,8 @@ struct MarkdownContent: View {
         VStack(alignment:.leading,spacing:5) {
             ForEach(blocks.indices,id:\.self) { index in
                 switch blocks[index] {
-                case .text(let content): rendered(content)
+                case .text(let content):
+                    rendered(content).fixedSize(horizontal:false,vertical:true)
                 case .heading(let title):
                     rendered(title).font(.headline).padding(.top,index == 0 ? 0 : 4)
                         .accessibilityAddTraits(.isHeader)

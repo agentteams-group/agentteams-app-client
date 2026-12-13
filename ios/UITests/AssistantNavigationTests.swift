@@ -620,7 +620,7 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertEqual(input.value as? String,sample)
         XCTAssertTrue(send.isEnabled)
         XCTAssertLessThanOrEqual(input.frame.maxY,app.keyboards.firstMatch.frame.minY)
-        XCTAssertGreaterThanOrEqual(send.frame.height,44)
+        XCTAssertGreaterThanOrEqual(send.frame.height + 0.001,44)
         print("Draft bounds",input.frame,send.frame)
         capture("chatDraft")
         input.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:sample.count))

@@ -855,7 +855,7 @@ struct ChatView: View {
                 TextField("写消息…",text:text,prompt:prompt,axis:.vertical)
             }
         }
-            .font(.body)
+            .font(.chatBody)
             .lineLimit(size.isAccessibilitySize ? 1...3 : 1...6).textFieldStyle(.plain).autocorrectionDisabled()
             .focused($composerFocused)
             .frame(minHeight:44).contentShape(Rectangle())
@@ -1550,7 +1550,7 @@ private struct MessageBubble: View {
                 if process == nil {
                     let missing = mentions.missing(in:message.body)
                     if !missing.isEmpty {
-                        Text(mentions.render(AttributedString(missing.joined(separator:"、")))).font(.body)
+                        Text(mentions.render(AttributedString(missing.joined(separator:"、")))).font(.chatBody)
                     }
                 }
                 let references = TeamFile.references(in:message,teams:store.teams)
