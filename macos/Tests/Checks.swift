@@ -105,6 +105,7 @@ import ATCore
         try checkReview()
         checkComposerReturn()
         checkVoiceDrafts()
+        try await checkDashboardSpeech()
         #if compiler(>=6.2)
         if #available(macOS 26.0,*),let path = ProcessInfo.processInfo.environment["AT_TEST_SPEECH"] {
             try await checkLocalSpeech(path)
@@ -120,6 +121,19 @@ import ATCore
         let api = APIClient()
         let server = try ServerAddress(base)
         precondition(server.base.host == "127.0.0.1")
+        if env["AT_TEST_SPEECH_ACCESS"] == "1" {
+            let signed = try await Dashboard.login(server,user:name,password:password)
+            do {
+                let me = try await api.me(signed.account)
+                let result = await DashboardSpeech(signed:signed,level:me.permissionLevel).access()
+                print("Dashboard speech access · \(result) · no audio uploaded")
+            } catch {
+                await Dashboard.logout(signed)
+                throw error
+            }
+            await Dashboard.logout(signed)
+            return
+        }
         let s = try await api.macLogin(matrix: server, controller: server, user: name, password: password)
         do {
             if env["AT_TEST_AVATARS"] == "1" || env["AT_TEST_PERSONAL_COPY"] == "1" || env["AT_TEST_SHARED_FILES"] == "1" {

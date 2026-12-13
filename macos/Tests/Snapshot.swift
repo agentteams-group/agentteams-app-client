@@ -250,6 +250,18 @@ import ATCore
             view.cacheDisplay(in:view.bounds,to:bitmap)
             try bitmap.representation(using:.png,properties:[:])!.write(to:URL(filePath:CommandLine.arguments[1]).appending(path:file))
         }
+        let preferences = NSHostingView(rootView:HStack(alignment:.top,spacing:12) {
+            VoicePreferences(cloud:.constant(false),language:.constant(.zh),access:.unconfigured)
+                .background(Color.surface,in:RoundedRectangle(cornerRadius:12))
+            VoicePreferences(cloud:.constant(true),language:.constant(.auto),access:.available)
+                .background(Color.surface,in:RoundedRectangle(cornerRadius:12))
+        }.padding(12).background(Color.canvas))
+        window.contentView = preferences
+        window.setContentSize(preferences.fittingSize)
+        preferences.layoutSubtreeIfNeeded()
+        let options = preferences.bitmapImageRepForCachingDisplay(in:preferences.bounds)!
+        preferences.cacheDisplay(in:preferences.bounds,to:options)
+        try options.representation(using:.png,properties:[:])!.write(to:URL(filePath:CommandLine.arguments[1]).appending(path:"voice-options.png"))
         var voice = VoiceSession()
         let token = voice.begin()
         voice.record(token,at:Date().addingTimeInterval(-12))

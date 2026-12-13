@@ -636,8 +636,10 @@ struct Composer: View {
                     .onKeyPress(keys:[.return],phases:.down) { key in
                         Self.handleReturn(in:NSApp.keyWindow?.firstResponder as? NSTextView,modifiers:key.modifiers,submit:submit)
                     }
-                Button { Task { await voice.start() } } label: { Image(systemName:"mic") }
-                    .buttonStyle(.plain).help("语音输入").accessibilityLabel("语音输入").disabled(voice.session.holdsSend || busy)
+                if let signed = store.signed {
+                    VoiceControls(voice:voice,signed:signed,level:store.profile?.permissionLevel)
+                        .disabled(voice.session.holdsSend || busy)
+                }
                 Button(!busy && draft.attempt != nil ? "重试" : draft.edit != nil ? "更新" : run?.steer == true ? "发送补充" : "发送") { submit() }
                     .buttonStyle(Primary()).disabled(!canSend)
             }.padding(6).background(Color.canvas,in:RoundedRectangle(cornerRadius:10))

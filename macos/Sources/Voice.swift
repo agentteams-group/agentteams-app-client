@@ -7,6 +7,7 @@ struct VoiceSession {
     enum Phase: Equatable {
         case idle, authorizing, recording(Date), transcribing, ready, failed(String)
     }
+    private(set) var cloud = false
     private(set) var phase = Phase.idle
     private(set) var text = ""
     private(set) var id = UUID()
@@ -24,8 +25,9 @@ struct VoiceSession {
         default: return true
         }
     }
-    mutating func begin() -> UUID {
+    mutating func begin(cloud:Bool = false) -> UUID {
         self = VoiceSession()
+        self.cloud = cloud
         phase = .authorizing
         return id
     }
@@ -71,11 +73,17 @@ struct VoiceSession {
     private var finishInput: (() -> Void)?
     private var transcription: Task<Void,Never>?
     private var timeout: Task<Void,Never>?
+    private var upload: (() async throws -> String)?
     private(set) var session = VoiceSession()
 
-    func start() async {
+    func start(cloud:DashboardSpeech?,language:SpeechLanguage) async {
         guard !session.holdsSend else { return }
-        let key = session.begin()
+        let key = session.begin(cloud:cloud != nil)
+        if let cloud {
+            let access = await cloud.access()
+            guard session.id == key else { return }
+            guard access == .available else { session.fail(key,message:access.hint); return }
+        }
         let mic = await AVCaptureDevice.requestAccess(for:.audio)
         guard session.id == key else { return }
         guard mic else { session.fail(key,message:"请在系统设置中允许麦克风访问。"); return }
@@ -84,8 +92,16 @@ struct VoiceSession {
         guard format.channelCount > 0 && format.sampleRate > 0 else {
             session.fail(key,message:"未找到可用麦克风。"); return
         }
+        if let cloud {
+            guard let wav = SpeechWAV(format:format) else {
+                session.fail(key,message:"无法转换麦克风音频。"); return
+            }
+            guard record(key,format:format,append:wav.append,finish:{}) else { return }
+            upload = { try await cloud.transcribe(wav.data(),language:language) }
+            return
+        }
         #if compiler(>=6.2)
-        if #available(macOS 26.0,*),let local = await LocalSpeech(format:format) {
+        if #available(macOS 26.0,*),let local = await LocalSpeech(format:format,language:language) {
             guard session.id == key,record(key,format:format,append:local.append,finish:local.finish) else { return }
             transcription = Task { [weak self] in
                 do {
@@ -106,9 +122,9 @@ struct VoiceSession {
         }
         guard session.id == key else { return }
         guard permission == .authorized else { session.fail(key,message:"请在系统设置中允许语音识别。"); return }
-        guard let recognizer = SFSpeechRecognizer(locale:Locale(identifier:"zh-CN")),
+        guard let recognizer = SFSpeechRecognizer(locale:Locale(identifier:language == .en ? "en-US" : "zh-CN")),
               recognizer.isAvailable,recognizer.supportsOnDeviceRecognition else {
-            session.fail(key,message:"当前设备暂不支持本地中文识别，可继续打字。"); return
+            session.fail(key,message:"此语言的本地识别不可用，请切换语言或继续打字。"); return
         }
         let audio = SFSpeechAudioBufferRecognitionRequest()
         audio.requiresOnDeviceRecognition = true
@@ -132,6 +148,11 @@ struct VoiceSession {
         do { engine.prepare(); try engine.start() }
         catch { endAudio(); session.fail(key,message:error.localizedDescription); return false }
         session.record(key,at:Date())
+        timeout = Task { [weak self] in
+            do { try await Task.sleep(for:.seconds(60)) } catch { return }
+            guard self?.session.id == key else { return }
+            self?.stop()
+        }
         return true
     }
 
@@ -157,8 +178,24 @@ struct VoiceSession {
     func stop() {
         guard case .recording = session.phase else { return }
         session.stop()
+        timeout?.cancel()
         endAudio()
         let key = session.id
+        // Only an explicit stop or the recording limit can submit audio. Cancel never calls upload.
+        if let upload {
+            self.upload = nil
+            transcription = Task { [weak self] in
+                do {
+                    let text = try await upload()
+                    self?.receive(key,text:text,final:true,failed:false)
+                } catch {
+                    guard let self,self.session.id == key else { return }
+                    self.session.fail(key,message:DashboardSpeech.failure(error))
+                    self.transcription = nil
+                }
+            }
+            return
+        }
         timeout = Task { [weak self] in
             do { try await Task.sleep(for:.seconds(15)) } catch { return }
             guard let self,self.session.id == key,self.session.phase == .transcribing else { return }
@@ -168,6 +205,7 @@ struct VoiceSession {
     }
     func cancel() {
         session.cancel()
+        upload = nil
         timeout?.cancel()
         endAudio()
         cancelRecognition()
@@ -199,11 +237,12 @@ struct VoicePanel: View {
                         ProgressView()
                         Text("等待授权…")
                     case .recording(let start):
-                        Label("正在录音",systemImage:"waveform").foregroundStyle(Color.danger)
+                        Label(state.cloud ? "百炼录音" : "本地录音",systemImage:"waveform").foregroundStyle(Color.danger)
                         Text(start,style:.timer).monospacedDigit().fixedSize()
+                        Text("/ 1:00").foregroundStyle(.secondary)
                     case .transcribing:
                         ProgressView()
-                        Text("正在本地转写…")
+                        Text(state.cloud ? "正在通过百炼转写…" : "正在本地转写…")
                     case .ready: Text("转写完成").foregroundStyle(.secondary)
                     case .failed(let message): Text(message).foregroundStyle(Color.danger)
                     }

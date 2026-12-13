@@ -79,8 +79,9 @@ enum Dashboard {
 
     static func fetch(_ url: URL, token: String? = nil, cookie: String? = nil, method: String = "GET",
                       body: Data? = nil, type: String = "application/json",progress:Progress? = nil,
-                      transport:URLSession = Dashboard.transport) async throws -> (Data,HTTPURLResponse) {
+                      timeout:TimeInterval? = nil,transport:URLSession = Dashboard.transport) async throws -> (Data,HTTPURLResponse) {
         var request = URLRequest(url:url)
+        if let timeout { request.timeoutInterval = timeout }
         request.httpMethod = method
         if body != nil { request.setValue(type,forHTTPHeaderField:"Content-Type") }
         if let token { request.setValue("Bearer \(token)",forHTTPHeaderField:"Authorization") }
