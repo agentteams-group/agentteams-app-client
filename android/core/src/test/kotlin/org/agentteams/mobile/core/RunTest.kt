@@ -183,6 +183,45 @@ class RunTest {
         assertEquals("1. [建议] first", report.reviewDraft("event", setOf("first"))?.substringAfter("\n\n"))
     }
 
+    @Test fun invalidRunVersionCannotReplaceBodyWithReviewActions() {
+        val report = Json.parseToJsonElement("""{"type":"review.report","round":1,"verdict":"blocked",
+            "issues":[{"id":"a","severity":"blocker"}]}""")
+        fun parse(version: JsonElement?) = message("正文") {
+            putJsonObject("org.agentteams.run") {
+                if (version != null) put("version", version)
+                putJsonArray("blocks") { add(report) }
+            }
+        }
+        assertEquals(report, parse(JsonPrimitive("1")).blocks.single())
+        for (invalid in listOf(JsonPrimitive("2"), JsonPrimitive(1), JsonPrimitive(0),
+            JsonPrimitive(false), JsonArray(emptyList()), buildJsonObject {})) {
+            val result = parse(invalid)
+            assertTrue(result.blocks.isEmpty(), "unexpected review for version $invalid")
+            assertEquals("正文", result.displayBody)
+        }
+    }
+
+    @Test fun reviewActionsUseOnlyTheFieldsForThatProtocolVersion() {
+        val current = Json.parseToJsonElement("""{"type":"review.report","round":2,"verdict":"blocked",
+            "issues":[{"id":"current","severity":"blocker"}]}""").jsonObject
+        val old = JsonObject(current + ("round" to JsonPrimitive(1)))
+        fun parse(version: JsonElement?, block: JsonObject) = message("正文") {
+            putJsonObject("org.agentteams.run") {
+                if (version != null) put("version", version)
+                putJsonArray("blocks") { add(block) }
+            }
+        }.blocks
+        val legacy = buildJsonObject { put("type", "review.report"); put("payload", old) }
+        for (v in listOf(null, JsonNull, JsonPrimitive("0"))) {
+            assertEquals(legacy, parse(v, legacy).single())
+            assertTrue(parse(v, current).isEmpty())
+        }
+        val v1 = JsonPrimitive("1")
+        assertTrue(parse(v1, legacy).isEmpty())
+        val mixed = JsonObject(current + ("payload" to old))
+        assertEquals(current, parse(v1, mixed).single())
+    }
+
     @Test fun invalidReviewBlocksFallBackToBodyWithoutHidingOtherBlocks() {
         val issue = """{"id":"i","severity":"suggestion"}"""
         val valid = """{"type":"review.report","round":2,"verdict":"pass","issues":[$issue,{}]}"""

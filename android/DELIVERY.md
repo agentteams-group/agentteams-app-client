@@ -53,7 +53,7 @@
 | F47 | 永久删除 | 缺永久删除 | 已验收 · 运行中禁删，确认列出关联记录，核对删除回执。最新一轮 3 条记录的 meta 和 files 全部 404，原 21 条任务状态、团队、房间不变 |
 | F48 | 连接恢复与失败 | 有前台同步，需补重连和会话隔离 | 已验收 · 断网保留原内容与草稿，补齐 52 次编辑，普通消息和队列重试只发一次。Matrix 401 重登恢复原任务。Dashboard 401 在文件页和账号页实测重连。429 延迟解析及登录提示已通过契约和设备测试，未触发 Android 真服务限流 |
 | F49 | 系统交互与无障碍 | 需重做主题及无障碍适配 | 已验收 · 320dp、1.3 倍字、深色、关闭动画、输入法、返回、键盘和焦点恢复通过。TalkBack 普通话实听助手列表、未读、选中状态、工作台与任务详情，系统无障碍焦点和滚动到达节点产物。 |
-| F50 | 跨端走查 | 待真实账号跨端联调 | 待验证 · main-dev 双角色、助手补充与排队、群聊图片与引用、历史附件保存、#1853 已对照。三端回看同一取消任务，iOS 恢复、Mac 再归档、Android 删除。尚缺群聊结构化答复、Mac 系统导出和 Apple 各自取消与删除。Mac 部分操作通过状态切换 |
+| F50 | 跨端走查 | 待真实账号跨端联调 | 待验证 · main-dev 双角色、助手补充和排队、群聊配图及定位、历史附件保存、系统导出、#1853 均已对照。Android 取消及删除测试任务，iOS 恢复、Mac 再归档。仍缺该部署群聊结构化答复和 Apple 各端单独取消、删除。Mac 部分操作通过状态切换 |
 
 ## 阶段 1
 
@@ -616,3 +616,10 @@
 - F43。对照 lime-mobile.png，原先预览仅能下载，现在聊天原件预览底部保留下载，新增黄绿色「保存到我的文件」及团队菜单。消息行在常规宽度缩成一排，空间不足换行。确认敏感产物、权限拒绝、下载超出预览上限与已保存的副本均不提供原件保存入口。保存复用已加载原件，未打开预览时沿用 Matrix 下载。对照 main-dev agentteams-controller/internal/server/human_files_handler.go:1140、1362 和 macOS Sources/Core/Work.swift 的 confirmCopy，个人 PUT 返回路径或字节数不符时提示核对，避免误报成功。对应失败测试见 gReceiptRed.log。
 - F50 第 5 组。Android 从预览分别保存 Mac 与 iOS 的图片，iOS 从 Mac 图片预览保存并打开，Mac 用 copyTarget、uploadCopy、WorkFile.read 保存并重新读取 iOS 图片，未人工点 Mac 保存按钮。Android 从「工作台 → 我的文件 → 聊天附件」打开两端副本。Controller 回读四份文件全部与原件相同，复核路径和摘要后仅将本轮四个副本移入回收站，列表及大小恢复原有六项。iOS 通过「下载或分享 → 保存到文件」导出，核验 On My iPhone 中的原图，重试通过并登出，专用模拟器已移除。Mac 点击下载打开 NSSavePanel，测试进程直接确认时发生 AppKit 异常，改为窗口内按键后无导出文件，仍待验证。
 - groupFinal 构建成功，162 项核心测试与 55 项设备测试通过，lint 0 错误、9 警告。两台模拟器上安装的 Debug APK 摘要前缀均为 4d0e7b8eff8a。保留 TalkBack 和中文 eSpeak，常驻读屏开关关闭。
+
+## F31、F50 运行协议版本与历史图片导出复核
+
+- 12 月 13 日 09:55–10:02。Dashboard main 1e6a960 的 src/lib/a2ui/protocol.ts:170–176 和 parser.ts:165–196 分开解析字符串版本、旧版 payload 和当前版顶层字段。原来 Android 会把数字、布尔、数组或对象版本按缺失处理，且新版卡片可能被嵌套旧结论覆盖。两项契约测试先失败，见 tests/group/reviewVersionRed.log。修复后未知版本回退原文，缺省、null 或字符串 0 按旧版读取。字符串 1 只采纳审查块顶层结论和问题。
+- dev-team 最近 150 条原始事件含编辑，检查 m.new_content 后统计到字符串版本 1 的思考 10、工具调用 8、正文 3、错误 2，见 tests/group/versions.log。两台 Android 15 API 35 模拟器复测群聊、执行摘要展开、本人和成员头像。未找到 review.report 生产者，Dashboard protocol.ts:135 仍标注消费侧先行。Codex Harness main 5125cc5 的 saved_message 仍只匹配单条 input_text，F23 和 F31 保留待验证。
+- F50 第 5 组补证。基于 macOS 5fa75dc 的原始 FilePreview 和 main-dev 账号，在 Android 构建目录创建独立应用窗口。两次用系统下载面板保存 iOS 发布的历史图片。第一次选择了不同于脚本预期的临时目录，实物逐字节比对通过。第二次统一目标目录后自动校验、截图和退出成功。两份导出和 Android 原件均为 29,553 字节，SHA-256 均为 8a086201e7bb454d462ef90bc8e063728c00a5772c1453db549f9e6749665fc7，与 iOS 导出相同。见 group.html、tests/group/gb-mac.log 及 mac-downloads.txt。此结果补齐图片系统导出，不推断 Apple 每种文档都经过系统面板。
+- reviewVersion 构建及 164 项核心、55 项设备测试通过，lint 0 错误 9 警告，两个安装包 SHA-256 前缀 43fa63de6433。未改其他客户端或共享策略。

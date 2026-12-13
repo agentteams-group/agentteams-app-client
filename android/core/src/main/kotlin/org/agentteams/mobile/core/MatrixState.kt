@@ -75,12 +75,21 @@ data class ChatMessage(val id: String, val sender: String, val timestamp: Long, 
     val fileRefs by lazy { content.fileReferences(body) }
     val displayBody get() = body.withoutReferenceSuffix(fileRefs)
     val runId: String? = content.obj("org.agentteams.run")?.text("run_id") ?: content.text("org.agentteams.run_id")
-    val blocks: List<JsonObject> = content.obj("org.agentteams.run")?.takeIf {
-        val version = it.text("version")
-        version == null || version == "0" || version == "1"
-    }?.let { (it["blocks"] as? JsonArray)?.filterIsInstance<JsonObject>() }.orEmpty().filterNot {
-        it.text("type") == "review.report" && (it.obj("payload") ?: it).reviewIssues.isEmpty()
-    }
+    val blocks: List<JsonObject> = content.obj("org.agentteams.run")?.let { run ->
+        val legacy = when (run["version"]) {
+            null, JsonNull, JsonPrimitive("0") -> true
+            JsonPrimitive("1") -> false
+            else -> return@let null
+        }
+        (run["blocks"] as? JsonArray)?.mapNotNull { raw ->
+            val block = raw as? JsonObject ?: return@mapNotNull null
+            if (block.text("type") != "review.report") return@mapNotNull block
+            // Dashboard reads legacy reports from payload, but v1 fields belong to the block itself.
+            val report = if (legacy) block.obj("payload") ?: return@mapNotNull null else block
+            if (report.reviewIssues.isEmpty()) return@mapNotNull null
+            if (!legacy && "payload" in block) JsonObject(block - "payload") else block
+        }
+    }.orEmpty()
     fun containsEvent(event: String) = event == id || event == revisionId || event in sourceIds
     val isReminder get() = content.obj("org.agentteams.assistant_reminder") != null
     val replyId get() = relation?.obj("m.in_reply_to")?.text("event_id")
