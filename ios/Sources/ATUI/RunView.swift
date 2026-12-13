@@ -1,0 +1,840 @@
+import SwiftUI
+import ATCore
+
+struct RunView: View {
+    let store: AppStore
+    let roomID: String
+    let message: ChatMessage
+    @Binding var draft: Draft
+    let searchSummary: String?
+    var actions: AnyView?
+    var progressive = false
+    var body: some View {
+        if let execution = message.execution {
+            let reported = execution["status"]?.string ?? ""
+            let status = reported == "running" && store.stopping(message,room:roomID) ? "stopping" : reported
+            HStack(spacing:6) {
+                if status == "running" || status == "stopping" {
+                    ProgressView().controlSize(.small).tint(.running)
+                    Text(runStatus[status] ?? message.body).foregroundStyle(Color.running)
+                } else {
+                    Label(runStatus[status] ?? message.body,systemImage:status == "completed" ? "checkmark.circle" : "info.circle")
+                }
+                actions
+            }.font(.meta).foregroundStyle(Color.muted)
+        } else {
+            let requests = QuestionRequest.parse(message,roomID:roomID)
+            ForEach(message.segments) { segment in
+                let block = segment.block
+                if let process = segment.process {
+                    ProcessView(process:process,store:store,roomID:roomID,message:message,searchSummary:searchSummary)
+                } else {
+                    switch block["type"]?.string {
+                    case "text":
+                        AgentText(store: store, text: block["text"]?.string ?? message.body,
+                                  sender: store.matrix.rooms[roomID]?.members[message.sender] ?? message.sender,
+                                  streaming:message.streaming,progressive:progressive)
+                    case "review.report":
+                        if let report = ReviewReport(block["payload"]?.object ?? block) {
+                            ReviewCard(store:store,roomID:roomID,message:message,report:report,draft:$draft)
+                                .id(message.latestID)
+                        } else {
+                            MessageText(text:message.body,mine:false)
+                        }
+                    case "error":
+                        DisclosureGroup(block["message"]?.string ?? "执行异常") {
+                            Text(block["payload"]?.display ?? message.body).textSelection(.enabled)
+                        }.foregroundStyle(Color.waiting).frame(minHeight: 44)
+                    case "confirmation":
+                        if let question = requests.first(where:{ $0.blockIndex == segment.id }) {
+                            TimelineView(.explicit(decisionDates(question.responseDeadline))) { _ in
+                                QuestionActions(store:store,request:question,status:store.status(question))
+                                    .id(question.sourceVersion)
+                            }
+                        } else if let status = block["status"]?.string, ["answered","expired","cancelled"].contains(status) {
+                            Text(["answered":"已答复","expired":"已过期","cancelled":"已取消"][status] ?? status)
+                        } else { Text(block["question"]?.string ?? message.body) }
+                    default: Text(block["text"]?.string ?? block["message"]?.string ?? message.body).modifier(ChatBodyFont()).textSelection(.enabled)
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct MessageText: View {
+    let text: String
+    let mine: Bool
+    var body: some View {
+        MarkdownContent(source:text).modifier(ChatBodyFont()).lineSpacing(1)
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .background(mine ? Color.selected : Color.canvas, in: RoundedRectangle(cornerRadius:14))
+    }
+}
+
+private let runStatus = ["completed":"执行完成", "running":"执行中", "stopping":"停止中",
+                         "stopped":"已停止", "failed":"执行失败", "unavailable":"执行不可用"]
+
+private func toolArguments(_ data: [String:JSONValue]) -> [String:JSONValue] {
+    let raw = data["arguments"] ?? data["args"]
+    if let value = raw?.object { return value }
+    guard let text = raw?.string else { return [:] }
+    return (try? JSONDecoder().decode([String:JSONValue].self,from:Data(text.utf8))) ?? ["value":.string(text)]
+}
+
+private let commandNames: Set<String> = ["execute_command","executecommand","execute_shell_command","bash","shell","exec","exec_command"]
+
+private func normalizedToolName(_ name: String) -> String {
+    name.lowercased().replacingOccurrences(of:"-",with:"_").replacingOccurrences(of:" ",with:"_")
+}
+
+func toolAction(_ data: [String: JSONValue]) -> (String, String) {
+    let name = data["tool_name"]?.string ?? "工具调用"
+    let value = normalizedToolName(name)
+    if ["teamharness.task","mcp__teamharness__task"].contains(value) {
+        let action = toolArguments(data)["action"]?.string ?? ""
+        let title = ["get":"获取任务上下文", "create":"创建任务", "plan":"制定执行计划", "amend":"更新执行要求",
+                     "begin":"开始执行任务", "submit":"提交任务结果", "accept":"验收任务结果", "reject":"退回任务结果",
+                     "complete":"完结主任务", "cancel":"取消任务", "files_list":"查看产物列表", "files_read":"读取产物内容",
+                     "files_get":"下载产物", "files_put":"发布任务产物"][action]
+        return (title ?? "调用任务工具", "arrow.triangle.branch")
+    }
+    if value.contains(".") || value.hasPrefix("mcp__") || value == "mcp" {
+        return (name,"network")
+    }
+    switch value {
+    case "read", "read_file", "readfile": return ("读取文件","doc")
+    case "write", "write_file", "writefile": return ("写入文件","square.and.pencil")
+    case "edit", "edit_file", "editfile": return ("修改文件","pencil")
+    case "apply_patch", "applypatch", "patch": return ("应用补丁","pencil")
+    case "list_directory", "listdirectory": return ("列出目录","folder")
+    case "web_search", "websearch": return ("网页搜索","magnifyingglass")
+    case "search", "search_files", "grep": return ("搜索","magnifyingglass")
+    case _ where commandNames.contains(value):
+        return ("运行命令","terminal")
+    case "task", "spawn_agent": return ("派发任务","arrow.triangle.branch")
+    default: return (name,"wrench.and.screwdriver")
+    }
+}
+
+func toolLabel(_ title: String) -> (operation: String, source: String?) {
+    let mcp = title.hasPrefix("mcp__")
+    let name = mcp ? String(title.dropFirst(5)) : title
+    guard let split = name.range(of:mcp ? "__" : ".",options:.backwards),
+          split.lowerBound != name.startIndex, split.upperBound != name.endIndex else { return (title,nil) }
+    return (String(name[split.upperBound...]), String(name[..<split.lowerBound]))
+}
+
+extension RunProcess.Step {
+    var summaryText: String? {
+        thinking ? data["content"]?.string ?? data["text"]?.string : nil
+    }
+
+    var elapsedLabel: String? {
+        guard case .number(let start) = data["started_at"], case .number(let end) = data["finished_at"],
+              end > start else { return nil }
+        let ms = end - start
+        let duration = ms < 1 ? "不足 1 毫秒" : ms < 100 ? String(format:"%.0f 毫秒",ms.rounded(.down)) :
+            String(format:"%.1f 秒",ms / 1000)
+        return (data["timing_estimated"] == .bool(true) ? "约 " : "") + duration
+    }
+
+    private var resultText: String? {
+        guard case .array(let blocks) = data["result"]?.object?["content"] else { return nil }
+        return blocks.lazy.compactMap(\.object).first { $0["type"] == .string("text") }?["text"]?.string
+    }
+
+    var toolFailure: String? {
+        guard failed else { return nil }
+        return failureReason ?? resultText
+    }
+
+    private var isCommand: Bool {
+        commandNames.contains(normalizedToolName(data["tool_name"]?.string ?? ""))
+    }
+
+    var commandLine: String? {
+        guard isCommand else { return nil }
+        let args = toolArguments(data)
+        guard let command = (args["command"] ?? args["value"])?.string,
+              let line = command.prefix(512).split(whereSeparator:\.isNewline).first else { return nil }
+        return String(line)
+    }
+
+    var commandSearchHint: String? {
+        guard exitLabel != nil else { return nil }
+        if (data["arguments"] ?? data["args"])?.isToolPreview == true { return "参数仅提供预览" }
+        return commandLine
+    }
+
+    var toolSearchHint: String? { commandSearchHint ?? targetSummary }
+
+    private var completedObject: [String:JSONValue]? {
+        guard data["status"] == .string("succeeded"), data["result"]?.object?["truncated"] != .bool(true),
+              let resultText, resultText.utf8.count <= 4096 else { return nil }
+        return try? JSONDecoder().decode([String:JSONValue].self,from:Data(resultText.utf8))
+    }
+
+    var targetSummary: String? {
+        guard let name = data["tool_name"]?.string, !failed, !isCommand else { return nil }
+        let label = toolLabel(name)
+        let action = normalizedToolName(label.operation)
+        let args = toolArguments(data)
+        let target: String?
+        if let source = label.source {
+            guard source == "github" || source.hasPrefix("github-") else { return nil }
+            switch action {
+            case "get_file_contents", "create_or_update_file": target = args["path"]?.string
+            case "search_code", "search_pull_requests":
+                target = args["query"]?.string
+                if let query = target?.prefix(512).split(whereSeparator:\.isNewline).first,
+                   let record = completedObject, record["incomplete_results"] == .bool(false),
+                   case .array(let items) = record["items"], case .number(let value) = record["total_count"],
+                   let count = Int(exactly:value), count >= items.count {
+                    return "\(count) 条结果 · " + query
+                }
+            case "issue_read":
+                guard case .number(let raw) = args["issue_number"], let number = Int(exactly:raw), number > 0 else { return nil }
+                let issue = "#\(number)"
+                if args["method"] == .string("get_comments") {
+                    let empty = data["status"] == .string("succeeded") && data["result"]?.object?["truncated"] != .bool(true) && resultText == "[]"
+                    return issue + (empty ? " · 本页无评论" : " · 评论")
+                }
+                guard args["method"] == .string("get"), let record = completedObject,
+                      record["number"] == .number(raw), let title = record["title"]?.string, !title.isEmpty else { return issue }
+                return issue + " · " + title.prefix(512)
+            default: return nil
+            }
+        } else {
+            switch action {
+            case "read", "read_file", "readfile", "write", "write_file", "writefile",
+                 "edit", "edit_file", "editfile", "list_directory", "listdirectory":
+                target = (args["filePath"] ?? args["path"] ?? args["file_path"] ?? args["file"])?.string
+            case "web_search", "websearch", "search", "search_files": target = (args["query"] ?? args["q"])?.string
+            default: return nil
+            }
+        }
+        return target?.prefix(512).split(whereSeparator:\.isNewline).first.map(String.init)
+    }
+
+    var exitLabel: String? {
+        guard isCommand, case .number(let code) = data["result"]?.object?["exit_code"],
+              let value = Int(exactly:code) else { return nil }
+        return "退出码 \(value)"
+    }
+
+    var detailSummary: String? {
+        guard !failed else { return nil }
+        if let commandLine { return commandLine }
+        let args = toolArguments(data)
+        if ["success","succeeded","completed"].contains(data["status"]?.string ?? ""),
+           let receipt = taskReceipt {
+            let task = receipt["task"]?.object
+            let accepted = (receipt["review"] ?? task?["review"])?.object?["accepted"]
+            switch args["action"]?.string {
+            case "submit" where task?["status"] == .string("submitted"): return "已提交，待验收"
+            case "submit" where task?["status"] == .string("completed") && task?["handoff"]?.object != nil: return "已提交并交接"
+            case "accept" where accepted == .bool(true): return "验收通过"
+            case "reject" where accepted == .bool(false):
+                return receipt["mainProjection"] == .string("applied") && receipt["replacementTaskId"]?.string?.isEmpty == false ? "待返工" : "已退回提交"
+            case "complete" where task?["status"] == .string("completed"): return "主任务已完结"
+            case "cancel" where task?["status"] == .string("cancelled"): return "任务已取消"
+            default: break
+            }
+        }
+        let result = data["result"]
+        var summary = resultText ?? result?.string ?? result?.object?["output"]?.string
+        if result == .array([]) { return "0 条结果" }
+        if let summary, summary.utf8.count <= 512, summary.trimmingCharacters(in:.whitespacesAndNewlines) == "[]" {
+            return "0 条结果"
+        }
+        if result?.isToolPreview == true {
+            summary = result?.toolText
+            if summary?.prefix(512).first(where:{ !$0.isWhitespace }) == "{" {
+                if let id = (args["taskId"] ?? args["task_id"])?.string, !id.isEmpty { return "任务 · " + id }
+                summary = nil
+            }
+        }
+        if summary?.isEmpty != false { summary = data["note"]?.string }
+        if let line = summary?.prefix(512).split(whereSeparator:\.isNewline).first { return String(line) }
+        let target = ["title","path","filePath","file_path","file","command","query","q","url","taskId","task_id","value"]
+            .compactMap { args[$0]?.string }.first { !$0.isEmpty }
+        if let line = target?.prefix(512).split(whereSeparator:\.isNewline).first { return String(line) }
+        return result?.isToolPreview == true ? "仅提供结果预览" : nil
+    }
+}
+
+extension JSONValue {
+    var isToolPreview: Bool { object?["truncated"] == .bool(true) && object?["preview"]?.string != nil }
+    var toolText: String { isToolPreview ? object?["preview"]?.string ?? display : display }
+}
+
+private extension RunProcess {
+    var actionTitle: String { current["type"] == .string("thinking") ? "思考摘要" : toolAction(current).0 }
+    var active: Bool { status == "running" || (status == nil && steps.contains(where: \.running)) }
+    var statusTitle: String { status.flatMap { runStatus[$0] } ?? (active ? "执行中" : "执行过程") }
+}
+
+extension ATCore.ConversationRow {
+    var activityTitle: String {
+        if let process { return process.statusTitle + " · " + process.actionTitle }
+        return message.listSummary
+    }
+}
+
+extension ChatRoom {
+    func excerpt(_ event: String, teams: [Team] = []) -> String? {
+        guard let id = canonicalID(event), let message = messages.first(where:{ $0.id == id }) else { return nil }
+        let refs = TeamFile.references(in:message,teams:teams)
+        if !refs.isEmpty {
+            let text = TeamFile.displayBody(message.captionOrText,references:refs)
+            return text.isEmpty ? refs.map(\.displayName).joined(separator:"、") : text
+        }
+        return message.excerpt
+    }
+}
+
+extension ChatMessage {
+    var listSummary: String {
+        let source = attachment != nil && !captionOrText.isEmpty ? captionOrText : excerpt
+        let line = source.prefix(512).split(whereSeparator:\.isNewline).first.map(String.init) ?? ""
+        guard !line.isEmpty else { return "查看消息" }
+        guard let preview = try? AttributedString(markdown:line), !preview.characters.isEmpty else { return line }
+        return String(preview.characters)
+    }
+
+    fileprivate var excerpt: String {
+        if let status = execution?["status"]?.string { return runStatus[status] ?? "执行状态" }
+        if let file = attachment { return file.name }
+        let text = blocks.first(where: { $0["type"] == .string("text") })?["text"]?.string ?? body
+        if let link = TaskLink(text) { return link.text.isEmpty ? "查看任务" : link.text }
+        return text
+    }
+}
+
+extension AppStore {
+    func stopping(_ message: ChatMessage, room: String) -> Bool {
+        active(room).contains { $0.matches(message,room:room) && stopping($0,room:room) }
+    }
+
+    func runWait(_ step: ChatMessage, room: String) -> (title:String, deadline:Double?)? {
+        guard let run = step.runID, !run.isEmpty, let chat = matrix.rooms[room] else { return nil }
+        if stopping(step,room:room) { return ("停止中",nil) }
+        for event in chat.messages.reversed() where event.sender == step.sender && event.threadID == step.threadID {
+            if event.runID == run {
+                for request in QuestionRequest.parse(event,roomID:room) {
+                    switch status(request) {
+                    case .pending: return ("等待答复",request.responseDeadline)
+                    case .submitted: return ("等待回执",request.responseDeadline)
+                    default: continue
+                    }
+                }
+            }
+            guard let approval = Approval(message:event,roomID:room) else { continue }
+            // Codex approval prompts reply to the initiating Matrix event without a run block.
+            let expected = event.runID ?? (approval.runtime == "codex" ? event.replyID.map { "codex:message:\(room):\($0)" } : nil)
+            guard expected == run else { continue }
+            switch status(approval) {
+            case .pending: return ("等待审批",approval.expiresAt)
+            case .submitted: return ("等待回执",approval.expiresAt)
+            default: continue
+            }
+        }
+        return nil
+    }
+}
+
+extension RunProcess {
+    struct DisplayStep: Identifiable {
+        let step: Step
+        let narration: Step?
+        var id: String { step.id }
+    }
+
+    // Keep a searched summary independently addressable, even when followed by a tool.
+    func displaySteps(revealing match: String? = nil) -> [DisplayStep] {
+        var rows = [DisplayStep]()
+        for step in steps {
+            var narration: Step?
+            if !step.thinking, let prior = rows.last?.step, prior.thinking, prior.id != match,
+               !prior.failed, !prior.running, prior.summaryText?.isEmpty == false {
+                narration = rows.removeLast().step
+            }
+            rows.append(DisplayStep(step:step,narration:narration))
+        }
+        return rows
+    }
+
+    var compactCounts: String {
+        let count = calls
+        return "\(steps.count) 步" + (count > 0 ? " · \(count) 次工具调用" : "")
+    }
+}
+
+extension RunProcess.Step {
+    var lineTitle: String {
+        if thinking {
+            let first = summaryText?.prefix(512).split(whereSeparator:\.isNewline).first
+            let line = first?.trimmingCharacters(in:.whitespaces) ?? ""
+            return line.isEmpty ? "思考摘要" : line
+        }
+        let name = toolLabel(toolAction(data).0).operation
+        guard !failed else { return name }
+        if let commandLine { return commandLine }
+        guard let target = targetSummary else { return name }
+        return name + " · " + target
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var inspectingProcess: Binding<Bool> = .constant(false)
+}
+
+struct ProcessView: View {
+    let process: RunProcess
+    let store: AppStore
+    let roomID: String
+    let message: ChatMessage
+    let searchSummary: String?
+    var actions: AnyView?
+    @State private var expanded = false
+    @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.inspectingProcess) private var inspectingProcess
+
+    var body: some View {
+        let failures = process.failures
+        let counts = process.compactCounts
+        let active = process.active
+        let wait = active ? store.runWait(message,room:roomID) : nil
+        let running = active && wait == nil
+        VStack(alignment:.leading,spacing:0) {
+            HStack(spacing:4) {
+                if running {
+                    HStack(spacing:5) {
+                        ProgressView().controlSize(.small).tint(.running)
+                        Text(process.statusTitle).font(.meta).foregroundStyle(Color.running)
+                    }.padding(.leading,8).frame(minHeight:44).contentShape(Rectangle())
+                        .onTapGesture(perform:toggle).accessibilityHidden(true)
+                    actions
+                }
+                Button(action:toggle) {
+                    HStack(spacing:6) {
+                        if !running { Image(systemName:"list.bullet.indent").accessibilityHidden(true) }
+                        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:2)) : AnyLayout(HStackLayout(spacing:6))
+                        layout {
+                            if let waiting = wait {
+                                TimelineView(.explicit(decisionDates(waiting.deadline))) { _ in
+                                    Text(store.runWait(message,room:roomID)?.title ?? process.statusTitle).foregroundStyle(Color.waiting)
+                                }
+                            } else if active {
+                                Text(toolLabel(process.actionTitle).operation)
+                                    .lineLimit(size.isAccessibilitySize ? nil : 1).foregroundStyle(Color.running)
+                            } else {
+                                Text("执行过程").font(.copy.weight(.medium)).foregroundStyle(Color.ink)
+                                    .fixedSize(horizontal:!size.isAccessibilitySize,vertical:true)
+                                Text(counts).lineLimit(size.isAccessibilitySize ? nil : 1).monospacedDigit()
+                                if process.status == "completed" {
+                                    Image(systemName:"checkmark").foregroundStyle(Color.success).accessibilityHidden(true)
+                                } else if process.status != nil && process.status != "failed" {
+                                    Text(process.statusTitle)
+                                }
+                            }
+                        }
+                        if failures > 0 || process.status == "failed" {
+                            Image(systemName:"exclamationmark.circle.fill").foregroundStyle(Color.danger)
+                        }
+                        Spacer(minLength:0)
+                        Image(systemName:expanded ? "chevron.down" : "chevron.right").accessibilityHidden(true)
+                    }.font(.meta).foregroundStyle(Color.muted).multilineTextAlignment(.leading)
+                        .padding(.horizontal,8).padding(.vertical,6)
+                        .frame(minHeight:30).background(running ? Color.clear : Color.canvas,in:RoundedRectangle(cornerRadius:8))
+                        .frame(minHeight:44).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .accessibilityIdentifier("chat.process")
+                    .accessibilityLabel(["执行过程",counts,process.actionTitle,wait?.title ?? process.statusTitle,
+                                         failures > 0 ? "\(failures) 次调用失败" : nil].compactMap { $0 }.joined(separator:"，"))
+                    .accessibilityValue(expanded ? "已展开" : "已折叠")
+                if !running { actions }
+            }
+            .background {
+                if running {
+                    RoundedRectangle(cornerRadius:8).fill(Color.canvas).padding(.vertical,size.isAccessibilitySize ? 0 : 7)
+                }
+            }
+            if expanded {
+                let rows = process.displaySteps(revealing:searchSummary)
+                ForEach(rows) { row in
+                    let match = searchSummary == row.id
+                    ToolView(step:row.step,narration:row.narration,
+                             ended:process.status.map { $0 != "running" && $0 != "stopping" } ?? false,
+                             largeTargets:voiceOver || searchSummary != nil,
+                             match:match,first:row.id == rows.first?.id,last:row.id == rows.last?.id)
+                        .overlay {
+                            if match {
+                                RoundedRectangle(cornerRadius:8).stroke(Color.running)
+                                    .allowsHitTesting(false).id(SearchToolAnchor.id)
+                                    .preference(key:SearchToolAnchor.self,value:true)
+                            }
+                        }
+                }
+            }
+        }.onChange(of:searchSummary,initial:true) { _, id in
+            if let id, process.steps.contains(where:{ $0.id == id }) { expanded = true }
+        }.transaction { if reduced { $0.animation = nil; $0.disablesAnimations = true } }
+    }
+
+    private func toggle() {
+        if !expanded { inspectingProcess.wrappedValue = true }
+        withAnimation(reduced ? nil : .easeOut(duration:0.16)) { expanded.toggle() }
+    }
+}
+
+private struct ToolView: View {
+    @Environment(\.inspectingProcess) private var inspectingProcess
+    @State private var showFailure = false
+    @State private var expanded = false
+    @Environment(\.dynamicTypeSize) private var size
+    let step: RunProcess.Step
+    let narration: RunProcess.Step?
+    private var data: [String: JSONValue] { step.data }
+    let ended, largeTargets, match, first, last: Bool
+    private var name: String { data["tool_name"]?.string ?? "工具" }
+    private var action: (String, String) { toolAction(data) }
+
+    private var state: (icon:String, title:String, color:Color) {
+        if step.failed { return ("exclamationmark.circle.fill","失败",.danger) }
+        if step.running && !ended { return ("circle.dotted","执行中",.running) }
+        if step.thinking || ["success","succeeded","completed"].contains(data["status"]?.string ?? "") {
+            return ("checkmark.circle","成功",.ink)
+        }
+        if data["status"] == .string("cancelled") { return ("minus.circle","已取消",.muted) }
+        return ("questionmark.circle","结果未确认",.muted)
+    }
+
+    var body: some View {
+        let status = state
+        let showingSummary = step.thinking && expanded
+        let title = showingSummary ? step.summaryText ?? step.lineTitle : step.lineTitle
+        let rowHeight: CGFloat = size.isAccessibilitySize ? 44 : narration == nil ? (largeTargets ? 44 : 26) : 22
+        let operation = step.thinking ? "思考摘要" : action.0
+        let elapsed = step.elapsedLabel
+        VStack(alignment:.leading,spacing:0) {
+            Button {
+                if size.isAccessibilitySize && step.failed && !expanded { showFailure = true }
+                else {
+                    if !expanded { inspectingProcess.wrappedValue = true }
+                    expanded.toggle()
+                }
+            } label: {
+                VStack(alignment:.leading,spacing:0) {
+                    if let narration {
+                        HStack(spacing:5) {
+                            marker("checkmark.circle",color:.ink)
+                            Text(verbatim:narration.lineTitle).foregroundStyle(Color.muted)
+                                .lineLimit(size.isAccessibilitySize ? 4 : 1)
+                        }.frame(minHeight:22).background { connector(start:first,end:false) }
+                    }
+                    HStack(spacing:5) {
+                        if step.running && !ended && !step.failed {
+                            ProgressView().controlSize(.small).tint(.running).frame(width:16)
+                        } else { marker(status.icon,color:status.color) }
+                        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:3)) : AnyLayout(HStackLayout(spacing:5))
+                        layout {
+                            if let elapsed {
+                                Label(elapsed,systemImage:"clock").font(.meta).monospacedDigit()
+                                    .foregroundStyle(Color.muted).fixedSize(horizontal:!size.isAccessibilitySize,vertical:true)
+                            }
+                            HStack(spacing:4) {
+                                if !step.thinking { Image(systemName:action.1).font(.meta).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
+                                Text(verbatim:title).lineLimit(showingSummary ? nil : size.isAccessibilitySize ? 4 : 1)
+                                    .fixedSize(horizontal:false,vertical:showingSummary)
+                                    .foregroundStyle(step.thinking ? Color.muted : Color.ink)
+                            }.frame(maxWidth:.infinity,alignment:.leading)
+                        }
+                        Image(systemName:expanded ? "chevron.down" : "chevron.right").font(.meta)
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge).foregroundStyle(Color.muted)
+                    }.frame(minHeight:rowHeight)
+                        .background { connector(start:first && narration == nil,end:last) }
+                }.font(.copy).padding(.trailing,6)
+                    .multilineTextAlignment(.leading).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .accessibilityIdentifier(step.thinking ? "chat.thinking." + step.id : match ? "chat.tool.match" : "chat.tool")
+                .accessibilityLabel([narration?.lineTitle,operation,title == operation ? nil : title,status.title,step.exitLabel,elapsed]
+                    .compactMap { $0 }.joined(separator:"，"))
+                .accessibilityValue(expanded ? "已展开" : "已折叠")
+            if expanded && !step.thinking {
+                details.padding(8).background(Color.canvas,in:RoundedRectangle(cornerRadius:8))
+                    .padding(.leading,23).padding(.bottom,5)
+                    .background(alignment:.leading) {
+                        if !last { Color.line.frame(width:1).offset(x:8.5) }
+                    }
+            }
+        }
+        .onChange(of:match,initial:true) { _, selected in
+            if selected && step.thinking { expanded = true }
+        }
+        .sheet(isPresented:$showFailure) {
+            NavigationStack {
+                ScrollView { details.padding(.horizontal,14) }
+                    .font(.copy).detailBar(toolLabel(operation).operation)
+                    .toolbar {
+                        ToolbarItem(placement:.confirmationAction) {
+                            Button("完成") { showFailure = false }.accessibilityIdentifier("tool.closeFailure")
+                        }
+                    }
+            }
+        }
+    }
+
+    private func marker(_ icon: String, color: Color) -> some View {
+        Image(systemName:icon).foregroundStyle(color)
+            .font(.footnote).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .frame(width:18).background(Color.surface,in:Circle())
+    }
+
+    @ViewBuilder private func connector(start: Bool, end: Bool) -> some View {
+        if !start || !end {
+            GeometryReader { bounds in
+                let half = bounds.size.height / 2
+                Color.line.frame(width:1,height:start || end ? half : bounds.size.height)
+                    .offset(x:8.5,y:start ? half : 0)
+            }
+        }
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if let text = narration?.summaryText {
+                ToolValue(text:text,code:false).foregroundStyle(Color.muted)
+            }
+            if step.failed {
+                Text(step.exitLabel.map { "失败 · " + $0 } ?? "失败").font(.meta).foregroundStyle(Color.danger)
+            } else if let exit = step.exitLabel {
+                Text(exit).font(.meta).foregroundStyle(Color.muted)
+            }
+            if let summary = step.detailSummary, summary != step.commandLine, summary != step.targetSummary {
+                Text(verbatim:summary).font(.meta).lineLimit(2).foregroundStyle(Color.muted)
+            }
+            if toolLabel(action.0).operation != name { Text(name).font(.meta.monospaced()).textSelection(.enabled) }
+            if let note = data["note"]?.string, !note.isEmpty {
+                ToolValue(text:note,code:false)
+            }
+            let error = data["error"] ?? data["result"]?.object?["error"]
+            let reason = step.toolFailure.map(JSONValue.string)
+            ForEach(["reason","arguments","result","error"], id: \.self) { key in
+                let value = switch key {
+                case "reason": reason
+                case "arguments": data[key] ?? data["args"]
+                case "error": error == reason ? nil : error
+                default: data[key]
+                }
+                if let value, value != .null {
+                    let title = ["arguments":"参数","result":"结果","reason":"失败原因","error":"错误详情"][key] ?? key
+                    let text = value.toolText
+                    let header = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:2)) : AnyLayout(HStackLayout())
+                    header {
+                        Text(title).fontWeight(.medium).foregroundStyle(key == "reason" ? Color.danger : Color.ink)
+                        if value.isToolPreview { Text("服务端仅提供预览").font(.meta).foregroundStyle(Color.waiting) }
+                        if !size.isAccessibilitySize { Spacer() }
+                        #if os(iOS)
+                        ToolCopyButton(title:value.isToolPreview ? "复制预览" : "复制" + title,text:text)
+                        #endif
+                    }
+                    ToolValue(text:text,code:key != "reason",preview:value.isToolPreview)
+                }
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+#if os(iOS)
+struct ToolCopyButton: View {
+    let title: String
+    let text: String
+    @State private var copied = false
+
+    var body: some View {
+        Button {
+            UIPasteboard.general.string = text
+            copied = true
+        } label: {
+            Text(copied ? "已复制" : title)
+        }.buttonStyle(ActionStyle(primary:false))
+            .accessibilityLabel(title).accessibilityValue(copied ? "已复制" : "")
+            .onChange(of:text) { copied = false }
+            .task(id:copied) {
+                guard copied else { return }
+                do { try await Task.sleep(for:.seconds(1.5)) } catch { return }
+                copied = false
+            }
+    }
+}
+#endif
+
+struct ToolValue: View {
+    let text: String
+    var code = true
+    var preview = false
+    @State private var all = false
+    var body: some View {
+        let long = text.prefix(601).count > 600 || text.prefix(600).filter { $0.isNewline }.count >= 8
+        Text(long && !all ? String(text.prefix(600)) : text)
+            .lineLimit(long && !all ? 8 : nil).font(code ? .meta.monospaced() : .meta).textSelection(.enabled)
+        if long {
+            Button { all.toggle() } label: {
+                Text(all ? "收起" : preview ? "展开预览" : "展开全文")
+                    .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+            }
+        }
+    }
+}
+
+struct AgentText: View {
+    let store: AppStore
+    let text: String
+    let sender: String
+    var streaming = false
+    var progressive = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var shown: String?
+
+    var body: some View {
+        if let link = TaskLink(text) {
+            if !link.text.isEmpty { answer(link.text) }
+            if let task = link.resolve(in: store.tasks) {
+                TaskCard(store: store, task: task, sender: sender)
+            } else {
+                Label("当前任务列表中未找到此任务", systemImage: "doc.text.magnifyingglass")
+                    .font(.meta).foregroundStyle(Color.muted)
+            }
+        } else if !reduced && (streaming || progressive) {
+            let chunk = max(1,(text.count + 39) / 40)
+            let initial = streaming ? text : String(text.prefix(chunk))
+            let visible = shown.flatMap { text.hasPrefix($0) ? $0 : nil } ?? (shown == nil ? initial : text)
+            answer(visible).task(id:text) {
+                shown = visible
+                var rest = text.dropFirst(visible.count)
+                while !rest.isEmpty {
+                    do { try await Task.sleep(for:.milliseconds(24)) } catch { return }
+                    shown?.append(contentsOf:rest.prefix(chunk))
+                    rest = rest.dropFirst(chunk)
+                }
+            }
+        } else { answer(text) }
+    }
+
+    private func answer(_ text: String) -> some View {
+        MarkdownContent(source:text).modifier(ChatBodyFont()).lineSpacing(2)
+            .fixedSize(horizontal:false,vertical:true)
+    }
+}
+
+struct TaskCard: View {
+    let store: AppStore
+    let task: BoardTask
+    var sender: String?
+    var open: (() -> Void)?
+    var body: some View {
+        if let open {
+            Button(action:open) { card.contentShape(Rectangle()) }.buttonStyle(.plain)
+        } else { card }
+    }
+
+    private var card: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            let assignee = store.allAssistants.first { $0.matrixUserID == task.assignee }?.name ?? task.assignee
+            Text(task.title).font(.bar).fixedSize(horizontal: false, vertical: true)
+            Text((sender.map { $0 + " 派发 · " } ?? "") + "负责人 " + assignee).font(.meta).foregroundStyle(Color.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            if let progress = store.taskProgress[task.id] {
+                ProgressView(value:Double(progress.completed), total:Double(progress.total)).tint(Color.running)
+                Text("\(progress.completed) / \(progress.total) 个节点完成").font(.meta).foregroundStyle(Color.muted)
+                if open == nil, let step = progress.step(parent:task.status) { Text(step).lineLimit(2) }
+            }
+            HStack {
+                Status(value:task.status)
+                if open != nil, let step = store.taskProgress[task.id]?.step(parent:task.status) {
+                    let prefix = TaskStage.label(task.status) + " · "
+                    Text(step.hasPrefix(prefix) ? String(step.dropFirst(prefix.count)) : step)
+                        .font(.meta).foregroundStyle(Color.muted).lineLimit(2)
+                }
+                Spacer()
+                if open != nil {
+                    Image(systemName:"chevron.right").font(.meta).foregroundStyle(Color.muted)
+                } else {
+                    Button("查看任务") { store.path.append(.task(task.id)) }.buttonStyle(ActionStyle(primary: false))
+                }
+            }
+        }.padding(9).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
+    }
+}
+
+private struct ReviewCard: View {
+    let store: AppStore
+    let roomID: String
+    let message: ChatMessage
+    let report: ReviewReport
+    @Binding var draft: Draft
+    @State private var picked = Set<String>()
+    @State private var expanded = false
+
+    private var writable: Bool {
+        store.canPost(roomID) && store.matrix.rooms[roomID]?.members[message.sender] != nil
+    }
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:4) {
+            DisclosureGroup(isExpanded:$expanded) {
+                ForEach(report.issues) { issue in
+                    let selected = picked.contains(issue.id)
+                    Button {
+                        if selected { picked.remove(issue.id) } else { picked.insert(issue.id) }
+                    } label: {
+                        HStack(alignment:.top,spacing:6) {
+                            if writable { Image(systemName:selected ? "checkmark.square.fill" : "square") }
+                            VStack(alignment:.leading,spacing:3) {
+                                Text(issue.severity + " · " + issue.anchor)
+                                if let repro = issue.repro { Text("复现  " + repro).font(.meta) }
+                                if let owner = issue.owner { Text("责任节点  " + owner).font(.meta).foregroundStyle(Color.muted) }
+                            }
+                            Spacer()
+                        }.multilineTextAlignment(.leading).frame(minHeight:44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).disabled(!writable)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+                if writable {
+                    Button("加入修复草稿（\(picked.count)）") {
+                        guard writable, let text = report.repairText(selected:picked,event:message.id) else { return }
+                        var updated = draft
+                        if !updated.text.contains(text) {
+                            updated.text += (updated.text.isEmpty ? "" : "\n\n") + text
+                        }
+                        updated.mention = message.sender
+                        updated.reply = message.id
+                        draft = updated
+                        picked.removeAll()
+                    }.buttonStyle(ActionStyle()).disabled(picked.isEmpty || draft.edit != nil || store.sending ||
+                        (draft.reply != nil && draft.reply != message.id) || (draft.mention != nil && draft.mention != message.sender))
+                }
+            } label: {
+                VStack(alignment:.leading,spacing:3) {
+                    Text(report.title).font(.bar)
+                    Text(report.roundLabel + " · " + report.verdict)
+                    Text("\(report.blockers) 阻断 · \(report.issues.count - report.blockers) 建议")
+                        .font(.meta).foregroundStyle(Color.muted)
+                }.frame(minHeight:44)
+            }
+            if let summary = report.summary { Text(summary) }
+            if let project = report.projectID {
+                let tasks = store.tasks.filter { $0.roomID == roomID && $0.projectID == project }
+                if tasks.count == 1, let task = tasks.first {
+                    Button { store.path.append(.task(task.id)) } label: {
+                        Label(task.title,systemImage:"checklist").lineLimit(2).frame(minHeight:44)
+                    }.buttonStyle(.plain)
+                }
+            }
+        }.padding(9).background(Color.canvas,in:RoundedRectangle(cornerRadius:9))
+    }
+}

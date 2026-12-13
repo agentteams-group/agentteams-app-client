@@ -1,12 +1,28 @@
 import Foundation
 
-public struct Approval: Identifiable, Sendable {
+public enum DecisionStatus: String, Sendable {
+    case pending, submitted, approved, rejected, answered, expired, cancelled
+}
+
+extension ChatMessage {
+    func submittedAnswer(user: String, request: String, event: String, agent: String) -> [String: JSONValue]? {
+        guard sender == user, replyID == event, let answer = content["com.agentteams.answer"]?.object,
+              answer["confirmation_id"] == .string(request),
+              answer["actor"] == nil || answer["actor"] == .string(user),
+              answer["agent_id"] == nil || answer["agent_id"] == .string(agent) else { return nil }
+        return answer
+    }
+}
+
+public struct Approval: Identifiable, Sendable, Equatable {
+    package let sourceVersion: String
     public let id: String
     public let eventID: String
     public let roomID: String
     public let sender: String
     public let tool: String
     public let parameters: String
+    public let severity, riskDetails: String?
     public let runtime: String
     public let requestID: String
     public let contextID: String
@@ -16,7 +32,7 @@ public struct Approval: Identifiable, Sendable {
     public init?(message: ChatMessage, roomID: String) {
         guard let data = message.content["org.agentteams.approval"]?.object,
               data["version"] == .number(1), data["status"]?.string == "pending",
-              let runtime = data["runtime"]?.string,
+              let runtime = data["runtime"]?.string, !runtime.isEmpty,
               (data["reply_format"]?.string == "com.agentteams.answer" || ["openclaw", "qwenpaw", "hermes", "deepseek-harness", "openhuman", "codex"].contains(runtime)),
               let requestID = data["request_id"]?.string, Self.valid(requestID, colon: true),
               let tool = data["tool_name"]?.string, !tool.isEmpty else { return nil }
@@ -25,11 +41,37 @@ public struct Approval: Identifiable, Sendable {
         if data["reply_format"]?.string != "com.agentteams.answer", ["hermes", "deepseek-harness", "openhuman", "codex"].contains(runtime),
            !Self.valid(context, colon: runtime == "codex") { return nil }
         self.id = "\(roomID)/\(message.sender)/\(runtime)/\(context)/\(requestID)"
+        sourceVersion = message.latestID
         self.eventID = message.id; self.roomID = roomID; sender = message.sender
         self.tool = tool; parameters = data["parameters"]?.string ?? ""
+        severity = data["severity"]?.string
+        riskDetails = data["risk_details"]?.string
         self.runtime = runtime; self.requestID = requestID; contextID = context
         structuredReply = data["reply_format"]?.string == "com.agentteams.answer"
         if case .number(let expires) = data["expires_at"] { expiresAt = expires } else { expiresAt = nil }
+    }
+
+    func matches(_ message: ChatMessage) -> Bool {
+        guard message.sender == sender, let data = message.content["org.agentteams.approval"]?.object else { return false }
+        return data["version"] == .number(1) && data["request_id"] == .string(requestID) &&
+            data["runtime"] == .string(runtime) && (data["context_id"]?.string ?? "") == contextID
+    }
+
+    public func status(in messages: [ChatMessage], user: String, submitted: Bool = false) -> DecisionStatus {
+        for message in messages.reversed() where matches(message) {
+            guard let data = message.content["org.agentteams.approval"]?.object,
+                  let status = DecisionStatus(rawValue: data["status"]?.string ?? ""),
+                  [.approved, .rejected, .expired, .cancelled].contains(status) else { continue }
+            return status
+        }
+        if expired { return .expired }
+        let sent = submitted || messages.contains { message in
+            guard let answer = message.submittedAnswer(user: user, request: requestID, event: eventID, agent: sender),
+                  ["approved","rejected"].contains(answer["answer"]?.string ?? "") else { return false }
+            return !structuredReply || (answer["kind"] == .string("tool_approval") &&
+                answer["context_id"] == .string(contextID) && answer["agent_id"] == .string(sender))
+        }
+        return sent ? .submitted : .pending
     }
 
     private static func valid(_ value: String, colon: Bool) -> Bool {

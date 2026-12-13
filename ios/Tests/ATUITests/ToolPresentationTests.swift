@@ -1,0 +1,311 @@
+import Foundation
+import Testing
+@testable import ATCore
+@testable import ATUI
+
+struct ToolPresentationTests {
+    @Test func narrationSharesATapTargetOnlyWithTheFollowingTool() throws {
+        let event = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"""
+        {"type":"m.room.message","event_id":"$p","sender":"@a:s","content":{
+          "body":"progress","org.agentteams.run":{"version":"1","run_id":"r","blocks":[
+            {"type":"thinking","content":"查一下团队"},
+            {"type":"tool_call","tool_call_id":"a","tool_name":"bash","status":"succeeded"},
+            {"type":"tool_call","tool_call_id":"b","tool_name":"read","status":"failed"},
+            {"type":"thinking","content":"正在整理"}
+          ]}}}
+        """#.utf8))
+        var room = ChatRoom(id:"!r:s")
+        room.ingest([event])
+        let process = try #require(room.messages.first?.segments.first?.process)
+        let rows = process.displaySteps()
+        #expect(rows.map(\.id) == ["call:a","call:b","event:$p:3"])
+        #expect(rows[0].narration?.summaryText == "查一下团队")
+        #expect(rows[1].narration == nil && rows[1].step.failed)
+        #expect(rows[2].step.thinking)
+        #expect(process.compactCounts == "4 步 · 2 次工具调用")
+        #expect(process.displaySteps(revealing:"event:$p:0").map(\.id) == process.steps.map(\.id))
+        #expect(process.displaySteps(revealing:"call:a").map(\.id) == rows.map(\.id))
+    }
+
+    @Test func compactProcessCountsVisibleStepsAndDeduplicatesToolReceipts() throws {
+        let event = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"""
+        {"type":"m.room.message","event_id":"$process","sender":"@a:s","content":{
+          "body":"progress","org.agentteams.run":{"version":"1","run_id":"r","blocks":[
+            {"type":"thinking","content":"查询团队\n与成员"},
+            {"type":"tool_call","tool_call_id":"c","tool_name":"bash","arguments":{"command":"pwd"},"status":"running"},
+            {"type":"tool_call","tool_call_id":"c","status":"failed","error":"sensitive error"}
+          ]}}}
+        """#.utf8))
+        var room = ChatRoom(id:"!r:s")
+        room.ingest([event])
+        let process = try #require(room.messages.first?.segments.first?.process)
+        #expect(process.compactCounts == "2 步 · 1 次工具调用")
+        #expect(process.failures == 1)
+        #expect(process.steps.first?.lineTitle == "查询团队")
+        #expect(process.steps.last?.lineTitle == "运行命令")
+        #expect(process.steps.last?.toolFailure == "sensitive error")
+    }
+
+    @Test func compactStepShowsTheActionWithoutLeakingFailedOutput() {
+        var step = RunProcess.Step(id:"a",data:["tool_name":.string("execute_command"),
+            "status":.string("failed"),"result":.string("sensitive error")])
+        #expect(step.lineTitle == "运行命令")
+        step.data["arguments"] = .object(["command":.string("ls -la\npwd")])
+        #expect(step.lineTitle == "运行命令")
+        step.data["status"] = .string("succeeded")
+        #expect(step.lineTitle == "ls -la")
+        step.data = ["type":.string("thinking"),"content":.string(" \n ")]
+        #expect(step.lineTitle == "思考摘要")
+    }
+
+    @Test func searchRevealsOnlyTheMatchingVisibleSummary() throws {
+        let event = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"""
+        {"type":"m.room.message","event_id":"$hit","sender":"@a:s","content":{
+          "body":"Issue 1853","org.agentteams.run":{"version":"1","run_id":"test","blocks":[
+            {"type":"thinking","content":"Issue 1852"},
+            {"type":"tool_call","tool_call_id":"command","arguments":{"value":"1853"}},
+            {"type":"thinking","text":"Issue 1853"}
+          ]}}}
+        """#.utf8))
+        var room = ChatRoom(id:"!r:s")
+        room.ingest([event])
+        let message = try #require(room.messages.first)
+        #expect(message.matchingStep("issue 1853")?.id == "event:$hit:2")
+        #expect(message.matchingStep("1852")?.id == "event:$hit:0")
+        #expect(message.matchingStep("command")?.id == nil)
+        #expect(message.matchingStep("")?.id == nil)
+    }
+
+    @Test func searchMatchesToolNamesButNotArgumentsOrCallIDs() throws {
+        let event = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"""
+        {"type":"m.room.message","event_id":"$cmd","sender":"@a:s","content":{
+          "body":"Codex commandExecution: execute_command · failed","org.agentteams.run":{"version":"1","run_id":"r","blocks":[
+            {"type":"thinking","content":"读取文件"},
+            {"type":"tool_call","tool_name":"execute_command","tool_call_id":"c1","arguments":{"command":"pwd"}}
+          ]}}}
+        """#.utf8))
+        var room = ChatRoom(id:"!r:s")
+        room.ingest([event])
+        let message = try #require(room.messages.first)
+        #expect(message.matchingStep("EXECUTE_command")?.id == "call:c1")
+        #expect(message.matchingStep("EXECUTE_command")?.commandLine == "pwd")
+        #expect(message.matchingStep("pwd")?.id == nil)
+        #expect(message.matchingStep("c1")?.id == nil)
+        #expect(message.matchingStep("读取文件")?.id == "event:$cmd:0")
+    }
+
+    @Test func commandsKeepTargetAndExitStatusSeparateFromRawOutput() {
+        let output = JSONValue.object(["exit_code":.number(0),"output":.string("src\nREADME.md")])
+        var step = RunProcess.Step(id:"cmd",data:["tool_name":.string("execute_command"),"status":.string("succeeded"),
+            "arguments":.object(["command":.string("ls -a\npwd")]),"result":output])
+        #expect(step.detailSummary == "ls -a")
+        #expect(step.exitLabel == "退出码 0")
+        #expect(step.commandLine == "ls -a")
+        #expect(step.data["result"] == output)
+        step.data["status"] = .string("failed")
+        step.data["result"] = .object(["exit_code":.number(2),"output":.string("找不到文件\n请检查路径")])
+        #expect(step.exitLabel == "退出码 2")
+        #expect(step.commandSearchHint == "ls -a")
+        #expect(step.detailSummary == nil)
+        #expect(step.toolFailure == nil)
+        step.data["result"] = .object(["exit_code":.number(2),"output":.string(".\n..\nfile")])
+        #expect(step.detailSummary == nil)
+        step.data["result"] = .object(["exit_code":.number(2),"output":.string("")])
+        #expect(step.detailSummary == nil)
+        step.data["error"] = .string("无权访问")
+        #expect(step.detailSummary == nil)
+        #expect(step.toolFailure == "无权访问")
+        step.data["arguments"] = .object(["truncated":.bool(true),"preview":.string(#"{"command":"pwd"#)])
+        #expect(step.commandLine == nil)
+        #expect(step.commandSearchHint == "参数仅提供预览")
+        step.data["tool_name"] = .string("external.execute_command")
+        #expect(step.commandSearchHint == nil)
+        #expect(step.exitLabel == nil)
+        step.data["tool_name"] = .string("bash")
+        step.data["result"] = .object(["exit_code":.number(1.2)])
+        #expect(step.exitLabel == nil)
+        step.data["result"] = .object(["truncated":.bool(true),"preview":.string(#"{"exit_code":0"#)])
+        #expect(step.exitLabel == nil)
+    }
+
+    @Test func toolSummarySeparatesTheSourceFromTheOperation() {
+        let github = toolLabel("github-agentteams-team.add_issue_comment")
+        #expect(github.operation == "add_issue_comment")
+        #expect(github.source == "github-agentteams-team")
+        let mcp = toolLabel("mcp__files__write_file")
+        #expect(mcp.operation == "write_file" && mcp.source == "files")
+        for title in ["读取文件","foo.","mcp__files","工具调用"] {
+            #expect(toolLabel(title).operation == title && toolLabel(title).source == nil)
+        }
+    }
+
+    @Test func elapsedTimeDistinguishesEstimatesAndRejectsInvalidIntervals() {
+        var step = RunProcess.Step(id:"a",data:["started_at":.number(100),"finished_at":.number(1800)])
+        #expect(step.elapsedLabel == "1.7 秒")
+        step.data["timing_estimated"] = .bool(true)
+        #expect(step.elapsedLabel == "约 1.7 秒")
+        step.data["finished_at"] = .number(126)
+        #expect(step.elapsedLabel == "约 26 毫秒")
+        step.data["finished_at"] = .number(90)
+        #expect(step.elapsedLabel == nil)
+        step.data["finished_at"] = nil
+        #expect(step.elapsedLabel == nil)
+    }
+
+    @Test func collapsedFailuresHideNotesArgumentsAndResultPreviews() {
+        var step = RunProcess.Step(id:"a",data:["tool_name":.string("execute_command"),"status":.string("failed"),
+            "note":.string("缺少运行环境\n请检查设置"),"arguments":.object(["command":.string("pwd")])])
+        #expect(step.detailSummary == nil)
+        step.data["result"] = .object(["preview":.string("部分输出\n第二行"),"truncated":.bool(true)])
+        #expect(step.detailSummary == nil)
+    }
+
+    @Test func taskPreviewShowsTheTargetWithoutInferringAnOutcome() {
+        let raw = #"{"_meta":{"agentteams.task":{"effect":"committed"},"ok":true"#
+        var step = RunProcess.Step(id:"get",data:["tool_name":.string("teamharness.task"),"status":.string("succeeded"),
+            "arguments":.object(["action":.string("get"),"taskId":.string("task-42")]),
+            "result":.object(["preview":.string(raw),"truncated":.bool(true)])])
+        #expect(step.detailSummary == "任务 · task-42")
+        #expect(step.data["result"]?.toolText == raw)
+        step.data["arguments"] = .object(["action":.string("amend"),"task_id":.string("t")])
+        #expect(step.detailSummary == "任务 · t")
+        step.data["arguments"] = nil
+        #expect(step.detailSummary == "仅提供结果预览")
+        step.data["result"] = .object(["preview":.string("[INFO] 开始执行"),"truncated":.bool(true)])
+        #expect(step.detailSummary == "[INFO] 开始执行")
+        step.data["result"] = .string("[]"+String(repeating:" ",count:520)+"尾段")
+        #expect(step.detailSummary != "0 条结果")
+    }
+
+    @Test func emptyListAndFailedTextBlockAreReadableWithoutLosingThePayload() {
+        func result(_ text: String) -> JSONValue {
+            .object(["content":.array([.object(["type":.string("text"),"text":.string(text)])])])
+        }
+        var step = RunProcess.Step(id:"external",data:["status":.string("succeeded"),"result":result(" []\n")])
+        #expect(step.detailSummary == "0 条结果")
+        #expect(step.data["result"] == result(" []\n"))
+        step.data["result"] = .array([])
+        #expect(step.detailSummary == "0 条结果")
+        let cause = "获取提交失败\n" + String(repeating:"详情",count:500)
+        step.data["result"] = result(cause)
+        #expect(step.toolFailure == nil)
+        step.data["status"] = .string("failed")
+        #expect(step.detailSummary == nil)
+        #expect(step.toolFailure == cause)
+        step.data["error"] = .string("权限不足\n请检查权限")
+        #expect(step.detailSummary == nil)
+        #expect(step.toolFailure == "权限不足\n请检查权限")
+    }
+
+    @Test func toolErrorInSuccessfulEnvelopeStaysOutOfCollapsedRow() {
+        let reason = String(repeating:"没有权限",count:300)
+        let result: JSONValue = .object(["isError":.bool(true),"error":.string(reason),"output":.string(reason)])
+        let step = RunProcess.Step(id:"mcp",data:["tool_name":.string("read_file"),"status":.string("succeeded"),
+            "arguments":.object(["path":.string("a.txt")]),"result":result])
+        #expect(step.failed)
+        #expect(step.targetSummary == nil)
+        #expect(step.detailSummary == nil)
+        #expect(step.toolFailure == reason)
+    }
+
+    @Test func fileAndSearchStepsKeepTheTargetSeparateFromTheResult() {
+        for name in ["read_file","write","edit_file","list-directory","github-team.get_file_contents"] {
+            var step = RunProcess.Step(id:"file",data:["tool_name":.string(name),"args":.string(#"{"path":"src/入口.swift"}"#),
+                "status":.string("succeeded"),"result":.string("文件第一行\n第二行")])
+            #expect(step.targetSummary == "src/入口.swift")
+            #expect(step.toolSearchHint == "src/入口.swift")
+            step.data["status"] = .string("failed")
+            step.data["error"] = .string("文件不存在")
+            #expect(step.targetSummary == nil)
+            #expect(step.detailSummary == nil)
+            #expect(step.toolFailure == "文件不存在")
+        }
+        var step = RunProcess.Step(id:"lookup",data:["tool_name":.string("web_search"),
+            "arguments":.object(["query":.string("会话同步")]),"result":.string("网页标题")])
+        #expect(step.targetSummary == "会话同步")
+        step.data["tool_name"] = .string("vendor.unrelated")
+        #expect(step.toolSearchHint == nil)
+        #expect(step.detailSummary == "网页标题")
+    }
+
+    @Test func externalSearchRequiresAnExplicitCompleteCount() {
+        func result(_ text:String) -> JSONValue {
+            .object(["content":.array([.object(["type":.string("text"),"text":.string(text)])])])
+        }
+        let full = result(#"{"total_count":12,"incomplete_results":false,"items":[{}]}"#)
+        var step = RunProcess.Step(id:"pr",data:["tool_name":.string("github-team.search_pull_requests"),
+            "arguments":.object(["query":.string("repo:a/b is:open")]),"result":full,"status":.string("succeeded")])
+        #expect(step.targetSummary == "12 条结果 · repo:a/b is:open")
+        #expect(step.toolSearchHint == step.targetSummary)
+        #expect(step.data["result"] == full)
+        step.data["result"] = result(#"{"total_count":0,"incomplete_results":false,"items":[]}"#)
+        #expect(step.targetSummary == "0 条结果 · repo:a/b is:open")
+        for raw in [#"{"total_count":3,"incomplete_results":true,"items":[]}"#,
+                    #"{"total_count":-1,"incomplete_results":false,"items":[]}"#,
+                    #"{"total_count":1.5,"incomplete_results":false,"items":[]}"#,"{"] {
+            step.data["result"] = result(raw)
+            #expect(step.targetSummary == "repo:a/b is:open")
+        }
+        step.data["result"] = .object(["truncated":.bool(true),"preview":.string(#"{"total_count":4"#)])
+        #expect(step.targetSummary == "repo:a/b is:open")
+        step.data["arguments"] = .object(["truncated":.bool(true),"preview":.string("raw")])
+        #expect(step.toolSearchHint == nil)
+    }
+
+    @Test func issueSummaryMatchesTheRequestedNumberAndKeepsCommentResultsDistinct() {
+        var step = RunProcess.Step(id:"issue",data:["tool_name":.string("github-dev-team.issue_read"),
+            "status":.string("succeeded"),"arguments":.object(["issue_number":.number(12),"method":.string("get")])])
+        func result(_ text:String) -> JSONValue {
+            .object(["content":.array([.object(["type":.string("text"),"text":.string(text)])])])
+        }
+        step.data["result"] = result(#"{"number":12,"title":"修复文件预览","body":"大段描述"}"#)
+        #expect(step.targetSummary == "#12 · 修复文件预览")
+        step.data["result"] = result(#"{"number":13,"title":"其他记录"}"#)
+        #expect(step.targetSummary == "#12")
+        step.data["arguments"] = .object(["issue_number":.number(12),"method":.string("get_comments")])
+        step.data["result"] = result("[]")
+        #expect(step.targetSummary == "#12 · 本页无评论")
+        step.data["result"] = .object(["truncated":.bool(true),"preview":.string("[]")])
+        #expect(step.targetSummary == "#12 · 评论")
+    }
+
+    @Test func toolKindUsesOperationNotSubstring() {
+        let expected = ["list-directory":"列出目录","read_file":"读取文件","Write":"写入文件",
+                        "apply_patch":"应用补丁","WebSearch":"网页搜索","execute_command":"运行命令",
+                        "teamharness.task":"调用任务工具","thread_pool":"thread_pool","task":"派发任务"]
+        for (name,label) in expected { #expect(toolAction(["tool_name":.string(name)]).0 == label) }
+        #expect(toolAction(["tool_name":.string("github-agentteams-team.issue_read")]).1 == "network")
+        #expect(toolAction(["tool_name":.string("mcp__files__write_file")]).1 == "network")
+    }
+
+    @Test func alternateArgumentsAndTaskReceiptPreserveBusinessState() {
+        let args = JSONValue.string(#"{"action":"submit","task_id":"child"}"#)
+        var step = RunProcess.Step(id:"t",data:["tool_name":.string("teamharness.task"),"args":args,
+            "status":.string("succeeded"),"result":.object(["structuredContent":.object(["task":.object(["status":.string("submitted")])])])])
+        #expect(toolAction(step.data).0 == "提交任务结果")
+        #expect(step.detailSummary == "已提交，待验收")
+        step.data["result"] = .object(["ok":.bool(false),"message":.string("缺少输入")])
+        #expect(step.detailSummary == nil)
+        #expect(step.toolFailure == "缺少输入")
+        step.data["args"] = .object(["action":.string("reject")])
+        step.data["result"] = .object(["review":.object(["accepted":.bool(false)]),"mainProjection":.string("applied"),
+                                      "replacementTaskId":.string("new")])
+        #expect(step.detailSummary == "待返工")
+        step.data["status"] = .string("running")
+        #expect(step.detailSummary != "待返工")
+    }
+
+    @Test func summaryKeepsTargetsAndTruncatedOutputIsNotOfferedAsFullText() {
+        var step = RunProcess.Step(id:"file",data:["tool_name":.string("read_file"),
+            "args":.string(#"{"filePath":"项目/说明.md"}"#)])
+        #expect(step.detailSummary == "项目/说明.md")
+        step.data["result"] = .object(["content":.array([.object(["type":.string("text"),"text":.string("首行\n详情")])])])
+        #expect(step.detailSummary == "首行")
+        let long = String(repeating:"结果",count:700)
+        let value = JSONValue.object(["preview":.string(long),"truncated":.bool(true)])
+        #expect(value.toolText == long && value.isToolPreview)
+        #expect(!JSONValue.string(long).isToolPreview)
+        #expect(JSONValue.string(long).toolText == long)
+        #expect(!JSONValue.object(["truncated":.bool(true)]).isToolPreview)
+    }
+}

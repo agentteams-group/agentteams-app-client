@@ -8,9 +8,13 @@ let package = Package(
         .library(name: "ATCore", targets: ["ATCore"]),
         .library(name: "ATUI", targets: ["ATUI"]),
     ],
+    dependencies: [
+        .package(url: "https://github.com/weichsel/ZIPFoundation.git", exact: "0.9.21"),
+    ],
     targets: [
         .target(name: "ATCore"),
-        .target(name: "ATUI", dependencies: ["ATCore"]),
+        .target(name: "ATUI", dependencies: ["ATCore", "ZIPFoundation"], resources: [.process("Avatars")]),
         .testTarget(name: "ATCoreTests", dependencies: ["ATCore"]),
+        .testTarget(name: "ATUITests", dependencies: ["ATUI", "ZIPFoundation"]),
     ]
 )

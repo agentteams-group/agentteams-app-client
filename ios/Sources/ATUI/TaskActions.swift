@@ -1,0 +1,220 @@
+import SwiftUI
+import ATCore
+
+struct TaskActions: View {
+    let store: AppStore
+    let room: String?
+    let name: String
+    var task: BoardTask?
+    var main = false
+    var tab: Binding<Int>?
+    var source: String?
+    var originEvent: String?
+    @State private var status: RoomArchiveStatus?
+    @State private var pending: RoomAction?
+    @State private var failure: String?
+    @State private var confirm = false
+    @State private var reason = ""
+    @State private var busy = false
+    @State private var result: String?
+    private var allowed: Bool {
+        guard let task, let profile = store.profile, let session = store.session, result == nil || failed,
+              !store.readOnly.contains(task.roomID ?? "") else { return false }
+        return task.mayCancel(profile:profile,userID:session.userID,teams:store.teams,main:main)
+    }
+    @State private var failed = false
+
+    private var cancellationStatus: String? {
+        guard let task, result != nil, !failed, task.stage == .cancelled else { return result }
+        if main {
+            guard store.taskIndexComplete else { return "主任务已取消，执行节点状态尚未全部同步。" }
+            let remaining = task.unsettledExecutions(in:store.taskIndex)
+            if !remaining.isEmpty { return "主任务已取消，仍有 \(remaining.count) 个节点等待同步。" }
+        }
+        return "已确认任务状态为已取消，已完成的结果仍保留。"
+    }
+
+    private var roomActions: [RoomAction] {
+        guard let status else { return [] }
+        return [.archive, .unarchive, .delete].filter(status.permits)
+    }
+
+    private var archiveButtons: some View {
+        ForEach(roomActions) { action in
+            switch action {
+            case .archive: Button("归档", systemImage:"archivebox") { pending = action }
+            case .unarchive: Button("恢复", systemImage:"arrow.uturn.backward") { pending = action }
+            case .delete: Button("永久删除", systemImage:"trash", role:.destructive) { pending = action }
+            }
+        }
+    }
+
+    private var shortcuts: some View {
+        HStack(spacing:0) {
+            if let room, !store.readOnly.contains(room) {
+                Button { store.openRoom(room,name:name) } label: {
+                    shortcut("进入协作房间","bubble.left.and.bubble.right")
+                }
+            }
+            if let source, !source.isEmpty {
+                Button {
+                    let id = source.hasPrefix("room:") ? String(source.dropFirst(5)) : source
+                    store.openRoom(id,event:originEvent)
+                } label: {
+                    shortcut(originEvent == nil ? "进入来源会话" : "定位来源消息","scope")
+                }
+            }
+            if allowed || !roomActions.isEmpty {
+                Menu {
+                    archiveButtons
+                    if allowed {
+                        Button("取消任务", systemImage:"xmark.circle", role:.destructive) { confirm = true }
+                    }
+                } label: { shortcut("更多任务操作","ellipsis") }
+                .disabled(busy)
+            }
+        }.buttonStyle(.plain).foregroundStyle(Color.muted)
+    }
+
+    private func shortcut(_ title: String, _ icon: String) -> some View {
+        Image(systemName:icon).font(.system(size:16,weight:.medium))
+            .frame(width:44,height:44).contentShape(Rectangle()).accessibilityLabel(title)
+    }
+
+    var body: some View {
+        VStack(alignment:.leading, spacing:5) {
+            if let tab {
+                let tabs = Tabs(labels:["概要","拓扑","事件"],selected:tab)
+                ViewThatFits(in:.horizontal) {
+                    HStack(spacing:0) {
+                        tabs
+                        shortcuts.background(alignment:.bottom) { Color.line.frame(height:0.5) }
+                    }
+                    VStack(alignment:.trailing,spacing:0) {
+                        tabs
+                        shortcuts
+                    }
+                }
+            }
+            if let cancellationStatus { Text(cancellationStatus).foregroundStyle(failed ? Color.waiting : Color.muted) }
+            if let failure {
+                ErrorBanner(text: failure)
+                Button("刷新权限") { Task { await load() } }.buttonStyle(ActionStyle(primary: false))
+            }
+            if status?.archived == true { Text("已归档 · 只读").foregroundStyle(Color.muted) }
+            if task == nil {
+                HStack { archiveButtons }.labelStyle(.titleOnly).buttonStyle(ActionStyle(primary:false)).disabled(busy)
+            }
+        }
+        .alert("取消任务？", isPresented:$confirm) {
+            TextField("必填原因", text:$reason)
+            Button("返回", role:.cancel) {}
+            Button("确认取消", role:.destructive) { Task { await cancel() } }
+                .disabled(reason.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+        } message: { Text(name + "\n已完成的结果会保留。") }
+        .task(id: room) { await load() }
+        .alert(pending == .delete ? "永久删除房间？" : pending == .archive ? "归档房间？" : "恢复房间？",
+               isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+               presenting: pending) { action in
+            Button("返回", role: .cancel) {}
+            Button(action == .delete ? "永久删除" : action == .archive ? "确认归档" : "恢复房间",
+                   role: action == .delete ? .destructive : nil) {
+                guard let room else { return }
+                Task {
+                    busy = true
+                    defer { busy = false }
+                    do {
+                        try await store.mutate(room, name:name, action:action)
+                        if action != .delete { await load() }
+                    } catch { failure = error.localizedDescription }
+                }
+            }
+        } message: { action in
+            Text(name + "\n" + (room ?? "") + "\n" +
+                 (action == .delete ? "该房间的消息和关联任务文件将永久删除，无法恢复。请先保存需要的产物。"
+                 : action == .archive ? "归档后所有成员将停止同步，消息与产物仍可查看。" : "恢复后可以继续协作。"))
+        }
+    }
+
+    private func load() async {
+        guard let room, let session = store.session else { return }
+        do {
+            let value = try await store.api.archiveStatus(session, room: room)
+            guard !Task.isCancelled, session.id == store.session?.id else { return }
+            status = value
+            if value.archived { store.readOnly.insert(room) }
+            failure = nil
+        } catch { if !Task.isCancelled { status = nil; failure = error.localizedDescription } }
+    }
+
+    private func cancel() async {
+        guard let task, let session = store.session, allowed, !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            failed = false; result = nil
+            let reply = try await store.api.cancel(session, task: task, main: main, reason: reason)
+            guard store.session?.id == session.id else { return }
+            result = reply["projection"] == .string("pending") ? "取消已受理，仍在同步执行状态。" : "请求已受理，以刷新后的任务和执行状态为准。"
+            await store.refresh()
+        } catch { failed = true; result = error.localizedDescription }
+    }
+}
+
+struct RoomDeletionNotice: View {
+    let store: AppStore
+    var body: some View {
+        if let name = store.deletedRoom {
+            HStack {
+                Label("已删除「\(name)」及关联任务文件",systemImage:"checkmark.circle")
+                Spacer()
+                Button("关闭") { store.deletedRoom = nil }.frame(minHeight:44)
+            }.padding(.horizontal,14)
+        }
+    }
+}
+
+struct ArchiveList: View {
+    let store: AppStore
+    @State private var team = ""
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            List {
+                RoomDeletionNotice(store:store)
+                Picker("团队", selection: $team) {
+                    Text("全部可访问团队").tag("")
+                    ForEach(store.teams) { Text($0.title).tag($0.id) }
+                }
+                let selected = store.teams.first { $0.name == team }
+                let rooms = store.archived.filter { room in
+                    guard !team.isEmpty else { return true }
+                    guard let name = room.room_meta?["teamName"]?.string else { return false }
+                    return name == team || name == selected?.title
+                }
+                if let failure = store.archiveError {
+                    ErrorBanner(text:failure)
+                    Button("重新加载") { Task { await store.refresh() } }.disabled(store.loading)
+                } else if rooms.isEmpty {
+                    if store.loading { ProgressView("读取归档…") }
+                    else { Text(team.isEmpty ? "暂无归档房间" : "该团队暂无归档房间") }
+                }
+                ForEach(rooms) { room in
+                    let task = store.tasks.first { $0.roomID == room.id }
+                    let name = task?.title ?? room.name ?? room.id
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(name).font(.bar)
+                        HStack {
+                            Button("回看消息") { dismiss(); Task { await store.openArchive(room) } }
+                            if let task {
+                                Button("任务与产物") { dismiss(); store.path.append(.task(task.id)) }
+                            }
+                        }.buttonStyle(ActionStyle(primary: false))
+                        TaskActions(store: store, room: room.id, name:name)
+                    }
+                }
+            }.refreshable { await store.refresh() }
+            .detailBar("已归档").toolbar { Button("完成") { dismiss() } }
+        }
+    }
+}

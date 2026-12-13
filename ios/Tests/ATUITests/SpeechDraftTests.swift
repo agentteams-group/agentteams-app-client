@@ -1,0 +1,200 @@
+import Foundation
+import AVFoundation
+import Testing
+@testable import ATUI
+
+struct SpeechDraftTests {
+    @Test func sendWhileRecordingWaitsForFinalAndOnlyAppliesOnce() {
+        var speech = SpeechDraft(scope:"room",phase:.recording)
+        let id = speech.id
+        speech.finish(send:.init(route:.message,transaction:"draft"))
+        speech.receive(id:id,text:"临时",final:false)
+        #expect(speech.takeTranscript(for:"room",addingTo:"草稿") == nil)
+        speech.receive(id:id,text:"最终",final:true)
+        #expect(speech.takeTranscript(for:"other",addingTo:"") == nil)
+        #expect(speech.pendingSend?.route == .message)
+        #expect(speech.pendingSend?.transaction == "draft")
+        #expect(speech.takeTranscript(for:"room",addingTo:"草稿") == "草稿 最终")
+        #expect(speech.pendingSend == nil)
+        speech.receive(id:id,text:"重复",final:true)
+        #expect(speech.takeTranscript(for:"room",addingTo:"") == nil)
+    }
+
+    @Test func stopOrFailureLeavesNoPendingSend() {
+        var speech = SpeechDraft(scope:"room",phase:.recording)
+        speech.finish()
+        #expect(speech.phase == .transcribing && speech.pendingSend == nil)
+        speech = SpeechDraft(scope:"room",phase:.recording)
+        speech.receive(id:speech.id,text:"片段",final:false)
+        speech.finish(send:.init(route:.message,transaction:nil))
+        speech.receive(id:speech.id,text:"",final:true)
+        #expect(speech.pendingSend == nil)
+        #expect(speech.takeTranscript(for:"room",addingTo:"") == nil)
+        #expect(speech.takeTranscript(for:"room",addingTo:"",usePartial:true) == "片段")
+    }
+
+    @Test func waveformMeasuresOnlyValidAudioFrames() throws {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate:48000,channels:1))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat:format,frameCapacity:4))
+        #expect(SpeechWaveform.rms(buffer) == 0)
+        buffer.frameLength = 2
+        let channel = try #require(buffer.floatChannelData?[0])
+        channel[0] = -0.125
+        channel[1] = 0.125
+        channel[2] = 1
+        channel[3] = 1
+        #expect(SpeechWaveform.rms(buffer) == 0.125)
+    }
+
+    @MainActor @Test func waveformUsesRecentAudioWithDashboardNoiseFloorAndClipping() {
+        let wave = SpeechWaveform()
+        #expect(wave.heights == Array(repeating:2,count:40))
+        wave.receive(rms:0.004,seconds:0.05)
+        #expect(wave.heights.last == 2)
+        wave.receive(rms:0.03525,seconds:0.02)
+        #expect(wave.heights.last == 2)
+        wave.receive(rms:0,seconds:0.031)
+        #expect(abs(wave.heights.last! - 12) < 0.01)
+        wave.receive(rms:1,seconds:0.05)
+        #expect(wave.heights.last == 22)
+        for _ in 0..<40 { wave.receive(rms:0,seconds:0.05) }
+        #expect(wave.heights == Array(repeating:2,count:40))
+    }
+
+    @Test func recordingBarOnlyReplacesComposerWhileCapturingOrFinishing() {
+        var draft = SpeechDraft()
+        for phase in [SpeechDraft.Phase.ready,.requesting,.recording,.transcribing,.editing] {
+            draft.phase = phase
+            #expect(draft.showsRecordingBar == (phase == .recording || phase == .transcribing))
+        }
+    }
+
+    @Test func autoAppendOnlyOnceToTheOriginalRoomAndThread() {
+        var speech = SpeechDraft(scope:"!team:s|$topic")
+        #expect(!speech.busy)
+        speech.phase = .requesting
+        #expect(speech.busy)
+        speech.phase = .recording
+        let id = speech.id
+        speech.receive(id:id,text:"会",final:false)
+        #expect(speech.takeTranscript(for:"!team:s|$topic",addingTo:"原文") == nil)
+        speech.phase = .transcribing
+        #expect(speech.busy)
+        speech.receive(id:id,text:"会议",final:true)
+        #expect(speech.takeTranscript(for:"!team:s|",addingTo:"原文") == nil)
+        #expect(speech.takeTranscript(for:"!other:s|$topic",addingTo:"原文") == nil)
+        #expect(speech.takeTranscript(for:"!team:s|$topic",addingTo:"原文") == "原文 会议")
+        #expect(!speech.busy && speech.id != id)
+        speech.receive(id:id,text:"过期",final:true)
+        #expect(speech.takeTranscript(for:"!team:s|$topic",addingTo:"原文 会议") == nil)
+    }
+
+    @Test func partialTextRequiresExplicitAcceptance() {
+        var speech = SpeechDraft(scope:"a")
+        speech.phase = .recording
+        speech.receive(id:speech.id,text:"前半段",final:false)
+        speech.interrupt()
+        #expect(speech.busy)
+        #expect(speech.takeTranscript(for:"a",addingTo:"draft") == nil)
+        #expect(speech.takeTranscript(for:"a",addingTo:"draft",usePartial:true) == "draft 前半段")
+        #expect(!speech.busy && speech.failure == nil)
+    }
+
+    @Test func emptyFinalDoesNotSilentlyPromoteEarlierPartial() {
+        var speech = SpeechDraft(scope:"a")
+        speech.phase = .transcribing
+        speech.receive(id:speech.id,text:"临时文字",final:false)
+        speech.receive(id:speech.id,text:"",final:true)
+        #expect(speech.failure != nil)
+        #expect(speech.takeTranscript(for:"a",addingTo:"原文") == nil)
+        #expect(speech.accepted == "临时文字")
+    }
+
+    @Test func onlyRecognizedChineseIsSimplifiedAndUserEditsStayIntact() {
+        var draft = SpeechDraft()
+        draft.phase = .recording
+        draft.receive(id:draft.id,text:"  會議記錄 Team A\n",final:true)
+        #expect(draft.text == "会议记录 Team A")
+        #expect(draft.appending(to:"保留舊稿") == "保留舊稿 会议记录 Team A")
+        draft.text = "  保留手動修改  "
+        #expect(draft.appending(to:"原文\n") == "原文\n保留手動修改")
+        #expect(draft.appending(to:"") == "保留手動修改")
+    }
+
+    @Test func repeatedSegmentsKeepExistingSpacingAndEnglishSpelling() {
+        var draft = SpeechDraft(language:.english)
+        draft.phase = .transcribing
+        draft.receive(id:draft.id,text:"  Team 會議  ",final:true)
+        #expect(draft.appending(to:"Agent") == "Agent Team 會議")
+        #expect(draft.appending(to:"Agent  ") == "Agent  Team 會議")
+        draft.text = " \n "
+        #expect(draft.appending(to:"keep") == nil)
+    }
+
+    @Test func interruptionKeepsPartialTextAndRejectsLateResults() {
+        var draft = SpeechDraft()
+        draft.phase = .recording
+        let id = draft.id
+        draft.receive(id:id,text:"開會",final:false)
+        #expect(draft.appending(to:"尚未提交") == nil)
+        draft.interrupt()
+        draft.receive(id:id,text:"late",final:true)
+        #expect(draft.failure != nil)
+        #expect(draft.appending(to:"尚未提交") == "尚未提交 开会")
+        var empty = SpeechDraft()
+        empty.phase = .recording
+        empty.interrupt()
+        #expect(empty.phase == .ready)
+        #expect(empty.appending(to:"keep") == nil)
+        var finished = SpeechDraft()
+        finished.phase = .transcribing
+        finished.interrupt()
+        #expect(finished.phase == .transcribing)
+    }
+
+    @Test func finalResultCanArriveAfterStopAndBeEditedBeforeAppend() {
+        var draft = SpeechDraft()
+        let id = draft.id
+        draft.phase = .recording
+        draft.receive(id:id, text:"中间", final:false)
+        #expect(draft.text == "中间")
+        #expect(draft.accepted == nil)
+        draft.phase = .transcribing
+        draft.receive(id:id, text:"中间结果", final:true)
+        #expect(draft.phase == .editing)
+        draft.text = "编辑后"
+        draft.receive(id:id, text:"过期回调", final:true)
+        #expect(draft.accepted == "编辑后")
+    }
+
+    @Test func cancellationInvalidatesCallbacksAndLeavesOriginalTextAlone() {
+        var draft = SpeechDraft()
+        let first = draft.id
+        draft.phase = .recording
+        draft.receive(id:first, text:"上一轮", final:false)
+        draft = SpeechDraft()
+        draft.phase = .recording
+        draft.receive(id:first, text:"不能覆盖", final:true)
+        #expect(draft.text.isEmpty)
+        #expect(draft.phase == .recording)
+        draft.fail("未识别")
+        #expect(draft.accepted == nil)
+        #expect(draft.failure == "未识别")
+    }
+
+    @Test func partialResultSurvivesTranscriptionFailureWithoutSendingIt() {
+        var draft = SpeechDraft()
+        draft.phase = .transcribing
+        draft.receive(id:draft.id, text:"片段", final:false)
+        draft.fail("识别超时")
+        #expect(draft.phase == .editing)
+        #expect(draft.accepted == "片段")
+        draft.text = "  \n"
+        #expect(draft.accepted == nil)
+        var empty = SpeechDraft()
+        empty.phase = .transcribing
+        empty.receive(id:empty.id,text:"  ",final:true)
+        #expect(empty.failure != nil)
+        #expect(empty.accepted == nil)
+    }
+}

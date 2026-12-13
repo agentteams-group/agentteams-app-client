@@ -1,13 +1,13 @@
 import SwiftUI
 import ATCore
 
-private let brand = Color(red: 0.16, green: 0.55, blue: 0.34)
-
 @MainActor
 public struct RootView: View {
     @State private var store = AppStore()
     @Environment(\.scenePhase) private var scenePhase
     @State private var accountPresented = false
+    private let labels = ["助手", "我的团队", "工作台"]
+    private let icons = ["bubble.left", "person.2", "briefcase"]
 
     public init() {}
 
@@ -15,107 +15,294 @@ public struct RootView: View {
         Group {
             if store.session == nil { LoginView(store: store) }
             else {
-                TabView(selection: $store.selectedTab) {
-                    navigation("工作台") { WorkbenchView(store: store) }
-                        .tabItem { Label("工作台", systemImage: "square.grid.2x2") }.tag(0)
-                    navigation("我的助手") { AssistantsView(store: store) }
-                        .tabItem { Label("我的助手", systemImage: "sparkles") }.tag(1)
-                    navigation("任务看板") { TaskBoardView(store: store) }
-                        .tabItem { Label("任务", systemImage: "rectangle.split.3x1") }.tag(2)
-                    navigation("协作房间") { RoomsView(store: store) }
-                        .tabItem { Label("房间", systemImage: "bubble.left.and.bubble.right") }.tag(3)
-                }
-                .sheet(item: $store.selectedRoom) { destination in
-                    ChatView(store: store, destination: destination)
+                NavigationStack(path: $store.path) {
+                    VStack(spacing: 0) {
+                        HStack {
+                            Text(labels[store.selectedTab]).font(.heading).accessibilityAddTraits(.isHeader)
+                            Spacer()
+                            Button { accountPresented = true } label: {
+                                Avatar(store: store, userID: store.session?.userID, side: 28).frame(width: 44, height: 44).contentShape(Rectangle())
+                            }.accessibilityLabel("账号与连接")
+                        }.padding(.horizontal, 16)
+                        RoomDeletionNotice(store:store)
+                        if store.initialConnectionError == nil { SyncFailure(store:store) }
+                        if !store.resourceErrors.isEmpty && store.profile != nil && store.matrix.nextBatch != nil {
+                            DisclosureGroup("部分数据暂不可用") {
+                                ForEach(store.resourceErrors, id: \.self) { Text($0) }
+                                Button("重试") { Task { await store.refresh() } }
+                            }.padding(10).background(Color.waiting.opacity(0.1))
+                        }
+                        if let message = store.initialConnectionError {
+                            ScrollView {
+                                VStack(spacing:10) {
+                                    Image(systemName:"wifi.exclamationmark").foregroundStyle(Color.muted)
+                                    Text("正在重新连接").font(.bar)
+                                    Text(message).foregroundStyle(Color.muted).multilineTextAlignment(.center)
+                                    Button("立即重试") { Task { await store.retryConnection() } }
+                                        .buttonStyle(ActionStyle(primary:false)).disabled(store.loading)
+                                }.padding(20)
+                            }.defaultScrollAnchor(.center).frame(maxWidth:.infinity,maxHeight:.infinity)
+                        } else if store.profile == nil || store.matrix.nextBatch == nil {
+                            ProgressView("正在连接…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            let inbox = store.inboxItems
+                            TimelineView(.explicit([Date.distantPast] + inbox.compactMap(\.deadline).sorted())) { _ in
+                                let visible = inbox.visible(at:.now)
+                                ZStack {
+                                    ForEach(labels.indices, id: \.self) { index in
+                                        page(index,items:visible).opacity(index == store.selectedTab ? 1 : 0)
+                                            .allowsHitTesting(index == store.selectedTab)
+                                            .accessibilityHidden(index != store.selectedTab)
+                                    }
+                                }
+                            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                        Divider()
+                        HStack {
+                            ForEach(labels.indices, id: \.self) { index in
+                                Button { store.selectedTab = index } label: {
+                                    VStack(spacing: 4) {
+                                        Image(systemName: icons[index]).font(.body).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                                        Text(labels[index])
+                                    }.frame(maxWidth: .infinity, minHeight: 51)
+                                        .background(index == store.selectedTab ? Color.selected : .clear, in: RoundedRectangle(cornerRadius: 8))
+                                        .contentShape(Rectangle())
+                                }.buttonStyle(.plain).accessibilityAddTraits(store.selectedTab == index ? .isSelected : [])
+                            }
+                        }.padding(.horizontal, 9).padding(.vertical, 4)
+                    }
+                    .background(Color.surface)
+                    #if os(iOS)
+                    .toolbar(.hidden, for: .navigationBar)
+                    #endif
+                    .navigationDestination(for: Route.self) { route in
+                        switch route {
+                        case .room(let room): ChatView(store: store, destination: room)
+                        case .team(let name):
+                            if let team = store.teams.first(where: { $0.name == name }) {
+                                TeamPage(store: store, team: team)
+                            } else { Text("团队已不可访问") }
+                        case .task(let id):
+                            if let task = store.tasks.first(where: { $0.id == id }) {
+                                TaskDetailView(store: store, task: task)
+                            } else { Text("任务已不可访问") }
+                        }
+                    }
                 }
                 .sheet(isPresented: $accountPresented) { AccountView(store: store) }
+                .alert("操作未完成", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
+                    Button("知道了", role: .cancel) { store.error = nil }
+                } message: { Text(store.error ?? "") }
             }
         }
-        .tint(brand)
+        .font(.copy).foregroundStyle(Color.ink).tint(.ink)
+        .onChange(of:store.session?.id) { _, id in if id == nil { accountPresented = false } }
         .task(id: scenePhase == .active ? store.session?.id : nil) {
-            if scenePhase == .active { await store.run() }
+            if scenePhase == .active, let session = store.session { await store.refreshContinuously(session) }
         }
-        .alert("操作未完成", isPresented: Binding(get: { store.error != nil && store.selectedRoom == nil }, set: { if !$0 { store.error = nil } })) {
-            Button("知道了", role: .cancel) { store.error = nil }
-        } message: { Text(store.error ?? "") }
+        .task(id: scenePhase == .active ? store.session.map { [$0.id, store.syncRetry] } : nil) {
+            if scenePhase == .active, let session = store.session { await store.syncContinuously(session) }
+        }
     }
 
-    private func navigation<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        NavigationStack {
-            content()
-                .navigationTitle(title)
-                .toolbar {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button { accountPresented = true } label: { Image(systemName: "person.crop.circle") }
-                            .accessibilityLabel("账号与连接")
-                    }
-                }
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    if let error = store.syncError { ErrorBanner(text: "会话同步：\(error)") }
-                    if !store.resourceErrors.isEmpty {
-                        DisclosureGroup("部分数据暂不可用（\(store.resourceErrors.count)）") {
-                            ForEach(store.resourceErrors, id: \.self) { Text($0).font(.caption).frame(maxWidth: .infinity, alignment: .leading) }
-                            Button("重试") { Task { await store.refresh() } }.disabled(store.loading)
+    @ViewBuilder private func page(_ index: Int, items: [InboxItem]) -> some View {
+        if index == 2 && index == store.selectedTab {
+            VStack(spacing: 0) {
+                Tabs(labels: ["任务看板", "产物", "我的文件"], selected: $store.workspace).padding(.horizontal, 16)
+                if store.workspace == 0 { TaskBoardView(store: store, items: items) }
+                else if store.workspace == 1 { Artifacts(store: store) }
+                else { FileBrowser(store: store) }
+            }
+        } else if index != 2 {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    if index == 0 {
+                        InboxPanel(store:store,items:items)
+                        let rooms = store.assistantRooms
+                        ForEach(["平台助手", "团队助手"], id: \.self) { title in
+                            let group = rooms.filter { ($0.team == nil) == (title == "平台助手") }
+                            if !group.isEmpty {
+                                section(title)
+                                ForEach(group) { item in
+                                    ConversationRow(store: store, id: item.id, title: item.name,
+                                                    pending: items.filter { $0.room == item.id && $0.kind != .mention }.total)
+                                }
+                            }
                         }
-                        .font(.footnote).padding(12).background(.orange.opacity(0.1))
+                        if rooms.isEmpty { section("暂无可访问的助手") }
+                    } else {
+                        let teams = store.teams.filter { store.matrix.rooms[$0.teamRoomID ?? ""] != nil }
+                        let teamRooms = Dictionary(uniqueKeysWithValues:teams.map { ($0.id,store.teamRoomIDs($0)) })
+                        let joined = teamRooms.values.reduce(into:Set<String>()) { $0.formUnion($1) }
+                        InboxPanel(store:store,items:items.filter { joined.contains($0.room) })
+                        if !store.matrix.invites.isEmpty {
+                            section("房间邀请")
+                            ForEach(store.matrix.invites.keys.sorted(), id: \.self) { id in InviteRow(store: store, id: id) }
+                        }
+                        section(teams.isEmpty ? "尚未加入团队" : "已加入的团队")
+                        ForEach(teams) { team in
+                            let ids = teamRooms[team.id] ?? []
+                            let pending = items.filter { ids.contains($0.room) && !($0.room == team.teamRoomID && $0.kind == .mention) }
+                            ConversationRow(store: store, id: team.teamRoomID ?? "", title: team.title, team: team, pending:pending.total)
+                        }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
+            }.refreshable { await store.refresh() }
+        }
+    }
+
+    private func section(_ title: String) -> some View {
+        Text(title).font(.meta).foregroundStyle(Color.muted).accessibilityAddTraits(.isHeader).padding(.top, 16).padding(.bottom, 4)
+    }
+}
+
+private struct ConversationRow: View {
+    let store: AppStore
+    let id: String
+    let title: String
+    var team: Team?
+    var pending = 0
+    @Environment(\.dynamicTypeSize) private var size
+    var body: some View {
+        let room = store.matrix.rooms[id]
+        let last = room?.lastDisplayMessage
+        let content = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:3)) : AnyLayout(HStackLayout())
+        let details = size.isAccessibilitySize ? AnyLayout(HStackLayout()) : AnyLayout(VStackLayout(alignment:.trailing,spacing:3))
+        Button {
+            if let team { store.path.append(.team(team.id)) }
+            else { store.openRoom(id, name: title) }
+        } label: {
+            HStack(spacing: 11) {
+                Avatar(store: store, roomID: id)
+                content {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(title).fontWeight(.medium)
+                        Text(last?.listSummary ?? "暂无消息").font(.meta).foregroundStyle(Color.muted).lineLimit(size.isAccessibilitySize ? 2 : 1)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    details {
+                        if let last { Text(Date(timeIntervalSince1970: last.updatedAt / 1000), style: .time).foregroundStyle(Color.muted) }
+                        if pending > 0 { Text("待处理 \(pending)").foregroundStyle(Color.waiting) }
+                        if let highlights = room?.highlights, highlights > 0 {
+                            Text("@\(highlights)").foregroundStyle(Color.running).accessibilityLabel("\(highlights) 条提及")
+                        }
+                        if let count = room?.unread, count > 0 {
+                            Text("\(count)").accessibilityLabel("\(count) 条未读消息").padding(.horizontal, 6).padding(.vertical, 2).foregroundStyle(Color.surface).background(Color.ink, in: Capsule())
+                        }
+                    }.font(.meta)
+                }.multilineTextAlignment(.leading)
+            }.padding(.vertical, 6).frame(minHeight: 54).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+        Divider()
+    }
+}
+
+private struct TeamPage: View {
+    @Environment(\.dynamicTypeSize) private var size
+    let store: AppStore
+    let team: Team
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(store.isAdmin(team) ? "团队管理员" : "成员").foregroundStyle(Color.muted)
+                Text(team.title).font(.heading)
+                Text("团队群聊").font(.section).accessibilityAddTraits(.isHeader).padding(.top, 10)
+                if let id = team.teamRoomID, store.matrix.rooms[id] != nil {
+                    ConversationRow(store: store, id: id, title: team.title)
+                }
+                Text("任务协作房间").font(.section).accessibilityAddTraits(.isHeader).padding(.top, 10)
+                ForEach(store.tasks.filter { $0.teamID == team.id && $0.roomID != team.teamRoomID && !store.readOnly.contains($0.roomID ?? "") && store.matrix.rooms[$0.roomID ?? ""] != nil }) { task in
+                    if let id = task.roomID { ConversationRow(store: store, id: id, title: task.title) }
+                }
+                Text("成员").font(.section).accessibilityAddTraits(.isHeader).padding(.top, 10)
+                if let roomID = team.teamRoomID, let room = store.matrix.rooms[roomID] {
+                    ForEach(room.members.keys.sorted(), id: \.self) { id in
+                        let agent = store.allAssistants.first { $0.matrixUserID == id }
+                        HStack {
+                            Avatar(store: store, roomID: roomID, userID: id, side: 26)
+                            let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading)) : AnyLayout(HStackLayout())
+                            layout {
+                                Text(agent?.name ?? room.members[id] ?? id)
+                                if !size.isAccessibilitySize { Spacer() }
+                                Text(store.memberRole(id,room:roomID)).font(.meta).foregroundStyle(Color.muted)
+                            }
+                        }.accessibilityElement(children:.combine)
                     }
                 }
-        }
+            }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+        }.background(Color.surface).detailBar("我的团队").task { if let id = team.teamRoomID { try? await store.loadRoom(id) } }
     }
 }
 
 private struct LoginView: View {
-    @Bindable var store: AppStore
-    @AppStorage("matrixAddress") private var matrix = ""
-    @AppStorage("controllerAddress") private var controller = ""
+    var store: AppStore
+    @State private var matrix = UserDefaults.standard.string(forKey:"matrixAddress") ?? ""
+    @State private var controller = UserDefaults.standard.string(forKey:"controllerAddress") ?? ""
     @State private var username = ""
     @State private var password = ""
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    VStack(alignment: .leading, spacing: 14) {
-                        Image(systemName: "bubble.left.and.bubble.right.fill").font(.system(size: 36)).foregroundStyle(brand)
-                        Text("和你的 Agent 团队\n一起推进工作").font(.largeTitle).fontWeight(.medium)
-                        Text("登录 AT，继续对话、跟进任务、参与协作。").foregroundStyle(.secondary)
-                    }.padding(.vertical, 20)
-                }.listRowBackground(Color.clear)
-                Section {
-                    addressField("Matrix 地址，例如 https://matrix.example.com", text: $matrix)
-                    addressField("Controller 地址，例如 https://at.example.com", text: $controller)
-                } header: { Text("连接你的 AT") } footer: {
-                    Text("填写 iPhone 能访问的服务地址，沿用现有 AT 账号。手机上的 localhost 指向手机自身。")
-                }
-                Section("账号") {
-                    TextField("用户名或完整 Matrix ID", text: $username).textContentType(.username)
-                        .autocorrectionDisabled()
-                    SecureField("密码", text: $password).textContentType(.password)
-                }
-                Section {
-                    Button {
-                        Task { if await store.login(matrix: matrix, controller: controller, username: username, password: password) { password = "" } }
-                    } label: {
-                        HStack {
-                            Spacer()
-                            if store.authenticating { ProgressView() }
-                            Text(store.authenticating ? "正在登录…" : "登录")
-                            Spacer()
-                        }.padding(.vertical, 6)
-                    }
-                    .disabled(store.authenticating || matrix.isEmpty || controller.isEmpty || username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
-                }
+        ScrollViewReader { proxy in
+            form.onChange(of:store.loginIssue?.field) { _, field in
+                if let field { proxy.scrollTo(field,anchor:.center) }
             }
-            .formStyle(.grouped)
-            .navigationTitle("AgentTeams")
         }
     }
 
-    private func addressField(_ placeholder: String, text: Binding<String>) -> some View {
-        TextField(placeholder, text: text).autocorrectionDisabled()
-        #if os(iOS)
-            .keyboardType(.URL).textInputAutocapitalization(.never)
-        #endif
+    private var form: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Image(systemName: "bubble.left.and.bubble.right").font(.title3).padding(10)
+                    .foregroundStyle(Color.rgb(0x22252A)).background(Color.lime, in: RoundedRectangle(cornerRadius: 11))
+                Text("登录 AgentTeams").font(.heading)
+                Text("连接你的工作区").foregroundStyle(Color.muted)
+                address("Matrix 地址", $matrix, .matrix)
+                address("Controller 地址", $controller, .controller)
+                Text("账号").font(.section).padding(.top, 6)
+                TextField("用户名或完整 Matrix ID", text: $username).textContentType(.username).addressInput()
+                    .padding(.horizontal, 11).frame(minHeight: 44).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
+                SecureField("密码", text: $password).textContentType(.password)
+                    .padding(.horizontal, 11).frame(minHeight: 44).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
+                issue(.credentials)
+                if let error = store.error { ErrorBanner(text: error) }
+                HStack {
+                    Spacer()
+                    if store.authenticating { ProgressView() }
+                    Button("登录") {
+                        Task {
+                            if await store.login(matrix:matrix,controller:controller,username:username,password:password) {
+                                UserDefaults.standard.set(store.session?.matrix.base.absoluteString,forKey:"matrixAddress")
+                                UserDefaults.standard.set(store.session?.controller.base.absoluteString,forKey:"controllerAddress")
+                                password = ""
+                            }
+                        }
+                    }.buttonStyle(ActionStyle())
+                        .disabled(store.authenticating || (try? ServerAddress(matrix)) == nil || (try? ServerAddress(controller)) == nil ||
+                                  username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
+                }
+            }.textFieldStyle(.plain).padding(24).frame(maxWidth: 480)
+                .disabled(store.authenticating)
+                .onChange(of:matrix) { store.loginIssue = nil }
+                .onChange(of:controller) { store.loginIssue = nil }
+                .onChange(of:username) { store.loginIssue = nil }
+                .onChange(of:password) { store.loginIssue = nil }
+        }.frame(maxWidth: .infinity).background(Color.surface)
+    }
+
+    @ViewBuilder private func issue(_ field: LoginIssue.Field) -> some View {
+        if let issue = store.loginIssue, issue.field == field {
+            Text(issue.message).font(.meta).foregroundStyle(Color.danger).id(field)
+        }
+    }
+
+    private func address(_ label: String, _ value: Binding<String>, _ field: LoginIssue.Field) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label).fontWeight(.medium)
+            TextField("https://", text: value).addressInput().accessibilityLabel(label)
+                .padding(.horizontal, 11).frame(minHeight: 44).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
+            if !value.wrappedValue.isEmpty, (try? ServerAddress(value.wrappedValue)) == nil {
+                Text("请输入有效的 HTTP 或 HTTPS 地址，检查主机名和端口。").font(.meta).foregroundStyle(Color.danger)
+            } else { issue(field) }
+        }
     }
 }
 
@@ -129,6 +316,9 @@ private struct AccountView: View {
                 Section("当前账号") {
                     LabeledContent("名称", value: store.profile?.name ?? "同步中")
                     Text(store.session?.userID ?? "").textSelection(.enabled)
+                }
+                Section("团队文件与头像") {
+                    DashboardConnection(store: store)
                 }
                 Section("服务地址") {
                     LabeledContent("Matrix") { Text(store.session?.matrix.base.absoluteString ?? "").textSelection(.enabled) }
@@ -147,137 +337,40 @@ private struct AccountView: View {
     }
 }
 
-private struct WorkbenchView: View {
-    var store: AppStore
-    var body: some View {
-        List {
-            Section {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("你好，\(store.profile?.name ?? "")").font(.title2)
-                    Text("需要你参与的工作，都在这里。").foregroundStyle(.secondary)
-                }.padding(.vertical, 8)
-                if let manager = store.managers.first {
-                    Button { Task { await store.openAssistant(manager) } } label: {
-                        Label("与 Manager 对话", systemImage: "sparkles")
-                    }.disabled(store.openingAssistant)
-                }
-            }
-            Section("待处理事项 · \(store.attention.count)") {
-                if store.attention.isEmpty { emptyRow("没有等待你答复的任务") }
-                ForEach(store.attention) { work in
-                    Button {
-                        if let id = work.item.room_id, !id.isEmpty { store.openRoom(id, name: work.item.task_title) }
-                        else { store.error = "这个待办尚未关联房间，请与 Manager 对话处理。" }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(work.item.question).foregroundStyle(.primary)
-                            Text("\(work.projectTitle) · \(work.item.task_title)").font(.caption).foregroundStyle(.secondary)
-                        }.padding(.vertical, 4)
-                    }
-                }
-            }
-            Section("待审批 · \(store.approvals.count)") {
-                if store.approvals.isEmpty { emptyRow("没有待处理的工具审批") }
-                ForEach(store.approvals) { approval in
-                    Button { store.openRoom(approval.roomID) } label: {
-                        Label(approval.tool, systemImage: "hand.raised").foregroundStyle(.primary)
-                    }
-                }
-            }
-            Section("房间邀请 · \(store.matrix.invites.count)") {
-                if store.matrix.invites.isEmpty { emptyRow("没有新的房间邀请") }
-                ForEach(store.matrix.invites.keys.sorted(), id: \.self) { id in
-                    InviteRow(store: store, id: id)
-                }
-            }
-            Section("@我的提醒") {
-                let rooms = store.rooms.filter { $0.highlights > 0 }
-                if rooms.isEmpty { emptyRow("没有未读的 @提醒") }
-                ForEach(rooms) { room in
-                    Button { store.openRoom(room.id) } label: {
-                        HStack { Text(room.name).foregroundStyle(.primary); Spacer(); Text("\(room.highlights)").foregroundStyle(brand) }
-                    }
-                }
-            }
-        }
-        .overlay { if store.loading && store.profile == nil { ProgressView("正在加载工作台…") } }
-        .refreshable { await store.refresh() }
-    }
-}
-
 private struct InviteRow: View {
-    var store: AppStore
+    let store: AppStore
     let id: String
-    @State private var busy = false
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(store.matrix.invites[id] ?? id)
+        VStack(alignment:.leading,spacing:4) {
+            Text(store.matrix.invites[id] ?? id).font(.bar)
+            Text(store.matrix.inviters[id].map { "邀请人 " + $0 } ?? "邀请人信息不可用")
+                .font(.meta).foregroundStyle(Color.muted)
+            if let failure = store.inviteErrors[id] {
+                Text(failure).font(.meta).foregroundStyle(Color.danger)
+            }
             HStack {
-                Button("加入房间") { perform { await store.join(id) } }.buttonStyle(.borderedProminent)
-                Button("拒绝", role: .destructive) { perform { await store.rejectInvite(id) } }.buttonStyle(.bordered)
-            }.disabled(busy)
+                Button("加入房间") { Task { await store.respondToInvite(id,accept:true) } }.buttonStyle(ActionStyle())
+                Button("拒绝") { Task { await store.respondToInvite(id,accept:false) } }.buttonStyle(ActionStyle(primary:false))
+                if store.respondingToInvites.contains(id) { ProgressView().controlSize(.small) }
+            }.disabled(store.respondingToInvites.contains(id))
         }.padding(.vertical, 4)
     }
-    private func perform(_ action: @escaping @MainActor () async -> Void) {
-        busy = true
-        Task { await action(); busy = false }
-    }
 }
 
-private struct AssistantsView: View {
-    var store: AppStore
+struct SyncFailure: View {
+    let store: AppStore
     var body: some View {
-        List {
-            Section("Manager") { ForEach(store.managers) { row($0, manager: true) } }
-            Section("我的助手") { ForEach(store.workers) { row($0, manager: false) } }
-        }
-        .overlay {
-            if store.allAssistants.isEmpty && !store.loading {
-                ContentUnavailableView("还没有可用助手", systemImage: "sparkles", description: Text("下拉刷新，或通过 Manager 创建你的助手。"))
+        if let until = store.syncLimitedUntil {
+            TimelineView(.periodic(from:.now,by:1)) { context in
+                let seconds = max(0,Int(ceil(until.timeIntervalSince(context.date))))
+                ErrorBanner(text:"同步请求过于频繁，\(seconds) 秒后自动重试。")
             }
+        } else if let error = store.syncError {
+            HStack {
+                ErrorBanner(text:"消息同步中断，正在重连。\n" + error)
+                Button("立即重试") { store.syncRetry = UUID() }.buttonStyle(ActionStyle(primary:false))
+            }.padding(.trailing,12)
         }
-        .refreshable { await store.refresh() }
-    }
-    private func row(_ assistant: Assistant, manager: Bool) -> some View {
-        Button { Task { await store.openAssistant(assistant) } } label: {
-            HStack(spacing: 14) {
-                Image(systemName: manager ? "sparkles" : "person.crop.square").font(.title2).foregroundStyle(brand)
-                    .frame(width: 44, height: 44).background(brand.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(assistant.name).foregroundStyle(.primary)
-                    Text([assistant.runtime, assistant.phase].compactMap { $0 }.joined(separator: " · "))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-            }.padding(.vertical, 5)
-        }.disabled(store.openingAssistant)
-    }
-}
-
-private struct RoomsView: View {
-    var store: AppStore
-    @State private var search = ""
-    var body: some View {
-        List {
-            ForEach(store.rooms.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }) { room in
-                Button { store.openRoom(room.id) } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: room.encrypted ? "lock.bubble" : "bubble.left.and.bubble.right")
-                            .font(.title2).foregroundStyle(brand).frame(width: 38)
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(room.name).foregroundStyle(.primary).lineLimit(1)
-                            Text(room.encrypted ? "加密房间" : room.messages.last?.body ?? "还没有消息")
-                                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                        }
-                        Spacer()
-                        if room.unread > 0 { Text("\(room.unread)").font(.caption).padding(6).background(brand.opacity(0.12), in: Capsule()) }
-                    }.padding(.vertical, 6)
-                }
-            }
-        }
-        .searchable(text: $search, prompt: "搜索房间")
-        .overlay { if store.rooms.isEmpty { ContentUnavailableView("还没有协作房间", systemImage: "bubble.left.and.bubble.right", description: Text("从我的助手开始对话，或在工作台接受房间邀请。")) } }
     }
 }
 
@@ -286,4 +379,39 @@ struct ErrorBanner: View {
     var body: some View { Text(text).font(.footnote).frame(maxWidth: .infinity, alignment: .leading).padding(12).background(.orange.opacity(0.1)) }
 }
 
-private func emptyRow(_ text: String) -> some View { Text(text).font(.subheadline).foregroundStyle(.secondary) }
+struct DashboardConnection: View {
+    let store: AppStore
+    var expired = false
+    @State private var password = ""
+    @State private var loading = false
+    @State private var failure: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            let linked = store.session?.dashboardID != nil
+            Text(expired && linked ? "Dashboard 登录已失效" : linked ? "已配置 Dashboard" : "连接 Dashboard").font(.bar)
+            Text("使用当前 Matrix 账号验证团队文件和头像权限。密码不会保存。")
+                .font(.meta).foregroundStyle(Color.muted)
+            if let session = store.session {
+                Text(session.controller.url(["dashboard",""]).absoluteString)
+                    .font(.meta).textSelection(.enabled)
+            }
+            HStack {
+                SecureField("当前账号密码", text: $password)
+                    .textContentType(.password).textFieldStyle(.roundedBorder)
+                    .frame(minHeight:44)
+                Button(loading ? "验证中…" : linked ? "重新验证" : "连接") {
+                    Task {
+                        loading = true
+                        failure = nil
+                        defer { loading = false; password = "" }
+                        do { try await store.connectDashboard(password: password) }
+                        catch APIError.http(401, _) { failure = "验证失败，请核对当前账号密码。" }
+                        catch { failure = error.localizedDescription }
+                    }
+                }.buttonStyle(ActionStyle()).disabled(password.isEmpty || loading)
+            }
+            if let failure { ErrorBanner(text: failure) }
+        }.font(.copy)
+    }
+}

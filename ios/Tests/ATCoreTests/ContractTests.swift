@@ -7,9 +7,13 @@ struct ContractTests {
         #expect(throws: APIError.self) { try ServerAddress("https://user:password@example.com") }
         #expect(throws: APIError.self) { try ServerAddress("https://example.com?token=secret") }
         #expect(throws: APIError.self) { try ServerAddress("file:///tmp/server") }
+        for input in ["http://localhost:0", "http://localhost:65536/at", "https://example.com:"] {
+            #expect(throws: APIError.self) { try ServerAddress(input) }
+        }
         let address = try ServerAddress(" https://example.com/at/ ")
         let url = address.url(["rooms", "!room/a:#?:server", "messages"], query: ["from": "a+b&c"])
         #expect(url.pathComponents.last == "messages")
+        #expect(url.query == "from=a%2Bb%26c")
         #expect(url.absoluteString.contains("%2Fa%3A%23%3F%3Aserver"))
         #expect(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value == "a+b&c")
     }
@@ -52,6 +56,27 @@ struct ContractTests {
         #expect(state.directRooms["@manager:s"] == ["!dm:s"])
         #expect(state.invites["!invite:s"] == "邀请你协作")
         #expect(state.rooms["!dm:s"]?.highlights == 1)
+    }
+
+    @Test func invitationSenderMatchesFullInviteeAndDisappearsAfterJoinOrLeave() throws {
+        let invite = try JSONDecoder().decode(SyncResponse.self,from:Data(#"""
+        {"next_batch":"i","rooms":{"invite":{"!team:s":{"invite_state":{"events":[
+          {"type":"m.room.name","sender":"@creator:s","content":{"name":" Team "}},
+          {"type":"m.room.member","state_key":"@alice:other","sender":"@wrong:s","content":{"membership":"invite"}},
+          {"type":"m.room.member","state_key":"@alice:s","sender":"@leader:s","content":{"membership":"invite"}}
+        ]}}}}}
+        """#.utf8))
+        for change in ["join","leave"] {
+            var state = MatrixState()
+            state.apply(invite,userID:"@alice:s")
+            #expect(state.invites["!team:s"] == "Team")
+            #expect(state.inviters["!team:s"] == "@leader:s")
+            try apply(#"{"next_batch":"x","rooms":{"\#(change)":{"!team:s":{}}}}"#,to:&state)
+            #expect(state.invites.isEmpty && state.inviters.isEmpty)
+        }
+        var other = MatrixState()
+        other.apply(invite,userID:"@charlie:s")
+        #expect(other.invites.isEmpty)
     }
 
     @Test func foreignEditCannotReplaceAnotherSendersMessage() throws {
