@@ -1239,6 +1239,64 @@ final class AssistantNavigationTests: XCTestCase {
         capture("workBack")
     }
 
+    @MainActor
+    func testWorkspaceDocumentPages() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_DOC_NAME"] != nil,
+                          "Requires a three-page PDF or PowerPoint in personal files.")
+        continueAfterFailure = false
+        let file = try XCTUnwrap(env["AT_IOS_DOC_NAME"])
+        XCTAssertFalse(file.isEmpty)
+        let app = XCUIApplication()
+        if let size = env["AT_IOS_AX_SIZE"] {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName",size]
+        }
+        app.launch()
+        XCTAssertTrue(app.buttons["工作台"].waitForExistence(timeout:10))
+        app.buttons["工作台"].tap()
+        app.buttons["我的文件"].tap()
+        let search = app.textFields["搜索文件名或路径"]
+        XCTAssertTrue(search.waitForExistence(timeout:5))
+        search.tap()
+        search.typeText(file)
+        let result = app.buttons.matching(NSPredicate(format:"label CONTAINS %@",file)).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout:10))
+        let title = result.label
+        XCTAssertTrue(result.isHittable)
+        capture("docSearch")
+        result.tap()
+        XCTAssertTrue(app.buttons["下载或分享"].wait(for:\.isHittable,toEqual:true,timeout:10))
+        let next = app.buttons["下一页"], back = app.buttons["上一页"]
+        XCTAssertTrue(next.waitForExistence(timeout:10))
+        XCTAssertTrue(app.staticTexts["1 / 3"].exists)
+        XCTAssertFalse(back.isEnabled)
+        for name in ["上一页","下一页","缩小","适合页面","放大"] {
+            let button = app.buttons[name]
+            XCTAssertTrue(app.frame.contains(button.frame),name)
+            XCTAssertGreaterThanOrEqual(button.frame.width,44,name)
+            XCTAssertGreaterThanOrEqual(button.frame.height,44,name)
+        }
+        capture("docFirst")
+        next.tap()
+        XCTAssertTrue(app.staticTexts["2 / 3"].waitForExistence(timeout:4))
+        app.buttons["放大"].tap()
+        capture("docZoom")
+        app.buttons["适合页面"].tap()
+        next.tap()
+        XCTAssertTrue(app.staticTexts["3 / 3"].waitForExistence(timeout:4))
+        XCTAssertFalse(next.isEnabled)
+        capture("docLast")
+        back.tap()
+        XCTAssertTrue(app.staticTexts["2 / 3"].waitForExistence(timeout:4))
+        edgeBack(app)
+        XCTAssertTrue(result.waitForExistence(timeout:5))
+        XCTAssertTrue(result.isHittable)
+        XCTAssertEqual(result.label,title)
+        XCTAssertEqual(search.value as? String,file)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout:3))
+        capture("docBack")
+    }
+
     private func tapComposer(_ app: XCUIApplication, offset: CGFloat) {
         let field = app.textFields["chat.composer"]
         let controls = app.buttons["提及成员"].frame

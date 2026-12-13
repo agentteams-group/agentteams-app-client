@@ -93,6 +93,7 @@ private struct FileListing: View {
     @State private var entries: [[String]:[Entry]] = [:]
     @State private var matches: [BrowserFile] = []
     @State private var search = ""
+    @FocusState private var searchFocused: Bool
     @State private var loading = false
     @State private var failure: String?
     @State private var expired = false
@@ -104,6 +105,7 @@ private struct FileListing: View {
         VStack(alignment:.leading, spacing:0) {
             HStack {
                 WorkspaceSearchField(title:"搜索文件名或路径",shortTitle:"搜索文件",text:$search)
+                    .focused($searchFocused)
                 if !search.isEmpty {
                     Button { search = "" } label: { Image(systemName:"xmark.circle.fill").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width:44,height:44) }
                         .accessibilityLabel("清空搜索")
@@ -142,12 +144,14 @@ private struct FileListing: View {
                     if !loading && failure == nil && files.isEmpty { Text("此文件区中没有匹配项").foregroundStyle(Color.muted) }
                     LazyVStack(alignment:.leading, spacing:6) {
                         ForEach(files) { file in
-                            Text(file.source).font(.meta).foregroundStyle(Color.muted)
-                            row(file)
+                            VStack(alignment:.leading,spacing:2) {
+                                row(file).simultaneousGesture(TapGesture().onEnded { searchFocused = false })
+                                Text(file.source).font(.meta).foregroundStyle(Color.muted)
+                            }
                         }
                     }
                 }
-            }.refreshable { await load() }
+            }.scrollDismissesKeyboard(.immediately).refreshable { await load() }
         }.task(id:listing) {
             guard loaded != listing else { return }
             expanded = []

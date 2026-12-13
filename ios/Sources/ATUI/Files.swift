@@ -117,7 +117,12 @@ struct FilePreview: View {
                             }.frame(minHeight:44).contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityIdentifier("artifact.origin")
                         .accessibilityLabel(title).accessibilityHint("打开" + short)
-                    } else { Text(label).lineLimit(2) }
+                    } else {
+                        ViewThatFits(in:.horizontal) {
+                            Text(label)
+                            ScrollView(.horizontal) { Text(label).fixedSize() }
+                        }
+                    }
                     Spacer()
                     if let size = file.size { Text(ByteCountFormatter.string(fromByteCount:size,countStyle:.file)) }
                 }.font(.meta).foregroundStyle(Color.muted)

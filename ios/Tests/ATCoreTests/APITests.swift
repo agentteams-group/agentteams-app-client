@@ -314,6 +314,9 @@ struct APITests {
                 if url.host == "matrix.example.com" {
                     if url.path.contains("/client/v1/") { return (404,"{}") }
                     #expect(url.path == "/_matrix/media/v3/download/host/blob")
+                } else if url.path.contains("/humans/") {
+                    #expect(url.path == "/prefix/api/v1/humans/me/files/项目 1/资料/item.pdf")
+                    #expect(url.query == nil)
                 } else {
                     #expect(url.path == "/prefix/api/v1/tasks/exec/files")
                     #expect(url.query == "artifactId=a&team=dev&version=v")
@@ -324,17 +327,19 @@ struct APITests {
         var s = try session()
         s.dashboard = DashboardAccess(id:UUID(),cookie:"at_dash_sess=example",matrixToken:"other")
         let artifact = WorkspaceFile(name:"folder/item.pdf",source:.artifact(task:"exec",team:"dev",id:"a",version:"v"))
+        let personal = WorkspaceFile(name:"item.pdf",source:.personal(owner:"me",folder:["项目 1","资料"]))
         let chat = WorkspaceFile(name:"item.pdf",source:.matrix("mxc://host/blob"))
         let team = TeamFile(team:"dev",root:"teams/dev/shared/",components:["folder","item.pdf"],directory:false,size:nil)
         var paths = [URL]()
-        for file in [try await api.localFile(s,file:artifact),try await api.localFile(s,file:chat),try await api.localFile(s,file:team)] {
+        for file in [try await api.localFile(s,file:artifact),try await api.localFile(s,file:chat),
+                     try await api.localFile(s,file:team),try await api.localFile(s,file:personal)] {
             #expect(file.url.lastPathComponent == "item.pdf")
             #expect(try Data(contentsOf:file.url) == Data("payload".utf8))
             #expect(file.size == 7)
             #expect(file.url.deletingLastPathComponent().deletingLastPathComponent() == FileDownload.previewDirectory)
             paths.append(file.url)
         }
-        #expect(Set(paths).count == 3)
+        #expect(Set(paths).count == 4)
         #expect(paths.allSatisfy { !FileManager.default.fileExists(atPath:$0.path) })
     }
 

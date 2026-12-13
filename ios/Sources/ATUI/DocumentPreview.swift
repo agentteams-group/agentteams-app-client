@@ -28,6 +28,7 @@ struct PDFPages: View {
 
     private func load() {
         let document = PDFDocument(url:url)
+        view.backgroundColor = UIColor(Color.canvas)
         view.displayMode = .singlePage
         view.document = document
         view.autoScales = true
@@ -46,20 +47,32 @@ private struct PageBar: View {
     let move: (Int) -> Void
     let smaller, larger, fit: () -> Void
     var body: some View {
+        ViewThatFits(in:.horizontal) {
+            HStack(spacing:0) { paging; Spacer(minLength:0); zoom }
+            VStack(spacing:0) { paging; zoom }.frame(maxWidth:.infinity)
+        }.font(.copy)
+    }
+
+    private var paging: some View {
         HStack(spacing:0) {
             control("上一页","chevron.left") { move(page - 1) }.disabled(page == 0)
             Text("\(page + 1) / \(count)").monospacedDigit()
             control("下一页","chevron.right") { move(page + 1) }.disabled(page + 1 >= count)
-            Spacer(minLength:0)
+        }
+    }
+
+    private var zoom: some View {
+        HStack(spacing:0) {
             control("缩小","minus.magnifyingglass",smaller)
             control("适合页面","arrow.up.left.and.arrow.down.right",fit)
             control("放大","plus.magnifyingglass",larger)
-        }.font(.copy)
+        }
     }
 
     private func control(_ title: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
         Button(action:action) {
-            Image(systemName:icon).frame(width:44,height:44).contentShape(Rectangle())
+            Image(systemName:icon).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .frame(width:44,height:44).contentShape(Rectangle())
         }.accessibilityLabel(title)
     }
 }
@@ -75,6 +88,7 @@ struct SlidesPreview: View {
             QuickPreview(url:url)
         } else {
             SlideCanvas(url:url, view:$view, count:$count)
+                .background(Color.canvas)
                 .overlay { if count == nil { ProgressView("载入幻灯片…") } }
             if let count, let scroll = view?.scrollView {
                 PageBar(page:page,count:count,move:move,smaller:{
@@ -113,7 +127,7 @@ private struct SlideCanvas: UIViewRepresentable {
             const pages = document.querySelectorAll('body > div.slide');
             if (!pages.length) return 0;
             const body = document.body;
-            body.style.cssText = 'margin:0;min-height:100vh;display:grid;place-items:center;background:#eff1f5';
+            body.style.cssText = 'margin:0;min-height:100vh;display:grid;place-items:center;background:transparent';
             for (const node of body.children) {
                 if (!node.matches('div.slide')) node.style.display = 'none';
             }
@@ -129,6 +143,8 @@ private struct SlideCanvas: UIViewRepresentable {
         config.websiteDataStore = .nonPersistent()
         config.defaultWebpagePreferences.allowsContentJavaScript = false
         let browser = WKWebView(frame:.zero,configuration:config)
+        browser.isOpaque = false
+        browser.backgroundColor = .clear
         browser.navigationDelegate = context.coordinator
         let rules = #"[{"trigger":{"url-filter":"^https?://.*"},"action":{"type":"block"}}]"#
         WKContentRuleListStore.default().compileContentRuleList(forIdentifier:"LocalPresentation",
