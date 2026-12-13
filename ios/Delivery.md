@@ -678,3 +678,9 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - 浅色原线条在白底对比为 1.27∶1，StyleTests 对三个浅色底的 3∶1 检查均失败。仅把浅色标签指示线调整为 #798B2B，白底达 3.79∶1。深色指示线、两种主题的主按钮仍为 #DAEE7B。原分隔线移至下层。
 - iPhone 17 Pro 模拟器的 testNavigationAccessibility 在 tabsLight 29.722 秒、tabsDark 29.030 秒通过。检查助手、团队、团队详情、看板、产物、文件的热区和说明。读取三张工作台原图，选中线都覆盖完整 6 个像素行，即 2 pt。两轮测试后 Xcode 采集附加诊断提示找不到 simctl，显式使用完整 Xcode 可用，截图已从结果包导出。build/current/iOS-visual-review.html 累计 76 张实测画面。
 - scripts/check.sh 通过，255 项通过、21 项按条件跳过，模拟器签名构建通过。只改 iOS 的 ATUI 与测试，未改 ATCore。
+
+### F08、F10、F49 · 放大聊天正文与输入
+
+- 按本轮要求，聊天气泡和输入器从默认 12 pt 改为 13 pt 系统 footnote，仍随 Dynamic Type 缩放。时间、回执保持 11 pt，工具、代码块及其他页面字号保持不变。
+- 已读团队助手 testChatReadingAndMultilineDraft，iPhone 17 Pro 模拟器，改前 11.746 秒，改后浅色 12.366 秒、深色最大辅助字号 10.671 秒。输入测试文字后清空，未发送。浅色两行输入文字高度从 32 到 36 pt，发送热区 44 × 44 pt。最大辅助字号输入文字区域 105 pt，位于软键盘上方。testExternalToolSearch 37.174 秒，三项工具均为 52 pt，展开与收起的位置校验通过。
+- scripts/check.sh 通过。build/current/iOS-visual-review.html 保留 82 张运行截图，含同一会话放大前后和最大字号输入。

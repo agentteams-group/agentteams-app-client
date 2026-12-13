@@ -408,6 +408,39 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testChatReadingAndMultilineDraft() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_HISTORY_DRAFT"] == "1",
+                          "Requires an already read assistant conversation with an empty draft.")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        if let size = env["AT_IOS_AX_SIZE"] { app.launchArguments += ["-UIPreferredContentSizeCategoryName",size] }
+        app.launch()
+        try openAssistant(app,name:try XCTUnwrap(env["AT_IOS_SEARCH_ROOM"]),throughReminder:false)
+        let input = app.textFields["chat.composer"]
+        let send = app.buttons["发送"]
+        XCTAssertTrue(input.wait(for:\.isEnabled,toEqual:true,timeout:10))
+        XCTAssertTrue(send.exists && !send.isEnabled)
+        XCTAssertTrue(["","写消息…"].contains(input.value as? String ?? ""))
+        let header = app.staticTexts.matching(NSPredicate(format:"identifier BEGINSWITH 'chat.time.'")).firstMatch
+        XCTAssertTrue(header.waitForExistence(timeout:5))
+        capture("chatReading")
+        input.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout:5))
+        let sample = "AgentTeams\n12345"
+        input.typeText(sample)
+        XCTAssertEqual(input.value as? String,sample)
+        XCTAssertTrue(send.isEnabled)
+        XCTAssertLessThanOrEqual(input.frame.maxY,app.keyboards.firstMatch.frame.minY)
+        XCTAssertGreaterThanOrEqual(send.frame.height,44)
+        print("Draft bounds",input.frame,send.frame)
+        capture("chatDraft")
+        input.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:sample.count))
+        XCTAssertFalse(send.isEnabled)
+        XCTAssertTrue(["","写消息…"].contains(input.value as? String ?? ""))
+    }
+
+    @MainActor
     func testExternalToolSearch() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_EXTERNAL_SEARCH"] == "1",

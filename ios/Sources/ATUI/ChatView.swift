@@ -720,6 +720,7 @@ struct ChatView: View {
                 TextField("写消息…",text:text,prompt:prompt,axis:.vertical)
             }
         }
+            .font(.chatBody)
             .lineLimit(size.isAccessibilitySize ? 1...3 : 2...6).textFieldStyle(.plain).autocorrectionDisabled()
             .focused($composerFocused)
             .padding(.bottom,size.isAccessibilitySize ? 0 : 2)
