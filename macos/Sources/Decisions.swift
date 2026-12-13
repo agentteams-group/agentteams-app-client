@@ -172,46 +172,15 @@ struct DecisionCard: View {
     var card: some View {
         let status = store.status(decision,source:message)
         return VStack(alignment:.leading,spacing:5) {
-            HStack {
-                switch decision {
-                case .approval(let a):
-                    Label("工具审批 · \(a.tool)",systemImage:"checkmark.shield")
-                case .question:
-                    Label("请确认",systemImage:"bubble.left")
-                }
-                Spacer()
-                if status == .answered || status == .approved {
-                    Label(status.rawValue,systemImage:"checkmark.circle").font(.system(size:12)).foregroundStyle(Color.running)
-                } else {
-                    Text(status.rawValue).font(.system(size:12)).foregroundStyle(status.actionable ? Color.pendingTool : .muted)
-                }
-            }
-            .font(.system(size:13,weight:.medium))
             switch decision {
             case .approval(let a):
-                let details = message.content["org.agentteams.approval"]?.object ?? [:]
-                ForEach(["severity","risk_details","external_files"],id:\.self) { key in
-                    if !details.text(key).isEmpty { Text(details.text(key)).textSelection(.enabled) }
-                }
-                HStack {
-                    DisclosureGroup("查看工具参数",isExpanded:$expanded) {
-                        VStack(alignment:.leading,spacing:5) {
-                            Text(a.sender + " · " + a.runtime)
-                            Text("请求 " + a.requestID)
-                            if !a.contextID.isEmpty { Text("上下文 " + a.contextID) }
-                            if let value = details["parameters"] { Text(verbatim:value.formatted).monospaced() }
-                        }.textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading).fixedSize(horizontal:false,vertical:true)
-                    }.font(.system(size:12)).disclosureGroupStyle(CompactDisclosure())
-                    if status.actionable && !expanded { actions(a) }
-                }
-                if status.actionable && expanded {
-                    actions(a).frame(maxWidth:.infinity,alignment:.trailing)
-                }
-                if status == .submitted,let answer = store.answer(decision,source:message)?.text("answer"),
-                   ["approved","rejected"].contains(answer) {
-                    Text(answer == "approved" ? "你的选择 · 允许本次" : "你的选择 · 拒绝").font(.caption)
-                }
+                approvalBody(a,status:status)
             case .question(let q):
+                HStack {
+                    Label("请确认",systemImage:"bubble.left")
+                    Spacer()
+                    statusLabel(status)
+                }.font(.system(size:13,weight:.medium))
                 if let target = decision.recipient(message) {
                     Text("指定答复人 · " + (target == store.user ? "你" : target))
                         .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
@@ -242,11 +211,89 @@ struct DecisionCard: View {
                     } else { answers }
                 }
             }
-            if status.actionable,let deadline = decision.deadline {
+            if case .question = decision,status.actionable,let deadline = decision.deadline {
                 Text("截止 \(deadline.formatted())").font(.caption).foregroundStyle(.secondary)
             }
         }.padding(.horizontal,10).padding(.vertical,7)
             .background(status.actionable ? Color.pendingTool.opacity(0.07) : .canvas,in:RoundedRectangle(cornerRadius:9))
+    }
+
+    @ViewBuilder private func statusLabel(_ status:DecisionStatus) -> some View {
+        if status == .answered || status == .approved {
+            Label(status.rawValue,systemImage:"checkmark.circle").font(.system(size:12)).foregroundStyle(Color.running)
+        } else {
+            Text(status.rawValue).font(.system(size:12)).foregroundStyle(status.actionable ? Color.pendingTool : .muted)
+        }
+    }
+
+    @ViewBuilder private func approvalBody(_ a:Approval,status:DecisionStatus) -> some View {
+        let details = message.content["org.agentteams.approval"]?.object ?? [:]
+        let summary = ApprovalSummary(tool:a.tool,data:details)
+        let tone = ["严重风险","高风险"].contains(summary.severity ?? "") ? Color.danger : Color.pendingTool
+        HStack(alignment:.firstTextBaseline,spacing:7) {
+            Image(systemName:"checkmark.shield").foregroundStyle(tone)
+            Text(summary.title).font(.system(size:14,weight:.medium)).fixedSize(horizontal:false,vertical:true)
+            Spacer(minLength:0)
+            if status == .pending {
+                Text("待审批").font(.system(size:12)).foregroundStyle(Color.pendingTool).fixedSize()
+            } else { statusLabel(status).layoutPriority(1) }
+        }.accessibilityLabel("工具审批，" + summary.title + "，" + status.rawValue)
+        VStack(alignment:.leading,spacing:4) {
+            if summary.source != summary.title {
+                approvalField("工具",summary.source)
+            }
+            ForEach(summary.fields.indices,id:\.self) { index in
+                let field = summary.fields[index]
+                approvalField(field.label,field.value)
+            }
+            if summary.fields.isEmpty {
+                Text(summary.parameters.isEmpty || summary.parameters == "{}" ? "未提供操作参数，无法确认具体范围。" : "请展开完整参数核对操作范围。")
+                    .foregroundStyle(Color.pendingTool)
+            }
+            if summary.severity != nil || !summary.risk.isEmpty {
+                HStack(alignment:.firstTextBaseline,spacing:7) {
+                    Text(summary.severity ?? "风险说明").foregroundStyle(summary.severity == "低风险" ? Color.running : tone)
+                        .frame(width:54,alignment:.leading)
+                    if !summary.risk.isEmpty { Text(verbatim:summary.risk).fixedSize(horizontal:false,vertical:true) }
+                }
+            }
+            if status.actionable,let deadline = decision.deadline { approvalField("截止",deadline.formatted()) }
+        }.font(.system(size:13)).textSelection(.enabled).padding(.vertical,2)
+        Divider()
+        HStack(alignment:.top,spacing:6) {
+            DisclosureGroup(isExpanded:$expanded) {
+                VStack(alignment:.leading,spacing:5) {
+                    approvalField("发起方",a.sender)
+                    if a.tool != summary.source { approvalField("原始工具",a.tool) }
+                    approvalField("运行时",a.runtime)
+                    approvalField("请求",a.requestID)
+                    if !a.contextID.isEmpty { approvalField("上下文",a.contextID) }
+                    if !summary.parameters.isEmpty {
+                        Text(verbatim:summary.parameters).font(.system(size:12,design:.monospaced))
+                            .frame(maxWidth:.infinity,alignment:.leading).padding(7)
+                            .background(Color.surface,in:RoundedRectangle(cornerRadius:6))
+                    }
+                }.textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+            } label: {
+                Text(expanded ? "收起详情" : summary.parameters.isEmpty ? "请求详情" : "完整参数").foregroundStyle(Color.muted)
+            }.font(.system(size:12)).disclosureGroupStyle(CompactDisclosure())
+            if status.actionable && !expanded { actions(a).padding(.top,2) }
+        }
+        if status.actionable && expanded {
+            actions(a).frame(maxWidth:.infinity,alignment:.trailing)
+        }
+        if status == .submitted,let answer = store.answer(decision,source:message)?.text("answer"),
+           ["approved","rejected"].contains(answer) {
+            Text(answer == "approved" ? "你的选择 · 允许本次" : "你的选择 · 拒绝").font(.caption)
+        }
+    }
+
+    private func approvalField(_ label:String,_ value:String) -> some View {
+        HStack(alignment:.firstTextBaseline,spacing:8) {
+            Text(label).foregroundStyle(Color.muted).frame(width:54,alignment:.leading)
+            Text(verbatim:value).font(.system(size:13,design:label == "命令" ? .monospaced : .default))
+                .fixedSize(horizontal:false,vertical:true)
+        }
     }
 
     func actions(_ a:Approval) -> some View {

@@ -58,7 +58,7 @@ struct Timeline: View {
         VStack(spacing:0) {
             HStack {
                 ReturnButton(store:store)
-                if compact {
+                if !row.assistant && compact {
                     Button { roomsOpen.toggle() } label: { Image(systemName:"sidebar.left") }
                         .help("选择会话").accessibilityLabel("选择会话")
                         .popover(isPresented:$roomsOpen) {
@@ -66,7 +66,7 @@ struct Timeline: View {
                                 roomsOpen = false
                             }.frame(width:285,height:395)
                         }
-                } else {
+                } else if !row.assistant {
                     let label = listHidden ? "显示会话列表" : "隐藏会话列表"
                     Button { listHidden.toggle() } label: { Image(systemName:"sidebar.left") }
                         .help(label).accessibilityLabel(label)
@@ -194,7 +194,7 @@ struct Timeline: View {
                                     }
                                     .id(item.id)
                             }
-                        }.padding(.horizontal,16).padding(.bottom,10).frame(maxWidth:820)
+                        }.padding(.horizontal,16).padding(.bottom,10).frame(maxWidth:960)
                         .frame(maxWidth:.infinity)
                         .onGeometryChange(for:Bool.self) { stack in
                             guard let viewport = stack.bounds(of:.scrollView) else { return false }
@@ -361,16 +361,20 @@ struct Timeline: View {
         let file = store.chatFile(item,in:room.id)
         let all = feed.messages
         let mine = item.sender == store.user
-        let name = mine ? "你" : (row.assistant && store.agentIDs.contains(item.sender) ? title : room.members[item.sender] ?? item.sender)
+        let direct = !mine && row.assistant && store.agentIDs.contains(item.sender) &&
+            room.members.keys.allSatisfy { $0 == store.user || $0 == item.sender }
+        let name = mine ? "你" : room.members[item.sender] ?? item.sender
+        let hasStatus = entry.streaming || item.notice(for:store.user) != nil || feed.stopped.contains(item.id) ||
+            feed.stopped.contains(entry.id) || feed.phases[item.id] == .unavailable
         let time = Date(timeIntervalSince1970:item.timestamp/1000)
         return HStack(alignment:.top,spacing:9) {
             if mine { Spacer(minLength:32) }
-            else if grouped { Color.clear.frame(width:30,height:1) }
-            else { Avatar(store:store,name:name,pictures:[store.portrait(item.sender,in:room)],size:30) }
+            else if !direct && grouped { Color.clear.frame(width:30,height:1) }
+            else if !direct { Avatar(store:store,name:name,pictures:[store.portrait(item.sender,in:room)],size:30) }
             VStack(alignment:mine ? .trailing : .leading,spacing:4) {
-                if !grouped {
+                if !grouped && (!direct || hasStatus) {
                     HStack(spacing:9) {
-                        if !mine { Text(name).fontWeight(.medium) }
+                        if !mine && !direct { Text(name).fontWeight(.medium) }
                         Text(time,format:.dateTime.hour().minute()).font(.system(size:12)).foregroundStyle(Color.muted)
                             .help(time.formatted())
                         if feed.stopped.contains(item.id) || feed.stopped.contains(entry.id) { Text("已停止").foregroundStyle(.secondary) }
@@ -427,6 +431,7 @@ struct Timeline: View {
             if mine { Avatar(store:store,name:"我",pictures:[store.portrait(item.sender,in:room)],size:30) }
             else { Spacer(minLength:0) }
         }.contextMenu {
+            if direct { Text(time.formatted()) }
             Button("复制") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(entry.text,forType:.string) }
             if searching { Button("定位原消息") { jump(item.id,proxy:proxy) } }
             if canWrite && draft.edit == nil {
@@ -636,7 +641,7 @@ struct Composer: View {
                 Button(!busy && draft.attempt != nil ? "重试" : draft.edit != nil ? "更新" : run?.steer == true ? "发送补充" : "发送") { submit() }
                     .buttonStyle(Primary()).disabled(!canSend)
             }.padding(6).background(Color.canvas,in:RoundedRectangle(cornerRadius:10))
-        }.padding(.horizontal,16).padding(.vertical,8).frame(maxWidth:820).frame(maxWidth:.infinity)
+        }.padding(.horizontal,16).padding(.vertical,8).frame(maxWidth:960).frame(maxWidth:.infinity)
         .photosPicker(isPresented:$choosingPhoto,selection:$photo,matching:.images,preferredItemEncoding:.current)
         .onChange(of:photo) { _,item in
             guard let item else { return }

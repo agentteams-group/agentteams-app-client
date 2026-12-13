@@ -41,6 +41,23 @@ import Foundation
 }
 
 @MainActor func checkDecisions(_ store: Workspace) async throws {
+    let cmd = ApprovalSummary(tool:"exec",data:[
+        "parameters":.string(#"{"command":"check-access --scope support","cwd":"/docs"}"#),
+        "severity":.string("warn"),"risk_details":.string("检查发布权限"),
+        "external_files":.array([.string("report.pdf")])])
+    precondition(cmd.title == "执行命令" && cmd.fields.map(\.value) == ["check-access --scope support","/docs","report.pdf"])
+    precondition(cmd.severity == "中风险" && cmd.risk == "检查发布权限")
+    let mcp = ApprovalSummary(tool:"mcp",data:["parameters":.string(
+        #"{"serverName":"GitHub","_meta":{"tool_name":"push_files","tool_params":{"repo":"kb","owner":"support","branch":"release","files":[{"path":"docs/setup.md","content":"large body"}]}}}"#)])
+    precondition(mcp.title == "推送文件到 GitHub" && mcp.source.contains("push_files"))
+    precondition(mcp.fields.map(\.value) == ["support/kb","release","docs/setup.md"])
+    let unknown = ApprovalSummary(tool:"read_file",data:[:])
+    precondition(unknown.fields.isEmpty && unknown.severity == nil)
+    let path = ApprovalSummary(tool:"write_file",data:["parameters":.object(["path":.string("report.md"),"content":.string("正文")])])
+    precondition(path.title == "写入文件" && path.fields.first?.value == "report.md")
+    let raw = ApprovalSummary(tool:"审批",data:["parameters":.string("文档目录 · 只读")])
+    precondition(raw.fields.first?.value == "文档目录 · 只读" && raw.severity == nil)
+    print("PASS · approval preview retains command, directory, risk, GitHub target, file and missing input")
     let roomID = "!decisions:s"
     let bot = "@bot:s"
     let server = store.session!.id

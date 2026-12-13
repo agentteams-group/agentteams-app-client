@@ -97,20 +97,22 @@ struct RootView: View {
     private enum Layout { case compact, narrow, regular }
     @State private var layout = Layout.regular
     @State private var listHidden = false
-    private var narrow:Bool { layout != .regular }
+    @State private var assistantOpen = true
+    private var assistants:Bool { store.section == .assistant }
+    private var narrow:Bool { !assistants && layout != .regular }
     private var compact:Bool { layout == .compact }
     var body: some View {
         Group {
             if let s = store.session {
                 HStack(spacing:0) {
-                    sidebar(s)
+                    let conversations = store.section == .work ? [] : store.conversations.filter { $0.assistant == assistants }
+                    sidebar(s,rooms:conversations)
                     Divider()
                     if store.section == .work {
                         Workbench(store:store)
                     } else {
-                        let conversations = store.conversations.filter { $0.assistant == (store.section == .assistant) }
                         let row = conversations.first { $0.id == store.selected }
-                        if (!compact && !listHidden) || row == nil {
+                        if !assistants && ((!compact && !listHidden) || row == nil) {
                             RoomList(store:store, rooms:conversations).frame(width:242)
                             Divider()
                         }
@@ -121,7 +123,10 @@ struct RootView: View {
                                 description:Text(store.matrix.nextBatch == nil ? "正在同步…" : "从左侧打开一个已加入的会话"))
                         }
                     }
-                }.onChange(of:store.section) { _,_ in store.selectInitial() }
+                }.onChange(of:store.section) { _,area in
+                    if area == .assistant { assistantOpen = true }
+                    store.selectInitial()
+                }
             } else { Login(store:store) }
         }
         .font(.system(size:14)).frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -135,16 +140,21 @@ struct RootView: View {
         } message: { Text(store.error ?? "") }
     }
 
-    func sidebar(_ session: AccountSession) -> some View {
+    func sidebar(_ session: AccountSession,rooms:[Conversation]) -> some View {
         VStack(alignment:narrow ? .center : .leading,spacing:4) {
             Brand(narrow:narrow).padding(.horizontal,4).frame(height:46)
             ForEach(SectionID.allCases,id:\.self) { item in
                 Button {
-                    store.switchSection(item)
+                    if item == .assistant && assistants { assistantOpen.toggle() }
+                    else { store.switchSection(item) }
                 } label: {
                     HStack(spacing:11) {
                         Image(systemName:item.symbol).frame(width:19)
                         if !narrow { Text(item.rawValue); Spacer() }
+                        if item == .assistant && assistants {
+                            Image(systemName:assistantOpen ? "chevron.down" : "chevron.right")
+                                .font(.system(size:11)).foregroundStyle(Color.muted)
+                        }
                         if !narrow && item == .teams && !store.visibleInvites.isEmpty {
                             Text("\(store.visibleInvites.count)").font(.caption)
                         }
@@ -157,8 +167,14 @@ struct RootView: View {
                     .foregroundStyle(store.section == item ? Color.primary : .muted)
                     .background(store.section == item ? Color.chosen : .clear,in:RoundedRectangle(cornerRadius:9))
                     .contentShape(Rectangle())
-                }.buttonStyle(.plain).help(item.rawValue).accessibilityLabel(item.rawValue)
+                }.buttonStyle(.plain).help(item == .assistant && assistants ? (assistantOpen ? "收起助手列表" : "展开助手列表") : item.rawValue)
+                    .accessibilityLabel(item.rawValue)
+                    .accessibilityValue(item == .assistant && assistants ? (assistantOpen ? "已展开" : "已收起") : "")
                     .accessibilityAddTraits(store.section == item ? .isSelected : [])
+                if item == .assistant && assistants && assistantOpen {
+                    RoomList(store:store,rooms:rooms,embedded:true).padding(.vertical,3)
+                    Divider().padding(.vertical,3)
+                }
             }
             Spacer()
             if let warning = store.syncError ?? store.resourceError {
@@ -184,7 +200,7 @@ struct RootView: View {
                     }
                 }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).accessibilityLabel(store.profile?.name ?? "账号与连接")
             }.padding(narrow ? 0 : 7)
-        }.padding(9).frame(width:narrow ? 60 : 160).background(Color.canvas.opacity(0.55))
+        }.padding(9).frame(width:assistants && assistantOpen ? (compact ? 222 : 248) : narrow ? 60 : 160).background(Color.canvas.opacity(0.55))
     }
 }
 
@@ -237,15 +253,23 @@ struct ReturnButton: View {
 struct RoomList: View {
     @Bindable var store: Workspace
     let rooms: [Conversation]
+    var embedded = false
+    @State private var listHeight:CGFloat?
     var onSelect: (() -> Void)?
     var body: some View {
-        VStack(alignment:.leading,spacing:12) {
+        VStack(alignment:.leading,spacing:embedded ? 3 : 12) {
             HStack {
-                Text(store.section.rawValue).font(.system(size:18,weight:.medium))
-                Spacer()
+                if embedded {
+                    TextField("搜索助手",text:$store.search).textFieldStyle(.roundedBorder)
+                } else {
+                    Text(store.section.rawValue).font(.system(size:18,weight:.medium))
+                    Spacer()
+                }
                 InboxButton(store:store,rooms:rooms,aggregate:true,onSelect:onSelect)
-            }.padding(.top,14).padding(.horizontal,16)
-            TextField("搜索会话",text:$store.search).textFieldStyle(.roundedBorder).padding(.horizontal,12)
+            }.padding(.top,embedded ? 2 : 14).padding(.horizontal,embedded ? 4 : 16)
+            if !embedded {
+                TextField("搜索会话",text:$store.search).textFieldStyle(.roundedBorder).padding(.horizontal,12)
+            }
             ScrollView {
                 LazyVStack(alignment:.leading,spacing:3) {
                     if store.section == .teams {
@@ -262,8 +286,9 @@ struct RoomList: View {
                         }
                     }
                     if filtered.isEmpty { Text(store.matrix.nextBatch == nil ? "同步中…" : "暂无匹配会话").foregroundStyle(Color.muted).padding() }
-                }.padding(.horizontal,8)
-            }
+                }.padding(.horizontal,embedded ? 0 : 8)
+                    .onGeometryChange(for:CGFloat.self) { $0.size.height } action: { if embedded { listHeight = $0 } }
+            }.frame(maxHeight:embedded ? listHeight : .infinity)
         }
     }
     @ViewBuilder func roomButton(_ item: Conversation) -> some View {
@@ -301,7 +326,7 @@ struct RoomList: View {
                         }.font(.system(size:12)).foregroundStyle(Color.muted)
                     }
                 }.padding(.horizontal,9).frame(height:52)
-                .background(store.selected == item.id ? Color.chosen : .clear,in:RoundedRectangle(cornerRadius:10))
+                .background(store.selected == item.id ? (embedded ? Color.surface : Color.chosen) : .clear,in:RoundedRectangle(cornerRadius:10))
                 .contentShape(Rectangle())
             }.buttonStyle(.plain)
         }

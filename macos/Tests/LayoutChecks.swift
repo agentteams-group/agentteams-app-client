@@ -35,6 +35,7 @@ import ATCore
     }
     try await Task.sleep(for:.milliseconds(300))
     let scroll = timeline(view)!
+    precondition(scroll.bounds.width > 880,"Assistant chats must have only one sidebar")
     let clip = scroll.contentView
     precondition(clip.bounds.minY > 1000)
     for position in stride(from:clip.bounds.minY,through:517,by:-110) {

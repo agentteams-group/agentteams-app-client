@@ -38,7 +38,8 @@ extension Workspace {
             }
             if agents.contains(message.sender) {
                 if let approval = Approval(message:message,roomID:id) {
-                    add(.approval(approval),title:"工具审批 · " + approval.tool,detail:message.body)
+                    let summary = ApprovalSummary(tool:approval.tool,data:message.content["org.agentteams.approval"]?.object ?? [:])
+                    add(.approval(approval),title:"工具审批 · " + summary.title,detail:summary.fields.first?.value ?? message.body)
                 }
                 for question in QuestionRequest.parse(message,roomID:id) {
                     add(.question(question),title:"请答复",detail:question.questions.map(\.text).joined(separator:" / "))

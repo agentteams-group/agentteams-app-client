@@ -11,22 +11,48 @@ import ATCore
         store.managers = [["name":.string("default"),"roomID":.string("!chat:s"),"matrixUserID":.string("@bot:s")]]
         let fixture = #"""
         {"next_batch":"demo","rooms":{"join":{"!chat:s":{"timeline":{"events":[
+          {"event_id":"$prev1","type":"m.room.message","sender":"@me:s","origin_server_ts":1769999520000,"content":{"msgtype":"m.text","body":"客户支持知识库这周有哪些更新？"}},
+          {"event_id":"$prev2","type":"m.room.message","sender":"@bot:s","origin_server_ts":1769999560000,"content":{"msgtype":"m.text","body":"更新了 3 篇常见问题，新增 2 篇配置指南。主要变化是账号登录、权限申请和工单转交。"}},
+          {"event_id":"$prev3","type":"m.room.message","sender":"@bot:s","origin_server_ts":1769999570000,"content":{"msgtype":"m.text","body":"5 篇文档已归入对应目录，还有 18 条内部链接需要核对。"}},
+          {"event_id":"$prev4","type":"m.room.message","sender":"@me:s","origin_server_ts":1769999640000,"content":{"msgtype":"m.text","body":"这批先给客户支持团队试用。"}},
+          {"event_id":"$prev5","type":"m.room.message","sender":"@bot:s","origin_server_ts":1769999650000,"content":{"msgtype":"m.text","body":"已记录首批开放范围。发布前还需要检查目录、链接和访问权限。"}},
           {"event_id":"$a","type":"m.room.message","sender":"@me:s","origin_server_ts":1770000000000,"content":{"body":"请检查客户支持知识库，准备发布验收报告。","msgtype":"m.text","com.agentteams.read_audience":{"version":1,"members":[{"user_id":"@bot:s","display_name":"助手","kind":"agent"}]}}},
           {"event_id":"$read","type":"com.agentteams.session_receipt","sender":"@bot:s","origin_server_ts":1770000001000,"content":{"version":1,"status":"read","m.relates_to":{"rel_type":"com.agentteams.session_receipt","event_id":"$a"}}},
           {"event_id":"$b","type":"m.room.message","sender":"@bot:s","origin_server_ts":1770000030000,"content":{"body":"目录和链接已核对。准备检查发布权限，再确认首批开放范围。","msgtype":"m.text","org.agentteams.run":{"blocks":[{"type":"tool_call","name":"核对目录","status":"completed"},{"type":"tool_call","name":"检查链接","status":"completed"}]}}},
-          {"event_id":"$c","type":"m.room.message","sender":"@bot:s","origin_server_ts":1770000050000,"content":{"body":"允许检查知识库的发布权限吗？","msgtype":"m.text","org.agentteams.approval":{"version":1,"status":"pending","runtime":"qwenpaw","request_id":"sample","tool_name":"发布权限检查","parameters":"客户支持知识库 · 只读"}}}
+          {"event_id":"$c","type":"m.room.message","sender":"@bot:s","origin_server_ts":1770000050000,"content":{"body":"允许检查知识库的发布权限吗？","msgtype":"m.text","org.agentteams.approval":{"version":1,"status":"pending","runtime":"qwenpaw","request_id":"sample","tool_name":"execute_command","parameters":"{\"command\":\"kb access check --team support --read-only\",\"cwd\":\"/workspace/knowledge-base\"}","severity":"LOW","risk_details":"读取客户支持团队的权限配置，不修改发布范围。"}}}
         ]}}}}}
         """#
         store.apply(try JSONDecoder().decode(SyncResponse.self,from:Data(fixture.utf8)))
         store.hydrated = ["!chat:s"]
+        for (i,label) in ["客户支持","产品设计","研发协作"].enumerated() {
+            let id = "!assistant\(i):s",name = "helper\(i)",sender = "@\(name):s"
+            store.teams.append(["leaderDMRoomID":.string(id),"teamName":.string(label),"leaderName":.string(name),
+                                "admin":.object(["matrixUserId":.string("@me:s")])])
+            store.workers.append(["name":.string(name),"matrixUserID":.string(sender)])
+            var room = ChatRoom(id:id)
+            let preview = ["已整理本周客户反馈。","首页的两版方案已更新。","发布检查已完成。"][i]
+            let data = #"{"event_id":"$preview","type":"m.room.message","sender":"\#(sender)","origin_server_ts":\#(1769999800000-i*60000),"content":{"msgtype":"m.text","body":"\#(preview)"}}"#
+            room.ingest([try JSONDecoder().decode(MatrixEvent.self,from:Data(data.utf8))])
+            store.matrix.rooms[id] = room
+            store.hydrated.insert(id)
+            store.rebuild(id)
+        }
         store.matrix.rooms["!chat:s"]?.unread = 2
         store.markers["!chat:s"] = "$a"
         store.selectInitial()
         let view = NSHostingView(rootView:AnyView(RootView(store:store)))
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:1160,height:780),styleMask:[.borderless],backing:.buffered,defer:false)
-        window.contentView = view
+        let login = NSHostingView(rootView:RootView(store:Workspace(restore:false))
+            .defaultAppStorage(UserDefaults(suiteName:"AgentTeamsSnapshot")!))
+        window.contentView = login
         window.orderBack(nil)
-        for file in ["chat.png","chat-dark.png","decisions.png","chat-compact.png","attachment.png","report.png","assignment.png","board.png","graph.png","cancelled.png","output.png","tree.png","file.png","images.png","inbox-jump.png","inbox.png","answered.png","team-avatars.png","group-control.png","retry-target.png"] {
+        try await Task.sleep(for:.milliseconds(250))
+        login.layoutSubtreeIfNeeded()
+        let screen = login.bitmapImageRepForCachingDisplay(in:login.bounds)!
+        login.cacheDisplay(in:login.bounds,to:screen)
+        try screen.representation(using:.png,properties:[:])!.write(to:URL(filePath:CommandLine.arguments[1]).appending(path:"login.png"))
+        window.contentView = view
+        for file in ["chat.png","chat-dark.png","decisions.png","chat-compact.png","attachment.png","report.png","assignment.png","board.png","task-detail.png","graph.png","cancelled.png","output.png","tree.png","file.png","images.png","inbox-jump.png","inbox.png","answered.png","team-avatars.png","group-control.png","retry-target.png"] {
             let dark = file == "chat-dark.png"
             if file == "attachment.png" {
                 store.drafts["!chat:s"] = Draft(file:Attachment(name:"知识库首页.png",bytes:Data(count:286400)),text:"请核对配图。")
@@ -95,8 +121,19 @@ import ATCore
                 """#
                 store.apply(try JSONDecoder().decode(SyncResponse.self,from:Data(assignment.utf8)))
             }
-            if file == "board.png" { store.openTask(store.records[0]) }
-            if file == "graph.png" { store.work.tab = "拓扑" }
+            if file == "board.png" {
+                store.tasks[1]["spec"] = .string("逐项检查知识库目录中的页面跳转与站内引用，记录访问失败的链接。")
+                store.tasks[1]["summary"] = .string("## 目录与链接检查通过\n- 已验证 **5 个目录** 和 **18 条链接**。\n- 所有链接均可打开，未发现失效引用。")
+                store.tasks[1]["handoff"] = .string("下一步由客户支持团队确认首批开放范围。")
+                store.tasks[3]["spec"] = .string("核对客户支持团队的只读权限，确认是否具备发布条件。")
+                store.openTask(store.records[0])
+            }
+            if file == "task-detail.png" { store.work.select(store.records[1]) }
+            if file == "graph.png" {
+                store.work.select(store.records[0])
+                store.work.tab = "拓扑"
+                store.work.graphNode = store.records[3].id
+            }
             if file == "cancelled.png" {
                 store.work.tab = "概要"
                 store.tasks[0]["cancellation"] = .object(["reason":.string("本周暂停发布，已完成的核对结果保留。"),
@@ -178,10 +215,11 @@ import ATCore
                   {"type":"m.room.message","event_id":"$answer","sender":"@reviewer:s","origin_server_ts":1770000510000,"content":{"msgtype":"m.text","body":"链接已检查完毕，发布前还需要确认访问范围。"}}
                 ]}}}}}
                 """#
-                store.teams = [["teamRoomID":.string("!support:s"),"teamName":.string("客户支持"),
+                store.teams += [["teamRoomID":.string("!support:s"),"teamName":.string("客户支持"),
                                 "leaderName":.string("support"),"workerNames":.array([.string("reviewer"),.string("docs")])]]
-                store.workers = [["matrixUserID":.string("@reviewer:s"),"name":.string("reviewer")]]
+                store.workers += [["matrixUserID":.string("@reviewer:s"),"name":.string("reviewer")]]
                 store.apply(try JSONDecoder().decode(SyncResponse.self,from:Data(team.utf8)))
+                store.matrix.rooms["!support:s"]?.members["@reviewer:s"] = "文档审核助手"
                 store.hydrated.insert("!support:s")
                 store.openRoom("!support:s")
                 view.rootView = AnyView(RootView(store:store))
@@ -235,14 +273,16 @@ import ATCore
         try voiceImage.representation(using:.png,properties:[:])!.write(to:URL(filePath:CommandLine.arguments[1]).appending(path:"voice.png"))
         let original = store.feeds["!chat:s"]!.messages.first { $0.id == "$c" }!
         let approval = Approval(message:original,roomID:"!chat:s")!
-        let expanded = NSHostingView(rootView:DecisionCard(store:store,decision:.approval(approval),message:original,expanded:true)
-            .padding(12).frame(width:320).background(Color.surface))
-        window.contentView = expanded
-        window.setContentSize(expanded.fittingSize)
-        expanded.layoutSubtreeIfNeeded()
-        let result = expanded.bitmapImageRepForCachingDisplay(in:expanded.bounds)!
-        expanded.cacheDisplay(in:expanded.bounds,to:result)
-        try result.representation(using:.png,properties:[:])!.write(to:URL(filePath:CommandLine.arguments[1]).appending(path:"approval.png"))
+        for (file,width,open) in [("approval",320,true),("approval-summary",620,false),("approval-details",620,true)] {
+            let card = NSHostingView(rootView:DecisionCard(store:store,decision:.approval(approval),message:original,expanded:open)
+                .padding(12).frame(width:CGFloat(width)).background(Color.surface))
+            window.contentView = card
+            window.setContentSize(card.fittingSize)
+            card.layoutSubtreeIfNeeded()
+            let result = card.bitmapImageRepForCachingDisplay(in:card.bounds)!
+            card.cacheDisplay(in:card.bounds,to:result)
+            try result.representation(using:.png,properties:[:])!.write(to:URL(filePath:CommandLine.arguments[1]).appending(path:file + ".png"))
+        }
         let samples = #"""
         [
           {"type":"thinking","content":"先核对发布范围，再检查知识库的访问权限。"},
