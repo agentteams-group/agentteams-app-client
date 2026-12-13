@@ -265,8 +265,7 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
         }
         Action("刷新", pending == null && !fetching) { folders.clear(); index = null; generation++ }
     }
-    OutlinedTextField(query, { query = it }, label = { Text(if (team == null) "搜索个人文件名或路径" else "搜索团队文件名或路径") },
-        singleLine = true, modifier = Modifier.fillMaxWidth())
+    SearchField(query, if (team == null) "搜索个人文件名或路径" else "搜索团队文件名或路径") { query = it }
     Tabs(listOf("列表", "目录树", "网格"), mode) { mode = it }
     val loading = if (searching) fetching else directory !in folders
     if ((loading && error == null) || pending != null) LinearProgressIndicator(Modifier.fillMaxWidth())

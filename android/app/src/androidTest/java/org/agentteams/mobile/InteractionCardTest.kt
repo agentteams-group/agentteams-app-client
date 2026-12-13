@@ -1,6 +1,8 @@
 package org.agentteams.mobile
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
@@ -433,6 +435,48 @@ class InteractionCardTest {
                     if (android.os.Build.VERSION.SDK_INT >= 28) clipboard?.clearPrimaryClip()
                 }
             }
+        }
+    }
+
+    @Test fun taskSearchKeepsAFullTouchTargetWithoutAddingAnotherLine() {
+        compose.setContent { AppTheme { TaskBoardScreen(AppState()) {} } }
+        val search = compose.onNode(hasSetTextAction())
+        search.assertHeightIsEqualTo(48.dp)
+        search.performTextInput("team")
+        search.assertTextContains("team")
+        compose.onNodeWithText("无筛选结果").assertIsDisplayed()
+    }
+
+    @Test fun toolOutputCollapsesByRenderedLinesEvenWithoutNewlines() {
+        val output = "需要检查的执行结果".repeat(39)
+        val step = buildJsonObject {
+            put("type", "tool_call"); put("tool_name", "bash"); put("status", "succeeded")
+            put("result", output)
+        }
+        compose.setContent { AppTheme { Box(Modifier.width(300.dp)) { RunSteps(listOf(step), false) } } }
+        compose.onNode(hasStateDescription("已收起")).performClick()
+        compose.onNode(hasStateDescription("详情已收起")).performClick()
+        val folded = compose.onNodeWithText(output).getUnclippedBoundsInRoot().let { it.bottom - it.top }
+        compose.onNodeWithText("展开全文").assertIsDisplayed().performClick()
+        assertTrue(compose.onNodeWithText(output).getUnclippedBoundsInRoot().let { it.bottom - it.top } > folded)
+        compose.onNodeWithText("收起内容").performClick()
+        compose.onNodeWithText(output).assertHeightIsEqualTo(folded)
+    }
+
+    @Test fun shortToolFieldsShareTheCopyRowAndKeepFullTouchTargets() {
+        val step = buildJsonObject {
+            put("type", "tool_call"); put("tool_name", "bash"); put("status", "succeeded")
+            putJsonObject("arguments") { put("command", "echo") }
+            put("result", "ok")
+        }
+        compose.setContent { AppTheme { RunSteps(listOf(step), false) } }
+        compose.onNode(hasStateDescription("已收起")).assertHeightIsEqualTo(48.dp).performClick()
+        compose.onNodeWithText("终端 · bash").assertHeightIsAtLeast(48.dp).performClick()
+        for ((label, value) in listOf("参数" to """{"command":"echo"}""", "结果" to "ok")) {
+            val copy = compose.onNodeWithText("复制$label").assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+            val text = compose.onNodeWithText(value).getUnclippedBoundsInRoot()
+            val bounds = copy.getUnclippedBoundsInRoot()
+            assertTrue(text.bottom <= bounds.bottom && text.right <= bounds.left)
         }
     }
 

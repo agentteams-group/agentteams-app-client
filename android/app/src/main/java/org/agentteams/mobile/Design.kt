@@ -7,6 +7,9 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import org.agentteams.mobile.core.AvatarKey
@@ -15,6 +18,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
@@ -81,6 +86,30 @@ private val type = Typography(
             .then(if (!primary && !danger) Modifier.border(1.dp, colors.outlineVariant, shape) else Modifier)
             .padding(horizontal = 8.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
             Text(text, color = fg, style = if (primary) label else compact)
+        }
+    }
+}
+
+@Composable internal fun SearchField(query: String, hint: String, modifier: Modifier = Modifier, change: (String) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(9.dp)
+    BasicTextField(query, change, modifier.heightIn(min = 48.dp).semantics { contentDescription = hint },
+        singleLine = true, interactionSource = interaction, cursorBrush = SolidColor(colors.onSurface),
+        textStyle = compact.copy(color = colors.onSurface)) { input ->
+        Box(contentAlignment = Alignment.CenterStart) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 36.dp).background(colors.surfaceContainer, shape)
+                .then(if (focused) Modifier.border(1.dp, colors.onSurface, shape) else Modifier)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Outlined.Search, null, Modifier.size(17.dp), tint = colors.onSurfaceVariant)
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) Text(hint, Modifier.clearAndSetSemantics {}, color = colors.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    input()
+                }
+            }
         }
     }
 }

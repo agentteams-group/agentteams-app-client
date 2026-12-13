@@ -52,7 +52,7 @@ import org.agentteams.mobile.core.*
     val groups = if (mode == 0) visible.sortedBy { it.stage.ordinal }.groupBy { it.stage.label }
         else visible.filter { selected.isEmpty() || it.projectGroup == selected }.groupBy { it.projectGroup }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        OutlinedTextField(query, { query = it }, label = { Text("搜索任务、Run ID、负责人或项目") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        SearchField(query, "搜索任务、Run ID、负责人或项目") { query = it }
         Row {
             Box(Modifier.weight(1f)) { Column { Tabs(listOf("按状态", "按项目"), mode) { mode = it } } }
             Action(if (sort) "按名称" else "最近活动") { sort = !sort }
@@ -144,7 +144,7 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
 
 @Composable fun TaskDetailScreen(task: BoardTask?, state: AppState, model: AppViewModel) {
     BackHandler(onBack = model::back)
-    Scaffold(topBar = { TopAppBar(title = { Text("任务详情", style = MaterialTheme.typography.titleSmall) }, navigationIcon = {
+    Scaffold(topBar = { TopAppBar(expandedHeight = 52.dp, title = { Text("任务详情", style = MaterialTheme.typography.titleSmall) }, navigationIcon = {
         IconButton(onClick = model::back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
     }) }) { padding ->
         val scroll = rememberScrollState()
@@ -297,12 +297,14 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
     var page by rememberSaveable { mutableIntStateOf(0) }
     var nodeId by rememberSaveable { mutableStateOf(task.id) }
     val node = graph.flatten().firstOrNull { it.id == nodeId } ?: task
-    Text(task.stage.label, color = task.stage.color(), style = MaterialTheme.typography.bodySmall)
-    Text(task.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
-    Text("${task.projectLabel} · ${task.assignee.substringBefore(':').removePrefix("@")}", style = MaterialTheme.typography.bodySmall)
-    TaskResult(task.stage, meta)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(task.stage.label, color = task.stage.color(), style = MaterialTheme.typography.bodySmall)
+        Text(task.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+        Text("${task.projectLabel} · ${task.assignee.substringBefore(':').removePrefix("@")}", style = MaterialTheme.typography.bodySmall)
+        TaskResult(task.stage, meta)
+    }
     if (children.isNotEmpty()) {
-        Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(10.dp)).padding(12.dp)) {
+        Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(10.dp)).padding(horizontal = 12.dp, vertical = 8.dp)) {
             StepProgress(children, state.taskIndexComplete)
         }
     }
@@ -311,7 +313,7 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
         0 -> {
             val collaboration = task.executionRoomId ?: meta?.executionRoomId ?: children.firstNotNullOfOrNull { it.executionRoomId }
             OutlinedCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(10.dp)) {
+                Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
                     Text("下一步", style = MaterialTheme.typography.labelMedium)
                     val next = task.currentStep(children)
                     Text(next?.let { "${it.title} · ${it.stage.label}" } ?: when (task.stage) {
@@ -321,16 +323,18 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
                         TaskStage.COMPLETED -> "查看任务结果和交付文件"
                         else -> task.stage.label
                     })
-                    when {
-                        collaboration == null -> Text("协作房间尚未创建")
-                        collaboration in state.matrix.rooms || state.archivedRooms.any { it.room_id == collaboration } ->
-                            Action("打开协作房间", primary = true) { model.openRoom(collaboration, task.title) }
-                        else -> Text("尚未加入任务协作房间")
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, androidx.compose.ui.Alignment.End)) {
+                        task.sourceRoomId?.takeIf { it != collaboration && it in state.matrix.rooms }?.let { room ->
+                            Action("查看来源会话") { model.openRoom(room, eventId = meta?.originEvent(room)) }
+                        }
+                        when {
+                            collaboration == null -> Text("协作房间尚未创建")
+                            collaboration in state.matrix.rooms || state.archivedRooms.any { it.room_id == collaboration } ->
+                                Action("打开协作房间", primary = true) { model.openRoom(collaboration, task.title) }
+                            else -> Text("尚未加入任务协作房间")
+                        }
                     }
                 }
-            }
-            task.sourceRoomId?.takeIf { it != collaboration && it in state.matrix.rooms }?.let { room ->
-                Action("查看来源会话") { model.openRoom(room, eventId = meta?.originEvent(room)) }
             }
             task.previousAttempt()?.let { previous ->
                 Action("查看返工前记录") { model.openTask(previous.id) }

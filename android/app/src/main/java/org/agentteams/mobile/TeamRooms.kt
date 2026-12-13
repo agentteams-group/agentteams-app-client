@@ -59,7 +59,7 @@ import org.agentteams.mobile.core.deletionTasks
     }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(query, { query = it }, label = { Text("搜索团队或房间") }, modifier = Modifier.weight(1f), singleLine = true)
+            SearchField(query, "搜索团队或房间", Modifier.weight(1f)) { query = it }
             IconButton(onClick = {
                 archiveOpen = true
                 runArchive { model.loadArchived(); null }

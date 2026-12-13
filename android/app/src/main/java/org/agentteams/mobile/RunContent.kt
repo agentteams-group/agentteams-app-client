@@ -249,6 +249,7 @@ import org.agentteams.mobile.core.*
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxWidth().bringIntoViewRequester(row)
         .then(if (focused) Modifier.background(MaterialTheme.colorScheme.primaryContainer) else Modifier)
+        .semantics { stateDescription = if (details) "详情已展开" else "详情已收起" }
         .clickable(role = Role.Button, onClickLabel = if (details) "收起详情" else "展开详情") {
             details = !details
             if (details) scope.launch {
@@ -256,13 +257,15 @@ import org.agentteams.mobile.core.*
                 row.bringIntoView()
             }
         }
-        .heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 6.dp)) {
+        .heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 5.dp), verticalArrangement = Arrangement.Center) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(listOfNotNull(step.action, step.name.takeIf { it.isNotBlank() }).joinToString(" · "),
                 Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
                 color = if (active && step.running) tint else LocalContentColor.current)
             Text(step.statusLabel(active) + (step.durationMs?.let { " · $it ms" } ?: ""),
                 style = MaterialTheme.typography.bodySmall, color = tint)
+            Icon(if (details) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                null, Modifier.padding(start = 4.dp).size(16.dp), tint = muted)
         }
         step.target?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         if (!details) step.summary?.let {
@@ -275,16 +278,21 @@ import org.agentteams.mobile.core.*
             if (field != null && field != JsonNull) key(name) {
                 val value = remember(field) { (field as? JsonPrimitive)?.content ?: field.toString() }
                 var showAll by rememberSaveable { mutableStateOf(false) }
-                val long = value.length > 400 || value.count { it == '\n' } > 8
+                var overflow by remember(value) { mutableStateOf(false) }
                 val clipboard = LocalContext.current.getSystemService(android.content.ClipboardManager::class.java)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(name, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
-                    if (long) Action(if (showAll) "收起内容" else "展开全文") { showAll = !showAll }
+                val inline = value.length <= 40 && '\n' !in value
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text(name, style = MaterialTheme.typography.labelMedium)
+                        if (inline) SelectionContainer { Text(value, style = MaterialTheme.typography.bodySmall, color = muted) }
+                    }
+                    if (overflow || showAll) Action(if (showAll) "收起内容" else "展开全文") { showAll = !showAll }
                     Action("复制$name") { clipboard?.setPrimaryClip(android.content.ClipData.newPlainText(name, value)) }
                 }
-                SelectionContainer {
+                if (!inline) SelectionContainer {
                     Text(value, style = MaterialTheme.typography.bodySmall,
-                        maxLines = if (long && !showAll) 8 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
+                        maxLines = if (showAll) Int.MAX_VALUE else 8, overflow = TextOverflow.Ellipsis,
+                        onTextLayout = { if (!showAll) overflow = it.isLineEllipsized(it.lineCount - 1) })
                 }
             }
         }

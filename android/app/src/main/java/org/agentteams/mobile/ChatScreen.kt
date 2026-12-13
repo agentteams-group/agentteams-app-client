@@ -430,12 +430,6 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
         else if (ready && room?.encrypted != true && !writable)
             Text("只读 · 当前账号无发言权限", Modifier.navigationBarsPadding().padding(12.dp))
         else if (room?.encrypted != true) Column(Modifier.navigationBarsPadding().padding(horizontal = 11.dp, vertical = 6.dp)) {
-            if (!atEnd) key(thread) {
-                HistoryJump(messages, room?.events.orEmpty(), room?.unread ?: 0, Modifier.align(Alignment.End)) {
-                    follow = true
-                    scope.launch { list.scrollToItem(0) }
-                }
-            }
             HorizontalDivider()
             if (reply != null || editing != null) Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(if (editing != null) "正在编辑" else "引用 · " + (timeline.find { it.id == reply }?.quotedBody ?: "原消息已撤回"),
@@ -454,17 +448,26 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                 Action("改为新草稿") { transaction = UUID.randomUUID().toString() }
             } else if (failed) ErrorBanner("发送失败，草稿已保留")
             inputError?.let { ErrorBanner(it) }
-            if (members.isNotEmpty() && (members.size > 1 || destination.target == null)) {
-                var menu by remember { mutableStateOf(false) }
-                Box {
-                    TextButton(onClick = { menu = true }) { Text(members[target]?.let { "发送给 @$it" } ?: if (target.isEmpty()) "@ 提及成员" else "成员已离开，请重选") }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        (mapOf("" to "全房间") + members).forEach { (id, name) ->
-                            DropdownMenuItem(
-                                text = { Text(name) },
-                                leadingIcon = if (id.isBlank()) null else ({ Avatar(name, true, state.avatarKey(id)) }),
-                                onClick = { target = id; transaction = UUID.randomUUID().toString(); menu = false })
+            val pickTarget = members.isNotEmpty() && (members.size > 1 || destination.target == null)
+            if (pickTarget || !atEnd) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (pickTarget) {
+                    var menu by remember { mutableStateOf(false) }
+                    Box(Modifier.weight(1f)) {
+                        TextButton(onClick = { menu = true }) { Text(members[target]?.let { "发送给 @$it" } ?: if (target.isEmpty()) "@ 提及成员" else "成员已离开，请重选") }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            (mapOf("" to "全房间") + members).forEach { (id, name) ->
+                                DropdownMenuItem(
+                                    text = { Text(name) },
+                                    leadingIcon = if (id.isBlank()) null else ({ Avatar(name, true, state.avatarKey(id)) }),
+                                    onClick = { target = id; transaction = UUID.randomUUID().toString(); menu = false })
+                            }
                         }
+                    }
+                } else Spacer(Modifier.weight(1f))
+                if (!atEnd) key(thread) {
+                    HistoryJump(messages, room?.events.orEmpty(), room?.unread ?: 0) {
+                        follow = true
+                        scope.launch { list.scrollToItem(0) }
                     }
                 }
             }
@@ -604,8 +607,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             query?.let { term ->
-                OutlinedTextField(term, { query = it }, label = { Text("搜索当前房间") }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth())
+                SearchField(term, "搜索当前房间", Modifier.padding(horizontal = 12.dp)) { query = it }
                 if (term.isNotBlank() && room != null && !room.encrypted) key(room.id, term.trim()) {
                     RoomSearchResults(room, term.trim(), model, state, ::locate)
                 }
@@ -635,7 +637,14 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                 if (!ready && roomError == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                 val (today, zone) = rememberChatDay()
                 LazyColumn(Modifier.fillMaxSize().historyAnchor(list, follow), state = list, reverseLayout = true, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                    itemsIndexed(messages.asReversed(), key = { _, message -> message.previewId ?: message.id }) { index, message ->
+                    itemsIndexed(messages.asReversed(), key = { _, message -> message.previewId ?: message.id },
+                        contentType = { _, message ->
+                            when {
+                                message.attachment != null -> "attachment"
+                                message.blocks.isNotEmpty() -> "run"
+                                else -> "message"
+                            }
+                        }) { index, message ->
                         val hit = highlight?.takeIf(message::containsEvent)
                         val focusedCall = hit?.let { id -> timeline.firstOrNull { it.containsEvent(id) } }
                             ?.blocks?.firstOrNull { it.text("type") == "tool_call" }
