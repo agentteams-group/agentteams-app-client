@@ -241,6 +241,14 @@ private struct LoginView: View {
     @State private var password = ""
 
     var body: some View {
+        ScrollViewReader { proxy in
+            form.onChange(of:store.loginIssue?.field) { _, field in
+                if let field { proxy.scrollTo(field,anchor:.center) }
+            }
+        }
+    }
+
+    private var form: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Image(systemName: "bubble.left.and.bubble.right").font(.title3).padding(10)
@@ -282,7 +290,7 @@ private struct LoginView: View {
 
     @ViewBuilder private func issue(_ field: LoginIssue.Field) -> some View {
         if let issue = store.loginIssue, issue.field == field {
-            Text(issue.message).font(.meta).foregroundStyle(Color.danger)
+            Text(issue.message).font(.meta).foregroundStyle(Color.danger).id(field)
         }
     }
 

@@ -1,6 +1,44 @@
 import XCTest
 
 final class AssistantNavigationTests: XCTestCase {
+    #if targetEnvironment(simulator)
+    @MainActor
+    func testLoginConnectionError() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_LOGIN_UI"] == "1", "Requires a signed-out simulator with loopback port 1 closed.")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let address = "http://127.0.0.1:1"
+        app.launchArguments = ["-matrixAddress",address,"-controllerAddress",address]
+        if let size = env["AT_IOS_AX_SIZE"] {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName",size]
+        }
+        app.launch()
+        let matrix = app.textFields["Matrix 地址"]
+        XCTAssertTrue(matrix.waitForExistence(timeout:6))
+        XCTAssertEqual(matrix.value as? String,address)
+        let account = app.textFields["用户名或完整 Matrix ID"]
+        let password = app.secureTextFields["密码"]
+        let login = app.buttons["登录"]
+        for field in [account,password,login] {
+            for _ in 0..<6 where !field.isHittable { app.swipeUp(velocity:.slow) }
+            XCTAssertTrue(field.isHittable)
+            field.tap()
+            if field.elementType != .button { field.typeText("test") }
+        }
+        let error = app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "端口")).firstMatch
+        let visible = error.wait(for:\.isHittable,toEqual:true,timeout:6)
+        capture("connection")
+        XCTAssertTrue(visible)
+        XCTAssertTrue(matrix.isHittable)
+        XCTAssertEqual(account.value as? String,"test")
+        matrix.tap()
+        matrix.typeText("8")
+        XCTAssertTrue(error.waitForNonExistence(timeout:4))
+        capture("correcting")
+    }
+    #endif
+
     @MainActor
     func testChatAccessibility() throws {
         let env = ProcessInfo.processInfo.environment

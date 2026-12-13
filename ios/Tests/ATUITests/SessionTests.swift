@@ -399,6 +399,31 @@ struct SessionTests {
         }
     }
 
+    @Test func loginConnectionGuidanceUsesOnlyTheFailingEndpoint() async throws {
+        let (store,vault) = try setup()
+        await store.refresh()
+        let local = "http://192.168.50.12:18080/private-prefix"
+        for (matrix,controller,field) in [(local,address,LoginIssue.Field.matrix),(address,local,.controller)] {
+            let ok = await store.login(matrix:matrix,controller:controller,username:"alice",password:"test")
+            let issue = try #require(store.loginIssue)
+            #expect(!ok && issue.field == field && vault.saved == nil)
+            #expect(issue.message.contains("局域网") && issue.message.contains("端口"))
+            #expect(!issue.message.contains("private-prefix"))
+        }
+        for host in ["localhost","127.0.0.1","[::1]"] {
+            let issue = LoginIssue(URLError(.cannotConnectToHost),matrix:"http://\(host):18080",controller:local)
+            #expect(issue.message.contains("本机") && issue.message.contains("端口"))
+        }
+        for host in ["10.1.2.3","172.16.0.1","172.31.255.254","[fd00::1]","mac.local"] {
+            let issue = LoginIssue(URLError(.timedOut),matrix:"http://\(host)",controller:address)
+            #expect(issue.message.contains("局域网连接超时"))
+        }
+        let remote = LoginIssue(URLError(.timedOut),matrix:"https://172.32.1.2",controller:local)
+        #expect(remote.message == connectionMessage(URLError(.timedOut)))
+        let denied = LoginIssue(APIError.http(403,"denied"),matrix:local,controller:local)
+        #expect(denied.field == .credentials && !denied.message.contains("局域网"))
+    }
+
     @Test func failuresPointAtTheRightInput() async throws {
         let (store,vault) = try setup()
         await store.refresh()
@@ -417,6 +442,10 @@ private final class LoginProtocol: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request:URLRequest) -> URLRequest { request }
     override func startLoading() {
         let url = request.url!
+        if url.host == "192.168.50.12" {
+            client?.urlProtocol(self,didFailWithError:URLError(.cannotConnectToHost))
+            return
+        }
         var status = 200, body = "{}"
         switch url.lastPathComponent {
         case "projects" where url.path.contains("/slow/") || url.path.contains("/lost/"):

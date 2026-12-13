@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Observation
 import ATCore
 
@@ -18,14 +19,14 @@ struct LoginIssue {
     let field: Field
     let message: String
 
-    init(_ error: Error) {
+    init(_ error: Error, matrix: String, controller: String) {
         if let failure = error as? APIClient.ControllerLoginError {
             field = .controller
             switch failure.cause {
             case APIError.http(401,_), APIError.http(403,_):
                 message = "Controller 未授权此账号，请检查部署地址和 Human 账号权限。"
             case is DecodingError: message = "Controller 返回内容异常，请检查地址和部署前缀。"
-            default: message = connectionMessage(failure.cause)
+            default: message = Self.connection(failure.cause,address:controller)
             }
         } else {
             switch error {
@@ -37,9 +38,37 @@ struct LoginIssue {
                 message = "Matrix 返回内容异常，请检查地址和部署前缀。"
             default:
                 field = .matrix
-                message = connectionMessage(error)
+                message = Self.connection(error,address:matrix)
             }
         }
+    }
+
+    private static func connection(_ error: Error, address: String) -> String {
+        guard let failure = error as? URLError,
+              [.cannotConnectToHost,.cannotFindHost,.notConnectedToInternet,.timedOut,.dnsLookupFailed].contains(failure.code),
+              let host = try? ServerAddress(address).base.host?.lowercased() else { return connectionMessage(error) }
+        let v4 = IPv4Address(host)
+        let v6 = IPv6Address(host.trimmingCharacters(in:CharacterSet(charactersIn:"[]")))
+        if host == "localhost" || v4?.isLoopback == true || v6?.isLoopback == true {
+            #if os(iOS) && !targetEnvironment(simulator)
+            return "该地址指向手机本机。连接电脑请填电脑的局域网 IP 和端口。"
+            #else
+            return "无法连接本机服务，请检查服务是否已启动、端口是否正确。"
+            #endif
+        }
+        let local: Bool
+        if let ip = v4 {
+            let bytes = ip.rawValue
+            local = ip.isLinkLocal || bytes[0] == 10 || (bytes[0] == 172 && (16...31).contains(bytes[1])) ||
+                (bytes[0] == 192 && bytes[1] == 168)
+        } else if let ip = v6 {
+            local = ip.isLinkLocal || ip.rawValue[0] & 0xfe == 0xfc
+        } else { local = host.hasSuffix(".local") }
+        if local {
+            let reason = failure.code == .timedOut ? "局域网连接超时" : "无法连接局域网服务"
+            return reason + "，请检查 Wi-Fi、本地网络权限和服务监听端口。"
+        }
+        return connectionMessage(error)
     }
 }
 
@@ -243,7 +272,7 @@ public final class AppStore {
             }
             session = s
             return true
-        } catch { loginIssue = LoginIssue(error); return false }
+        } catch { loginIssue = LoginIssue(error,matrix:rawMatrix,controller:rawController); return false }
     }
 
     func connectDashboard(password: String) async throws {

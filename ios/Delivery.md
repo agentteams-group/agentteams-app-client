@@ -733,3 +733,10 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - 本机 127.0.0.1:18080，临时测试应用仅增加自测房间入口和临时会话注入，ChatView、Files 和 ChatImageGallery 与交付源码逐字节比对一致。新建无邀请私有房间，客户端与独立读取均确认仅本人。模拟器通过「我的文件」先后选取 dev-team 的 Paste-avatar.png 和 Android-Avatar-1212.png，附配文发送。独立同步确认为同一消息，配文和引用顺序相符。两个文件都是 29,553 字节，画面为同一头像，选中状态和原图名可区分。没有向其他成员或 Agent 发消息，没有写入团队文件。测试后尝试撤回自测消息，确认离开，已加入房间数恢复 19，退出独立会话并卸载临时应用。
 - selfGalleryCheck 侧滑返回时键盘覆盖缩略图，selfGallery1 在离开页面时取消焦点仍失败。改在点图集时收键盘。iPhone 17 Pro、iOS 26.3.1，selfGallery2 66.226 秒通过。第二张原图、侧滑返回、进入会话文件、两项引用和回到聊天保留选择均通过。截图 build/current/self-gallery-{sent,selected,original,back,context,returned}.png。真实用户间收发、不同图片内容的多图消息和跨账号撤权仍待验。
 - Xcode 26.3、Swift 6.2.4、iOS 与模拟器 SDK 26.2。scripts/check.sh 通过，261 项通过、21 项按条件跳过。XCTest 结束后收集诊断的子进程提示找不到 simctl，截图已从结果包导出。双架构模拟器包解压验签、安装、动态库比对、启动通过，SHA-256 为 ec46263f8bdc55ad8e2d1a8fc9c55699af9a85e615dd06915369ead3028cb41a。真机 arm64 Debug 无签名编译通过，尚未签名或安装。按用户要求未开放局域网访问。
+
+### F01、F02、F49 · 登录连接错误与大字号定位
+
+- 按 app-client-design.md「连接与登录」和 integration.md 的部署前缀要求，在出错字段下显示修正方向。真机连接回环地址失败时提示该地址指向手机，模拟器提示检查 Mac 本机服务。局域网地址连接失败或超时时提醒检查 Wi-Fi、本地网络权限与服务端口，不把连接失败直接判为权限拒绝。公网超时、账号拒绝及 Controller 授权错误保持原有处理。只调整 ATUI，不改 ATCore 或接口。
+- SessionTests 新增地址和字段归属检查，覆盖 Matrix 与 Controller 分别无法连接、IPv4、IPv6、localhost、.local、部署前缀与认证拒绝，20 项通过。模拟器专用 testLoginConnectionError 以 TEST_RUNNER_AT_IOS_LOGIN_UI=1 启用，需已退出账号、回环 1 端口无服务。仅用占位账号密码。
+- iPhone 17 Pro、iOS 26.3.1，独立 Bundle ID 与钥匙串，登录页与交付版逐字节一致。最大辅助字号 phoneLoginBefore 只能看到笼统的连接提示。phoneLoginAX 11.498 秒通过，错误定位到地址，修改地址后提示消失，保留账号。phoneLoginLAN 12.002 秒，通过本机未监听的 Wi-Fi 地址复测局域网错误，端口仍只监听回环。对照截图 build/current/phone-login-before-connection.png、phone-login-ax-connection.png、phone-login-lan-connection.png、phone-login-lan-correcting.png。独立应用已卸载，正式模拟器包启动后恢复原助手列表，见 phone-login-installed.png。
+- Xcode 26.3、Swift 6.2.4、iOS 与模拟器 SDK 26.2。scripts/check.sh 通过，262 项通过、21 项按条件跳过。模拟器双架构包解压验签、安装、启动与动态库比对通过，SHA-256 为 1c0d62b195b5b8567181c140510ff243196dbc1ecedd64abc02b6be01f897ea4。真机 arm64 Debug 未签名编译通过。iPhone 已配对，开发者模式未启用，Mac 无有效代码签名身份。未在手机安装或验证成功登录，未开放局域网。
