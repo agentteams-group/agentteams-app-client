@@ -19,6 +19,7 @@ struct ChatImageGallery: View {
     let files: [BrowserFile]
     @State private var selected: BrowserFile?
     @State private var previews = [BrowserFile:Image]()
+    @State private var unavailable = Set<BrowserFile>()
     @State private var failed = Set<BrowserFile>()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -26,7 +27,16 @@ struct ChatImageGallery: View {
         if let current = selected.flatMap({ files.contains($0) ? $0 : nil }) ?? files.first {
             VStack(spacing:6) {
                 NavigationLink {
-                    FilePreview(store:store,file:current)
+                    FilePreview(store:store,file:current) { file, download in
+                        if let download {
+                            if unavailable.contains(file) || failed.contains(file) {
+                                await load(file,original:download)
+                            }
+                        } else {
+                            previews[file] = nil
+                            unavailable.insert(file)
+                        }
+                    }
                 } label: {
                     Color.canvas.aspectRatio(16/9,contentMode:.fit)
                         .overlay { thumbnail(current) }
@@ -37,7 +47,8 @@ struct ChatImageGallery: View {
                                 .background(.regularMaterial,in:Circle()).padding(8)
                         }
                         .contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityLabel("查看原图 " + current.displayName)
+                }.buttonStyle(.plain)
+                    .accessibilityLabel((unavailable.contains(current) ? "图片不可用，重新查看 " : "查看原图 ") + current.displayName)
                     .accessibilityIdentifier("gallery.open")
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal) {
@@ -63,13 +74,25 @@ struct ChatImageGallery: View {
                                     .accessibilityLabel("第 \(index+1) 张，共 \(files.count) 张，" + file.displayName)
                                     .accessibilityIdentifier("gallery.thumbnail.\(index)")
                                     .accessibilityAddTraits(current == file ? .isSelected : [])
-                                    .task(id:file) { await load(file) }
+                                    .task(id:file) {
+                                        if !unavailable.contains(file) { await load(file) }
+                                    }
                                     .onDisappear {
                                         if files.count > 20, file != current { previews[file] = nil }
                                     }
                             }
                         }
                     }.scrollIndicators(.hidden).frame(height:52)
+                    .onChange(of:files) { _, items in
+                        let visible = Set(items)
+                        previews = previews.filter { visible.contains($0.key) }
+                        unavailable.formIntersection(visible)
+                        failed.formIntersection(visible)
+                        if let selected, !visible.contains(selected) {
+                            self.selected = nil
+                            proxy.scrollTo(0,anchor:.leading)
+                        }
+                    }
                 }
             }
         }
@@ -78,6 +101,11 @@ struct ChatImageGallery: View {
     @ViewBuilder private func thumbnail(_ file: BrowserFile, fill: Bool = false) -> some View {
         if let image = previews[file] {
             image.resizable().aspectRatio(contentMode:fill ? .fill : .fit)
+        } else if unavailable.contains(file) {
+            VStack {
+                Image(systemName:"lock").foregroundStyle(Color.muted)
+                if !fill { Text("图片不可用，点按重新查看").font(.meta) }
+            }
         } else if failed.contains(file) {
             VStack {
                 Image(systemName:"photo").foregroundStyle(Color.muted)
@@ -89,25 +117,30 @@ struct ChatImageGallery: View {
     }
 
     // The visible thumbnail and the large view use the same decoded image.
-    private func load(_ file: BrowserFile) async {
+    private func load(_ file: BrowserFile, original: FileDownload? = nil) async {
         guard previews[file] == nil, let session = store.session else { return }
         do {
             let data: Data
-            switch file {
-            case .team(let entry):
-                guard session.dashboardID != nil,
-                      store.teams.contains(where:{ $0.name == entry.team && entry.root == "teams/\($0.title)/shared/" })
-                else { throw APIError.invalidAddress }
-                let download = try await store.api.localFile(session,file:entry)
-                guard !PreviewLimit.exceeded("image",size:download.size) else { throw APIError.invalidResponse }
-                data = try await Self.read(download)
-            case .workspace(let entry):
-                guard case .matrix(let uri) = entry.source else { throw APIError.invalidAddress }
-                data = try await ImageThumbnail.matrixData(store,uri:uri)
+            if let original {
+                data = try await Self.read(original)
+            } else {
+                switch file {
+                case .team(let entry):
+                    guard session.dashboardID != nil, entry.isVisible(in:store.teams) else { throw APIError.invalidAddress }
+                    let download = try await store.api.localFile(session,file:entry)
+                    data = try await Self.read(download)
+                case .workspace(let entry):
+                    guard case .matrix(let uri) = entry.source else { throw APIError.invalidAddress }
+                    data = try await ImageThumbnail.matrixData(store,uri:uri)
+                }
             }
             guard let preview = await ImageThumbnail.decode(data,maxPixels:900) else { throw APIError.invalidResponse }
-            guard !Task.isCancelled, session.id == store.session?.id,
-                  session.dashboardID == store.session?.dashboardID else { return }
+            guard !Task.isCancelled, original != nil || !unavailable.contains(file), session.id == store.session?.id else { return }
+            if case .team(let entry) = file {
+                guard session.dashboardID == store.session?.dashboardID, entry.isVisible(in:store.teams) else { return }
+            }
+            unavailable.remove(file)
+            failed.remove(file)
             previews[file] = Image(decorative:preview,scale:1)
         } catch {
             if !Task.isCancelled { failed.insert(file) }
@@ -115,6 +148,7 @@ struct ChatImageGallery: View {
     }
 
     nonisolated private static func read(_ file: FileDownload) async throws -> Data {
-        try Data(contentsOf:file.url)
+        guard !PreviewLimit.exceeded("image",size:file.size) else { throw APIError.invalidResponse }
+        return try Data(contentsOf:file.url)
     }
 }

@@ -164,13 +164,58 @@ struct DraftPreview: View {
 }
 #endif
 
-struct FilePreview: View {
-    @Environment(\.dynamicTypeSize) private var size
+extension TeamFile {
+    func isVisible(in teams: [Team]) -> Bool {
+        teams.contains { $0.name == team && root == "teams/\($0.title)/shared/" }
+    }
+}
+
+extension Team {
+    func writeTarget(in teams: [Team], human: String) -> Team? {
+        teams.first { $0.name == name && $0.title == title && $0.includes(human:human) }
+    }
+}
+
+private struct DeniedPreview: View {
     @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        VStack(alignment:.leading,spacing:6) {
+            ErrorBanner(text:"当前账号无权查看此文件。")
+            Button("返回上一页") { dismiss() }.buttonStyle(ActionStyle(primary:false))
+        }
+    }
+}
+
+struct FilePreview: View {
     let store: AppStore
     let file: BrowserFile
     var origin: String?
     var target: ArtifactTarget?
+    var onGalleryDownload: ((BrowserFile,FileDownload?) async -> Void)?
+
+    var body: some View {
+        // Removing the page also releases its temporary download and cancels any pending request.
+        if case .team(let entry) = file, !entry.isVisible(in:store.teams) {
+            DeniedPreview().padding(.horizontal,14).detailBar("文件预览")
+        } else {
+            FilePreviewPage(store:store,file:file,origin:origin,target:target,onGalleryDownload:onGalleryDownload)
+                .id(file).id(accessID)
+        }
+    }
+
+    private var accessID: UUID? {
+        if case .team = file { return store.session?.dashboardID }
+        return store.session?.id
+    }
+}
+
+private struct FilePreviewPage: View {
+    @Environment(\.dynamicTypeSize) private var size
+    let store: AppStore
+    let file: BrowserFile
+    let origin: String?
+    let target: ArtifactTarget?
+    let onGalleryDownload: ((BrowserFile,FileDownload?) async -> Void)?
     @State private var download: FileDownload?
     @State private var requestedOriginal = false
     @State private var source: String?
@@ -219,8 +264,7 @@ struct FilePreview: View {
                 if let failure {
                     switch failure {
                     case .denied:
-                        ErrorBanner(text:"当前账号无权查看此文件。")
-                        Button("返回上一页") { dismiss() }.buttonStyle(ActionStyle(primary:false))
+                        DeniedPreview()
                     case .dashboard:
                         DashboardConnection(store:store,expired:true)
                     case .retry(let message):
@@ -284,7 +328,6 @@ struct FilePreview: View {
                 linkDashboard = false
                 state = "已重新验证，请再次选择要保存的团队。"
             }
-            if failure == .dashboard { retry += 1 }
         }
     }
 
@@ -297,11 +340,9 @@ struct FilePreview: View {
             switch file {
             case let .workspace(entry): result = try await store.api.localFile(s,file:entry)
             case let .team(entry):
-                guard store.teams.contains(where:{ $0.name == entry.team && entry.root == "teams/\($0.title)/shared/" }) else {
-                    failure = .denied
-                    return
-                }
+                guard entry.isVisible(in:store.teams) else { return }
                 result = try await store.api.localFile(s,file:entry)
+                guard entry.isVisible(in:store.teams), store.session?.dashboardID == s.dashboardID else { return }
             }
             guard !Task.isCancelled, store.session?.id == s.id else { return }
             if !PreviewLimit.exceeded(ext,size:result.size),
@@ -311,8 +352,12 @@ struct FilePreview: View {
                 } else { state = "文件较大，已关闭源码模式。" }
             }
             download = result
+            await onGalleryDownload?(file,result)
         } catch {
             guard !Task.isCancelled, store.session?.id == s.id else { return }
+            if case APIError.http(let status,_) = error, [401,403,404].contains(status) {
+                await onGalleryDownload?(file,nil)
+            }
             if case .team = file { failure = FilePreviewIssue(error,team:true) }
             else { failure = FilePreviewIssue(error,team:false) }
         }
@@ -328,7 +373,16 @@ struct FilePreview: View {
             let data = try Data(contentsOf:url,options:.mappedIfSafe)
             let mime = UTType(filenameExtension:ext)?.preferredMIMEType ?? "application/octet-stream"
             if let team {
-                saved = .team(try await store.api.saveToTeam(s,team:team,human:owner,directory:directory,name:url.lastPathComponent,data:data,mime:mime))
+                guard let current = team.writeTarget(in:store.teams,human:owner) else {
+                    state = "团队目录或写入权限已变化，未保存。"
+                    return
+                }
+                let entry = try await store.api.saveToTeam(s,team:current,human:owner,directory:directory,name:url.lastPathComponent,data:data,mime:mime)
+                guard store.session?.id == s.id, entry.isVisible(in:store.teams) else {
+                    state = "已保存，但当前无法访问该团队目录。"
+                    return
+                }
+                saved = .team(entry)
             } else {
                 saved = .workspace(try await store.api.saveToPersonal(s,human:owner,directory:directory,name:url.lastPathComponent,data:data,mime:mime))
             }

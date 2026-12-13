@@ -20,6 +20,24 @@ struct PreviewTests {
         #expect(chatGalleryImages(TeamFile.references(payload,teams:[]),photo:photo).isEmpty)
     }
 
+    @Test func previewAndConfirmedSaveUseCurrentTeamAndExactRoot() throws {
+        let team = try JSONDecoder().decode(Team.self,from:Data(#"{"name":"t","teamName":"blue","humanMembers":["alice"]}"#.utf8))
+        let renamed = try JSONDecoder().decode(Team.self,from:Data(#"{"name":"t","teamName":"green","humanMembers":["alice"]}"#.utf8))
+        let other = try JSONDecoder().decode(Team.self,from:Data(#"{"name":"u","teamName":"blue","humanMembers":["alice"]}"#.utf8))
+        let readOnly = try JSONDecoder().decode(Team.self,from:Data(#"{"name":"t","teamName":"blue"}"#.utf8))
+        let payload: JSONValue = .array([.object(["key":.string("teams/blue/shared/photo.png"),
+            "workspace":.object(["kind":.string("team"),"ownerName":.string("t")])])])
+        let file = try #require(TeamFile.references(payload,teams:[team]).first)
+        #expect(file.isVisible(in:[team]))
+        #expect(file.isVisible(in:[readOnly]))
+        #expect(!file.isVisible(in:[other,renamed]))
+        #expect(!file.isVisible(in:[]))
+        #expect(team.writeTarget(in:[other,team],human:"alice")?.name == team.name)
+        #expect(team.writeTarget(in:[renamed,other],human:"alice") == nil)
+        #expect(team.writeTarget(in:[readOnly],human:"alice") == nil)
+        #expect(team.writeTarget(in:[team],human:"bob") == nil)
+    }
+
     @Test func fileFailuresPreservePrivacyAndChooseRecoveryBySource() {
         #expect(FilePreviewIssue(APIError.http(403,"private"),team:false) == .denied)
         #expect(FilePreviewIssue(APIError.http(403,"private"),team:true) == .denied)

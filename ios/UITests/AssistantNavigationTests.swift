@@ -1729,10 +1729,11 @@ final class AssistantNavigationTests: XCTestCase {
     @MainActor
     func testWorkspaceImageEdgeBack() throws {
         let env = ProcessInfo.processInfo.environment
-        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_PERSONAL_IMAGE"] != nil,
-                          "Requires a previously saved image in personal files.")
+        let team = env["AT_IOS_TEAM_IMAGE"] == nil ? nil : env["AT_IOS_TEAM"]
+        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && (team != nil || env["AT_IOS_PERSONAL_IMAGE"] != nil),
+                          "Requires a previously saved personal or team image.")
         continueAfterFailure = false
-        let file = try XCTUnwrap(env["AT_IOS_PERSONAL_IMAGE"])
+        let file = try XCTUnwrap(env[team == nil ? "AT_IOS_PERSONAL_IMAGE" : "AT_IOS_TEAM_IMAGE"])
         XCTAssertFalse(file.isEmpty)
         let app = XCUIApplication()
         if let size = env["AT_IOS_AX_SIZE"] {
@@ -1742,6 +1743,11 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(app.buttons["工作台"].waitForExistence(timeout:10))
         app.buttons["工作台"].tap()
         app.buttons["我的文件"].tap()
+        if let team {
+            XCTAssertTrue(app.buttons["个人文件"].waitForExistence(timeout:5))
+            app.buttons["个人文件"].tap()
+            app.buttons[team].tap()
+        }
         let search = app.textFields["搜索文件名或路径"]
         XCTAssertTrue(search.waitForExistence(timeout:5))
         search.tap()
@@ -1754,6 +1760,10 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(share.wait(for:\.isHittable,toEqual:true,timeout:10))
         XCTAssertGreaterThanOrEqual(share.frame.height,44)
         XCTAssertFalse(app.buttons["重试"].exists)
+        if let team {
+            XCTAssertTrue(app.staticTexts[team + " / 聊天附件"].exists)
+            XCTAssertFalse(app.buttons["保存到文件区"].exists)
+        }
         capture("workImage")
         edgeBack(app)
         XCTAssertTrue(result.waitForExistence(timeout:5))
