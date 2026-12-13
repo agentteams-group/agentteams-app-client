@@ -189,6 +189,17 @@ struct TaskDetailView: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(14)
             }.id(tab).refreshable { refresh += 1 }
         }.background(Color.surface).detailBar("任务详情")
+        .toolbar {
+            if let id = task.roomID, !store.readOnly.contains(id) {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { store.openRoom(id, name: task.title) } label: {
+                        if size.isAccessibilitySize { Image(systemName: "bubble.left.and.bubble.right") }
+                        else { Text("协作房间") }
+                    }.buttonStyle(ActionStyle())
+                        .accessibilityLabel("进入协作房间")
+                }
+            }
+        }
         .task(id:revision) { await load() }
         .task(id:trace.request) { if let request = trace.request { await loadTrace(request) } }
         .onChange(of:store.session?.id) { trace = TaskTraceLoad() }
@@ -239,7 +250,6 @@ struct TaskDetailView: View {
             if !nodes.isEmpty { nodeList }
             if !files.isEmpty { Text("交付文件").font(.bar); fileRows(files) }
             TaskActions(store: store, task: task, main: record?.task_kind == "main")
-            if let id = task.roomID, !store.readOnly.contains(id) { Button("进入协作房间") { store.openRoom(id, name: task.title) }.buttonStyle(ActionStyle()) }
             if task.roomID == nil { Text("此任务尚未关联协作房间。").font(.meta).foregroundStyle(Color.muted) }
             if let source = record?.source_room_id ?? meta["source_room_id"]?.string, !source.isEmpty {
                 let id = source.hasPrefix("room:") ? String(source.dropFirst(5)) : source

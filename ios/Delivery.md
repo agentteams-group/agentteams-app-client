@@ -784,3 +784,8 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - 仅在 ATUI 判断是否显示引用卡。Agent 的普通轮次关联没有显式引用正文时隐藏，仍保留底层 replyID。手动回复、带引用正文的回复仍可点回原文，话题回退不显示。未更改 ATCore、发送载荷、审批或回执。
 - Xcode 27.2，SwiftPM 272 项通过、21 项跳过。iPhone 17 Pro 模拟器的 TeamQuote27a 通过。真实群聊 8.922 秒，平台助手 15.813 秒。见 build/current/TeamQuote27a-turnTeam.png、TeamQuote27a-turnFolded.png、TeamQuote27a-turnOpen.png、TeamQuote27a-turnDetail.png。后一条真实执行有 2 步、1 次工具调用，分别点击说明及命令可展开和收起参数与结果。
 - iPhone 17 真机已签名覆盖安装并由 devicectl 确认启动成功，未读取手机屏幕。截图来自模拟器。按用户要求临时开放 Mac 当前 Wi-Fi 网段至本地服务，同一地址验证 Matrix 登录、Controller 账号、房间同步和退出成功，未修改路由器和原服务配置。
+
+### F35 任务详情顶部进入协作房间
+
+- 入口从概要底部移至导航栏右侧，有关联房间且非只读时显示。辅助字号使用对话图标，VoiceOver 读作「进入协作房间」。来源消息定位仍在概要内。
+- 本机 #1854 长结果，原版顶部按钮断言失败。Xcode 27.2 在 iPhone 17 Pro 模拟器验证概要滚动、拓扑和事件切换、点击进房和侧滑返回事件页。默认字号及最大辅助字号走查通过，复查默认字号调整为深字黄绿底。见 build/current/TaskRoom27b-turnTaskTop.png、TaskRoom27b-turnRoom.png、TaskRoom27b-turnTaskReturn.png。

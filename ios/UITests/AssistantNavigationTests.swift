@@ -1391,6 +1391,44 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testTaskRoomAtTop() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_TASK_ROOM"] != nil,
+                          "Requires a long task with a joined collaboration room.")
+        continueAfterFailure = false
+        let title = try XCTUnwrap(env["AT_IOS_TASK_ROOM"])
+        let app = XCUIApplication()
+        if let size = env["AT_IOS_AX_SIZE"] {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName",size]
+        }
+        app.launch()
+        XCTAssertTrue(app.buttons["工作台"].waitForExistence(timeout:12))
+        app.buttons["工作台"].tap()
+        let task = app.buttons.matching(NSPredicate(format:"label CONTAINS %@",title)).firstMatch
+        XCTAssertTrue(task.waitForExistence(timeout:10))
+        task.tap()
+        XCTAssertTrue(app.staticTexts["任务结果"].waitForExistence(timeout:12))
+        let room = app.navigationBars.buttons["进入协作房间"]
+        XCTAssertTrue(room.wait(for:\.isHittable,toEqual:true,timeout:5))
+        capture("turnTaskTop")
+        let top = room.frame.midY
+        app.swipeUp()
+        for tab in ["概要","拓扑","事件"] {
+            if tab != "概要" { app.buttons[tab].tap() }
+            XCTAssertTrue(app.buttons[tab].isSelected)
+            XCTAssertTrue(room.isHittable)
+            XCTAssertEqual(room.frame.midY,top,accuracy:2)
+        }
+        room.tap()
+        XCTAssertTrue(app.buttons["会话上下文"].waitForExistence(timeout:10))
+        capture("turnRoom")
+        edgeBack(app)
+        XCTAssertTrue(room.wait(for:\.isHittable,toEqual:true,timeout:6))
+        XCTAssertTrue(app.buttons["事件"].isSelected)
+        capture("turnTaskReturn")
+    }
+
+    @MainActor
     func testTaskEventsWithUnavailableTrace() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_EVENT_COUNT"] != nil,
