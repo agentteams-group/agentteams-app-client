@@ -635,14 +635,15 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                 if (!ready && roomError == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                 val (today, zone) = rememberChatDay()
                 LazyColumn(Modifier.fillMaxSize().historyAnchor(list, follow), state = list, reverseLayout = true, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                    itemsIndexed(messages.asReversed(), key = { _, message -> message.id }) { index, message ->
+                    itemsIndexed(messages.asReversed(), key = { _, message -> message.previewId ?: message.id }) { index, message ->
                         val hit = highlight?.takeIf(message::containsEvent)
                         val focusedCall = hit?.let { id -> timeline.firstOrNull { it.containsEvent(id) } }
                             ?.blocks?.firstOrNull { it.text("type") == "tool_call" }
                             ?.let { (it.obj("payload") ?: it).text("tool_call_id") }
                         val bg = if (hit != null && focusedCall == null) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent
-                        val previous = messages.getOrNull(messages.lastIndex - index - 1)?.timestamp
-                        TimelineEntry(message.timestamp, previous, today, zone, Modifier.background(bg).semantics { isTraversalGroup = true }) { time ->
+                        fun ChatMessage.displayTime() = previewId?.let { room?.events?.get(it)?.origin_server_ts } ?: timestamp
+                        val previous = messages.getOrNull(messages.lastIndex - index - 1)?.displayTime()
+                        TimelineEntry(message.displayTime(), previous, today, zone, Modifier.background(bg).semantics { isTraversalGroup = true }) { time ->
                             val waitingForDecision = waiting != null && execution?.appliesTo(message) == true
                             MessageBubble(message, time, state, model, waitingForDecision, runLabel.takeIf { message.id == summaryId }, focusedCall, ::locate, preview = { referencePreview = it }, review = { text ->
                                 if (!canReplaceDraft()) {

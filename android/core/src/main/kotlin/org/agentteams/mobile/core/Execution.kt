@@ -172,11 +172,42 @@ private val ChatMessage.isAnswerText: Boolean
             blocks.none { it.text("type") != "text" }
     }
 
+private fun List<ChatMessage>.liveAnswer(): ChatMessage {
+    val latest = last()
+    fun ChatMessage.segment() = content["org.agentteams.answer_segment"] == JsonPrimitive(true)
+    val segments = filter { it.segment() }
+    if (segments.size == 1) return latest
+    val text = segments.joinToString("\n") { it.body }.trim()
+    val run = latest.content.obj("org.agentteams.run") ?: return latest
+    val blocks = buildJsonArray { addJsonObject { put("type", "text"); put("text", text) } }
+    return latest.copy(body = text, content = JsonObject(latest.content +
+        ("org.agentteams.run" to JsonObject(run + ("blocks" to blocks)))))
+}
+
 fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet()): List<ChatMessage> {
     data class AnswerKey(val sender: String, val run: String?, val thread: String?, val supplement: String?)
     fun ChatMessage.answerKey() = AnswerKey(sender, runId, threadId, content.obj("org.agentteams.run")?.text("supplement_event_id"))
     val flag = JsonPrimitive(true)
-    val finals = messages.filter { !it.runId.isNullOrBlank() && it.isAnswerText }.associateBy { it.answerKey() }
+    val finals = messages.filter { !it.runId.isNullOrBlank() && it.isAnswerText && !it.streaming }.associateBy { it.answerKey() }
+    // A queued message can arrive between completion and the durable reply. Keep the first
+    // preview's position and Compose key, but use the real reply event for all actions.
+    val previews = messages.filter {
+        it.sender in agents && !it.runId.isNullOrBlank() && it.content["org.agentteams.answer_preview"] == flag &&
+            it.streaming && !it.hasFile && it.blocks.all { block -> block.text("type") == "text" }
+    }.groupBy { it.answerKey() }
+    val answers = mutableMapOf<String, ChatMessage>()
+    val hidden = mutableSetOf<String>()
+    for ((key, parts) in previews) {
+        val final = finals[key]?.takeIf { it.timestamp >= parts.last().timestamp }
+        // Without a durable answer or an explicit segment these can be separate outputs.
+        if (final == null && parts.last().content["org.agentteams.answer_segment"] != flag) continue
+        val answer = final ?: parts.liveAnswer()
+        val first = parts.first().id
+        val sources = parts.flatMap { it.sourceIds + it.id + it.revisionId }
+        answers[first] = answer.copy(previewId = first, sourceIds = answer.sourceIds + sources)
+        parts.drop(1).forEach { hidden += it.id }
+        if (final != null) hidden += final.id
+    }
     val folded = mutableMapOf<String, MutableSet<String>>()
     val display = mutableListOf<ChatMessage>()
     val steps = mutableListOf<ChatMessage>()
@@ -193,7 +224,9 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
     val stops = mutableMapOf<Pair<String, String>, ChatMessage>()
     val ended = mutableSetOf<Pair<String, String>>()
     val terminalMessages = mutableMapOf<String, MutableSet<String>>()
-    for (message in messages) {
+    for (event in messages) {
+        if (event.id in hidden) continue
+        val message = answers[event.id] ?: event
         val execution = message.executionNotice
         val preview = message.content["org.agentteams.answer_preview"] == flag
         val ending = message.blocks.singleOrNull()?.takeIf { it.text("type") == "error" }?.let { (it.obj("payload") ?: it).text("kind") }
@@ -216,7 +249,7 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
             continue
         }
         if (ending == "quiet") continue
-        if (preview || ending == "cancelled") {
+        if ((preview && message.previewId == null) || ending == "cancelled") {
             val final = finals[message.answerKey()]
             if (final != null) {
                 // Queued replies and search hits may point to a preview or one of its edits.

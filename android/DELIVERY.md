@@ -53,7 +53,7 @@
 | F47 | 永久删除 | 缺永久删除 | 已验收 · 运行中禁删，确认列出关联记录，核对删除回执。最新一轮 3 条记录的 meta 和 files 全部 404，原 21 条任务状态、团队、房间不变 |
 | F48 | 连接恢复与失败 | 有前台同步，需补重连和会话隔离 | 已验收 · 断网保留原内容与草稿，补齐 52 次编辑，普通消息和队列重试只发一次。Matrix 401 重登恢复原任务。Dashboard 401 在文件页和账号页分别实测重连，保持 Matrix 登录 |
 | F49 | 系统交互与无障碍 | 需重做主题及无障碍适配 | 已验收 · 320dp、1.3 倍字、深色、关闭动画、输入法、返回、键盘和焦点恢复通过。TalkBack 普通话实听助手列表、未读、选中状态、工作台与任务详情，系统无障碍焦点和滚动到达节点产物。 |
-| F50 | 跨端走查 | 待真实账号跨端联调 | 待验证 · main-dev 双角色和 #1853 已对照。第 6 组同一任务三端回看，iOS 恢复、Mac 再归档、Android 取消及删除。尚缺第 2、3 组完整对照、第 5 组 Apple 系统导出及历史附件保存、Apple 各自取消和删除。Mac 部分操作通过状态切换 |
+| F50 | 跨端走查 | 待真实账号跨端联调 | 待验证 · main-dev 双角色、三端助手补充和排队、#1853 已对照。三端回看同一取消任务，iOS 恢复、Mac 再归档、Android 删除。尚缺第 3 组完整对照、第 5 组 Apple 系统导出及历史附件保存、Apple 各自取消和删除。Mac 部分操作通过状态切换 |
 
 ## 阶段 1
 
@@ -594,3 +594,10 @@
 - 再归档后 iOS 90bc9d6 在专用模拟器通过 XCUITest 回看历史、任务与拓扑，确认恢复。macOS 5fa75dc 用 Workspace 读取同一任务并再次归档，SwiftUI 离屏渲染，未手动点击。Android 会话自动先恢复输入，再切回只读。iOS 文件走查首次点击节点行中部未进入，重试点击文字后成功并退出登录，专用模拟器已移除。Android 通过系统保存面板导出 life.md，和 iOS 预览文件、Mac 下载内容同为 8 字节，SHA-256 均为 af8992ddd9b4a4686df0e061befb156c72e99716f1e3fdcd82a81e00b21edfb3。
 - Android 永久删除前复核该独立房间仅含上述 3 条。删除后归档列表为空，六次查询 meta、files 均返回 404。原有 21 条记录的 ID、状态、团队、房间一致。已清理本轮导出副本。未清除来源私聊的历史消息。Apple 两端未分别发起取消和删除操作。
 - captures/20261213/lifecycle.html 汇总三端对照，tests/task-lifecycle 保留接口、摘要、设备权限和测试结果。lifeFinal 用于取消和跨端切换，lifeActions 增加归档任务标题和产物入口，复测预览、导出、永久删除与刷新。构建通过，核心 155 项与设备 53 项通过，lint 0 错误、9 警告。两台 API 35 模拟器安装包摘要前缀 f676ec704422。
+
+## F15、F23、F24、F50 助手补充与排队之间的流式正文
+
+- 12 月 13 日 09:21–09:29，main-dev，dev-team 助手，仅管理员和 Leader。Android 15 API 35、iOS fd4ad24 专用模拟器、macOS 5fa75dc 各发起独立的对话任务，运行时补充结尾标记并单独排队下一条消息。Android 实操，iOS XCUITest，Mac 显式指定 Leader，驱动实际 Workspace.send 和 enqueue，SwiftUI 离屏渲染，未按实体键盘。三轮前后任务数均为 21。
+- 每轮核对 com.agentteams.execution.message_run_id 对应原始请求、group_control 的目标及 run_id、group_control_ack 以 request_event_id 确认 accepted。Android、iOS、Mac 各自出队仅一次，分别比 completed 晚 14、50、18 ms。三份终稿分别再晚 463、870、426 ms，回复引用对应补充。各自最后可查的 m.replace 指向预览根，m.new_content 与终稿相同。下一轮独立回复精确为 NEXTAND19、NEXTIOS19、NEXTMAC19。三端再打开 Android 这一轮，iOS 的排队请求仍在终稿上方。iOS 观察时一次登录 429，等待重试后通过，未重发请求。专用模拟器已删除。
+- 修复前 Android 将终稿挪到先出队的消息下方，见 flow-before 和 flow-jump。对照本机 main-dev Dashboard src/lib/chat-ir/assemble.ts:697–717、838–840 及同目录 assemble.test.ts:66–135，Codex tool_progress.py:141–155、265–272。按已知 Agent、run、话题、supplement_event_id 合并流式纯文本，保留首个预览的列表位置和键。仅显式 answer_segment 按换行拼接，临时确认不拼入。保留真实终稿 ID、修订、定位与引用关系。未明确标记分段且无终稿的独立输出仍分别保留。
+- 两项 JVM 用例先失败。首次修复误合并无分段标志的两个停止片段，原回归捕获后收窄匹配，再补不同补充目标隔离测试。flowNative 构建通过，158 项核心、53 项设备测试通过，lint 0 错误、9 个警告。两台模拟器安装包 SHA-256 前缀 195e8165b68e。flow-first 至 flow-durable 覆盖接收正文、排队释放与终稿位置，flow-again 和 flow-dev 分别为退回重开及另一台设备冷启动。见 captures/20261213/assistant-flow.html 及 tests/assistant-flow。此次真实补充为文本，F23 图片回执、F31 审查报告仍需真实服务复测。

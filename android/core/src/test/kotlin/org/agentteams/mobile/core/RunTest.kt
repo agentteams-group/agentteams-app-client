@@ -270,6 +270,65 @@ class RunTest {
         assertEquals(final, visibleTimeline(listOf(final, thought, tool), agents).first())
     }
 
+    private fun preview(id: String, text: String, segment: Boolean = true) = message(id) {
+        put("org.agentteams.answer_preview", true)
+        put("org.agentteams.answer_segment", segment)
+        put("org.agentteams.streaming", true)
+        putJsonObject("org.agentteams.run") {
+            put("run_id", "codex:message:1")
+            putJsonArray("blocks") { addJsonObject { put("type", "text"); put("text", text) } }
+        }
+    }.copy(body = text)
+
+    @Test fun durableAnswerKeepsPreviewPositionWhenQueueDrainsBeforeReply() {
+        val live = preview("first", "首段").copy(revisionId = "edit")
+        val queued = message("queued", "@me:s") {}.copy(timestamp = 2)
+        val final = message("result") {
+            put("org.agentteams.run_id", live.runId)
+            putJsonObject("m.relates_to") { putJsonObject("m.in_reply_to") { put("event_id", "request") } }
+        }.copy(timestamp = 3)
+        val rows = visibleTimeline(listOf(live, queued, final), setOf(live.sender))
+        assertEquals(listOf("result", "queued"), rows.map { it.id })
+        assertEquals("first", rows.first().previewId)
+        assertEquals("request", rows.first().replyId)
+        assertEquals("result", rows.first().revisionId)
+        assertTrue(rows.first().containsEvent("edit"))
+        assertTrue(rows.first().containsEvent("first"))
+        assertFalse(rows.first().streaming)
+    }
+
+    @Test fun lateReplyDoesNotTakeThePositionOfAnotherSupplement() {
+        val live = preview("live", "正在输出")
+        val queued = message("queued", "@me:s") {}
+        val other = message("reply") {
+            putJsonObject("org.agentteams.run") {
+                put("run_id", live.runId)
+                put("supplement_event_id", "another")
+            }
+        }
+        val final = message("final") { put("org.agentteams.run_id", live.runId) }
+        val rows = visibleTimeline(listOf(live, queued, other, final), setOf(live.sender))
+        assertEquals(listOf("final", "queued", "reply"), rows.map { it.id })
+        assertNull(rows.last().previewId)
+    }
+
+    @Test fun nativeSegmentsJoinInPlaceWithoutTemporaryTextOrDuplicateEdits() {
+        val ack = preview("ack", "稍等", segment = false)
+        val a = preview("a", "第一段\n").copy(revisionId = "a-edit")
+        val b = preview("b", "第二段")
+        val peer = preview("peer", "另一位").copy(sender = "@peer:s")
+        val topic = preview("topic", "另一话题").copy(relation = buildJsonObject {
+            put("rel_type", "m.thread"); put("event_id", "other")
+        })
+        val rows = visibleTimeline(listOf(ack, peer, a, topic, b), setOf(a.sender, peer.sender))
+        assertEquals(listOf("第一段\n\n第二段", "另一位", "另一话题"), rows.map { it.body })
+        val joined = rows.first()
+        assertEquals("ack", joined.previewId)
+        assertEquals(joined.body, joined.blocks.single().text("text"))
+        assertTrue(joined.streaming)
+        assertTrue(listOf("ack", "a", "a-edit", "b").all(joined::containsEvent))
+    }
+
     @Test fun finalReplacesOnlyItsOwnPreview() {
         val preview = message("a") {
             putJsonObject("org.agentteams.run") { put("run_id", "r") }
