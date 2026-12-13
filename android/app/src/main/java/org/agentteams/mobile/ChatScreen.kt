@@ -660,17 +660,25 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                             }
                         }) { index, message ->
                         val hit = highlight?.takeIf(message::containsEvent)
+                        val focusedActivity = hit?.takeIf { id -> message.approvalActivity.any { it.containsEvent(id) } }
                         val focusedCall = hit?.let { id -> timeline.firstOrNull { it.containsEvent(id) } }
                             ?.blocks?.firstOrNull { it.text("type") == "tool_call" }
                             ?.let { (it.obj("payload") ?: it).text("tool_call_id") }
                         val bg = if (hit != null && focusedCall == null) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent
                         fun ChatMessage.displayTime() = previewId?.let { room?.events?.get(it)?.origin_server_ts } ?: timestamp
-                        val previous = messages.getOrNull(messages.lastIndex - index - 1)
+                        val position = messages.lastIndex - index
+                        val previous = messages.getOrNull(position - 1)
+                        val inlineReply = messages.inlineReplyAt(position, agents)
+                        val compactApproval = inlineReply != null && previous?.sender == message.sender &&
+                            message.approvalActivity.any { "org.agentteams.approval" in it.content } &&
+                            messages.getOrNull(position + 1)?.let {
+                                it.sender == message.sender && it.threadId == message.threadId && it.replyId == inlineReply
+                            } == true
                         val process = message.processOnly(agents)
                         val gap = if (process || previous?.processOnly(agents) == true) 0.dp else 9.dp
                         TimelineEntry(message.displayTime(), previous?.displayTime(), today, zone, Modifier.padding(top = gap).background(bg).semantics { isTraversalGroup = true }) { time ->
                             val waitingForDecision = waiting != null && execution?.appliesTo(message) == true
-                            MessageBubble(message, time, state, model, thumbnails, previous, waitingForDecision, runLabel.takeIf { message.id == summaryId }, focusedCall, ::locate, preview = { referencePreview = it }, review = { text ->
+                            MessageBubble(message, time, state, model, thumbnails, previous, inlineReply, compactApproval, waitingForDecision, runLabel.takeIf { message.id == summaryId }, focusedCall, focusedActivity, ::locate, preview = { referencePreview = it }, review = { text ->
                                 if (!canReplaceDraft()) {
                                     inputError = "请先处理当前草稿或引用，再选择审查问题"
                                 } else {
@@ -891,7 +899,20 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
 private fun ChatMessage.processOnly(agents: Set<String>) = sender in agents && !stopped && replyId == null &&
     blocks.isNotEmpty() && blocks.all { it.text("type") == "thinking" || it.text("type") == "tool_call" }
 
-@Composable private fun MessageBubble(message: ChatMessage, time: String, state: AppState, model: AppViewModel, thumbnails: ChatThumbnails, previous: ChatMessage?, waitingForDecision: Boolean, runLabel: String?, focusedCall: String?, locate: (String) -> Unit, preview: (FileReference) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
+internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): String? {
+    val message = this[index]
+    val target = message.replyId ?: return null
+    for (i in index - 1 downTo 0) {
+        val prior = this[i]
+        if (prior.containsEvent(target)) return target
+        if (message.sender !in agents || prior.sender != message.sender || prior.threadId != message.threadId) break
+        if (prior.replyId == target) return target
+        if (!prior.processOnly(agents)) break
+    }
+    return null
+}
+
+@Composable private fun MessageBubble(message: ChatMessage, time: String, state: AppState, model: AppViewModel, thumbnails: ChatThumbnails, previous: ChatMessage?, inlineReply: String?, compactApproval: Boolean, waitingForDecision: Boolean, runLabel: String?, focusedCall: String?, focusedActivity: String?, locate: (String) -> Unit, preview: (FileReference) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
     val mine = message.sender == state.session?.userId
     val room = state.matrix.rooms[state.selectedRoom?.id]
     val name = if (mine) "你" else room?.members?.get(message.sender)?.removePrefix("@")?.substringBefore(':') ?: message.sender
@@ -919,8 +940,8 @@ private fun ChatMessage.processOnly(agents: Set<String>) = sender in agents && !
             room.rejectedSupplement(message.id, message.sender, state.agentIds)
         else null
     }
-    val process = message.processOnly(state.agentIds)
-    val directReply = message.replyId?.takeIf { !mine && previous?.containsEvent(it) == true }
+    val process = compactApproval || message.processOnly(state.agentIds)
+    val directReply = inlineReply.takeUnless { mine }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (process && previous?.sender == message.sender) Spacer(Modifier.width(28.dp))
         else if (!mine) Box(if (process) Modifier.padding(top = 10.dp).semantics { contentDescription = "$name · $time" } else Modifier) {
@@ -1012,7 +1033,7 @@ private fun ChatMessage.processOnly(agents: Set<String>) = sender in agents && !
                 val status = requestStatus(request.receipt(room.messages), request.expiresAt,
                     request.id in state.submitted || request.sentBy(state.session?.userId.orEmpty(), room.messages),
                     state.writable(room.id))
-                ApprovalCard(request, state.sending, status) { approve, txn -> model.answer(request, approve, txn) }
+                ApprovalCard(request, state.sending, status, message.approvalActivity, focusedActivity) { approve, txn -> model.answer(request, approve, txn) }
             }
         }
         if (mine) Avatar("我", true, state.avatarKey(message.sender))
@@ -1221,8 +1242,9 @@ internal class ChatThumbnails {
     }
 }
 
-@Composable private fun DecisionHistory(summary: String, status: String, title: String = summary, content: @Composable () -> Unit) {
+@Composable private fun DecisionHistory(summary: String, status: String, title: String = summary, focus: String? = null, content: @Composable () -> Unit) {
     var expanded by rememberSaveable(status) { mutableStateOf(false) }
+    if (focus != null) LaunchedEffect(focus) { expanded = true }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Column {
         Row(Modifier.fillMaxWidth().semantics { stateDescription = if (expanded) "已展开" else "已收起" }
@@ -1337,7 +1359,9 @@ internal class ChatThumbnails {
 }
 
 @OptIn(ExperimentalLayoutApi::class)
-@Composable internal fun ApprovalCard(approval: Approval, sending: Boolean, status: String?, send: suspend (Boolean, String) -> Boolean) {
+@Composable internal fun ApprovalCard(approval: Approval, sending: Boolean, status: String?,
+                                     activity: List<ChatMessage> = emptyList(), focusedActivity: String? = null,
+                                     send: suspend (Boolean, String) -> Boolean) {
     var failed by rememberSaveable(approval.id) { mutableStateOf(false) }
     var submitting by remember(approval.id) { mutableStateOf(false) }
     var choice by remember(approval, status) { mutableStateOf<Boolean?>(null) }
@@ -1368,6 +1392,15 @@ internal class ChatThumbnails {
             remember(approval.parameters) { approval.scopeLabel }?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            if (activity.isNotEmpty()) SelectionContainer {
+                Column {
+                    activity.forEach { event ->
+                        val time = Instant.ofEpochMilli(event.timestamp).atZone(ZoneId.systemDefault()).format(messageClock)
+                        Text("$time · ${event.sender.substringBefore(':')}  ${event.body}", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
             if (failed && status == null) ErrorBanner("审批未送达，请重试")
             if (details) SelectionContainer {
                 Text(approval.parameters, Modifier.fillMaxWidth().heightIn(max = 180.dp)
@@ -1386,7 +1419,8 @@ internal class ChatThumbnails {
         }
     }
     if (settled && status != null) key(approval.id) {
-        DecisionHistory("工具审批 · ${approval.tool}", status) { Body() }
+        val scopeLabel = remember(approval.parameters) { approval.scopeLabel?.substringAfterLast(" · ") }
+        DecisionHistory("工具审批 · ${scopeLabel ?: approval.tool}", status, "工具审批 · ${approval.tool}", focusedActivity) { Body() }
     } else OutlinedCard(Modifier.fillMaxWidth()) { Body() }
     if (status == null) choice?.let { approve ->
         AlertDialog(onDismissRequest = { choice = null }, title = { Text(if (approve) "批准这次工具调用？" else "拒绝这次工具调用？") },

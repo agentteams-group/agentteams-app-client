@@ -779,6 +779,52 @@ class InteractionCardTest {
         compose.onNodeWithText("已取消").assertExists()
     }
 
+    @Test fun inlineReplySkipsOnlyTheSameAgentsProcessAndKeepsOtherQuotes() {
+        val user = ChatMessage("u", "@me:s", 1, "问题", buildJsonObject {})
+        val tool = ChatMessage("t", "@agent:s", 2, "", buildJsonObject {
+            putJsonObject("org.agentteams.run") {
+                putJsonArray("blocks") { addJsonObject { put("type", "tool_call") } }
+            }
+        })
+        val reply = ChatMessage("r", tool.sender, 3, "答复", buildJsonObject {
+            putJsonObject("m.relates_to") { putJsonObject("m.in_reply_to") { put("event_id", user.id) } }
+        })
+        val agents = setOf(tool.sender)
+        assertEquals("u", listOf(user, tool, reply).inlineReplyAt(2, agents))
+        assertEquals("u", listOf(user, reply, reply.copy(id = "next")).inlineReplyAt(2, agents))
+        assertNull(listOf(user, tool.copy(sender = "@other:s"), reply).inlineReplyAt(2, agents))
+        assertNull(listOf(user, tool.copy(stopped = true), reply).inlineReplyAt(2, agents))
+        assertNull(listOf(user, tool, reply).inlineReplyAt(2, emptySet()))
+        assertNull(listOf(reply).inlineReplyAt(0, agents))
+    }
+
+    @Test fun settledApprovalKeepsItsCommandsInsideTheExpandableRecord() {
+        val approval = Approval("room", "ask", "@bot:s", "codex", "0", "ctx", "mcp",
+            """{"serverName":"github"}""", null, true)
+        val events = listOf(
+            ChatMessage("answer", "@me:s", 1, "@bot 批准请求 0", approval.answerContent(true, "@me:s")),
+            ChatMessage("ack", "@bot:s", 2, "Codex approval 0: accept.", buildJsonObject {})
+        )
+        var focus by mutableStateOf<String?>(null)
+        compose.setContent {
+            AppTheme { ApprovalCard(approval, false, "已允许", events, focus) { _, _ -> error("already settled") } }
+        }
+        val answer = compose.onNodeWithText("@bot 批准请求 0", substring = true)
+        val ack = compose.onNodeWithText("Codex approval 0: accept.", substring = true)
+        answer.assertDoesNotExist()
+        ack.assertDoesNotExist()
+        compose.onNodeWithText("工具审批 · github").performClick()
+        answer.assertIsDisplayed()
+        ack.assertIsDisplayed()
+        compose.onNodeWithText("允许本次").assertDoesNotExist()
+        compose.onNodeWithText("已允许").performClick()
+        ack.assertDoesNotExist()
+        compose.runOnIdle { focus = "ack" }
+        ack.assertIsDisplayed()
+        compose.runOnIdle { focus = null }
+        ack.assertIsDisplayed()
+    }
+
     @Test fun approvedToolShowsPromptAndScopeWithoutReopeningTheDecision() {
         val request = Approval("room", "event", "@bot:s", "codex", "0", "context", "mcp",
             """{"serverName":"github"}""", 1, true, "Allow this tool?")

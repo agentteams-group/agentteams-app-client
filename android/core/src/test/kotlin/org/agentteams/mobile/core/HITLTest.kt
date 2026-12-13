@@ -6,6 +6,39 @@ import kotlin.test.*
 
 class HITLTest {
     private fun message(content: String, sender: String = "@worker:s") = ChatMessage("request", sender, System.currentTimeMillis(), "Human input", json.parseToJsonElement(content).jsonObject)
+    @Test fun onlyRelatedApprovalProtocolMessagesCollapseIntoTheLoadedCard() {
+        val request = message("""{"org.agentteams.approval":{"version":1,"runtime":"codex","request_id":"0",
+            "context_id":"turn","status":"pending","tool_name":"mcp","reply_format":"com.agentteams.answer"}}""")
+        val approval = Approval.parse(request, "room")!!
+        val actor = "@alice:s"
+        val data = approval.answerContent(true, actor)
+        val answer = ChatMessage("response", actor, 2, "@worker 批准请求 0", data)
+        val reference = ChatMessage(answer.id, actor, 2, answer.body, buildJsonObject {
+            put("com.agentteams.answer", data.getValue("com.agentteams.answer"))
+            putJsonObject("m.relates_to") { put("rel_type", "m.reference"); put("event_id", request.id) }
+        })
+        val receipt = message("""{"org.agentteams.approval":{"version":1,"runtime":"codex","request_id":"0",
+            "context_id":"turn","status":"approved"}}""").copy(id = "receipt", revisionId = "receipt", body = "Codex approval 0: accept.")
+        val agents = setOf(request.sender)
+        val other = ChatMessage("other", actor, 3, "另外有个问题", buildJsonObject {})
+        for (reply in listOf(answer, reference)) {
+            val original = listOf(request, reply, other, receipt)
+            val rows = visibleTimeline(original, agents)
+            assertEquals(listOf(request.id, other.id), rows.map { it.id })
+            assertTrue(rows.first().containsEvent(reply.id))
+            assertTrue(rows.first().containsEvent(receipt.id))
+            assertEquals(original, visibleTimeline(original, emptySet()))
+            assertEquals(original.drop(1), visibleTimeline(original.drop(1), agents))
+        }
+        val mismatches = listOf(answer.copy(sender = "@other:s"), answer.copy(body = "保留我的批注"),
+            answer.copy(relation = null), answer.copy(relation = buildJsonObject { put("rel_type", "m.reference"); put("event_id", "other") }),
+            answer.copy(content = JsonObject(data + ("org.agentteams.task_artifact" to buildJsonObject {}))),
+            answer.copy(content = JsonObject(data + ("url" to JsonPrimitive("mxc://s/image")))),
+            receipt.copy(sender = "@other:s"), receipt.copy(body = "已处理，并补充说明"),
+            receipt.copy(content = json.parseToJsonElement(receipt.content.toString().replace("turn", "other")).jsonObject))
+        for (item in mismatches) assertEquals(listOf(request, item), visibleTimeline(listOf(request, item), agents))
+    }
+
     @Test fun onlyExactStructuredCodexEnvelopeUsesCardInsteadOfFallbackCommands() {
         val request = message("""{"org.agentteams.approval":{"version":1,"runtime":"codex","request_id":"0",
             "context_id":"session:turn","status":"pending","tool_name":"mcp","reply_format":"com.agentteams.answer"}}""")

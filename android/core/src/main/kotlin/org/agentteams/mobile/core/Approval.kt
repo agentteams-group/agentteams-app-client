@@ -86,6 +86,57 @@ data class Approval(
     }
 }
 
+// Keep the original events in ChatRoom.messages for receipt checks, search and redactions.
+internal fun foldApprovalActivity(messages: List<ChatMessage>, agents: Set<String>): List<ChatMessage> {
+    if (agents.isEmpty() || messages.none { "org.agentteams.approval" in it.content }) return messages
+    val cards = mutableMapOf<Triple<String, String, String>, Pair<Int, Approval>>()
+    val rows = mutableListOf<ChatMessage>()
+    for (item in messages) {
+        val approval = item.content.obj("org.agentteams.approval")
+        val answer = item.content.obj("com.agentteams.answer")
+        if (approval != null && item.sender in agents && approval.text("status") == "pending") {
+            val card = Approval.parse(item, "")
+            if (card != null && card.structuredReply) {
+                cards[Triple(item.sender, card.contextId, card.requestId)] = rows.size to card
+            }
+        } else if ((approval != null || answer != null) && item.blocks.isEmpty() && item.relatedFiles.isEmpty() &&
+            "url" !in item.content && "org.agentteams.task_artifact" !in item.content && !item.hasFile && item.fileRefs.isEmpty()) {
+            val key = if (approval != null) Triple(item.sender, approval.text("context_id"), approval.text("request_id"))
+                else Triple(answer?.text("agent_id"), answer?.text("context_id"), answer?.text("confirmation_id"))
+            val entry = cards[key]
+            if (entry != null) {
+                val (index, card) = entry
+                val root = rows[index]
+                if (root.threadId == item.threadId && card.isProtocolActivity(item)) {
+                    rows[index] = root.copy(sourceIds = root.sourceIds + item.sourceIds + item.id + item.revisionId,
+                        approvalActivity = root.approvalActivity + item)
+                    continue
+                }
+            }
+        }
+        rows += item
+    }
+    return rows
+}
+
+private fun Approval.isProtocolActivity(item: ChatMessage): Boolean {
+    val answer = item.content.obj("com.agentteams.answer")
+    if (answer != null) {
+        if (answer.text("actor") != item.sender || answer.text("tool_name") != tool || !sentBy(item.sender, listOf(item))) return false
+        val command = command(answer.text("answer") == "approved")
+        return item.body == command || item.body == "${sender.substringBefore(':')} $command"
+    }
+    val status = receiptStatus(item) ?: return false
+    if (item.body.isBlank()) return true
+    if (runtime != "codex") return false
+    return when (status) {
+        "approved" -> item.body == "Codex approval $requestId: accept."
+        "rejected" -> item.body == "Codex approval $requestId: decline."
+        "expired" -> item.body == "Codex approval $requestId expired."
+        else -> false
+    }
+}
+
 fun pendingApprovals(state: MatrixState, assistants: List<Assistant>, currentUser: String, submitted: Set<String>): List<Approval> {
     val knownSenders = assistants.map { it.matrixUserID }.toSet() - ""
     return state.rooms.values.flatMap { room ->

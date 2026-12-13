@@ -304,7 +304,7 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
         val matched = targets != null && (item.id in targets || item.revisionId in targets || item.sourceIds.any { it in targets })
         if (matched || item.sender to item.runId in ended) display[index] = item.copy(ended = true)
     }
-    return groupAttachments(display)
+    return foldApprovalActivity(groupAttachments(display), agents)
 }
 
 private fun groupAttachments(messages: List<ChatMessage>): List<ChatMessage> {
