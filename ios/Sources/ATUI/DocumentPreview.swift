@@ -82,6 +82,8 @@ private struct PageBar: View {
 }
 
 struct SlidesPreview: View {
+    @Environment(\.verticalSizeClass) private var heightClass
+    @ScaledMetric(relativeTo:.body) private var controlsWidth = 176.0
     let url: URL
     @State private var compatible: FileDownload?
     @State private var attempted = false
@@ -106,9 +108,26 @@ struct SlidesPreview: View {
         } else if count == 0 {
             QuickPreview(url:url)
         } else {
-            SlideCanvas(url:compatible?.url ?? url, view:$view, count:$count, overlappingText:$overlappingText)
-                .background(Color.canvas)
-                .overlay { if count == nil { ProgressView("载入幻灯片…") } }
+            let wide = heightClass == .compact
+            let layout = wide ? AnyLayout(HStackLayout(spacing:8)) : AnyLayout(VStackLayout(alignment:.leading,spacing:6))
+            layout {
+                SlideCanvas(url:compatible?.url ?? url, view:$view, count:$count, overlappingText:$overlappingText)
+                    .background(Color.canvas)
+                    .overlay { if count == nil { ProgressView("载入幻灯片…") } }
+                if wide {
+                    ViewThatFits(in:.vertical) {
+                        controls.fixedSize(horizontal:false,vertical:true)
+                        ScrollView { controls }
+                    }.frame(width:min(controlsWidth,260))
+                } else {
+                    controls
+                }
+            }
+        }
+    }
+
+    private var controls: some View {
+        VStack(alignment:.leading,spacing:6) {
             if !overlappingText.isEmpty {
                 NavigationLink {
                     ScrollView {
@@ -117,11 +136,18 @@ struct SlidesPreview: View {
                             .accessibilityIdentifier("slide.text")
                     }.detailBar("第 \(page + 1) 页文字")
                 } label: {
-                    Label("文字重叠 · 查看本页文字",systemImage:"doc.plaintext")
-                        .font(.meta).frame(minHeight:44).contentShape(Rectangle())
+                    ViewThatFits(in:.horizontal) {
+                        Label("文字重叠 · 查看本页文字",systemImage:"doc.plaintext")
+                            .fixedSize(horizontal:heightClass == .compact,vertical:true)
+                        Text("查看本页文字")
+                    }.font(.meta).frame(minHeight:44).contentShape(Rectangle())
                 }.accessibilityLabel("查看本页文字")
             } else if compatible != nil {
-                Text("兼容预览 · 下载和分享保留原件").font(.meta).foregroundStyle(Color.muted)
+                let note = "兼容预览 · 下载和分享保留原件"
+                ViewThatFits(in:.horizontal) {
+                    Text(note).fixedSize(horizontal:heightClass == .compact,vertical:true)
+                    Text("兼容预览").accessibilityLabel(note)
+                }.font(.meta).foregroundStyle(Color.muted)
             }
             if let count, let scroll = view?.scrollView {
                 PageBar(page:page,count:count,move:move,smaller:{
@@ -162,14 +188,20 @@ private struct SlideCanvas: UIViewRepresentable {
             const pages = document.querySelectorAll('body > div.slide');
             if (!pages.length) return 0;
             const body = document.body;
-            body.style.cssText = 'margin:0;min-height:100vh;display:grid;place-items:center;background:transparent';
+            body.style.cssText = 'margin:0;width:100vw;height:100vh;overflow:clip;display:grid;grid-template:100% / 100%;place-items:center;background:transparent';
             for (const node of body.children) {
                 if (!node.matches('div.slide')) node.style.display = 'none';
             }
             pages.forEach((slide,i) => slide.style.display = i === \(index) ? '' : 'none');
             const current = pages[\(index)];
             if (!current) return 0;
-            // Keep translucent imported shapes on their own slide.
+            // The importer sizes pages for their paper dimensions, even after rotation.
+            const fit = () => {
+                const scale = Math.min(body.clientWidth / current.offsetWidth, body.clientHeight / current.offsetHeight);
+                if (Number.isFinite(scale) && scale > 0) current.style.transform = 'scale(' + scale + ')';
+            };
+            window.onresize = fit;
+            fit();
             current.style.willChange = 'transform';
             if (getComputedStyle(current).backgroundColor === 'rgba(0, 0, 0, 0)') {
                 current.style.backgroundColor = 'white';

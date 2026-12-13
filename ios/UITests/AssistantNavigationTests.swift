@@ -2343,7 +2343,13 @@ final class AssistantNavigationTests: XCTestCase {
         let file = try XCTUnwrap(env["AT_IOS_SLIDE_FILE"])
         let pages = try XCTUnwrap(env["AT_IOS_SLIDE_COUNT"])
         continueAfterFailure = false
+        let rotate = env["AT_IOS_SLIDE_ROTATE"] == "1"
+        if rotate {
+            XCUIDevice.shared.orientation = .portrait
+            addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        }
         let app = XCUIApplication()
+        if let size = env["AT_IOS_AX_SIZE"] { app.launchArguments += ["-UIPreferredContentSizeCategoryName",size] }
         app.launch()
         func button(_ text: String) -> XCUIElement {
             app.buttons.matching(NSPredicate(format:"label CONTAINS %@",text)).firstMatch
@@ -2400,9 +2406,44 @@ final class AssistantNavigationTests: XCTestCase {
         capture("turnDeckThird")
         app.buttons["放大"].tap()
         capture("turnDeckZoom")
-        app.buttons["适合页面"].tap()
         app.buttons["上一页"].tap()
         XCTAssertTrue(app.staticTexts["2 / " + pages].waitForExistence(timeout:4))
+        capture("turnDeckAfterZoom")
+        if rotate {
+            let device = XCUIDevice.shared
+            func checkFit() {
+                let canvas = app.webViews.firstMatch
+                XCTAssertTrue(canvas.exists)
+                let bounds = canvas.frame.insetBy(dx:-1,dy:-1)
+                let frames = canvas.staticTexts.allElementsBoundByIndex.map(\.frame).filter { !$0.isEmpty }
+                XCTAssertFalse(frames.isEmpty)
+                for frame in frames {
+                    XCTAssertTrue(bounds.contains(frame),"Slide text \(frame) extends outside \(bounds)")
+                }
+            }
+            device.orientation = .landscapeLeft
+            XCTAssertTrue(app.buttons["适合页面"].wait(for:\.isHittable,toEqual:true,timeout:5))
+            capture("turnDeckWide")
+            checkFit()
+            app.buttons["适合页面"].tap()
+            app.buttons["下一页"].tap()
+            XCTAssertTrue(app.staticTexts["3 / " + pages].waitForExistence(timeout:4))
+            capture("turnDeckWideNext")
+            checkFit()
+            app.buttons["上一页"].tap()
+            XCTAssertTrue(app.staticTexts["2 / " + pages].waitForExistence(timeout:4))
+            device.orientation = .portrait
+            XCTAssertLessThan(app.frame.width,app.frame.height)
+        }
+        app.buttons["适合页面"].tap()
+        capture("turnDeckFit")
+        if env["AT_IOS_SLIDE_SHARE"] == "1" {
+            app.buttons["下载或分享"].tap()
+            XCTAssertTrue(app.images["activityImageView"].firstMatch.waitForExistence(timeout:8))
+            capture("turnDeckShare")
+            app.coordinate(withNormalizedOffset:CGVector(dx:0.45,dy:0.1)).tap()
+            XCTAssertTrue(app.buttons["上一页"].wait(for:\.isHittable,toEqual:true,timeout:5))
+        }
         app.buttons["上一页"].tap()
         XCTAssertTrue(first.waitForExistence(timeout:4))
         edgeBack(app)
