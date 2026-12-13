@@ -278,6 +278,11 @@ struct ChatView: View {
         let agents = Set(store.allAssistants.compactMap(\.matrixUserID))
         let rows = room?.conversation(agents:agents) ?? []
         let files = rows.filter { $0.message.attachment != nil }
+        var seen = Set<String>()
+        let photos = files.reversed().compactMap { row -> BrowserFile? in
+            guard let uri = row.message.imageURI, seen.insert(uri).inserted else { return nil }
+            return row.message.attachment.map(BrowserFile.workspace)
+        }
         let tasks = store.tasks.filter { $0.roomID == destination.id }
         return NavigationStack {
             List {
@@ -301,6 +306,7 @@ struct ChatView: View {
                 }
                 if !files.isEmpty {
                     Section("会话文件") {
+                        if photos.count > 1 { ChatImageGallery(store:store,files:photos) }
                         ForEach(files) { row in
                             if let file = row.message.attachment { FileRow(store:store,file:file,inList:true) }
                         }
@@ -1192,6 +1198,8 @@ private struct MessageBubble: View {
                     }
                 }
                 let references = TeamFile.references(in:message,teams:store.teams)
+                let gallery = chatGalleryImages(references,photo:message.imageURI == nil ? nil : message.attachment)
+                if !gallery.isEmpty { ChatImageGallery(store:store,files:gallery).id(store.session?.dashboardID) }
                 let agent = store.allAssistants.contains { $0.matrixUserID == message.sender }
                 let approval = agent ? Approval(message:message,roomID:roomID) : nil
                 let prompt = approval?.codexPrompt(message.body)
@@ -1207,8 +1215,10 @@ private struct MessageBubble: View {
                 } else if !displayText.isEmpty {
                     MessageText(text: displayText, mine: mine)
                 }
-                ForEach(Array(references.enumerated()),id:\.offset) { _, file in FileRow(store:store,item:.team(file)) }
-                if let file = message.attachment {
+                ForEach(Array(references.enumerated()),id:\.offset) { _, file in
+                    if !gallery.contains(.team(file)) { FileRow(store:store,item:.team(file)) }
+                }
+                if let file = message.attachment, !gallery.contains(.workspace(file)) {
                     VStack(alignment:.leading,spacing:0) {
                         FileRow(store:store,file:file,imageURI:message.imageURI)
                         if agent, let delivery = message.delivery {

@@ -4,6 +4,22 @@ import Testing
 @testable import ATUI
 
 struct PreviewTests {
+    @Test func galleryKeepsImageOrderAndLeavesSingleImagesAndDocumentsAlone() throws {
+        let team = try JSONDecoder().decode(Team.self,from:Data(#"{"name":"t","teamName":"blue"}"#.utf8))
+        func ref(_ path: String) -> JSONValue {
+            .object(["key":.string("teams/blue/shared/" + path),
+                     "workspace":.object(["kind":.string("team"),"ownerName":.string("t")])])
+        }
+        let payload = JSONValue.array([ref("a/pic.JPG"),ref("report.pdf"),ref("b/pic.JPG"),ref("a/pic.JPG")])
+        let refs = TeamFile.references(payload,teams:[team])
+        #expect(chatGalleryImages(refs,photo:nil) == [.team(refs[0]),.team(refs[2])])
+        #expect(chatGalleryImages(Array(refs.prefix(2)),photo:nil).isEmpty)
+        #expect(chatGalleryImages([refs[0],refs[0]],photo:nil).isEmpty)
+        let photo = WorkspaceFile(name:"图片",source:.matrix("mxc://example.org/1"))
+        #expect(chatGalleryImages([refs[0]],photo:photo) == [.workspace(photo),.team(refs[0])])
+        #expect(chatGalleryImages(TeamFile.references(payload,teams:[]),photo:photo).isEmpty)
+    }
+
     @Test func fileFailuresPreservePrivacyAndChooseRecoveryBySource() {
         #expect(FilePreviewIssue(APIError.http(403,"private"),team:false) == .denied)
         #expect(FilePreviewIssue(APIError.http(403,"private"),team:true) == .denied)

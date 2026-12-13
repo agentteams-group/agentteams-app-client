@@ -30,13 +30,7 @@ struct ImageThumbnail: View {
                 switch source {
                 case let .draft(file): data = file.data
                 case let .matrix(store,uri):
-                    guard let session = store.session else { return }
-                    if let cached = store.thumbnails.object(forKey:uri as NSString) { data = cached as Data }
-                    else {
-                        data = try await store.api.thumbnail(session,mxc:uri)
-                        guard session.id == store.session?.id, !Task.isCancelled else { return }
-                        store.thumbnails.setObject(data as NSData,forKey:uri as NSString,cost:data.count)
-                    }
+                    data = try await Self.matrixData(store,uri:uri)
                 }
                 let preview = await Self.decode(data)
                 guard !Task.isCancelled else { return }
@@ -46,9 +40,18 @@ struct ImageThumbnail: View {
         }
     }
 
-    nonisolated private static func decode(_ data: Data) async -> CGImage? {
+    @MainActor static func matrixData(_ store: AppStore, uri: String) async throws -> Data {
+        guard let session = store.session else { throw APIError.invalidAddress }
+        if let cached = store.thumbnails.object(forKey:uri as NSString) { return cached as Data }
+        let data = try await store.api.thumbnail(session,mxc:uri)
+        guard session.id == store.session?.id, !Task.isCancelled else { throw CancellationError() }
+        store.thumbnails.setObject(data as NSData,forKey:uri as NSString,cost:data.count)
+        return data
+    }
+
+    nonisolated static func decode(_ data: Data, maxPixels: Int = 400) async -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData,nil) else { return nil }
-        let options = [kCGImageSourceThumbnailMaxPixelSize:400,
+        let options = [kCGImageSourceThumbnailMaxPixelSize:maxPixels,
                        kCGImageSourceCreateThumbnailFromImageAlways:true,
                        kCGImageSourceCreateThumbnailWithTransform:true,
                        kCGImageSourceShouldCacheImmediately:true] as CFDictionary

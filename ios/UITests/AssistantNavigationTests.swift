@@ -341,6 +341,53 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testRoomPhotoGallery() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_GALLERY_HISTORY"] != nil,
+                          "Requires an already read group and a search term preceding several photos.")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        openReadTeamRoom(app,team:try XCTUnwrap(env["AT_IOS_TEAM"]))
+        let search = app.buttons["搜索会话"]
+        XCTAssertTrue(search.wait(for:\.isEnabled,toEqual:true,timeout:10))
+        search.tap()
+        let field = app.textFields["搜索本会话消息"]
+        XCTAssertTrue(field.waitForExistence(timeout:4))
+        let term = try XCTUnwrap(env["AT_IOS_GALLERY_HISTORY"])
+        field.typeText(term)
+        let hit = app.scrollViews["search.results"].buttons.matching(NSPredicate(format:"label CONTAINS %@",term)).firstMatch
+        XCTAssertTrue(hit.wait(for:\.isHittable,toEqual:true,timeout:12))
+        hit.tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout:5))
+        let context = app.buttons["会话上下文"]
+        XCTAssertTrue(context.wait(for:\.isHittable,toEqual:true,timeout:12))
+        context.tap()
+        let first = app.buttons["gallery.thumbnail.0"]
+        let next = app.buttons["gallery.thumbnail.1"]
+        let large = app.buttons["gallery.open"]
+        XCTAssertTrue(app.buttons["返回会话"].waitForExistence(timeout:5))
+        for _ in 0..<6 where !next.isHittable { app.collectionViews.firstMatch.swipeUp(velocity:.slow) }
+        XCTAssertTrue(next.wait(for:\.isHittable,toEqual:true,timeout:5))
+        XCTAssertTrue(first.isSelected)
+        XCTAssertGreaterThanOrEqual(next.frame.height,44)
+        let original = large.label
+        capture("photos")
+        next.tap()
+        XCTAssertTrue(next.isSelected)
+        XCTAssertFalse(first.isSelected)
+        XCTAssertNotEqual(large.label,original)
+        capture("switched")
+        large.tap()
+        XCTAssertTrue(app.buttons["下载或分享"].waitForExistence(timeout:10))
+        capture("photoOriginal")
+        edgeBack(app)
+        XCTAssertTrue(next.wait(for:\.isHittable,toEqual:true,timeout:5))
+        XCTAssertTrue(next.isSelected)
+        capture("photoBack")
+    }
+
+    @MainActor
     func testGroupFileReceipt() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_RECEIPT_FILE"] != nil,
