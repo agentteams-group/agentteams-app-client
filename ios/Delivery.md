@@ -831,3 +831,12 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - 正在执行的过程按转圈、执行中、停止、当前工具显示，已结束的过程仍保留标题和计数。执行行不再常驻排队按钮。支持排队的会话输入内容后从「＋」进入「排队发送」，默认发送补充。未修改后端能力判断、队列或停止协议。
 - 默认字号的连续工具行最小高度由 44 pt 收到 26 pt，思考与首个工具共用 44 pt，辅助字号保留更高的操作区。iPhone 17 Pro 模拟器独立预览 Active27b 使用本地测试事件，已检查三个工具展开、连续两行中心距不超过 27 pt、失败详情开合、停止可点和输入后菜单出现。未发送控制指令。见 build/current/Active27b-turnSteps.png、Active27b-turnMenu.png。真实执行中的停止、排队仍需在获准的任务上复验。
 - 同一版本的正式应用从本机助手聊天打开 Nacos 附件，复查第 3 页白色画布、缩放和侧滑返回通过。见 build/current/Deck27final-turnDeckThird.png。SwiftPM 278 项通过、21 项跳过。真机 Debug 构建签名通过，已覆盖安装至 iPhone 17 并核实应用名。真机屏幕未直接查看。模拟器包 build/current/AgentTeamsMobile-simulator-preview27.zip 已解压核签。
+
+### F13、F20、F21、F31 助手会话的任务和文件
+
+- 平台和团队助手右侧默认显示可上下移动的小灯泡，点按展开会话任务、会话文件，点右箭头收起。使用覆盖层，收展不占用消息布局。任务卡保留已完成任务，隐藏已归档房间，优先排列未结束任务。
+- 对照 Dashboard 89eda67 的 assistant-task-notes.ts，按任务索引中的主任务来源、项目或任务的 source_room_id、Matrix 回复路由关联，区分团队和项目。首次完整刷新建立基准。前台沿用原有约 15 秒的任务刷新，新任务、主任务或子任务状态变化在灯泡或任务图标提示。只在打开相应会话任务时清除，退出账号或进程后重置。
+- 对照 room-files-panel.tsx，展示当前会话中的附件、已发到会话的任务交付件和有权查看的文件引用。同名不同来源保留，标注来源和时间。文件面板沿用 Matrix 每页 50 事件，在聊天副本上按需补至约 200 事件，可继续加载历史。未发到会话的中间产物仍从任务详情查看。未改动共享协议。
+- SwiftPM 281 项通过，21 项跳过。新增来源隔离、归档、进展提醒、部分刷新、撤回文件与同名文件用例。iPhone 17 Pro 模拟器连接本地真实服务，浅色 Side27e 和深色 Side27dark 各通过一轮收展、任务详情往返、文件列表和 21 页 PPT 的第 1 页至第 2 页。灯泡收展时中心纵坐标误差小于 1 pt。见 build/current/Side27e-turnCollapsed.png、Side27e-turnShelf.png、Side27e-turnTasks.png、Side27e-turnFiles.png、Side27e-turnFilePreview.png。进展红点的出现和清除由单测覆盖，尚未观察真实状态切换。未发消息或下发任务。
+- 真机 Debug 构建通过，已核签并覆盖安装至连接的 iPhone 17，应用名 AgentTeams。未直接查看真机屏幕。仍有 iPad 屏幕方向构建警告。
+- 模拟器包 build/current/AgentTeamsMobile-simulator-shelf27.zip 解压核签通过。

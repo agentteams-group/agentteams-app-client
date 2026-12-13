@@ -738,22 +738,38 @@ struct AgentText: View {
 struct TaskCard: View {
     let store: AppStore
     let task: BoardTask
-    let sender: String
+    var sender: String?
+    var open: (() -> Void)?
     var body: some View {
+        if let open {
+            Button(action:open) { card.contentShape(Rectangle()) }.buttonStyle(.plain)
+        } else { card }
+    }
+
+    private var card: some View {
         VStack(alignment: .leading, spacing: 6) {
             let assignee = store.allAssistants.first { $0.matrixUserID == task.assignee }?.name ?? task.assignee
             Text(task.title).font(.bar).fixedSize(horizontal: false, vertical: true)
-            Text("\(sender) 派发 · 负责人 \(assignee)").font(.meta).foregroundStyle(Color.muted)
+            Text((sender.map { $0 + " 派发 · " } ?? "") + "负责人 " + assignee).font(.meta).foregroundStyle(Color.muted)
                 .fixedSize(horizontal: false, vertical: true)
             if let progress = store.taskProgress[task.id] {
                 ProgressView(value:Double(progress.completed), total:Double(progress.total)).tint(Color.running)
                 Text("\(progress.completed) / \(progress.total) 个节点完成").font(.meta).foregroundStyle(Color.muted)
-                if let step = progress.step(parent:task.status) { Text(step).lineLimit(2) }
+                if open == nil, let step = progress.step(parent:task.status) { Text(step).lineLimit(2) }
             }
             HStack {
                 Status(value:task.status)
+                if open != nil, let step = store.taskProgress[task.id]?.step(parent:task.status) {
+                    let prefix = TaskStage.label(task.status) + " · "
+                    Text(step.hasPrefix(prefix) ? String(step.dropFirst(prefix.count)) : step)
+                        .font(.meta).foregroundStyle(Color.muted).lineLimit(2)
+                }
                 Spacer()
-                Button("查看任务") { store.path.append(.task(task.id)) }.buttonStyle(ActionStyle(primary: false))
+                if open != nil {
+                    Image(systemName:"chevron.right").font(.meta).foregroundStyle(Color.muted)
+                } else {
+                    Button("查看任务") { store.path.append(.task(task.id)) }.buttonStyle(ActionStyle(primary: false))
+                }
             }
         }.padding(9).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
     }

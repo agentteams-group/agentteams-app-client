@@ -4,6 +4,62 @@ import Testing
 @testable import ATUI
 
 struct TaskProgressTests {
+    @Test func onlySourceConversationGetsNewTaskAndNodeUpdates() throws {
+        func records(_ status: String) throws -> [TaskRecord] {
+            try JSONDecoder().decode([TaskRecord].self,from:Data("""
+            [
+              {"task_id":"a","team_id":"dev","main_task_id":"a","source_room_id":"room:!chat:s","room_id":"!work:s","status":"running"},
+              {"task_id":"x","team_id":"dev","task_kind":"execution","main_task_id":"a","status":"\(status)"},
+              {"task_id":"a","team_id":"other","main_task_id":"a","source_room_id":"!other:s","status":"completed"},
+              {"task_id":"b","team_id":"dev","main_task_id":"b","room_id":"!chat:s"}
+            ]
+            """.utf8))
+        }
+        let first = try records("assigned")
+        let tasks = TaskRecord.merge(first,workflow:[])
+        var shelf = ConversationTasks()
+        func update(_ rows: [TaskRecord], archived: Set<String> = []) {
+            shelf.update(tasks:TaskRecord.merge(rows,workflow:[]),records:rows,workflows:[],archived:archived,complete:true)
+        }
+        update(first)
+        #expect(shelf.list("!chat:s",in:tasks).map(\.id) == ["dev//a"])
+        #expect(shelf.list("!other:s",in:tasks).map(\.id) == ["other//a"])
+        #expect(shelf.list("!work:s",in:tasks).isEmpty)
+        update(first.reversed())
+        #expect(shelf.unread.isEmpty)
+        shelf.update(tasks:[],records:[],workflows:[],archived:[],complete:false)
+        update(first)
+        #expect(shelf.unread.isEmpty)
+        update(try records("completed"))
+        #expect(shelf.unread == ["!chat:s"])
+        shelf.read("!chat:s")
+        update(try records("completed"))
+        #expect(shelf.unread.isEmpty)
+        update(first,archived:["!work:s"])
+        #expect(shelf.list("!chat:s",in:tasks).isEmpty)
+        #expect(shelf.unread.isEmpty)
+        var fresh = ConversationTasks()
+        fresh.update(tasks:[],records:[],workflows:[],archived:[],complete:true)
+        fresh.update(tasks:tasks,records:first,workflows:[],archived:[],complete:true)
+        fresh.read("!other:s")
+        #expect(fresh.unread == ["!chat:s"])
+    }
+
+    @Test func workflowSourcesIncludeOnlyMatrixRoutesAndMatchingDetails() throws {
+        let workflow = try JSONDecoder().decode(Workflow.self,from:Data(#"""
+        {"project_id":"p","title":"P","status":"active","source_room_id":"!origin:s",
+         "reply_route":{"channel":"matrix","target_session":"room:!route:s"},
+         "nodes":[{"id":"a","name":"A","status":"completed"},{"id":"b","name":"B","status":"active"}],
+         "tasks_detail":[{"task_id":"a","source_room_id":"!a:s"},{"task_id":"b","project_id":"other","source_room_id":"!a:s"}]}
+        """#.utf8))
+        var shelf = ConversationTasks()
+        let tasks = workflow.boardTasks
+        shelf.update(tasks:tasks,records:[],workflows:[workflow],archived:[],complete:true)
+        #expect(shelf.list("!origin:s",in:tasks).map(\.taskID) == ["b","a"])
+        #expect(shelf.list("!route:s",in:tasks).count == 2)
+        #expect(shelf.list("!a:s",in:tasks).map(\.taskID) == ["a"])
+    }
+
     @Test func countsOnlyTheSameTeamProjectAndExecutionParent() throws {
         let data = Data(#"""
         [

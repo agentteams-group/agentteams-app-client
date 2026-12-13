@@ -22,7 +22,8 @@ struct FileRow: View {
         self.inList = inList
         self.store = store; self.file = .workspace(file); self.imageURI = imageURI
     }
-    init(store: AppStore, item: BrowserFile, inList: Bool = false) {
+    init(store: AppStore, item: BrowserFile, inList: Bool = false, origin: String? = nil) {
+        self.origin = origin
         self.store = store; file = item; self.inList = inList
     }
     var body: some View {
@@ -37,7 +38,7 @@ struct FileRow: View {
         }.buttonStyle(.plain)
     }
 
-    private var metadata: some View {
+    var metadata: some View {
         HStack(spacing: 8) {
             Image(systemName: "doc.text").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width:26)
             VStack(alignment: .leading, spacing: 2) {

@@ -88,6 +88,7 @@ public final class AppStore {
     var taskIndex: [TaskRecord] = []
     var taskIndexComplete = false
     private(set) var taskProgress = [String:TaskProgress]()
+    var conversationTasks = ConversationTasks()
     var tasks: [BoardTask] = []
     var attention: [WorkItem] = []
     var resourceErrors: [String] = []
@@ -320,6 +321,7 @@ public final class AppStore {
         taskIndex = []
         taskIndexComplete = false
         taskProgress = [:]
+        conversationTasks = ConversationTasks()
         tasks = []
         attention = []
         for pending in sendingRooms.values { pending.request.cancel() }
@@ -475,6 +477,7 @@ public final class AppStore {
             workers = value.workers ?? []
         } catch { failures.append("助手：\(error.localizedDescription)") }
         var boardFailure: String?
+        var workflows = [Workflow]()
         func boardMessage(_ error: Error) -> String {
             if case APIError.http(403,_) = error { return "没有查看任务的权限" }
             return "任务加载失败，请刷新重试"
@@ -505,6 +508,7 @@ public final class AppStore {
             for project in projects {
                 do {
                     let workflow = try await api.workflow(s, project: project)
+                    workflows.append(workflow)
                     nextTasks += workflow.boardTasks
                 } catch {
                     boardFailure = boardMessage(error)
@@ -544,6 +548,8 @@ public final class AppStore {
             archiveError = error.localizedDescription
             failures.append("归档：\(error.localizedDescription)")
         }
+        conversationTasks.update(tasks:tasks,records:taskIndex,workflows:workflows,archived:readOnly,
+                                 complete:boardFailure == nil && archiveError == nil)
         resourceErrors = failures
         for id in matrix.rooms.keys where !allowsRoom(id) { revokeRoomAccess(id) }
         refreshed = true

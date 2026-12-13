@@ -61,11 +61,36 @@ struct PreviewTests {
         room.ingest([message("$first",1,["a.jpg","note.pdf"]),message("$last",2,["b.png","a.jpg","c.svg"])])
         let rows = room.conversation(agents:[])
         let result = roomFiles(rows,teams:[team])
+        #expect(conversationFiles(room,agents:[],teams:[team]).map(\.file.name) == ["b.png","a.jpg","c.svg","photo.png","note.pdf"])
+        #expect(conversationFiles(room,agents:[],teams:[]).map(\.file.name) == ["photo.png"])
         #expect(result.items.map(\.name) == ["photo.png","a.jpg","note.pdf","b.png","a.jpg","c.svg"])
         #expect(result.photos.map(\.name) == ["b.png","a.jpg","photo.png"])
         let restricted = roomFiles(rows,teams:[])
         #expect(restricted.items.map(\.name) == ["photo.png"])
         #expect(restricted.photos.count == 1)
+    }
+
+    @Test func conversationFilesKeepDistinctVersionsButExcludeRedactions() throws {
+        var room = ChatRoom(id:"!c:s")
+        room.previousBatch = "a"
+        let page = try JSONDecoder().decode(MessagePage.self,from:Data(#"""
+        {"chunk":[
+           {"event_id":"$new","sender":"@u:s","type":"m.room.message","origin_server_ts":3,
+            "content":{"msgtype":"m.file","body":"deck.pptx","url":"mxc://s/new"}},
+           {"event_id":"$removed","sender":"@u:s","type":"m.room.message","origin_server_ts":2,
+            "content":{"msgtype":"m.file","body":"secret.pdf","url":"mxc://s/remove"}},
+           {"event_id":"$old","sender":"@u:s","type":"m.room.message","origin_server_ts":1,
+            "content":{"msgtype":"m.file","body":"deck.pptx","url":"mxc://s/old"}}
+        ]}
+        """#.utf8))
+        room.ingest([MatrixEvent(event_id:"$r",sender:"@u:s",type:"m.room.redaction",origin_server_ts:4,
+                                 state_key:nil,redacts:"$removed",content:[:],room_id:room.id)])
+        var copy = room
+        copy.prepend(page,from:"a")
+        let files = conversationFiles(copy,agents:[],teams:[])
+        #expect(files.map(\.file.name) == ["deck.pptx","deck.pptx"])
+        #expect(files.map(\.message.timestamp) == [3,1])
+        #expect(room.previousBatch == "a" && conversationFiles(room,agents:[],teams:[]).isEmpty)
     }
 
     @Test func galleryKeepsImageOrderAndLeavesSingleImagesAndDocumentsAlone() throws {

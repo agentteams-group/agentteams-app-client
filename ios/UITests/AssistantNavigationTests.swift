@@ -2039,6 +2039,58 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testConversationShelf() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_SIDE_TASKS"] == "1","Requires an assistant with a delivered presentation.")
+        let title = try XCTUnwrap(env["AT_IOS_TASK_SLIDES"])
+        let file = try XCTUnwrap(env["AT_IOS_SLIDE_FILE"])
+        let pages = try XCTUnwrap(env["AT_IOS_SLIDE_COUNT"])
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        try openAssistant(app,name:"AgentTeams 助手",throughReminder:false)
+        let toggle = app.buttons["chat.tools"]
+        let tasks = app.buttons["chat.tasks"]
+        let files = app.buttons["chat.files"]
+        XCTAssertTrue(toggle.waitForExistence(timeout:12))
+        XCTAssertFalse(tasks.exists || files.exists)
+        capture("turnCollapsed")
+        let y = toggle.frame.midY
+        toggle.tap()
+        XCTAssertTrue(tasks.waitForExistence(timeout:3))
+        XCTAssertEqual(toggle.frame.midY,y,accuracy:1)
+        toggle.tap()
+        XCTAssertTrue(files.waitForNonExistence(timeout:3))
+        XCTAssertFalse(tasks.exists)
+        toggle.tap()
+        XCTAssertTrue(tasks.waitForExistence(timeout:3))
+        XCTAssertTrue(files.isHittable)
+        capture("turnShelf")
+        tasks.tap()
+        let card = app.buttons.matching(NSPredicate(format:"label CONTAINS %@",title)).firstMatch
+        let found = card.waitForExistence(timeout:8)
+        capture("turnTasks")
+        XCTAssertTrue(found)
+        card.tap()
+        XCTAssertTrue(app.staticTexts["任务详情"].waitForExistence(timeout:6))
+        edgeBack(app)
+        XCTAssertTrue(toggle.waitForExistence(timeout:6))
+        if !files.exists { toggle.tap() }
+        XCTAssertTrue(files.waitForExistence(timeout:6))
+        files.tap()
+        XCTAssertTrue(app.staticTexts["会话文件"].waitForExistence(timeout:5))
+        let row = app.buttons.matching(NSPredicate(format:"identifier == 'chat.file' AND label CONTAINS %@",file)).firstMatch
+        let delivered = row.waitForExistence(timeout:10)
+        capture("turnFiles")
+        XCTAssertTrue(delivered)
+        row.tap()
+        XCTAssertTrue(app.staticTexts["1 / " + pages].waitForExistence(timeout:15))
+        app.buttons["下一页"].tap()
+        XCTAssertTrue(app.staticTexts["2 / " + pages].waitForExistence(timeout:4))
+        capture("turnFilePreview")
+    }
+
+    @MainActor
     func testTaskPresentation() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_TASK_SLIDES"] != nil,

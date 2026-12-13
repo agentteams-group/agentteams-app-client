@@ -39,6 +39,7 @@ struct ChatView: View {
     @State private var thread: String?
     @State private var threadOrigin: String?
     @State private var context = false
+    @State private var shelf: ConversationShelf?
     @State private var reading: ChatMessage?
     @State private var attachmentPicker: AttachButton.Picker?
     @State private var previewReference: TeamFile?
@@ -57,6 +58,7 @@ struct ChatView: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var room: ChatRoom? { store.matrix.rooms[destination.id] }
+    private var isAssistant: Bool { store.assistantRooms.contains { $0.id == destination.id } }
     private var runs: [Execution] { store.active(destination.id) }
     private var selectedRun: Execution? {
         let single = destination.team != nil || store.tasks.contains { $0.roomID == destination.id }
@@ -79,7 +81,7 @@ struct ChatView: View {
     }
 
     private var timelineCovered: Bool {
-        searching || context || reading != nil || attachmentPicker != nil || retract != nil ||
+        searching || context || shelf != nil || reading != nil || attachmentPicker != nil || retract != nil ||
             (showQueue && size.isAccessibilitySize)
     }
 
@@ -133,6 +135,14 @@ struct ChatView: View {
                 }
                 .allowsHitTesting(!searching)
                 .accessibilityHidden(searching)
+                .overlay(alignment:.trailing) {
+                    if ready, isAssistant, !searching, thread == nil {
+                        ConversationTools(unread:store.conversationTasks.unread.contains(destination.id)) { item in
+                            composerFocused = false
+                            shelf = item
+                        }
+                    }
+                }
                 .overlay(alignment:.top) {
                     if searching, let room {
                         RoomSearchView(store:store,room:room,loadingHistory:loadingHistory,older:older) { id, step in
@@ -203,6 +213,9 @@ struct ChatView: View {
             if empty { showQueue = false }
         }
         .sheet(isPresented: $context) { roomContext }
+        .sheet(item:$shelf) { item in
+            ConversationPanel(store:store,roomID:destination.id,item:item)
+        }
         .sheet(item:$reading) { selected in
             NavigationStack {
                 receiptList(selected)
@@ -282,10 +295,11 @@ struct ChatView: View {
         let agents = Set(store.allAssistants.compactMap(\.matrixUserID))
         let rows = room?.conversation(agents:agents) ?? []
         let (files, photos) = roomFiles(rows,teams:store.teams)
-        let tasks = store.tasks.filter { $0.roomID == destination.id }
+        let tasks = isAssistant ? store.conversationTasks.list(destination.id,in:store.tasks)
+            : store.tasks.filter { $0.roomID == destination.id }
         return NavigationStack {
             List {
-                if store.assistantRooms.contains(where: { $0.id == destination.id }) {
+                if isAssistant {
                     ReminderSettings(store: store, destination: destination)
                 }
                 Section("成员") {
