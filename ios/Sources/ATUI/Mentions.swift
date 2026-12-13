@@ -1,6 +1,73 @@
 import SwiftUI
 import ATCore
 
+struct MessageMentions: EnvironmentKey {
+    static let defaultValue = MessageMentions(members:[:],explicit:[])
+    let members: [String:String]
+    let explicit: [String]
+
+    static let blue = Color.paired(0x175CCD,0x79B5FF)
+    private static let pattern = try! NSRegularExpression(pattern:
+        #"(?<![\p{L}\p{N}._/])@[\w.=+/\-]*[\w=+/\-](?::(?:\[[0-9A-Fa-f:]+\]|[a-zA-Z0-9.-]*[a-zA-Z0-9])(?::[0-9]+)?)?(?![\w:=+/\-]|\.\w)"#)
+
+    private func resolve(_ token:String) -> ChatMention? {
+        let id: String
+        if token.contains(":") {
+            guard members[token] != nil || explicit.contains(token) else { return nil }
+            id = token
+        } else {
+            let name = String(token.dropFirst())
+            func matchesToken(_ key:String) -> Bool { key.hasPrefix(token + ":") || members[key] == name }
+            let selected = Set(explicit.filter(matchesToken))
+            let matches = selected.isEmpty ? Set(members.keys.filter(matchesToken)) : selected
+            guard matches.count == 1, let match = matches.first else { return nil }
+            id = match
+        }
+        let name = members[id] ?? ""
+        let local = String(id.dropFirst().prefix { $0 != ":" })
+        return ChatMention(id:id,name:name.isEmpty || name == id ? local : name,token:token)
+    }
+
+    func member(_ url:URL) -> ChatMention? {
+        guard url.scheme == "agentteams-mention",
+              let id = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?.first?.value else { return nil }
+        return resolve(id)
+    }
+
+    func missing(in body:String) -> [String] {
+        guard !explicit.isEmpty else { return [] }
+        var seen = Set(Self.pattern.matches(in:body,range:NSRange(body.startIndex...,in:body)).compactMap { match in
+            Range(match.range,in:body).flatMap { resolve(String(body[$0]))?.id }
+        })
+        return explicit.filter { seen.insert($0).inserted }
+    }
+
+    func render(_ text:AttributedString) -> AttributedString {
+        guard !members.isEmpty || !explicit.isEmpty, text.characters.contains("@") else { return text }
+        let raw = String(text.characters)
+        var result = text
+        for match in Self.pattern.matches(in:raw,range:NSRange(raw.startIndex...,in:raw)).reversed() {
+            guard let range = Range(match.range,in:result),
+                  result[range].runs.allSatisfy({ $0.link == nil && $0.inlinePresentationIntent?.contains(.code) != true }),
+                  let attributes = result[range].runs.first?.attributes,
+                  let person = resolve(String(result[range].characters)) else { continue }
+            var label = AttributedString("@" + person.name.drop(while:{ $0 == "@" }),attributes:attributes)
+            label.foregroundColor = Self.blue
+            label.backgroundColor = Color.blue.opacity(0.09)
+            label.link = URL(string:"agentteams-mention://member")?.appending(queryItems:[.init(name:"id",value:person.id)])
+            result.replaceSubrange(range,with:label)
+        }
+        return result
+    }
+}
+
+extension EnvironmentValues {
+    var messageMentions: MessageMentions {
+        get { self[MessageMentions.self] }
+        set { self[MessageMentions.self] = newValue }
+    }
+}
+
 struct ChatMention: Identifiable, Equatable {
     let id, name, token: String
 
@@ -153,9 +220,11 @@ struct MentionChoices: View {
                                 HStack(alignment:.top,spacing:8) {
                                     Avatar(store:store,roomID:room.id,userID:member.id,side:28)
                                     VStack(alignment:.leading,spacing:2) {
-                                        Text(member.name).font(.copy.weight(.medium)).lineLimit(1)
-                                        Text(member.id).font(.meta).foregroundStyle(Color.muted)
-                                            .lineLimit(size.isAccessibilitySize ? nil : 2).truncationMode(.middle)
+                                        Text("@" + member.name).font(.copy.weight(.medium)).foregroundStyle(MessageMentions.blue).lineLimit(1)
+                                        if member.token != "@" + member.name {
+                                            Text(member.token).font(.meta).foregroundStyle(Color.muted)
+                                                .lineLimit(size.isAccessibilitySize ? nil : 2).truncationMode(.middle)
+                                        }
                                     }
                                     Spacer(minLength:0)
                                 }.dynamicTypeSize(...DynamicTypeSize.accessibility1)

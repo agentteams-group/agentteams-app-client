@@ -4,6 +4,30 @@ import Testing
 @testable import ATUI
 
 struct MentionTests {
+    @Test func inlineNamesHideTheServerButKeepTheExactMember() throws {
+        var chat = room
+        let id = "@debate-pro:matrix-local.agentteams.io:18080"
+        chat.members[id] = "debate-pro"
+        let mentions = MessageMentions(members:chat.members,explicit:[])
+        let text = mentions.render(AttributedString("请看，\(id) 前置 @bot，@lee:a 和 @lee:b"))
+        #expect(String(text.characters) == "请看，@debate-pro 前置 @Agent，@Lee 和 @Lee")
+        #expect(text.runs.compactMap { $0.link.flatMap(mentions.member)?.id } == [id,"@bot:s","@lee:a","@lee:b"])
+    }
+
+    @Test func onlyUnambiguousMentionsOutsideCodeLinksAndEmailAreStyled() throws {
+        let mentions = MessageMentions(members:room.members,explicit:[])
+        let source = try AttributedString(markdown:"a@bot:s @lee @bot:someone `@bot:s` [@bot:s](https://example.org) **@bot:s**")
+        let text = mentions.render(source)
+        #expect(String(text.characters) == "a@bot:s @lee @bot:someone @bot:s @bot:s @Agent")
+        #expect(text.runs.compactMap { $0.link.flatMap(mentions.member)?.id } == ["@bot:s"])
+        #expect(text.runs.contains { $0.link?.host == "example.org" })
+        let explicit = MessageMentions(members:room.members,explicit:["@lee:b"])
+        #expect(explicit.render(AttributedString("@lee")).runs.first?.link.flatMap(explicit.member)?.id == "@lee:b")
+        #expect(explicit.missing(in:"收到，@Lee。").isEmpty)
+        #expect(explicit.missing(in:"已处理") == ["@lee:b"])
+        #expect(String(explicit.render(AttributedString("@lee:b.")).characters) == "@Lee.")
+    }
+
     private var room: ChatRoom {
         var room = ChatRoom(id:"!r:s")
         room.members = ["@me:s":"Me","@lee:a":"Lee","@lee:b":"Lee","@bot:s":"Agent","broken":"Not a user"]

@@ -1506,6 +1506,7 @@ struct MessageHeader: View {
 }
 
 private struct MessageBubble: View {
+    @State private var member: ChatMention?
     var store: AppStore
     let message: ChatMessage
     let process: RunProcess?
@@ -1525,6 +1526,7 @@ private struct MessageBubble: View {
     private var room: ChatRoom? { store.matrix.rooms[roomID] }
     var body: some View {
         let name = mine ? "你" : room?.members[message.sender] ?? message.sender.components(separatedBy: ":").first ?? message.sender
+        let mentions = MessageMentions(members:room?.members ?? [:],explicit:message.mentionedUsers)
         HStack(alignment: .top, spacing: 8) {
             if mine { Spacer(minLength: 28) } else if !assistant { Avatar(store: store, roomID: roomID, userID: message.sender, side: 28) }
             VStack(alignment: mine ? .trailing : .leading, spacing: 3) {
@@ -1544,10 +1546,10 @@ private struct MessageBubble: View {
                     }.accessibilityLabel("引用，" + quote).accessibilityHint("定位原消息")
                         .disabled(room?.wasRedacted(id) == true)
                 }
-                if process == nil, let room {
-                    let missing = message.missingMentions(in:room)
+                if process == nil {
+                    let missing = mentions.missing(in:message.body)
                     if !missing.isEmpty {
-                        Text("提及 " + missing.joined(separator:"、")).font(.meta).foregroundStyle(Color.muted)
+                        Text(mentions.render(AttributedString(missing.joined(separator:"、")))).font(.copy)
                     }
                 }
                 let references = TeamFile.references(in:message,teams:store.teams)
@@ -1615,6 +1617,22 @@ private struct MessageBubble: View {
                 }
             }
             if mine { Avatar(store: store, roomID: roomID, userID: message.sender, side: 28) } else { Spacer(minLength: 0) }
+        }
+        .environment(\.messageMentions,mentions)
+        .environment(\.openURL,OpenURLAction { url in
+            guard url.scheme == "agentteams-mention" else { return .systemAction }
+            guard let person = mentions.member(url) else { return .discarded }
+            member = person
+            return .handled
+        })
+        .popover(item:$member) { person in
+            HStack(spacing:10) {
+                Avatar(store:store,roomID:roomID,userID:person.id,side:34)
+                VStack(alignment:.leading,spacing:3) {
+                    Text(person.name).font(.bar)
+                    Text(person.id).font(.meta).foregroundStyle(Color.muted).textSelection(.enabled)
+                }
+            }.padding(14).frame(maxWidth:300).presentationCompactAdaptation(.popover)
         }
     }
 }

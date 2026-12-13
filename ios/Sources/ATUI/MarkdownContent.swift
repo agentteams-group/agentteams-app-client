@@ -57,6 +57,7 @@ enum MarkdownBlock: Equatable {
 
 struct MarkdownContent: View {
     let source: String
+    @Environment(\.messageMentions) private var mentions
     @ScaledMetric(relativeTo:.caption) private var cellWidth = 152.0
 
     private func rendered(_ text: AttributedString) -> Text {
@@ -65,13 +66,14 @@ struct MarkdownContent: View {
             visible[range].backgroundColor = Color.canvas
         }
         // A simulator without Apple Color Emoji otherwise paints an empty box.
+        visible = mentions.render(visible)
         guard text.characters.contains("✅") else { return Text(visible) }
         while let range = visible.range(of:"✅") {
             var mark = AttributedString("✓")
             mark.foregroundColor = Color.running
             visible.replaceSubrange(range,with:mark)
         }
-        return Text(visible).accessibilityLabel(Text(text))
+        return Text(visible).accessibilityLabel(Text(mentions.render(text)))
     }
 
     var body: some View {
@@ -81,7 +83,7 @@ struct MarkdownContent: View {
                 switch blocks[index] {
                 case .text(let content): rendered(content)
                 case .heading(let title):
-                    Text(title).font(.bar.weight(.semibold)).padding(.top,index == 0 ? 0 : 4)
+                    rendered(title).font(.bar.weight(.semibold)).padding(.top,index == 0 ? 0 : 4)
                         .accessibilityAddTraits(.isHeader)
                 case .code(let code):
                     ScrollView(.horizontal) {
