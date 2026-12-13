@@ -165,8 +165,17 @@ struct DecisionCard: View {
 
     var body: some View {
         if let deadline = decision.deadline, deadline > Date() {
-            TimelineView(.explicit([Date(),deadline])) { _ in card }
-        } else { card }
+            TimelineView(.explicit([Date(),deadline])) { _ in sizedCard }
+        } else { sizedCard }
+    }
+
+    @ViewBuilder private var sizedCard: some View {
+        switch decision {
+        case .approval:
+            card.frame(maxWidth:420,alignment:.leading)
+        case .question:
+            card
+        }
     }
 
     var card: some View {
@@ -229,10 +238,12 @@ struct DecisionCard: View {
     @ViewBuilder private func approvalBody(_ a:Approval,status:DecisionStatus) -> some View {
         let details = message.content["org.agentteams.approval"]?.object ?? [:]
         let summary = ApprovalSummary(tool:a.tool,data:details)
+        let previewCount = min(2,summary.fields.count)
+        let extra = summary.fields.count - previewCount
         let tone = ["严重风险","高风险"].contains(summary.severity ?? "") ? Color.danger : Color.pendingTool
         HStack(alignment:.firstTextBaseline,spacing:7) {
             Image(systemName:"checkmark.shield").foregroundStyle(tone)
-            Text(summary.title).font(.system(size:14,weight:.medium)).fixedSize(horizontal:false,vertical:true)
+            Text(summary.title).font(.system(size:14,weight:.medium)).lineLimit(expanded ? nil : 2).fixedSize(horizontal:false,vertical:true)
             Spacer(minLength:0)
             if status == .pending {
                 Text("待审批").font(.system(size:12)).foregroundStyle(Color.pendingTool).fixedSize()
@@ -242,7 +253,7 @@ struct DecisionCard: View {
             if summary.source != summary.title {
                 approvalField("工具",summary.source)
             }
-            ForEach(summary.fields.indices,id:\.self) { index in
+            ForEach(summary.fields.indices.prefix(expanded ? summary.fields.count : previewCount),id:\.self) { index in
                 let field = summary.fields[index]
                 approvalField(field.label,field.value)
             }
@@ -254,7 +265,9 @@ struct DecisionCard: View {
                 HStack(alignment:.firstTextBaseline,spacing:7) {
                     Text(summary.severity ?? "风险说明").foregroundStyle(summary.severity == "低风险" ? Color.running : tone)
                         .frame(width:54,alignment:.leading)
-                    if !summary.risk.isEmpty { Text(verbatim:summary.risk).fixedSize(horizontal:false,vertical:true) }
+                    if !summary.risk.isEmpty {
+                        Text(verbatim:summary.risk).lineLimit(expanded ? nil : 2).fixedSize(horizontal:false,vertical:true)
+                    }
                 }
             }
             if status.actionable,let deadline = decision.deadline { approvalField("截止",deadline.formatted()) }
@@ -275,7 +288,8 @@ struct DecisionCard: View {
                     }
                 }.textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
             } label: {
-                Text(expanded ? "收起详情" : summary.parameters.isEmpty ? "请求详情" : "完整参数").foregroundStyle(Color.muted)
+                Text(expanded ? "收起详情" : extra > 0 ? "展开详情 · 另 \(extra) 项" : "展开详情")
+                    .foregroundStyle(Color.muted)
             }.font(.system(size:12)).disclosureGroupStyle(CompactDisclosure())
             if status.actionable && !expanded { actions(a).padding(.top,2) }
         }
@@ -292,6 +306,7 @@ struct DecisionCard: View {
         HStack(alignment:.firstTextBaseline,spacing:8) {
             Text(label).foregroundStyle(Color.muted).frame(width:54,alignment:.leading)
             Text(verbatim:value).font(.system(size:13,design:label == "命令" ? .monospaced : .default))
+                .lineLimit(expanded ? nil : label == "命令" ? 2 : 1)
                 .fixedSize(horizontal:false,vertical:true)
         }
     }

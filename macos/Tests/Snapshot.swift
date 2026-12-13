@@ -274,8 +274,12 @@ import ATCore
         let original = store.feeds["!chat:s"]!.messages.first { $0.id == "$c" }!
         let approval = Approval(message:original,roomID:"!chat:s")!
         for (file,width,open) in [("approval",320,true),("approval-summary",620,false),("approval-details",620,true)] {
-            let card = NSHostingView(rootView:DecisionCard(store:store,decision:.approval(approval),message:original,expanded:open)
-                .padding(12).frame(width:CGFloat(width)).background(Color.surface))
+            let approvalView = DecisionCard(store:store,decision:.approval(approval),message:original,expanded:open)
+            let size = NSHostingController(rootView:approvalView)
+                .sizeThatFits(in:CGSize(width:width - 24,height:2000))
+            precondition(size.width == min(420,CGFloat(width - 24)),"Unexpected approval width: \(size.width)")
+            print("Approval \(file) · \(size.width) × \(size.height) pt")
+            let card = NSHostingView(rootView:approvalView.padding(12).frame(width:CGFloat(width),alignment:.leading).background(Color.surface))
             window.contentView = card
             window.setContentSize(card.fittingSize)
             card.layoutSubtreeIfNeeded()
