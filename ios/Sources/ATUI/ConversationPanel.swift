@@ -8,14 +8,24 @@ enum ConversationShelf: String, Identifiable {
 
 struct ConversationTools: View {
     let unread: Bool
+    let creations: [TaskActivity.Creation]
+    let active: Bool
     let open: (ConversationShelf) -> Void
+    @State private var activity = TaskActivity()
+    @State private var notice = [TaskActivity.Creation]()
+    @State private var arrived = false
+    @State private var launched = Date()
+    @State private var pulse = 0
+    private let duration = 0.52
     @State private var expanded = false
     @State private var position: CGFloat = 0.25
     @GestureState private var drag: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private func icon(_ name: String, badge: Bool = false) -> some View {
-        Image(systemName:name)
+    private func icon(_ name: String, target: Bool = false) -> some View {
+        let badge = target && unread && (notice.isEmpty || arrived)
+        return Image(systemName:name)
+            .symbolEffect(.bounce,options:.nonRepeating,value:target && !reduceMotion ? pulse : 0)
             .overlay(alignment:.topTrailing) {
                 if badge {
                     Circle().fill(Color.danger).frame(width:8,height:8)
@@ -30,16 +40,38 @@ struct ConversationTools: View {
         GeometryReader { geo in
             // Keep the toggle fixed while the two actions unfold below it.
             let travel = max(0,geo.size.height - 144)
+            let top = 6 + min(travel,max(0,position * travel + drag))
+            let target = CGPoint(x:geo.size.width - 22,y:top + (expanded ? 66 : 22))
+            if let task = notice.first {
+                if arrived {
+                    Button { open(.tasks) } label: {
+                        taskLabel(task.title,detail:notice.count == 1 ? "任务已创建，进展会通知" : "\(notice.count) 个任务已创建，进展会通知")
+                    }.buttonStyle(.plain).accessibilityIdentifier("chat.taskNotice")
+                        .frame(maxWidth:.infinity,alignment:.trailing).padding(.trailing,48)
+                        .frame(height:44).offset(y:target.y - 22)
+                        .transition(.opacity)
+                } else if !reduceMotion {
+                    TimelineView(.animation) { frame in
+                        let progress = min(1,max(0,frame.date.timeIntervalSince(launched) / duration))
+                        let x = geo.size.width / 2
+                        let y = geo.size.height - 24
+                        taskLabel(task.title,detail:nil)
+                            .scaleEffect(1 - progress * 0.82)
+                            .opacity(min(1,(1 - progress) * 4))
+                            .position(x:x + (target.x - x) * progress * progress,y:y + (target.y - y) * progress)
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
             VStack(spacing:0) {
                 Button {
                     withAnimation(reduceMotion ? nil : .easeOut(duration:0.16)) { expanded.toggle() }
                 } label: {
-                    icon(expanded ? "chevron.right" : "lightbulb",badge:!expanded && unread)
+                    icon(expanded ? "chevron.right" : "lightbulb",target:!expanded)
                 }
                 .accessibilityLabel(expanded ? "收起任务和文件" : "展开任务和文件")
                 .accessibilityIdentifier("chat.tools")
                 if expanded {
-                    Button { open(.tasks) } label: { icon("checklist",badge:unread) }
+                    Button { open(.tasks) } label: { icon("checklist",target:true) }
                         .accessibilityLabel("会话任务").accessibilityIdentifier("chat.tasks")
                     Button { open(.files) } label: { icon("folder") }
                         .accessibilityLabel("会话文件").accessibilityIdentifier("chat.files")
@@ -55,8 +87,44 @@ struct ConversationTools: View {
             }.onEnded { value in
                 if travel > 0 { position = min(1,max(0,position + value.translation.height / travel)) }
             })
-            .offset(y:6 + min(travel,max(0,position * travel + drag)))
-        }.frame(width:44)
+            .frame(maxWidth:.infinity,alignment:.trailing).offset(y:top)
+        }
+        .onChange(of:active) { _,enabled in
+            if enabled { activity.enteredAt = Date() }
+            else { notice = [] }
+        }
+        .onChange(of:creations) { _,tasks in
+            let fresh = activity.receive(tasks)
+            guard active, !fresh.isEmpty else { return }
+            arrived = reduceMotion
+            launched = Date()
+            notice = fresh
+        }
+        .task(id:notice) {
+            guard !notice.isEmpty else { return }
+            if !reduceMotion {
+                do { try await Task.sleep(for:.seconds(duration)) } catch { return }
+                pulse += 1
+                withAnimation(.easeOut(duration:0.15)) { arrived = true }
+            }
+            do { try await Task.sleep(for:.seconds(6)) } catch { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration:0.15)) { notice = [] }
+        }
+    }
+
+    private func taskLabel(_ title:String, detail:String?) -> some View {
+        HStack(spacing:7) {
+            Image(systemName:"checklist").font(.bar).foregroundStyle(Color.rgb(0x22252A))
+                .frame(width:26,height:26).background(Color.lime,in:RoundedRectangle(cornerRadius:7))
+            VStack(alignment:.leading,spacing:2) {
+                if let detail { Text(detail).font(.copy.weight(.medium)) }
+                Text(title).font(detail == nil ? .copy : .meta).foregroundStyle(detail == nil ? Color.ink : Color.muted)
+            }.lineLimit(1)
+        }.foregroundStyle(Color.ink).padding(8)
+            .frame(maxWidth:240)
+            .background(Color.surface,in:RoundedRectangle(cornerRadius:12))
+            .overlay(RoundedRectangle(cornerRadius:12).stroke(Color.line))
+            .shadow(color:.black.opacity(0.09),radius:5,y:2)
     }
 }
 

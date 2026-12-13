@@ -141,10 +141,12 @@ struct ChatView: View {
                 .accessibilityHidden(searching)
                 .overlay(alignment:.trailing) {
                     if ready, isAssistant, !searching, thread == nil {
-                        ConversationTools(unread:store.conversationTasks.unread.contains(destination.id)) { item in
+                        ConversationTools(unread:store.conversationTasks.unread.contains(destination.id),
+                                          creations:store.conversationTasks.creations[destination.id] ?? [],
+                                          active:visible && phase == .active && !timelineCovered) { item in
                             composerFocused = false
                             shelf = item
-                        }
+                        }.id(destination.id)
                     }
                 }
                 .overlay(alignment:.top) {
@@ -227,6 +229,11 @@ struct ChatView: View {
             }.presentationDetents([.medium,.large])
         }
         .onAppear { visible = true; acknowledge() }
+        .onChange(of:runs.isEmpty) { _,finished in
+            if finished, visible, phase == .active, isAssistant {
+                Task { await store.refresh() }
+            }
+        }
         .onChange(of:previewFile) { _, file in
             guard file == nil, let previewAnchor else { return }
             self.previewAnchor = nil
