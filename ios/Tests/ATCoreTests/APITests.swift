@@ -90,6 +90,7 @@ struct APITests {
             #expect(request.httpMethod == "GET")
             #expect(request.url?.query == "team=blue")
             #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
+            #expect(request.timeoutInterval > 90)
             if request.url?.path == "/prefix/api/v1/projects/p/tasks/build/traces" { return (200,#"{"route":"project"}"#) }
             #expect(request.url?.path == "/prefix/api/v1/tasks/build/traces")
             return (200,#"{"route":"main"}"#)

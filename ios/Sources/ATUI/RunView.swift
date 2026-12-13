@@ -340,7 +340,7 @@ private struct ToolView: View {
 }
 
 #if os(iOS)
-private struct ToolCopyButton: View {
+struct ToolCopyButton: View {
     let title: String
     let text: String
     @State private var copied = false

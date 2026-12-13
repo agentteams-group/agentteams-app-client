@@ -40,7 +40,7 @@
 |F34|项目视图|项目排序及恢复|两个团队独立任务的筛选、切换、按名称排序及恢复已实测。项目时间排序、同名项目隔离契约通过，真实项目待验|
 |F35|任务概要|基础详情缺依赖、进度、交付|实测待验收更新为阻塞、缺少输入的执行说明及空产物，旧执行的验收未通过、阻塞和产物已实测，返工状态待验|
 |F36|依赖拓扑|拓扑|实测五节点连线、放大、适配、选中、上游跳转和双文件。五节点双指缩放连续通过两次。16 个平行节点分层单测通过，真实宽图待验|
-|F37|事件和 Trace|事件与 Trace|含替换前的两次执行，五节点主任务 39 条、六节点主任务 41 条与独立请求核对通过。缺节点时保留 24 条，仅重试缺失节点。Trace 真实 503 可重试，成功查询受部署阻塞，项目路由及用量为契约测试|
+|F37|事件和 Trace|事件与 Trace|含替换前的两次执行，五节点主任务 39 条、六节点主任务 41 条与独立请求核对通过。缺节点时保留 24 条，仅重试缺失节点。Trace 真实 503 可重试，成功查询受部署阻塞，项目路由有契约测试。按 Agent 查看执行、用量和长输出已用独立示例预览走查|
 |F38|跨入口跳转|双向跳转|看板到节点、历史执行、历史文件、来源原消息高亮及回到最新通过。产物预览到主任务、当前节点、历史执行及原位置往返通过|
 |F39|全局产物|全局产物|按团队、文档、扩展名筛选，名称排序、独立任务分组、节点名、结果标识与返回实测通过。24 个文件哈希匹配。真实项目待验，时间排序采用项目或任务日期|
 |F40|我的文件导航|文件目录|已实测个人列表、团队树、网格、跨团队返回、搜索与 PNG 预览，文件区菜单及搜索框下沿点击通过|
@@ -492,3 +492,11 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - originAX1 在深色最大辅助字号实测 dev-team 的 index.html 时，来源标题被截断。改为辅助字号可见「所属节点」或「所属任务」，读屏标签保留完整名称。普通字号的主任务入口显示任务名。originAX2 在 UICTContentSizeCategoryAccessibilityXXXL 下 31.259 秒通过，来源热区至少 44 pt，辅助功能树返回节点名。切换工作台子页、文档和按名称筛选、HTML 预览、侧滑及面包屑逐层返回通过。对照 build/current/scope-dark-artifactHTML.png、scope-large-artifactHTML.png。未验证 VoiceOver 实际朗读。已还原浅色。
 - 最终 originUX4 复测通过，69.618 秒。主任务标题和 8 KB 文件大小同时可见，节点预览与返回画面 SSIM 为 0.999412，目录 1.000000。截图在 build/current/，文件名前缀为 origin-final-。testArtifactExecutionOrigin 以 AT_IOS_NODE_FILE=development-report.md、AT_IOS_ATTEMPT_TASK=1854、AT_IOS_ARTIFACT_TEAM=agentteams-team、AT_IOS_ATTEMPT_COUNT=2、AT_IOS_ROOT_FILE=result.md 运行。未发消息、写入任务或保存团队文件。
 - Xcode 26.3、Swift 6.2.4、Simulator SDK 26.2。scripts/check.sh 通过，210 项常规测试通过，17 项默认跳过。另执行上述本机目录检查和 UI 测试。模拟器双架构 arm64、x86_64，ZIP 解压后验签，动态库与构建目录、模拟器安装目录逐字节一致。重启恢复账号与头像，见 avatars-origin-final.png。AgentTeamsMobile-simulator.zip 的 SHA-256 为 ace227047ec6cd1ee2b0ec79022a7151af75fb97a5ea877338af261a3cbe9c60。
+
+### F37、F49 任务内 Trace 与步骤详情
+
+- 2026-12-13。对照 lime-mobile.png 中间的任务详情，保留概要、拓扑、事件三个页签。Trace 在事件内打开，按 Agent 切换，执行记录默认折叠。详情显示步骤、状态、时长、输入输出和原始数据。空文本、未采集、采集关闭、采集失败与仅有预览分开显示。模型用量分完整、部分和未上报，工具单独计数。时间跨度按首尾时间计算，避免重叠步骤重复累计。
+- 测试先复现 Trace 的 URLRequest 超时仍为 60 秒。只将该请求显式设为 100 秒，保留 Controller 的 90 秒查询窗口。已验证请求契约，未用真实慢查询计时。详见 ProtocolChanges.md。
+- 独立预览使用示例数据，不能作为真实 Trace 查询成功的证据。iPhone 17 Pro 浅色 traceExample2 用时 25.478 秒，切换两位 Agent 后分别显示 1001 和 22 Token。合计 1023，完整与部分各一次，跨度 38 秒。深色最大辅助字号第一次测试只滑动六次，未到达全文末尾。扩大滚动范围并检查末行后 traceExampleAX2 用时 48.019 秒。两次均核对工具 HTTP 503 和仅预览提示。截图在 build/current/ 的 trace-example-final- 和 trace-example-large- 系列。已卸载独立应用，临时工程移出工作区，模拟器恢复浅色。
+- 正式工程连接 127.0.0.1:18080，iPhone 17 Pro 模拟器 26.3.1。traceReal2 用时 23.237 秒。#1854 首次查询与重试均收到 503，需要管理员在 Controller 配置可观测性。事件页保持 39 条记录，仍可打开节点及查看两份产物的入口。见 build/current/trace-real-final-timeline.png、trace-real-final-traceRetry.png、trace-real-final-eventNode.png。未更改部署，主任务与项目任务的真实成功查询仍待验。Xcode 报告 DTServiceHubClient 连接失败时只恢复了本次模拟器暂停的应用和测试进程。
+- Xcode 26.3、Swift 6.2.4、Simulator SDK 26.2。scripts/check.sh 通过，214 项通过，17 项本机按需测试默认跳过。模拟器包包含 arm64 和 x86_64，解压验签通过，动态库与构建目录和安装目录逐字节一致，未含独立预览标识。重启恢复账号、本人和助手头像，见 build/current/avatars-trace-final.png。AgentTeamsMobile-simulator.zip 的 SHA-256 为 f4530d4bf8306e6ffc393b8373d29fd06afa5717284035a80d4109117efe7ecf。

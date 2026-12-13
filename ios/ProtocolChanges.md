@@ -239,3 +239,10 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 - 对照 docs/integration.md 的任务复合主键、Dashboard 89eda67 的 task-detail-page.tsx 中 selectedNode 按 runId 选取的行为。Controller 74de68f38 的 internal/server/task_resource.go 第 23–33、91–102、166–188 行，GET /api/v1/tasks/{id} 的 task.id、team、projectId 对应任务、团队和项目。nodes[].id 表示计划步骤，nodes[].taskId 表示具体执行。替换前后可共用步骤，不能按步骤或文件名定位。
 - ATCore 的 TaskSnapshot.Detail 增加私有可选 projectId 和包内 matches。任务 ID 必须相同，返回团队和项目时必须与当前选择一致。旧响应可缺少团队或项目。保持已有公开接口、团队查询参数和文件下载契约，未增加 UIKit 依赖。
 - iOS 的产物目录按团队、项目与任务组成的看板 ID 重新确认可见范围。主任务文件进入概要，节点文件在最新快照中仅匹配唯一的执行 ID。离开计划的节点显示原地提示。未知归属和普通附件维持预览，不推断任务。
+
+### F37 任务 Trace 的执行与用量
+
+- Controller 74de68f38 的 agentteams-controller/internal/server/task_tracing.go 第 225–308、312–369、389–531 行。主任务路由包含所属执行，服务端会读取已被替换节点的元信息核对归属。项目路由的 includeRelated=true 会沿依赖关系扩展到其他任务。沿用原查询范围和团队参数，未开启额外关联，未访问独立的追踪后端。原始 task_id、team_id 和 project_id 仍要匹配。响应有非空 tasks 清单时，带所属任务的 Trace 必须在清单内。缺 observations 或 null 保留为无步骤，非数组的异常内容不作成功展示。
+- Controller 后端上下文限时 90 秒。首次 URLProtocol 测试中，仅改 URLSession 配置时拦截到的 URLRequest 超时为 60 秒。现只对 taskTraces 的 GET 显式指定 100 秒，资源上限 120 秒。未实测生产慢请求的总时长。其他请求未改，公开接口和 NoRedirect 策略不变。ATCore 无 UIKit 依赖。
+- Dashboard 89eda67 的 src/lib/task-tracing.ts 第 14–56 行、tracing-types.ts 第 56–90 行、task-trace-panel.tsx 的 Agent 选择和步骤详情。按 Agent 和 agentteams.run.id 聚合，同名运行在不同 Agent 下分开。起点取 Trace 时间和最早步骤，终点取最后已记录时间，不累加重叠耗时。只认 GENERATION 的正整数或零用量，分字段优先 usageDetails 再 usage，总量优先 total。部分值、全无上报和真实 0 区分。TOOL 或 gen_ai.operation.name=execute_tool 才计为工具，取消与 HTTP 失败分列状态。
+- Codex Harness d8e658f 的 src/agentteams_codex/native_telemetry.py 第 10–33 行记录 worker、run、任务与主任务标识。AgentTeams shared/lib/telemetry/at_telemetry.py 第 116–131 行提供 execute_tool 映射。直接属性和 metadata.attributes 均保留兼容。未从普通聊天消息反推 Trace 或模型用量。

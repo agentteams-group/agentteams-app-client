@@ -5,25 +5,93 @@ struct TaskTraceReport {
     let complete: Bool
     let gaps: [String]
     let entries: [Entry]
-    let tokens: Int?
-    let usageComplete: Bool
+    let agents: [Agent]
+    let usage: Usage
+    let durationMS: Int?
+    var tokens: Int? { usage.tokens }
+    var usageComplete: Bool { usage.complete }
+    var missingTasks: Int { gaps.filter { $0.hasPrefix("no_trace_for_task:") }.count }
+    var roomMatches: Int { entries.filter(\.byRoom).count }
+
+    struct Usage {
+        let calls, reported, fullyReported, tools, failedTools: Int
+        let tokens: Int?
+        let complete: Bool
+
+        var breakdown: String {
+            var parts = [String]()
+            if fullyReported > 0 { parts.append("完整上报 \(fullyReported) 次") }
+            if reported > fullyReported { parts.append("部分上报 \(reported - fullyReported) 次") }
+            if calls > reported { parts.append("未上报 \(calls - reported) 次") }
+            return parts.joined(separator:" · ")
+        }
+
+        init(_ entries: [Entry]) {
+            let steps = entries.flatMap(\.steps)
+            let models = steps.filter { $0.fields["type"] == .string("GENERATION") }
+            let measured = models.compactMap(\.tokens)
+            calls = models.count
+            reported = measured.count
+            tokens = measured.isEmpty ? nil : Int(exactly:measured.reduce(0.0) { $0 + Double($1) })
+            fullyReported = models.filter(\.usageComplete).count
+            complete = tokens != nil && fullyReported == calls
+            let executions = steps.filter(\.isTool)
+            tools = executions.count
+            failedTools = executions.filter { $0.status == "失败" }.count
+        }
+    }
+
+    struct Agent: Identifiable {
+        let name: String
+        let usage: Usage
+        let runs: [Run]
+        var id: String { name }
+    }
+
+    struct Run: Identifiable {
+        let id: String
+        let entries: [Entry]
+        var start: Date? { entries.first?.start }
+        var durationMS: Int? { span(entries) }
+    }
+
+    private static func span(_ entries: [Entry]) -> Int? {
+        guard let first = entries.compactMap(\.start).min(), let last = entries.compactMap(\.end).max() else { return nil }
+        return Int(exactly:(last.timeIntervalSince(first) * 1000).rounded())
+    }
 
     struct Entry: Identifiable {
         let id, name, agent: String
-        let task: String?
+        let task, taskTitle: String?
+        let runID: String
+        let start, end: Date?
         let byRoom: Bool
         let steps: [Step]
         let trace: JSONValue
     }
 
     struct Step: Identifiable {
-        let id: String
+        let id, traceID: String
         let fields: [String:JSONValue]
         let start, end: Date?
         var name: String { fields["name"]?.string ?? fields["model"]?.string ?? fields["type"]?.string ?? "执行步骤" }
-        private var httpFailure: Int? {
+        private func attribute(_ key: String) -> JSONValue? {
             let meta = fields["metadata"]?.object
-            let code = meta?["http.response.status_code"] ?? meta?["attributes"]?.object?["http.response.status_code"]
+            return meta?[key] ?? meta?["attributes"]?.object?[key]
+        }
+        func missingContent(_ key: String) -> String? {
+            if let value = fields[key], value != .null { return value == .string("") ? "空文本" : nil }
+            if let error = attribute("agentteams.telemetry.\(key).capture_error")?.string, !error.isEmpty {
+                return "采集失败 · " + error
+            }
+            let capture = attribute("agentteams.telemetry.capture_content")
+            return capture == .string("false") || capture == .bool(false) ? "内容采集已关闭" : "未采集"
+        }
+        var isTool: Bool {
+            fields["type"] == .string("TOOL") || attribute("gen_ai.operation.name") == .string("execute_tool")
+        }
+        private var httpFailure: Int? {
+            let code = attribute("http.response.status_code")
             let value: Int?
             if case .number(let number) = code { value = Int(exactly:number) }
             else { value = code?.string.flatMap(Int.init) }
@@ -39,6 +107,8 @@ struct TaskTraceReport {
             }
             return nil
         }
+        var inputTokens: Int? { usage("input").flatMap(Int.init(exactly:)) }
+        var outputTokens: Int? { usage("output").flatMap(Int.init(exactly:)) }
         var tokens: Int? {
             guard fields["type"] == .string("GENERATION") else { return nil }
             if let total = usage("total") { return Int(exactly:total) }
@@ -48,8 +118,7 @@ struct TaskTraceReport {
         }
         var usageComplete: Bool { usage("total") != nil || (usage("input") != nil && usage("output") != nil) }
         var status: String {
-            let meta = fields["metadata"]?.object
-            let outcome = meta?["agentteams.outcome"]?.string ?? meta?["attributes"]?.object?["agentteams.outcome"]?.string
+            let outcome = attribute("agentteams.outcome")?.string
             if outcome == "cancelled" { return "已取消" }
             if fields["level"] == .string("ERROR") || outcome == "error" || httpFailure != nil { return "失败" }
             return end == nil ? "未结束" : "已结束"
@@ -67,6 +136,12 @@ struct TaskTraceReport {
               case let .array(rows) = bundle["traces"] else { throw APIError.invalidResponse }
         complete = bundle["retrieval_complete"] == .bool(true)
         gaps = bundle["gaps"]?.strings ?? []
+        var titles: [String:String] = [:]
+        if case let .array(tasks) = bundle["tasks"] {
+            for task in tasks.compactMap(\.object) {
+                if let id = task["task_id"]?.string { titles[id] = task["title"]?.string ?? id }
+            }
+        }
         var ids = Set<String>()
         entries = try rows.map { row in
             guard let item = row.object, let raw = item["trace"], let trace = raw.object,
@@ -76,6 +151,9 @@ struct TaskTraceReport {
             let agent = [trace["userId"],metadata?["agentteams.worker.name"],nested?["agentteams.worker.name"],
                          metadata?["gen_ai.agent.id"],nested?["gen_ai.agent.id"]]
                 .compactMap { $0?.string }.first { !$0.isEmpty } ?? "未识别 Agent"
+            let owner = item["task_id"]?.string
+            if let owner, !titles.isEmpty, titles[owner] == nil { throw APIError.invalidResponse }
+            let run = metadata?["agentteams.run.id"]?.string ?? nested?["agentteams.run.id"]?.string ?? ""
             var steps = [Step]()
             var seen = Set<String>()
             if case let .array(observations) = item["observations"] {
@@ -83,77 +161,182 @@ struct TaskTraceReport {
                     guard let fields = observation.object, let key = fields["id"]?.string, !key.isEmpty,
                           fields["traceId"] == nil || fields["traceId"] == .string(id) else { throw APIError.invalidResponse }
                     guard seen.insert(key).inserted else { continue }
-                    steps.append(Step(id:key, fields:fields, start:TaskEvent.date(fields["startTime"]), end:TaskEvent.date(fields["endTime"])))
+                    steps.append(Step(id:key,traceID:id,fields:fields, start:TaskEvent.date(fields["startTime"]), end:TaskEvent.date(fields["endTime"])))
                 }
-            }
+            } else if let observations = item["observations"], observations != .null { throw APIError.invalidResponse }
             steps.sort { ($0.start ?? .distantFuture) < ($1.start ?? .distantFuture) }
-            return Entry(id:id, name:trace["name"]?.string ?? "Trace", agent:agent, task:item["task_id"]?.string,
-                         byRoom:item["correlation"] == .string("task_room"), steps:steps, trace:raw)
+            let start = [TaskEvent.date(trace["timestamp"]),steps.first?.start].compactMap { $0 }.min()
+            let last = steps.compactMap { $0.end ?? $0.start }.max()
+            return Entry(id:id,name:trace["name"]?.string ?? "Trace",agent:agent,task:owner,
+                         taskTitle:owner.flatMap { titles[$0] },runID:run.isEmpty ? id : run,
+                         start:start,end:[start,last].compactMap { $0 }.max(),
+                         byRoom:item["correlation"] == .string("task_room"),steps:steps,trace:raw)
         }
-        let calls = entries.flatMap(\.steps).filter { $0.fields["type"] == .string("GENERATION") }
-        let reported = calls.compactMap(\.tokens)
-        tokens = reported.isEmpty ? nil : Int(exactly:reported.reduce(0.0) { $0 + Double($1) })
-        usageComplete = !calls.isEmpty && calls.allSatisfy(\.usageComplete)
+        durationMS = Self.span(entries)
+        usage = Usage(entries)
+        agents = Dictionary(grouping:entries,by:\.agent).map { agent, items in
+            let runs = Dictionary(grouping:items,by:\.runID).map { key, rows in
+                Run(id:key,entries:rows.sorted { ($0.start ?? .distantFuture, $0.id) < ($1.start ?? .distantFuture, $1.id) })
+            }.sorted { ($0.start ?? .distantFuture, $0.id) < ($1.start ?? .distantFuture, $1.id) }
+            return Agent(name:agent,usage:Usage(items),runs:runs)
+        }.sorted { ($0.usage.tokens ?? -1) == ($1.usage.tokens ?? -1)
+            ? $0.name < $1.name : ($0.usage.tokens ?? -1) > ($1.usage.tokens ?? -1) }
     }
+}
+
+private func elapsed(_ ms: Int?) -> String {
+    guard let ms else { return "未上报" }
+    if ms < 1000 { return "\(ms) ms" }
+    if ms < 60_000 { return String(format:"%.1f 秒",Double(ms)/1000) }
+    return "\(ms / 60_000) 分 \(ms / 1000 % 60) 秒"
 }
 
 struct TaskTracePanel: View {
     let report: TaskTraceReport
+    @State private var agentName: String?
+    @State private var selected: TaskTraceReport.Step?
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
-        if !report.complete { Text("Trace 查询未完成，以下记录可能不全。").foregroundStyle(Color.waiting) }
-        if report.entries.isEmpty { Text("暂无 Trace").foregroundStyle(Color.muted) }
-        if let tokens = report.tokens {
-            Text("模型用量 · \(tokens) Token" + (report.usageComplete ? "" : "（部分上报）"))
-                .font(.meta).foregroundStyle(Color.muted)
-        }
-        ForEach(report.entries) { entry in
+        VStack(alignment:.leading,spacing:6) {
+            if !report.complete { Text("Trace 查询未完成，以下记录可能不全。").foregroundStyle(Color.waiting) }
+            if report.missingTasks > 0 { Text("\(report.missingTasks) 个任务节点缺少 Trace").foregroundStyle(Color.waiting) }
+            if report.roomMatches > 0 { Text("\(report.roomMatches) 条记录按房间关联，缺少任务标识。").foregroundStyle(Color.muted) }
+            if let agent = report.agents.first(where:{ $0.name == agentName }) ?? report.agents.first {
+                summary
+                ForEach(report.agents) { item in
+                    agentRow(item,active:item.id == agent.id)
+                }
+                Divider()
+                ForEach(agent.runs) { run in
+                    DisclosureGroup {
+                        ForEach(run.entries) { entry in
+                            trace(entry)
+                        }
+                    } label: {
+                        VStack(alignment:.leading,spacing:3) {
+                            Text(run.entries.first?.taskTitle ?? run.entries.first?.name ?? "执行记录")
+                                .font(.bar).lineLimit(size.isAccessibilitySize ? nil : 2)
+                            if let start = run.start {
+                                Text(start,format:.dateTime.month().day().hour().minute().second())
+                                    .font(.meta).foregroundStyle(Color.muted)
+                            }
+                            Text("\(run.entries.count) 条 Trace · \(elapsed(run.durationMS))")
+                                .font(.meta).foregroundStyle(Color.muted)
+                        }.frame(minHeight:44)
+                    }
+                }.id(agent.id)
+            } else { Text("暂无 Trace").foregroundStyle(Color.muted) }
+            if !report.gaps.isEmpty {
+                DisclosureGroup {
+                    ToolValue(text:report.gaps.joined(separator:"\n"))
+                } label: { Text("采集说明 · \(report.gaps.count)").frame(minHeight:44) }
+            }
+        }.sheet(item:$selected) { step in TraceStepDetails(step:step) }
+    }
+
+    private var summary: some View {
+        let usage = report.usage
+        return VStack(alignment:.leading,spacing:4) {
+            let value = report.tokens.map { "\($0) Token" } ?? "未上报"
+            Text("模型用量 · " + value + (report.usageComplete || report.tokens == nil ? "" : "（部分上报）")).font(.bar)
+            Text("模型调用 \(usage.calls) 次 · 工具执行 \(usage.tools) 次 · 时间跨度 \(elapsed(report.durationMS))")
+            if usage.calls > 0 && !report.usageComplete {
+                Text(usage.breakdown).foregroundStyle(Color.waiting)
+            }
+        }.font(.meta).panel()
+    }
+
+    private func agentRow(_ agent: TaskTraceReport.Agent, active: Bool) -> some View {
+        let usage = agent.usage
+        return Button { agentName = agent.name } label: {
+            HStack {
+                Image(systemName:active ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(active ? Color.running : Color.muted)
+                VStack(alignment:.leading,spacing:3) {
+                    Text(agent.name).font(.bar)
+                    let amount = usage.tokens.map { "\($0) Token" + (usage.complete ? "" : "（部分）") } ?? "用量未上报"
+                    Text("\(amount) · 模型 \(usage.calls) 次 · 工具 \(usage.tools) 次" +
+                         (usage.failedTools == 0 ? "" : " · 工具失败 \(usage.failedTools) 次"))
+                        .font(.meta).foregroundStyle(Color.muted)
+                }
+                Spacer()
+            }.multilineTextAlignment(.leading).frame(minHeight:44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private func trace(_ entry: TaskTraceReport.Entry) -> some View {
+        VStack(alignment:.leading,spacing:4) {
+            Text("\(entry.name) · \(entry.steps.count) 步").font(.bar)
+            Text(entry.id).font(.meta.monospaced()).textSelection(.enabled)
+            if let task = entry.task { Text("所属任务 · " + task).font(.meta) }
+            if entry.byRoom { Text("通过任务房间关联").foregroundStyle(Color.muted) }
+            if entry.steps.isEmpty { Text("未采集到步骤").foregroundStyle(Color.muted) }
+            ForEach(entry.steps) { step in
+                Button { selected = step } label: {
+                    HStack {
+                        VStack(alignment:.leading,spacing:3) {
+                            Text(step.name).lineLimit(size.isAccessibilitySize ? nil : 2)
+                            let line = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:2)) : AnyLayout(HStackLayout())
+                            line {
+                                if let start = step.start { Text(start,format:.dateTime.hour().minute().second()) }
+                                if let ms = step.milliseconds { Text(elapsed(ms)) }
+                                Text(step.status).foregroundStyle(step.status == "失败" ? Color.red : Color.muted)
+                            }.font(.meta)
+                            if let tokens = step.tokens {
+                                Text("\(tokens) Token" + (step.usageComplete ? "" : "（部分上报）")).font(.meta)
+                            }
+                        }
+                        Spacer()
+                        Image(systemName:"chevron.right").font(.meta)
+                    }.multilineTextAlignment(.leading).frame(minHeight:44).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
             DisclosureGroup {
-                VStack(alignment:.leading, spacing:6) {
-                    Text(entry.id).font(.meta.monospaced()).textSelection(.enabled)
-                    if let task = entry.task { Text("所属任务 · " + task).font(.meta) }
-                    if entry.byRoom { Text("通过任务房间关联").foregroundStyle(Color.muted) }
-                    if entry.steps.isEmpty { Text("未采集到步骤").foregroundStyle(Color.muted) }
-                    ForEach(entry.steps) { step in
-                        DisclosureGroup {
-                            VStack(alignment:.leading,spacing:6) {
-                                if let detail = step.detail { Text(detail).textSelection(.enabled) }
-                                ForEach(["input","output"], id:\.self) { key in
-                                    if let value = step.fields[key], value != .null {
-                                        Text(key == "input" ? "输入" : "输出").font(.bar)
-                                        if value.isToolPreview { Text("服务端仅提供预览").font(.meta).foregroundStyle(Color.waiting) }
-                                        ToolValue(text:value.toolText,preview:value.isToolPreview)
-                                    }
-                                }
-                                DisclosureGroup("原始步骤") { ToolValue(text:JSONValue.object(step.fields).display) }
-                            }.frame(maxWidth:.infinity,alignment:.leading)
-                        } label: {
-                            VStack(alignment:.leading,spacing:3) {
-                                Text(step.name).lineLimit(2)
-                                if let tokens = step.tokens {
-                                    Text("\(tokens) Token" + (step.usageComplete ? "" : "（部分上报）")).font(.meta)
-                                }
-                                HStack {
-                                    if let start = step.start { Text(start,format:.dateTime.hour().minute().second()) }
-                                    if let ms = step.milliseconds { Text("\(ms) ms") }
-                                    Text(step.status).foregroundStyle(step.status == "失败" ? Color.red : Color.muted)
-                                }.font(.meta)
-                            }.frame(minHeight:44)
+                ToolValue(text:entry.trace.display)
+            } label: { Text("原始 Trace").frame(minHeight:44) }
+        }.frame(maxWidth:.infinity,alignment:.leading)
+    }
+}
+
+private struct TraceStepDetails: View {
+    let step: TaskTraceReport.Step
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment:.leading,spacing:8) {
+                    Text(step.name).font(.bar)
+                    Text([step.isTool ? "工具执行" : step.fields["model"]?.string ?? step.fields["type"]?.string,step.status,
+                          step.milliseconds.map { elapsed($0) }].compactMap { $0 }.joined(separator:" · ")).foregroundStyle(Color.muted)
+                    if let detail = step.detail { Text(detail).foregroundStyle(Color.waiting).textSelection(.enabled) }
+                    if let tokens = step.tokens {
+                        Text("模型用量 · \(tokens) Token" + (step.usageComplete ? "" : "（部分上报）"))
+                        let input = step.inputTokens.map(String.init) ?? "未上报"
+                        let output = step.outputTokens.map(String.init) ?? "未上报"
+                        Text("输入 \(input) · 输出 \(output)").font(.meta)
+                    }
+                    Text("Trace ID · " + step.traceID).font(.meta.monospaced()).textSelection(.enabled)
+                    #if os(iOS)
+                    ToolCopyButton(title:"复制 Trace ID",text:step.traceID)
+                    #endif
+                    ForEach(["input","output"],id:\.self) { key in
+                        Divider()
+                        Text(key == "input" ? "输入" : "输出").font(.bar)
+                        if let message = step.missingContent(key) {
+                            Text(message).font(.meta).foregroundStyle(Color.muted)
+                        } else if let value = step.fields[key] {
+                            if value.isToolPreview { Text("服务端仅提供预览").font(.meta).foregroundStyle(Color.waiting) }
+                            ToolValue(text:value.toolText,preview:value.isToolPreview)
                         }
                     }
-                    DisclosureGroup("原始 Trace") { ToolValue(text:entry.trace.display) }
-                }
-            } label: {
-                VStack(alignment:.leading,spacing:3) {
-                    Text(entry.name).lineLimit(2)
-                    Text("\(entry.agent) · \(entry.steps.count) 步").font(.meta).foregroundStyle(Color.muted)
-                }.frame(minHeight:44)
-            }
-        }
-        if !report.gaps.isEmpty {
-            DisclosureGroup("采集说明 · \(report.gaps.count)") {
-                ToolValue(text:report.gaps.joined(separator:"\n"))
-            }
-        }
+                    DisclosureGroup {
+                        ToolValue(text:JSONValue.object(step.fields).display)
+                    } label: { Text("原始步骤").frame(minHeight:44) }
+                }.frame(maxWidth:.infinity,alignment:.leading).padding(14)
+            }.background(Color.surface).detailBar("步骤详情")
+            .toolbar { Button("完成") { dismiss() } }
+        }.font(.copy).foregroundStyle(Color.ink).tint(.ink)
     }
 }

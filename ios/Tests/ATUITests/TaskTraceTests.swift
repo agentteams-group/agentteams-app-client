@@ -4,6 +4,72 @@ import ATCore
 @testable import ATUI
 
 struct TaskTraceTests {
+    @Test func groupsOnlySameAgentAndRunAndCountsEachOverlappingStepOnce() throws {
+        let data = try JSONDecoder().decode(JSONValue.self,from:Data(#"""
+        {"team_id":"dev","task_id":"root","retrieval_complete":true,
+         "tasks":[{"task_id":"root"},{"task_id":"node","title":"实现"}],
+         "gaps":["no_trace_for_task:other","collection_completeness_not_proven:backend_snapshot_only"],
+         "traces":[
+          {"task_id":"root","correlation":"task_room","trace":{"id":"one","userId":"qa","timestamp":1000,
+            "metadata":{"agentteams.run.id":"r"}},"observations":[
+            {"id":"t","type":"TOOL","startTime":2000,"endTime":5000,"level":"ERROR"},
+            {"id":"m","type":"GENERATION","usage":{"total":0},"startTime":2000,"endTime":4500}]},
+          {"task_id":"node","trace":{"id":"two","userId":"dev","timestamp":3000,"metadata":{"agentteams.run.id":"r"}},
+           "observations":[{"id":"m","type":"GENERATION","usageDetails":{"input":7,"total":20},"usage":{"input":8,"output":11},
+            "startTime":3000,"endTime":7000},{"id":"m","type":"GENERATION","usage":{"total":900}},
+            {"id":"t","type":"SPAN","metadata":{"attributes":{"gen_ai.operation.name":"execute_tool","http.response.status_code":500}}}]},
+          {"task_id":"node","trace":{"id":"three","metadata":{"attributes":{"agentteams.worker.name":"dev","agentteams.run.id":"r"}}},
+           "observations":[{"id":"m","type":"GENERATION","startTime":6000,"endTime":7500,"usage":{"output":2}}]},
+          {"task_id":"node","trace":{"id":"four","userId":"dev"},"observations":[
+            {"id":"u","type":"GENERATION","startTime":9000}]}]}
+        """#.utf8))
+        let report = try TaskTraceReport(data,taskID:"root",teamID:"dev")
+        #expect(report.durationMS == 8000)
+        #expect(report.missingTasks == 1 && report.roomMatches == 1)
+        #expect(report.agents.map(\.name) == ["dev","qa"])
+        #expect(report.usage.calls == 4 && report.usage.reported == 3)
+        #expect(report.usage.fullyReported == 2)
+        #expect(report.usage.breakdown == "完整上报 2 次 · 部分上报 1 次 · 未上报 1 次")
+        #expect(report.usage.tools == 2 && report.usage.failedTools == 2)
+        #expect(report.tokens == 22 && !report.usageComplete)
+        let dev = try #require(report.agents.first)
+        #expect(dev.runs.count == 2 && dev.usage.tokens == 22)
+        #expect(dev.usage.calls == 3 && dev.usage.reported == 2)
+        #expect(dev.runs.first?.entries.map(\.id) == ["two","three"])
+        #expect(dev.runs.first?.durationMS == 4500)
+        #expect(dev.runs.first?.entries.first?.taskTitle == "实现")
+        let step = try #require(dev.runs.first?.entries.first?.steps.first)
+        #expect(step.inputTokens == 7 && step.outputTokens == 11)
+        #expect(report.agents.last?.usage.tokens == 0)
+        #expect(report.agents.last?.usage.complete == true)
+    }
+
+    @Test func missingTimesMissingUsageAndCancelledToolsStayDistinct() throws {
+        let data = try JSONDecoder().decode(JSONValue.self,from:Data(#"""
+        {"task_id":"root","traces":[{"trace":{"id":"a"},"observations":[
+            {"id":"c","type":"TOOL","level":"ERROR","metadata":{"agentteams.outcome":"cancelled"}},
+            {"id":"m","type":"GENERATION","usage":{"input":-1,"total":2.5}},
+            {"id":"c2","type":"TOOL","usage":{"total":999},"output":{"preview":"head","truncated":true}}]}]}
+        """#.utf8))
+        let report = try TaskTraceReport(data,taskID:"root",teamID:nil)
+        #expect(report.durationMS == nil && report.tokens == nil)
+        #expect(report.agents.first?.runs.first?.entries.count == 1)
+        #expect(report.usage.calls == 1 && report.usage.reported == 0)
+        #expect(report.usage.breakdown == "未上报 1 次")
+        #expect(report.usage.tools == 2 && report.usage.failedTools == 0)
+        #expect(report.entries.first?.steps.last?.fields["output"]?.isToolPreview == true)
+    }
+
+    @Test func doesNotMixOutsideTaskIDsOrMalformedStepsWithAnAuthorizedBundle() throws {
+        for body in [
+            #"{"task_id":"root","tasks":[{"task_id":"root"}],"traces":[{"task_id":"other","trace":{"id":"x"}}]}"#,
+            #"{"task_id":"root","traces":[{"trace":{"id":"x"},"observations":{"unexpected":true}}]}"#
+        ] {
+            let data = try JSONDecoder().decode(JSONValue.self,from:Data(body.utf8))
+            #expect(throws:APIError.self) { try TaskTraceReport(data,taskID:"root",teamID:nil) }
+        }
+    }
+
     @Test func bindsResponseToTaskAndTeamAndPreservesGaps() throws {
         let data: JSONValue = .object(["team_id":.string("dev"),"task_id":.string("root"),
             "retrieval_complete":.bool(false),"traces":.array([]),"gaps":.array([.string("no_trace_for_task:node")])])
@@ -36,6 +102,21 @@ struct TaskTraceTests {
         #expect(entry.steps[1].detail == "HTTP 503")
         #expect(report.tokens == 12)
         #expect(!report.usageComplete)
+    }
+
+    @Test func distinguishesDisabledUnavailableAndFailedContentFromEmptyOutput() throws {
+        let data = try JSONDecoder().decode(JSONValue.self,from:Data(#"""
+        {"task_id":"root","traces":[{"trace":{"id":"x"},"observations":[
+          {"id":"a","metadata":{"attributes":{"agentteams.telemetry.capture_content":"false"}}},
+          {"id":"b","metadata":{"agentteams.telemetry.output.capture_error":"TypeError"},"input":"ok","output":null},
+          {"id":"c","output":""}]}]}
+        """#.utf8))
+        let steps = try #require(TaskTraceReport(data,taskID:"root",teamID:nil).entries.first?.steps)
+        #expect(steps[0].missingContent("input") == "内容采集已关闭")
+        #expect(steps[1].missingContent("output") == "采集失败 · TypeError")
+        #expect(steps[1].missingContent("input") == nil)
+        #expect(steps[2].missingContent("input") == "未采集")
+        #expect(steps[2].missingContent("output") == "空文本")
     }
 
     @Test func rejectsObservationFromAnotherTrace() throws {

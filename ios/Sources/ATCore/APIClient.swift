@@ -73,8 +73,9 @@ public final class APIClient: @unchecked Sendable {
 
     private func perform<T: Decodable>(_ type: T.Type, server: ServerAddress, path: [String],
                                        token: String?, method: String, query: [String:String],
-                                       body: [String:JSONValue]?) async throws -> T {
+                                       body: [String:JSONValue]?, timeout: TimeInterval? = nil) async throws -> T {
         var request = URLRequest(url: server.url(path, query: query))
+        if let timeout { request.timeoutInterval = timeout }
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
@@ -100,12 +101,13 @@ public final class APIClient: @unchecked Sendable {
         let team = task.teamID ?? ""
         // Controller may spend up to 90 seconds querying Langfuse. Keep other requests on their normal timeout.
         let config = transport.configuration
-        config.timeoutIntervalForRequest = 90
-        config.timeoutIntervalForResource = 95
+        config.timeoutIntervalForRequest = 100
+        config.timeoutIntervalForResource = 120
         let session = URLSession(configuration:config,delegate:NoRedirect(),delegateQueue:nil)
         defer { session.finishTasksAndInvalidate() }
-        return try await APIClient(transport:session).request(JSONValue.self,server:s.controller,path:path,
-            token:s.accessToken,query:team.isEmpty ? [:] : ["team":team])
+        return try await APIClient(transport:session).perform(JSONValue.self,server:s.controller,path:path,
+            token:s.accessToken,method:"GET",query:team.isEmpty ? [:] : ["team":team],body:nil,
+            timeout:config.timeoutIntervalForRequest)
     }
 
     public func login(matrix: ServerAddress, controller: ServerAddress, username: String, password: String) async throws -> AccountSession {
