@@ -76,6 +76,92 @@ enum FilePreviewIssue: Equatable {
     }
 }
 
+private struct PreviewContent: View {
+    let url: URL
+    let source: String?
+    @State private var readable: String?
+    @State private var mode = 0
+    private var ext: String { url.pathExtension.lowercased() }
+
+    static func isText(_ ext: String) -> Bool {
+        ["md","markdown","txt","html","htm","json","yaml","yml","py","swift","js","ts","log","csv","tsv","sh","go","xml","patch","diff"].contains(ext)
+    }
+
+    var body: some View {
+        if let source {
+            let html = ["html","htm"].contains(ext)
+            Tabs(labels: html ? ["网页","正文","源码"] : ["预览","源码"], selected: $mode)
+            #if os(iOS)
+            if html && mode == 0 { SafeHTML(source: source, readable: $readable) }
+            else if html && mode == 1 {
+                ScrollView {
+                    Text(readable ?? "暂无可提取的正文，请切换至源码。")
+                        .frame(maxWidth: .infinity, alignment: .leading).lineSpacing(4).textSelection(.enabled)
+                }
+            } else { text(source) }
+            #else
+            text(source)
+            #endif
+        } else {
+            #if os(iOS)
+            if ext == "pdf" { PDFPages(url:url) }
+            else if ["ppt","pptx"].contains(ext) { SlidesPreview(url:url) }
+            else if ["html","htm"].contains(ext) { Text("网页过大或编码不支持。") }
+            else if QLPreviewController.canPreview(url as NSURL) { QuickPreview(url: url) }
+            else { Text("此格式无法预览。") }
+            #else
+            Text("请下载后打开")
+            #endif
+        }
+    }
+
+    private func text(_ value: String) -> some View {
+        ScrollView {
+            if mode == 0 && ["md","markdown"].contains(ext) {
+                MarkdownContent(source:value).frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled)
+            } else if mode == 0 && ext == "json" {
+                Text(verbatim:formattedJSON(value)).font(.copy.monospaced())
+                    .frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled)
+            } else {
+                Text(value).font(.copy.monospaced()).frame(maxWidth: .infinity,alignment: .leading).textSelection(.enabled)
+            }
+        }
+    }
+}
+
+#if os(iOS)
+struct DraftPreview: View {
+    let file: Attachment
+    @State private var local: FileDownload?
+    @State private var failed = false
+    private var tooLarge: Bool { PreviewLimit.exceeded(file.ext,size:Int64(file.data.count)) }
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:6) {
+            Text("待发送附件").font(.meta).foregroundStyle(Color.muted)
+            if tooLarge {
+                Text("文件超过 \(PreviewLimit.megabytes(file.ext)) MiB 预览上限。")
+            } else if failed {
+                Text("无法打开此附件，草稿已保留。")
+            } else if let local {
+                PreviewContent(url:local.url,source:source)
+            } else { ProgressView("正在打开附件…") }
+        }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+            .padding(.horizontal,14).detailBar(file.name)
+            .task(id:file.id) {
+                guard !tooLarge else { return }
+                do { local = try await file.localPreview() }
+                catch { if !Task.isCancelled { failed = true } }
+            }
+    }
+
+    private var source: String? {
+        guard file.data.count <= 2_000_000, PreviewContent.isText(file.ext) || file.mime.hasPrefix("text/") else { return nil }
+        return String(data:file.data,encoding:.utf8)
+    }
+}
+#endif
+
 struct FilePreview: View {
     @Environment(\.dynamicTypeSize) private var size
     @Environment(\.dismiss) private var dismiss
@@ -86,7 +172,6 @@ struct FilePreview: View {
     @State private var download: FileDownload?
     @State private var requestedOriginal = false
     @State private var source: String?
-    @State private var readable: String?
     @State private var failure: FilePreviewIssue?
     @State private var state: String?
     @State private var retry = 0
@@ -95,7 +180,6 @@ struct FilePreview: View {
     @State private var saved: BrowserFile?
     @State private var linkDashboard = false
     private var writable: [Team] { store.teams.filter { $0.includes(human: store.profile?.name ?? "") } }
-    @State private var mode = 0
     private var ext: String { (file.name as NSString).pathExtension.lowercased() }
 
     var body: some View {
@@ -145,30 +229,8 @@ struct FilePreview: View {
                     let url = download.url
                     if PreviewLimit.exceeded(ext,size:download.size) {
                         Label("已下载原件，文件超过预览上限。",systemImage:"arrow.down.doc")
-                    } else if let source {
-                        let html = ["html","htm"].contains(ext)
-                        Tabs(labels: html ? ["网页","正文","源码"] : ["预览","源码"], selected: $mode)
-                        #if os(iOS)
-                        if html && mode == 0 { SafeHTML(source: source, readable: $readable) }
-                        else if html && mode == 1 {
-                            ScrollView {
-                                Text(readable ?? "暂无可提取的正文，请切换至源码。")
-                                    .frame(maxWidth: .infinity, alignment: .leading).lineSpacing(4).textSelection(.enabled)
-                            }
-                        } else { text(source) }
-                        #else
-                        text(source)
-                        #endif
                     } else {
-                        #if os(iOS)
-                        if ext == "pdf" { PDFPages(url:url) }
-                        else if ["ppt","pptx"].contains(ext) { SlidesPreview(url:url) }
-                        else if ["html","htm"].contains(ext) { Text("网页过大或编码不支持，请下载后打开。") }
-                        else if QLPreviewController.canPreview(url as NSURL) { QuickPreview(url: url) }
-                        else { Text("此格式无法预览，请下载后打开。") }
-                        #else
-                        Text("请下载后打开")
-                        #endif
+                        PreviewContent(url:url,source:source)
                     }
                     Spacer(minLength:0)
                     if let saved {
@@ -224,19 +286,6 @@ struct FilePreview: View {
         }
     }
 
-    private func text(_ value: String) -> some View {
-        ScrollView {
-            if mode == 0 && ["md","markdown"].contains(ext) {
-                MarkdownContent(source:value).frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled)
-            } else if mode == 0 && ext == "json" {
-                Text(verbatim:formattedJSON(value)).font(.copy.monospaced())
-                    .frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled)
-            } else {
-                Text(value).font(.copy.monospaced()).frame(maxWidth: .infinity,alignment: .leading).textSelection(.enabled)
-            }
-        }
-    }
-
     private func load() async {
         guard let s = store.session else { return }
         failure = nil
@@ -254,7 +303,7 @@ struct FilePreview: View {
             }
             guard !Task.isCancelled, store.session?.id == s.id else { return }
             if !PreviewLimit.exceeded(ext,size:result.size),
-               ["md","markdown","txt","html","htm","json","yaml","yml","py","swift","js","ts","log","csv","sh","go","xml","patch","diff"].contains(ext) {
+               PreviewContent.isText(ext) {
                 if result.size <= 2_000_000 {
                     source = try? String(contentsOf:result.url,encoding:.utf8)
                 } else { state = "文件较大，已关闭源码模式。" }

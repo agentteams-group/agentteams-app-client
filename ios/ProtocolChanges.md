@@ -258,3 +258,8 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 - Dashboard 89eda67 的 src/lib/group-execution.ts、src/lib/message-read-status.ts 第 37–42、79–96 行和 src/app/api/matrix/rooms/[roomId]/send/route.ts 第 38–48 行。补充是 com.agentteams.group_control v1 的 steer。接受需要 Agent 发送的 com.agentteams.group_control_ack 指向请求事件和目标运行。accepted 可以作为该 Agent 的已读依据。普通 session_receipt、m.read 和其他目标的回执不能证明已接受。
 - AgentTeams 74de68f38 的 shared/lib/runtime_control.py 第 12–43 行检查目标唯一、正文和运行 ID 非空。shared/lib/group_matrix.py 第 109–116、192–196 行有 accepted、rejected 和 run_ended。逐项核对本机 main-dev-worker-dev-team-tester 使用的 agentteams-harness-codex local-20261213011012。/opt/agentteams/codex/src/agentteams_codex/bridge.py 第 687–699、1401–1417、1706–1715 行，确认会话已记入后才接受，还可能收到 run_ending、native_control_rejected。/opt/agentteams/scripts/lib/group_matrix.py 第 23–26、133–143、159–203 行表明部分请求可能由服务端恢复排队，不一定立即回执。仅据实际回执显示，未知原因不推断，未回执不自动重投。停止使用同一事件类型，但 action 不同。
 - ATCore 包内增加 SupplementReceipt，结果按原 targets 顺序返回。接受和拒绝均关联房间、请求事件、完整 Matrix 账号及运行。拒绝索引改按请求事件分组，保持停止控制原判断，显式丢弃撤回回执。未改发送载荷、公开模型、同步过滤器或请求路径，不含 UIKit。直接控制不推测群控结果。
+
+### F30 发送前的本地预览
+
+- 对照 Dashboard 89eda67 的 src/components/dashboard/sections/chat/draft-attachment.tsx，图片、文本及 PDF、PowerPoint 缩略图由本地文件生成。文本摘要读取最多 4096 字节。iOS 沿用单附件输入，原有上传和发送时机不变。
+- ATCore 的 FileDownload 新增包内初始化方法 init(previewing:name:)，接收 Data 和安全文件名，沿用下载文件的随机目录及释放清理。原有 localFile、Matrix、Controller、Dashboard 接口、消息载荷和公开模型均不变。ATCore 仅使用 Foundation，Quick Look 缩略图与预览界面仅在 ATUI 的 iOS 分支使用。

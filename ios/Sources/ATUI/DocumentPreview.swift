@@ -11,7 +11,7 @@ struct PDFPages: View {
 
     var body: some View {
         if count == 0 {
-            Text("文档已加密或无法预览，请下载原件。")
+            Text("文档已加密或无法预览。")
         } else {
             PDFCanvas(view:view)
                 .onAppear(perform:load)

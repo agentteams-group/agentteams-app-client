@@ -1,19 +1,30 @@
 import Foundation
 
-/// Retain the download while previewing or sharing it. Each file owns a private temporary directory.
+/// Keep the file alive while previewing or sharing it. Each instance owns a private temporary directory.
 public final class FileDownload: Sendable {
     package static let previewDirectory = FileManager.default.temporaryDirectory
         .appendingPathComponent("AgentTeamsFilePreviews",isDirectory:true)
     public let url: URL
     public let size: Int64
 
-    fileprivate init(temporary: URL, name: String) throws {
+    fileprivate convenience init(temporary: URL, name: String) throws {
+        let manager = FileManager.default
+        let size = try (manager.attributesOfItem(atPath:temporary.path)[.size] as? NSNumber)?.int64Value ?? 0
+        try self.init(name:name,size:size) { try manager.moveItem(at:temporary,to:$0) }
+    }
+
+    package convenience init(previewing data: Data, name: String) throws {
+        try self.init(name:name,size:Int64(data.count)) { try data.write(to:$0) }
+    }
+
+    private init(name: String, size: Int64, write: (URL) throws -> Void) throws {
+        guard WorkspaceFile.safeName(name) else { throw APIError.invalidAddress }
+        self.size = size
         let manager = FileManager.default
         let folder = Self.previewDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
         url = folder.appendingPathComponent(name)
-        size = try (manager.attributesOfItem(atPath:temporary.path)[.size] as? NSNumber)?.int64Value ?? 0
         try manager.createDirectory(at:folder,withIntermediateDirectories:true)
-        do { try manager.moveItem(at:temporary,to:url) }
+        do { try write(url) }
         catch { try? manager.removeItem(at:folder); throw error }
     }
 

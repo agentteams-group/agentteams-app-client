@@ -15,6 +15,18 @@ struct AttachmentImportTests {
         return provider
     }
 
+    @Test func draftThumbnailLimitsTextAndNeverDecodesBinaryAsText() {
+        let data = Data(String(repeating:"中文",count:1000).utf8)
+        let note = Attachment(name:"说明.MD",mime:"application/octet-stream",data:data)
+        let excerpt = note.textExcerpt
+        #expect(excerpt?.hasPrefix("中文") == true)
+        #expect((excerpt?.utf8.count ?? 0) <= 4096)
+        #expect(excerpt?.contains("�") == false)
+        #expect(Attachment(name:"note",mime:"text/plain",data:Data("Hello".utf8)).textExcerpt == "Hello")
+        #expect(Attachment(name:"archive.zip",mime:"application/zip",data:data).textExcerpt == nil)
+        #expect(Attachment(name:"demo.PPT",mime:"application/vnd.ms-powerpoint",data:data).textExcerpt == nil)
+    }
+
     @Test func imageUsesActualEncodingAndPreservesBytes() async throws {
         let url = try #require(Bundle.module.url(forResource:"animal-1",withExtension:"png"))
         let png = try Data(contentsOf:url)

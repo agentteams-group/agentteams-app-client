@@ -3,6 +3,21 @@ import Foundation
 @testable import ATCore
 
 struct WorkspaceTests {
+    @Test func unsentPreviewsIsolateNamesAndRemoveOnlyTheirOwnBytes() throws {
+        for name in ["","..","a/b.pdf","..\\file","a\0b"] {
+            #expect(throws: APIError.self) { try FileDownload(previewing:Data(),name:name) }
+        }
+        let first = try FileDownload(previewing:Data([1,2]),name:"报告 1.pdf")
+        var other: FileDownload? = try FileDownload(previewing:Data([3]),name:"报告 1.pdf")
+        let url = try #require(other?.url)
+        #expect(first.url != url && url.lastPathComponent == "报告 1.pdf")
+        #expect(first.size == 2 && other?.size == 1)
+        #expect(try Data(contentsOf:url) == Data([3]))
+        other = nil
+        #expect(!FileManager.default.fileExists(atPath:url.deletingLastPathComponent().path))
+        #expect(try Data(contentsOf:first.url) == Data([1,2]))
+    }
+
     @Test func taskSnapshotRejectsExplicitScopeDriftAndAcceptsLegacyResponses() throws {
         let task = BoardTask(id:"dev/p/main",taskID:"main",projectID:"p",teamID:"dev",title:"Test",
                              projectTitle:"",status:"completed",assignee:"",roomID:nil,summary:nil)

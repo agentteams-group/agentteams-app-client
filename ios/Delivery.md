@@ -33,7 +33,7 @@
 |F27|工具审批|已有审批，缺参数折叠、提交态|两组真实 Codex 审批回执原卡核对，模拟器实测历史参数及已批准状态。旧版拦截与失败重试通过测试，真实新审批、过期待验|
 |F28|等待用户与恢复|跨端回执|原位回执、超时、取消、重复提交与消息版本已测。待多端同时处理与恢复执行验证|
 |F29|语音输入|录音和转写|实测语言选择、取消保留草稿及独立应用拒绝麦克风后继续输入。临时应用用合成语音实测设备端中文转写、计时、停止、中断后采用或放弃、连续追加和手动编辑。真机收音、系统中断及完整权限流程待验|
-|F30|文本和附件草稿|附件发送与预览|系统文件选择、PNG 与配文同发、话题文件、下载原件和预览已实测。相册选图、取消、恢复和移除已实测。粘贴与拖入通过数据提供器测试。写消息前注入断网后重试复用图片和事务，下载原件一致。跨 App 手势、实际弱网待验|
+|F30|文本和附件草稿|附件发送与预览|系统文件选择、PNG 与配文同发、话题文件、下载原件和预览已实测。相册选图、取消、恢复和移除已实测。PDF 和 HEIC 发送前预览、返回保留配文、点按移除通过。粘贴与拖入通过数据提供器测试。写消息前注入断网后重试复用图片和事务，下载原件一致。跨 App 手势、实际弱网待验|
 |F31|交付与审查卡|交付及审查|真实交付卡→文件预览→所属任务通过。报告选择、分级与修复文字契约通过，缺真实 review.report|
 |F32|助手提醒|助手提醒配置|平台和团队提醒读取、重新读取与历史定位通过。保存失败、版本冲突重读和权限拒绝契约通过，真实跨端保存冲突待验|
 |F33|状态看板|仅项目工作流，缺主任务接口|实测 1 进行中和 4 已完成，5 项节点数与详情一致，折叠分组、按团队筛选和搜索恢复通过，子任务检索已做单测|
@@ -528,3 +528,12 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - 个人目录的下载契约补测含空格和中文的多级路径。与团队、任务和 Matrix 同名文件并行持有时，各自使用独立目录，释放后全部清理。补齐 PDF、PPT、PPTX 大小写及 50 MiB 上限两侧用例。
 - 验收后逐个确认本人账号、固定路径和内容摘要，再将本轮三件原件移至个人回收站。三次均收到 trashId，原路径均返回 404。未清空回收站，未写团队目录。临时上传、回收与系统保存代码均已移除。仍待真机和其他系统版本、不同权限账号、更多复杂版式验收。
 - Xcode 26.3、Swift 6.2.4、iOS Simulator SDK 26.2。scripts/check.sh 完成，221 项常规测试通过，18 项按需跳过。模拟器诊断连接异常后恢复了暂停的测试进程，以上各轮以 XCTest 结果与截图为据。常规工程的 arm64 和 x86_64 模拟器包已经解压验签，安装后动态库比对一致，浅色启动恢复个人及三个助手头像，见 avatars-document-final.png。build/current/AgentTeamsMobile-simulator.zip 的 SHA-256 为 52e2ce712033960e920808523a400ab47347efcaa400cec807030cc29d3aa51c。
+
+### F30、F41、F49 在发送前查看附件
+
+- 对照 Dashboard 89eda67 的 draft-attachment.tsx、手机输入器与原型的单附件草稿。原有图片缩略图、文件名、格式和大小保留。增加 PDF 和演示文稿首页缩略图、文本片段和点按全屏预览。临时文件与下载原件使用同一套清理逻辑。正文、HTML 隔离、PDF 和幻灯片沿用文件预览组件。文档超过 50 MiB 或其他文件超过 5 MiB 时显示上限并保留草稿。
+- testDocumentDraft 使用 AT_IOS_LIVE_UI=1 和 AT_IOS_LOCAL_PDF=Pagesccce9cac，从“我的 iPhone”选择上轮保存的三页中文 PDF。原“移除”文字仅 24 pt 宽可点击，改为标签内部至少 44 × 44 pt。浅色 draftProof1 用时 26.269 秒，核对系统文件选择器、首页缩略图、输入配文、第二页、侧滑返回、点击按钮左边缘移除、配文保留。见 build/current/unsent-draftFiles.png、unsent-draftCaption.png、unsent-draftPage.png、unsent-draftBack.png。
+- testPhotoDraft 使用 AT_IOS_PHOTO_DRAFT=1。首次仅等到标题时截图为空，改为等待系统图片且验证宽高。浅色 draftProof1 用时 45.549 秒，2.8 MB HEIC 花朵原图显示，回到输入器再选图取消，退出会话重新进入，草稿不丢，移除后文字仍在。见 unsent-photoCaption.png、unsent-photoPreview.png、unsent-photoRestored.png。两项仅使用本机服务已登录的助手会话，不点击发送。
+- 深色、最大辅助字号 draftDark2，testDocumentDraft 24.936 秒。输入器上方保留缩略图、文件名、类型、大小及移除入口，长文件名在中间省略。预览期间直接比较模拟器应用临时文件与原件，逐字节一致，SHA-256 为 97d102bd02790d5a0cd4b5700c560528087270112561b28ec0a89e9f8be384ac，返回后临时副本消失。“我的 iPhone”内主动保存的原件仍在。testArtifactHierarchy 31.592 秒，dev-team 的 index.html 18 KB 正常渲染，所属节点、筛选、排序与原列表返回通过。见 unsent-dark-draftCaption.png、unsent-dark-draftPage.png、unsent-dark-draftBack.png、unsent-dark-artifactHTML.png、unsent-dark-artifactBack.png。
+- 本轮未发送消息。PPT 和 PPTX 的翻页仅在个人文件入口走查，发送前的首屏缩略图待验。文本摘要的 UTF-8 边界、二进制排除、同名文件隔离、非法路径拒绝及释放清理通过测试。跨 App 拖入、粘贴和真实弱网暂未实测。
+- Xcode 26.3、Swift 6.2.4、iOS Simulator SDK 26.2，iPhone 17 Pro iOS 26.3.1。scripts/check.sh 通过，223 项常规测试成功，18 项按需跳过。模拟器诊断连接异常后恢复了暂停的测试进程并核对最终 XCTest 及截图。已解压、验签、安装、比对动态库，arm64 和 x86_64 双架构模拟器包 SHA-256 为 c37e2d646da833c28becb99c794b417d7c9e14389aa0070c7110bd582e8d2da3。浅色启动后个人和三位助手头像均可见，见 build/current/avatars-draft-final.png。

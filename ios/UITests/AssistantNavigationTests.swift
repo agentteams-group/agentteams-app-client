@@ -640,6 +640,60 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testDocumentDraft() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_LOCAL_PDF"] != nil,
+                          "Requires a three-page PDF in the simulator Files picker. No send.")
+        continueAfterFailure = false
+        let name = try XCTUnwrap(env["AT_IOS_LOCAL_PDF"])
+        XCTAssertFalse(name.isEmpty)
+        let app = XCUIApplication()
+        if let size = env["AT_IOS_AX_SIZE"] {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName",size]
+        }
+        app.launch()
+        let assistant = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "AgentTeams 助手")).firstMatch
+        XCTAssertTrue(assistant.waitForExistence(timeout:12))
+        assistant.tap()
+        let caption = app.textFields["chat.composer"]
+        XCTAssertTrue(caption.waitForExistence(timeout:8))
+        XCTAssertFalse(app.buttons["发送"].isEnabled)
+        app.buttons["添加附件"].tap()
+        app.buttons["选择文件"].tap()
+        let file = app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS %@",name)).firstMatch
+        XCTAssertTrue(file.waitForExistence(timeout:8))
+        capture("draftFiles")
+        file.tap()
+        let preview = app.buttons["draft.preview"]
+        XCTAssertTrue(preview.waitForExistence(timeout:8))
+        XCTAssertTrue(preview.label.contains(name))
+        let remove = app.buttons["移除"]
+        for button in [preview,remove] {
+            XCTAssertGreaterThanOrEqual(button.frame.width,44)
+            XCTAssertGreaterThanOrEqual(button.frame.height,44)
+        }
+        caption.tap()
+        caption.typeText("PDF draft")
+        capture("draftCaption")
+        preview.tap()
+        XCTAssertTrue(app.staticTexts["待发送附件"].waitForExistence(timeout:6))
+        XCTAssertTrue(app.staticTexts["1 / 3"].waitForExistence(timeout:6))
+        XCTAssertFalse(app.buttons["发送"].exists)
+        app.buttons["下一页"].tap()
+        XCTAssertTrue(app.staticTexts["2 / 3"].waitForExistence(timeout:4))
+        capture("draftPage")
+        edgeBack(app)
+        XCTAssertTrue(preview.waitForExistence(timeout:6))
+        XCTAssertEqual(caption.value as? String,"PDF draft")
+        XCTAssertTrue(preview.label.contains(name))
+        capture("draftBack")
+        remove.coordinate(withNormalizedOffset:CGVector(dx:0.08,dy:0.5)).tap()
+        XCTAssertTrue(preview.waitForNonExistence(timeout:5))
+        XCTAssertEqual(caption.value as? String,"PDF draft")
+        XCTAssertTrue(app.buttons["发送"].isEnabled)
+    }
+
+    @MainActor
     func testPhotoDraft() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["AT_IOS_PHOTO_DRAFT"] == "1",
                           "Requires a signed-in simulator with sample photos. Opens the assistant without sending.")
@@ -673,12 +727,23 @@ final class AssistantNavigationTests: XCTestCase {
         let remove = app.buttons["移除"]
         XCTAssertTrue(remove.waitForExistence(timeout:8))
         XCTAssertTrue(send.isEnabled)
-        let image = app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH %@", "照片.")).firstMatch
-        XCTAssertTrue(image.waitForExistence(timeout:4))
+        let image = app.buttons["draft.preview"]
+        XCTAssertTrue(image.waitForExistence(timeout:5) && image.label.contains("照片."))
         let filename = image.label
         caption.tap()
         caption.typeText("Photo draft")
         capture("photoCaption")
+        image.tap()
+        XCTAssertTrue(app.staticTexts["待发送附件"].waitForExistence(timeout:6))
+        XCTAssertFalse(app.buttons["发送"].exists)
+        let rendered = app.images.firstMatch
+        XCTAssertTrue(rendered.waitForExistence(timeout:8))
+        XCTAssertGreaterThan(rendered.frame.width,app.frame.width / 2)
+        XCTAssertGreaterThan(rendered.frame.height,100)
+        capture("photoPreview")
+        edgeBack(app)
+        XCTAssertTrue(image.waitForExistence(timeout:5))
+        XCTAssertEqual(caption.value as? String,"Photo draft")
         photos(replacing:true)
         XCTAssertTrue(grid.waitForExistence(timeout:8))
         app.buttons["取消"].tap()

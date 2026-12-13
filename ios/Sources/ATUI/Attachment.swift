@@ -4,6 +4,7 @@ import ImageIO
 import ATCore
 #if os(iOS)
 import PhotosUI
+import QuickLookThumbnailing
 #endif
 
 struct Attachment {
@@ -11,6 +12,18 @@ struct Attachment {
     let name, mime: String
     let data: Data
     var mxc: String?
+
+    var ext: String { (name as NSString).pathExtension.lowercased() }
+
+    var textExcerpt: String? {
+        guard mime.hasPrefix("text/") || ["md","markdown","txt","csv","tsv","json","log"].contains(ext) else { return nil }
+        var prefix = data.prefix(4096)
+        // A UTF-8 character can straddle the preview boundary.
+        while prefix.count < data.count, !prefix.isEmpty, data[prefix.endIndex] & 0xc0 == 0x80 {
+            prefix = prefix.dropLast()
+        }
+        return String(data:prefix,encoding:.utf8)
+    }
 
     static func photo(_ data: Data, name: String = "照片") throws -> Attachment {
         guard let source = CGImageSourceCreateWithData(data as CFData,nil),
@@ -56,6 +69,64 @@ struct Attachment {
          "info": .object(["mimetype": .string(mime), "size": .number(Double(data.count))])]
     }
 }
+
+#if os(iOS)
+extension Attachment {
+    nonisolated func localPreview() async throws -> FileDownload {
+        try Task.checkCancellation()
+        return try FileDownload(previewing:data,name:name)
+    }
+}
+
+struct DraftAttachmentLabel: View {
+    let file: Attachment
+    @State private var thumbnail: UIImage?
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        HStack(spacing:8) {
+            preview.frame(width:38,height:38).background(Color.canvas)
+                .clipShape(RoundedRectangle(cornerRadius:5)).accessibilityHidden(true)
+            VStack(alignment:.leading,spacing:2) {
+                Text(file.name).lineLimit(1).truncationMode(.middle)
+                HStack {
+                    Text(file.ext.uppercased())
+                    Text(ByteCountFormatter.string(fromByteCount:Int64(file.data.count),countStyle:.file))
+                }.font(.meta).foregroundStyle(Color.muted)
+            }
+            Spacer(minLength:0)
+            Image(systemName:"chevron.right").font(.meta).foregroundStyle(Color.muted)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        }.frame(minHeight:44).contentShape(Rectangle())
+            .task(id:file.id) { await loadThumbnail() }
+    }
+
+    @ViewBuilder private var preview: some View {
+        if file.mime.hasPrefix("image/") {
+            ImageThumbnail(source:.draft(file))
+        } else if let thumbnail {
+            Image(uiImage:thumbnail).resizable().scaledToFit()
+        } else if let excerpt = file.textExcerpt, !excerpt.isEmpty {
+            Text(verbatim:excerpt).font(.meta.monospaced()).lineLimit(3)
+        } else {
+            Image(systemName:"doc.text").foregroundStyle(Color.muted)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        }
+    }
+
+    private func loadThumbnail() async {
+        thumbnail = nil
+        guard ["pdf","ppt","pptx"].contains(file.ext),
+              !PreviewLimit.exceeded(file.ext,size:Int64(file.data.count)),
+              let local = try? await file.localPreview() else { return }
+        defer { withExtendedLifetime(local) {} }
+        let request = QLThumbnailGenerator.Request(fileAt:local.url,size:CGSize(width:38,height:38),
+                                                   scale:scale,representationTypes:.thumbnail)
+        let image = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for:request)
+        if !Task.isCancelled { thumbnail = image?.uiImage }
+    }
+}
+#endif
 
 extension AppStore {
     func receiveAttachment(_ providers: [NSItemProvider], for key: String, imagesOnly: Bool) async {

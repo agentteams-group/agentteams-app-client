@@ -8,6 +8,7 @@ struct ChatView: View {
     @FocusState private var composerFocused: Bool
     #if os(iOS)
     @State private var voice = SpeechInput()
+    @State private var previewDraft: UUID?
     private var voiceBusy: Bool { voice.draft.busy }
     #else
     private var voiceBusy: Bool { false }
@@ -152,6 +153,9 @@ struct ChatView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.surface, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
+        .navigationDestination(item:$previewDraft) { id in
+            if let file = draft.attachment, file.id == id { DraftPreview(file:file) }
+        }
         #endif
         .navigationDestination(item:$previewReference) { file in
             FilePreview(store:store,file:.team(file))
@@ -506,7 +510,16 @@ struct ChatView: View {
                 }.fixedSize(horizontal:false,vertical:true)
             }
             if let file = draft.attachment {
-                HStack {
+                HStack(spacing:10) {
+                    #if os(iOS)
+                    Button {
+                        composerFocused = false
+                        previewDraft = file.id
+                    } label: {
+                        DraftAttachmentLabel(file:file)
+                    }.buttonStyle(.plain).disabled(draft.busy || sending)
+                        .accessibilityIdentifier("draft.preview").accessibilityHint("预览待发送附件")
+                    #else
                     if file.mime.hasPrefix("image/") {
                         ImageThumbnail(source:.draft(file)).frame(width:38,height:38)
                     }
@@ -514,7 +527,10 @@ struct ChatView: View {
                     Text((file.name as NSString).pathExtension.uppercased()).font(.meta).foregroundStyle(Color.muted)
                     Text(ByteCountFormatter.string(fromByteCount: Int64(file.data.count), countStyle: .file)).font(.meta)
                     Spacer()
-                    Button("移除") { draft.attachment = nil }.frame(minHeight: 44).disabled(draft.busy)
+                    #endif
+                    Button { draft.attachment = nil } label: {
+                        Text("移除").frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                    }.disabled(draft.busy)
                 }
             }
             if draft.reading != nil {
