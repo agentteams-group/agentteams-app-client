@@ -5,7 +5,8 @@ import ZIPFoundation
 @testable import ATUI
 
 struct PreviewTests {
-    @Test func missingMasterIsRebuiltOnlyInThePreviewCopy() async throws {
+    @Test(arguments:[false,true])
+    func disconnectedLayoutIsRepairedOnlyInThePreviewCopy(hasMaster: Bool) async throws {
         let input = try Archive(accessMode:.create)
         let drawing = #"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main""#
         func put(_ path:String, _ xml:String) throws {
@@ -14,13 +15,23 @@ struct PreviewTests {
                 data.subdata(in:Int($0)..<(Int($0) + $1))
             }
         }
-        try put("[Content_Types].xml","<Types></Types>")
-        try put("ppt/presentation.xml","<sld:presentation><sld:sldIdLst></sld:sldIdLst></sld:presentation>")
-        try put("ppt/_rels/presentation.xml.rels","<Relationships></Relationships>")
+        let master = #"<sld:sldMasterIdLst><sld:sldMasterId id="2147483648" r:id="rIdSMaster1"/></sld:sldMasterIdLst>"#
+        let relation = #"<Relationship Id="rIdSMaster1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>"#
+        let type = #"<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>"#
+        if hasMaster {
+            try put("ppt/slideMasters/slideMaster1.xml","<sld:sldMaster/>")
+            try put("ppt/slideMasters/_rels/slideMaster1.xml.rels",#"<Relationships><Relationship Target="../slideLayouts/slideLayout1.xml"/></Relationships>"#)
+        }
+        try put("[Content_Types].xml","<Types>\(hasMaster ? type : "")</Types>")
+        try put("ppt/presentation.xml","<sld:presentation><sld:sldIdLst></sld:sldIdLst>\(hasMaster ? master : "")</sld:presentation>")
+        try put("ppt/_rels/presentation.xml.rels","<Relationships>\(hasMaster ? relation : "")</Relationships>")
         try put("ppt/slideLayouts/slideLayout1.xml",#"<sld:sldLayout type="blank"/>"#)
         try put("ppt/slideLayouts/_rels/slideLayout1.xml.rels",#"<Relationships><Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/></Relationships>"#)
         try put("ppt/theme/theme1.xml","<a:theme/>")
         try put("ppt/slides/slide1.xml","<sld:sld \(drawing) \(drawing)><sld:r><a:rPr><a:b /></a:rPr><a:t>标题</a:t></sld:r></sld:sld>")
+        let existing = #"<Relationships><Relationship Id="custom" Target="../slideLayouts/slideLayout1.xml"/></Relationships>"#
+        try put("ppt/slides/slide2.xml","<sld:sld/>")
+        try put("ppt/slides/_rels/slide2.xml.rels",existing)
         let bytes = try #require(input.data)
         let original = try FileDownload(previewing:bytes,name:"原件.pptx")
         let preview = try await PresentationPreview.compatibleCopy(original.url)
@@ -28,11 +39,24 @@ struct PreviewTests {
         #expect(copy.url != original.url)
         #expect(try Data(contentsOf:original.url) == bytes)
         let output = try Archive(url:copy.url,accessMode:.read)
-        #expect(output["ppt/slideMasters/slideMaster1.xml"] != nil)
-        let slide = try #require(output["ppt/slides/slide1.xml"])
-        var xml = Data()
-        _ = try output.extract(slide) { xml.append($0) }
-        let text = String(decoding:xml,as:UTF8.self)
+        func read(_ path: String) throws -> String {
+            let part = try #require(output[path])
+            var xml = Data()
+            _ = try output.extract(part) { xml.append($0) }
+            return String(decoding:xml,as:UTF8.self)
+        }
+        let repaired = try read("ppt/presentation.xml")
+        #expect(repaired.contains("</sld:sldMasterIdLst><sld:sldIdLst>"))
+        #expect(try read("ppt/slideLayouts/_rels/slideLayout1.xml.rels").contains("../slideMasters/slideMaster1.xml"))
+        #expect(try read("ppt/_rels/presentation.xml.rels").components(separatedBy:"/slideMaster\"").count == 2)
+        #expect(try read("[Content_Types].xml").components(separatedBy:type).count == 2)
+        #expect(try read("ppt/slides/_rels/slide1.xml.rels").contains("../slideLayouts/slideLayout1.xml"))
+        #expect(try read("ppt/slides/_rels/slide2.xml.rels") == existing)
+        if hasMaster {
+            #expect(repaired.contains(master))
+            #expect(try read("ppt/slideMasters/slideMaster1.xml") == "<sld:sldMaster/>")
+        } else { #expect(output["ppt/slideMasters/slideMaster1.xml"] != nil) }
+        let text = try read("ppt/slides/slide1.xml")
         #expect(text.components(separatedBy:drawing).count == 2)
         #expect(text.contains(#"<a:r><a:rPr b="1"></a:rPr><a:t>标题</a:t></a:r>"#))
         #expect(try await PresentationPreview.compatibleCopy(copy.url) == nil)

@@ -16,7 +16,7 @@ enum PresentationPreview {
             guard parts.count < 512, entry.type == .file, path.utf8.count <= 256,
                   path.hasSuffix(".xml") || path.hasSuffix(".rels"),
                   path.components(separatedBy:"/").allSatisfy(WorkspaceFile.safeName),
-                  !path.hasPrefix("ppt/slideMasters/"), parts[path] == nil,
+                  parts[path] == nil,
                   entry.uncompressedSize <= remaining else { return nil }
             var bytes = Data()
             let crc = try archive.extract(entry) { chunk in
@@ -37,15 +37,43 @@ enum PresentationPreview {
               parts[layout]?.contains(theme) == true, parts["ppt/theme/theme1.xml"] != nil,
               parts["ppt/slides/slide1.xml"] != nil,
               let presentation = parts["ppt/presentation.xml"], presentation.contains("<sld:sldIdLst>"),
-              !presentation.contains("sldMasterId"), parts[relations]?.contains("</Relationships>") == true,
-              parts[relations]?.contains("rIdMaster") == false,
+              let links = parts[relations], links.contains("</Relationships>"),
               parts["[Content_Types].xml"]?.contains("</Types>") == true else { return nil }
+        parts[layout] = parts[layout]?.replacingOccurrences(of:theme,with:#"/slideMaster" Target="../slideMasters/slideMaster1.xml""#)
+
+        // The same exporter can omit all per-slide relationships. Never replace existing ones.
+        for path in parts.keys where path.hasPrefix("ppt/slides/slide") && path.hasSuffix(".xml") {
+            let target = "ppt/slides/_rels/" + (path as NSString).lastPathComponent + ".rels"
+            guard parts[target] == nil else { continue }
+            parts[target] = """
+            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="\(rel)/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>
+            """
+        }
+
+        if parts["ppt/slideMasters/slideMaster1.xml"] != nil {
+            // Some exporters append a master after the slide list but leave the blank layout detached.
+            // Preserve the existing master, relationship IDs and content type.
+            guard parts["ppt/slideMasters/slideMaster2.xml"] == nil,
+                  links.contains(#"/slideMaster" Target="slideMasters/slideMaster1.xml""#),
+                  parts["ppt/slideMasters/_rels/slideMaster1.xml.rels"]?.contains("../slideLayouts/slideLayout1.xml") == true,
+                  let start = presentation.range(of:"<sld:sldMasterIdLst>"),
+                  let end = presentation.range(of:"</sld:sldMasterIdLst>",range:start.upperBound..<presentation.endIndex)
+            else { return nil }
+            let range = start.lowerBound..<end.upperBound
+            var ordered = presentation.replacingCharacters(in:range,with:"")
+            guard let slides = ordered.range(of:"<sld:sldIdLst>") else { return nil }
+            ordered.insert(contentsOf:presentation[range],at:slides.lowerBound)
+            parts["ppt/presentation.xml"] = ordered
+            return try preview(parts,name:url.lastPathComponent)
+        }
+        guard !parts.keys.contains(where:{ $0.hasPrefix("ppt/slideMasters/") }),
+              !presentation.contains("sldMasterId"), !links.contains("rIdMaster") else { return nil }
 
         parts["ppt/presentation.xml"] = presentation.replacingOccurrences(of:"<sld:sldIdLst>",with:
             #"<sld:sldMasterIdLst><sld:sldMasterId id="2147483648" r:id="rIdMaster"/></sld:sldMasterIdLst><sld:sldIdLst>"#)
         parts[relations] = parts[relations]?.replacingOccurrences(of:"</Relationships>",with:
             #"<Relationship Id="rIdMaster" Type="\#(rel)/slideMaster" Target="slideMasters/slideMaster1.xml"/></Relationships>"#)
-        parts[layout] = parts[layout]?.replacingOccurrences(of:theme,with:#"/slideMaster" Target="../slideMasters/slideMaster1.xml""#)
         parts["[Content_Types].xml"] = parts["[Content_Types].xml"]?.replacingOccurrences(of:"</Types>",with:
             #"<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/></Types>"#)
         parts["ppt/slideMasters/slideMaster1.xml"] = """
@@ -60,6 +88,10 @@ enum PresentationPreview {
         <Relationship Id="rId2" Type="\(rel)/theme" Target="../theme/theme1.xml"/></Relationships>
         """
 
+        return try preview(parts,name:url.lastPathComponent)
+    }
+
+    private static func preview(_ parts: [String:String], name: String) throws -> FileDownload? {
         let output = try Archive(accessMode:.create)
         for (path,xml) in parts {
             try Task.checkCancellation()
@@ -69,7 +101,7 @@ enum PresentationPreview {
             }
         }
         guard let data = output.data else { return nil }
-        return try FileDownload(previewing:data,name:url.lastPathComponent)
+        return try FileDownload(previewing:data,name:name)
     }
 
     private static func normalizedSlide(_ xml: String) -> String {
