@@ -130,10 +130,18 @@ struct TaskActions: View {
                 }
             }
         } message: { action in
-            Text(name + "\n" + (room ?? "") + "\n" +
-                 (action == .delete ? "该房间的消息和关联任务文件将永久删除，无法恢复。请先保存需要的产物。"
-                 : action == .archive ? "归档后所有成员将停止同步，消息与产物仍可查看。" : "恢复后可以继续协作。"))
+            Text(confirmationMessage(action))
         }
+    }
+
+    private func confirmationMessage(_ action: RoomAction) -> String {
+        let detail: String
+        switch action {
+        case .delete: detail = "该房间的消息和关联任务文件将永久删除，无法恢复。请先保存需要的产物。"
+        case .archive: detail = "归档后所有成员将停止同步，消息与产物仍可查看。"
+        case .unarchive: detail = "恢复后可以继续协作。"
+        }
+        return "\(name)\n\(room ?? "")\n\(detail)"
     }
 
     private func load() async {
