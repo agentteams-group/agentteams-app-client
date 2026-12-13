@@ -4,6 +4,35 @@ import Testing
 @testable import ATUI
 
 struct SpeechDraftTests {
+    @Test func sendWhileRecordingWaitsForFinalAndOnlyAppliesOnce() {
+        var speech = SpeechDraft(scope:"room",phase:.recording)
+        let id = speech.id
+        speech.finish(send:.init(route:.message,transaction:"draft"))
+        speech.receive(id:id,text:"临时",final:false)
+        #expect(speech.takeTranscript(for:"room",addingTo:"草稿") == nil)
+        speech.receive(id:id,text:"最终",final:true)
+        #expect(speech.takeTranscript(for:"other",addingTo:"") == nil)
+        #expect(speech.pendingSend?.route == .message)
+        #expect(speech.pendingSend?.transaction == "draft")
+        #expect(speech.takeTranscript(for:"room",addingTo:"草稿") == "草稿 最终")
+        #expect(speech.pendingSend == nil)
+        speech.receive(id:id,text:"重复",final:true)
+        #expect(speech.takeTranscript(for:"room",addingTo:"") == nil)
+    }
+
+    @Test func stopOrFailureLeavesNoPendingSend() {
+        var speech = SpeechDraft(scope:"room",phase:.recording)
+        speech.finish()
+        #expect(speech.phase == .transcribing && speech.pendingSend == nil)
+        speech = SpeechDraft(scope:"room",phase:.recording)
+        speech.receive(id:speech.id,text:"片段",final:false)
+        speech.finish(send:.init(route:.message,transaction:nil))
+        speech.receive(id:speech.id,text:"",final:true)
+        #expect(speech.pendingSend == nil)
+        #expect(speech.takeTranscript(for:"room",addingTo:"") == nil)
+        #expect(speech.takeTranscript(for:"room",addingTo:"",usePartial:true) == "片段")
+    }
+
     @Test func waveformMeasuresOnlyValidAudioFrames() throws {
         let format = try #require(AVAudioFormat(standardFormatWithSampleRate:48000,channels:1))
         let buffer = try #require(AVAudioPCMBuffer(pcmFormat:format,frameCapacity:4))

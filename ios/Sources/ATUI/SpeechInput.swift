@@ -17,6 +17,11 @@ enum SpeechLanguage: String, CaseIterable {
 
 struct SpeechDraft {
     enum Phase { case ready, requesting, recording, transcribing, editing }
+    struct SendRequest {
+        let route: SendRoute
+        let transaction: String?
+    }
+    var pendingSend: SendRequest?
     let id = UUID()
     var scope = ""
     var language: SpeechLanguage = .chinese
@@ -41,6 +46,12 @@ struct SpeechDraft {
         return result
     }
 
+    mutating func finish(send: SendRequest? = nil) {
+        guard phase == .recording else { return }
+        pendingSend = send
+        phase = .transcribing
+    }
+
     mutating func interrupt() {
         guard phase == .recording else { return }
         fail(text.isEmpty ? "录音已中断，请重试。" : "录音已中断，已保留部分转写文字。")
@@ -59,6 +70,7 @@ struct SpeechDraft {
     }
 
     mutating func fail(_ reason: String) {
+        pendingSend = nil
         failure = reason
         phase = text.isEmpty ? .ready : .editing
     }
@@ -93,6 +105,7 @@ struct RecordingControls: View {
     let wave: SpeechWaveform
     let started: Date?
     let local: Bool
+    let transcript: String
     let cancel, stop: () -> Void
 
     var body: some View {
@@ -101,10 +114,12 @@ struct RecordingControls: View {
                 Image(systemName:"xmark").font(.system(size:14))
                     .frame(width:44,height:44).contentShape(Rectangle())
             }.accessibilityLabel("取消语音输入")
+            Text(transcript).modifier(ChatBodyFont()).lineLimit(1).truncationMode(.head)
+                .frame(maxWidth:.infinity,alignment:.leading).padding(.trailing,6)
             if let started {
                 Text(started,style:.timer).font(.meta).monospacedDigit().fixedSize()
                     .foregroundStyle(Color.muted).accessibilityLabel(local ? "本地录音中" : "录音中")
-                let heights = wave.heights
+                let heights = wave.heights.suffix(18)
                 Canvas { context, size in
                     let pitch = size.width / CGFloat(heights.count)
                     let width = min(2,pitch * 0.55)
@@ -113,14 +128,14 @@ struct RecordingControls: View {
                                           y:(size.height - height) / 2,width:width,height:height)
                         context.fill(Path(roundedRect:rect,cornerRadius:width / 2),with:.color(Color.muted.opacity(0.55)))
                     }
-                }.frame(height:24).padding(.leading,8).accessibilityHidden(true)
+                }.frame(maxWidth:64).frame(height:24).padding(.leading,8).accessibilityHidden(true)
                 Button(action:stop) {
                     Image(systemName:"stop.fill").font(.system(size:12)).foregroundStyle(Color.black)
                         .frame(width:32,height:32).background(Color.rgb(0xDADADD),in:Circle())
                         .frame(width:44,height:44).contentShape(Rectangle())
                 }.accessibilityLabel("完成录音").accessibilityHint("停止录音并转写")
             } else {
-                ProgressView("正在转写…").controlSize(.small).frame(maxWidth:.infinity)
+                ProgressView().controlSize(.small).frame(width:44,height:44).accessibilityLabel("正在转写")
             }
         }.buttonStyle(.plain).foregroundStyle(Color.ink)
     }
@@ -230,9 +245,9 @@ final class SpeechInput {
     }
 
     // Finishing capture must leave recognition alive to deliver the final transcript.
-    func stop() {
+    func stop(send: SpeechDraft.SendRequest? = nil) {
         guard draft.phase == .recording else { return }
-        draft.phase = .transcribing
+        draft.finish(send:send)
         endAudio()
     }
 
@@ -272,47 +287,34 @@ final class SpeechInput {
 struct VoiceStatus: View {
     let voice: SpeechInput
     let scope, original: String
-    let apply: (String) -> Void
-    @State private var appended: String?
+    let apply: (String, SpeechDraft.SendRequest?) -> Void
     @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         VStack(alignment:.leading,spacing:2) {
-            if !voice.presented && voice.draft.scope == scope && (voice.draft.busy || voice.draft.failure != nil) {
-                if voice.draft.showsRecordingBar {
-                    if !original.isEmpty {
-                        Text(original).modifier(ChatBodyFont()).lineLimit(2).truncationMode(.head)
+            if !voice.presented && voice.draft.scope == scope, let failure = voice.draft.failure {
+                if size.isAccessibilitySize {
+                    Text(failure).font(.meta).foregroundStyle(Color.waiting).fixedSize(horizontal:false,vertical:true)
+                }
+                HStack(spacing:6) {
+                    if !size.isAccessibilitySize { Text(failure).foregroundStyle(Color.waiting) }
+                    Spacer(minLength:0)
+                    if voice.draft.accepted != nil {
+                        Button("采用片段") { append(usePartial:true) }.buttonStyle(ActionStyle(primary:false))
                     }
-                } else if let failure = voice.draft.failure {
-                    if size.isAccessibilitySize {
-                        Text(failure).font(.meta).foregroundStyle(Color.waiting).fixedSize(horizontal:false,vertical:true)
-                    }
-                    HStack(spacing:6) {
-                        if !size.isAccessibilitySize { Text(failure).foregroundStyle(Color.waiting) }
-                        Spacer(minLength:0)
-                        if voice.draft.accepted != nil {
-                            Button("采用片段") { append(usePartial:true) }.buttonStyle(ActionStyle(primary:false))
-                        }
-                        Button { voice.reset() } label: {
-                            Text(voice.draft.busy ? "取消" : "关闭")
-                                .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
-                        }.accessibilityLabel(voice.draft.busy ? "取消语音输入" : "关闭语音提示")
-                    }
-                } else if voice.draft.phase == .requesting {
-                    ProgressView("正在确认录音权限…").controlSize(.small)
+                    Button { voice.reset() } label: {
+                        Text(voice.draft.busy ? "取消" : "关闭")
+                            .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                    }.accessibilityLabel(voice.draft.busy ? "取消语音输入" : "关闭语音提示")
                 }
                 if !voice.draft.text.isEmpty {
                     Text(voice.draft.text).lineLimit(size.isAccessibilitySize ? 1 : 2).truncationMode(.head).foregroundStyle(Color.muted)
                 }
-            } else if appended == original {
-                Text("语音已转写，可编辑后发送").foregroundStyle(Color.running).padding(.top,6)
             }
         }
         .frame(maxWidth:.infinity,alignment:.leading).font(.copy)
-        .onChange(of:original) { _, text in if text != appended { appended = nil } }
         .onChange(of:voice.draft.phase) { _, phase in
             if phase == .editing && voice.draft.failure == nil { append(usePartial:false) }
-            if phase == .requesting || phase == .recording { appended = nil }
         }
         .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.interruptionNotification)) { note in
             if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
@@ -336,9 +338,9 @@ struct VoiceStatus: View {
     }
 
     private func append(usePartial: Bool) {
+        let send = voice.draft.pendingSend
         guard let text = voice.draft.takeTranscript(for:scope,addingTo:original,usePartial:usePartial) else { return }
-        appended = text
-        apply(text)
+        apply(text,send)
     }
 }
 
@@ -366,27 +368,20 @@ struct VoiceButton: View {
     }
 
     var body: some View {
-        HStack(spacing:0) {
-            if voice.draft.showsRecordingBar {
-                RecordingControls(wave:voice.waveform,started:voice.started,local:voice.local,
-                                  cancel:voice.reset,stop:voice.stop)
-            } else {
-                Button {
-                    voice.prepare(language,scope:scope)
-                    if voice.authorized && voice.local {
-                        let prompt = voice.draft.id
-                        Task { await voice.start(localOnly:true,prompt:prompt) }
-                    } else { voice.presented = true }
-                } label: {
-                    Image(systemName:"mic").dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                        .frame(width:44,height:44).contentShape(Rectangle())
-                }.accessibilityLabel("语音输入")
-                .accessibilityValue(voice.authorized ? "已授权" : "未授权")
-                .accessibilityHint("长按选择识别语言")
-                .disabled(voice.draft.busy)
-                .contextMenu { if !voice.draft.busy { languages } }
-            }
-        }
+        Button {
+            voice.prepare(language,scope:scope)
+            if voice.authorized && voice.local {
+                let prompt = voice.draft.id
+                Task { await voice.start(localOnly:true,prompt:prompt) }
+            } else { voice.presented = true }
+        } label: {
+            Image(systemName:"mic").dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .frame(width:44,height:44).contentShape(Rectangle())
+        }.accessibilityLabel("语音输入")
+        .accessibilityValue(voice.authorized ? "已授权" : "未授权")
+        .accessibilityHint("长按选择识别语言")
+        .disabled(voice.draft.busy)
+        .contextMenu { if !voice.draft.busy { languages } }
         .sheet(isPresented:$voice.presented) {
             VStack(alignment:.leading,spacing:10) {
                 HStack {
@@ -428,6 +423,7 @@ struct VoiceButton: View {
             if state == .active && voice.presented && voice.showSettings {
                 voice.prepare(language,scope:scope)
             } else if state == .background {
+                voice.draft.pendingSend = nil
                 if voice.draft.phase == .requesting { voice.reset() }
                 else { voice.stop() }
             }

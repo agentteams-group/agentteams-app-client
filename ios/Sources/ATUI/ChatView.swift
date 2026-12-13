@@ -12,9 +12,11 @@ struct ChatView: View {
     @State private var previewDraft: UUID?
     private var voiceBusy: Bool { voice.draft.busy }
     private var recordingBar: Bool { voice.draft.showsRecordingBar }
+    private var canSendVoice: Bool { voice.draft.phase == .recording && voice.draft.scope == key }
     #else
     private var voiceBusy: Bool { false }
     private var recordingBar: Bool { false }
+    private var canSendVoice: Bool { false }
     #endif
     @State private var showQueue = false
     @State private var showMentions = false
@@ -670,17 +672,26 @@ struct ChatView: View {
                 }
             }
             #if os(iOS)
-            VoiceStatus(voice:voice,scope:key,original:draft.text) { text in
+            VoiceStatus(voice:voice,scope:key,original:draft.text) { text, request in
+                let unchanged = request?.transaction == store.drafts[key]?.transaction
                 draft.text = text
                 if #available(iOS 18, *) { selection = text.endIndex..<text.endIndex }
-                composerFocused = true
+                guard let request, unchanged, phase == .active, visible, !timelineCovered, ready,
+                      store.path.last == .room(destination), request.route == route, permitted else { return }
+                let transaction = draft.transaction
+                Task {
+                    guard phase == .active, visible, store.path.last == .room(destination),
+                          draft.transaction == transaction else { return }
+                    await send(request.route)
+                }
             }.id(key)
             #endif
-            if size.isAccessibilitySize && !recordingBar {
-                messageField.disabled(!canCompose).padding(.horizontal,10).background(Color.canvas,in:RoundedRectangle(cornerRadius:13))
+            if size.isAccessibilitySize {
+                messageField.disabled(!canCompose).allowsHitTesting(!recordingBar)
+                    .padding(.horizontal,10).background(Color.canvas,in:RoundedRectangle(cornerRadius:13))
             }
             HStack(spacing: 0) {
-                if !recordingBar {
+                HStack(spacing: 0) {
                     if draft.edit == nil {
                         AttachButton(store:store, picker:$attachmentPicker, target:destination.name, draftKey:key,
                                      references:Binding(get:{ draft.references },set:{ draft.references = $0 })).id(key).disabled(!canCompose || draft.busy || sending)
@@ -692,15 +703,33 @@ struct ChatView: View {
                     }.accessibilityLabel("提及成员")
                         .disabled(!canCompose || draft.busy || sending)
                     if size.isAccessibilitySize { Spacer(minLength:0) } else { messageField.disabled(!canCompose) }
+                    #if os(iOS)
+                    VoiceButton(voice:voice,scope:key)
+                        .id("voice/" + key).disabled(!voiceBusy && (!canCompose || !ready || draft.busy || sending || draft.edit != nil))
+                    #endif
                 }
+                .opacity(recordingBar ? 0 : 1).allowsHitTesting(!recordingBar).accessibilityHidden(recordingBar)
                 #if os(iOS)
-                VoiceButton(voice:voice,scope:key)
-                    .id("voice/" + key).disabled(!voiceBusy && (!canCompose || !ready || draft.busy || sending || draft.edit != nil))
+                .overlay {
+                    if recordingBar {
+                        RecordingControls(wave:voice.waveform,started:voice.started,local:voice.local,
+                                          transcript:voice.draft.text.isEmpty ? draft.text : voice.draft.text,
+                                          cancel:voice.reset,stop:{ voice.stop() })
+                    }
+                }
                 #endif
                 Button(sending ? "发送中" : retryQueue != nil ? "重试排队" : draft.failed ? "重试" : target == .message ? "发送" : "发送补充") {
+                    #if os(iOS)
+                    if canSendVoice {
+                        voice.stop(send:.init(route:target,transaction:store.drafts[key]?.transaction))
+                        return
+                    }
+                    #endif
                     Task { await send(target,queue:retryQueue) }
                 }.buttonStyle(ActionStyle())
-                    .disabled(!permitted || !ready || changedTarget || draft.busy || voiceBusy || sending || (draft.attachment == nil && draft.references.isEmpty && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                    .disabled(!permitted || !ready || changedTarget || draft.busy || sending ||
+                        (voiceBusy ? !canSendVoice || retryQueue != nil :
+                            draft.attachment == nil && draft.references.isEmpty && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             }.padding(.trailing, 6).background(Color.canvas, in: RoundedRectangle(cornerRadius: 13))
                 .padding(.vertical, 6)
         }.padding(.horizontal, 12).background(Color.surface)
@@ -730,10 +759,9 @@ struct ChatView: View {
             }
         }
             .modifier(ChatBodyFont())
-            .lineLimit(size.isAccessibilitySize ? 1...3 : 2...6).textFieldStyle(.plain).autocorrectionDisabled()
+            .lineLimit(size.isAccessibilitySize ? 1...3 : 1...6).textFieldStyle(.plain).autocorrectionDisabled()
             .focused($composerFocused)
-            .padding(.bottom,size.isAccessibilitySize ? 0 : 2)
-            .frame(minHeight:44,alignment:size.isAccessibilitySize ? .center : .bottom).contentShape(Rectangle())
+            .frame(minHeight:44).contentShape(Rectangle())
             .onTapGesture { composerFocused = true }
             .accessibilityLabel("写消息")
             .accessibilityIdentifier("chat.composer")
