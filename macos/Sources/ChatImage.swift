@@ -1,0 +1,78 @@
+import SwiftUI
+import ImageIO
+import ATCore
+
+extension WorkFile {
+    func scaledImage(_ login:LoginSession,transport:URLSession) async throws -> CGImage? {
+        guard case .media(let raw) = source,let parts = Portrait.media(raw) else { return nil }
+        let account = login.account
+        let url = account.matrix.url(["_matrix","client","v1","media","thumbnail"] + parts,
+                                     query:["width":"600","height":"440","method":"scale"])
+        let data:Data
+        let limit = 4 * 1024 * 1024
+        do {
+            data = try await Dashboard.fetch(url,token:account.accessToken,transport:transport).0
+        } catch APIError.http(404,_) where size > 0 && size <= limit {
+            try Task.checkCancellation()
+            data = try await read(login,limit:limit)
+        }
+        try Task.checkCancellation()
+        guard data.count <= limit,let source = CGImageSourceCreateWithData(data as CFData,nil) else { return nil }
+        let options:[CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,
+                                     kCGImageSourceCreateThumbnailWithTransform:true,
+                                     kCGImageSourceThumbnailMaxPixelSize:600,
+                                     kCGImageSourceShouldCacheImmediately:true]
+        return CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary)
+    }
+}
+
+extension Workspace {
+    func thumbnail(_ file:WorkFile) async -> CGImage? {
+        guard file.imageMessage,let login = signed else { return nil }
+        let key = (login.account.id.uuidString + file.id) as NSString
+        if let cached = messageImages.object(forKey:key) { return cached }
+        guard let image = try? await file.scaledImage(login,transport:mediaTransport),
+              !Task.isCancelled,login.account.id == session?.id else { return nil }
+        messageImages.setObject(image,forKey:key,cost:image.bytesPerRow * image.height)
+        return image
+    }
+}
+
+struct ChatImage:View {
+    let store:Workspace
+    let file:WorkFile
+    let mine:Bool
+    @State private var image:CGImage?
+    @State private var loading = true
+
+    var body:some View {
+        Button { store.preview = file } label: {
+            VStack(alignment:mine ? .trailing : .leading,spacing:4) {
+                if let image {
+                    let scale = min((mine ? 88.0 : 300.0) / CGFloat(image.width),
+                                    (mine ? 88.0 : 220.0) / CGFloat(image.height),1)
+                    Image(decorative:image,scale:1).resizable().scaledToFit()
+                        .frame(maxWidth:CGFloat(image.width)*scale,maxHeight:CGFloat(image.height)*scale)
+                        .clipShape(RoundedRectangle(cornerRadius:9))
+                } else if loading {
+                    ProgressView().controlSize(.small).frame(width:88,height:66)
+                } else {
+                    Label("查看原图",systemImage:"photo").padding(8)
+                        .background(Color.canvas,in:RoundedRectangle(cornerRadius:8))
+                }
+                if !mine || image == nil {
+                    Text(file.name).lineLimit(1).truncationMode(.middle).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }.buttonStyle(.plain).help(file.name + " · 查看原图")
+        .accessibilityLabel("查看原图 " + file.name)
+        .task(id:store.session?.id) {
+            image = nil
+            loading = true
+            let result = await store.thumbnail(file)
+            guard !Task.isCancelled else { return }
+            image = result
+            loading = false
+        }
+    }
+}
