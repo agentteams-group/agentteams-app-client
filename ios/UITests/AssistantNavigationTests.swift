@@ -1673,9 +1673,23 @@ final class AssistantNavigationTests: XCTestCase {
         app.buttons["适配"].tap()
         XCTAssertEqual(try percent(),start)
         XCTAssertTrue(app.staticTexts["节点列表"].exists)
-        graph.buttons.firstMatch.tap()
+        let first = graph.buttons.firstMatch
+        first.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5)).tap()
         XCTAssertTrue(app.staticTexts["节点详情"].waitForExistence(timeout:5))
         capture("graphTap")
+        app.buttons["完成"].tap()
+        XCTAssertTrue(first.wait(for:\.isHittable,toEqual:true,timeout:5))
+        XCTAssertTrue(first.isSelected)
+        let shrink = app.buttons["缩小拓扑"]
+        for _ in 0..<3 where shrink.isEnabled { shrink.tap() }
+        capture("graphMinimum")
+        let frame = first.frame
+        print("Minimum zoom \(try percent())%, first node \(frame)")
+        first.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0))
+            .withOffset(CGVector(dx:0,dy:2)).tap()
+        XCTAssertTrue(app.buttons["子任务概要"].waitForExistence(timeout:5))
+        XCTAssertGreaterThanOrEqual(frame.height,43.99)
+        XCTAssertGreaterThanOrEqual(frame.width,43.99)
     }
 
     @MainActor

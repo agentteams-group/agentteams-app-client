@@ -129,6 +129,24 @@ struct Status: View {
     }
 }
 
+struct TaskGraphScale {
+    private let nodeWidth: CGFloat
+    let fit: CGFloat
+    let minimum: CGFloat
+
+    init(viewport: CGFloat, columns: Int, statusWidth: CGFloat) {
+        nodeWidth = max(142,statusWidth + 20)
+        minimum = max(0.6,(statusWidth + 20) / nodeWidth)
+        let count = CGFloat(max(1,columns))
+        let available = viewport - 8 * (count + 1)
+        fit = viewport > 0 ? min(1,max(minimum,available / (count * nodeWidth))) : 1
+    }
+
+    func clamp(_ value: CGFloat) -> CGFloat { min(2,max(minimum,value)) }
+    // Reflow the title below 100% so zooming out never shrinks text or the tap target.
+    func width(at zoom: CGFloat) -> CGFloat { nodeWidth * min(1,zoom) }
+}
+
 struct TaskDetailView: View {
     @Environment(\.dynamicTypeSize) private var size
     var store: AppStore
@@ -142,6 +160,7 @@ struct TaskDetailView: View {
     @State private var failures: [String] = []
     @State private var selected: TaskNode?
     @State private var focusedNode: String?
+    @ScaledMetric(relativeTo:.caption2) private var graphStatusWidth: CGFloat = 54
     @GestureState private var pinch: CGFloat = 1
     @State private var scale: CGFloat?
     @State private var diagramSize: CGSize = .zero
@@ -293,19 +312,21 @@ struct TaskDetailView: View {
     @ViewBuilder private var graph: some View {
         if nodes.isEmpty { Text("暂无依赖信息") }
         else {
-            let fit = viewport > 0 && diagramSize.width > 0 ? min(1,viewport / diagramSize.width) : 1
-            let zoom = min(2,max(min(0.6,fit),(scale ?? fit) * pinch))
+            let layers = TaskNode.layers(nodes)
+            let limits = TaskGraphScale(viewport:viewport,columns:layers.map(\.count).max() ?? 1,statusWidth:graphStatusWidth)
+            let zoom = limits.clamp((scale ?? limits.fit) * pinch)
+            let magnification = max(1,zoom)
             HStack {
                 Button("适配") { scale = nil }.buttonStyle(ActionStyle(primary:false))
                 Spacer()
-                Button { scale = max(min(0.6,fit),zoom - 0.2) } label: {
+                Button { scale = limits.clamp(zoom - 0.2) } label: {
                     Image(systemName:"minus").frame(width:44,height:44)
-                }.disabled(zoom <= min(0.6,fit)).accessibilityLabel("缩小拓扑")
+                }.disabled(zoom <= limits.minimum).accessibilityLabel("缩小拓扑")
                 let percentage = Int((zoom * 100).rounded()).description + "%"
                 Text(percentage).font(.copy.monospacedDigit())
                     .frame(minWidth:42).accessibilityLabel("拓扑缩放比例")
                     .accessibilityValue(percentage)
-                Button { scale = min(2,zoom + 0.2) } label: {
+                Button { scale = limits.clamp(zoom + 0.2) } label: {
                     Image(systemName:"plus").frame(width:44,height:44)
                 }.disabled(zoom >= 2).accessibilityLabel("放大拓扑")
             }
@@ -314,7 +335,6 @@ struct TaskDetailView: View {
                     ForEach(Set(nodes.map { $0.status ?? "" }).sorted(),id:\.self) { Status(value:$0) }
                 }
             }
-            let layers = TaskNode.layers(nodes)
             ScrollView(.horizontal) {
                 VStack(spacing: 18) {
                     ForEach(layers.indices, id: \.self) { i in
@@ -324,13 +344,17 @@ struct TaskDetailView: View {
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(node.title ?? node.id).lineLimit(2)
                                         Status(value: node.status ?? "")
-                                    }.frame(width:122, alignment:.leading).panel()
+                                    }.panel().frame(width:limits.width(at:zoom))
                                     .overlay {
                                         if node.taskId == focusedNode {
                                             RoundedRectangle(cornerRadius:11).stroke(Color.running,lineWidth:1.5)
                                         }
                                     }
-                                }.buttonStyle(.plain).anchorPreference(key: NodeAnchors.self, value: .bounds) { [node.taskId:$0] }
+                                    .anchorPreference(key:NodeAnchors.self,value:.bounds) { [node.taskId:$0] }
+                                    .frame(minHeight:44)
+                                    .contentShape(Rectangle())
+                                }.buttonStyle(.plain)
+                                .accessibilityAddTraits(node.taskId == focusedNode ? .isSelected : [])
                             }
                         }
                     }
@@ -352,15 +376,15 @@ struct TaskDetailView: View {
                 }
                 .fixedSize()
                 .onGeometryChange(for:CGSize.self) { $0.size } action: { diagramSize = $0 }
-                .scaleEffect(zoom,anchor:.topLeading)
-                .frame(width:diagramSize.width > 0 ? diagramSize.width * zoom : nil,
-                       height:diagramSize.height > 0 ? diagramSize.height * zoom : nil,alignment:.topLeading)
+                .scaleEffect(magnification,anchor:.topLeading)
+                .frame(width:zoom > 1 ? diagramSize.width * magnification : nil,
+                       height:zoom > 1 ? diagramSize.height * magnification : nil,alignment:.topLeading)
                 .frame(minWidth:viewport)
             }.onGeometryChange(for:CGFloat.self) { $0.size.width } action: { viewport = $0 }
             .accessibilityIdentifier("task.topology")
             .highPriorityGesture(MagnifyGesture()
                 .updating($pinch) { value, state, _ in state = value.magnification }
-                .onEnded { value in scale = min(2,max(min(0.6,fit),(scale ?? fit) * value.magnification)) })
+                .onEnded { value in scale = limits.clamp((scale ?? limits.fit) * value.magnification) })
             Text("节点列表").font(.bar)
             nodeList
         }

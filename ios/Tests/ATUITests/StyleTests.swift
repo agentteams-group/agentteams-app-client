@@ -4,6 +4,26 @@ import Testing
 
 @MainActor
 struct StyleTests {
+    @Test func topologyKeepsDistinctTouchTargetsAtSmallestScale() {
+        for columns in [1,2,3,5,16] {
+            let scale = TaskGraphScale(viewport:292,columns:columns,statusWidth:54)
+            #expect(scale.fit <= 1)
+            #expect(scale.minimum <= scale.fit)
+            let width = CGFloat(columns) * scale.width(at:scale.fit) + CGFloat(columns + 1) * 8
+            if columns <= 3 { #expect(width <= 292.01) }
+            else { #expect(scale.fit == 0.6) }
+            for zoom in [scale.fit,scale.minimum,scale.clamp(0.01),scale.clamp(3)] {
+                #expect(zoom <= 2)
+                #expect(scale.width(at:zoom) >= 85)
+            }
+        }
+        let large = TaskGraphScale(viewport:292,columns:3,statusWidth:132)
+        #expect(large.width(at:large.fit) >= 152)
+        let pending = TaskGraphScale(viewport:0,columns:1,statusWidth:54)
+        #expect(pending.fit == 1)
+        #expect(pending.minimum == 0.6)
+    }
+
     @Test(arguments: [ColorScheme.light, .dark])
     func workspaceTextContrast(_ scheme: ColorScheme) {
         var environment = EnvironmentValues()
