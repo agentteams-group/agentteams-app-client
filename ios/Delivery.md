@@ -672,3 +672,9 @@ Xcode 26.3、Swift 6.2.4、SDK 26.2。61 项常规测试通过，3 项本机服�
 - iPhone 17 Pro iOS 26.3.1 模拟器，任务 #1854。testTaskEventsWithUnavailableTrace 在浅色原版 traceStatusNow 22.975 秒、新版 traceRetryNow 24.882 秒和深色最大辅助字号 traceRetryDark 27.719 秒通过。默认字号下原两行橙底提示压缩为带图标的一行，重试与收起有独立热区，最大辅助字号改纵排。重试、收起、进入节点和返回后仍有 39 条事件。build/current/iOS-visual-review.html 中 70 张为真实服务运行画面。
 - 独立示例 traceRecovery1 15.974 秒通过。刷新遇到连接中断保留上次结果并标注，重试后保留已选 Agent。403 清除结果，收起后迟到的请求不会重新打开。仅此组使用隔离预览，未计入真实环境验收。临时应用已卸载。新增状态测试覆盖访问受限、失效、错误及重试，未修改共享协议。
 - Xcode 26.3、Swift 6.2.4、iOS Simulator SDK 26.2。scripts/check.sh 通过，255 项通过，21 项按条件跳过。双架构模拟器包解压验签、安装、启动与动态库比对通过，SHA-256 为 3b5c2b7e9ceecede380cbe7fb29e6c01375547d17a8a5494137fefb93af70b3a。
+
+### F04、F49 · 工作台选中标签
+
+- 浅色原线条在白底对比为 1.27∶1，StyleTests 对三个浅色底的 3∶1 检查均失败。仅把浅色标签指示线调整为 #798B2B，白底达 3.79∶1。深色指示线、两种主题的主按钮仍为 #DAEE7B。原分隔线移至下层。
+- iPhone 17 Pro 模拟器的 testNavigationAccessibility 在 tabsLight 29.722 秒、tabsDark 29.030 秒通过。检查助手、团队、团队详情、看板、产物、文件的热区和说明。读取三张工作台原图，选中线都覆盖完整 6 个像素行，即 2 pt。两轮测试后 Xcode 采集附加诊断提示找不到 simctl，显式使用完整 Xcode 可用，截图已从结果包导出。build/current/iOS-visual-review.html 累计 76 张实测画面。
+- scripts/check.sh 通过，255 项通过、21 项按条件跳过，模拟器签名构建通过。只改 iOS 的 ATUI 与测试，未改 ATCore。

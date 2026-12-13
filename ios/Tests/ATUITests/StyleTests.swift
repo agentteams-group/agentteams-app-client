@@ -18,6 +18,7 @@ struct StyleTests {
         }
         #expect((luminance(.surface) > luminance(.ink)) == (scheme == .light))
         for background in [Color.surface, .canvas, .selected] {
+            #expect(contrast(.tabIndicator,background) >= 3)
             for text in [Color.ink, .muted, .running, .waiting, .danger, .success] {
                 #expect(contrast(text,background) >= 4.5)
             }

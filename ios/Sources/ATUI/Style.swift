@@ -20,6 +20,7 @@ extension Color {
     static let surface = paired(0xFFFFFF, 0x22252B)
     static let line = paired(0xE5E7EB, 0x34373E)
     static let lime = rgb(0xDAEE7B)
+    static let tabIndicator = paired(0x798B2B, 0xDAEE7B)
     static let running = paired(0x007833, 0x62E89A)
     static let success = paired(0x006D2C, 0x6CDC90)
     static let danger = paired(0xAC0216, 0xFF696D)
@@ -77,12 +78,12 @@ struct Tabs: View {
                     Text(labels[index]).font(Font.copy.weight(index == selected ? .medium : .regular))
                         .foregroundStyle(index == selected ? Color.ink : .muted)
                         .padding(.horizontal, 9).frame(minWidth: 44, minHeight: 44)
-                        .overlay(alignment: .bottom) { if selected == index { Color.lime.frame(height: 2) } }
+                        .overlay(alignment: .bottom) { if selected == index { Color.tabIndicator.frame(height: 2) } }
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityAddTraits(index == selected ? .isSelected : [])
             }
             Spacer(minLength: 0)
-        }.overlay(alignment: .bottom) { Color.line.frame(height: 0.5) }
+        }.background(alignment: .bottom) { Color.line.frame(height: 0.5) }
     }
 }
 
