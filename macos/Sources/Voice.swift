@@ -12,6 +12,9 @@ struct VoiceSession {
     private(set) var text = ""
     private(set) var id = UUID()
 
+    private var requestedSend = false
+    var shouldSend:Bool { requestedSend && phase == .ready && canInsert }
+
     var canInsert: Bool {
         switch phase {
         case .ready,.failed: return !text.isEmpty
@@ -35,8 +38,10 @@ struct VoiceSession {
         guard id == key,phase == .authorizing else { return }
         phase = .recording(start)
     }
-    mutating func stop() {
-        if case .recording = phase { phase = .transcribing }
+    mutating func stop(send:Bool = false) {
+        guard case .recording = phase else { return }
+        requestedSend = send
+        phase = .transcribing
     }
     mutating func result(_ key:UUID,text:String?,final:Bool,failed:Bool) {
         guard key == id else { return }
@@ -75,6 +80,7 @@ struct VoiceSession {
     private var timeout: Task<Void,Never>?
     private var upload: (() async throws -> String)?
     private(set) var session = VoiceSession()
+    private(set) var levels = Array(repeating:CGFloat(0),count:10)
 
     func start(cloud:DashboardSpeech?,language:SpeechLanguage) async {
         guard !session.holdsSend else { return }
@@ -144,7 +150,19 @@ struct VoiceSession {
             session.fail(key,message:"麦克风已切换，请重新录音。"); return false
         }
         finishInput = finish
-        engine.inputNode.installTap(onBus:0,bufferSize:1024,format:format) { buffer,_ in append(buffer) }
+        levels = Array(repeating:0,count:10)
+        engine.inputNode.installTap(onBus:0,bufferSize:2048,format:format) { [weak self] buffer,_ in
+            append(buffer)
+            guard let samples = buffer.floatChannelData?[0],buffer.frameLength > 0 else { return }
+            var peak:Float = 0
+            for i in stride(from:0,to:Int(buffer.frameLength),by:8) { peak = max(peak,abs(samples[i])) }
+            let height = CGFloat(min(1,sqrt(peak) * 2))
+            Task { @MainActor [weak self] in
+                guard let self,self.session.id == key,case .recording = self.session.phase else { return }
+                self.levels.removeFirst()
+                self.levels.append(height)
+            }
+        }
         do { engine.prepare(); try engine.start() }
         catch { endAudio(); session.fail(key,message:error.localizedDescription); return false }
         session.record(key,at:Date())
@@ -175,9 +193,9 @@ struct VoiceSession {
         self.finishInput = nil
     }
 
-    func stop() {
+    func stop(send:Bool = false) {
         guard case .recording = session.phase else { return }
-        session.stop()
+        session.stop(send:send)
         timeout?.cancel()
         endAudio()
         let key = session.id
@@ -223,40 +241,45 @@ struct VoiceSession {
 
 struct VoicePanel: View {
     let state: VoiceSession
+    let levels:[CGFloat]
     let cancel: () -> Void
     let stop: () -> Void
+    let send: () -> Void
     let insert: () -> Void
 
     var body: some View {
-        if state.phase != .idle {
-            VStack(alignment:.leading,spacing:4) {
-                HStack(spacing:8) {
-                    switch state.phase {
-                    case .idle: EmptyView()
-                    case .authorizing:
-                        ProgressView()
-                        Text("等待授权…")
-                    case .recording(let start):
-                        Label(state.cloud ? "百炼录音" : "本地录音",systemImage:"waveform").foregroundStyle(Color.danger)
-                        Text(start,style:.timer).monospacedDigit().fixedSize()
-                        Text("/ 1:00").foregroundStyle(.secondary)
-                    case .transcribing:
-                        ProgressView()
-                        Text(state.cloud ? "正在通过百炼转写…" : "正在本地转写…")
-                    case .ready: Text("转写完成").foregroundStyle(.secondary)
-                    case .failed(let message): Text(message).foregroundStyle(Color.danger)
+        HStack(spacing:8) {
+            Button(action:cancel) { Image(systemName:"xmark").frame(width:22,height:24) }
+                .buttonStyle(.plain).accessibilityLabel("取消语音输入")
+            switch state.phase {
+            case .idle: EmptyView()
+            case .authorizing,.transcribing:
+                ProgressView().controlSize(.small)
+                Text(state.phase == .authorizing ? "准备录音…" : "正在转写…")
+                Spacer()
+            case .recording(let start):
+                Text(state.text.isEmpty ? "正在聆听…" : state.text).truncationMode(.head)
+                    .foregroundStyle(state.text.isEmpty ? Color.muted : .primary)
+                Spacer(minLength:0)
+                Text(start,style:.timer).monospacedDigit().fixedSize().font(.caption)
+                HStack(spacing:2) {
+                    ForEach(levels.indices,id:\.self) { index in
+                        Capsule().fill(Color.muted).frame(width:2,height:3 + levels[index] * 15)
                     }
-                    Spacer(minLength:0)
-                    Button(state.holdsSend ? "取消" : "关闭",action:cancel)
-                    if case .recording = state.phase { Button("结束录音",action:stop) }
-                    if state.canInsert {
-                        Button(state.phase == .ready ? "插入草稿" : "保留部分文字",action:insert)
-                            .buttonStyle(Primary()).fixedSize()
-                    }
-                }
-                if !state.text.isEmpty { Text(state.text).lineLimit(3).textSelection(.enabled) }
-            }.font(.system(size:13)).controlSize(.small)
-        }
+                }.accessibilityHidden(true)
+                Button(action:stop) { Image(systemName:"stop.fill").frame(width:22,height:24) }
+                    .buttonStyle(.plain).help("停止录音并编辑").accessibilityLabel("停止录音并编辑")
+                Button("发送",action:send).buttonStyle(Primary()).fixedSize()
+            case .ready:
+                Text(state.text).lineLimit(1)
+                Spacer()
+                Button("插入草稿",action:insert)
+            case .failed(let message):
+                Text(message).foregroundStyle(Color.danger).help(message)
+                Spacer()
+                if state.canInsert { Button("保留部分文字",action:insert).fixedSize() }
+            }
+        }.lineLimit(1).font(.system(size:14)).frame(minHeight:28)
     }
 }
 

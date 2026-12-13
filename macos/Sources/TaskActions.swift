@@ -16,43 +16,49 @@ struct TaskActions: View {
     private var affected: [WorkItemRecord] { RoomOperation.affected(room,records:store.records) }
     private var allowDelete: Bool { RoomOperation.delete.allowed(permissions,room:room,records:store.records) }
     var body: some View {
-        Menu("操作") {
-            if !targets.isEmpty {
-                Button("取消任务",role:.destructive) { confirmed = targets; cancelling = true }
+        let canArchive = RoomOperation.archive.allowed(permissions,room:room,records:store.records)
+        let canRestore = RoomOperation.unarchive.allowed(permissions,room:room,records:store.records)
+        if canArchive || canRestore || allowDelete || !targets.isEmpty {
+            Menu {
+                if !targets.isEmpty {
+                    Button("取消任务",role:.destructive) { confirmed = targets; cancelling = true }
+                }
+                if canArchive {
+                    Button("归档协作房间") { operation = .archive }
+                }
+                if canRestore {
+                    Button("恢复协作房间") { operation = .unarchive }
+                }
+                if allowDelete {
+                    Button("永久删除",role:.destructive) { operation = .delete }
+                }
+            } label: {
+                Image(systemName:"ellipsis.circle").frame(width:22,height:24)
+            }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().disabled(store.changingTask)
+            .accessibilityLabel("任务操作").help("任务操作")
+            .alert("取消未完成任务",isPresented:$cancelling) {
+                TextField("必填取消原因",text:$reason)
+                Button("返回",role:.cancel) {}
+                Button("确认取消",role:.destructive) {
+                    let items = confirmed, text = reason
+                    Task { await cancel(items,reason:text) }
+                }.disabled(reason.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            } message: {
+                Text("将取消「\(title)」中的未完成工作，保留已有结果。\n" + confirmed.map(\.title).joined(separator:"、"))
             }
-            if RoomOperation.archive.allowed(permissions,room:room,records:store.records) {
-                Button("归档协作房间") { operation = .archive }
-            }
-            if RoomOperation.unarchive.allowed(permissions,room:room,records:store.records) {
-                Button("恢复协作房间") { operation = .unarchive }
-            }
-            if allowDelete {
-                Button("永久删除",role:.destructive) { operation = .delete }
-            }
-            if let reload { Button("刷新详情") { Task { await reload() } } }
-        }.fixedSize().disabled(store.changingTask)
-        .alert("取消未完成任务",isPresented:$cancelling) {
-            TextField("必填取消原因",text:$reason)
-            Button("返回",role:.cancel) {}
-            Button("确认取消",role:.destructive) {
-                let items = confirmed, text = reason
-                Task { await cancel(items,reason:text) }
-            }.disabled(reason.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-        } message: {
-            Text("将取消「\(title)」中的未完成工作，保留已有结果。\n" + confirmed.map(\.title).joined(separator:"、"))
-        }
-        .alert(operation?.title ?? "",isPresented:Binding(get:{operation != nil},set:{if !$0 { operation = nil }}),
-               presenting:operation) { change in
-            Button("返回",role:.cancel) {}
-            Button(change.title,role:change == .delete ? .destructive : nil) {
-                Task { await modify(change) }
-            }
-        } message: { change in
-            let label = "「\(title)」\n\(room)\n"
-            switch change {
-            case .archive: Text(label + "归档后所有成员只能回看消息和产物，排队消息暂停。归档不会取消正在执行的任务。")
-            case .unarchive: Text(label + "恢复后成员可以继续协作。暂停的排队消息需要手动重试。")
-            case .delete: Text(label + "将永久删除房间全部消息及关联任务文件，无法恢复。\n" + affected.map(\.title).joined(separator:"、"))
+            .alert(operation?.title ?? "",isPresented:Binding(get:{operation != nil},set:{if !$0 { operation = nil }}),
+                   presenting:operation) { change in
+                Button("返回",role:.cancel) {}
+                Button(change.title,role:change == .delete ? .destructive : nil) {
+                    Task { await modify(change) }
+                }
+            } message: { change in
+                let label = "「\(title)」\n\(room)\n"
+                switch change {
+                case .archive: Text(label + "归档后所有成员只能回看消息和产物，排队消息暂停。归档不会取消正在执行的任务。")
+                case .unarchive: Text(label + "恢复后成员可以继续协作。暂停的排队消息需要手动重试。")
+                case .delete: Text(label + "将永久删除房间全部消息及关联任务文件，无法恢复。\n" + affected.map(\.title).joined(separator:"、"))
+                }
             }
         }
     }

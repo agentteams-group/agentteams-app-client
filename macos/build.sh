@@ -13,7 +13,14 @@ mkdir -p "$out"
 if [[ ! -f "$out/libATCore.a" || build.sh -nt "$out/libATCore.a" || -n "$(find ../ios/Sources/ATCore -name '*.swift' -newer "$out/libATCore.a" -print -quit)" ]]; then
   swiftc "${flags[@]}" -package-name AgentTeams -module-name ATCore -emit-module -emit-module-path "$out/ATCore.swiftmodule" -emit-library -static ../ios/Sources/ATCore/*.swift -o "$out/libATCore.a"
 fi
-flags+=(-I "$out" -L "$out" -lATCore)
+swift build --package-path ../ios --scratch-path "$out/packages" --disable-automatic-resolution --target ZIPFoundation
+zip="$out/packages/debug"
+flags+=(-package-name AgentTeams -I "$out" -L "$out" -lATCore -I "$zip" ../ios/Sources/ATUI/PresentationPreview.swift)
+if [[ -f "$zip/ZIPFoundation.o" ]]; then
+  flags+=("$zip/ZIPFoundation.o")
+else
+  flags+=("$zip"/ZIPFoundation.build/*.swift.o)
+fi
 if [[ "${1:-}" == test ]]; then
   swiftc "${flags[@]}" -D SNAPSHOT Sources/Core/*.swift Sources/*.swift Tests/*Checks.swift -o "$out/Checks"
   exec "$out/Checks"

@@ -6,6 +6,19 @@ func checkProjects() throws {
         let profile = try JSONDecoder().decode(Profile.self,from:Data("{\"name\":\"sample\",\"permissionLevel\":\(level)}".utf8))
         precondition(profile.isControllerAdmin == (level == 1))
     }
+    var updates = RoomTaskUpdates()
+    let progressRoot:Object = ["team_id":.string("support"),"task_id":.string("A"),"source_room_id":.string("room:!source:s"),
+                       "reply_route":.object(["channel":.string("matrix"),"target_session":.string("!other:s")])]
+    var child:Object = ["team_id":.string("support"),"task_id":.string("B"),"parent_task_id":.string("A"),"status":.string("running")]
+    updates.refresh([progressRoot,child].map(WorkItemRecord.init))
+    precondition(updates.pending.isEmpty)
+    child["status"] = .string("completed")
+    updates.refresh([progressRoot,child].map(WorkItemRecord.init))
+    updates.pending["!source:s"] = nil
+    precondition(Set(updates.pending.keys) == ["!other:s"])
+    updates.refresh([])
+    precondition(updates.pending.isEmpty)
+    print("PASS · per-room progress baseline, scoped acknowledgement and access removal")
     let project: Object = ["team_id":.string("support"),"project_id":.string("p"),"title":.string("项目"),"status":.string("active")]
     let response = #"""
     {"team_id":"support","project_id":"p","source_room_id":"room:!source:s",

@@ -58,6 +58,13 @@ extension ChatMessage {
     var runKey: String {
         content["org.agentteams.run"]?.object?["run_id"]?.string ?? content.text("org.agentteams.run_id")
     }
+    func visibleReply(agent:Bool) -> String? {
+        guard let ref = content.explicitReply else { return nil }
+        let automatic = !runKey.isEmpty || content.text("org.agentteams.reply_txn").hasPrefix("matrix-reply:")
+        if agent && automatic && content.thread == nil && !content.text("body").hasPrefix("> <@")
+            && !content.text("formatted_body").hasPrefix("<mx-reply>") { return nil }
+        return ref
+    }
     var answerPreview: Bool { streaming && content["org.agentteams.answer_preview"] == .bool(true) }
     var ending: String? {
         blocks.last { $0.text("type") == "error" && ["quiet","failed","cancelled"].contains($0.text("kind")) }?["kind"]?.string
@@ -88,6 +95,7 @@ struct RoomFeed {
     private(set) var bubbles: [ChatBubble] = []
     private(set) var stopped: Set<String> = []
     private(set) var phases:[String:RunPhase] = [:]
+    private(set) var elapsed:[String:Int] = [:]
     private(set) var process: [String:[Object]] = [:]
     private(set) var owner: [String:String] = [:]
     private(set) var receipt: String?
@@ -95,6 +103,21 @@ struct RoomFeed {
     private(set) var evidence: [String:[MatrixEvent]] = [:]
     private(set) var lastActivity: Double = 0
     private(set) var missing: Set<String> = []
+
+    func matchesTool(_ id:String,query:String) -> Bool {
+        guard !query.isEmpty,let tools = process[id] else { return false }
+        return tools.enumerated().contains { ToolActivity($0.element,index:$0.offset).matches(query) }
+    }
+
+    func controlAnchor(_ run:Execution) -> String? {
+        let rows = bubbles.filter { row in
+            let item = row.message
+            guard item.sender == run.agent else { return false }
+            if !run.messageRunID.isEmpty { return item.runKey == run.messageRunID || item.id == run.messageRunID }
+            return item.runKey == run.id || item.id == run.id
+        }
+        return (rows.last { process[$0.message.id] != nil } ?? rows.last)?.id
+    }
 
     func groups(_ next:ChatBubble,after previous:ChatBubble,user:String) -> Bool {
         let a = previous.message,b = next.message
@@ -238,6 +261,13 @@ struct RoomFeed {
         var hidden: Set<String> = []
         var ended = Set(phases.keys.filter { phases[$0]?.ended == true })
         for entries in turns.values {
+            if let start = entries.first(where:{ $0.processOnly || $0.answerPreview }),
+               let answer = entries.last(where:{ !$0.streaming && !$0.processOnly && !$0.answerPreview &&
+                   $0.content.text("msgtype") == "m.text" && !$0.body.isEmpty && $0.content["org.agentteams.approval"] == nil }),
+               !stopped.contains(answer.id),start.timestamp > 0,answer.updatedAt > start.timestamp,
+               let seconds = Int(exactly:floor((answer.updatedAt - start.timestamp)/1000)) {
+                elapsed[answer.id] = seconds
+            }
             let terminal = entries.last { $0.ending != nil }
             if let terminal {
                 for row in entries {

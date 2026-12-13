@@ -13,7 +13,17 @@ final class OfficePreview {
             guard ["ppt","pptx","docx","xlsx"].contains(type) else { throw CocoaError(.fileReadUnknown) }
             let original = root.appending(path:"preview." + type)
             try bytes.write(to:original)
-            url = ["ppt","pptx"].contains(type) ? try await Self.slides(original,in:root) : original
+            if ["ppt","pptx"].contains(type) {
+                do { url = try await Self.slides(original,in:root) }
+                catch CocoaError.fileReadCorruptFile {
+                    guard let copy = try? await PresentationPreview.compatibleCopy(original) else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    let retry = root.appending(path:"compatible.pptx")
+                    try withExtendedLifetime(copy) { try FileManager.default.copyItem(at:copy.url,to:retry) }
+                    url = try await Self.slides(retry,in:root)
+                }
+            } else { url = original }
             folder = root
         } catch {
             try? FileManager.default.removeItem(at:root)

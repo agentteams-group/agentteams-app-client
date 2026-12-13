@@ -52,9 +52,27 @@ import ATCore
         login.cacheDisplay(in:login.bounds,to:screen)
         try screen.representation(using:.png,properties:[:])!.write(to:URL(filePath:CommandLine.arguments[1]).appending(path:"login.png"))
         window.contentView = view
-        for file in ["chat.png","chat-tools.png","chat-dark.png","decisions.png","chat-compact.png","attachment.png","report.png","assignment.png","board.png","task-detail.png","graph.png","cancelled.png","output.png","tree.png","file.png","images.png","inbox-jump.png","inbox.png","answered.png","team-avatars.png","group-control.png","retry-target.png"] {
+        for file in ["chat.png","chat-tools.png","running.png","chat-dark.png","decisions.png","chat-compact.png","attachment.png","report.png","assignment.png","board.png","task-detail.png","graph.png","cancelled.png","output.png","tree.png","file.png","images.png","inbox-jump.png","inbox.png","answered.png","team-avatars.png","group-control.png","retry-target.png"] {
             let dark = file == "chat-dark.png"
             if file == "chat-tools.png" { store.expandedTools["!chat:s"] = ["$b"] }
+            if file == "running.png" {
+                store.matrix.rooms["!chat:s"]?.members = ["@me:s":"林晓","@bot:s":"平台助手"]
+                let live = #"""
+                {"next_batch":"running","rooms":{"join":{"!chat:s":{"timeline":{"events":[
+                  {"event_id":"$control","sender":"@bot:s","type":"m.room.message","origin_server_ts":1770000051000,"content":{"com.agentteams.execution":{"status":"running","run_id":"verify","capabilities":["stop","steer"]}}},
+                  {"event_id":"$progress","sender":"@bot:s","type":"m.room.message","origin_server_ts":1770000052000,"content":{"body":"检查目录","org.agentteams.progress_only":true,"org.agentteams.run":{"run_id":"verify","blocks":[{"type":"tool_call","tool_name":"read_file","status":"running","arguments":{"path":"发布清单.md"}}]}}}
+                ]}}}}}
+                """#
+                store.apply(try JSONDecoder().decode(SyncResponse.self,from:Data(live.utf8)))
+                let runs = Execution.active(store.matrix.rooms["!chat:s"]!,user:store.user,agents:store.agentIDs)
+                precondition(runs.count == 1 && runs[0].stop && runs[0].steer && store.feeds["!chat:s"]?.controlAnchor(runs[0]) == "$progress")
+                store.drafts["!chat:s"] = Draft(text:"请一并核对文件版本。")
+            }
+            if dark {
+                for key in ["$control","$progress"] { store.matrix.rooms["!chat:s"]?.events[key] = nil }
+                store.rebuild("!chat:s")
+                store.drafts["!chat:s"] = nil
+            }
             if dark { store.expandedTools["!chat:s"] = nil }
             if file == "attachment.png" {
                 store.drafts["!chat:s"] = Draft(file:Attachment(name:"知识库首页.png",bytes:Data(count:286400)),text:"请核对配图。")
@@ -116,6 +134,8 @@ import ATCore
                 store.matrix.rooms["!delivery:s"] = ChatRoom(id:"!delivery:s",name:"知识库协作")
                 store.tasks[0]["room_id"] = .string("!delivery:s")
                 store.tasks[0]["source_room_id"] = .string("!chat:s")
+                store.tasks[0]["originEventId"] = .string("$a")
+                store.tasks[0]["samplePermissions"] = .object(["is_task_room":.bool(true),"can_archive":.bool(true),"archived":.bool(false)])
                 let assignment = #"""
                 {"next_batch":"dispatch","rooms":{"join":{"!chat:s":{"timeline":{"events":[
                   {"event_id":"$dispatch","type":"m.room.message","sender":"@bot:s","origin_server_ts":1770000210000,"content":{"msgtype":"m.text","body":"已安排知识库助手处理发布检查。","org.agentteams.coordination":{"channel_meta":{"sender_id":"@bot:s","agent_matrix_user_id":"@worker:s","teamharness_coordination":{"kind":"task_assigned","task_id":"KB-100","main_task_id":"KB-100"}}}}}
@@ -275,7 +295,7 @@ import ATCore
         let states = [recording,waiting,voice,ready]
         let panel = NSHostingView(rootView:VStack(spacing:14) {
             ForEach(states.indices,id:\.self) { index in
-                VoicePanel(state:states[index],cancel:{},stop:{},insert:{})
+                VoicePanel(state:states[index],levels:[0.1,0.3,0.4,0.9,0.7,0.4,0.6,0.3,0.2,0.1],cancel:{},stop:{},send:{},insert:{})
                 if index < states.count - 1 { Divider() }
             }
         }.padding(14).frame(width:420).background(Color.surface))

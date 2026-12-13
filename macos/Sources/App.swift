@@ -54,8 +54,8 @@ extension Color {
         })
     }
     static let muted = adaptive(0x5e646d,0xa5aab4)
-    static let pendingTool = adaptive(0x92530b,0xffc775)
-    static let danger = adaptive(0xb42318,0xff9088)
+    static let pendingTool = adaptive(0x87510b,0xf6c36b)
+    static let danger = adaptive(0xac0216,0xff696d)
     static let running = adaptive(0x007833,0x62e89a)
     static let canvas = Color(nsColor:NSColor(name:nil) { mode in
         mode.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua ? NSColor(Color(rgb:0x1b1d22)) : NSColor(Color(rgb:0xf1f2f4))
@@ -64,7 +64,7 @@ extension Color {
         mode.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua ? NSColor(Color(rgb:0x22252b)) : .white
     })
     static let chosen = Color(nsColor:NSColor(name:nil) { mode in
-        mode.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua ? NSColor(Color(rgb:0x34373e)) : NSColor(Color(rgb:0xeceef1))
+        mode.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua ? NSColor(Color(rgb:0x2d3037)) : NSColor(Color(rgb:0xeceef1))
     })
 }
 
@@ -73,10 +73,10 @@ struct Primary: ButtonStyle {
     @Environment(\.controlSize) var size
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.system(size:13,weight:.medium))
-            .foregroundStyle(enabled ? Color.ink : Color.secondary)
-            .padding(.horizontal,size == .small ? 10 : 12).frame(minHeight:size == .small ? 26 : 29)
+            .foregroundStyle(enabled ? Color.ink : Color.muted)
+            .padding(.horizontal,size == .small ? 8 : 10).frame(minHeight:size == .small ? 26 : 28)
             .background(enabled ? (configuration.isPressed ? Color(rgb:0xcee36e) : .lime) : .chosen,
-                        in:RoundedRectangle(cornerRadius:8))
+                        in:RoundedRectangle(cornerRadius:6))
     }
 }
 

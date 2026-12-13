@@ -8,6 +8,22 @@ func sampleEvent(_ id: String,_ time: Int,_ data: Object,from: String = "@agent:
 }
 
 func checkFeed() throws {
+    var linked = ChatRoom(id:"!linked:s")
+    let relation:JSONValue = .object(["m.in_reply_to":.object(["event_id":.string("$question")])])
+    let progress:Object = ["org.agentteams.progress_only":.bool(true),"body":.string("检查"),
+        "org.agentteams.run":.object(["run_id":.string("A"),"blocks":.array([
+            .object(["type":.string("tool_call"),"tool_name":.string("read_file"),"arguments":.object(["path":.string("docs/hello.md")])])])])]
+    let linkedAnswer:Object = ["body":.string("完成"),"msgtype":.string("m.text"),"m.relates_to":relation,"org.agentteams.run_id":.string("A")]
+    linked.ingest(try [sampleEvent("$p",1000,progress),sampleEvent("$other",1100,linkedAnswer,from:"@other:s"),
+                       sampleEvent("$a",1500,linkedAnswer),sampleEvent("$explicit",1700,["body":.string("> <@me:s> 你好\n\n答复"),"m.relates_to":relation])])
+    let linkedFeed = RoomFeed(linked,agents:["@agent:s","@other:s"])
+    precondition(linkedFeed.elapsed == ["$a":0])
+    precondition(linkedFeed.messages.first { $0.id == "$a" }?.visibleReply(agent:true) == nil)
+    precondition(linkedFeed.messages.last?.visibleReply(agent:true) == "$question" && linkedFeed.messages.last?.body == "答复")
+    precondition(linkedFeed.matchesTool("$p",query:"HELLO.md") && !linkedFeed.matchesTool("$a",query:"hello"))
+    let run = Execution(id:"A",agent:"@agent:s",group:false,capabilities:["stop","steer"])
+    precondition(linkedFeed.controlAnchor(run) == "$p")
+    print("PASS · scoped run duration, explicit quotes, tool search and active controls")
     var room = ChatRoom(id:"!room:s")
     let agents: Set<String> = ["@agent:s","@second:s"]
     func feed() -> RoomFeed { RoomFeed(room,agents:agents) }

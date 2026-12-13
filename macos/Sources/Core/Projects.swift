@@ -14,6 +14,11 @@ extension WorkItemRecord {
         return !title.isEmpty ? title : (project.isEmpty ? "独立任务" : project)
     }
     var sourceRoom: String { Self.roomID(raw.text("source_room_id")) }
+    var taskRooms:Set<String> {
+        let route = raw["reply_route"]?.object
+        let target = route?.text("channel") == "matrix" ? Self.roomID(route?.text("target_session") ?? "") : ""
+        return Set([room,sourceRoom,target,Self.roomID(raw.text("workflow_source_room"))].filter { $0.hasPrefix("!") })
+    }
     static func roomID(_ id: String) -> String { id.hasPrefix("room:") ? String(id.dropFirst(5)) : id }
 
     var projectFiles: [WorkFile] {
@@ -28,6 +33,29 @@ extension WorkItemRecord {
     }
 }
 
+struct RoomTaskUpdates {
+    private var previous:[String:[String:String]]?
+    var pending:[String:Set<String>] = [:]
+
+    mutating func refresh(_ records:[WorkItemRecord]) {
+        var current:[String:[String:String]] = [:]
+        var links:[String:Set<String>] = [:]
+        for item in records {
+            let root = item.group + "/" + item.root
+            current[root,default:[:]][item.id] = item.status
+            for room in item.taskRooms { links[room,default:[]].insert(root) }
+        }
+        defer { previous = current }
+        guard let previous else { return }
+        for room in Set(links.keys).union(pending.keys) {
+            let changed = (links[room] ?? []).filter { id in
+                pending[room]?.contains(id) == true || current[id] != previous[id]
+            }
+            pending[room] = changed.isEmpty ? nil : changed
+        }
+    }
+}
+
 enum ProjectTasks {
     static func parse(_ project: Object,workflow: Object) throws -> [Object] {
         let id = project.text("project_id"),team = project.text("team_id")
@@ -35,7 +63,9 @@ enum ProjectTasks {
               workflow.text("team_id").isEmpty || workflow.text("team_id") == team else { throw APIError.invalidResponse }
         let details = Dictionary(workflow.rows("tasks_detail").map { ($0.text("task_id"),$0) },uniquingKeysWith:{ _,last in last })
         let edges = Dictionary(grouping:workflow.rows("edges")) { $0.text("target") }
-        let common: Object = ["team_id":.string(team),"project_id":.string(id),"project_title":.string(project.text("title"))]
+        var common: Object = ["team_id":.string(team),"project_id":.string(id),"project_title":.string(project.text("title"))]
+        common["reply_route"] = workflow["reply_route"]
+        common["workflow_source_room"] = workflow["source_room_id"]
         var tasks: [Object] = []
         for node in workflow.rows("nodes") {
             let key = node.text("id")

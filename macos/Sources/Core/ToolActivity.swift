@@ -23,6 +23,11 @@ struct ToolActivity:Identifiable {
     var waiting:Bool { ["等待审批","等待确认"].contains(status) }
     var call:Bool { ["tool_call","tool_result"].contains(block.text("type")) }
 
+    func matches(_ query:String) -> Bool {
+        !query.isEmpty && ([name,title,target,summary].contains { $0.localizedCaseInsensitiveContains(query) } ||
+            fields.contains { $0.value.formatted.localizedCaseInsensitiveContains(query) })
+    }
+
     var elapsed:String? {
         guard case .number(let start) = block["started_at"],case .number(let end) = block["finished_at"],end > start else { return nil }
         let prefix = block["timing_estimated"] == .bool(true) ? "约 " : ""

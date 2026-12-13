@@ -21,8 +21,8 @@ private struct MapLayout {
 
 func stageColor(_ stage: String) -> Color {
     switch stage {
-    case "已完成": return .running
-    case "进行中": return .blue
+    case "已完成": return .adaptive(0x006d2c,0x6cdc90)
+    case "进行中": return .running
     case "待验收","需修订": return .pendingTool
     case "受阻","失败": return .danger
     default: return .secondary

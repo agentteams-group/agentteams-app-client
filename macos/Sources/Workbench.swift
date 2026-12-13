@@ -9,6 +9,7 @@ struct WorkSelection {
     var page = WorkPage.tasks
     var task: String?
     var boardTop: String?
+    var collapsedStages:Set<String> = []
     var project = ""
     var query = ""
     var descending = false
@@ -25,6 +26,7 @@ struct WorkSelection {
     mutating func select(_ item: WorkItemRecord) {
         if task != item.id { graphNode = nil; graphZoom = nil; graphTab = "节点概要" }
         task = item.id
+        collapsedStages.remove(item.stage)
         tab = "概要"
         taskByProject[item.group] = item.id
         taskByProject[project] = item.id
@@ -51,7 +53,7 @@ struct Workbench: View {
                         .font(.system(size:15,weight:.medium)).buttonStyle(.plain)
                         .foregroundStyle(store.work.page == page ? .primary : .secondary)
                         .frame(height:55).overlay(alignment:.bottom) {
-                            if store.work.page == page { Color.lime.frame(height:3) }
+                            if store.work.page == page { Color.adaptive(0x798b2b,0xdaee7b).frame(height:2) }
                         }
                 }
                 Spacer()
@@ -118,8 +120,18 @@ struct Workbench: View {
                     LazyVStack(alignment:.leading,spacing:3) {
                         ForEach(["进行中","待验收","需修订","受阻","待开始","失败","已完成","已取消","未知状态"],id:\.self) { stage in
                             if let items = grouped[stage] {
-                                Text("\(stage)  ·  \(items.count)").font(.caption).foregroundStyle(.secondary).padding(8)
-                                ForEach(items) { item in
+                                let collapsed = store.work.collapsedStages.contains(stage) && store.work.query.isEmpty
+                                Button {
+                                    if collapsed { store.work.collapsedStages.remove(stage) }
+                                    else { store.work.collapsedStages.insert(stage) }
+                                } label: {
+                                    HStack {
+                                        Text("\(stage)  ·  \(items.count)")
+                                        Spacer()
+                                        if store.work.query.isEmpty { Image(systemName:collapsed ? "chevron.right" : "chevron.down") }
+                                    }.font(.caption).foregroundStyle(Color.muted).padding(8).contentShape(Rectangle())
+                                }.buttonStyle(.plain).disabled(!store.work.query.isEmpty)
+                                ForEach(collapsed ? [] : items) { item in
                                     Button { store.work.select(item) } label: {
                                         VStack(alignment:.leading,spacing:3) {
                                             Text(item.title).lineLimit(2).multilineTextAlignment(.leading)
@@ -136,6 +148,9 @@ struct Workbench: View {
                                                     }
                                                 }
                                             }.font(.system(size:12)).foregroundStyle(Color.muted)
+                                            if let current = progress.current {
+                                                Text(current.title).lineLimit(1).font(.caption).foregroundStyle(Color.muted)
+                                            }
                                             if item.stage != "已完成",let total = progress.total {
                                                 HStack {
                                                     ProgressView(value:Double(progress.done),total:Double(total)).tint(Color.running)
@@ -216,16 +231,35 @@ struct TaskPanel: View {
                 Text(item.title).font(.system(size:19,weight:.medium)).lineLimit(2)
                 Spacer()
                 Text(item.stage).font(.system(size:13)).foregroundStyle(stageColor(item.stage))
-                TaskActions(store:store,room:item.room,title:item.title,permissions:permissions,targets:targets,reload:load)
             }
-            Text([item.team,item.owner,item.key].filter{ !$0.isEmpty }.joined(separator:"  ·  "))
-                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-            Picker("详情",selection:$store.work.tab) {
-                ForEach(["概要","拓扑","事件"],id:\.self) { Text($0) }
-            }.labelsHidden().pickerStyle(.segmented)
+            HStack {
+                Picker("详情",selection:$store.work.tab) {
+                    ForEach(["概要","拓扑","事件"],id:\.self) { Text($0) }
+                }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                Spacer(minLength:4)
+                if !item.room.isEmpty && !archived && store.canPost(item.room) {
+                    Button { Task { await store.openHistory(item.room) } } label: {
+                        Image(systemName:"bubble.left.and.bubble.right").frame(width:22,height:24)
+                    }.help("进入协作房间").accessibilityLabel("进入协作房间")
+                }
+                let source = item.sourceRoom.isEmpty ? WorkItemRecord.roomID(meta.text("source_room_id")) : item.sourceRoom
+                if !source.isEmpty {
+                    let event = detail.text("originEventId")
+                    let label = event.hasPrefix("$") ? "定位来源消息" : "进入来源会话"
+                    Button {
+                        store.openRoom(source)
+                        if store.selected == source,event.hasPrefix("$") {
+                            store.inboxJump = InboxJump(room:source,event:event)
+                        }
+                    } label: { Image(systemName:"scope").frame(width:22,height:24) }
+                        .help(label).accessibilityLabel(Text(label))
+                }
+                TaskActions(store:store,room:item.room,title:item.title,permissions:permissions,targets:targets,reload:load)
+            }.buttonStyle(.plain)
             ScrollView {
                 VStack(alignment:.leading,spacing:10) {
                     ForEach(errors,id:\.self) { Text($0).foregroundStyle(Color.danger).font(.caption) }
+                    if !errors.isEmpty { Button("重试") { Task { await load() } } }
                     switch store.work.tab {
                     case "拓扑": DependencyMap(store:store,graph:TaskGraph(item,records:related),item:item)
                     case "事件":
@@ -247,6 +281,7 @@ struct TaskPanel: View {
         #if SNAPSHOT
         detail = item.raw
         meta = item.raw
+        permissions = item.raw["samplePermissions"]?.object ?? [:]
         return
         #else
         guard let s = store.session else { return }
@@ -284,18 +319,21 @@ struct TaskPanel: View {
         let children = related.filter { $0.parent == item.key }
         let progress = AssignmentProgress(task:item,records:children,complete:store.taskIndexComplete)
         if let total = progress.total {
-            ProgressView("子任务进度 · \(progress.done) / \(total)",value:Double(progress.done),total:Double(total))
+            ProgressView("子任务进度 · \(progress.done) / \(total)",value:Double(progress.done),total:Double(total)).tint(Color.running)
         }
-        ViewThatFits {
-            HStack {
-                if !item.room.isEmpty {
-                    Button(archived ? "查看归档消息" : "打开协作房间") {
-                        Task { await store.openHistory(item.room) }
-                    }.buttonStyle(Primary())
+        Text([item.owner,item.team].filter { !$0.isEmpty }.joined(separator:"  ·  "))
+            .font(.callout).foregroundStyle(Color.muted).textSelection(.enabled)
+        DisclosureGroup("任务说明") {
+            VStack(alignment:.leading,spacing:6) {
+                Text(item.key).font(.caption.monospaced()).textSelection(.enabled)
+                if let spec = detail["spec"] ?? meta["spec"],spec != .null {
+                    MarkdownDocument(text:spec.object?["note"]?.string ?? spec.formatted).textSelection(.enabled)
+                        .environment(\.openURL,OpenURLAction { url in
+                            ["https","http","mailto"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
+                        })
                 }
-                let source = item.sourceRoom
-                if !source.isEmpty && source != item.room { Button("来源会话") { store.openRoom(source) } }
-            }
+                Button("刷新详情") { Task { await load() } }.controlSize(.small)
+            }.frame(maxWidth:.infinity,alignment:.leading)
         }
         if let cancellation = detail["cancellation"]?.object {
             Text("取消原因 · " + cancellation.text("reason")).textSelection(.enabled)
@@ -316,11 +354,11 @@ struct TaskPanel: View {
         if let duration = WorkItemRecord.duration(start:meta.text("created_at"),end:end) {
             Text("总耗时 · " + duration).font(.callout)
         }
-        ForEach(["spec","summary","resultStatus","handoff"],id:\.self) { key in
+        ForEach(["summary","resultStatus","handoff"],id:\.self) { key in
             if let value = detail[key] ?? meta[key] ?? (key == "resultStatus" ? meta["result_status"] : nil), value != .null, !value.formatted.isEmpty {
-                Text(["spec":"任务说明","summary":"结果摘要","resultStatus":"结果状态","handoff":"交接"][key] ?? key).fontWeight(.medium)
+                Text(["summary":"结果摘要","resultStatus":"结果状态","handoff":"交接"][key] ?? key).fontWeight(.medium)
                 let text = value.object?["note"]?.string ?? value.formatted
-                if key == "summary" || key == "spec" {
+                if key == "summary" {
                     MarkdownDocument(text:text).textSelection(.enabled)
                         .environment(\.openURL,OpenURLAction { url in
                             ["https","http","mailto"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded

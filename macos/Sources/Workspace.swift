@@ -160,6 +160,7 @@ struct QueuedDraft: Identifiable {
     var teams: [Object] = []
     var tasks: [Object] = []
     var taskIndexComplete = false
+    var taskUpdates = RoomTaskUpdates()
     var archived: [Object] = []
     var taskNotice: String?
     var changingTask = false
@@ -409,6 +410,7 @@ struct QueuedDraft: Identifiable {
         submitted = [:]; hydrated = []; hydrating = []; sending = []; uploads = [:]
         submitting = []; attempts = [:]
         questionDrafts = [:]
+        taskUpdates = RoomTaskUpdates()
         archived = []; work = WorkSelection(); preview = nil; history = []
         changingTask = false; taskNotice = nil
         queues = [:]; stopping = [:]
@@ -594,6 +596,7 @@ struct QueuedDraft: Identifiable {
             failures.append("归档列表 · " + error.localizedDescription)
         }
         guard session?.id == s.id,revision == resourceRevision else { return }
+        if complete { taskUpdates.refresh(records.filter { !isArchived($0.room) }) }
         if oldAgents != agentIDs { for id in matrix.rooms.keys { rebuild(id) } }
         resourceError = failures.isEmpty ? nil : failures.joined(separator:"\n")
         resourcesReady = true

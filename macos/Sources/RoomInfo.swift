@@ -7,7 +7,7 @@ struct RoomInfo: View {
     let row: Conversation
     @Binding var open: Bool
     @Binding var destination: String?
-    @State private var tab = "成员"
+    @Binding var tab:String
 
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
@@ -31,6 +31,9 @@ struct RoomInfo: View {
             }
             Text(room.id).font(.caption).foregroundStyle(.secondary).textSelection(.enabled).lineLimit(1)
         }.frame(width:334,height:346).padding()
+            .onChange(of:tab,initial:true) { _,value in
+                if value == "任务" { store.taskUpdates.pending[room.id] = nil }
+            }
     }
 
     @ViewBuilder var members: some View {
@@ -67,17 +70,27 @@ struct RoomInfo: View {
     }
 
     @ViewBuilder var tasks: some View {
-        let items = store.records.filter { $0.room == room.id || $0.raw.text("source_room_id") == room.id }
+        let records = store.records
+        let items = records.filter { $0.taskRooms.contains(room.id) && !store.isArchived($0.room) }
+            .sorted { !$0.finished && $1.finished }
         if items.isEmpty { Text("暂无关联任务").foregroundStyle(.secondary) }
         ForEach(items) { item in
             Button {
                 open = false
                 store.openTask(item)
             } label: {
-                HStack {
-                    Label(item.title,systemImage:item.parent.isEmpty ? "briefcase" : "arrow.turn.down.right").lineLimit(2)
-                    Spacer()
-                    Text(item.stage).font(.caption).foregroundStyle(.secondary)
+                VStack(alignment:.leading,spacing:3) {
+                    HStack {
+                        Label(item.title,systemImage:item.parent.isEmpty ? "briefcase" : "arrow.turn.down.right").lineLimit(2)
+                        Spacer()
+                        Text(item.stage).font(.caption).foregroundStyle(.secondary)
+                    }
+                    let progress = AssignmentProgress(task:item,records:records,complete:store.taskIndexComplete)
+                    HStack {
+                        Text([item.owner,item.team].filter { !$0.isEmpty }.joined(separator:" · "))
+                        Spacer()
+                        if let total = progress.total { Text("\(progress.done) / \(total) 个节点") }
+                    }.font(.caption).foregroundStyle(Color.muted)
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
         }
@@ -86,10 +99,22 @@ struct RoomInfo: View {
     var messages: [ChatMessage] { room.encrypted ? [] : store.feeds[room.id]?.bubbles.map(\.message) ?? [] }
 
     @ViewBuilder var files: some View {
-        let entries = messages.reversed().compactMap { store.chatFile($0,in:room.id) }
+        let entries = messages.reversed().filter { store.chatFile($0,in:room.id) != nil }
         Text("已加载的会话附件和产物 · \(entries.count)").font(.caption).foregroundStyle(.secondary)
-        ForEach(Array(entries.enumerated()),id:\.offset) { _,file in
-            FileRow(file:file) { open = false; store.preview = file }
+        ForEach(entries) { message in
+            if let file = store.chatFile(message,in:room.id) {
+                VStack(alignment:.leading,spacing:2) {
+                    FileRow(file:file) { open = false; store.preview = file }
+                    HStack {
+                        Text(room.members[message.sender] ?? message.sender).lineLimit(1)
+                        Text(Date(timeIntervalSince1970:message.timestamp/1000),format:.dateTime.month().day().hour().minute())
+                    }.font(.caption).foregroundStyle(Color.muted)
+                }
+            }
+        }
+        if room.previousBatch != nil {
+            Button("加载更早消息") { Task { await store.older(room.id) } }
+                .disabled(store.hydrating.contains(room.id))
         }
     }
 

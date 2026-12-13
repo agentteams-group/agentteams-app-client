@@ -5,12 +5,14 @@ struct VoiceControls:View {
     let store:Workspace
     let voice:VoiceInput
     let service:DashboardSpeech
+    let prepare:() -> Void
     @AppStorage private var cloud:Bool
     @AppStorage private var language:SpeechLanguage
     @State private var showing = false
     @State private var access:DashboardSpeech.Access?
 
-    init(store:Workspace,voice:VoiceInput,signed:LoginSession) {
+    init(store:Workspace,voice:VoiceInput,signed:LoginSession,prepare:@escaping () -> Void) {
+        self.prepare = prepare
         self.store = store
         self.voice = voice
         service = DashboardSpeech(signed:signed,level:store.profile?.permissionLevel)
@@ -53,6 +55,7 @@ struct VoiceControls:View {
                 }
             }
             Button {
+                prepare()
                 Task { await voice.start(cloud:cloud ? service : nil,language:language) }
             } label: { Image(systemName:"mic").frame(width:22,height:24).contentShape(Rectangle()) }
                 .accessibilityLabel("语音输入")

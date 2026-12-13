@@ -32,13 +32,25 @@ struct ToolProcess:View {
     let steps:[ToolActivity]
     let phase:RunPhase?
     @Binding var expanded:Bool
+    var search = ""
+    var live:Execution?
+    var stop:(() -> Void)?
+    @State private var dismissedSearch = ""
+    private var showing:Bool {
+        expanded || (!search.isEmpty && dismissedSearch != search && steps.contains { $0.matches(search) })
+    }
+    private func toggle() {
+        let wasOpen = showing
+        dismissedSearch = wasOpen ? search : ""
+        expanded = !wasOpen
+    }
 
     private var status:String {
         if let phase {
             switch phase {
             case .stopping: return "停止中"
             case .stopped: return "已停止"
-            case .completed: break
+            case .completed: return ""
             case .failed: return "执行失败"
             case .unavailable: return "运行不可用"
             case .running: break
@@ -55,40 +67,69 @@ struct ToolProcess:View {
         let failures = steps.filter(\.failed).count
         let pending = steps.last(where:\.waiting)
         let state = status
-        let hasError = failures > 0 || phase == .failed
         VStack(alignment:.leading,spacing:3) {
-            Button { expanded.toggle() } label: {
-                HStack(spacing:4) {
-                    Image(systemName:"list.bullet.indent").font(.system(size:11))
-                    Text(calls.isEmpty && failures == 0 ? "思考摘要" : "执行过程")
-                        .fontWeight(.medium).foregroundStyle(Color.primary).fixedSize()
-                    if !calls.isEmpty {
-                        ViewThatFits(in:.horizontal) {
-                            Text("\(steps.count)步 · \(calls.count)次工具调用")
-                            Text("\(steps.count)步 · \(calls.count)次")
-                            Text("\(calls.count) 次")
+            if live != nil || phase == .stopping || phase == .running && steps.contains(where:\.running) {
+                HStack(spacing:6) {
+                    Button(action:toggle) {
+                        HStack(spacing:5) {
+                            ProgressView().controlSize(.mini)
+                            Text(phase == .stopping ? "停止中" : "执行中").foregroundStyle(Color.running)
+                        }.frame(height:26).contentShape(Rectangle())
+                    }.disabled(steps.isEmpty)
+                    if let stop,phase != .stopping {
+                        Button(action:stop) {
+                            Label("停止",systemImage:"stop.fill").foregroundStyle(Color.danger)
+                                .frame(height:26).contentShape(Rectangle())
+                        }.help("停止本轮执行")
+                    }
+                    if let current = steps.last(where:{ $0.running || $0.waiting }) ?? steps.last {
+                        Button(action:toggle) {
+                            HStack(spacing:4) {
+                                Text(current.title + (current.waiting ? " · " + current.status : "")).lineLimit(1)
+                                Image(systemName:"chevron.right").rotationEffect(.degrees(showing ? 90 : 0))
+                            }.foregroundStyle(Color.muted).frame(height:26).contentShape(Rectangle())
                         }
                     }
-                    if failures > 0 { Text("· \(failures) 次异常").foregroundStyle(Color.danger).fixedSize() }
-                    if !state.isEmpty {
-                        Text("· " + state)
-                            .foregroundStyle(hasError && pending == nil ? Color.danger : pending != nil ? .pendingTool : .muted)
-                            .fixedSize()
-                    }
-                    Image(systemName:"chevron.right").font(.system(size:10,weight:.medium))
-                        .rotationEffect(.degrees(expanded ? 90 : 0))
-                }.font(.system(size:12)).lineLimit(1).foregroundStyle(Color.muted)
-                    .padding(.horizontal,5).frame(minHeight:26)
+                }.font(.system(size:12)).buttonStyle(.plain).padding(.horizontal,6)
                     .background(Color.secondary.opacity(0.065),in:RoundedRectangle(cornerRadius:7))
-                    .contentShape(Rectangle())
-            }.buttonStyle(CompactDisclosure.DisclosureButton())
-                .onKeyPress(.return) { expanded.toggle(); return .handled }
-                .help(expanded ? "收起执行过程" : "展开执行过程")
-                .accessibilityValue(expanded ? "已展开" : "已收起")
-            if expanded {
+            } else {
+                Button { toggle() } label: {
+                    HStack(spacing:4) {
+                        Image(systemName:"list.bullet.indent").font(.system(size:11))
+                        Text(calls.isEmpty && failures == 0 ? "思考摘要" : "执行过程")
+                            .fontWeight(.medium).foregroundStyle(Color.primary).fixedSize()
+                        if !calls.isEmpty {
+                            ViewThatFits(in:.horizontal) {
+                                Text("\(steps.count)步 · \(calls.count)次工具调用")
+                                Text("\(steps.count)步 · \(calls.count)次")
+                                Text("\(calls.count) 次")
+                            }
+                        }
+                        if failures > 0 {
+                            Image(systemName:"exclamationmark.circle.fill").foregroundStyle(Color.danger)
+                                .accessibilityLabel("\(failures) 次异常").help("\(failures) 次异常")
+                        }
+                        if !state.isEmpty {
+                            Text("· " + state)
+                                .foregroundStyle(phase == .failed ? Color.danger : pending != nil ? .pendingTool : .muted)
+                                .fixedSize()
+                        }
+                        Image(systemName:"chevron.right").font(.system(size:10,weight:.medium))
+                            .rotationEffect(.degrees(showing ? 90 : 0))
+                    }.font(.system(size:12)).lineLimit(1).foregroundStyle(Color.muted)
+                        .padding(.horizontal,5).frame(minHeight:26)
+                        .background(Color.secondary.opacity(0.065),in:RoundedRectangle(cornerRadius:7))
+                        .contentShape(Rectangle())
+                }.buttonStyle(CompactDisclosure.DisclosureButton())
+                    .onKeyPress(.return) { toggle(); return .handled }
+                    .help(showing ? "收起执行过程" : "展开执行过程")
+                    .accessibilityValue(showing ? "已展开" : "已收起")
+            }
+            if showing {
                 VStack(alignment:.leading,spacing:0) {
                     ForEach(steps) { step in
                         ToolStep(step:step,first:step.id == steps.first?.id,last:step.id == steps.last?.id)
+                            .background(step.matches(search) ? Color.lime.opacity(0.22) : .clear,in:RoundedRectangle(cornerRadius:5))
                     }
                 }.frame(maxWidth:420,alignment:.leading)
             }
@@ -117,8 +158,8 @@ private struct ToolStep:View {
             } else { row }
         }.font(.system(size:13))
             .background(alignment:.leading) {
-                if !last { Rectangle().fill(Color.secondary.opacity(0.25)).frame(width:1).padding(.leading,12).padding(.top,22) }
-                if !first { Rectangle().fill(Color.secondary.opacity(0.25)).frame(width:1,height:6).padding(.leading,12).frame(maxHeight:.infinity,alignment:.top) }
+                if !last { Rectangle().fill(Color.secondary.opacity(0.25)).frame(width:1).padding(.leading,12).padding(.top,21) }
+                if !first { Rectangle().fill(Color.secondary.opacity(0.25)).frame(width:1,height:5).padding(.leading,12).frame(maxHeight:.infinity,alignment:.top) }
             }
     }
 
@@ -156,9 +197,9 @@ private struct ToolStep:View {
                     Image(systemName:"chevron.right").font(.system(size:10,weight:.medium))
                         .foregroundStyle(Color.muted).rotationEffect(.degrees(expanded ? 90 : 0))
                 }
-            }.lineLimit(1).frame(height:28).padding(.trailing,6)
-            if step.failed && !step.summary.isEmpty {
-                Text(step.summary).font(.system(size:12)).lineLimit(2)
+            }.lineLimit(1).frame(height:26).padding(.trailing,6)
+            if expanded && step.failed && !step.summary.isEmpty {
+                Text(step.summary).font(.system(size:12)).textSelection(.enabled)
                     .foregroundStyle(Color.danger).padding(.leading,96).padding(.bottom,4)
             }
         }.contentShape(Rectangle())
