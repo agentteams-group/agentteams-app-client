@@ -303,3 +303,8 @@ AgentTeams e5b4cc001 的 agentteams-controller/internal/server/task_file_publish
 
 - AgentTeams e5b4cc001 的 plugins/teamharness/mcp/artifact/publish.py 以 published 生成 ok 并返回 artifact.eventId、filename。message_tool.py 在 dryRun 时可返回 ok 而没有发消息，真实 Matrix 发送需要 messageId。common/task_cli.py 定义 files_list、files_read、files_get 的 taskId 参数。本机历史中同任务回执分别有 files 数组、name、name 和 localPath。只取公开文件名，摘要不使用工作区路径。
 - ATCore 的 RunProcess.Step 新增包内只读 harnessReceipt，共用已有 MCP 解析。保留 taskReceipt 的原有作用范围。teamharness.message、teamharness.artifact 及其 mcp__teamharness__ 写法收到 ok 为 false 时，failed 和 failureReason 反映实际失败。第三方工具不解释此字段。未改变公开签名、请求或协议字段，未添加 UI 依赖。
+
+### F26–F28 · 跨端答复的 Matrix 关联
+
+- Dashboard 96881f2 的 ChatRoom.tsx 和 hooks/useOutboundMessages.ts 用 m.reference 指向提问或审批卡。src/lib/hitl-inbox.ts 的 relatedEventIdOf 优先取 m.in_reply_to，接受 m.reference，排除单独的 m.thread。当前本机 Codex Harness 镜像 cac8f6dec9b6 的 bridge.py 通过 com.agentteams.answer 处理决定和提问，执行结果由 Agent 回执确认。
+- ATCore 的 ChatMessage.submittedAnswer 增加 m.reference 读取，限于同账号对原卡的结构化答复，保留已有请求、Agent 和上下文校验。普通消息的 replyID、引用展示、发出格式和公开接口不变。共用该代码的 macOS 读端也可识别此类答复。没有新增依赖。

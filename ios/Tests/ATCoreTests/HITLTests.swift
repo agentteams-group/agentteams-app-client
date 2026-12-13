@@ -42,6 +42,40 @@ struct HITLTests {
         #expect(pending.status(in:[rejected,otherDevice],user:"@human:s", submitted:true) == .rejected)
     }
 
+    @Test func dashboardReferencesSubmitOnlyTheTargetedCardWithoutQuotingIt() throws {
+        let raw = #"{"org.agentteams.approval":{"version":1,"runtime":"codex","request_id":"one","context_id":"ctx:1","reply_format":"com.agentteams.answer","status":"pending","tool_name":"shell"}}"#
+        let card = try #require(Approval(message:message(raw),roomID:"!room:s"))
+        let user = "@human:s"
+        let reference: JSONValue = .object(["rel_type":.string("m.reference"),"event_id":.string("$request")])
+        func decision(_ relation: JSONValue, sender: String = "@human:s") -> ChatMessage {
+            var answer = card.answerContent(approve:true,actor:user)
+            answer["m.relates_to"] = relation
+            return ChatMessage(id:"$decision",sender:sender,timestamp:2,body:"批准",content:answer)
+        }
+        let sent = decision(reference)
+        #expect(sent.replyID == nil)
+        #expect(card.status(in:[sent],user:user) == .submitted)
+        #expect(card.status(in:[decision(reference,sender:"@other:s")],user:user) == .pending)
+        for relation: JSONValue in [
+            .object(["rel_type":.string("m.thread"),"event_id":.string("$request")]),
+            .object(["rel_type":.string("m.reference"),"event_id":.string("$other")]),
+            .object(["rel_type":.string("m.reference"),"event_id":.string("$request"),
+                     "m.in_reply_to":.object(["event_id":.string("$other")])])
+        ] {
+            #expect(card.status(in:[decision(relation)],user:user) == .pending)
+        }
+        let received = try message(raw.replacingOccurrences(of:"pending",with:"approved"),id:"$receipt")
+        #expect(card.status(in:[sent,received],user:user) == .approved)
+    }
+
+    @Test func referencedQuestionAnswerWaitsForAgentReceipt() throws {
+        let request = try message(#"{"org.agentteams.run":{"version":"1","blocks":[{"type":"confirmation","confirmation_id":"q","question":"继续？"}]}}"#)
+        let question = try #require(QuestionRequest.parse(request,roomID:"!room:s").first)
+        let answer = try message(#"{"m.relates_to":{"rel_type":"m.reference","event_id":"$request"},"com.agentteams.answer":{"agent_id":"@worker:s","kind":"ask_user","confirmation_id":"q","answer":"继续"}}"#,sender:"@human:s",id:"$answer")
+        #expect(question.status(in:[answer],user:"@human:s") == .submitted)
+        #expect(!question.resolved(in:[answer]))
+    }
+
     @Test func questionChecksRecipientAndSeparatesAnswerFromReceipt() throws {
         let raw = #"{"org.agentteams.run":{"version":"1","blocks":[{"type":"confirmation","confirmation_id":"q","requested_of":"@human:s","question":"继续？","status":"pending"}]}}"#
         let pending = try #require(QuestionRequest.parse(message(raw),roomID:"!room:s").first)

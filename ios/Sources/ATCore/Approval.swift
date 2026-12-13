@@ -6,7 +6,10 @@ public enum DecisionStatus: String, Sendable {
 
 extension ChatMessage {
     func submittedAnswer(user: String, request: String, event: String, agent: String) -> [String: JSONValue]? {
-        guard sender == user, replyID == event, let answer = content["com.agentteams.answer"]?.object,
+        // Dashboard references the decision card without quoting it in chat.
+        let relation = content["m.relates_to"]?.object
+        let reference = relation?["rel_type"] == .string("m.reference") ? relation?["event_id"]?.string : nil
+        guard sender == user, (replyID ?? reference) == event, let answer = content["com.agentteams.answer"]?.object,
               answer["confirmation_id"] == .string(request),
               answer["actor"] == nil || answer["actor"] == .string(user),
               answer["agent_id"] == nil || answer["agent_id"] == .string(agent) else { return nil }
