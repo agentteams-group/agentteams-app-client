@@ -261,6 +261,13 @@ private struct LoginView: View {
                 Text("连接你的工作区").foregroundStyle(Color.muted)
                 address("Matrix 地址", $matrix, .matrix)
                 address("Controller 地址", $controller, .controller)
+                if (try? ServerAddress(matrix))?.usesUnencryptedHTTP == true ||
+                    (try? ServerAddress(controller))?.usesUnencryptedHTTP == true {
+                    Text("HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。")
+                        .font(.meta).foregroundStyle(Color.muted)
+                        .padding(12).frame(maxWidth:.infinity,alignment:.leading)
+                        .background(Color.canvas,in:RoundedRectangle(cornerRadius:9))
+                }
                 Text("账号").font(.section).padding(.top, 6)
                 TextField("用户名或完整 Matrix ID", text: $username).textContentType(.username).addressInput()
                     .padding(.horizontal, 11).frame(minHeight: 44).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))

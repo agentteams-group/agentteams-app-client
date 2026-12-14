@@ -12,6 +12,7 @@ fun JsonObject.obj(key: String): JsonObject? = get(key) as? JsonObject
 
 class ServerAddress(raw: String) {
     val base: HttpUrl
+    val usesUnencryptedHttp: Boolean get() = !base.isHttps
     init {
         val input = raw.trim()
         val authority = input.substringAfter("://", "").substringBefore('/')
