@@ -24,6 +24,20 @@ func checkFeed() throws {
     let run = Execution(id:"A",agent:"@agent:s",group:false,capabilities:["stop","steer"])
     precondition(linkedFeed.controlAnchor(run) == "$p")
     print("PASS · scoped run duration, explicit quotes, tool search and active controls")
+    var worker = ChatRoom(id:"!worker:s")
+    var published = linkedAnswer
+    published["org.agentteams.progress_only"] = .bool(true)
+    published["org.agentteams.reply_txn"] = .string("task-reply:one")
+    published["org.agentteams.run"] = .object(["version":.string("1"),"run_id":.string("A"),"blocks":.array([
+        .object(["type":.string("text"),"text":.string("完成")])])])
+    worker.ingest(try [sampleEvent("$p",1000,progress),sampleEvent("$other",1100,progress,from:"@other:s"),
+                       sampleEvent("$a",2500,published),sampleEvent("$handoff",2600,["body":.string("交接下一节点")])])
+    let combined = RoomFeed(worker,agents:["@agent:s","@other:s"])
+    precondition(combined.bubbles.map(\.id) == ["$other","$p","$handoff"])
+    precondition(combined.bubbles[1].message.id == "$a" && combined.bubbles[1].text == "完成")
+    precondition(combined.process["$a"]?.count == 1 && combined.elapsed["$a"] == 1)
+    precondition(combined.root(for:"$a",in:worker) == "$p")
+    print("PASS · Worker reply keeps its process and durable message together")
     var room = ChatRoom(id:"!room:s")
     let agents: Set<String> = ["@agent:s","@second:s"]
     func feed() -> RoomFeed { RoomFeed(room,agents:agents) }

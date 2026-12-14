@@ -5,6 +5,27 @@ import org.junit.Test
 import kotlin.test.*
 
 class RunTest {
+    @Test fun publishedWorkerReplyKeepsToolsInTheSameRow() {
+        fun message(id: String, sender: String, type: String) = ChatMessage(id, sender, id.toLong(), "正文", buildJsonObject {
+            put("msgtype", "m.text")
+            put("org.agentteams.progress_only", true)
+            if (type == "text") put("org.agentteams.reply_txn", "task-reply:one")
+            putJsonObject("org.agentteams.run") {
+                put("version", "1"); put("run_id", "task:example:1")
+                putJsonArray("blocks") { addJsonObject { put("type", type); put("text", "正文") } }
+            }
+        })
+        val tool = message("1", "@a:s", "tool_call")
+        val other = message("2", "@b:s", "tool_call")
+        val reply = message("3", "@a:s", "text")
+        val handoff = ChatMessage("4", "@a:s", 4, "交接下一节点", JsonObject(emptyMap()))
+        val rows = visibleTimeline(listOf(tool, other, reply, handoff), setOf(tool.sender, other.sender))
+        assertEquals(listOf("2", "3", "4"), rows.map { it.id })
+        assertEquals("1", rows[1].previewId)
+        assertTrue(rows[1].containsEvent(tool.id))
+        assertEquals("正文", rows[1].body)
+    }
+
     private fun delivery(id: String, target: String, uri: String) =
         ChatMessage(id, "@leader:s", 2, "testing.md", buildJsonObject {
             put("msgtype", "m.file"); put("url", uri); put("filename", "testing.md")

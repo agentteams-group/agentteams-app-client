@@ -264,12 +264,14 @@ struct QueuedDraft: Identifiable {
     var stopping: [String:[(run:Execution,event:String)]] = [:]
     var hydrating: Set<String> = []
     var hydrated: Set<String> = []
+    var roomLoadErrors: [String:String] = [:]
     var submitted: [String:(source:String,event:String,answer:Object)] = [:]
     var submitting: Set<String> = []
     var attempts: [String:(Object,String)] = [:]
     var questionDrafts: [String:QuestionDraft] = [:]
     var resourceError: String?
     var syncError: String?
+    var syncRetry = UUID()
     var error: String?
     var loading = false
     var search = ""
@@ -449,7 +451,7 @@ struct QueuedDraft: Identifiable {
         selections = [:]; drafts = [:]; managers = []; workers = []; teams = []; tasks = []; taskIndexComplete = false
         knownPrivateRooms = []
         otherDrafts = [:]
-        submitted = [:]; hydrated = []; hydrating = []; sending = []; uploads = [:]
+        submitted = [:]; hydrated = []; hydrating = []; roomLoadErrors = [:]; sending = []; uploads = [:]
         submitting = []; attempts = [:]
         questionDrafts = [:]
         taskUpdates = RoomTaskUpdates()
@@ -585,7 +587,7 @@ struct QueuedDraft: Identifiable {
             cacheLoaded = false
             matrix = MatrixState()
             feeds = [:]; gaps = [:]; receipts = [:]; markers = [:]; reading = [:]
-            hydrated = []; hydrating = []
+            hydrated = []; hydrating = []; roomLoadErrors = [:]
         }
         catch { self.error = error.localizedDescription }
     }
@@ -614,11 +616,15 @@ struct QueuedDraft: Identifiable {
                     if matrix.rooms[id]?.encrypted == true { discardCache(id) }
                     else if change.timeline?.events?.isEmpty == false { scheduleCacheWrite(id) }
                 }
+                let recovered = syncError != nil
                 syncError = nil
                 selectInitial()
-                if let id = selected,let page = sync.rooms?.join?[id]?.timeline,
-                   page.limited == true || page.events?.contains(where:{ feeds[id]?.missing.contains($0.replacementID ?? "") == true }) == true {
-                    Task { await self.loadState(id) }
+                if let id = selected {
+                    let page = sync.rooms?.join?[id]?.timeline
+                    if (recovered && roomLoadErrors[id] != nil) || page?.limited == true ||
+                        page?.events?.contains(where:{ feeds[id]?.missing.contains($0.replacementID ?? "") == true }) == true {
+                        Task { await self.loadState(id) }
+                    }
                 }
                 for id in Set(queues.keys).union(stopping.keys) where queues[id]?.isEmpty == false || stopping[id] != nil {
                     Task {
@@ -744,12 +750,13 @@ struct QueuedDraft: Identifiable {
         }
     }
 
-    func perform(_ operation: (AccountSession) async throws -> Void) async {
+    func perform(onFailure: ((Error) -> Void)? = nil,_ operation: (AccountSession) async throws -> Void) async {
         guard let s = session else { return }
         do { try await operation(s) }
         catch {
             guard s.id == session?.id, !Task.isCancelled else { return }
             if (error as? APIError)?.isUnauthorized == true { await logout(expired:true) }
+            else if let onFailure { onFailure(error) }
             else { self.error = error.localizedDescription }
         }
     }
@@ -757,7 +764,9 @@ struct QueuedDraft: Identifiable {
     func loadState(_ id: String) async {
         guard let account = session?.id,canAccessRoom(id),hydrating.insert(id).inserted else { return }
         defer { if account == session?.id { hydrating.remove(id) } }
-        await perform { s in
+        await perform(onFailure:{ [self] error in
+            if canAccessRoom(id) { roomLoadErrors[id] = error.localizedDescription }
+        }) { s in
             if !hydrated.contains(id) {
                 let events = try await api.roomState(s,room:id)
                 guard !Task.isCancelled,s.id == session?.id,matrix.rooms[id] != nil else { return }
@@ -786,6 +795,7 @@ struct QueuedDraft: Identifiable {
             if !missing.isEmpty { rebuild(id) }
             guard !Task.isCancelled,s.id == session?.id,matrix.rooms[id] != nil,gaps[id] == nil else { return }
             hydrated.insert(id)
+            roomLoadErrors[id] = nil
             reconcileStops(id)
             if queues[id]?.isEmpty == false { await drain(id) }
         }
@@ -821,7 +831,7 @@ struct QueuedDraft: Identifiable {
         } catch {
             guard !Task.isCancelled,s.id == session?.id else { return true }
             if (error as? APIError)?.isUnauthorized == true { await logout(expired:true); return true }
-            if !skipInvisiblePages { self.error = error.localizedDescription }
+            if !skipInvisiblePages && syncError == nil { self.error = error.localizedDescription }
             return false
         }
     }
@@ -839,7 +849,8 @@ struct QueuedDraft: Identifiable {
 
     func locate(_ id: String,event: String) async -> Bool {
         if let room = matrix.rooms[id],feeds[id]?.root(for:event,in:room) != nil { return true }
-        await perform { s in
+        // Both timeline callers present their own inline retry when locating fails.
+        await perform(onFailure:{ _ in }) { s in
             let page = try await api.context(s,room:id,event:event)
             guard s.id == session?.id,matrix.rooms[id] != nil else { return }
             var events = page
@@ -1025,7 +1036,7 @@ extension Workspace {
         history.removeAll { $0.section != .work && $0.room == id }
         if inboxJump?.room == id { inboxJump = nil }
         if !keepMembership { matrix.rooms[id] = nil; matrix.invites[id] = nil }
-        feeds[id] = nil; gaps[id] = nil
+        feeds[id] = nil; gaps[id] = nil; roomLoadErrors[id] = nil
         drafts[id] = nil; otherDrafts[id] = nil; uploads[id] = nil; hydrated.remove(id)
         queues[id] = nil; stopping[id] = nil
         receipts[id] = nil; markers[id] = nil; reading[id] = nil; expandedTools[id] = nil; inviters[id] = nil

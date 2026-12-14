@@ -288,7 +288,7 @@ struct RoomFeed {
             guard let first = previews.first,let last = previews.last else { continue }
             let final = entries.last {
                 $0.timestamp >= first.timestamp && !$0.streaming && $0.content.text("msgtype") == "m.text"
-                    && $0.content["org.agentteams.progress_only"] != .bool(true) && !$0.body.isEmpty
+                    && ($0.content["org.agentteams.progress_only"] != .bool(true) || $0.publishedRunReply) && !$0.body.isEmpty
                     && $0.content["org.agentteams.approval"] == nil && $0.media == nil
             }
             if final == nil,let terminal,terminal.ending != "quiet" {
@@ -306,6 +306,29 @@ struct RoomFeed {
             } else { text = last.body }
             answers[first.id] = ChatBubble(id:first.id,message:final ?? last,text:text,streaming:final == nil && !ended.contains(last.id))
         }
+        for entries in turns.values {
+            guard let index = entries.firstIndex(where:\.publishedRunReply) else { continue }
+            let reply = entries[index]
+            let preceding = entries[..<index]
+            guard !stopped.contains(reply.id),
+                  let start = preceding.firstIndex(where:{ $0.processOnly && process[$0.id] != nil }),
+                  preceding[start...].allSatisfy({ $0.processOnly || $0.answerPreview }),
+                  let steps = process.removeValue(forKey:entries[start].id) else { continue }
+            let origin = entries[start].id
+            let anchor = owner[reply.id] ?? origin
+            if owner[reply.id] == nil {
+                owner[reply.id] = anchor
+                answers[reply.id] = ChatBubble(id:anchor,message:reply,text:reply.body,streaming:false)
+            }
+            if anchor != origin {
+                owner[origin] = anchor
+                for entry in preceding where owner[entry.id] == origin { owner[entry.id] = anchor }
+            }
+            hidden.insert(origin)
+            process[reply.id,default:[]].insert(contentsOf:steps,at:0)
+            if phases[reply.id] == nil { phases[reply.id] = phases[origin] }
+            if ended.contains(origin) { ended.insert(reply.id) }
+        }
         // A stopped turn need not send a result for every outstanding call.
         // Keep observed outcomes and let missing ones use the unconfirmed label.
         for id in ended {
@@ -315,9 +338,11 @@ struct RoomFeed {
             }
             process[id] = steps
         }
-        for item in messages where owner[item.id] == nil && !hidden.contains(item.id) {
-            let row = answers[item.id] ?? ChatBubble(id:item.id,message:item,text:item.body,streaming:item.streaming && !ended.contains(item.id))
-            bubbles.append(row)
+        for item in messages where !hidden.contains(item.id) {
+            if let row = answers[item.id] { bubbles.append(row) }
+            else if owner[item.id] == nil {
+                bubbles.append(ChatBubble(id:item.id,message:item,text:item.body,streaming:item.streaming && !ended.contains(item.id)))
+            }
         }
     }
 }

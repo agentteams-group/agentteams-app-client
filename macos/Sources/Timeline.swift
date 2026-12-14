@@ -155,16 +155,17 @@ struct Timeline: View {
                 ContentUnavailableView("加密房间",systemImage:"lock",description:Text("当前版本无法读取或发送加密消息。"))
             } else {
                 ScrollViewReader { proxy in
-                    if store.missingHistory(room.id) {
+                    if store.syncError == nil && (store.missingHistory(room.id) || store.roomLoadErrors[room.id] != nil) {
                         HStack {
                             if store.hydrating.contains(room.id) { ProgressView("正在补齐历史消息…").controlSize(.small) }
                             else {
-                                Text("有一段消息尚未同步")
+                                Text(store.roomLoadErrors[room.id] == nil ? "有一段消息尚未同步" : "会话加载失败")
+                                    .help(store.roomLoadErrors[room.id] ?? "")
                                 Button("重新同步") { Task { await store.loadState(room.id) } }
                             }
                         }.font(.caption).padding(6)
                     }
-                    if let retry {
+                    if store.syncError == nil, let retry {
                         HStack {
                             Text("原消息已撤回或暂时不可用")
                             Button("重试") { jump(retry,proxy:proxy) }
@@ -580,7 +581,7 @@ struct Timeline: View {
                     }
                 }
                 if !mine && store.agentIDs.contains(item.sender) && (live != nil || feed.process[item.id] != nil) {
-                    process(feed.process[item.id] ?? [],id:item.id,phase:feed.phases[item.id],live:live)
+                    process(feed.process[item.id] ?? [],id:entry.id,phase:feed.phases[item.id],live:live)
                 }
                 if !entry.text.isEmpty && file?.name != entry.text && file?.path != entry.text && !(item.processOnly && feed.process[item.id] != nil)
                     && item.content["com.agentteams.execution"] == nil {

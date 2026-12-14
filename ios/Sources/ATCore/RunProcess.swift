@@ -125,9 +125,10 @@ extension ChatMessage {
 
 public struct ConversationRow: Identifiable, Sendable {
     public let message: ChatMessage
-    public var id: String { message.id }
+    public var id: String { processOrigin?.id ?? message.id }
     public fileprivate(set) var eventIDs: Set<String>
     public fileprivate(set) var process: RunProcess?
+    package fileprivate(set) var processOrigin: ChatMessage?
 }
 
 extension ChatRoom {
@@ -136,12 +137,23 @@ extension ChatRoom {
         let thread: String?
     }
 
+    private struct ProcessScope: Hashable {
+        let turn: RunKey
+        let supplement: String?
+
+        init(_ message: ChatMessage, run: String) {
+            turn = RunKey(sender:message.sender,run:run,thread:message.threadID)
+            supplement = message.content["org.agentteams.run"]?.object?["supplement_event_id"]?.string
+        }
+    }
+
     public func conversation(agents: Set<String>, thread: String? = nil) -> [ConversationRow] {
         let (messages,sources) = visibleMessages(mergeTools: false)
         let visible = messages.filter { thread == nil || $0.id == thread || $0.threadID == thread }
         var rows = [ConversationRow]()
         var folds = [RunKey:[Int]]()
-        var owners = [RunKey:[String:Int]]()
+        var lastFold = [ProcessScope:Int]()
+        var owners = [ProcessScope:[String:Int]]()
         var notices = [ChatMessage]()
         var approvals = [(Int, Approval)]()
         var questions = [(Int, QuestionRequest)]()
@@ -191,20 +203,21 @@ extension ChatRoom {
                 rows.append(plain)
                 continue
             }
-            let key = RunKey(sender:message.sender,run:run,thread:message.threadID)
+            let scope = ProcessScope(message,run:run)
             // A receipt can follow a user reply or a different tool. Update its first visible card.
             var destination: Int?
             for step in process.steps {
                 let index: Int
-                if let owner = owners[key]?[step.id] {
+                if let owner = owners[scope]?[step.id] {
                     index = owner
                 } else {
-                    if folds[key]?.last != rows.count - 1 {
-                        folds[key,default:[]].append(rows.count)
+                    if lastFold[scope] != rows.count - 1 {
+                        lastFold[scope] = rows.count
+                        folds[scope.turn,default:[]].append(rows.count)
                         rows.append(ConversationRow(message:message,eventIDs:ids,process:RunProcess()))
                     }
                     index = rows.count - 1
-                    owners[key,default:[:]][step.id] = index
+                    owners[scope,default:[:]][step.id] = index
                 }
                 rows[index].process?.append(step)
                 destination = max(destination ?? index,index)
@@ -231,6 +244,29 @@ extension ChatRoom {
             } else { continue }
             absorbed.insert(notice.id)
         }
-        return rows.filter { !absorbed.contains($0.id) }
+        rows.removeAll { absorbed.contains($0.id) }
+        var pending = [ProcessScope:[Int]]()
+        var joined = Set<Int>()
+        for index in rows.indices {
+            let message = rows[index].message
+            guard let run = message.runID, !run.isEmpty else { continue }
+            let scope = ProcessScope(message,run:run)
+            if rows[index].process != nil && message.content["org.agentteams.progress_only"] == .bool(true) {
+                pending[scope,default:[]].append(index)
+                continue
+            }
+            guard let matching = pending.removeValue(forKey:scope), message.publishedRunReply, let first = matching.first else { continue }
+            var process = RunProcess()
+            for source in matching {
+                guard let existing = rows[source].process else { continue }
+                for step in existing.steps { process.append(step) }
+                process.status = existing.status ?? process.status
+                rows[index].eventIDs.formUnion(rows[source].eventIDs)
+            }
+            rows[index].processOrigin = rows[first].message
+            rows[index].process = process
+            joined.formUnion(matching)
+        }
+        return rows.enumerated().compactMap { joined.contains($0.offset) ? nil : $0.element }
     }
 }

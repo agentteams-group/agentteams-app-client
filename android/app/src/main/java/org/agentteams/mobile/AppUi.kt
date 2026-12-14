@@ -188,8 +188,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                 Avatar(state.profile?.name ?: "我", small = true, account = state.avatarKey(state.session?.userId))
             }
         }
-        state.syncError?.let { ErrorBanner("会话同步：$it") }
-        ResourceErrors(state.resourceErrors)
+        state.syncError?.let { SyncStatus(it) } ?: ResourceErrors(state.resourceErrors)
         if (!pending && tab == 2) Tabs(listOf("任务看板", "产物", "我的文件"), work) { work = it }
         Box(Modifier.weight(1f)) {
             val page = if (pending) -1 else if (tab == 2) tab + work else tab
@@ -340,6 +339,11 @@ internal val ChatRoom.activityLabel get() = lastContent?.let {
     Text(text, color = MaterialTheme.colorScheme.onErrorContainer, style = MaterialTheme.typography.bodySmall,
         modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }
             .background(MaterialTheme.colorScheme.errorContainer).padding(12.dp))
+}
+@Composable internal fun SyncStatus(text: String) {
+    Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+        modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }
+            .background(MaterialTheme.colorScheme.surfaceContainer).padding(horizontal = 12.dp, vertical = 8.dp))
 }
 @Composable private fun ResourceErrors(errors: List<String>) {
     var expanded by remember { mutableStateOf(false) }
