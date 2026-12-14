@@ -1,0 +1,56 @@
+import Foundation
+import Testing
+import Security
+import CryptoKit
+@testable import ATCore
+
+struct SecureInputProtocolTests {
+    private let id = String(repeating:"a",count:32)
+
+    @Test func extractsOnlyAnExactFirstLine() {
+        #expect(SecureInputMarker("[secure_input:\(id)]\n\n欢迎使用助手")?.message == "欢迎使用助手")
+        #expect(SecureInputMarker("> [secure_input:\(id)]") == nil)
+        #expect(SecureInputMarker("[secure_input:\(id)] trailing") == nil)
+        #expect(SecureInputMarker("\u{60}\u{60}\u{60}\n[secure_input:\(id)]") == nil)
+    }
+
+    @Test func markerRequiresTheTrustedAuthorAndAPlainCompletedMessage() {
+        let body = "[secure_input:\(id)]"
+        let manager = "@manager:test"
+        let user = "@alice:test"
+        func item(_ sender: String, _ extra: [String:JSONValue] = [:]) -> ChatMessage {
+            ChatMessage(id:"$input",sender:sender,timestamp:0,body:body,
+                        content:["body":.string(body),"msgtype":.string("m.text")].merging(extra) { _, value in value })
+        }
+        #expect(SecureInputMarker(item(manager),manager:manager,user:user)?.id == id)
+        #expect(SecureInputMarker(item("@manager:elsewhere"),manager:manager,user:user) == nil)
+        #expect(SecureInputMarker(item(user),manager:user,user:user) == nil)
+        #expect(SecureInputMarker(item(manager,["org.agentteams.progress_only":.bool(true)]),manager:manager,user:user) == nil)
+        let run = JSONValue.object(["blocks":.array([.object(["type":.string("tool_call")])])])
+        #expect(SecureInputMarker(item(manager,["org.agentteams.run":run]),manager:manager,user:user) == nil)
+    }
+
+    @Test func controllerCanOpenTheEnvelopeOnlyForTheOriginalRequest() throws {
+        let privateKey = try #require(SecKeyCreateRandomKey([
+            kSecAttrKeyType:kSecAttrKeyTypeRSA,kSecAttrKeySizeInBits:2048
+        ] as CFDictionary,nil))
+        let publicKey = try #require(SecKeyCopyPublicKey(privateKey))
+        let rsa = try #require(SecKeyCopyExternalRepresentation(publicKey,nil)) as Data
+        func der(_ tag: UInt8,_ bytes: Data) -> Data {
+            let count = bytes.count
+            let length = count < 128 ? [UInt8(count)] : [0x82,UInt8(count>>8),UInt8(count&255)]
+            return Data([tag]+length) + bytes
+        }
+        let algorithm = Data([0x30,0x0d,0x06,0x09,0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01,0x01,0x05,0])
+        let spki = der(0x30,algorithm + der(0x03,Data([0])+rsa)).base64EncodedString()
+        let envelope = try SecureInputEnvelope.seal("fixture-only-42",id:id,publicKey:spki)
+        let wrapped = try #require(Data(base64Encoded:envelope.wrappedKey))
+        let aes = try #require(SecKeyCreateDecryptedData(privateKey,.rsaEncryptionOAEPSHA256,wrapped as CFData,nil)) as Data
+        let iv = try #require(Data(base64Encoded:envelope.iv))
+        let encrypted = try #require(Data(base64Encoded:envelope.ciphertext))
+        let box = try AES.GCM.SealedBox(nonce:AES.GCM.Nonce(data:iv),ciphertext:encrypted.dropLast(16),tag:encrypted.suffix(16))
+        #expect(try AES.GCM.open(box,using:SymmetricKey(data:aes),authenticating:Data(id.utf8)) == Data("fixture-only-42".utf8))
+        #expect(throws: (any Error).self) { try AES.GCM.open(box,using:SymmetricKey(data:aes),authenticating:Data("wrong".utf8)) }
+        #expect(throws: (any Error).self) { try SecureInputEnvelope.seal("with space",id:id,publicKey:spki) }
+    }
+}

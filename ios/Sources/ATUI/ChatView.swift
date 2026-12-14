@@ -35,6 +35,8 @@ struct ChatView: View {
     @State private var timelineCache = TimelineCache()
     @State private var restoreAnchor: HistoryFrames.Anchor?
     @State private var searching = false
+    @State private var squadSent = false
+    @State private var squadTemplates = [SquadTemplate]()
     @State private var searchTarget: String?
     @State private var searchSummary: (event:String,step:String)?
     @State private var pendingToolJump = false
@@ -62,6 +64,18 @@ struct ChatView: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var room: ChatRoom? { store.matrix.rooms[destination.id] }
+    private var managerInput: ManagerChatContext? {
+        guard !searching, thread == nil, let session = store.session, store.profile?.permissionLevel == 1,
+              let room, !room.encrypted, !store.readOnly.contains(room.id),
+              let manager = store.managers.first(where: { $0.name == "default" && $0.roomID == room.id }),
+              let target = manager.matrixUserID, target.hasPrefix("@"), target.contains(":"), target != session.userID else { return nil }
+        return ManagerChatContext(session:session,room:room.id,manager:target,api:store.api) {
+            store.session?.id == session.id && store.profile?.permissionLevel == 1 &&
+            store.matrix.rooms[room.id]?.encrypted == false && !store.readOnly.contains(room.id) &&
+            store.managers.contains { $0.name == "default" && $0.roomID == room.id && $0.matrixUserID == target }
+        }
+    }
+
     private var isAssistant: Bool { store.assistantRooms.contains { $0.id == destination.id } }
     private var groupReadStatus: Bool {
         store.matrix.usesGroupReadStatus(room:destination.id,assistant:isAssistant)
@@ -112,6 +126,10 @@ struct ChatView: View {
     private var conversation: some View {
         VStack(spacing: 0) {
             SyncFailure(store:store)
+            if squadSent, managerInput != nil {
+                Text("部署请求已发送，等待 Manager 回报结果。").font(.footnote).foregroundStyle(Color.muted)
+                    .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,12)
+            }
             if !store.reconnecting, let error = roomError {
                 HStack {
                     ErrorBanner(text: error)
@@ -182,6 +200,7 @@ struct ChatView: View {
 
     var body: some View {
         conversation
+        .managerSquadCatalog(managerInput,templates:$squadTemplates,sent:$squadSent)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 let role = destination.target == nil ? "\(room?.members.count ?? 0) 位成员" : destination.team.map { "团队助手 · " + $0 } ?? "平台助手"
@@ -194,6 +213,11 @@ struct ChatView: View {
                             .accessibilityIdentifier("chat.heading")
                         Text(role).font(.meta).foregroundStyle(Color.muted).accessibilityHidden(true)
                     }
+                }
+            }
+            ToolbarItem {
+                if let managerInput, !squadTemplates.isEmpty {
+                    ManagerSquadEntry(context:managerInput,templates:squadTemplates,sent:$squadSent).id(managerInput.key)
                 }
             }
             ToolbarItem {
@@ -393,6 +417,8 @@ struct ChatView: View {
         let humans = store.humanIDs
         let messages = timelineCache.rows(in:room,agents:agents,thread:thread)
         let pendingReply = store.session.flatMap { room?.awaitingAssistantReply(in:messages.map(\.message),user:$0.userID,agents:agents) }
+        let manager = managerInput
+        let markers = manager?.markers(in:messages.map(\.message)) ?? [:]
         let turnDurations = timelineCache.turnDurations
         let selected = thread == nil ? selectedRun : nil
         let actionRow = selected.flatMap { run in
@@ -449,7 +475,8 @@ struct ChatView: View {
                             }
                             let match = searchSummary.flatMap { searchTarget == nil && row.eventIDs.contains($0.event) ? $0.step : nil }
                             bubble(message, process: row.process, showsProcessBody:row.processOrigin != nil, agents: agents, humans: humans,
-                                   searchSummary:match,elapsed:turnDurations[row.id],control:row.id == actionRow ? selected : nil)
+                                   searchSummary:match,elapsed:turnDurations[row.id],control:row.id == actionRow ? selected : nil,
+                                   managerInput:manager,secureMarker:markers[message.id])
                                 .background {
                                     if index < 3 || draft.reply == message.id || message.content["url"]?.string?.hasPrefix("mxc://") == true {
                                         GeometryReader { geometry in
@@ -633,7 +660,8 @@ struct ChatView: View {
     }
 
     private func bubble(_ message: ChatMessage, process: RunProcess?, showsProcessBody: Bool, agents: Set<String>, humans: Set<String>,
-                        searchSummary: String?, elapsed: String?, control: Execution?) -> some View {
+                        searchSummary: String?, elapsed: String?, control: Execution?, managerInput: ManagerChatContext?,
+                        secureMarker: SecureInputMarker?) -> some View {
         let mine = message.sender == store.session?.userID
         let readers = mine ? room?.readers(of:message,agents:agents,humans:humans,includeUnconfirmed:groupReadStatus) ?? [] : []
         let results = mine ? room?.supplementReceipts(for:message) ?? [] : []
@@ -644,6 +672,7 @@ struct ChatView: View {
         return MessageBubble(store: store, message: message, process: process, showsProcessBody:showsProcessBody, roomID: destination.id,
                       searchSummary:searchSummary,elapsed:elapsed,
                       assistant:destination.target == message.sender,
+                      managerInput:managerInput,secureMarker:secureMarker,
                       assistantPeer:peer,
                       progressive:following && ready && !loadingHistory && timelineCache.progressiveID == message.id,
                       actions:control.map { AnyView(executionActions($0)) },
@@ -1566,6 +1595,8 @@ private struct MessageBubble: View {
     let searchSummary: String?
     let elapsed: String?
     let assistant: Bool
+    var managerInput: ManagerChatContext? = nil
+    var secureMarker: SecureInputMarker? = nil
     var assistantPeer: String? = nil
     let progressive: Bool
     let actions: AnyView?
@@ -1624,7 +1655,12 @@ private struct MessageBubble: View {
                     ProcessView(process:process,store:store,roomID:roomID,message:message,searchSummary:searchSummary,actions:actions)
                 }
                 if process == nil || showsProcessBody {
-                    if agent && (message.execution != nil || !message.blocks.isEmpty) {
+                    if let secureMarker, let managerInput {
+                        if !secureMarker.message.isEmpty {
+                            AgentText(store:store,text:secureMarker.message,sender:name,streaming:false)
+                        }
+                        ManagerSecureInputCard(context:managerInput,marker:secureMarker).id(managerInput.key + secureMarker.id)
+                    } else if agent && (message.execution != nil || !message.blocks.isEmpty) {
                         RunView(store: store, roomID: roomID, message: message, draft:$draft,searchSummary:searchSummary,
                                 actions:process == nil ? actions : nil,progressive:progressive,hiddenRecipient:recipient)
                     } else if agent, let id = message.assignment, let task = store.tasks.first(where: { $0.taskID == id && $0.roomID == roomID }) {

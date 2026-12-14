@@ -174,6 +174,15 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     }
     val elapsed = remember(messages, timeline, agents) { turnSeconds(messages, timeline, agents) }
     var query by rememberSaveable { mutableStateOf<String?>(null) }
+    val managerInput = if (thread == null && query == null) state.managerInput(destination.id) else null
+    var squadSent by remember(managerInput) { mutableStateOf(false) }
+    val secureMarkers = remember(managerInput,messages) {
+        val seen = mutableSetOf<String>()
+        if (managerInput == null) emptyMap() else messages.mapNotNull { message ->
+            SecureInputMarker.parse(message,managerInput.manager,managerInput.session.userId)
+                ?.takeIf { seen.add(it.id) }?.let { message.id to it }
+        }.toMap()
+    }
     var contextOpen by remember { mutableStateOf(false) }
     var reply by rememberSaveable { mutableStateOf<String?>(null) }
     var priorDraft by rememberSaveable { mutableStateOf("") }
@@ -575,6 +584,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                 Text(if (thread != null) "话题" else if (destination.target != null) "助手" else "协作房间 · ${members.size + 1} 位成员",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            managerInput?.let { ManagerSquadEntry(it,model,onSent = { squadSent = it }) }
             IconButton(onClick = { query = if (query == null) "" else null }) { Icon(Icons.Outlined.Search, "搜索会话", Modifier.size(19.dp)) }
             IconButton(onClick = { contextOpen = true }) { Icon(Icons.Outlined.MoreHoriz, "会话上下文") }
         }
@@ -745,6 +755,8 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                     }
                 }
                 state.syncError?.let { SyncStatus(it) }
+                if (squadSent) Text("请求已发送，等待 Manager 回报结果",Modifier.padding(horizontal = 12.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,style = MaterialTheme.typography.bodySmall)
                 if (state.syncError == null && seek != null && ready) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(seekError ?: "正在定位原消息…", Modifier.weight(1f).padding(start = 12.dp))
@@ -801,7 +813,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                             TimelineEntry(message.displayTime(), previous?.displayTime(), today, zone, Modifier.padding(top = gap).background(bg).semantics { isTraversalGroup = true }) { time ->
                                 val waitingForDecision = runLabel != null && execution?.appliesTo(message) == true
                                 Column {
-                                    MessageBubble(message, time, elapsed[message.id], state, model, thumbnails, previous, inlineReply, compactApproval, waitingForDecision, runLabel.takeIf { message.id == summaryId }, focusedCall, focusedActivity, stop, ::locate, assistantPeer, groupReadStatus, preview = { referencePreview = it }, review = { text ->
+                                    MessageBubble(message, time, elapsed[message.id], state, model, thumbnails, previous, inlineReply, compactApproval, waitingForDecision, runLabel.takeIf { message.id == summaryId }, focusedCall, focusedActivity, stop, ::locate, assistantPeer, groupReadStatus, managerInput, secureMarkers[message.id], preview = { referencePreview = it }, review = { text ->
                                         if (!canReplaceDraft()) {
                                             inputError = "请先处理当前草稿或引用，再选择审查问题"
                                         } else {
@@ -1055,7 +1067,7 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
     return null
 }
 
-@Composable private fun MessageBubble(message: ChatMessage, time: String, elapsed: Long?, state: AppState, model: AppViewModel, thumbnails: ChatThumbnails, previous: ChatMessage?, inlineReply: String?, compactApproval: Boolean, waitingForDecision: Boolean, runLabel: String?, focusedCall: String?, focusedActivity: String?, stop: (() -> Unit)?, locate: (String) -> Unit, assistantPeer: String?, groupReadStatus: Boolean, preview: (FileReference) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
+@Composable private fun MessageBubble(message: ChatMessage, time: String, elapsed: Long?, state: AppState, model: AppViewModel, thumbnails: ChatThumbnails, previous: ChatMessage?, inlineReply: String?, compactApproval: Boolean, waitingForDecision: Boolean, runLabel: String?, focusedCall: String?, focusedActivity: String?, stop: (() -> Unit)?, locate: (String) -> Unit, assistantPeer: String?, groupReadStatus: Boolean, managerInput: ManagerInputContext?, secureMarker: SecureInputMarker?, preview: (FileReference) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
     val mine = message.sender == state.session?.userId
     val room = state.matrix.rooms[state.selectedRoom?.id]
     val name = if (mine) "你" else room?.members?.get(message.sender)?.removePrefix("@")?.substringBefore(':') ?: message.sender
@@ -1136,7 +1148,11 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
                     confirmButton = { TextButton(onClick = { member = null }) { Text("关闭") } })
             }
             CompositionLocalProvider(LocalMessageMentions provides mentions) { Box {
-                if (message.blocks.isNotEmpty() || message.runProcess != null) RunContent(message, state, model, link, linkedTask != null, runLabel, focusedCall, review, focusedActivity, stop, recipient) { menu = true }
+                if (managerInput != null && secureMarker != null) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (secureMarker.message.isNotBlank()) MessageText(secureMarker.message,false,direct) { menu = true }
+                    key(managerInput,secureMarker.id) { ManagerSecureInputCard(managerInput,secureMarker,model) }
+                }
+                else if (message.blocks.isNotEmpty() || message.runProcess != null) RunContent(message, state, model, link, linkedTask != null, runLabel, focusedCall, review, focusedActivity, stop, recipient) { menu = true }
                 else if (request?.prompt == null && text.isNotBlank()) MessageText(
                     answerText?.let { message.hidingAssistantAddress(it, recipient) } ?: text, mine, direct
                 ) { menu = true }

@@ -77,20 +77,28 @@ class ApiClient {
     }
 
     suspend fun request(server: ServerAddress, path: List<String>, token: String? = null,
-                        method: String = "GET", query: Map<String, String> = emptyMap(), body: JsonObject? = null): String {
+                        method: String = "GET", query: Map<String, String> = emptyMap(), body: JsonObject? = null,
+                        noStore: Boolean = false): String {
         val content = body?.toString()?.toRequestBody("application/json; charset=utf-8".toMediaType())
-        val response = transfer(server, path, token, method, query, content)
+        val response = transfer(server, path, token, method, query, content, noStore = noStore)
         return if (response.bytes.isEmpty()) "{}" else response.bytes.toString(Charsets.UTF_8)
     }
+
+    internal suspend fun squadManifest(url: String,timeoutMs: Long): String =
+        transfer(ServerAddress(url),emptyList(),null,
+            transport = client.newBuilder().callTimeout(timeoutMs,TimeUnit.MILLISECONDS).build(),
+            noStore = true).bytes.decodeToString()
 
     internal suspend fun transfer(server: ServerAddress, path: List<String>, token: String?, method: String = "GET",
         query: Map<String, String> = emptyMap(), content: RequestBody? = null, file: Boolean = false,
         cookie: String? = null, maxBytes: Long = 64L * 1024 * 1024, output: OutputStream? = null,
-        transport: OkHttpClient = if (method == "GET") reads else client, onHeaders: (Headers) -> Unit = {}): FilePayload = withContext(Dispatchers.IO) {
+        transport: OkHttpClient = if (method == "GET") reads else client, noStore: Boolean = false,
+        onHeaders: (Headers) -> Unit = {}): FilePayload = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(server.url(path, query)).header("Accept", if (file) "*/*" else "application/json")
             .apply {
                 if (token != null) header("Authorization", "Bearer $token")
                 if (cookie != null) header("Cookie", cookie)
+                if (noStore) cacheControl(CacheControl.Builder().noCache().noStore().build())
             }.method(method, content).build()
         val response = suspendCancellableCoroutine { continuation ->
             val call = transport.newCall(request)
@@ -107,6 +115,7 @@ class ApiClient {
         }
         response.use {
             if (!it.isSuccessful) {
+                if (noStore) throw ApiException(it.code,"安全输入请求失败")
                 val raw = it.peekBody(8192).string()
                 val error = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
                 val code = error?.text("errcode")
@@ -138,6 +147,7 @@ class ApiClient {
                 return@use FilePayload(ByteArray(0), mime)
             }
             val size = body.contentLength()
+            if (noStore && body.source().request(32L * 1024 + 1)) throw IOException("响应超出限制")
             if (file && (size > maxBytes || body.source().request(maxBytes + 1))) {
                 throw PreviewLimit(mime, size) { stream ->
                     transfer(server, path, token, query = query, file = true, cookie = cookie, maxBytes = Long.MAX_VALUE, output = stream)
@@ -241,6 +251,34 @@ class ApiClient {
             if (from != null) put("from", from)
         }))
     suspend fun join(s: AccountSession, room: String) { matrix(s, listOf("join", room), "POST", body = buildJsonObject {}) }
+
+    suspend fun secureInput(s: AccountSession, id: String): SecureInputTicket = secureInput(s,id,null,null)
+
+    suspend fun submitSecureInput(s: AccountSession,id: String,envelope: SecureInputEnvelope): SecureInputTicket =
+        secureInput(s,id,"submit",buildJsonObject {
+            put("iv",envelope.iv); put("ciphertext",envelope.ciphertext); put("wrappedKey",envelope.wrappedKey)
+        })
+
+    suspend fun cancelSecureInput(s: AccountSession,id: String): SecureInputTicket =
+        secureInput(s,id,"cancel",buildJsonObject {})
+
+    private suspend fun secureInput(s: AccountSession,id: String,action: String?,body: JsonObject?): SecureInputTicket {
+        val server = ServerAddress(s.controller)
+        require(server.acceptsSecureInput && secureInputId.matches(id))
+        val response = request(server,listOf("api","v1","secure-inputs",id) + listOfNotNull(action),s.accessToken,
+            if (action == null) "GET" else "POST",body = body,noStore = true)
+        return json.decodeFromString<SecureInputTicket>(response).also { it.check(id,s.userId) }
+    }
+
+    suspend fun deploySquad(s: AccountSession,room: String,manager: String,prompt: String,requestId: String): String {
+        val current = managers(s).firstOrNull { it.name == "default" }
+        if (current?.roomID != room || current.matrixUserID != manager || current.phase != "Running") {
+            throw ApiException(403,"默认 Manager 未就绪")
+        }
+        val joined = (json.parseToJsonElement(matrix(s,listOf("joined_rooms"))) as? JsonObject)?.get("joined_rooms") as? JsonArray
+        if (JsonPrimitive(room) !in joined.orEmpty()) throw ApiException(403,"当前账号未加入 Manager 私聊")
+        return send(s,room,prompt,requestId,mention = manager)
+    }
     suspend fun rejectInvite(s: AccountSession, room: String) { matrix(s, listOf("rooms", room, "leave"), "POST", body = buildJsonObject {}) }
     suspend fun createDirectRoom(s: AccountSession, user: String): String {
         val response = matrix(s, listOf("createRoom"), "POST", body = buildJsonObject {
