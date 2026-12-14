@@ -32,6 +32,7 @@ public enum JSONValue: Codable, Sendable, Equatable {
 
 public struct ServerAddress: Codable, Hashable, Sendable {
     public let base: URL
+    package var usesUnencryptedHTTP: Bool { base.scheme?.lowercased() == "http" }
 
     public init(_ raw: String) throws {
         guard let c = URLComponents(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),

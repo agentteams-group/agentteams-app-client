@@ -17,6 +17,8 @@ final class AssistantNavigationTests: XCTestCase {
         let matrix = app.textFields["Matrix 地址"]
         XCTAssertTrue(matrix.waitForExistence(timeout:6))
         XCTAssertEqual(matrix.value as? String,address)
+        let warning = app.staticTexts["HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。"]
+        XCTAssertTrue(warning.exists)
         let account = app.textFields["用户名或完整 Matrix ID"]
         let password = app.secureTextFields["密码"]
         let login = app.buttons["登录"]

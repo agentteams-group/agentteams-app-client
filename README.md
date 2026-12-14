@@ -73,7 +73,7 @@ xcodebuild -project ios/AgentTeamsMobile.xcodeproj \
 
 需要可安装的 App 时，在 Xcode 选择自己的 Team、以签名方式运行或归档。无需先上架 App Store。服务端地址、密码、开发者 Team 都没有写死在工程中。
 
-Debug 构建允许 HTTP，方便连接局域网测试部署；HTTP 不加密账号和消息，只用于可信网络。Release 使用系统 ATS，远程接入请配置 HTTPS。使用局域网服务时允许系统的“本地网络”权限。
+Debug 和 Release 都支持 HTTP。登录页会提示 HTTP 未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。使用局域网服务时允许系统的“本地网络”权限。
 
 ## 校验
 

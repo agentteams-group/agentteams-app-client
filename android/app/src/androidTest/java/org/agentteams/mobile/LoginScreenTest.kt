@@ -129,4 +129,33 @@ class LoginScreenTest {
         compose.onNodeWithText("登录").performScrollTo().assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(listOf("https://matrix.example.com", "https://at.example.com", "alice", " secret "), result) }
     }
+
+    @Test fun httpAddressesShowOneWarningAndStillAllowLogin() {
+        var submittedAddresses: Pair<String, String>? = null
+        val warning = "HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。"
+        val httpAddress = "http://192.168.1.2:18080"
+        val httpsAddress = "https://at.example.com"
+        compose.setContent {
+            AppTheme {
+                LoginScreen(false) { matrix, controller, _, _, _ -> submittedAddresses = matrix to controller }
+            }
+        }
+        val matrix = compose.onNodeWithText("Matrix 地址")
+        val controller = compose.onNodeWithText("Controller 地址")
+        matrix.performTextInput(httpsAddress)
+        controller.performTextInput(httpsAddress)
+        compose.onNodeWithText(warning).assertDoesNotExist()
+
+        matrix.performTextReplacement(httpAddress)
+        compose.onNodeWithText(warning).assertExists()
+        controller.performTextReplacement(httpAddress)
+        compose.onAllNodesWithText(warning).assertCountEquals(1)
+        matrix.performTextReplacement(httpsAddress)
+        compose.onNodeWithText(warning).assertExists()
+
+        compose.onNodeWithText("用户名或 Matrix ID").performScrollTo().performTextInput("alice")
+        compose.onNodeWithText("密码").performScrollTo().performTextInput("pass")
+        compose.onNodeWithText("登录").performScrollTo().assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(httpsAddress to httpAddress, submittedAddresses) }
+    }
 }

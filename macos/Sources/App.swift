@@ -217,6 +217,11 @@ struct Login: View {
             Text("登录工作区").font(.system(size:24,weight:.semibold))
             field("Matrix 地址",placeholder:"https://matrix.example.com",value:$matrix)
             field("Controller 地址",placeholder:"默认与 Matrix 相同",value:$controller)
+            if (try? ServerAddress(matrix))?.usesUnencryptedHTTP == true ||
+                (try? ServerAddress(controller))?.usesUnencryptedHTTP == true {
+                Text("HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。")
+                    .font(.footnote).foregroundStyle(Color.muted).fixedSize(horizontal:false,vertical:true)
+            }
             field("账号",placeholder:"用户名或 Matrix ID",value:$name)
             VStack(alignment:.leading,spacing:6) {
                 Text("密码").font(.subheadline).foregroundStyle(Color.muted)

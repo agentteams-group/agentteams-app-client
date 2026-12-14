@@ -122,6 +122,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     // Deliberately not saveable: passwords never enter saved instance state.
     var password by remember { mutableStateOf("") }
     var failure by remember(matrix, controller, username, password) { mutableStateOf<LoginFailure?>(null) }
+    val matrixAddress = remember(matrix) { runCatching { ServerAddress(matrix) }.getOrNull() }
+    val controllerAddress = remember(controller) { runCatching { ServerAddress(controller) }.getOrNull() }
+    val matrixInvalid = matrix.isNotEmpty() && matrixAddress == null
+    val controllerInvalid = controller.isNotEmpty() && controllerAddress == null
     val valid = matrix.isNotBlank() && controller.isNotBlank() && username.isNotBlank() && password.isNotEmpty()
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -130,8 +134,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
         Text("连接已有工作区", style = MaterialTheme.typography.titleMedium)
         Text("同一部署可填写相同地址。连接电脑时请用手机可访问的局域网地址，localhost 指向手机本身。",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        val matrixInvalid = matrix.isNotEmpty() && runCatching { ServerAddress(matrix) }.isFailure
-        val controllerInvalid = controller.isNotEmpty() && runCatching { ServerAddress(controller) }.isFailure
         OutlinedTextField(matrix, enabled = !busy, isError = matrixInvalid || failure?.field == LoginField.MATRIX, onValueChange = { matrix = it }, label = { Text("Matrix 地址") }, placeholder = { Text("https://matrix.example.com") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
         if (matrixInvalid) ErrorBanner("请填写有效的 Matrix 服务地址")
@@ -140,6 +142,12 @@ import kotlinx.coroutines.flow.distinctUntilChanged
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
         if (controllerInvalid) ErrorBanner("请填写有效的 Controller 服务地址")
         failure?.takeIf { it.field == LoginField.CONTROLLER }?.let { ErrorBanner(it.message.orEmpty()) }
+        if (matrixAddress?.usesUnencryptedHttp == true || controllerAddress?.usesUnencryptedHttp == true) {
+            Text("HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。",
+                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }
+                    .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(8.dp)).padding(12.dp))
+        }
         OutlinedTextField(username, { username = it }, enabled = !busy, isError = failure?.field == LoginField.CREDENTIALS, label = { Text("用户名或 Matrix ID") },
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(password, { password = it }, enabled = !busy, isError = failure?.field == LoginField.CREDENTIALS, label = { Text("密码") }, visualTransformation = PasswordVisualTransformation(),
