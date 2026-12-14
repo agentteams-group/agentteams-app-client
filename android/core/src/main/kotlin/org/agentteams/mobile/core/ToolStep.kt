@@ -27,12 +27,13 @@ class ToolStep(val data: JsonObject) {
     private val artifact = tool == "teamharness.artifact" || tool == "mcp__teamharness__artifact"
     private val message = tool == "teamharness.message" || tool == "mcp__teamharness__message"
     private val harness = task || artifact || message
-    val shortName = name.takeUnless { harness || it.isBlank() }
+    val shortName = name.takeUnless { harness || tool == "context_compaction" || it.isBlank() }
     val arguments = data["arguments"] ?: data["args"]
     private val args = arguments.record()
     private val taskAction = args?.text("action")
     private val github = if (tool.startsWith("github_")) tool.substringAfter('.', "") else ""
     val action = when (tool) {
+        "context_compaction" -> "优化上下文"
         "read", "read_file" -> "读取文件"
         "write", "write_file", "edit" -> "写入文件"
         "apply_patch", "applypatch" -> "应用补丁"

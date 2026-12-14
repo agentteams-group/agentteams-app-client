@@ -723,6 +723,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                                 }
                             }
                         }
+                        if (ready && writable) ContextMeter(state, model.api, destination.id, groupReadStatus, timeline)
                         BasicTextField(draft, { draft = it; inputError = null; transaction = UUID.randomUUID().toString() },
                             Modifier.weight(1f).heightIn(min = 48.dp).semantics { contentDescription = "消息输入框" }
                                 .onPreviewKeyEvent { event ->
@@ -1690,8 +1691,17 @@ internal fun hasTable(body: String): Boolean {
     return table
 }
 
-internal fun markdownRenderer(context: android.content.Context, tables: Boolean): Markwon =
+internal fun markdownRenderer(context: android.content.Context, tables: Boolean, preview: ((ChatWebLink) -> Unit)? = null): Markwon =
     Markwon.builder(context).usePlugin(object : io.noties.markwon.AbstractMarkwonPlugin() {
+        override fun configureConfiguration(builder: io.noties.markwon.MarkwonConfiguration.Builder) {
+            if (preview != null) builder.linkResolver { view, value ->
+                val link = ChatWebLink.parse(value)
+                if (link != null) preview(link)
+                else if (value.startsWith("https://matrix.to/") || value.startsWith("mailto:")) {
+                    io.noties.markwon.LinkResolverDef().resolve(view, value)
+                }
+            }
+        }
         override fun configureTheme(builder: io.noties.markwon.core.MarkwonTheme.Builder) {
             builder.headingTextSizeMultipliers(floatArrayOf(1.2f, 1.15f, 1.1f, 1f, 1f, 1f))
         }
@@ -1702,7 +1712,12 @@ internal fun markdownRenderer(context: android.content.Context, tables: Boolean)
 @Composable fun MarkdownText(body: String, modifier: Modifier = Modifier, onMessage: (() -> Unit)? = null) {
     val context = LocalContext.current
     val tables = remember(body) { hasTable(body) }
-    val markwon = remember(context, tables) { markdownRenderer(context, tables) }
+    var webLink by remember { mutableStateOf<ChatWebLink?>(null) }
+    val chat = onMessage != null
+    val markwon = remember(context, tables, chat) {
+        if (chat) markdownRenderer(context, tables) { webLink = it } else markdownRenderer(context, tables)
+    }
+    webLink?.let { ChatWebPreview(it) { webLink = null } }
     val color = MaterialTheme.colorScheme.onSurface.toArgb()
     val linkColor = MaterialTheme.colorScheme.tertiary.toArgb()
     val mentions = LocalMessageMentions.current

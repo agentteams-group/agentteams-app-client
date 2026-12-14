@@ -166,6 +166,7 @@ struct ToolActivity:Identifiable {
             return (actions[action] ?? "调用任务工具","briefcase")
         }
         switch tool {
+        case "context_compaction": return ("优化上下文","wand.and.rays")
         case "read","read_file": return ("读取文件","doc")
         case "write","write_file": return ("写入文件","pencil")
         case "edit","edit_file","apply_patch","applypatch": return ("编辑文件","pencil")

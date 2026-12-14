@@ -18,6 +18,32 @@ class ApiTest {
     private val api = ApiClient()
     private fun session() = AccountSession(server.url("/matrix/").toString(), server.url("/controller/").toString(), "test-token", "@alice:s")
     private fun enqueue(body: String, code: Int = 200) { server.enqueue(MockResponse().setResponseCode(code).setBody(body).addHeader("Content-Type", "application/json")) }
+    @Test fun chatContextIsScopedAndHonorsReadOnly() = runBlocking {
+        val ids = mapOf("room_id" to "!r+s:s", "agent_id" to "@agent:s")
+        enqueue("""{"status":"ready","used_tokens":65,"window_tokens":100,"read_only":true}""")
+        val usage = api.chatContext(session(), "!r+s:s", "@agent:s")
+        assertEquals(ContextBand.Orange, usage.band)
+        assertFalse(usage.canOptimize)
+        val get = server.takeRequest()
+        assertEquals("Bearer test-token", get.getHeader("Authorization"))
+        assertTrue("no-store" in get.getHeader("Cache-Control").orEmpty())
+        assertEquals("/controller/api/v1/chat/context", get.requestUrl!!.encodedPath)
+        ids.forEach { (key, value) -> assertEquals(value, get.requestUrl!!.queryParameter(key)) }
+        for (action in ContextAction.entries) {
+            enqueue("""{"status":"queued"}""")
+            val queued = api.chatContext(session(), "!r+s:s", "@agent:s", action)
+            assertTrue(queued.pending && !queued.canOptimize && queued.fraction == null)
+            val post = server.takeRequest()
+            assertEquals("POST", post.method)
+            assertEquals("/controller/api/v1/chat/context/" + action.path, post.path)
+            assertEquals(ids, json.decodeFromString<Map<String, String>>(post.body.readUtf8()))
+        }
+        assertEquals(listOf("Green","Green","Yellow","Yellow","Orange","Orange","Red","Red"),
+            listOf(0,49,50,64,65,79,80,120).map { ChatContextUsage("ready", it.toLong(), 100).band?.name })
+        assertNull(ChatContextUsage("ready", 20, 0).fraction)
+        assertEquals("优化上下文", ToolStep(buildJsonObject { put("tool_name", "context_compaction") }).action)
+    }
+
     @Test fun sessionReceiptsUseMatrixV1AndStopIfThePageCursorRepeats() = runBlocking {
         enqueue("""{"chunk":[{"event_id":"r1","type":"com.agentteams.session_receipt","content":{"version":1,"status":"read",
             "m.relates_to":{"rel_type":"com.agentteams.session_receipt","event_id":"edit"}}}],"next_batch":"a+b"}""")

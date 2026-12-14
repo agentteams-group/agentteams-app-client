@@ -16,6 +16,35 @@ struct APITests {
                        accessToken: "test-token", userID: "@alice:example.com")
     }
 
+    @Test func contextUsageIsScopedAndDoesNotGuessUnknownWindows() async throws {
+        let session = try session()
+        let ids = ["room_id":"!r+s:s", "agent_id":"@agent:s"]
+        let api = client { request in
+            let url = try #require(request.url)
+            #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
+            #expect(request.value(forHTTPHeaderField:"Cache-Control") == "no-store")
+            if request.httpMethod == "GET" {
+                #expect(url.path == "/prefix/api/v1/chat/context")
+                #expect(url.query == "agent_id=@agent:s&room_id=!r%2Bs:s")
+                return (200,#"{"status":"ready","used_tokens":65,"window_tokens":100,"read_only":true}"#)
+            }
+            #expect(request.httpMethod == "POST" && url.query == nil)
+            #expect(try JSONDecoder().decode([String:String].self, from:request.bodyData) == ids)
+            if url.path == "/prefix/api/v1/chat/context/compact" { return (200,#"{"status":"queued"}"#) }
+            #expect(url.path == "/prefix/api/v1/chat/context/cancel")
+            return (200,#"{"status":"ready","window_tokens":0}"#)
+        }
+        let usage = try await api.chatContext(session,room:"!r+s:s",agent:"@agent:s")
+        #expect(usage.fraction == 0.65 && usage.band == .orange && !usage.canOptimize)
+        let queued = try await api.chatContext(session,room:"!r+s:s",agent:"@agent:s",action:.compact)
+        #expect(queued.pending && !queued.canOptimize && queued.fraction == nil)
+        let cancelled = try await api.chatContext(session,room:"!r+s:s",agent:"@agent:s",action:.cancel)
+        #expect(!cancelled.pending && cancelled.fraction == nil)
+        #expect([0,49,50,64,65,79,80,120].map {
+            ChatContextUsage(status:"ready",used_tokens:$0,window_tokens:100).band
+        } == [.green,.green,.yellow,.yellow,.orange,.orange,.red,.red])
+    }
+
     @Test func nodeOutputCatalogRespectsExecutionOwnerVersionAndPendingState() async throws {
         let task = BoardTask(id:"dev//root",taskID:"root",projectID:"",teamID:"dev",title:"Task",
                              projectTitle:"",status:"running",assignee:"",roomID:nil,summary:nil)

@@ -861,6 +861,12 @@ struct ChatView: View {
                             .frame(width:44,height:44).contentShape(Rectangle())
                     }.accessibilityLabel("提及成员")
                         .disabled(!canCompose || draft.busy || sending)
+                    if let session = store.session, let room, writable {
+                        ContextMeter(api:store.api,session:session,room:room,agents:Set(store.allAssistants.compactMap(\.matrixUserID)),
+                                     group:groupReadStatus,runs:runs) { id in
+                            Avatar(store:store,roomID:room.id,userID:id,side:24)
+                        }
+                    }
                     if size.isAccessibilitySize { Spacer(minLength:0) } else { messageField.disabled(!canCompose) }
                     #if os(iOS)
                     VoiceButton(voice:voice,scope:key)
@@ -1586,6 +1592,7 @@ struct MessageHeader: View {
 }
 
 private struct MessageBubble: View {
+    @State private var webLink: ChatWebLink?
     @State private var member: ChatMention?
     var store: AppStore
     let message: ChatMessage
@@ -1719,11 +1726,16 @@ private struct MessageBubble: View {
         }
         .environment(\.messageMentions,mentions)
         .environment(\.openURL,OpenURLAction { url in
+            if let link = ChatWebLink(url) { webLink = link; return .handled }
             guard url.scheme == "agentteams-mention" else { return .systemAction }
             guard let person = mentions.member(url) else { return .discarded }
             member = person
             return .handled
         })
+        .sheet(item:$webLink) { link in
+            ChatWebPreview(link:link) { webLink = nil }
+                .environment(\.openURL,OpenURLAction { _ in .systemAction })
+        }
         .popover(item:$member) { person in
             HStack(spacing:10) {
                 Avatar(store:store,roomID:roomID,userID:person.id,side:34)

@@ -4,6 +4,11 @@ import Testing
 @testable import ATUI
 
 struct ToolPresentationTests {
+    @Test func contextCompactionAppearsInTheCurrentProcess() {
+        let step = RunProcess.Step(id:"compact",data:["tool_name":.string("context_compaction"), "status":.string("running")])
+        #expect(step.running && step.lineTitle == "优化上下文")
+    }
+
     @Test func receiptSummariesKeepFileNamesButHidePathsAndMessageContents() {
         var step = RunProcess.Step(id:"file",data:["tool_name":.string("teamharness.artifact"),
             "arguments":.object(["action":.string("publish_file"),"path":.string("/private/draft")]),

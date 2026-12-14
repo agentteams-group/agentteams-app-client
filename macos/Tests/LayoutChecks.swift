@@ -2,6 +2,9 @@ import SwiftUI
 import ATCore
 
 @MainActor func checkToolLayout() {
+    let context = ToolActivity(["type":.string("tool_call"),"tool_name":.string("context_compaction"),
+                                "status":.string("running")],index:0)
+    precondition(context.title == "优化上下文" && context.running)
     let steps = ["核对目录","检查链接"].enumerated().map { index,name in
         ToolActivity(["type":.string("tool_call"),"name":.string(name),"status":.string("completed")],index:index)
     }

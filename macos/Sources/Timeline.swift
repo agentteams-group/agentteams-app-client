@@ -85,6 +85,7 @@ struct Timeline: View {
     @State private var matches: [MatrixEvent] = []
     @State private var hint = ""
     @State private var anchor: String?
+    @State private var webLink: ChatWebLink?
     @State private var members = false
     @State private var infoTab = "成员"
     @State private var destination: String?
@@ -123,6 +124,17 @@ struct Timeline: View {
     }
 
     var body: some View {
+        HStack(spacing:0) {
+            conversation
+            if let webLink {
+                Divider()
+                ChatWebPreview(link:webLink) { self.webLink = nil }.id(webLink.id)
+                    .frame(minWidth:300,idealWidth:420,maxWidth:520)
+            }
+        }
+    }
+
+    private var conversation: some View {
         let feed = store.feeds[room.id] ?? RoomFeed(room,agents:store.agentIDs)
         let writable = store.canPost(room.id)
         let canRedact = writable && store.canPost(room.id,event:"m.room.redaction")
@@ -140,7 +152,7 @@ struct Timeline: View {
         let markers = manager?.markers(in:visible.map(\.message)) ?? [:]
         let receipt = feed.receipt
         let pendingReply = room.awaitingAssistantReply(in:visible.map(\.message),user:store.user,agents:store.agentIDs)
-        VStack(spacing:0) {
+        return VStack(spacing:0) {
             header
             if squadSent, manager != nil {
                 Text("部署请求已发送，等待 Manager 回报结果。").font(.footnote).foregroundStyle(Color.muted)
@@ -345,7 +357,8 @@ struct Timeline: View {
                     Text("已归档 · 恢复后可继续协作").foregroundStyle(.secondary).padding(12)
                 } else if !writable {
                     Text("只读会话 · 当前账号没有发送权限").foregroundStyle(.secondary).padding(12)
-                } else { Composer(store:store,room:room,focused:$composerFocused,focusDraft:focusDraft,active:active).id(draft.thread) }
+                } else { Composer(store:store,room:room,focused:$composerFocused,focusDraft:focusDraft,active:active,
+                                  group:store.matrix.usesGroupReadStatus(room:room.id,assistant:row.assistant)).id(draft.thread) }
             }
         }
         .managerSquadCatalog(manager,templates:$squadTemplates,sent:$squadSent)
@@ -621,6 +634,10 @@ struct Timeline: View {
                                 else { store.error = "暂时找不到该任务的协作房间，请刷新后重试。" }
                                 return .handled
                             }
+                            if !NSEvent.modifierFlags.contains(.command), let link = ChatWebLink(url) {
+                                webLink = link
+                                return .handled
+                            }
                             return ["https","http","mailto"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
                         })
                 }
@@ -711,6 +728,7 @@ struct Composer: View {
     @FocusState.Binding var focused:Bool
     let focusDraft: () -> Void
     let active:[Execution]
+    let group:Bool
     @State private var voice = VoiceInput()
     @Environment(\.scenePhase) private var phase
     @State private var recordingTarget:(account:UUID,transaction:String,run:Execution?)?
@@ -772,6 +790,12 @@ struct Composer: View {
                 }
             } label: { Label("提及成员",systemImage:"at").labelStyle(.iconOnly) }.menuStyle(.borderlessButton).fixedSize().help("提及成员")
                 .disabled(busy || draft.edit != nil)
+            if let session = store.session {
+                ContextMeter(api:store.api,session:session,room:room,agents:store.agentIDs,
+                             group:group,runs:active) { id in
+                    Avatar(store:store,name:room.members[id] ?? id,pictures:[store.portrait(id,in:room)],size:22)
+                }
+            }
             if !draft.target.isEmpty { Text(room.members[draft.target] ?? draft.target).lineLimit(1).font(.caption) }
             TextField(run?.steer == true ? "补充当前任务…" : "输入消息…",text:Binding(get:{draft.text},set:{ value in
                 store.drafts[room.id,default:Draft()].text = value
