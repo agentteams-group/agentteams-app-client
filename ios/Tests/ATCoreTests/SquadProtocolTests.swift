@@ -34,6 +34,14 @@ struct SquadProtocolTests {
         let prompt = try template.deploymentPrompt(name:"team-1",repository:"",model:"codex/gpt-5",requestID:id)
         #expect(prompt.contains("team-1-leader · codex · docs-leader · https://agentteams.cloud/skills/docs/v1/docs-leader/SKILL.md"))
         #expect(!prompt.contains("github"))
+        #expect(prompt.contains("### 模型连接"))
+        #expect(prompt.contains("agt get humans -o json"))
+        #expect(prompt.contains("agt create team --admin"))
+        #expect(prompt.contains("agt gateway models verify --worker"))
+        #expect(prompt.contains("source=shared"))
+        #expect(prompt.contains("--skills"))
+        #expect(prompt.contains("skillWarnings"))
+        #expect(!prompt.contains("push-worker-skills.sh"))
         #expect(throws: APIError.self) {
             try template.deploymentPrompt(name:"team-1",repository:"",model:"unlisted",requestID:id)
         }

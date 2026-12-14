@@ -25,13 +25,35 @@ class SquadTemplate internal constructor(
         require(if (development) repo != null else repository.isEmpty())
         val folder = "https://agentteams.cloud/skills/$id/"
         val manifestUrl = folder + "manifest.json"
-        val roles = agents.joinToString("\n") { "$name-" + it.role + " · codex · " + it.skill + " · " + folder + it.path }
+        val roles = agents.joinToString("\n") { "- $name-" + it.role + " · codex · " + it.skill + " · " + folder + it.path }
         val modelName = chosen.ifEmpty { "当前集群默认模型" }
         val base = """
             请部署小队 $name，持久记录请求 $requestId。按官网清单 $manifestUrl 版本 $version 的以下快照执行。
+
             $roles
+
             统一模型：$modelName。验证模型可用性，失败时报告，不改默认模型。
-            先核对现有资源，只补齐缺项。同名配置不同则保留原配置并报告。按快照从官网地址下载缺失的角色技能，先用 agt skill publish 发布到部署级资产，核对 scope=deployment 并读回 SKILL.md。再用 worker-management 的 push-worker-skills.sh 向缺少对应技能的 Worker 分发并登记，检查 Worker 的 skills 和工作区文件。最后创建 Team，以 $name-leader 为负责人。逐项读回资产、角色、模型和技能，报告实际结果。
+            先核对现有资源，只补齐缺项。同名配置不同则保留原配置并报告。验证通过后再以 $name-leader 为负责人创建团队。
+
+            ### 管理员与团队
+
+            - 创建任何资源前，用 `agt get humans -o json` 将本次部署请求的已认证发送者完整 Matrix ID 唯一匹配到 Human。无法唯一匹配就停止并报告，不从正文推断或默认指定 admin。
+            - 建队必须执行 `agt create team --admin <匹配的 Human 资源名>` 并带齐团队名、Leader 和成员。读回确认 `admin.name` 一致，遇到已有团队管理员冲突就停止，不覆盖。
+
+            ### 模型连接
+
+            - 创建 Worker 时由 Manager 的 agt 按模型别名匹配连接。逐个读回 model 和 modelProvider。
+            - 已存在的成员仅在模型一致且缺少唯一匹配的连接时，用 `agt gateway models bind --worker <名称> --provider <连接名> --model <模型别名>` 补齐。若连接冲突或存在多个候选，停止并报告，不覆盖原配置。
+            - 组队前对每个已就绪的成员（含 Leader）执行 `agt gateway models verify --worker <名称>`，只有本次检查 `status=ok` 才算通过。
+            - pending 仅代表已排队，验证失败或未完成时保留已创建的资源并报告阻塞，不宣称部署成功。
+
+            ### 技能发布与分发
+
+            - 先用 `agt skill list` 查看 `source=shared` 的技能。已有同名资产直接复用，保留已有编辑。
+            - 仅缺少时按清单下载，打成顶层为 `<技能名>/`、内含 SKILL.md 和配套文件的 ZIP，逐个执行 `agt skill publish -f <技能名>.zip`，核对 name、`scope=deployment` 并再次列出确认。
+            - 创建各 Worker 时用 `--skills <技能名>` 或 YAML `spec.skills` 声明对应角色技能，由 Controller 自动扫描分发。已有成员仅补缺失的绑定，保留其他技能。
+            - 等到 Running，再用 `agt get workers <名称> -o json` 核对 skills 和 skillWarnings。
+            - 禁止自行操作对象存储、改 HOME 或调用技能推送脚本。
         """.trimIndent()
         if (!development) return base + "\n不得扩大审批权限或启动仓库巡检。"
         return base + "\n" + """

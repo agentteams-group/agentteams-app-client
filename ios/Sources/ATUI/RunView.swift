@@ -108,6 +108,7 @@ func toolAction(_ data: [String: JSONValue]) -> (String, String) {
         return (name,"network")
     }
     switch value {
+    case "context_compaction": return ("优化上下文","wand.and.rays")
     case "read", "read_file", "readfile": return ("读取文件","doc")
     case "write", "write_file", "writefile": return ("写入文件","square.and.pencil")
     case "edit", "edit_file", "editfile": return ("修改文件","pencil")
@@ -588,7 +589,8 @@ private struct ToolView: View {
                                     .foregroundStyle(Color.muted).fixedSize(horizontal:!size.isAccessibilitySize,vertical:true)
                             }
                             HStack(spacing:4) {
-                                if !step.thinking { Image(systemName:action.1).font(.meta).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
+                                if name == "context_compaction" { ContextWand().accessibilityHidden(true) }
+                                else if !step.thinking { Image(systemName:action.1).font(.meta).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
                                 Text(verbatim:title).lineLimit(showingSummary ? nil : size.isAccessibilitySize ? 4 : 1)
                                     .fixedSize(horizontal:false,vertical:showingSummary)
                                     .foregroundStyle(step.thinking ? Color.muted : Color.ink)

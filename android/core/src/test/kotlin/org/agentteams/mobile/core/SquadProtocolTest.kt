@@ -38,6 +38,14 @@ class SquadProtocolTest {
         val prompt = template.deploymentPrompt("team-1","","codex/gpt-5",id)
         assertTrue("team-1-leader · codex · docs-leader · https://agentteams.cloud/skills/docs/v1/docs-leader/SKILL.md" in prompt)
         assertTrue("github" !in prompt)
+        assertTrue("### 模型连接" in prompt)
+        assertTrue("agt get humans -o json" in prompt)
+        assertTrue("agt create team --admin" in prompt)
+        assertTrue("agt gateway models verify --worker" in prompt)
+        assertTrue("source=shared" in prompt)
+        assertTrue("--skills" in prompt)
+        assertTrue("skillWarnings" in prompt)
+        assertTrue("push-worker-skills.sh" !in prompt)
         assertFailsWith<IllegalArgumentException> { template.deploymentPrompt("team-1","","unlisted",id) }
         assertFailsWith<IllegalArgumentException> { SquadCatalog.parse(manifest.replace("v1/docs-leader","../docs-leader"),"docs") }
     }

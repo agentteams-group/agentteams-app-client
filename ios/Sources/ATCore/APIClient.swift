@@ -102,6 +102,15 @@ public final class APIClient: @unchecked Sendable {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
+    package func chatContext(_ session: AccountSession, room: String, agent: String,
+                             action: ContextAction? = nil) async throws -> ChatContextUsage {
+        let ids = ["room_id":room, "agent_id":agent]
+        let path = ["api","v1","chat","context"] + (action.map { [$0.rawValue] } ?? [])
+        return try await perform(ChatContextUsage.self, server:session.controller, path:path,
+            token:session.accessToken, method:action == nil ? "GET" : "POST", query:action == nil ? ids : [:],
+            body:action == nil ? nil : ids.mapValues(JSONValue.string), noStore:true)
+    }
+
     package func taskTraces(_ s: AccountSession, task: BoardTask, main: Bool) async throws -> JSONValue {
         let project = main || task.projectID.isEmpty ? [] : ["projects",task.projectID]
         let path = ["api","v1"] + project + ["tasks",task.taskID,"traces"]

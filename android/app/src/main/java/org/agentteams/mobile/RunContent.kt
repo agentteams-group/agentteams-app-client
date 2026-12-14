@@ -318,7 +318,8 @@ import org.agentteams.mobile.core.*
             drawContent()
         }.heightIn(min = 48.dp).padding(start = 16.dp, end = 4.dp), verticalArrangement = Arrangement.Center) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Outlined.Build, null, Modifier.padding(end = 4.dp).size(12.dp), tint = muted)
+            if (step.name == "context_compaction") ContextWand()
+            else Icon(Icons.Outlined.Build, null, Modifier.padding(end = 4.dp).size(12.dp), tint = muted)
             Text(listOfNotNull(step.action, if (details) step.name.takeIf { it.isNotBlank() } else step.shortName).joinToString(" · "),
                 Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
                 color = if (active && step.running) tint else LocalContentColor.current, style = MaterialTheme.typography.titleSmall)

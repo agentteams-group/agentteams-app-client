@@ -23,6 +23,18 @@ import org.junit.Test
 class InteractionCardTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun chatCitationOpensInPlaceAndCloseReturnsToMessage() {
+        compose.setContent {
+            MarkdownText("[外语单词实验](https://doi.org/10.1126/science.1152408)", Modifier.testTag("citation"), onMessage = {})
+        }
+        compose.onNodeWithTag("citation").performTouchInput { click(androidx.compose.ui.geometry.Offset(20f, centerY)) }
+        compose.waitUntil(5000) { compose.onAllNodesWithText("doi.org").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("打开原文").assertIsDisplayed()
+        compose.onNodeWithContentDescription("关闭网页").performClick()
+        compose.onNodeWithText("打开原文").assertDoesNotExist()
+        compose.onNodeWithTag("citation").assertIsDisplayed()
+    }
+
     private fun offlineModel(): AppViewModel {
         val context = object : android.content.ContextWrapper(InstrumentationRegistry.getInstrumentation().targetContext) {
             override fun getApplicationContext() = this

@@ -181,7 +181,9 @@ private struct ToolStep:View {
                 if thinking {
                     Text(step.summary.isEmpty ? step.title : step.summary).foregroundStyle(Color.muted)
                 } else {
-                    Image(systemName:step.symbol).foregroundStyle(color).accessibilityLabel(step.title)
+                    if step.name == "context_compaction" {
+                        ContextWand().foregroundStyle(color).accessibilityHidden(true)
+                    } else { Image(systemName:step.symbol).foregroundStyle(color).accessibilityLabel(step.title) }
                     if step.symbol == "terminal" && !step.target.isEmpty {
                         Text(verbatim:step.target).help(step.target)
                     } else {
