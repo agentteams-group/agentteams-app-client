@@ -456,6 +456,21 @@ struct SessionTests {
         #expect(store.syncLimitedUntil == nil)
     }
 
+    @Test func serverUnavailableReconnectsWithoutAnOperationAlert() async throws {
+        let (store,_) = try setup(token:"reconnecting")
+        let session = try #require(store.session)
+        store.matrix.nextBatch = "keep"
+        let sync = Task { await store.syncContinuously(session) }
+        defer { sync.cancel() }
+        for _ in 0..<100 where !store.reconnecting { try await Task.sleep(for:.milliseconds(10)) }
+        #expect(store.reconnecting && store.error == nil)
+        #expect(store.matrix.nextBatch == "keep" && store.drafts["!private:s|"]?.text == "private")
+        for _ in 0..<200 where store.reconnecting { try await Task.sleep(for:.milliseconds(10)) }
+        #expect(!store.reconnecting && store.error == nil)
+        #expect(store.matrix.nextBatch == "recovered" && store.drafts["!private:s|"]?.text == "private")
+        #expect(store.session?.id == session.id)
+    }
+
     @Test func reminderConflictRequiresFreshReadAndUsesSaveResponse() async throws {
         let (store,_) = try setup()
         let form = ReminderForm()
@@ -597,6 +612,12 @@ private final class LoginProtocol: URLProtocol, @unchecked Sendable {
             default: Issue.record("Unexpected history request")
             }
         case "read_markers": Issue.record("Opening history must not mark the room read")
+        case "sync" where request.value(forHTTPHeaderField:"Authorization") == "Bearer reconnecting":
+            let query = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems ?? []
+            if query.contains(URLQueryItem(name:"since",value:"recovered")) { return }
+            #expect(query.contains(URLQueryItem(name:"since",value:"keep")))
+            if query.contains(URLQueryItem(name:"timeout",value:"30000")) { status = 503 }
+            else { body = #"{"next_batch":"recovered"}"# }
         case "sync":
             status = 429
             body = #"{"errcode":"M_LIMIT_EXCEEDED","retry_after_ms":30000}"#

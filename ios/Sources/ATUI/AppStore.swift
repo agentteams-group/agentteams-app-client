@@ -101,6 +101,7 @@ public final class AppStore {
     var resourceErrors: [String] = []
     var syncError: String?
     private(set) var syncLimitedUntil: Date?
+    var reconnecting: Bool { syncError != nil || syncLimitedUntil != nil }
     var syncRetry = UUID()
     var error: String?
     var loading = false

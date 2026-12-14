@@ -26,7 +26,7 @@ public struct RootView: View {
                         }.padding(.horizontal, 16)
                         RoomDeletionNotice(store:store)
                         if store.initialConnectionError == nil { SyncFailure(store:store) }
-                        if !store.resourceErrors.isEmpty && store.profile != nil && store.matrix.nextBatch != nil {
+                        if !store.reconnecting && !store.resourceErrors.isEmpty && store.profile != nil && store.matrix.nextBatch != nil {
                             DisclosureGroup("部分数据暂不可用") {
                                 ForEach(store.resourceErrors, id: \.self) { Text($0) }
                                 Button("重试") { Task { await store.refresh() } }
@@ -393,11 +393,13 @@ struct SyncFailure: View {
                 let seconds = max(0,Int(ceil(until.timeIntervalSince(context.date))))
                 ErrorBanner(text:"同步请求过于频繁，\(seconds) 秒后自动重试。")
             }
-        } else if let error = store.syncError {
+        } else if store.syncError != nil {
             HStack {
-                ErrorBanner(text:"消息同步中断，正在重连。\n" + error)
+                Label("正在重新连接…",systemImage:"wifi.exclamationmark")
+                    .font(.meta).foregroundStyle(Color.muted)
+                Spacer()
                 Button("立即重试") { store.syncRetry = UUID() }.buttonStyle(ActionStyle(primary:false))
-            }.padding(.trailing,12)
+            }.padding(.horizontal,12).background(Color.canvas)
         }
     }
 }

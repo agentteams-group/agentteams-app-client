@@ -20,6 +20,20 @@ struct ProcessTests {
     let start: [String: JSONValue] = ["type":.string("tool_call"), "tool_name":.string("execute_command"),
         "tool_call_id":.string("a"), "arguments":.object(["command":.string("pwd")]), "status":.string("running")]
 
+    @Test func publishedWorkerReplyKeepsToolsInTheSameRow() {
+        var room = ChatRoom(id:"!room:s")
+        let text: [String:JSONValue] = ["type":.string("text"),"text":.string("正文")]
+        let reply: [String:JSONValue] = ["msgtype":.string("m.text"),"body":.string("正文"),
+                                         "org.agentteams.reply_txn":.string("task-reply:one")]
+        room.ingest([event(1,[start]),event(2,[start],sender:"@other:s"),
+                     event(3,[text],extra:reply),event(4,[],extra:["body":.string("交接下一节点")])])
+        let rows = room.conversation(agents:[agent,"@other:s"])
+        #expect(rows.map(\.id) == ["$2","$1","$4"])
+        #expect(rows[1].message.id == "$3")
+        #expect(rows[1].eventIDs == ["$1","$3"])
+        #expect(rows[1].process?.calls == 1)
+    }
+
     @Test func completionJoinsOnlyItsOwnVisibleAnswerAndRetainsTheAnchor() {
         var room = ChatRoom(id:"!room:s")
         let answer = event(1,[],extra:["msgtype":.string("m.text"),"body":.string("你好"),"org.agentteams.run_id":.string(run)])

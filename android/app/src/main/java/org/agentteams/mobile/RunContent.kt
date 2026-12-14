@@ -51,7 +51,10 @@ import org.agentteams.mobile.core.*
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val room = state.selectedRoom?.id
         val pending = mutableListOf<JsonObject>()
-        val blocks = message.blocks
+        val answer = if (message.runProcess != null && message.blocks.isEmpty()) listOf(buildJsonObject {
+            put("type", "text"); put("text", message.body)
+        }) else message.blocks
+        val blocks = message.runProcess?.blocks.orEmpty() + answer
         val lastStep = blocks.indexOfLast { it.text("type") == "thinking" || it.text("type") == "tool_call" }
         // Flush the final steps at the same Compose call site, even when a later edit appends text.
         for (index in 0..blocks.size) {

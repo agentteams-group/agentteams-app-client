@@ -166,6 +166,9 @@ fun turnSeconds(rows: List<ChatMessage>, originals: List<ChatMessage>, agents: S
     }
     for (row in rows) {
         val key = row.key() ?: continue
+        row.runProcess?.timestamp?.takeIf { it > 0 }?.let { start ->
+            starts[key] = minOf(starts[key] ?: Long.MAX_VALUE, start)
+        }
         if (row.blocks.isNotEmpty() && row.blocks.all { it.text("type") in setOf("thinking", "tool_call") }) {
             if (row.timestamp > 0) starts[key] = minOf(starts[key] ?: Long.MAX_VALUE, row.timestamp)
             continue
@@ -342,6 +345,27 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
         val matched = targets != null && (item.id in targets || item.revisionId in targets || item.sourceIds.any { it in targets })
         if (matched || item.sender to item.runId in ended) display[index] = item.copy(ended = true)
     }
+    val processes = mutableMapOf<AnswerKey, MutableList<ChatMessage>>()
+    val joined = mutableSetOf<String>()
+    display.forEachIndexed { index, item ->
+        if (item.sender !in agents || item.runId.isNullOrBlank()) return@forEachIndexed
+        val key = item.answerKey()
+        if (item.content["org.agentteams.progress_only"] == flag && item.blocks.isNotEmpty() &&
+            item.blocks.all { it.text("type") in setOf("tool_call", "thinking") } && !item.hasFile) {
+            processes.getOrPut(key) { mutableListOf() }.add(item)
+            return@forEachIndexed
+        }
+        val previous = processes.remove(key) ?: return@forEachIndexed
+        val txn = item.content.text("org.agentteams.reply_txn").orEmpty()
+        if ((!txn.startsWith("task-reply:") && !txn.startsWith("matrix-reply:")) ||
+            !item.isAnswerText || item.streaming || item.stopped || item.hasFile || item.executionNotice != null ||
+            item.content.text("msgtype") != "m.text" || "org.agentteams.approval" in item.content) return@forEachIndexed
+        val process = collapseSteps(previous)
+        display[index] = item.copy(runProcess = process, previewId = item.previewId ?: process.id,
+            sourceIds = item.sourceIds + process.sourceIds + process.id + process.revisionId)
+        joined.addAll(previous.map { it.id })
+    }
+    display.removeAll { it.id in joined }
     return foldDecisionActivity(groupAttachments(display), agents)
 }
 

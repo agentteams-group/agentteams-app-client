@@ -8,7 +8,7 @@ import ATCore
         Window("AgentTeams", id:"main") {
             RootView(store:workspace)
                 .frame(minWidth:800,minHeight:540)
-                .task(id:[workspace.session?.id,workspace.cacheEpoch]) {
+                .task(id:[workspace.session?.id,workspace.cacheEpoch,workspace.syncRetry]) {
                     if let s = workspace.session { await workspace.connect(s) }
                 }
                 .task {
@@ -177,11 +177,19 @@ struct RootView: View {
                 }
             }
             Spacer()
-            if let warning = store.syncError ?? store.resourceError {
+            if store.syncError != nil {
+                Button { store.syncRetry = UUID() } label: {
+                    HStack {
+                        Image(systemName:"wifi.exclamationmark")
+                        if !narrow { Text("正在重新连接…") }
+                    }
+                }.buttonStyle(.plain).font(.caption).foregroundStyle(Color.muted)
+                    .help("立即重试").accessibilityLabel("正在重新连接，立即重试")
+            } else if let warning = store.resourceError {
                 Button { store.error = warning } label: {
                     HStack {
                         Image(systemName:"exclamationmark.circle")
-                        if !narrow { Text(store.syncError == nil ? "部分内容未加载" : "正在重新连接") }
+                        if !narrow { Text("部分内容未加载") }
                     }
                 }.buttonStyle(.plain).font(.caption).foregroundStyle(Color.pendingTool).help(warning).accessibilityLabel(warning)
             }

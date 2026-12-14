@@ -259,7 +259,7 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
     }
 
     fun disconnected() {
-        mutable.update { it.copy(syncReady = false, syncError = "网络连接中断，恢复后会自动同步") }
+        mutable.update { it.copy(syncReady = false, syncError = "正在重新连接…") }
     }
 
     private fun AppState.cacheEligible(room: String) =
@@ -405,8 +405,7 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
                             val retry = (error as? ApiException)?.retryAfterMs
                             val reason = when {
                                 retry != null -> "同步请求过于频繁，${(retry + 999) / 1000} 秒后自动重试"
-                                error is ApiException -> error.localizedMessage
-                                else -> "网络连接中断，正在重试"
+                                else -> "正在重新连接…"
                             }
                             updateFor(s) { it.copy(syncReady = false, syncError = reason) }
                             delay(retry ?: 3000)

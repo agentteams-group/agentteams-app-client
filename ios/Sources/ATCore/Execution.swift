@@ -90,6 +90,14 @@ extension ChatMessage {
         }
     }
 
+    package var publishedRunReply: Bool {
+        guard let transaction = content["org.agentteams.reply_txn"]?.string,
+              transaction.hasPrefix("task-reply:") || transaction.hasPrefix("matrix-reply:") else { return false }
+        return finalAnswer && !stopped && !body.isEmpty && attachment == nil && execution == nil &&
+            content["msgtype"] == .string("m.text") && content["org.agentteams.approval"] == nil &&
+            blocks.allSatisfy { $0["type"] == .string("text") }
+    }
+
     public var streaming: Bool {
         guard !stopped else { return false }
         if ["org.agentteams.streaming", "m.streaming", "streaming"].contains(where: { content[$0] == .bool(true) }) { return true }

@@ -462,6 +462,9 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
         } catch (error: Exception) { if (error is CancellationException) throw error; roomError = error.localizedMessage }
     }
     LaunchedEffect(destination.id, archived) { prepare() }
+    LaunchedEffect(state.syncReady) {
+        if (state.syncReady && !ready && roomError != null) prepare()
+    }
     LaunchedEffect(room?.fullMembership) {
         if (ready && !archived && room?.fullMembership == false) prepare()
     }
@@ -741,15 +744,15 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                         RoomSearchResults(room, term.trim(), model, state, ::locate)
                     }
                 }
-                state.syncError?.let { ErrorBanner("会话同步：$it") }
-                if (seek != null && ready) {
+                state.syncError?.let { SyncStatus(it) }
+                if (state.syncError == null && seek != null && ready) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(seekError ?: "正在定位原消息…", Modifier.weight(1f).padding(start = 12.dp))
                         if (seekError != null) Action("重试") { pagesLeft = 5; seekError = null }
                         Action("取消") { seek = null; seekError = null }
                     }
                 }
-                roomError?.let { error ->
+                roomError?.takeIf { state.syncError == null }?.let { error ->
                     ErrorBanner(error)
                     Row {
                         TextButton(onClick = { scope.launch { prepare() } }) { Text("重试") }
@@ -763,7 +766,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                         Text("请在支持加密的 Matrix 客户端中继续对话。")
                     }
                 } else {
-                    if (!ready && roomError == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (state.syncError == null && !ready && roomError == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                     val (today, zone) = rememberChatDay()
                     LazyColumn(Modifier.fillMaxSize().historyAnchor(list, follow).nestedScroll(historyScroll), state = list,
                         reverseLayout = true, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
@@ -774,7 +777,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                             contentType = { _, message ->
                                 when {
                                     message.attachment != null -> "attachment"
-                                    message.blocks.isNotEmpty() -> "run"
+                                    message.blocks.isNotEmpty() || message.runProcess != null -> "run"
                                     else -> "message"
                                 }
                             }) { index, message ->
@@ -1133,7 +1136,7 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
                     confirmButton = { TextButton(onClick = { member = null }) { Text("关闭") } })
             }
             CompositionLocalProvider(LocalMessageMentions provides mentions) { Box {
-                if (message.blocks.isNotEmpty()) RunContent(message, state, model, link, linkedTask != null, runLabel, focusedCall, review, focusedActivity, stop, recipient) { menu = true }
+                if (message.blocks.isNotEmpty() || message.runProcess != null) RunContent(message, state, model, link, linkedTask != null, runLabel, focusedCall, review, focusedActivity, stop, recipient) { menu = true }
                 else if (request?.prompt == null && text.isNotBlank()) MessageText(
                     answerText?.let { message.hidingAssistantAddress(it, recipient) } ?: text, mine, direct
                 ) { menu = true }
