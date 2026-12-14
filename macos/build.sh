@@ -16,7 +16,7 @@ fi
 swift build --package-path ../ios --scratch-path "$out/packages" --disable-automatic-resolution --target ZIPFoundation
 zip="$out/packages/debug"
 flags+=(-package-name AgentTeams -I "$out" -L "$out" -lATCore -I "$zip"
-  ../ios/Sources/ATUI/PresentationPreview.swift ../ios/Sources/ATUI/MessageCache.swift ../ios/Sources/ATUI/MessageMentions.swift)
+  ../ios/Sources/ATUI/PresentationPreview.swift ../ios/Sources/ATUI/MessageCache.swift ../ios/Sources/ATUI/MessageMentions.swift ../ios/Sources/ATUI/ManagerInputs.swift)
 if [[ -f "$zip/ZIPFoundation.o" ]]; then
   flags+=("$zip/ZIPFoundation.o")
 else

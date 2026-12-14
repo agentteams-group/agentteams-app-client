@@ -143,7 +143,7 @@ data class AppState(
     }
 }
 
-class AppViewModel(private val vault: SessionVault, private val api: ApiClient = ApiClient(),
+class AppViewModel(private val vault: SessionVault, internal val api: ApiClient = ApiClient(),
     private val messageCache: MessageCache? = null) : ViewModel() {
     internal fun images(session: AccountSession) = AccountImages(session, api) {
         session.dashboard?.let(::expireStorage)

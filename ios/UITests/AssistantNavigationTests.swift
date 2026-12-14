@@ -3,6 +3,66 @@ import XCTest
 final class AssistantNavigationTests: XCTestCase {
     #if targetEnvironment(simulator)
     @MainActor
+    func testManagerSecureInputFixture() throws {
+        let environment = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(environment["AT_NATIVE_SECURE_FIXTURE"] == "http://127.0.0.1:19743",
+                          "Requires the isolated loopback fixture.")
+        let address = "http://127.0.0.1:19743"
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-matrixAddress",address,"-controllerAddress",address]
+        app.launch()
+        let assistant = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "AgentTeams 助手")).firstMatch
+        let account = app.textFields["用户名或完整 Matrix ID"]
+        if account.waitForExistence(timeout:3) {
+            let password = app.secureTextFields["密码"]
+            for field in [account,password] {
+                for _ in 0..<5 where !field.isHittable { app.swipeUp(velocity:.slow) }
+                XCTAssertTrue(field.isHittable)
+                field.tap()
+                field.typeText("fixture")
+            }
+            let login = app.buttons["登录"]
+            for _ in 0..<5 where !login.isHittable && !assistant.exists { app.swipeUp(velocity:.slow) }
+            if !assistant.exists { login.tap() }
+        }
+        XCTAssertTrue(assistant.waitForExistence(timeout:20))
+        assistant.tap()
+        let menu = app.navigationBars.buttons.matching(NSPredicate(format:"identifier == %@ OR label == %@",
+                                                                   "chat.squads.menu","部署模版")).firstMatch
+        let template = app.buttons["部署开发小队"]
+        let version = app.staticTexts.containing(NSPredicate(format:"label BEGINSWITH %@", "清单版本")).firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout:12))
+        XCTAssertFalse(template.exists)
+        XCTAssertFalse(version.exists)
+        menu.tap()
+        XCTAssertTrue(template.waitForExistence(timeout:6))
+        XCTAssertFalse(version.exists)
+        capture("squad-menu-ios")
+        template.tap()
+        XCTAssertTrue(version.waitForExistence(timeout:6))
+        capture("squad-form-ios")
+        app.buttons["关闭"].tap()
+        XCTAssertTrue(menu.waitForExistence(timeout:6))
+        XCTAssertFalse(template.exists)
+
+        let secure = app.secureTextFields["API Key"]
+        XCTAssertTrue(secure.waitForExistence(timeout:15))
+        XCTAssertTrue(app.staticTexts["https://api.openai.com/v1"].exists)
+        XCTAssertTrue(app.staticTexts["准备好了，请核对连接后输入凭证。"].exists)
+        capture("secure-input-ios-pending")
+        secure.tap()
+        secure.typeText("native-qa-fixture-only")
+        let submit = app.buttons["保存连接"]
+        for _ in 0..<3 where !submit.isHittable { app.swipeUp(velocity:.slow) }
+        XCTAssertTrue(submit.isHittable)
+        submit.tap()
+        XCTAssertTrue(app.staticTexts["已保存，待验证"].waitForExistence(timeout:15))
+        XCTAssertTrue(secure.waitForNonExistence(timeout:5))
+        capture("secure-input-ios-saved")
+    }
+
+    @MainActor
     func testLoginConnectionError() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LOGIN_UI"] == "1", "Requires a signed-out simulator with loopback port 1 closed.")

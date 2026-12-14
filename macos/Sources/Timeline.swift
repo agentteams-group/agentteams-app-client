@@ -76,6 +76,8 @@ struct Timeline: View {
     @State private var roomsOpen = false
     @State private var search = ""
     @State private var searching = false
+    @State private var squadSent = false
+    @State private var squadTemplates = [SquadTemplate]()
     @FocusState private var searchFocused:Bool
     @FocusState private var composerFocused:Bool
     @State private var appendOnFocus = false
@@ -108,6 +110,18 @@ struct Timeline: View {
     var draft: Draft { store.drafts[room.id] ?? Draft() }
     var title: String { row.title }
 
+    private var managerInput: ManagerChatContext? {
+        guard !searching, draft.thread == nil, !room.encrypted, store.selected == room.id,
+              let session = store.session, store.profile?.isControllerAdmin == true,
+              let manager = store.managers.first(where: { $0.text("name") == "default" && $0.text("roomID") == room.id }),
+              let target = manager["matrixUserID"]?.string, target.hasPrefix("@"), target.contains(":"), target != session.userID else { return nil }
+        return ManagerChatContext(session:session,room:room.id,manager:target,api:store.api) {
+            store.session?.id == session.id && store.profile?.isControllerAdmin == true && store.selected == room.id &&
+            store.matrix.rooms[room.id]?.encrypted == false &&
+            store.managers.contains { $0.text("name") == "default" && $0.text("roomID") == room.id && $0.text("matrixUserID") == target }
+        }
+    }
+
     var body: some View {
         let feed = store.feeds[room.id] ?? RoomFeed(room,agents:store.agentIDs)
         let writable = store.canPost(room.id)
@@ -122,10 +136,16 @@ struct Timeline: View {
             if let root = draft.thread, item.id != root && (item.content.thread ?? room.events[item.id]?.content.thread) != root { return false }
             return search.isEmpty || bubble.text.localizedCaseInsensitiveContains(search) || feed.matchesTool(item.id,query:search)
         }
+        let manager = managerInput
+        let markers = manager?.markers(in:visible.map(\.message)) ?? [:]
         let receipt = feed.receipt
         let pendingReply = room.awaitingAssistantReply(in:visible.map(\.message),user:store.user,agents:store.agentIDs)
         VStack(spacing:0) {
             header
+            if squadSent, manager != nil {
+                Text("部署请求已发送，等待 Manager 回报结果。").font(.footnote).foregroundStyle(Color.muted)
+                    .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,16)
+            }
             if searching {
                 HStack {
                     TextField("搜索当前房间",text:$search).textFieldStyle(.roundedBorder)
@@ -196,7 +216,8 @@ struct Timeline: View {
                                 let grouped = !searching && index > 0 && feed.groups(item,after:visible[index-1],user:store.user)
                                 let more = !item.message.runKey.isEmpty && !searching && index+1 < visible.count && feed.groups(visible[index+1],after:item,user:store.user)
                                 bubble(item,grouped:grouped,more:more,feed:feed,proxy:proxy,canWrite:writable,canRedact:canRedact,
-                                       live:controls.first { $0.anchor == item.id }?.run,awaitingReply:pendingReply?.id == item.message.id)
+                                       live:controls.first { $0.anchor == item.id }?.run,awaitingReply:pendingReply?.id == item.message.id,
+                                       managerInput:manager,secureMarker:markers[item.message.id])
                                     .padding(.top,grouped ? 5 : 10)
                                     .onGeometryChange(for:CGFloat?.self) { row in
                                         guard let viewport = row.bounds(of:.scrollView),
@@ -327,6 +348,7 @@ struct Timeline: View {
                 } else { Composer(store:store,room:room,focused:$composerFocused,focusDraft:focusDraft,active:active).id(draft.thread) }
             }
         }
+        .managerSquadCatalog(manager,templates:$squadTemplates,sent:$squadSent)
         .task(id:room.id) { await store.loadState(room.id) }
         .onChange(of:store.tasks) { _,_ in
             guard row.assistant,store.taskIndexComplete,store.selected == room.id else { return }
@@ -391,6 +413,9 @@ struct Timeline: View {
                 Text(row.subtitle).font(.system(size:12)).foregroundStyle(Color.muted).lineLimit(1)
             }
             Spacer()
+            if let manager = managerInput, !squadTemplates.isEmpty {
+                ManagerSquadEntry(context:manager,templates:squadTemplates,sent:$squadSent).id(manager.key)
+            }
             if !room.encrypted {
                 if let boundary,search.isEmpty,draft.thread == nil {
                     Button("上次读到这里",systemImage:"arrow.up.to.line") {
@@ -523,14 +548,15 @@ struct Timeline: View {
     }
 
     func bubble(_ entry: ChatBubble, grouped:Bool, more:Bool, feed: RoomFeed, proxy: ScrollViewProxy,canWrite:Bool,canRedact:Bool,
-                live:Execution?,awaitingReply:Bool = false) -> some View {
+                live:Execution?,awaitingReply:Bool = false,managerInput:ManagerChatContext?,
+                secureMarker:SecureInputMarker?) -> some View {
         let item = entry.message
         let file = store.chatFile(item,in:room.id)
         let all = feed.messages
         let mine = item.sender == store.user
         let peer = row.assistant ? store.assistantPeer(in:room) : nil
         let recipient = item.redundantAssistantRecipient(user:store.user,peer:peer)
-        let visibleText = item.hidingAssistantAddress(in:entry.text,recipient:recipient)
+        let visibleText = secureMarker?.message ?? item.hidingAssistantAddress(in:entry.text,recipient:recipient)
         let groupReadStatus = store.matrix.usesGroupReadStatus(room:room.id,assistant:row.assistant)
         let direct = !mine && row.assistant && store.agentIDs.contains(item.sender) &&
             room.members.keys.allSatisfy { $0 == store.user || $0 == item.sender }
@@ -583,7 +609,7 @@ struct Timeline: View {
                 if !mine && store.agentIDs.contains(item.sender) && (live != nil || feed.process[item.id] != nil) {
                     process(feed.process[item.id] ?? [],id:entry.id,phase:feed.phases[item.id],live:live)
                 }
-                if !entry.text.isEmpty && file?.name != entry.text && file?.path != entry.text && !(item.processOnly && feed.process[item.id] != nil)
+                if !visibleText.isEmpty && file?.name != entry.text && file?.path != entry.text && !(item.processOnly && feed.process[item.id] != nil)
                     && item.content["com.agentteams.execution"] == nil {
                     ChatMemberText(store:store,room:room,message:item,text:visibleText,hiddenRecipient:recipient).lineSpacing(4)
                         .font(.system(size:16)).fixedSize(horizontal:false,vertical:true).padding(.horizontal,direct ? 0 : 10).padding(.vertical,direct ? 2 : 6)
@@ -597,6 +623,9 @@ struct Timeline: View {
                             }
                             return ["https","http","mailto"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
                         })
+                }
+                if let secureMarker, let managerInput {
+                    ManagerSecureInputCard(context:managerInput,marker:secureMarker).id(managerInput.key + secureMarker.id)
                 }
                 if !mine && store.agentIDs.contains(item.sender) {
                     AgentCards(store:store,room:room,message:item)
