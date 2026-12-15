@@ -74,7 +74,7 @@ final class AssistantNavigationTests: XCTestCase {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName",size]
         }
         app.launch()
-        let workspace = app.textFields["工作区地址"]
+        let workspace = app.textFields["AgentTeams 地址"]
         XCTAssertTrue(workspace.waitForExistence(timeout:6))
         XCTAssertEqual(workspace.value as? String,address)
         XCTAssertFalse(app.textFields["Matrix 地址"].exists)
