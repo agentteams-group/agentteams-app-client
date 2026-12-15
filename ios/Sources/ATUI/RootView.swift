@@ -263,7 +263,6 @@ private struct AgentTeamsMark: View {
 
 private struct LoginView: View {
     private static let backdrop = brandImage("WorkspaceNight", "jpg")
-    private static let fieldSurface = Color.rgb(0x182628).opacity(0.9)
 
     var store: AppStore
     @State private var workspace = UserDefaults.standard.string(forKey:"controllerAddress") ?? ""
@@ -308,45 +307,12 @@ private struct LoginView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.top, 16)
                 .padding(.bottom, 20)
-                addressField
-                if (try? ServerAddress(workspace))?.usesUnencryptedHTTP == true {
-                    Text("HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。")
-                        .font(.meta).foregroundStyle(Color.muted)
-                        .padding(12).frame(maxWidth:.infinity,alignment:.leading)
-                        .background(Color.canvas,in:RoundedRectangle(cornerRadius:9))
-                }
-                Text("账号").font(.section).padding(.top, 6)
-                TextField("用户名或完整 Matrix ID", text: $username,
-                          prompt: Text("用户名或完整 Matrix ID").foregroundColor(.muted))
-                    .textContentType(.username).addressInput()
-                    .padding(.horizontal, 11).frame(minHeight: 44).background(Self.fieldSurface, in: RoundedRectangle(cornerRadius: 9))
-                SecureField("密码", text: $password, prompt: Text("密码").foregroundColor(.muted))
-                    .textContentType(.password)
-                    .padding(.horizontal, 11).frame(minHeight: 44).background(Self.fieldSurface, in: RoundedRectangle(cornerRadius: 9))
-                issue(.credentials)
-                if let error = store.error { ErrorBanner(text: error) }
-                Button {
-                    Task {
-                        if await store.login(matrix:workspace,controller:workspace,username:username,password:password) {
-                            UserDefaults.standard.set(store.session?.controller.base.absoluteString,forKey:"controllerAddress")
-                            password = ""
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        if store.authenticating { ProgressView().controlSize(.small) }
-                        Text(store.authenticating ? "正在进入…" : "进入工作区")
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .buttonStyle(ActionStyle())
-                .disabled(store.authenticating || (try? ServerAddress(workspace)) == nil ||
-                          username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
-            }.textFieldStyle(.plain).padding(24).frame(maxWidth: 480)
-                .disabled(store.authenticating)
-                .onChange(of:workspace) { store.loginIssue = nil }
-                .onChange(of:username) { store.loginIssue = nil }
-                .onChange(of:password) { store.loginIssue = nil }
+                loginCard
+            }
+            .padding(24).frame(maxWidth: 480)
+            .onChange(of:workspace) { store.loginIssue = nil }
+            .onChange(of:username) { store.loginIssue = nil }
+            .onChange(of:password) { store.loginIssue = nil }
         }
         .frame(maxWidth: .infinity)
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -354,6 +320,51 @@ private struct LoginView: View {
                 .font(.meta).foregroundStyle(Color.rgb(0xDDE9E9))
                 .frame(maxWidth: .infinity).padding(.vertical, 12)
         }
+    }
+
+    private var loginCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            addressField
+            if (try? ServerAddress(workspace))?.usesUnencryptedHTTP == true {
+                Text("HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。")
+                    .font(.meta).foregroundStyle(Color.muted)
+                    .padding(12).frame(maxWidth:.infinity,alignment:.leading)
+                    .background(Color.canvas,in:RoundedRectangle(cornerRadius:9))
+            }
+            Text("账号").font(.section).padding(.top, 6)
+            TextField("用户名或完整 Matrix ID", text: $username,
+                      prompt: Text("用户名或完整 Matrix ID").foregroundColor(.muted))
+                .textContentType(.username).addressInput()
+                .padding(.horizontal, 11).frame(minHeight: 44).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
+            SecureField("密码", text: $password, prompt: Text("密码").foregroundColor(.muted))
+                .textContentType(.password)
+                .padding(.horizontal, 11).frame(minHeight: 44).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
+            issue(.credentials)
+            if let error = store.error { ErrorBanner(text: error) }
+            Button {
+                Task {
+                    if await store.login(matrix:workspace,controller:workspace,username:username,password:password) {
+                        UserDefaults.standard.set(store.session?.controller.base.absoluteString,forKey:"controllerAddress")
+                        password = ""
+                    }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    if store.authenticating { ProgressView().controlSize(.small) }
+                    Text(store.authenticating ? "正在进入…" : "进入工作区")
+                }
+                .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(ActionStyle())
+            .disabled((try? ServerAddress(workspace)) == nil ||
+                      username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
+        }
+        .textFieldStyle(.plain)
+        .foregroundStyle(Color.ink)
+        .padding(16)
+        .background(.white, in: RoundedRectangle(cornerRadius: 16))
+        .environment(\.colorScheme, .light)
+        .disabled(store.authenticating)
     }
 
     @ViewBuilder private func issue(_ field: LoginIssue.Field) -> some View {
@@ -367,7 +378,7 @@ private struct LoginView: View {
             Text("工作区地址").fontWeight(.medium)
             TextField("https://", text: $workspace, prompt: Text("https://").foregroundColor(.muted))
                 .addressInput().accessibilityLabel("工作区地址")
-                .padding(.horizontal, 11).frame(minHeight: 44).background(Self.fieldSurface, in: RoundedRectangle(cornerRadius: 9))
+                .padding(.horizontal, 11).frame(minHeight: 44).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
             if !workspace.isEmpty, (try? ServerAddress(workspace)) == nil {
                 Text("请输入有效的 HTTP 或 HTTPS 地址，检查主机名和端口。").font(.meta).foregroundStyle(Color.danger)
             } else {

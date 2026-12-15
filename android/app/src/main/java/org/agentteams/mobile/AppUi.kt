@@ -125,7 +125,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     }
 }
 
-@Composable internal fun LoginScreen(busy: Boolean, login: (String, String, String, String, (LoginFailure?) -> Unit) -> Unit) = AppTheme(dark = true) {
+@Composable internal fun LoginScreen(busy: Boolean, login: (String, String, String, String, (LoginFailure?) -> Unit) -> Unit) = AppTheme(dark = false) {
     var address by rememberSaveable { mutableStateOf("") }
     var username by rememberSaveable { mutableStateOf("") }
     // Deliberately not saveable: passwords never enter saved instance state.
@@ -151,15 +151,11 @@ import kotlinx.coroutines.flow.distinctUntilChanged
         }
     }
     val overlay = Color(0xFF101E26)
-    val fieldSurface = Color(0xE6182628)
     val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedContainerColor = fieldSurface,
-        unfocusedContainerColor = fieldSurface,
-        disabledContainerColor = fieldSurface,
-        errorContainerColor = fieldSurface,
-        focusedBorderColor = Color(0xFFDAEE7B),
-        unfocusedBorderColor = Color(0xFF748787)
+        focusedBorderColor = MaterialTheme.colorScheme.tertiary,
+        unfocusedBorderColor = Color(0xFF899396)
     )
+    val fieldShape = RoundedCornerShape(9.dp)
     Scaffold(
         modifier = Modifier.fillMaxSize().background(overlay)
             .paint(painterResource(R.drawable.workspace_night), sizeToIntrinsics = false, contentScale = ContentScale.Crop)
@@ -182,44 +178,53 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                 Image(painterResource(R.drawable.agentteams_login_brand), contentDescription = null, modifier = Modifier.size(52.dp))
                 Text("AgentTeams", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = Color.White)
             }
-            OutlinedTextField(address, enabled = !busy, isError = addressInvalid || addressFailure != null,
-                onValueChange = { address = it }, label = { Text("工作区地址") }, placeholder = { Text("https://at.example.com") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
-                colors = fieldColors, singleLine = true, modifier = Modifier.fillMaxWidth())
-            if (addressInvalid) ErrorBanner("请填写有效的工作区地址")
-            addressFailure?.let { ErrorBanner(it.message.orEmpty()) }
-            if (workspaceAddress?.usesUnencryptedHttp == true) {
-                Text("HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }
-                        .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(8.dp)).padding(12.dp))
-            }
-            OutlinedTextField(username, { username = it }, enabled = !busy, isError = failure?.field == LoginField.CREDENTIALS, label = { Text("用户名或 Matrix ID") },
-                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), colors = fieldColors, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(password, { password = it }, enabled = !busy, isError = failure?.field == LoginField.CREDENTIALS, label = { Text("密码") }, visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), colors = fieldColors, singleLine = true, modifier = Modifier.fillMaxWidth())
-            failure?.takeIf { it.field == LoginField.CREDENTIALS || it.field == LoginField.RATE_LIMIT }?.let { ErrorBanner(it.message.orEmpty()) }
-            Button(
-                onClick = {
-                    failure = null
-                    login(address, address, username, password) { result ->
-                        if (result == null) password = "" else failure = result
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                enabled = valid && !busy,
-                shape = RoundedCornerShape(9.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFFDAEE7B),
-                    contentColor = Color(0xFF22252A),
-                    disabledContainerColor = Color(0xFF354344),
-                    disabledContentColor = Color(0xFFE4EEEE)
-                )
+            Column(
+                modifier = Modifier.fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(if (busy) "正在进入…" else "进入工作区")
+                OutlinedTextField(address, enabled = !busy, isError = addressInvalid || addressFailure != null,
+                    onValueChange = { address = it }, label = { Text("工作区地址") }, placeholder = { Text("https://at.example.com") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+                    shape = fieldShape, colors = fieldColors, singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (addressInvalid) ErrorBanner("请填写有效的工作区地址")
+                addressFailure?.let { ErrorBanner(it.message.orEmpty()) }
+                if (workspaceAddress?.usesUnencryptedHttp == true) {
+                    Text("HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }
+                            .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(8.dp)).padding(12.dp))
+                }
+                OutlinedTextField(username, { username = it }, enabled = !busy, isError = failure?.field == LoginField.CREDENTIALS, label = { Text("用户名或 Matrix ID") },
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), shape = fieldShape, colors = fieldColors,
+                    singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(password, { password = it }, enabled = !busy, isError = failure?.field == LoginField.CREDENTIALS, label = { Text("密码") }, visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), shape = fieldShape, colors = fieldColors,
+                    singleLine = true, modifier = Modifier.fillMaxWidth())
+                failure?.takeIf { it.field == LoginField.CREDENTIALS || it.field == LoginField.RATE_LIMIT }?.let { ErrorBanner(it.message.orEmpty()) }
+                Button(
+                    onClick = {
+                        failure = null
+                        login(address, address, username, password) { result ->
+                            if (result == null) password = "" else failure = result
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                    enabled = valid && !busy,
+                    shape = fieldShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFFDAEE7B),
+                        contentColor = Color(0xFF22252A),
+                        disabledContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                ) {
+                    Text(if (busy) "正在进入…" else "进入工作区")
+                }
+                Text("填写手机能访问的 AgentTeams 工作区地址，使用现有账号登录。连接电脑上的部署时，请使用电脑的局域网地址。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Text("填写手机能访问的 AgentTeams 工作区地址，使用现有账号登录。连接电脑上的部署时，请使用电脑的局域网地址。",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
