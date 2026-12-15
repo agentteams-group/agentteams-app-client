@@ -30,8 +30,9 @@ if [[ "${1:-}" == snapshot ]]; then
   swiftc "${flags[@]}" -D SNAPSHOT -D SAMPLE_AVATARS Sources/Core/*.swift Sources/*.swift Tests/Snapshot.swift -o "$out/Snapshot"
   exec "$out/Snapshot" "$out"
 fi
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp Info.plist "$app/Contents/"
+cp AgentTeams.icns "$app/Contents/Resources/"
 swiftc "${flags[@]}" -module-name AgentTeams Sources/Core/*.swift Sources/*.swift -o "$app/Contents/MacOS/AgentTeams"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
