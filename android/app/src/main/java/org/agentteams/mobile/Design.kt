@@ -44,7 +44,8 @@ private val type = Typography(
     labelLarge = label, labelMedium = label, labelSmall = caption,
 )
 
-@Composable internal fun AppTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+@Composable internal fun AppTheme(content: @Composable () -> Unit) {
+    val dark = isSystemInDarkTheme()
     val canvas = if (dark) Color(0xff1b1d22) else Color(0xfff1f2f4)
     val surface = if (dark) Color(0xff22252b) else Color.White
     val text = if (dark) Color(0xffeeeff3) else ink

@@ -3,11 +3,9 @@
 package org.agentteams.mobile
 
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
@@ -17,43 +15,27 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.paint
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import androidx.core.view.WindowCompat
 import org.agentteams.mobile.core.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import android.net.ConnectivityManager
 import android.net.Network
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.style.LineBreak
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.style.TextAlign
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -133,167 +115,53 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     }
 }
 
-@Composable internal fun LoginScreen(busy: Boolean, login: (String, String, String, String, (LoginFailure?) -> Unit) -> Unit) = AppTheme(dark = false) {
-    var address by rememberSaveable { mutableStateOf("") }
+@Composable internal fun LoginScreen(busy: Boolean, login: (String, String, String, String, (LoginFailure?) -> Unit) -> Unit) {
+    var matrix by rememberSaveable { mutableStateOf("") }
+    var controller by rememberSaveable { mutableStateOf("") }
     var username by rememberSaveable { mutableStateOf("") }
     // Deliberately not saveable: passwords never enter saved instance state.
     var password by remember { mutableStateOf("") }
-    var failure by remember(address, username, password) { mutableStateOf<LoginFailure?>(null) }
-    val workspaceAddress = remember(address) { runCatching { ServerAddress(address) }.getOrNull() }
-    val addressError = if (address.isNotEmpty() && workspaceAddress == null) {
-        "请输入有效的 HTTP 或 HTTPS 地址，检查主机名和端口。"
-    } else {
-        failure?.takeIf { it.field == LoginField.CONTROLLER || it.field == LoginField.MATRIX }?.message
+    var failure by remember(matrix, controller, username, password) { mutableStateOf<LoginFailure?>(null) }
+    val matrixAddress = remember(matrix) { runCatching { ServerAddress(matrix) }.getOrNull() }
+    val controllerAddress = remember(controller) { runCatching { ServerAddress(controller) }.getOrNull() }
+    val matrixInvalid = matrix.isNotEmpty() && matrixAddress == null
+    val controllerInvalid = controller.isNotEmpty() && controllerAddress == null
+    val valid = matrix.isNotBlank() && controller.isNotBlank() && username.isNotBlank() && password.isNotEmpty()
+    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Spacer(Modifier.height(16.dp))
+        Text("AgentTeams", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+        Text("连接已有工作区", style = MaterialTheme.typography.titleMedium)
+        Text("同一部署可填写相同地址。连接电脑时请用手机可访问的局域网地址，localhost 指向手机本身。",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        OutlinedTextField(matrix, enabled = !busy, isError = matrixInvalid || failure?.field == LoginField.MATRIX, onValueChange = { matrix = it }, label = { Text("Matrix 地址") }, placeholder = { Text("https://matrix.example.com") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
+        if (matrixInvalid) ErrorBanner("请填写有效的 Matrix 服务地址")
+        failure?.takeIf { it.field == LoginField.MATRIX }?.let { ErrorBanner(it.message.orEmpty()) }
+        OutlinedTextField(controller, enabled = !busy, isError = controllerInvalid || failure?.field == LoginField.CONTROLLER, onValueChange = { controller = it }, label = { Text("Controller 地址") }, placeholder = { Text("https://at.example.com") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
+        if (controllerInvalid) ErrorBanner("请填写有效的 Controller 服务地址")
+        failure?.takeIf { it.field == LoginField.CONTROLLER }?.let { ErrorBanner(it.message.orEmpty()) }
+        if (matrixAddress?.usesUnencryptedHttp == true || controllerAddress?.usesUnencryptedHttp == true) {
+            Text("HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。",
+                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }
+                    .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(8.dp)).padding(12.dp))
+        }
+        OutlinedTextField(username, { username = it }, enabled = !busy, isError = failure?.field == LoginField.CREDENTIALS, label = { Text("用户名或 Matrix ID") },
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(password, { password = it }, enabled = !busy, isError = failure?.field == LoginField.CREDENTIALS, label = { Text("密码") }, visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), singleLine = true, modifier = Modifier.fillMaxWidth())
+        failure?.takeIf { it.field == LoginField.CREDENTIALS || it.field == LoginField.RATE_LIMIT }?.let { ErrorBanner(it.message.orEmpty()) }
+        Action(if (busy) "连接中…" else "登录", valid && !busy && !matrixInvalid && !controllerInvalid, primary = true) {
+            failure = null
+            login(matrix, controller, username, password) { result ->
+                if (result == null) password = "" else failure = result
+            }
+        }
+        Text("填写设备能访问的服务地址，沿用现有 AT 账号。真机的 localhost 指向手机自身；Android 模拟器可用 10.0.2.2 访问开发电脑。",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-    val credentialError = failure?.takeIf { it.field == LoginField.CREDENTIALS }?.message
-    val valid = workspaceAddress != null && username.isNotBlank() && password.isNotEmpty()
-    val window = LocalActivity.current?.window
-    val view = LocalView.current
-    DisposableEffect(window, view) {
-        val bars = window?.let { WindowCompat.getInsetsController(it, view) }
-        val lightStatus = bars?.isAppearanceLightStatusBars
-        val lightNavigation = bars?.isAppearanceLightNavigationBars
-        bars?.isAppearanceLightStatusBars = false
-        bars?.isAppearanceLightNavigationBars = false
-        onDispose {
-            if (bars != null && lightStatus != null && lightNavigation != null) {
-                bars.isAppearanceLightStatusBars = lightStatus
-                bars.isAppearanceLightNavigationBars = lightNavigation
-            }
-        }
-    }
-    val overlay = Color(0xFF101E26)
-    val sectionStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.Medium)
-    Scaffold(
-        modifier = Modifier.fillMaxSize().background(overlay)
-            .paint(painterResource(R.drawable.workspace_night), sizeToIntrinsics = false, contentScale = ContentScale.Crop)
-            .background(Brush.verticalGradient(listOf(overlay.copy(alpha = 0.36f), overlay.copy(alpha = 0.56f), overlay.copy(alpha = 0.43f))))
-            .imePadding(),
-        containerColor = Color.Transparent,
-        bottomBar = {
-            Column(
-                modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 24.dp, vertical = 14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text("随时随地，连接你的7*24 Agent助手团队",
-                    textAlign = TextAlign.Center, color = Color.White,
-                    style = MaterialTheme.typography.titleLarge.copy(
-                        fontSize = 17.sp, lineHeight = 23.sp, lineBreak = LineBreak.Heading
-                    ))
-                Text("人与Agent团队，协作进化",
-                    textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall, color = Color(0xFFDDE9E9))
-            }
-        }
-    ) { padding ->
-        val headerInset = (60.dp - padding.calculateTopPadding()).coerceAtLeast(0.dp)
-        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(
-                Modifier.widthIn(max = 432.dp).fillMaxWidth().padding(top = headerInset + 16.dp, bottom = 20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Image(painterResource(R.drawable.agentteams_login_brand), contentDescription = null, modifier = Modifier.size(52.dp))
-                Text("AgentTeams", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = Color.White)
-            }
-            Column(
-                modifier = Modifier.widthIn(max = 432.dp).fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(16.dp))
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text("AgentTeams 地址", style = sectionStyle)
-                    LoginInput(address, { address = it }, label = "AgentTeams 地址", placeholder = "https://at.example.com", enabled = !busy,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
-                        errorMessage = addressError)
-                    if (addressError != null) ErrorBanner(addressError)
-                }
-                if (workspaceAddress?.usesUnencryptedHttp == true) {
-                    Text("HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }
-                            .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(8.dp)).padding(12.dp))
-                }
-                Text("账号", modifier = Modifier.padding(top = 6.dp), style = sectionStyle)
-                LoginInput(username, { username = it }, label = "用户名或完整 Matrix ID", enabled = !busy,
-                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), errorMessage = credentialError)
-                LoginInput(password, { password = it }, label = "密码", enabled = !busy,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    visualTransformation = PasswordVisualTransformation(), errorMessage = credentialError)
-                failure?.takeIf { it.field == LoginField.CREDENTIALS || it.field == LoginField.RATE_LIMIT }?.let { ErrorBanner(it.message.orEmpty()) }
-                Button(
-                    onClick = {
-                        failure = null
-                        login(address, address, username, password) { result ->
-                            if (result == null) password = "" else failure = result
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                    enabled = valid && !busy,
-                    shape = RoundedCornerShape(6.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFDAEE7B),
-                        contentColor = Color(0xFF22252A),
-                        disabledContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                ) {
-                    if (busy) {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(if (busy) "正在进入…" else "进入工作区",
-                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp))
-                }
-            }
-        }
-    }
-}
-
-@Composable private fun LoginInput(
-    value: String,
-    onValueChange: (String) -> Unit,
-    label: String,
-    enabled: Boolean,
-    keyboardOptions: KeyboardOptions,
-    placeholder: String = label,
-    visualTransformation: VisualTransformation = VisualTransformation.None,
-    errorMessage: String? = null
-) {
-    val colors = MaterialTheme.colorScheme
-    val textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp)
-    BasicTextField(
-        value = value,
-        onValueChange = onValueChange,
-        modifier = Modifier.fillMaxWidth().semantics {
-            contentDescription = label
-            if (errorMessage != null) error(errorMessage)
-        },
-        enabled = enabled,
-        singleLine = true,
-        keyboardOptions = keyboardOptions,
-        visualTransformation = visualTransformation,
-        cursorBrush = SolidColor(colors.onSurface),
-        textStyle = textStyle.copy(color = colors.onSurface),
-        decorationBox = { input ->
-            Box(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
-                    .background(colors.surfaceContainer, RoundedCornerShape(9.dp))
-                    .padding(horizontal = 11.dp, vertical = 8.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                if (value.isEmpty()) {
-                    Text(placeholder, Modifier.clearAndSetSemantics {}, color = colors.onSurfaceVariant,
-                        style = textStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                input()
-            }
-        }
-    )
 }
 
 @Composable private fun Dashboard(state: AppState, model: AppViewModel) {
@@ -306,47 +174,18 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     val icons = listOf(Icons.Outlined.ChatBubbleOutline, Icons.Outlined.People, Icons.Outlined.WorkOutline)
     BackHandler(pending) { pending = false }
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val compact = maxWidth < 600.dp
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (pending) {
-                    IconButton(onClick = { pending = false }) { Icon(Icons.Default.Close, "返回") }
-                } else {
-                    Image(painterResource(R.drawable.agentteams_brand), contentDescription = null, modifier = Modifier.size(32.dp))
-                    Spacer(Modifier.width(8.dp))
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (pending) IconButton(onClick = { pending = false }) { Icon(Icons.Default.Close, "返回") }
+            Text(if (pending) "待我处理" else titles[tab], Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+            if (!pending && tab != 2) {
+                val count = state.reminders.size + state.questions.size + state.approvals.size + state.attention.size + state.invites.size + state.rooms.sumOf { it.highlights }
+                IconButton(onClick = { pending = true }) {
+                    BadgedBox(badge = { if (count > 0) Badge { Text("$count") } }) { Icon(Icons.Outlined.Notifications, "待我处理") }
                 }
-                Text(if (pending) "待我处理" else titles[tab], Modifier.weight(1f).semantics { heading() },
-                    style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (!pending && tab != 2) {
-                    val count = state.reminders.size + state.questions.size + state.approvals.size + state.attention.size + state.invites.size + state.rooms.sumOf { it.highlights }
-                    IconButton(onClick = { pending = true }) {
-                        BadgedBox(badge = { if (count > 0) Badge { Text("$count") } }) { Icon(Icons.Outlined.Notifications, "待我处理") }
-                    }
-                }
-                if (compact) {
-                    var moreOpen by remember { mutableStateOf(false) }
-                    Box {
-                        IconButton(onClick = { moreOpen = true }) { Icon(Icons.Outlined.MoreHoriz, "更多操作") }
-                        DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
-                            DropdownMenuItem(text = { Text("刷新") }, leadingIcon = { Icon(Icons.Default.Refresh, null) },
-                                enabled = !state.loading, onClick = {
-                                    moreOpen = false
-                                    model.refresh()
-                                })
-                            DropdownMenuItem(text = { Text("账号与连接") }, leadingIcon = {
-                                Avatar(state.profile?.name ?: "我", small = true, account = state.avatarKey(state.session?.userId))
-                            }, onClick = {
-                                moreOpen = false
-                                account = true
-                            })
-                        }
-                    }
-                } else {
-                    IconButton(onClick = model::refresh, enabled = !state.loading) { Icon(Icons.Default.Refresh, "刷新") }
-                    IconButton(onClick = { account = true }, modifier = Modifier.semantics { contentDescription = "账号与连接" }) {
-                        Avatar(state.profile?.name ?: "我", small = true, account = state.avatarKey(state.session?.userId))
-                    }
-                }
+            }
+            IconButton(onClick = model::refresh, enabled = !state.loading) { Icon(Icons.Default.Refresh, "刷新") }
+            IconButton(onClick = { account = true }, modifier = Modifier.semantics { contentDescription = "账号与连接" }) {
+                Avatar(state.profile?.name ?: "我", small = true, account = state.avatarKey(state.session?.userId))
             }
         }
         state.syncError?.let { SyncStatus(it) } ?: ResourceErrors(state.resourceErrors)

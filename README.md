@@ -51,7 +51,7 @@ Windows 使用 `gradlew.bat`。Debug APK 自动使用本地调试签名，无需
 
 1. 打开 `ios/AgentTeamsMobile.xcodeproj`，选择 `AgentTeamsMobile` scheme。
 2. 选择 iPhone 模拟器，直接 Run。
-3. 在 App 填写手机可访问的工作区统一入口，用现有 AT Human 账号登录。真机上的 `localhost` 指向手机自身。
+3. 在 App 填写 Matrix、Controller 地址，用现有 AT Human 账号登录。地址必须能从设备访问；真机上的 `localhost` 指向手机自身。
 4. 真机运行：在 Signing & Capabilities 选择你自己的 Team；必要时修改 Bundle Identifier，然后选择已连接的 iPhone 运行。签名由你自己的 Xcode 账号完成。
 
 ```bash
