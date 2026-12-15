@@ -15,6 +15,10 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,6 +42,7 @@ import android.net.Network
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -119,62 +124,63 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable internal fun LoginScreen(busy: Boolean, login: (String, String, String, String, (LoginFailure?) -> Unit) -> Unit) {
     var address by rememberSaveable { mutableStateOf("") }
-    var separateMatrix by rememberSaveable { mutableStateOf(false) }
-    var matrixOverride by rememberSaveable { mutableStateOf("") }
     var username by rememberSaveable { mutableStateOf("") }
     // Deliberately not saveable: passwords never enter saved instance state.
     var password by remember { mutableStateOf("") }
-    val matrix = if (separateMatrix) matrixOverride else address
-    var failure by remember(address, separateMatrix, matrix, username, password) { mutableStateOf<LoginFailure?>(null) }
+    var failure by remember(address, username, password) { mutableStateOf<LoginFailure?>(null) }
     val workspaceAddress = remember(address) { runCatching { ServerAddress(address) }.getOrNull() }
-    val matrixAddress = remember(matrix) { runCatching { ServerAddress(matrix) }.getOrNull() }
     val addressInvalid = address.isNotEmpty() && workspaceAddress == null
-    val matrixInvalid = matrix.isNotEmpty() && matrixAddress == null
-    val matrixFailure = failure?.takeIf { it.field == LoginField.MATRIX }
-    val addressFailure = failure?.takeIf { it.field == LoginField.CONTROLLER } ?: matrixFailure?.takeUnless { separateMatrix }
-    val valid = workspaceAddress != null && matrixAddress != null && username.isNotBlank() && password.isNotEmpty()
-    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Spacer(Modifier.height(16.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Image(painterResource(R.drawable.agentteams_brand), contentDescription = null, modifier = Modifier.size(40.dp))
-            Text("AgentTeams", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+    val addressFailure = failure?.takeIf { it.field == LoginField.CONTROLLER || it.field == LoginField.MATRIX }
+    val valid = workspaceAddress != null && username.isNotBlank() && password.isNotEmpty()
+    Scaffold(
+        modifier = Modifier.fillMaxSize().imePadding(),
+        containerColor = MaterialTheme.colorScheme.surface,
+        bottomBar = {
+            Text("人与Agent团队，协作进化",
+                modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 24.dp, vertical = 12.dp),
+                textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Text("连接已有工作区", style = MaterialTheme.typography.titleMedium)
-        OutlinedTextField(address, enabled = !busy, isError = addressInvalid || addressFailure != null,
-            onValueChange = { address = it }, label = { Text("工作区地址") }, placeholder = { Text("https://at.example.com") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
-        if (addressInvalid) ErrorBanner("请填写有效的工作区地址")
-        addressFailure?.let { ErrorBanner(it.message.orEmpty()) }
-        TextButton(enabled = !busy, onClick = { separateMatrix = !separateMatrix }) {
-            Text(if (separateMatrix) "收起 Matrix 地址" else "单独配置 Matrix")
-        }
-        if (separateMatrix) {
-            OutlinedTextField(matrixOverride, enabled = !busy, isError = matrixInvalid || matrixFailure != null,
-                onValueChange = { matrixOverride = it }, label = { Text("Matrix 地址") }, placeholder = { Text("https://matrix.example.com") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
-            if (matrixInvalid) ErrorBanner("请填写有效的 Matrix 服务地址")
-            matrixFailure?.let { ErrorBanner(it.message.orEmpty()) }
-        }
-        if (workspaceAddress?.usesUnencryptedHttp == true || matrixAddress?.usesUnencryptedHttp == true) {
-            Text("HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。",
-                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }
-                    .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(8.dp)).padding(12.dp))
-        }
-        OutlinedTextField(username, { username = it }, enabled = !busy, isError = failure?.field == LoginField.CREDENTIALS, label = { Text("用户名或 Matrix ID") },
-            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(password, { password = it }, enabled = !busy, isError = failure?.field == LoginField.CREDENTIALS, label = { Text("密码") }, visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), singleLine = true, modifier = Modifier.fillMaxWidth())
-        failure?.takeIf { it.field == LoginField.CREDENTIALS || it.field == LoginField.RATE_LIMIT }?.let { ErrorBanner(it.message.orEmpty()) }
-        Action(if (busy) "连接中…" else "登录", valid && !busy, primary = true) {
-            failure = null
-            login(matrix, address, username, password) { result ->
-                if (result == null) password = "" else failure = result
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Box(
+                Modifier.fillMaxWidth().heightIn(min = 160.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xFF101E26)),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Image(painterResource(R.drawable.workspace_night), contentDescription = null,
+                    modifier = Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+                Box(Modifier.matchParentSize().background(Brush.horizontalGradient(listOf(Color(0xC7101E26), Color(0x33101E26)))))
+                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Image(painterResource(R.drawable.agentteams_login_brand), contentDescription = null, modifier = Modifier.size(44.dp))
+                    Text("登录 AgentTeams", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = Color.White)
+                    Text("连接你的工作区", style = MaterialTheme.typography.titleMedium, color = Color(0xFFDDE9E9))
+                }
             }
+            OutlinedTextField(address, enabled = !busy, isError = addressInvalid || addressFailure != null,
+                onValueChange = { address = it }, label = { Text("工作区地址") }, placeholder = { Text("https://at.example.com") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
+            if (addressInvalid) ErrorBanner("请填写有效的工作区地址")
+            addressFailure?.let { ErrorBanner(it.message.orEmpty()) }
+            if (workspaceAddress?.usesUnencryptedHttp == true) {
+                Text("HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }
+                        .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(8.dp)).padding(12.dp))
+            }
+            OutlinedTextField(username, { username = it }, enabled = !busy, isError = failure?.field == LoginField.CREDENTIALS, label = { Text("用户名或 Matrix ID") },
+                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(password, { password = it }, enabled = !busy, isError = failure?.field == LoginField.CREDENTIALS, label = { Text("密码") }, visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), singleLine = true, modifier = Modifier.fillMaxWidth())
+            failure?.takeIf { it.field == LoginField.CREDENTIALS || it.field == LoginField.RATE_LIMIT }?.let { ErrorBanner(it.message.orEmpty()) }
+            Action(if (busy) "连接中…" else "登录", valid && !busy, primary = true) {
+                failure = null
+                login(address, address, username, password) { result ->
+                    if (result == null) password = "" else failure = result
+                }
+            }
+            Text("填写手机能访问的 AgentTeams 工作区地址，使用现有账号登录。连接电脑上的部署时，请使用电脑的局域网地址。",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Text("填写手机能访问的 AgentTeams 工作区地址，使用现有账号登录。连接电脑上的部署时，请使用电脑的局域网地址。",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

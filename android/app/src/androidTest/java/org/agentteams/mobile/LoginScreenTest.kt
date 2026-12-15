@@ -121,6 +121,7 @@ class LoginScreenTest {
         compose.setContent { MaterialTheme { LoginScreen(false) { matrix, controller, user, password, _ -> result = listOf(matrix, controller, user, password) } } }
         compose.onNodeWithText("Matrix 地址").assertDoesNotExist()
         compose.onNodeWithText("Controller 地址").assertDoesNotExist()
+        compose.onNodeWithText("单独配置 Matrix").assertDoesNotExist()
         compose.onNodeWithText("工作区地址").performTextInput("https://at.example.com")
         compose.onNodeWithText("用户名或 Matrix ID").performTextInput("alice")
         compose.onNodeWithText("密码").performScrollTo().performTextInput(" secret ")
@@ -129,7 +130,7 @@ class LoginScreenTest {
         compose.runOnIdle { assertEquals(listOf("https://at.example.com", "https://at.example.com", "alice", " secret "), result) }
     }
 
-    @Test fun httpAddressesShowOneWarningAndStillAllowLogin() {
+    @Test fun httpWorkspaceShowsOneWarningAndStillAllowsLogin() {
         var submittedAddresses: Pair<String, String>? = null
         val warning = "HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。"
         val httpAddress = "http://192.168.1.2:18080"
@@ -145,18 +146,10 @@ class LoginScreenTest {
 
         workspace.performTextReplacement(httpAddress)
         compose.onAllNodesWithText(warning).assertCountEquals(1)
-        compose.onNodeWithText("单独配置 Matrix").performClick()
-        val matrix = compose.onNodeWithText("Matrix 地址")
-        matrix.performTextInput(httpsAddress)
-        compose.onNodeWithText(warning).assertExists()
-        matrix.performTextReplacement(httpAddress)
-        compose.onAllNodesWithText(warning).assertCountEquals(1)
-        matrix.performTextReplacement(httpsAddress)
-        compose.onNodeWithText(warning).assertExists()
 
         compose.onNodeWithText("用户名或 Matrix ID").performScrollTo().performTextInput("alice")
         compose.onNodeWithText("密码").performScrollTo().performTextInput("pass")
         compose.onNodeWithText("登录").performScrollTo().assertIsEnabled().performClick()
-        compose.runOnIdle { assertEquals(httpsAddress to httpAddress, submittedAddresses) }
+        compose.runOnIdle { assertEquals(httpAddress to httpAddress, submittedAddresses) }
     }
 }

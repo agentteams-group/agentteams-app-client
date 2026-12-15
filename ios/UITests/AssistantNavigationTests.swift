@@ -78,6 +78,7 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(workspace.waitForExistence(timeout:6))
         XCTAssertEqual(workspace.value as? String,address)
         XCTAssertFalse(app.textFields["Matrix 地址"].exists)
+        XCTAssertFalse(app.buttons["单独配置 Matrix"].exists)
         let warning = app.staticTexts["HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。"]
         XCTAssertTrue(warning.exists)
         let account = app.textFields["用户名或完整 Matrix ID"]
