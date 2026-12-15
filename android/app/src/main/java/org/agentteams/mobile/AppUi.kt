@@ -7,6 +7,7 @@ import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
@@ -19,13 +20,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.paint
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -36,6 +41,8 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
@@ -132,8 +139,12 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     var password by remember { mutableStateOf("") }
     var failure by remember(address, username, password) { mutableStateOf<LoginFailure?>(null) }
     val workspaceAddress = remember(address) { runCatching { ServerAddress(address) }.getOrNull() }
-    val addressInvalid = address.isNotEmpty() && workspaceAddress == null
-    val addressFailure = failure?.takeIf { it.field == LoginField.CONTROLLER || it.field == LoginField.MATRIX }
+    val addressError = if (address.isNotEmpty() && workspaceAddress == null) {
+        "请输入有效的 HTTP 或 HTTPS 地址，检查主机名和端口。"
+    } else {
+        failure?.takeIf { it.field == LoginField.CONTROLLER || it.field == LoginField.MATRIX }?.message
+    }
+    val credentialError = failure?.takeIf { it.field == LoginField.CREDENTIALS }?.message
     val valid = workspaceAddress != null && username.isNotBlank() && password.isNotEmpty()
     val window = LocalActivity.current?.window
     val view = LocalView.current
@@ -151,11 +162,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
         }
     }
     val overlay = Color(0xFF101E26)
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = MaterialTheme.colorScheme.tertiary,
-        unfocusedBorderColor = Color(0xFF899396)
-    )
-    val fieldShape = RoundedCornerShape(9.dp)
+    val sectionStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.Medium)
     Scaffold(
         modifier = Modifier.fillMaxSize().background(overlay)
             .paint(painterResource(R.drawable.workspace_night), sizeToIntrinsics = false, contentScale = ContentScale.Crop)
@@ -168,10 +175,12 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                 textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall, color = Color(0xFFDDE9E9))
         }
     ) { padding ->
+        val headerInset = (60.dp - padding.calculateTopPadding()).coerceAtLeast(0.dp)
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(
-                Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 20.dp),
+                Modifier.widthIn(max = 432.dp).fillMaxWidth().padding(top = headerInset + 16.dp, bottom = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -179,29 +188,30 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                 Text("AgentTeams", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = Color.White)
             }
             Column(
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.widthIn(max = 432.dp).fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(16.dp))
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                OutlinedTextField(address, enabled = !busy, isError = addressInvalid || addressFailure != null,
-                    onValueChange = { address = it }, label = { Text("工作区地址") }, placeholder = { Text("https://at.example.com") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
-                    shape = fieldShape, colors = fieldColors, singleLine = true, modifier = Modifier.fillMaxWidth())
-                if (addressInvalid) ErrorBanner("请填写有效的工作区地址")
-                addressFailure?.let { ErrorBanner(it.message.orEmpty()) }
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("工作区地址", style = sectionStyle)
+                    LoginInput(address, { address = it }, label = "工作区地址", placeholder = "https://", enabled = !busy,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+                        errorMessage = addressError)
+                    if (addressError != null) ErrorBanner(addressError)
+                }
                 if (workspaceAddress?.usesUnencryptedHttp == true) {
                     Text("HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。",
                         color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }
                             .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(8.dp)).padding(12.dp))
                 }
-                OutlinedTextField(username, { username = it }, enabled = !busy, isError = failure?.field == LoginField.CREDENTIALS, label = { Text("用户名或 Matrix ID") },
-                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), shape = fieldShape, colors = fieldColors,
-                    singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(password, { password = it }, enabled = !busy, isError = failure?.field == LoginField.CREDENTIALS, label = { Text("密码") }, visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), shape = fieldShape, colors = fieldColors,
-                    singleLine = true, modifier = Modifier.fillMaxWidth())
+                Text("账号", modifier = Modifier.padding(top = 6.dp), style = sectionStyle)
+                LoginInput(username, { username = it }, label = "用户名或完整 Matrix ID", enabled = !busy,
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), errorMessage = credentialError)
+                LoginInput(password, { password = it }, label = "密码", enabled = !busy,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    visualTransformation = PasswordVisualTransformation(), errorMessage = credentialError)
                 failure?.takeIf { it.field == LoginField.CREDENTIALS || it.field == LoginField.RATE_LIMIT }?.let { ErrorBanner(it.message.orEmpty()) }
                 Button(
                     onClick = {
@@ -212,7 +222,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                     },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                     enabled = valid && !busy,
-                    shape = fieldShape,
+                    shape = RoundedCornerShape(6.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Color(0xFFDAEE7B),
                         contentColor = Color(0xFF22252A),
@@ -220,13 +231,58 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                         disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 ) {
-                    Text(if (busy) "正在进入…" else "进入工作区")
+                    if (busy) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(if (busy) "正在进入…" else "进入工作区",
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp))
                 }
-                Text("填写手机能访问的 AgentTeams 工作区地址，使用现有账号登录。连接电脑上的部署时，请使用电脑的局域网地址。",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
+}
+
+@Composable private fun LoginInput(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    enabled: Boolean,
+    keyboardOptions: KeyboardOptions,
+    placeholder: String = label,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    errorMessage: String? = null
+) {
+    val colors = MaterialTheme.colorScheme
+    val textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp)
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = Modifier.fillMaxWidth().semantics {
+            contentDescription = label
+            if (errorMessage != null) error(errorMessage)
+        },
+        enabled = enabled,
+        singleLine = true,
+        keyboardOptions = keyboardOptions,
+        visualTransformation = visualTransformation,
+        cursorBrush = SolidColor(colors.onSurface),
+        textStyle = textStyle.copy(color = colors.onSurface),
+        decorationBox = { input ->
+            Box(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                    .background(colors.surfaceContainer, RoundedCornerShape(9.dp))
+                    .padding(horizontal = 11.dp, vertical = 8.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (value.isEmpty()) {
+                    Text(placeholder, Modifier.clearAndSetSemantics {}, color = colors.onSurfaceVariant,
+                        style = textStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                input()
+            }
+        }
+    )
 }
 
 @Composable private fun Dashboard(state: AppState, model: AppViewModel) {
