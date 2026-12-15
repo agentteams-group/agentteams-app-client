@@ -316,9 +316,19 @@ private struct LoginView: View {
         }
         .frame(maxWidth: .infinity)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Text("人与Agent团队，协作进化")
-                .font(.meta).foregroundStyle(Color.rgb(0xDDE9E9))
-                .frame(maxWidth: .infinity).padding(.vertical, 12)
+            VStack(spacing: 6) {
+                ViewThatFits(in: .horizontal) {
+                    Text(verbatim: "随时随地，连接你的7*24 Agent助手团队")
+                        .fixedSize(horizontal: true, vertical: false)
+                    Text(verbatim: "随时随地，连接你的\n7*24 Agent助手团队")
+                }
+                .font(.headline).foregroundStyle(.white)
+                Text("人与Agent团队，协作进化")
+                    .font(.meta).foregroundStyle(Color.rgb(0xDDE9E9))
+            }
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 24).padding(.vertical, 14)
+            .frame(maxWidth: .infinity)
         }
     }
 
