@@ -17,7 +17,8 @@ public struct RootView: View {
             else {
                 NavigationStack(path: $store.path) {
                     VStack(spacing: 0) {
-                        HStack {
+                        HStack(spacing: 8) {
+                            AgentTeamsMark(size: 32)
                             Text(labels[store.selectedTab]).font(.heading).accessibilityAddTraits(.isHeader)
                             Spacer()
                             Button { accountPresented = true } label: {
@@ -237,12 +238,33 @@ private struct TeamPage: View {
     }
 }
 
+private struct AgentTeamsMark: View {
+    let size: CGFloat
+
+    private static let logo: Image? = {
+        guard let url = Bundle.module.url(forResource: "AgentTeamsBrand", withExtension: "png") else { return nil }
+        #if os(iOS)
+        return UIImage(contentsOfFile: url.path).map { Image(uiImage: $0) }
+        #else
+        return NSImage(contentsOf: url).map { Image(nsImage: $0) }
+        #endif
+    }()
+
+    var body: some View {
+        if let logo = Self.logo {
+            logo.resizable().scaledToFit().frame(width: size, height: size).accessibilityHidden(true)
+        }
+    }
+}
+
 private struct LoginView: View {
     var store: AppStore
-    @State private var matrix = UserDefaults.standard.string(forKey:"matrixAddress") ?? ""
-    @State private var controller = UserDefaults.standard.string(forKey:"controllerAddress") ?? ""
+    @State private var workspace = UserDefaults.standard.string(forKey:"controllerAddress") ?? ""
+    @State private var separateMatrix = false
+    @State private var matrixOverride = UserDefaults.standard.string(forKey:"matrixAddress") ?? ""
     @State private var username = ""
     @State private var password = ""
+    private var matrix: String { separateMatrix ? matrixOverride : workspace }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -255,14 +277,15 @@ private struct LoginView: View {
     private var form: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Image(systemName: "bubble.left.and.bubble.right").font(.title3).padding(10)
-                    .foregroundStyle(Color.rgb(0x22252A)).background(Color.lime, in: RoundedRectangle(cornerRadius: 11))
+                AgentTeamsMark(size: 44)
                 Text("登录 AgentTeams").font(.heading)
                 Text("连接你的工作区").foregroundStyle(Color.muted)
-                address("Matrix 地址", $matrix, .matrix)
-                address("Controller 地址", $controller, .controller)
+                address("工作区地址", $workspace, .controller, includesMatrixIssue: !separateMatrix)
+                DisclosureGroup("单独配置 Matrix", isExpanded: $separateMatrix) {
+                    address("Matrix 地址", $matrixOverride, .matrix)
+                }
                 if (try? ServerAddress(matrix))?.usesUnencryptedHTTP == true ||
-                    (try? ServerAddress(controller))?.usesUnencryptedHTTP == true {
+                    (try? ServerAddress(workspace))?.usesUnencryptedHTTP == true {
                     Text("HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。")
                         .font(.meta).foregroundStyle(Color.muted)
                         .padding(12).frame(maxWidth:.infinity,alignment:.leading)
@@ -280,20 +303,21 @@ private struct LoginView: View {
                     if store.authenticating { ProgressView() }
                     Button("登录") {
                         Task {
-                            if await store.login(matrix:matrix,controller:controller,username:username,password:password) {
+                            if await store.login(matrix:matrix,controller:workspace,username:username,password:password) {
                                 UserDefaults.standard.set(store.session?.matrix.base.absoluteString,forKey:"matrixAddress")
                                 UserDefaults.standard.set(store.session?.controller.base.absoluteString,forKey:"controllerAddress")
                                 password = ""
                             }
                         }
                     }.buttonStyle(ActionStyle())
-                        .disabled(store.authenticating || (try? ServerAddress(matrix)) == nil || (try? ServerAddress(controller)) == nil ||
+                        .disabled(store.authenticating || (try? ServerAddress(matrix)) == nil || (try? ServerAddress(workspace)) == nil ||
                                   username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
                 }
             }.textFieldStyle(.plain).padding(24).frame(maxWidth: 480)
                 .disabled(store.authenticating)
-                .onChange(of:matrix) { store.loginIssue = nil }
-                .onChange(of:controller) { store.loginIssue = nil }
+                .onChange(of:workspace) { store.loginIssue = nil }
+                .onChange(of:separateMatrix) { store.loginIssue = nil }
+                .onChange(of:matrixOverride) { store.loginIssue = nil }
                 .onChange(of:username) { store.loginIssue = nil }
                 .onChange(of:password) { store.loginIssue = nil }
         }.frame(maxWidth: .infinity).background(Color.surface)
@@ -305,14 +329,17 @@ private struct LoginView: View {
         }
     }
 
-    private func address(_ label: String, _ value: Binding<String>, _ field: LoginIssue.Field) -> some View {
+    private func address(_ label: String, _ value: Binding<String>, _ field: LoginIssue.Field, includesMatrixIssue: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(label).fontWeight(.medium)
             TextField("https://", text: value).addressInput().accessibilityLabel(label)
                 .padding(.horizontal, 11).frame(minHeight: 44).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
             if !value.wrappedValue.isEmpty, (try? ServerAddress(value.wrappedValue)) == nil {
                 Text("请输入有效的 HTTP 或 HTTPS 地址，检查主机名和端口。").font(.meta).foregroundStyle(Color.danger)
-            } else { issue(field) }
+            } else {
+                issue(field)
+                if includesMatrixIssue { issue(.matrix) }
+            }
         }
     }
 }
