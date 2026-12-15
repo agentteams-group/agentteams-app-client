@@ -375,7 +375,7 @@ private struct LoginView: View {
 
     private var addressField: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text("工作区地址").fontWeight(.medium)
+            Text("工作区地址").font(.section)
             TextField("https://", text: $workspace, prompt: Text("https://").foregroundColor(.muted))
                 .addressInput().accessibilityLabel("工作区地址")
                 .padding(.horizontal, 11).frame(minHeight: 44).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
