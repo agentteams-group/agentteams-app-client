@@ -194,8 +194,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text("工作区地址", style = sectionStyle)
-                    LoginInput(address, { address = it }, label = "工作区地址", placeholder = "https://", enabled = !busy,
+                    Text("AgentTeams 地址", style = sectionStyle)
+                    LoginInput(address, { address = it }, label = "AgentTeams 地址", placeholder = "https://at.example.com", enabled = !busy,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                         errorMessage = addressError)
                     if (addressError != null) ErrorBanner(addressError)

@@ -375,9 +375,9 @@ private struct LoginView: View {
 
     private var addressField: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text("工作区地址").font(.section)
-            TextField("https://", text: $workspace, prompt: Text("https://").foregroundColor(.muted))
-                .addressInput().accessibilityLabel("工作区地址")
+            Text("AgentTeams 地址").font(.section)
+            TextField("AgentTeams 地址", text: $workspace, prompt: Text(verbatim: "https://at.example.com").foregroundColor(.muted))
+                .addressInput().accessibilityLabel("AgentTeams 地址")
                 .padding(.horizontal, 11).frame(minHeight: 44).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
             if !workspace.isEmpty, (try? ServerAddress(workspace)) == nil {
                 Text("请输入有效的 HTTP 或 HTTPS 地址，检查主机名和端口。").font(.meta).foregroundStyle(Color.danger)
