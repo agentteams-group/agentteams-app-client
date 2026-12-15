@@ -22,7 +22,7 @@ final class AssistantNavigationTests: XCTestCase {
                 field.tap()
                 field.typeText("fixture")
             }
-            let login = app.buttons["登录"]
+            let login = app.buttons["进入工作区"]
             for _ in 0..<5 where !login.isHittable && !assistant.exists { app.swipeUp(velocity:.slow) }
             if !assistant.exists { login.tap() }
         }
@@ -83,7 +83,7 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(warning.exists)
         let account = app.textFields["用户名或完整 Matrix ID"]
         let password = app.secureTextFields["密码"]
-        let login = app.buttons["登录"]
+        let login = app.buttons["进入工作区"]
         for field in [account,password,login] {
             for _ in 0..<6 where !field.isHittable { app.swipeUp(velocity:.slow) }
             XCTAssertTrue(field.isHittable)

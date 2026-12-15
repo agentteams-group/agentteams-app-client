@@ -3,6 +3,7 @@
 package org.agentteams.mobile
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -15,7 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.paint
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -29,6 +30,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.core.view.WindowCompat
 import org.agentteams.mobile.core.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.Role
@@ -40,6 +42,7 @@ import androidx.compose.ui.semantics.contentDescription
 import android.net.ConnectivityManager
 import android.net.Network
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
@@ -122,7 +125,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     }
 }
 
-@Composable internal fun LoginScreen(busy: Boolean, login: (String, String, String, String, (LoginFailure?) -> Unit) -> Unit) {
+@Composable internal fun LoginScreen(busy: Boolean, login: (String, String, String, String, (LoginFailure?) -> Unit) -> Unit) = AppTheme(dark = true) {
     var address by rememberSaveable { mutableStateOf("") }
     var username by rememberSaveable { mutableStateOf("") }
     // Deliberately not saveable: passwords never enter saved instance state.
@@ -132,33 +135,57 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     val addressInvalid = address.isNotEmpty() && workspaceAddress == null
     val addressFailure = failure?.takeIf { it.field == LoginField.CONTROLLER || it.field == LoginField.MATRIX }
     val valid = workspaceAddress != null && username.isNotBlank() && password.isNotEmpty()
+    val window = LocalActivity.current?.window
+    val view = LocalView.current
+    DisposableEffect(window, view) {
+        val bars = window?.let { WindowCompat.getInsetsController(it, view) }
+        val lightStatus = bars?.isAppearanceLightStatusBars
+        val lightNavigation = bars?.isAppearanceLightNavigationBars
+        bars?.isAppearanceLightStatusBars = false
+        bars?.isAppearanceLightNavigationBars = false
+        onDispose {
+            if (bars != null && lightStatus != null && lightNavigation != null) {
+                bars.isAppearanceLightStatusBars = lightStatus
+                bars.isAppearanceLightNavigationBars = lightNavigation
+            }
+        }
+    }
+    val overlay = Color(0xFF101E26)
+    val fieldSurface = Color(0xE6182628)
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = fieldSurface,
+        unfocusedContainerColor = fieldSurface,
+        disabledContainerColor = fieldSurface,
+        errorContainerColor = fieldSurface,
+        focusedBorderColor = Color(0xFFDAEE7B),
+        unfocusedBorderColor = Color(0xFF748787)
+    )
     Scaffold(
-        modifier = Modifier.fillMaxSize().imePadding(),
-        containerColor = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxSize().background(overlay)
+            .paint(painterResource(R.drawable.workspace_night), sizeToIntrinsics = false, contentScale = ContentScale.Crop)
+            .background(Brush.verticalGradient(listOf(overlay.copy(alpha = 0.36f), overlay.copy(alpha = 0.56f), overlay.copy(alpha = 0.43f))))
+            .imePadding(),
+        containerColor = Color.Transparent,
         bottomBar = {
             Text("人与Agent团队，协作进化",
                 modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 24.dp, vertical = 12.dp),
-                textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall, color = Color(0xFFDDE9E9))
         }
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Box(
-                Modifier.fillMaxWidth().heightIn(min = 160.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xFF101E26)),
-                contentAlignment = Alignment.CenterStart
+            Column(
+                Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Image(painterResource(R.drawable.workspace_night), contentDescription = null,
-                    modifier = Modifier.matchParentSize(), contentScale = ContentScale.Crop)
-                Box(Modifier.matchParentSize().background(Brush.horizontalGradient(listOf(Color(0xC7101E26), Color(0x33101E26)))))
-                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Image(painterResource(R.drawable.agentteams_login_brand), contentDescription = null, modifier = Modifier.size(44.dp))
-                    Text("登录 AgentTeams", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = Color.White)
-                    Text("连接你的工作区", style = MaterialTheme.typography.titleMedium, color = Color(0xFFDDE9E9))
-                }
+                Image(painterResource(R.drawable.agentteams_login_brand), contentDescription = null, modifier = Modifier.size(52.dp))
+                Text("AgentTeams", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = Color.White)
             }
             OutlinedTextField(address, enabled = !busy, isError = addressInvalid || addressFailure != null,
                 onValueChange = { address = it }, label = { Text("工作区地址") }, placeholder = { Text("https://at.example.com") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+                colors = fieldColors, singleLine = true, modifier = Modifier.fillMaxWidth())
             if (addressInvalid) ErrorBanner("请填写有效的工作区地址")
             addressFailure?.let { ErrorBanner(it.message.orEmpty()) }
             if (workspaceAddress?.usesUnencryptedHttp == true) {
@@ -168,15 +195,28 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                         .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(8.dp)).padding(12.dp))
             }
             OutlinedTextField(username, { username = it }, enabled = !busy, isError = failure?.field == LoginField.CREDENTIALS, label = { Text("用户名或 Matrix ID") },
-                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
+                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), colors = fieldColors, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(password, { password = it }, enabled = !busy, isError = failure?.field == LoginField.CREDENTIALS, label = { Text("密码") }, visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), singleLine = true, modifier = Modifier.fillMaxWidth())
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), colors = fieldColors, singleLine = true, modifier = Modifier.fillMaxWidth())
             failure?.takeIf { it.field == LoginField.CREDENTIALS || it.field == LoginField.RATE_LIMIT }?.let { ErrorBanner(it.message.orEmpty()) }
-            Action(if (busy) "连接中…" else "登录", valid && !busy, primary = true) {
-                failure = null
-                login(address, address, username, password) { result ->
-                    if (result == null) password = "" else failure = result
-                }
+            Button(
+                onClick = {
+                    failure = null
+                    login(address, address, username, password) { result ->
+                        if (result == null) password = "" else failure = result
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                enabled = valid && !busy,
+                shape = RoundedCornerShape(9.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFFDAEE7B),
+                    contentColor = Color(0xFF22252A),
+                    disabledContainerColor = Color(0xFF354344),
+                    disabledContentColor = Color(0xFFE4EEEE)
+                )
+            ) {
+                Text(if (busy) "正在进入…" else "进入工作区")
             }
             Text("填写手机能访问的 AgentTeams 工作区地址，使用现有账号登录。连接电脑上的部署时，请使用电脑的局域网地址。",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

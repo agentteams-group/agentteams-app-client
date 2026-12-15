@@ -76,7 +76,7 @@ class LoginScreenTest {
 
     @Test fun missingFieldsCannotSubmit() {
         compose.setContent { MaterialTheme { LoginScreen(false) { _, _, _, _, _ -> error("Must not submit empty login") } } }
-        compose.onNodeWithText("登录").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithText("进入工作区").performScrollTo().assertIsNotEnabled()
     }
 
     @Test fun malformedAddressBlocksLoginUntilCorrected() {
@@ -85,12 +85,12 @@ class LoginScreenTest {
         compose.onNodeWithText("请填写有效的工作区地址").assertExists()
         compose.onNodeWithText("用户名或 Matrix ID").performTextInput("alice")
         compose.onNodeWithText("密码").performScrollTo().performTextInput("pass")
-        compose.onNodeWithText("登录").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithText("进入工作区").performScrollTo().assertIsNotEnabled()
         compose.onNodeWithText("工作区地址").performScrollTo().performTextReplacement("https:at.example")
         compose.onNodeWithText("请填写有效的工作区地址").assertExists()
         compose.onNodeWithText("工作区地址").performScrollTo().performTextReplacement("https://at.example/prefix")
         compose.onNodeWithText("请填写有效的工作区地址").assertDoesNotExist()
-        compose.onNodeWithText("登录").performScrollTo().assertIsEnabled()
+        compose.onNodeWithText("进入工作区").performScrollTo().assertIsEnabled()
     }
 
     @Test fun throttledLoginKeepsFieldsValidAndRequiresManualRetry() {
@@ -107,12 +107,12 @@ class LoginScreenTest {
         compose.onNodeWithText("工作区地址").performTextInput("https://at.example.com")
         compose.onNodeWithText("用户名或 Matrix ID").performTextInput("alice")
         compose.onNodeWithText("密码").performScrollTo().performTextInput("pass")
-        compose.onNodeWithText("登录").performScrollTo().performClick()
+        compose.onNodeWithText("进入工作区").performScrollTo().performClick()
         compose.onNodeWithText(hint).performScrollTo().assertIsDisplayed()
         compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Error)).assertCountEquals(0)
         compose.mainClock.advanceTimeBy(6000)
         compose.runOnIdle { assertEquals(1, attempts) }
-        compose.onNodeWithText("登录").performScrollTo().assertIsEnabled().performClick()
+        compose.onNodeWithText("进入工作区").performScrollTo().assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(2, attempts) }
     }
 
@@ -126,7 +126,7 @@ class LoginScreenTest {
         compose.onNodeWithText("用户名或 Matrix ID").performTextInput("alice")
         compose.onNodeWithText("密码").performScrollTo().performTextInput(" secret ")
         assertNull(result)
-        compose.onNodeWithText("登录").performScrollTo().assertIsEnabled().performClick()
+        compose.onNodeWithText("进入工作区").performScrollTo().assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(listOf("https://at.example.com", "https://at.example.com", "alice", " secret "), result) }
     }
 
@@ -149,7 +149,7 @@ class LoginScreenTest {
 
         compose.onNodeWithText("用户名或 Matrix ID").performScrollTo().performTextInput("alice")
         compose.onNodeWithText("密码").performScrollTo().performTextInput("pass")
-        compose.onNodeWithText("登录").performScrollTo().assertIsEnabled().performClick()
+        compose.onNodeWithText("进入工作区").performScrollTo().assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(httpAddress to httpAddress, submittedAddresses) }
     }
 }
