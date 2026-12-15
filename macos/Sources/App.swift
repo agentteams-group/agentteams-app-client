@@ -82,11 +82,13 @@ struct Primary: ButtonStyle {
 
 struct Brand: View {
     var narrow = false
+    private static let logo = Bundle.main.url(forResource:"AgentTeamsBrand",withExtension:"png").flatMap { NSImage(contentsOf:$0) }
+
     var body: some View {
         HStack(spacing:10) {
-            Image(systemName:"point.3.connected.trianglepath.dotted")
-                .font(.system(size:18)).frame(width:32,height:32).foregroundStyle(Color.ink)
-                .background(Color.lime,in:RoundedRectangle(cornerRadius:10))
+            if let logo = Self.logo {
+                Image(nsImage:logo).resizable().scaledToFit().frame(width:32,height:32).accessibilityHidden(true)
+            }
             if !narrow { Text("AgentTeams").font(.system(size:15,weight:.medium)).lineLimit(1).minimumScaleFactor(0.85) }
         }
     }

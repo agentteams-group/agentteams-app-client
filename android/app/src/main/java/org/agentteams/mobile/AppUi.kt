@@ -36,6 +36,8 @@ import androidx.compose.ui.semantics.contentDescription
 import android.net.ConnectivityManager
 import android.net.Network
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -116,33 +118,45 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 }
 
 @Composable internal fun LoginScreen(busy: Boolean, login: (String, String, String, String, (LoginFailure?) -> Unit) -> Unit) {
-    var matrix by rememberSaveable { mutableStateOf("") }
-    var controller by rememberSaveable { mutableStateOf("") }
+    var address by rememberSaveable { mutableStateOf("") }
+    var separateMatrix by rememberSaveable { mutableStateOf(false) }
+    var matrixOverride by rememberSaveable { mutableStateOf("") }
     var username by rememberSaveable { mutableStateOf("") }
     // Deliberately not saveable: passwords never enter saved instance state.
     var password by remember { mutableStateOf("") }
-    var failure by remember(matrix, controller, username, password) { mutableStateOf<LoginFailure?>(null) }
+    val matrix = if (separateMatrix) matrixOverride else address
+    var failure by remember(address, separateMatrix, matrix, username, password) { mutableStateOf<LoginFailure?>(null) }
+    val workspaceAddress = remember(address) { runCatching { ServerAddress(address) }.getOrNull() }
     val matrixAddress = remember(matrix) { runCatching { ServerAddress(matrix) }.getOrNull() }
-    val controllerAddress = remember(controller) { runCatching { ServerAddress(controller) }.getOrNull() }
+    val addressInvalid = address.isNotEmpty() && workspaceAddress == null
     val matrixInvalid = matrix.isNotEmpty() && matrixAddress == null
-    val controllerInvalid = controller.isNotEmpty() && controllerAddress == null
-    val valid = matrix.isNotBlank() && controller.isNotBlank() && username.isNotBlank() && password.isNotEmpty()
+    val matrixFailure = failure?.takeIf { it.field == LoginField.MATRIX }
+    val addressFailure = failure?.takeIf { it.field == LoginField.CONTROLLER } ?: matrixFailure?.takeUnless { separateMatrix }
+    val valid = workspaceAddress != null && matrixAddress != null && username.isNotBlank() && password.isNotEmpty()
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Spacer(Modifier.height(16.dp))
-        Text("AgentTeams", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Image(painterResource(R.drawable.agentteams_brand), contentDescription = null, modifier = Modifier.size(40.dp))
+            Text("AgentTeams", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+        }
         Text("连接已有工作区", style = MaterialTheme.typography.titleMedium)
-        Text("同一部署可填写相同地址。连接电脑时请用手机可访问的局域网地址，localhost 指向手机本身。",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        OutlinedTextField(matrix, enabled = !busy, isError = matrixInvalid || failure?.field == LoginField.MATRIX, onValueChange = { matrix = it }, label = { Text("Matrix 地址") }, placeholder = { Text("https://matrix.example.com") },
+        OutlinedTextField(address, enabled = !busy, isError = addressInvalid || addressFailure != null,
+            onValueChange = { address = it }, label = { Text("工作区地址") }, placeholder = { Text("https://at.example.com") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
-        if (matrixInvalid) ErrorBanner("请填写有效的 Matrix 服务地址")
-        failure?.takeIf { it.field == LoginField.MATRIX }?.let { ErrorBanner(it.message.orEmpty()) }
-        OutlinedTextField(controller, enabled = !busy, isError = controllerInvalid || failure?.field == LoginField.CONTROLLER, onValueChange = { controller = it }, label = { Text("Controller 地址") }, placeholder = { Text("https://at.example.com") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
-        if (controllerInvalid) ErrorBanner("请填写有效的 Controller 服务地址")
-        failure?.takeIf { it.field == LoginField.CONTROLLER }?.let { ErrorBanner(it.message.orEmpty()) }
-        if (matrixAddress?.usesUnencryptedHttp == true || controllerAddress?.usesUnencryptedHttp == true) {
+        if (addressInvalid) ErrorBanner("请填写有效的工作区地址")
+        addressFailure?.let { ErrorBanner(it.message.orEmpty()) }
+        TextButton(enabled = !busy, onClick = { separateMatrix = !separateMatrix }) {
+            Text(if (separateMatrix) "收起 Matrix 地址" else "单独配置 Matrix")
+        }
+        if (separateMatrix) {
+            OutlinedTextField(matrixOverride, enabled = !busy, isError = matrixInvalid || matrixFailure != null,
+                onValueChange = { matrixOverride = it }, label = { Text("Matrix 地址") }, placeholder = { Text("https://matrix.example.com") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false), singleLine = true, modifier = Modifier.fillMaxWidth())
+            if (matrixInvalid) ErrorBanner("请填写有效的 Matrix 服务地址")
+            matrixFailure?.let { ErrorBanner(it.message.orEmpty()) }
+        }
+        if (workspaceAddress?.usesUnencryptedHttp == true || matrixAddress?.usesUnencryptedHttp == true) {
             Text("HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。",
                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }
@@ -153,13 +167,13 @@ import kotlinx.coroutines.flow.distinctUntilChanged
         OutlinedTextField(password, { password = it }, enabled = !busy, isError = failure?.field == LoginField.CREDENTIALS, label = { Text("密码") }, visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), singleLine = true, modifier = Modifier.fillMaxWidth())
         failure?.takeIf { it.field == LoginField.CREDENTIALS || it.field == LoginField.RATE_LIMIT }?.let { ErrorBanner(it.message.orEmpty()) }
-        Action(if (busy) "连接中…" else "登录", valid && !busy && !matrixInvalid && !controllerInvalid, primary = true) {
+        Action(if (busy) "连接中…" else "登录", valid && !busy, primary = true) {
             failure = null
-            login(matrix, controller, username, password) { result ->
+            login(matrix, address, username, password) { result ->
                 if (result == null) password = "" else failure = result
             }
         }
-        Text("填写设备能访问的服务地址，沿用现有 AT 账号。真机的 localhost 指向手机自身；Android 模拟器可用 10.0.2.2 访问开发电脑。",
+        Text("填写手机能访问的 AgentTeams 工作区地址，使用现有账号登录。连接电脑上的部署时，请使用电脑的局域网地址。",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
@@ -174,18 +188,47 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     val icons = listOf(Icons.Outlined.ChatBubbleOutline, Icons.Outlined.People, Icons.Outlined.WorkOutline)
     BackHandler(pending) { pending = false }
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (pending) IconButton(onClick = { pending = false }) { Icon(Icons.Default.Close, "返回") }
-            Text(if (pending) "待我处理" else titles[tab], Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
-            if (!pending && tab != 2) {
-                val count = state.reminders.size + state.questions.size + state.approvals.size + state.attention.size + state.invites.size + state.rooms.sumOf { it.highlights }
-                IconButton(onClick = { pending = true }) {
-                    BadgedBox(badge = { if (count > 0) Badge { Text("$count") } }) { Icon(Icons.Outlined.Notifications, "待我处理") }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val compact = maxWidth < 600.dp
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (pending) {
+                    IconButton(onClick = { pending = false }) { Icon(Icons.Default.Close, "返回") }
+                } else {
+                    Image(painterResource(R.drawable.agentteams_brand), contentDescription = null, modifier = Modifier.size(32.dp))
+                    Spacer(Modifier.width(8.dp))
                 }
-            }
-            IconButton(onClick = model::refresh, enabled = !state.loading) { Icon(Icons.Default.Refresh, "刷新") }
-            IconButton(onClick = { account = true }, modifier = Modifier.semantics { contentDescription = "账号与连接" }) {
-                Avatar(state.profile?.name ?: "我", small = true, account = state.avatarKey(state.session?.userId))
+                Text(if (pending) "待我处理" else titles[tab], Modifier.weight(1f).semantics { heading() },
+                    style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (!pending && tab != 2) {
+                    val count = state.reminders.size + state.questions.size + state.approvals.size + state.attention.size + state.invites.size + state.rooms.sumOf { it.highlights }
+                    IconButton(onClick = { pending = true }) {
+                        BadgedBox(badge = { if (count > 0) Badge { Text("$count") } }) { Icon(Icons.Outlined.Notifications, "待我处理") }
+                    }
+                }
+                if (compact) {
+                    var moreOpen by remember { mutableStateOf(false) }
+                    Box {
+                        IconButton(onClick = { moreOpen = true }) { Icon(Icons.Outlined.MoreHoriz, "更多操作") }
+                        DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                            DropdownMenuItem(text = { Text("刷新") }, leadingIcon = { Icon(Icons.Default.Refresh, null) },
+                                enabled = !state.loading, onClick = {
+                                    moreOpen = false
+                                    model.refresh()
+                                })
+                            DropdownMenuItem(text = { Text("账号与连接") }, leadingIcon = {
+                                Avatar(state.profile?.name ?: "我", small = true, account = state.avatarKey(state.session?.userId))
+                            }, onClick = {
+                                moreOpen = false
+                                account = true
+                            })
+                        }
+                    }
+                } else {
+                    IconButton(onClick = model::refresh, enabled = !state.loading) { Icon(Icons.Default.Refresh, "刷新") }
+                    IconButton(onClick = { account = true }, modifier = Modifier.semantics { contentDescription = "账号与连接" }) {
+                        Avatar(state.profile?.name ?: "我", small = true, account = state.avatarKey(state.session?.userId))
+                    }
+                }
             }
         }
         state.syncError?.let { SyncStatus(it) } ?: ResourceErrors(state.resourceErrors)

@@ -10,7 +10,7 @@ final class AssistantNavigationTests: XCTestCase {
         let address = "http://127.0.0.1:19743"
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-matrixAddress",address,"-controllerAddress",address]
+        app.launchArguments = ["-controllerAddress",address]
         app.launch()
         let assistant = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "AgentTeams 助手")).firstMatch
         let account = app.textFields["用户名或完整 Matrix ID"]
@@ -74,9 +74,10 @@ final class AssistantNavigationTests: XCTestCase {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName",size]
         }
         app.launch()
-        let matrix = app.textFields["Matrix 地址"]
-        XCTAssertTrue(matrix.waitForExistence(timeout:6))
-        XCTAssertEqual(matrix.value as? String,address)
+        let workspace = app.textFields["工作区地址"]
+        XCTAssertTrue(workspace.waitForExistence(timeout:6))
+        XCTAssertEqual(workspace.value as? String,address)
+        XCTAssertFalse(app.textFields["Matrix 地址"].exists)
         let warning = app.staticTexts["HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。"]
         XCTAssertTrue(warning.exists)
         let account = app.textFields["用户名或完整 Matrix ID"]
@@ -92,10 +93,10 @@ final class AssistantNavigationTests: XCTestCase {
         let visible = error.wait(for:\.isHittable,toEqual:true,timeout:6)
         capture("connection")
         XCTAssertTrue(visible)
-        XCTAssertTrue(matrix.isHittable)
+        XCTAssertTrue(workspace.isHittable)
         XCTAssertEqual(account.value as? String,"test")
-        matrix.tap()
-        matrix.typeText("8")
+        workspace.tap()
+        workspace.typeText("8")
         XCTAssertTrue(error.waitForNonExistence(timeout:4))
         capture("correcting")
     }
