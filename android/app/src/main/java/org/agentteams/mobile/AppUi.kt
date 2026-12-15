@@ -51,6 +51,7 @@ import android.net.Network
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import kotlinx.coroutines.channels.awaitClose
@@ -170,9 +171,19 @@ import kotlinx.coroutines.flow.distinctUntilChanged
             .imePadding(),
         containerColor = Color.Transparent,
         bottomBar = {
-            Text("人与Agent团队，协作进化",
-                modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 24.dp, vertical = 12.dp),
-                textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall, color = Color(0xFFDDE9E9))
+            Column(
+                modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 24.dp, vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("随时随地，连接你的7*24 Agent助手团队",
+                    textAlign = TextAlign.Center, color = Color.White,
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontSize = 17.sp, lineHeight = 23.sp, lineBreak = LineBreak.Heading
+                    ))
+                Text("人与Agent团队，协作进化",
+                    textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall, color = Color(0xFFDDE9E9))
+            }
         }
     ) { padding ->
         val headerInset = (60.dp - padding.calculateTopPadding()).coerceAtLeast(0.dp)
