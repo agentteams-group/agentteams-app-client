@@ -30,10 +30,12 @@ struct ToolActivity:Identifiable {
 
     var elapsed:String? {
         guard case .number(let start) = block["started_at"],case .number(let end) = block["finished_at"],end > start else { return nil }
-        let prefix = block["timing_estimated"] == .bool(true) ? "约 " : ""
+        let prefix = block["timing_estimated"] == .bool(true) ? "≈" : ""
         let ms = end - start
-        if ms < 1000 { return prefix + (ms < 1 ? "<1 毫秒" : String(format:"%.0f 毫秒",ms)) }
-        return prefix + String(format:"%.1f 秒",ms/1000)
+        if ms < 1 { return "<0.001s" }
+        let seconds = (ms / 1000).formatted(.number.precision(.fractionLength(0...(ms < 1000 ? 3 : 1)))
+            .grouping(.never).locale(Locale(identifier:"en_US_POSIX")))
+        return prefix + seconds + "s"
     }
 
     // A full replacement can drop timing fields. Use only the same call's
