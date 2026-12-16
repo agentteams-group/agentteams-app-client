@@ -94,8 +94,10 @@ struct ToolActivity:Identifiable {
         let key = block.text("tool_call_id")
         id = key.isEmpty ? "\(type)-\(index)" : "call-" + key
         name = block["tool_name"]?.string ?? block.text("name")
-        let tool = name.lowercased().replacingOccurrences(of:"-",with:"_")
         let args = (block["arguments"] ?? block["args"] ?? block["input"])?.record ?? [:]
+        let subagent = block.text("subagent_action")
+        let tool = ["spawn_agent","send_input","resume_agent","wait_agent","close_agent","subagent"].contains(subagent)
+            ? subagent : name.lowercased().replacingOccurrences(of:"-",with:"_")
         let result = block["result"] ?? block["output"]
         let outer = result?.record ?? [:]
         let taskTool = ["teamharness.task","mcp__teamharness__task"].contains(tool)
@@ -109,7 +111,7 @@ struct ToolActivity:Identifiable {
         let targets = taskTool ? ["taskId","artifactId","title"] :
             ["path","file_path","directory","query","command","cmd","url","taskId","name","target"]
         let privatePath = artifactTool || messageTool || (taskTool && ["files_list","files_read","files_get","files_put"].contains(action))
-        target = privatePath ? "" : Self.firstLine(targets.map { args.text($0) })
+        target = privatePath ? "" : Self.firstLine([block.text("subagent_target")] + targets.map { args.text($0) })
         let envelope = outer["truncated"] == .bool(false) ? outer["preview"]?.record ?? outer : outer
         let receipt = envelope["structuredContent"]?.record ??
             envelope.rows("content").first { $0.text("type") == "text" }?["text"]?.record ?? envelope

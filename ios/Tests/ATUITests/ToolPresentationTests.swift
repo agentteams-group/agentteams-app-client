@@ -15,6 +15,15 @@ struct ToolPresentationTests {
             let step = RunProcess.Step(id:tool,data:["tool_name":.string(tool), "status":.string("succeeded")])
             #expect(step.lineTitle == title)
         }
+        var step = RunProcess.Step(id:"spawn",data:["tool_name":.string("spawn_agent"),
+            "status":.string("running"),"arguments":.object(["target":.string("Laplace · 扫描目录")])])
+        #expect(step.lineTitle == "创建子智能体 · Laplace · 扫描目录")
+        step.data["status"] = .string("failed")
+        #expect(step.lineTitle == "创建子智能体 · Laplace · 扫描目录")
+        step.data["tool_name"] = .string("delegate_task")
+        step.data["subagent_action"] = .string("spawn_agent")
+        step.data["subagent_target"] = .string("检查测试")
+        #expect(step.lineTitle == "创建子智能体 · 检查测试")
     }
 
     @Test func receiptSummariesKeepFileNamesButHidePathsAndMessageContents() {

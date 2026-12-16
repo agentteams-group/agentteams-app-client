@@ -91,14 +91,22 @@ private func toolArguments(_ data: [String:JSONValue]) -> [String:JSONValue] {
 }
 
 private let commandNames: Set<String> = ["execute_command","executecommand","execute_shell_command","bash","shell","exec","exec_command"]
+private let subagentToolNames: Set<String> = ["spawn_agent","send_input","resume_agent","wait_agent","close_agent","subagent"]
 
 private func normalizedToolName(_ name: String) -> String {
     name.lowercased().replacingOccurrences(of:"-",with:"_").replacingOccurrences(of:" ",with:"_")
 }
 
+private func subagentToolName(_ data: [String: JSONValue]) -> String? {
+    for candidate in [data["subagent_action"]?.string, data["tool_name"]?.string] {
+        if let candidate, subagentToolNames.contains(candidate) { return candidate }
+    }
+    return nil
+}
+
 func toolAction(_ data: [String: JSONValue]) -> (String, String) {
     let name = data["tool_name"]?.string ?? "工具调用"
-    let value = normalizedToolName(name)
+    let value = subagentToolName(data) ?? normalizedToolName(name)
     if ["teamharness.artifact","mcp__teamharness__artifact"].contains(value),
        toolArguments(data)["action"] == .string("publish_file") { return ("发布产物","square.and.arrow.up") }
     if ["teamharness.message","mcp__teamharness__message"].contains(value),
@@ -212,10 +220,15 @@ extension RunProcess.Step {
     }
 
     var targetSummary: String? {
-        guard let name = data["tool_name"]?.string, !failed, !isCommand else { return nil }
+        guard let name = data["tool_name"]?.string else { return nil }
+        let args = toolArguments(data)
+        if subagentToolName(data) != nil {
+            return (data["subagent_target"] ?? args["target"])?.string?.prefix(512)
+                .split(whereSeparator:\.isNewline).first.map(String.init)
+        }
+        guard !failed, !isCommand else { return nil }
         let label = toolLabel(name)
         let action = normalizedToolName(label.operation)
-        let args = toolArguments(data)
         let target: String?
         if let source = label.source {
             if source == "teamharness" {
@@ -451,6 +464,9 @@ extension RunProcess.Step {
             return line.isEmpty ? "思考摘要" : line
         }
         let name = toolLabel(toolAction(data).0).operation
+        if subagentToolName(data) != nil, let target = targetSummary {
+            return name + " · " + target
+        }
         guard !failed else { return name }
         if let commandLine { return commandLine }
         guard let target = targetSummary else { return name }
@@ -680,7 +696,8 @@ private struct ToolView: View {
                             HStack(spacing:4) {
                                 if name == "context_compaction" { ContextWand().accessibilityHidden(true) }
                                 else if !step.thinking { Image(systemName:action.1).font(.meta).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
-                                Text(verbatim:title).lineLimit(showingSummary ? nil : size.isAccessibilitySize ? 4 : 1)
+                                Text(verbatim:title).lineLimit(showingSummary ? nil : size.isAccessibilitySize ? 4 :
+                                    subagentToolName(data) != nil ? 2 : 1)
                                     .fixedSize(horizontal:false,vertical:showingSummary)
                                     .foregroundStyle(step.thinking ? Color.muted : Color.ink)
                             }.frame(maxWidth:.infinity,alignment:.leading)

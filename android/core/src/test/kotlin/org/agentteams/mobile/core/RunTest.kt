@@ -5,6 +5,17 @@ import org.junit.Test
 import kotlin.test.*
 
 class RunTest {
+    @Test fun namedSubagentProgressUsesTheSharedActionAndTarget() {
+        val call = ToolStep(buildJsonObject {
+            put("tool_name", "Agent")
+            put("subagent_action", "spawn_agent")
+            put("subagent_target", "Reviewer · 扫描目录")
+            put("status", "running")
+        })
+        assertEquals("创建子智能体", call.action)
+        assertEquals("Reviewer · 扫描目录", call.target)
+        assertTrue(call.running)
+    }
     @Test fun compactTimingKeepsPrecisionAndEstimationForDetails() {
         fun call(ms: Long, estimated: Boolean = false) = ToolStep(buildJsonObject {
             put("started_at", 1600000000000L); put("finished_at", 1600000000000L + ms)

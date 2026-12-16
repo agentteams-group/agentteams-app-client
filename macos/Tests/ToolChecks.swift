@@ -8,6 +8,10 @@ func checkTools() throws {
     }
     let file = step("read_file",.string(#"{"path":"资料/验收说明.md"}"#),"in_progress")
     precondition(file.title == "读取文件" && file.target == "资料/验收说明.md" && file.running)
+    let child = ToolActivity(["type":.string("tool_call"),"tool_name":.string("Agent"),
+                              "subagent_action":.string("spawn_agent"),"subagent_target":.string("Reviewer · 扫描目录"),
+                              "status":.string("running")],index:0)
+    precondition(child.title == "创建子智能体" && child.target == "Reviewer · 扫描目录" && child.running)
     let task = step("teamharness.task",.object(["action":.string("submit"),"taskId":.string("T1")]),"succeeded",
                     .object(["structuredContent":.string(#"{"ok":true,"task":{"status":"submitted"}}"#)]))
     precondition(task.title == "提交任务结果" && task.target == "T1" && task.summary == "已提交，待验收")

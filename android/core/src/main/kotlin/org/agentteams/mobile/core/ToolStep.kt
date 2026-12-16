@@ -11,6 +11,7 @@ private fun JsonElement?.record(): JsonObject? = when {
 
 private val successes = setOf("succeeded", "success", "completed")
 private val failures = setOf("failed", "error")
+private val subagentTools = setOf("spawn_agent", "send_input", "resume_agent", "wait_agent", "close_agent", "subagent")
 internal val JsonObject.toolFinished get() = text("status") in successes || text("status") in failures
 
 private val taskActions = mapOf(
@@ -22,14 +23,16 @@ private val taskActions = mapOf(
 
 class ToolStep(val data: JsonObject) {
     val name = data.text("tool_name").orEmpty()
-    private val tool = name.lowercase().replace('-', '_').replace(' ', '_')
+    val arguments = data["arguments"] ?: data["args"]
+    private val args = arguments.record()
+    private val tool = data.text("subagent_action")?.takeIf { it in subagentTools }
+        ?: name.lowercase().replace('-', '_').replace(' ', '_')
     private val task = tool == "teamharness.task" || tool == "mcp__teamharness__task"
     private val artifact = tool == "teamharness.artifact" || tool == "mcp__teamharness__artifact"
     private val message = tool == "teamharness.message" || tool == "mcp__teamharness__message"
     private val harness = task || artifact || message
-    val shortName = name.takeUnless { harness || tool == "context_compaction" || it.isBlank() }
-    val arguments = data["arguments"] ?: data["args"]
-    private val args = arguments.record()
+    private val subagent = tool in subagentTools
+    val shortName = name.takeUnless { harness || subagent || tool == "context_compaction" || it.isBlank() }
     private val taskAction = args?.text("action")
     private val github = if (tool.startsWith("github_")) tool.substringAfter('.', "") else ""
     val action = when (tool) {
@@ -62,6 +65,7 @@ class ToolStep(val data: JsonObject) {
         }
     }
     val target = when {
+        subagent -> (data.text("subagent_target") ?: args?.text("target"))?.substringBefore('\n')?.takeIf(String::isNotBlank)
         task && taskAction !in setOf("files_list", "files_read", "files_get", "files_put") -> args?.text("title") ?: args?.text("taskId")
         harness -> null
         else -> listOf("title", "filePath", "file_path", "path", "file", "query", "command", "value")
