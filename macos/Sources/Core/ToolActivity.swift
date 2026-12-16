@@ -28,13 +28,24 @@ struct ToolActivity:Identifiable {
             fields.contains { $0.value.formatted.localizedCaseInsensitiveContains(query) })
     }
 
-    var elapsed:String? {
+    private var elapsedMilliseconds:Double? {
         guard case .number(let start) = block["started_at"],case .number(let end) = block["finished_at"],end > start else { return nil }
+        return end - start
+    }
+
+    var elapsed:String? {
+        guard let ms = elapsedMilliseconds else { return nil }
         let prefix = block["timing_estimated"] == .bool(true) ? "≈" : ""
-        let ms = end - start
         if ms < 1 { return prefix + "<1ms" }
         if ms < 100 { return prefix + "\(Int(ms))ms" }
         return prefix + String(format:"%.1fs",locale:Locale(identifier:"en_US_POSIX"),ms / 1000)
+    }
+
+    var elapsedHelp:String? {
+        guard let ms = elapsedMilliseconds else { return nil }
+        let duration = ms.formatted(.number.precision(.fractionLength(0...3)).grouping(.never))
+        let label = block["timing_estimated"] == .bool(true) ? "估算耗时" : "耗时"
+        return "\(label) \(duration) ms"
     }
 
     // A full replacement can drop timing fields. Use only the same call's
