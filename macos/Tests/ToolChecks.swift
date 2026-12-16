@@ -48,9 +48,8 @@ func checkTools() throws {
     let projected = RoomFeed(room,agents:["@agent:s"]).process["$a"]!.first!
     let timed = ToolActivity(projected,index:4)
     precondition(timed.elapsed == "≈2.3s")
-    let fast = ToolActivity(["started_at":.number(1000),"finished_at":.number(1003)],index:0)
-    precondition(fast.elapsed == "0.003s", "Unexpected duration: \(fast.elapsed ?? "nil")")
-    for (milliseconds, label) in [(800.0,"0.8s"),(1300.0,"1.3s"),(1000.0,"1s"),(0.5,"<0.001s")] {
+    for (milliseconds, label) in [(0.5,"<1ms"),(2.0,"2ms"),(99.0,"99ms"),(99.9,"99ms"),(100.0,"0.1s"),
+                                  (800.0,"0.8s"),(1000.0,"1.0s"),(1300.0,"1.3s")] {
         let sample = ToolActivity(["started_at":.number(1000),"finished_at":.number(1000 + milliseconds)],index:0)
         precondition(sample.elapsed == label, "Unexpected duration: \(sample.elapsed ?? "nil")")
     }

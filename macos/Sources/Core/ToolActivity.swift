@@ -32,10 +32,9 @@ struct ToolActivity:Identifiable {
         guard case .number(let start) = block["started_at"],case .number(let end) = block["finished_at"],end > start else { return nil }
         let prefix = block["timing_estimated"] == .bool(true) ? "≈" : ""
         let ms = end - start
-        if ms < 1 { return "<0.001s" }
-        let seconds = (ms / 1000).formatted(.number.precision(.fractionLength(0...(ms < 1000 ? 3 : 1)))
-            .grouping(.never).locale(Locale(identifier:"en_US_POSIX")))
-        return prefix + seconds + "s"
+        if ms < 1 { return prefix + "<1ms" }
+        if ms < 100 { return prefix + "\(Int(ms))ms" }
+        return prefix + String(format:"%.1fs",locale:Locale(identifier:"en_US_POSIX"),ms / 1000)
     }
 
     // A full replacement can drop timing fields. Use only the same call's
