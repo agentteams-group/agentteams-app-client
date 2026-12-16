@@ -24,9 +24,15 @@ class SecureInputMarker private constructor(val id: String, val message: String)
         private val marker = Regex("\\[secure_input:([a-f0-9]{32})\\]")
         fun parse(raw: String): SecureInputMarker? {
             val text = raw.trim()
-            val first = text.lineSequence().first()
-            val match = marker.matchEntire(first) ?: return null
-            return SecureInputMarker(match.groupValues[1],text.drop(first.length).trim())
+            val lines = text.lines()
+            marker.matchEntire(lines.first())?.let {
+                return SecureInputMarker(it.groupValues[1],lines.drop(1).joinToString("\n").trim())
+            }
+            val match = marker.matchEntire(lines.last()) ?: return null
+            if (lines.size < 3 || lines[lines.lastIndex - 1].isNotBlank() || text.startsWith(">")) return null
+            val prose = lines.dropLast(1)
+            if (prose.any { it.trimStart().startsWith("```") || it.trimStart().startsWith("~~~") }) return null
+            return SecureInputMarker(match.groupValues[1],prose.joinToString("\n").trim())
         }
 
         fun parse(item: ChatMessage,manager: String,user: String): SecureInputMarker? {
@@ -35,7 +41,7 @@ class SecureInputMarker private constructor(val id: String, val message: String)
                 item.content["org.agentteams.answer_preview"] == JsonPrimitive(true) ||
                 item.content["org.agentteams.approval"] != null ||
                 item.content["org.agentteams.progress_only"] == JsonPrimitive(true) ||
-                item.content.obj("m.relates_to")?.obj("m.in_reply_to") != null ||
+                item.content.obj("m.relates_to")?.text("rel_type") == "m.thread" ||
                 item.content.text("formatted_body")?.trimStart()?.startsWith("<mx-reply>") == true) return null
             val run = item.content["org.agentteams.run"]
             if (run != null) {

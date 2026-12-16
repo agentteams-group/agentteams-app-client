@@ -1,5 +1,7 @@
 package org.agentteams.mobile.core
 
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.Test
 import java.security.KeyPairGenerator
@@ -15,25 +17,38 @@ import kotlin.test.*
 class SecureInputProtocolTest {
     private val id = "a".repeat(32)
 
-    @Test fun extractsOnlyAnExactFirstLine() {
+    @Test fun extractsAnExactFirstLineOrFinalParagraph() {
         assertEquals("欢迎使用助手", SecureInputMarker.parse("[secure_input:$id]\n\n欢迎使用助手")?.message)
+        assertEquals("请完成 GitHub 授权。", SecureInputMarker.parse("请完成 GitHub 授权。\n\n[secure_input:$id]")?.message)
         assertNull(SecureInputMarker.parse("> [secure_input:$id]"))
         assertNull(SecureInputMarker.parse("[secure_input:$id] trailing"))
+        assertNull(SecureInputMarker.parse("说明\n[secure_input:$id]"))
+        assertNull(SecureInputMarker.parse("说明\n\n    [secure_input:$id]"))
+        assertNull(SecureInputMarker.parse("~~~\n\n[secure_input:$id]"))
+        assertNull(SecureInputMarker.parse("> 引用的内容\n\n[secure_input:$id]"))
     }
 
     @Test fun markerRequiresTheTrustedAuthorAndAPlainCompletedMessage() {
         val body = "[secure_input:$id]"
         val manager = "@manager:test"
         val user = "@alice:test"
-        fun item(sender: String, extra: String = "") = ChatMessage(
-            "\$input",sender,0,body,
-            json.parseToJsonElement("""{"body":"$body","msgtype":"m.text"$extra}""").jsonObject,
+        fun item(sender: String, extra: String = "", text: String = body) = ChatMessage(
+            "\$input",sender,0,text,
+            JsonObject(json.parseToJsonElement("""{"msgtype":"m.text"$extra}""").jsonObject +
+                ("body" to JsonPrimitive(text))),
         )
         assertEquals(id,SecureInputMarker.parse(item(manager),manager,user)?.id)
         assertNull(SecureInputMarker.parse(item("@manager:elsewhere"),manager,user))
         assertNull(SecureInputMarker.parse(item(user),user,user))
         assertNull(SecureInputMarker.parse(item(manager,""", "org.agentteams.progress_only": true"""),manager,user))
         assertNull(SecureInputMarker.parse(item(manager,""", "org.agentteams.run": {"blocks":[{"type":"tool_call"}]}"""),manager,user))
+        val reply = """, "m.relates_to": {"m.in_reply_to":{"event_id":"request"}}"""
+        val trailing = "请完成 GitHub 授权。\n\n$body"
+        assertEquals(id,SecureInputMarker.parse(item(manager,reply,trailing),manager,user)?.id)
+        val quoted = item(manager,reply + """, "formatted_body":"<mx-reply>quote</mx-reply>" """,trailing)
+        assertNull(SecureInputMarker.parse(quoted,manager,user))
+        val thread = item(manager,""", "m.relates_to": {"rel_type":"m.thread","event_id":"thread"}""",trailing)
+        assertNull(SecureInputMarker.parse(thread,manager,user))
     }
 
     @Test fun controllerCanOpenTheEnvelopeOnlyForTheOriginalRequest() {
