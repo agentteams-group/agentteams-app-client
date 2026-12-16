@@ -48,6 +48,9 @@ class ApiTest {
         assertEquals("21.1K / 1.05M · 2%", ChatContextUsage("ready", 21_147, 1_048_576, true).summary)
         assertEquals("0 / 258.4K · 0%", ChatContextUsage("unavailable", 0, 258_400).summary)
         assertNull(ChatContextUsage("unavailable").summary)
+        assertNull(ChatContextUsage("unavailable").band)
+        assertEquals(listOf(ContextBand.Green, ContextBand.Green, ContextBand.Yellow, ContextBand.Orange, ContextBand.Red),
+            listOf(0L, 49L, 50L, 65L, 80L).map { ChatContextUsage("ready", it, 100).band })
         assertEquals("1 / 1M · <0.1%", ChatContextUsage("ready", 1, 1_000_000).summary)
         assertEquals("120 / 100 · 120%", ChatContextUsage("ready", 120, 100).summary)
     }

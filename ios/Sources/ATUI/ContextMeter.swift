@@ -34,7 +34,7 @@ private struct UsageRing: View {
     }
     var body: some View {
         ZStack {
-            Circle().stroke(Color.secondary.opacity(0.22),lineWidth:2)
+            Circle().stroke(tint.opacity(0.22),lineWidth:2)
             if let value = usage?.fraction, value > 0 {
                 Circle().trim(from:0,to:min(1,value)).stroke(tint,style:StrokeStyle(lineWidth:2,lineCap:.round))
                     .rotationEffect(.degrees(-90))
@@ -180,13 +180,11 @@ private struct ContextControl<Picture:View>: View {
                 let usage = values[id]
                 HStack(spacing:7) {
                     picture(id)
+                    UsageRing(usage:usage).frame(width:16,height:16)
                     VStack(alignment:.leading,spacing:3) {
                         Text(name(id)).lineLimit(1)
                         if let summary = usage?.summary {
-                            HStack(spacing:5) {
-                                UsageRing(usage:usage).frame(width:12,height:12)
-                                Text(summary).font(.caption.monospacedDigit())
-                            }.foregroundStyle(.secondary)
+                            Text(summary).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         }
                     }
                     Spacer(minLength:0)

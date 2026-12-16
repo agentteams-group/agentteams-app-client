@@ -55,7 +55,7 @@ import org.agentteams.mobile.core.*
     Box(Modifier.size(if (small) 16.dp else 22.dp), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize().padding(1.dp)) {
             val style = Stroke(2.dp.toPx(), cap = StrokeCap.Round)
-            drawCircle(track, style = style)
+            drawCircle(if (usage?.band == null) track else color.copy(alpha = 0.22f), style = style)
             usage?.fraction?.takeIf { it > 0 }?.let { drawArc(color, -90f, 360f * minOf(it, 1.0).toFloat(), false, style = style) }
         }
         if (group) Icon(Icons.Filled.Group, null, Modifier.size(14.dp))
@@ -179,14 +179,12 @@ import org.agentteams.mobile.core.*
                         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Avatar(name(agent), true, state.avatarKey(agent))
+                            UsageRing(usage, false, small = true)
                             Column(Modifier.weight(1f)) {
                                 Text(name(agent), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
                                 usage?.summary?.let { summary ->
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        UsageRing(usage, false, small = true)
-                                        Text(summary, style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
+                                    Text(summary, style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                             when {
