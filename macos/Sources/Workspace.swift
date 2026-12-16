@@ -189,6 +189,10 @@ struct QueuedDraft: Identifiable {
         history.removeAll()
         if section != area { search = "" }
         section = area
+        if area == .work,work.page == .tasks { work.task = nil }
+        if area == .teams,let id = selected,!teams.contains(where:{ $0.text("teamRoomID") == id }) {
+            selected = nil
+        }
         selectInitial()
     }
     private func remember() {
@@ -226,6 +230,14 @@ struct QueuedDraft: Identifiable {
         work.select(item)
         work.boardTop = item.id
         section = .work
+    }
+    func showTaskBoard() {
+        if let index = history.lastIndex(where:{ $0.section == .work && $0.work.page == .tasks && $0.work.task == nil }) {
+            history.removeSubrange((index + 1)..<history.count)
+            goBack()
+        } else {
+            work.task = nil
+        }
     }
     var copyTeams:[String] {
         guard let name = profile?.name,!name.isEmpty else { return [] }
@@ -343,6 +355,23 @@ struct QueuedDraft: Identifiable {
             return .manager(manager.text("name"))
         }
         return nil
+    }
+
+    func listedRooms(_ rows:[Conversation]) -> [Conversation] {
+        let groups = Set(teams.map { $0.text("teamRoomID") })
+        return rows.filter { $0.assistant || groups.contains($0.id) }
+    }
+
+    func teamForGroup(_ id:String) -> String? {
+        teams.first { $0.text("teamRoomID") == id && !$0.text("name").isEmpty }?.text("name")
+    }
+
+    func roomTasks(_ id:String) -> [WorkItemRecord] {
+        let team = teamForGroup(id)
+        return records.filter { item in
+            let linked = team.map { item.team == $0 } ?? item.taskRooms.contains(id)
+            return linked && !isArchived(item.room)
+        }.sorted { !$0.finished && $1.finished }
     }
 
     var conversations: [Conversation] {
@@ -746,7 +775,7 @@ struct QueuedDraft: Identifiable {
             location.restore(self)
         }
         if section != .work,room == nil {
-            selected = conversations.first { $0.assistant == (section == .assistant) }?.id
+            selected = listedRooms(conversations).first { $0.assistant == (section == .assistant) }?.id
         }
     }
 

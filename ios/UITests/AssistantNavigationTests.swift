@@ -84,9 +84,12 @@ final class AssistantNavigationTests: XCTestCase {
         let account = app.textFields["用户名或完整 Matrix ID"]
         let password = app.secureTextFields["密码"]
         let login = app.buttons["进入工作区"]
+        XCTAssertFalse(login.isEnabled)
         for field in [account,password,login] {
             for _ in 0..<6 where !field.isHittable { app.scrollViews.firstMatch.swipeUp(velocity:.slow) }
             XCTAssertTrue(field.isHittable)
+            if field == password { XCTAssertGreaterThan(password.frame.midY - account.frame.midY, 72) }
+            if field == login { XCTAssertTrue(login.isEnabled) }
             field.tap()
             if field.elementType != .button { field.typeText(field == password ? "test\n" : "test") }
         }

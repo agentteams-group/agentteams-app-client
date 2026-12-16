@@ -4,10 +4,10 @@ import UniformTypeIdentifiers
 import ATCore
 
 private extension View {
-    @ViewBuilder func chatAlignment() -> some View {
+    @ViewBuilder func chatAlignment(atLatest:Bool) -> some View {
         if #available(macOS 15,*) {
-            defaultScrollAnchor(.bottom,for:.initialOffset).defaultScrollAnchor(.top,for:.alignment)
-        } else { defaultScrollAnchor(.bottom) }
+            defaultScrollAnchor(atLatest ? .bottom : .top,for:.initialOffset).defaultScrollAnchor(.top,for:.alignment)
+        } else { defaultScrollAnchor(atLatest ? .bottom : .top) }
     }
 
     @ViewBuilder func whenUserScrollEnds(_ action: @escaping () -> Void) -> some View {
@@ -288,7 +288,8 @@ struct Timeline: View {
                             }
                         }
                     }
-                    let restored = anchored.chatAlignment()
+                    let savedReading = store.reading[room.id]?[draft.thread ?? ""]
+                    let restored = anchored.chatAlignment(atLatest:savedReading == nil)
                     .onChange(of:searching) { _,open in
                         guard !open,let saved = searchOrigin else { return }
                         searchOrigin = nil
@@ -300,7 +301,7 @@ struct Timeline: View {
                         if room.unread > 0 { boundary = store.markers[room.id] }
                     }
                     .task {
-                        guard let saved = store.reading[room.id]?[draft.thread ?? ""],
+                        guard let saved = savedReading,
                               store.inboxJump == nil,visible.contains(where:{ $0.id == saved.id }) else { return }
                         await Task.yield()
                         guard !Task.isCancelled else { return }
@@ -450,6 +451,10 @@ struct Timeline: View {
                 } label: { Image(systemName:"magnifyingglass") }
                     .keyboardShortcut("f").help("搜索当前房间").accessibilityLabel("搜索当前房间")
             }
+            if !room.encrypted,store.teamForGroup(room.id) != nil {
+                Button { infoTab = "任务"; members = true } label: { Image(systemName:"checklist") }
+                    .help("团队关联任务").accessibilityLabel("团队关联任务")
+            }
             if row.assistant && !room.encrypted {
                 if let title = newTasks.first {
                     Button { newTasks = []; infoTab = "任务"; members = true } label: {
@@ -584,7 +589,7 @@ struct Timeline: View {
             VStack(alignment:mine ? .trailing : .leading,spacing:4) {
                 if !mine && !grouped && (!direct || hasStatus) {
                     HStack(spacing:9) {
-                        if !mine && !direct { Text(name).font(.system(size:15,weight:.medium)) }
+                        if !mine && !direct { Text(name).font(.system(size:13,weight:.medium)) }
                         Text(time,format:.dateTime.hour().minute()).font(.system(size:12)).foregroundStyle(Color.muted)
                             .help(time.formatted())
                         if feed.stopped.contains(item.id) || feed.stopped.contains(entry.id) { Text("已停止").foregroundStyle(.secondary) }
@@ -625,7 +630,7 @@ struct Timeline: View {
                 if !visibleText.isEmpty && file?.name != entry.text && file?.path != entry.text && !(item.processOnly && feed.process[item.id] != nil)
                     && item.content["com.agentteams.execution"] == nil {
                     ChatMemberText(store:store,room:room,message:item,text:visibleText,hiddenRecipient:recipient).lineSpacing(4)
-                        .font(.system(size:16)).fixedSize(horizontal:false,vertical:true).padding(.horizontal,direct ? 0 : 10).padding(.vertical,direct ? 2 : 6)
+                        .font(.system(size:14)).fixedSize(horizontal:false,vertical:true).padding(.horizontal,direct ? 0 : 10).padding(.vertical,direct ? 2 : 6)
                         .help(time.formatted())
                         .background(direct ? Color.clear : mine ? Color.chosen : Color.canvas,in:RoundedRectangle(cornerRadius:11))
                         .environment(\.openURL,OpenURLAction { url in
@@ -778,7 +783,10 @@ struct Composer: View {
                     Divider()
                     Button("排队发送") { store.enqueue(room.id,run:run); queueOpen = true }
                 }
-            } label: { Label("添加附件",systemImage:"plus").labelStyle(.iconOnly) }.menuStyle(.borderlessButton).fixedSize().help("附件与排队发送")
+            } label: {
+                Label("添加附件",systemImage:"plus").labelStyle(.iconOnly)
+                    .frame(width:26,height:26).contentShape(Rectangle())
+            }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).help("附件与排队发送")
                 .disabled(busy || draft.edit != nil)
             Menu {
                 Button("取消指定") { store.drafts[room.id]?.target = ""; store.drafts[room.id]?.transaction = UUID().uuidString }
@@ -788,7 +796,10 @@ struct Composer: View {
                         store.drafts[room.id]?.transaction = UUID().uuidString
                     }
                 }
-            } label: { Label("提及成员",systemImage:"at").labelStyle(.iconOnly) }.menuStyle(.borderlessButton).fixedSize().help("提及成员")
+            } label: {
+                Label("提及成员",systemImage:"at").labelStyle(.iconOnly)
+                    .frame(width:26,height:26).contentShape(Rectangle())
+            }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).help("提及成员")
                 .disabled(busy || draft.edit != nil)
             if let session = store.session {
                 ContextMeter(api:store.api,session:session,room:room,agents:store.agentIDs,
@@ -801,7 +812,7 @@ struct Composer: View {
                 store.drafts[room.id,default:Draft()].text = value
                 store.drafts[room.id]?.transaction = UUID().uuidString
             }),axis:.vertical)
-                .font(.system(size:16)).lineLimit(1...6).textFieldStyle(.plain).focused($focused)
+                .font(.system(size:14)).lineLimit(1...6).textFieldStyle(.plain).focused($focused)
                 .onPasteCommand(of:[.image]) { providers in
                     guard let item = providers.first else { return }
                     Task { await readAttachment { _ in try await Attachment.pasted(item) } }

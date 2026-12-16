@@ -125,6 +125,7 @@ class LoginScreenTest {
         compose.onNodeWithContentDescription("AgentTeams 地址").performTextInput("https://at.example.com")
         compose.onNodeWithContentDescription("用户名或完整 Matrix ID").performTextInput("alice")
         compose.onNodeWithContentDescription("密码").performScrollTo().performTextInput(" secret ")
+        compose.onNodeWithText("密码").performScrollTo().assertIsDisplayed()
         assertNull(result)
         compose.onNodeWithText("进入工作区").performScrollTo().assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(listOf("https://at.example.com", "https://at.example.com", "alice", " secret "), result) }

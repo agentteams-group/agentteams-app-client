@@ -221,37 +221,99 @@ struct Login: View {
     @AppStorage("controllerAddress") private var controller = ""
     @State private var name = ""
     @State private var password = ""
+    private static let night = Bundle.main.url(forResource:"WorkspaceNight",withExtension:"webp").flatMap { NSImage(contentsOf:$0) }
+
     var body: some View {
-        VStack(alignment:.leading,spacing:16) {
-            Brand().padding(.bottom,15)
-            Text("登录工作区").font(.system(size:24,weight:.semibold))
-            field("Matrix 地址",placeholder:"https://matrix.example.com",value:$matrix)
-            field("Controller 地址",placeholder:"默认与 Matrix 相同",value:$controller)
-            if (try? ServerAddress(matrix))?.usesUnencryptedHTTP == true ||
-                (try? ServerAddress(controller))?.usesUnencryptedHTTP == true {
-                Text("HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。")
-                    .font(.footnote).foregroundStyle(Color.muted).fixedSize(horizontal:false,vertical:true)
+        GeometryReader { area in
+            let compact = area.size.height < 640
+            let wide = area.size.width >= 1000
+            VStack(spacing:0) {
+                Brand().foregroundStyle(.white)
+                    .frame(maxWidth:.infinity,alignment:.leading)
+                    .padding(.vertical,compact ? 10 : 20)
+                Color.white.opacity(0.15).frame(height:1)
+                HStack(spacing:wide ? 48 : 24) {
+                    VStack(alignment:.leading,spacing:0) {
+                        Text(verbatim:"随时随地，连接你的")
+                        Text(verbatim:"7*24 Agent助手团队").foregroundStyle(Color(rgb:0x71e4ae))
+                        Text("人与Agent团队，协作进化")
+                            .font(.system(size:wide ? 20 : 16))
+                            .foregroundStyle(Color(rgb:0xd4e2e4)).padding(.top,20)
+                    }
+                    .font(.system(size:wide ? 44 : 32,weight:.semibold))
+                    .foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.8)
+                    .frame(maxWidth:.infinity,alignment:.leading)
+                    form(spacing:compact ? 10 : 14)
+                        .background {
+                            RoundedRectangle(cornerRadius:16).fill(.white)
+                                .shadow(color:.black.opacity(0.22),radius:20,y:8)
+                        }
+                }
+                .frame(maxHeight:.infinity)
             }
-            field("账号",placeholder:"用户名或 Matrix ID",value:$name)
+            .padding(.horizontal,wide ? 52 : 28)
+            .frame(maxWidth:1280)
+            .frame(maxWidth:.infinity)
+        }
+        .background {
+            if let night = Self.night {
+                Image(nsImage:night).resizable().scaledToFill()
+                    .overlay(LinearGradient(colors:[Color(rgb:0x08111c).opacity(0.7),Color(rgb:0x08111c).opacity(0.18)],
+                                            startPoint:.topLeading,endPoint:.trailing))
+                    .accessibilityHidden(true)
+            }
+        }
+        .background(Color(rgb:0x101e26)).clipped()
+    }
+
+    private func form(spacing:CGFloat) -> some View {
+        VStack(alignment:.leading,spacing:spacing) {
             VStack(alignment:.leading,spacing:6) {
-                Text("密码").font(.subheadline).foregroundStyle(Color.muted)
-                SecureField("密码",text:$password)
+                field("AgentTeams 地址",placeholder:"https://at.example.com",value:$matrix)
+                if (try? ServerAddress(matrix))?.usesUnencryptedHTTP == true ||
+                    (try? ServerAddress(controller))?.usesUnencryptedHTTP == true {
+                    Text("HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。")
+                        .font(.footnote).foregroundStyle(Color.muted).fixedSize(horizontal:false,vertical:true)
+                }
             }
+            field("Controller 地址",placeholder:"默认与 AgentTeams 地址相同",value:$controller)
+            field("账号",placeholder:"用户名或完整 Matrix ID",value:$name)
+            VStack(alignment:.leading,spacing:6) {
+                Text("密码")
+                SecureField("密码",text:$password).loginInput()
+            }
+            let disabled = matrix.isEmpty || name.isEmpty || password.isEmpty || store.loading
             Button {
                 Task {
                     await store.login(matrix:matrix,controller:controller.isEmpty ? matrix : controller,user:name,password:password)
                     password = ""
                 }
-            } label: { Text(store.loading ? "正在登录…" : "登录").frame(maxWidth:.infinity) }
-            .buttonStyle(Primary()).keyboardShortcut(.defaultAction)
-            .disabled(matrix.isEmpty || name.isEmpty || password.isEmpty || store.loading)
-        }.textFieldStyle(.roundedBorder).controlSize(.large).frame(width:340).padding(24)
-    }
-    func field(_ label:String,placeholder:String,value:Binding<String>) -> some View {
-        VStack(alignment:.leading,spacing:6) {
-            Text(label).font(.subheadline).foregroundStyle(Color.muted)
-            TextField(placeholder,text:value)
+            } label: {
+                Text(store.loading ? "正在进入…" : "进入工作区")
+                    .font(.system(size:15,weight:.medium))
+                    .frame(maxWidth:.infinity,minHeight:46)
+                    .foregroundStyle(disabled ? Color.muted : Color.ink)
+                    .background(disabled ? Color.canvas : Color.lime,in:RoundedRectangle(cornerRadius:10))
+            }
+            .buttonStyle(.plain).keyboardShortcut(.defaultAction).disabled(disabled)
         }
+        .font(.system(size:14,weight:.medium)).foregroundStyle(Color.ink)
+        .frame(width:348).padding(20).environment(\.colorScheme,.light)
+    }
+
+    private func field(_ label:String,placeholder:String,value:Binding<String>) -> some View {
+        VStack(alignment:.leading,spacing:6) {
+            Text(label)
+            TextField(placeholder,text:value).accessibilityLabel(label).loginInput()
+        }
+    }
+}
+
+private extension View {
+    func loginInput() -> some View {
+        textFieldStyle(.plain).font(.system(size:15))
+            .padding(.horizontal,12).frame(minHeight:44)
+            .background(Color.canvas,in:RoundedRectangle(cornerRadius:10))
     }
 }
 
@@ -273,6 +335,7 @@ struct RoomList: View {
     @State private var listHeight:CGFloat?
     var onSelect: (() -> Void)?
     var body: some View {
+        let listed = store.listedRooms(rooms)
         VStack(alignment:.leading,spacing:embedded ? 3 : 12) {
             HStack {
                 if embedded {
@@ -293,9 +356,9 @@ struct RoomList: View {
                             invitation(id)
                         }
                     }
-                    let filtered = rooms.filter { store.search.isEmpty || $0.title.localizedCaseInsensitiveContains(store.search) }
+                    let filtered = listed.filter { store.search.isEmpty || $0.title.localizedCaseInsensitiveContains(store.search) }
                     let groups = Dictionary(grouping:filtered) { $0.subtitle.components(separatedBy:" · ").first ?? "协作房间" }
-                    ForEach(["平台助手","团队助手","团队群聊","任务协作","协作房间"],id:\.self) { group in
+                    ForEach(["平台助手","团队助手","团队群聊"],id:\.self) { group in
                         if let items = groups[group] {
                             Text(group).font(.system(size:12)).foregroundStyle(Color.muted).padding(.horizontal,8).padding(.top,9)
                             ForEach(items) { item in roomButton(item) }

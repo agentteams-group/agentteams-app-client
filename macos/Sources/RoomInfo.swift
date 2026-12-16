@@ -71,8 +71,7 @@ struct RoomInfo: View {
 
     @ViewBuilder var tasks: some View {
         let records = store.records
-        let items = records.filter { $0.taskRooms.contains(room.id) && !store.isArchived($0.room) }
-            .sorted { !$0.finished && $1.finished }
+        let items = store.roomTasks(room.id)
         if items.isEmpty { Text("暂无关联任务").foregroundStyle(.secondary) }
         ForEach(items) { item in
             Button {

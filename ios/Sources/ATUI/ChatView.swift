@@ -1579,7 +1579,7 @@ struct MessageHeader: View {
             }
         } else {
             layout {
-            if !mine && !hideName && elapsed == nil { Text(name).font(.bar) }
+            if !mine && !hideName && elapsed == nil { Text(name).font(.copy.weight(.medium)) }
             if !mine, let status { Text(status).font(.meta).foregroundStyle(message.streaming ? Color.running : .muted) }
             Text(date,style:.time).font(.meta).foregroundStyle(Color.muted).fixedSize()
             if let elapsed { Text("· " + elapsed).font(.meta).monospacedDigit().foregroundStyle(Color.muted) }
@@ -1629,7 +1629,7 @@ private struct MessageBubble: View {
             if mine { Spacer(minLength: 28) } else if !assistant { Avatar(store: store, roomID: roomID, userID: message.sender, side: 28) }
             VStack(alignment: mine ? .trailing : .leading, spacing: 3) {
                 if !assistant && elapsed != nil {
-                    Text(name).font(.bar)
+                    Text(name).font(.copy.weight(.medium))
                 } else if !assistant && !mine {
                     MessageHeader(message:message,name:name,process:process != nil,receipt:nil)
                 }
