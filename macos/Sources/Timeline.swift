@@ -10,22 +10,23 @@ private extension View {
         } else { defaultScrollAnchor(atLatest ? .bottom : .top) }
     }
 
-    @ViewBuilder func whenUserScrollEnds(_ action: @escaping () -> Void) -> some View {
+    @ViewBuilder func onUserScroll(_ action: @escaping (Bool) -> Void) -> some View {
         if #available(macOS 15,*) {
             onScrollPhaseChange { previous,next in
-                if next == .idle && (previous == .interacting || previous == .decelerating) { action() }
+                if next == .interacting { action(true) }
+                if next == .idle && (previous == .interacting || previous == .decelerating) { action(false) }
             }
         } else {
-            background { LegacyHistoryScroll(onEnd:action).allowsHitTesting(false) }
+            background { LegacyHistoryScroll(onScroll:action).allowsHitTesting(false) }
         }
     }
 }
 
 private struct LegacyHistoryScroll: NSViewRepresentable {
-    let onEnd: () -> Void
+    let onScroll: (Bool) -> Void
 
     final class Listener: NSView {
-        var onEnd: (() -> Void)?
+        var onScroll: ((Bool) -> Void)?
         private var monitor: Any?
         private var settled: DispatchWorkItem?
 
@@ -38,8 +39,12 @@ private struct LegacyHistoryScroll: NSViewRepresentable {
             monitor = NSEvent.addLocalMonitorForEvents(matching:.scrollWheel) { [weak self] event in
                 if let self,event.window == self.window,event.scrollingDeltaY != 0,
                    self.bounds.contains(self.convert(event.locationInWindow,from:nil)) {
+                    if self.settled == nil { self.onScroll?(true) }
                     self.settled?.cancel()
-                    let work = DispatchWorkItem { [weak self] in self?.onEnd?() }
+                    let work = DispatchWorkItem { [weak self] in
+                        self?.settled = nil
+                        self?.onScroll?(false)
+                    }
                     self.settled = work
                     DispatchQueue.main.asyncAfter(deadline:.now() + .milliseconds(200),execute:work)
                 }
@@ -54,7 +59,7 @@ private struct LegacyHistoryScroll: NSViewRepresentable {
     }
 
     func makeNSView(context:Context) -> Listener { Listener() }
-    func updateNSView(_ view:Listener,context:Context) { view.onEnd = onEnd }
+    func updateNSView(_ view:Listener,context:Context) { view.onScroll = onScroll }
 }
 
 struct ReadingSpot: Equatable {
@@ -96,6 +101,8 @@ struct Timeline: View {
     @State private var atEdge = true
     @State private var lastVisible = false
     private var bottom: Bool { atEdge || lastVisible }
+    @State private var followAfterSend = false
+    @State private var userScrolling = false
     @State private var newContent = false
     @State private var older = false
     @State private var olderFailed = false
@@ -274,8 +281,10 @@ struct Timeline: View {
                             atEdge = visible
                         }
                     }
-                    let anchored = scroll.whenUserScrollEnds {
-                        if historyAtTop && !olderFailed { loadOlder(proxy) }
+                    let anchored = scroll.onUserScroll { scrolling in
+                        userScrolling = scrolling
+                        if scrolling { followAfterSend = false }
+                        else if historyAtTop && !olderFailed { loadOlder(proxy) }
                     }
                     .onChange(of:bottom) { _,visible in if visible { newContent = false } }
                     .onChange(of:store.preview?.id) { previous,next in
@@ -323,12 +332,17 @@ struct Timeline: View {
                         destination = nil
                         if target == "end" {
                             boundary = nil
+                            followAfterSend = true
                             if let last = visible.last { proxy.scrollTo(last.id,anchor:.bottom) }
-                        } else { jump(target,proxy:proxy) }
+                        } else {
+                            followAfterSend = false
+                            jump(target,proxy:proxy)
+                        }
                     }
                     .onChange(of:draft.thread) { _,thread in
                         readingTarget = UUID()
                         olderFailed = false
+                        followAfterSend = false
                         if let thread { proxy.scrollTo(thread,anchor:.top) }
                         else if let saved = returnID { proxy.scrollTo(saved,anchor:.top); returnID = nil }
                         else if let last = visible.last { proxy.scrollTo(last.id,anchor:.bottom) }
@@ -344,13 +358,13 @@ struct Timeline: View {
                         }
                     }
                     .onChange(of:receipt) { _,_ in
-                        if bottom && search.isEmpty && draft.thread == nil,let last = visible.last {
-                            Task { @MainActor in
-                                await Task.yield()
-                                guard store.selected == room.id,search.isEmpty,draft.thread == nil else { return }
-                                proxy.scrollTo(last.id,anchor:.bottom)
-                            }
-                        } else { newContent = true }
+                        if (bottom || followAfterSend) && !userScrolling,let last = visible.last {
+                            followTail(last.id,proxy:proxy)
+                        }
+                        else { newContent = true }
+                    }
+                    .onChange(of:visible.last?.text) { _,_ in
+                        if followAfterSend,let last = visible.last { followTail(last.id,proxy:proxy) }
                     }
                 }
                 Divider()
@@ -358,7 +372,10 @@ struct Timeline: View {
                     Text("已归档 · 恢复后可继续协作").foregroundStyle(.secondary).padding(12)
                 } else if !writable {
                     Text("只读会话 · 当前账号没有发送权限").foregroundStyle(.secondary).padding(12)
-                } else { Composer(store:store,room:room,focused:$composerFocused,focusDraft:focusDraft,active:active,
+                } else { Composer(store:store,room:room,focused:$composerFocused,focusDraft:focusDraft,onSend:{
+                                  guard draft.thread == nil else { return }
+                                  destination = "end"
+                              },active:active,
                                   group:store.matrix.usesGroupReadStatus(room:room.id,assistant:row.assistant)).id(draft.thread) }
             }
         }
@@ -494,6 +511,17 @@ struct Timeline: View {
         }
     }
 
+    private func followTail(_ id:String,proxy: ScrollViewProxy) {
+        guard !userScrolling,!searching,draft.thread == nil,store.preview == nil else { return }
+        let target = readingTarget
+        Task { @MainActor in
+            await Task.yield()
+            guard store.selected == room.id,readingTarget == target,!userScrolling,!searching,
+                  draft.thread == nil,store.preview == nil else { return }
+            proxy.scrollTo(id,anchor:.bottom)
+        }
+    }
+
     func findMessages() async {
         matches = []; hint = ""
         guard !search.isEmpty,let s = store.session,!room.encrypted else { return }
@@ -537,6 +565,7 @@ struct Timeline: View {
             guard located,let target = store.feeds[room.id]?.root(for:id,in:current) else { retry = id; return }
             searchOrigin = nil
             search = ""; searching = false
+            followAfterSend = false
             if let thread = draft.thread,target != thread,current.events[target]?.content.thread != thread {
                 store.switchThread(in:room.id,to:nil)
             }
@@ -732,6 +761,7 @@ struct Composer: View {
     let room: ChatRoom
     @FocusState.Binding var focused:Bool
     let focusDraft: () -> Void
+    let onSend: () -> Void
     let active:[Execution]
     let group:Bool
     @State private var voice = VoiceInput()
@@ -758,6 +788,7 @@ struct Composer: View {
         Task {
             guard store.session?.id == account,store.selected == room.id,
                   store.drafts[room.id]?.transaction == transaction else { return }
+            if draft.edit == nil { onSend() }
             await store.send(room.id,run:current)
         }
     }

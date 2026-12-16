@@ -81,6 +81,11 @@ import ATCore
     precondition(scroll.bounds.width > 880,"Assistant chats must have only one sidebar")
     let clip = scroll.contentView
     precondition(clip.bounds.minY > 1000)
+    func append(_ event: MatrixEvent) {
+        room.ingest([event])
+        store.matrix.rooms[id] = room
+        store.feeds[id] = RoomFeed(room,agents:store.agentIDs)
+    }
     for position in stride(from:clip.bounds.minY,through:517,by:-110) {
         clip.scroll(to:NSPoint(x:0,y:position))
         scroll.reflectScrolledClipView(clip)
@@ -106,5 +111,21 @@ import ATCore
         // LazyVStack refines the estimated heights of offscreen rows as the view is rebuilt.
         precondition(abs(end - start) < 5,"Lost reading position \(start) → \(end)")
     }
-    print("PASS · five workbench round trips retain the chat reading offset")
+    append(try sampleEvent("$passive",60*60000,["body":.string("翻看历史时收到的新回复")],from:"@bot:s"))
+    try await Task.sleep(for:.milliseconds(250))
+    precondition(abs(timeline(view)!.contentView.bounds.minY - start) < 5,"A new reply jumped away from restored history")
+    store.switchSection(.work)
+    try await Task.sleep(for:.milliseconds(150))
+    store.reading[id] = [:]
+    store.switchSection(.assistant)
+    try await Task.sleep(for:.milliseconds(300))
+    let latest = timeline(view)!.contentView
+    append(try sampleEvent("$sent",61*60000,["body":.string("发送后的新消息")],from:"@me:s"))
+    try await Task.sleep(for:.milliseconds(150))
+    let afterSend = latest.bounds.minY
+    append(try sampleEvent("$reply",62*60000,["body":.string(
+        (1...14).map { "回复第 \($0) 行" }.joined(separator:"\n"))],from:"@bot:s"))
+    try await Task.sleep(for:.milliseconds(250))
+    precondition(latest.bounds.minY > afterSend + 120,"New reply did not follow the user's new message")
+    print("PASS · follow new replies at the edge and retain the chat reading offset through workbench round trips")
 }
