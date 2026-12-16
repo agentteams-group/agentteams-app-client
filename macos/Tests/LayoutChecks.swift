@@ -1,12 +1,20 @@
 import SwiftUI
 import ATCore
 
-func checkChatHeading() {
+@MainActor func checkChatHeading() throws {
     let heading = MarkdownHeading("## 主持人结论")
     precondition(heading?.level == 2 && heading?.text == "主持人结论")
     precondition(MarkdownHeading("#议题") == nil)
     precondition(MarkdownHeading("####### 文本") == nil)
-    print("PASS · chat headings use their Markdown level and display text without the syntax marker")
+    var room = ChatRoom(id:"!markdown:s")
+    let body = "## 主持人结论\n\n" + String(repeating:"双方完成了三轮交锋，主持人整理了双方的论证和仍待解决的分歧。",count:5)
+    room.ingest([try sampleEvent("$heading",1000,["body":.string(body)])])
+    let message = room.messages.first!
+    let view = ChatMemberText(store:Workspace(restore:false),room:room,message:message,text:body,hiddenRecipient:nil)
+        .font(.system(size:14)).frame(width:240)
+    let size = NSHostingController(rootView:view).sizeThatFits(in:CGSize(width:240,height:500))
+    precondition(size.height > 85,"Markdown paragraphs must wrap below the heading")
+    print("PASS · chat headings display without syntax markers, with wrapped paragraphs below")
 }
 
 @MainActor func checkToolLayout() {

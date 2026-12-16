@@ -23,6 +23,7 @@ struct ChatMemberText: View {
                     if let heading = MarkdownHeading(line) {
                         Text(inline(heading.text,mentions:mentions))
                             .font(.system(size:max(14,18 - CGFloat(heading.level)),weight:.semibold))
+                            .fixedSize(horizontal:false,vertical:true)
                             .accessibilityAddTraits(.isHeader).textSelection(.enabled)
                     } else if let (marker,body) = listParts(line) {
                         HStack(alignment:.firstTextBaseline,spacing:6) {
@@ -30,7 +31,8 @@ struct ChatMemberText: View {
                             Text(inline(body,mentions:mentions)).textSelection(.enabled)
                         }.accessibilityElement(children:.combine)
                     } else {
-                        Text(inline(line.isEmpty ? " " : line,mentions:mentions)).textSelection(.enabled)
+                        Text(inline(line.isEmpty ? " " : line,mentions:mentions))
+                            .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
                     }
                 }
             } else if !text.isEmpty {
