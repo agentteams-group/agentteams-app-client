@@ -285,7 +285,7 @@ struct ManagerSecureInputCard: View {
                             .accessibilityLabel("目标 \(ticket.target)")
                     }
                 }.frame(maxWidth:.infinity,alignment:.leading)
-                if ticket != nil || marker.requestDetails != nil {
+                if ticket?.isMCPUpdate == false || marker.requestDetails != nil {
                     Button {
                         showsDetails.toggle()
                     } label: {
@@ -300,36 +300,42 @@ struct ManagerSecureInputCard: View {
                         if let model = ticket.model, !model.isEmpty, !ticket.target.hasSuffix(" · " + model) {
                             Text("模型 \(model)")
                         }
-                        Text(ticket.endpoint)
+                        if !ticket.isMCPUpdate { Text(ticket.endpoint) }
                     }
                     if let details = marker.requestDetails { Text(details) }
                 }.font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
             if let ticket {
+                if ticket.isMCPUpdate {
+                    Text(ticket.endpoint).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal:false,vertical:true).accessibilityLabel("连接地址 \(ticket.endpoint)")
+                }
                 if ticket.canEnter {
                     Text(ticket.description).font(.subheadline)
                     SecureField(ticket.placeholder,text:$credential)
                         .textFieldStyle(.plain).managerField().accessibilityLabel(ticket.label)
                         #if os(iOS)
-                        .textContentType(.init(rawValue:"")).keyboardType(.asciiCapable).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .textContentType(.init(rawValue:"")).keyboardType(ticket.isPassword ? .default : .asciiCapable)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
                         #endif
                         .disabled(operation != nil)
                     Text("凭证加密提交，不会发到聊天，也不会作为模型输入。")
                         .font(.caption).foregroundStyle(.secondary)
-                    if !credential.isEmpty && !SecureInputEnvelope.valid(credential) {
-                        Text("请输入 1–4096 个无空格的可打印 ASCII 字符。").font(.footnote).foregroundStyle(Color.danger)
+                    if !credential.isEmpty && !ticket.valid(credential) {
+                        Text(ticket.isPassword ? "请输入有效密码。" : "请输入 1–4096 个无空格的可打印 ASCII 字符。")
+                            .font(.footnote).foregroundStyle(Color.danger)
                     }
                     HStack(spacing:8) {
                         Spacer(minLength:0)
                         Button("取消请求") { mutate(cancel:true) }.managerAction(primary:false).disabled(operation != nil)
                         Button(ticket.submitLabel) { mutate(cancel:false) }.managerAction(primary:true)
-                            .disabled(operation != nil || !SecureInputEnvelope.valid(credential))
+                            .disabled(operation != nil || !ticket.valid(credential))
                     }
                 } else if error == nil {
                     HStack(spacing:6) {
                         Image(systemName:ticket.status == .saved ? "checkmark.circle" : "clock")
                             .accessibilityHidden(true)
-                        Text(ticket.status.label)
+                        Text(ticket.statusLabel)
                     }.font(.footnote.weight(.medium))
                         .foregroundStyle(ticket.status == .saved ? Color.running : .secondary)
                 }

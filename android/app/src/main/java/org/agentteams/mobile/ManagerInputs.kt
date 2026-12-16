@@ -334,7 +334,7 @@ internal fun ManagerSecureInputCard(context: ManagerInputContext, marker: Secure
                             modifier = Modifier.semantics { contentDescription = "目标 ${current.target}" })
                     }
                 }
-                if (ticket != null || marker.requestDetails != null) {
+                if (ticket?.isMCPUpdate == false || marker.requestDetails != null) {
                     TextButton(onClick = { showsDetails = !showsDetails }) {
                         Text(if (showsDetails) "收起详情" else "详情",style = typography.labelMedium)
                     }
@@ -346,12 +346,16 @@ internal fun ManagerSecureInputCard(context: ManagerInputContext, marker: Secure
                         current.model?.takeIf { it.isNotEmpty() && !current.target.endsWith(" · $it") }?.let {
                             Text("模型 $it",style = typography.bodySmall,color = theme.onSurfaceVariant)
                         }
-                        Text(current.endpoint,style = typography.bodySmall,color = theme.onSurfaceVariant)
+                        if (!current.isMCPUpdate) Text(current.endpoint,style = typography.bodySmall,color = theme.onSurfaceVariant)
                     }
                     marker.requestDetails?.let { Text(it,style = typography.bodySmall,color = theme.onSurfaceVariant) }
                 }
             }
             ticket?.let { current ->
+                if (current.isMCPUpdate) {
+                    Text(current.endpoint,style = typography.bodySmall,color = theme.onSurfaceVariant,
+                        modifier = Modifier.semantics { contentDescription = "连接地址 ${current.endpoint}" })
+                }
                 if (current.canEnter()) {
                     Text(current.description,style = typography.bodyMedium)
                     AndroidView(
@@ -386,13 +390,14 @@ internal fun ManagerSecureInputCard(context: ManagerInputContext, marker: Secure
                     )
                     Text("凭证加密提交，不会发到聊天，也不会作为模型输入。",
                         style = typography.bodySmall,color = theme.onSurfaceVariant)
-                    if (credential.isNotEmpty() && !SecureInputEnvelope.valid(credential)) {
-                        Text("请输入 1–4096 个无空格的可打印 ASCII 字符。",style = MaterialTheme.typography.bodySmall)
+                    if (credential.isNotEmpty() && !current.valid(credential)) {
+                        Text(if (current.isPassword) "请输入有效密码。" else "请输入 1–4096 个无空格的可打印 ASCII 字符。",
+                            style = MaterialTheme.typography.bodySmall)
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End,verticalAlignment = Alignment.CenterVertically) {
                         Action("取消请求",enabled = operation == null) { mutate(true) }
                         Spacer(Modifier.width(8.dp))
-                        Action(current.submitLabel,enabled = operation == null && SecureInputEnvelope.valid(credential),primary = true) {
+                        Action(current.submitLabel,enabled = operation == null && current.valid(credential),primary = true) {
                             mutate(false)
                         }
                     }
