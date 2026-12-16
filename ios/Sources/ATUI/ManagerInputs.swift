@@ -268,29 +268,46 @@ struct ManagerSecureInputCard: View {
     @State private var error: String?
     @State private var generation = UUID()
     @State private var retry = UUID()
+    @State private var showsDetails = false
+    @State private var expired = false
 
     var body: some View {
-        VStack(alignment:.leading,spacing:9) {
-            HStack(alignment:.center,spacing:9) {
+        VStack(alignment:.leading,spacing:10) {
+            HStack(alignment:.center,spacing:10) {
                 Image(systemName:"lock.shield")
-                    .font(.system(size:14,weight:.medium)).foregroundStyle(Color.ink)
-                    .frame(width:29,height:29).background(Color.brandGreen,in:RoundedRectangle(cornerRadius:7))
+                    .font(.system(size:14,weight:.semibold))
+                    .frame(width:30,height:30).background(Color.brandGreen.opacity(0.18),in:RoundedRectangle(cornerRadius:8))
                     .accessibilityHidden(true)
-                Text(ticket?.title ?? "安全输入").font(.subheadline.weight(.semibold))
+                VStack(alignment:.leading,spacing:2) {
+                    Text(ticket?.title ?? "安全输入").font(.subheadline.weight(.semibold))
+                    if let ticket {
+                        Text(ticket.target).font(.footnote).foregroundStyle(.secondary)
+                            .accessibilityLabel("目标 \(ticket.target)")
+                    }
+                }.frame(maxWidth:.infinity,alignment:.leading)
+                if ticket != nil || marker.requestDetails != nil {
+                    Button {
+                        showsDetails.toggle()
+                    } label: {
+                        Label("详情",systemImage:showsDetails ? "chevron.up" : "chevron.down")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }.buttonStyle(.borderless).accessibilityLabel(showsDetails ? "收起连接详情" : "连接详情")
+                }
+            }
+            if showsDetails {
+                VStack(alignment:.leading,spacing:4) {
+                    if let ticket {
+                        Text(ticket.description)
+                        if let model = ticket.model, !model.isEmpty, !ticket.target.hasSuffix(" · " + model) {
+                            Text("模型 \(model)")
+                        }
+                        Text(ticket.endpoint)
+                    }
+                    if let details = marker.requestDetails { Text(details) }
+                }.font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
             if let ticket {
-                Text(ticket.description).font(.footnote).foregroundStyle(.secondary)
-                VStack(alignment:.leading,spacing:5) {
-                    Text(ticket.target).font(.subheadline.weight(.medium)).accessibilityLabel("目标 \(ticket.target)")
-                    if let model = ticket.model, !model.isEmpty, !ticket.target.hasSuffix(" · " + model) {
-                        Text("模型 \(model)").font(.footnote).foregroundStyle(.secondary)
-                    }
-                    Text(ticket.endpoint).font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal:false,vertical:true)
-                }.frame(maxWidth:.infinity,alignment:.leading).padding(10)
-                    .background(Color.canvas,in:RoundedRectangle(cornerRadius:8))
                 if ticket.canEnter {
-                    Text(ticket.label).font(.caption.weight(.medium))
                     SecureField(ticket.placeholder,text:$credential)
                         .textFieldStyle(.plain).managerField().accessibilityLabel(ticket.label)
                         #if os(iOS)
@@ -306,7 +323,7 @@ struct ManagerSecureInputCard: View {
                         Button(ticket.submitLabel) { mutate(cancel:false) }.managerAction(primary:true)
                             .disabled(operation != nil || !SecureInputEnvelope.valid(credential))
                     }
-                } else {
+                } else if error == nil {
                     HStack(spacing:6) {
                         Image(systemName:ticket.status == .saved ? "checkmark.circle" : "clock")
                             .accessibilityHidden(true)
@@ -317,7 +334,7 @@ struct ManagerSecureInputCard: View {
             }
             if let error {
                 Text(error).font(.footnote).foregroundStyle(.secondary)
-                if context.session.controller.acceptsSecureInput && operation == nil {
+                if context.session.controller.acceptsSecureInput && operation == nil && !expired {
                     Button("查询状态") { retry = UUID() }
                 }
             } else if ticket == nil || operation != nil {
@@ -344,6 +361,7 @@ struct ManagerSecureInputCard: View {
             do { try await Task.sleep(for:.seconds(max(0,expiration.timeIntervalSinceNow))) } catch { return }
             guard let status = ticket?.status, status == .pending || status == .processing else { return }
             credential = ""
+            expired = true
             error = "请求已过期，请让 Manager 重新发起。"
         }
         .onDisappear { credential = ""; operation?.cancel() }
@@ -353,6 +371,8 @@ struct ManagerSecureInputCard: View {
             credential = ""
             ticket = nil
             error = nil
+            expired = false
+            showsDetails = false
             generation = UUID()
         }
     }
@@ -363,7 +383,7 @@ struct ManagerSecureInputCard: View {
             let update = try await context.api.secureInput(context.session,id:marker.id)
             guard !Task.isCancelled, context.active(), observation == generation else { return }
             apply(update)
-            if clearError { error = nil }
+            if clearError && !expired { error = nil }
         } catch {
             guard !Task.isCancelled, context.active(), observation == generation else { return }
             ticket = nil
@@ -414,7 +434,8 @@ struct ManagerSecureInputCard: View {
         }
     }
     private func failure(_ value: Error) -> String {
-        switch value {
+        if case APIError.http(410,_) = value { expired = true }
+        return switch value {
         case APIError.http(400,_): "凭证校验失败，请检查输入。"
         case APIError.http(401,_), APIError.http(403,_): "当前账号无权处理此请求。"
         case APIError.http(410,_): "请求已过期，请让 Manager 重新发起。"

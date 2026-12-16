@@ -19,20 +19,28 @@ import javax.crypto.spec.SecretKeySpec
 
 internal val secureInputId = Regex("[a-f0-9]{32}")
 
-class SecureInputMarker private constructor(val id: String, val message: String) {
+class SecureInputMarker private constructor(val id: String, val message: String, val requestDetails: String?) {
     companion object {
         private val marker = Regex("\\[secure_input:([a-f0-9]{32})\\]")
         fun parse(raw: String): SecureInputMarker? {
             val text = raw.trim()
             val lines = text.lines()
             marker.matchEntire(lines.first())?.let {
-                return SecureInputMarker(it.groupValues[1],lines.drop(1).joinToString("\n").trim())
+                return fromProse(it.groupValues[1],lines.drop(1))
             }
             val match = marker.matchEntire(lines.last()) ?: return null
             if (lines.size < 3 || lines[lines.lastIndex - 1].isNotBlank() || text.startsWith(">")) return null
             val prose = lines.dropLast(1)
             if (prose.any { it.trimStart().startsWith("```") || it.trimStart().startsWith("~~~") }) return null
-            return SecureInputMarker(match.groupValues[1],prose.joinToString("\n").trim())
+            return fromProse(match.groupValues[1],prose)
+        }
+
+        private fun fromProse(id: String, prose: List<String>): SecureInputMarker {
+            val heading = prose.indexOfFirst { it.trim('#','*',' ','\t') == "安全输入请求" }
+            if (heading == -1) return SecureInputMarker(id,prose.joinToString("\n").trim(),null)
+            val message = prose.take(heading).joinToString("\n").trim()
+            val details = prose.drop(heading + 1).joinToString("\n").trim().ifEmpty { null }
+            return SecureInputMarker(id,message,details)
         }
 
         fun parse(item: ChatMessage,manager: String,user: String): SecureInputMarker? {

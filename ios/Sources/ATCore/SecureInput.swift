@@ -5,6 +5,7 @@ import Security
 package struct SecureInputMarker: Equatable, Sendable {
     package let id: String
     package let message: String
+    package let requestDetails: String?
 
     package init?(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -26,7 +27,15 @@ package struct SecureInputMarker: Equatable, Sendable {
             marker = last
         }
         id = String(marker.dropFirst("[secure_input:".count).dropLast())
-        message = prose.joined(separator:"\n").trimmingCharacters(in:.whitespacesAndNewlines)
+        let decoration = CharacterSet(charactersIn:"#* \t")
+        if let heading = prose.firstIndex(where:{ $0.trimmingCharacters(in:decoration) == "安全输入请求" }) {
+            message = prose[..<heading].joined(separator:"\n").trimmingCharacters(in:.whitespacesAndNewlines)
+            let details = prose[prose.index(after:heading)...].joined(separator:"\n").trimmingCharacters(in:.whitespacesAndNewlines)
+            requestDetails = details.isEmpty ? nil : details
+        } else {
+            message = prose.joined(separator:"\n").trimmingCharacters(in:.whitespacesAndNewlines)
+            requestDetails = nil
+        }
     }
 
     package init?(_ item: ChatMessage, manager: String, user: String) {
