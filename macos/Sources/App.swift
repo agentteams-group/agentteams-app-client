@@ -235,7 +235,7 @@ struct Login: View {
                 HStack(spacing:wide ? 48 : 24) {
                     VStack(alignment:.leading,spacing:0) {
                         Text(verbatim:"随时随地，连接你的")
-                        Text(verbatim:"7*24 Agent助手团队").foregroundStyle(Color(rgb:0x71e4ae))
+                        Text(verbatim:"7×24 Agent助手团队").foregroundStyle(Color(rgb:0x71e4ae))
                         Text("人与Agent团队，协作进化")
                             .font(.system(size:wide ? 20 : 16))
                             .foregroundStyle(Color(rgb:0xd4e2e4)).padding(.top,20)
@@ -249,7 +249,9 @@ struct Login: View {
                                 .shadow(color:.black.opacity(0.22),radius:20,y:8)
                         }
                 }
+                .frame(maxWidth:wide ? 920 : 704)
                 .frame(maxHeight:.infinity)
+                .padding(.bottom,compact ? 14 : 28)
             }
             .padding(.horizontal,wide ? 52 : 28)
             .frame(maxWidth:1280)
