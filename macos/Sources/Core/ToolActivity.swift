@@ -18,7 +18,7 @@ struct ToolActivity:Identifiable {
     let target:String
     let summary:String
     let status:String
-    var failed:Bool { status == "失败" || block.text("type") == "error" }
+    var failed:Bool { status == "失败" || block.text("type") == "error" || RunEnd(block) == .failed }
     var running:Bool { status == "进行中" }
     var waiting:Bool { ["等待审批","等待确认"].contains(status) }
     var call:Bool { ["tool_call","tool_result"].contains(block.text("type")) }
@@ -90,7 +90,8 @@ struct ToolActivity:Identifiable {
 
     init(_ block:Object,index:Int) {
         self.block = block
-        let type = block.text("type"), key = block.text("tool_call_id")
+        let type = RunEnd(block) == .failed ? "error" : block.text("type")
+        let key = block.text("tool_call_id")
         id = key.isEmpty ? "\(type)-\(index)" : "call-" + key
         name = block["tool_name"]?.string ?? block.text("name")
         let tool = name.lowercased().replacingOccurrences(of:"-",with:"_")
@@ -128,7 +129,7 @@ struct ToolActivity:Identifiable {
         else if type == "error" || failure {
             summary = Self.firstLine([receipt.text("message"),receipt["error"]?.object?.text("message") ?? "",
                                       receipt.text("error"),receipt.text("reason"),block.text("error"),block.text("message"),
-                                      result?.string ?? "",receipt.text("output"),block.text("note")])
+                                      result?.string ?? "",receipt.text("output"),block.text("note"),block.text("title")])
         } else if harness && status == "已完成" {
             let task = receipt["task"]?.object
             let review = receipt["review"]?.object ?? task?["review"]?.object

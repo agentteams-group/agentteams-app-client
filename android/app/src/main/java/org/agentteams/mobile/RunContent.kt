@@ -20,6 +20,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -77,7 +78,8 @@ import org.agentteams.mobile.core.*
             }
             if (pending.isNotEmpty()) {
                 val label = runLabel.takeIf { index > lastStep }
-                RunSteps(pending.toList(), label != null, label, focusedCall, stop.takeIf { label != null })
+                RunSteps(pending.toList(), label != null, label, focusedCall, stop.takeIf { label != null },
+                    completed = message.completed && !message.stopped && index > lastStep)
                 pending.clear()
             }
             if (block == null) break
@@ -111,8 +113,12 @@ import org.agentteams.mobile.core.*
                         else -> message.body
                     })
                 }
-                "error" -> if (data.text("kind") == "failed") ErrorBanner(data.text("title") ?: message.body)
-                    else Text(data.text("title") ?: message.body, style = MaterialTheme.typography.bodySmall)
+                "error", "end" -> when (block.runEndKind) {
+                    "failed" -> ErrorBanner(data.text("title") ?: message.body)
+                    "quiet", "completed" -> Unit
+                    "cancelled" -> if (!message.stopped) Text("已停止", style = MaterialTheme.typography.bodySmall)
+                    else -> Text(data.text("title") ?: message.body, style = MaterialTheme.typography.bodySmall)
+                }
                 "review.report" -> {
                     val chatRoom = state.matrix.rooms[room]
                     val editable = chatRoom != null && state.writable(chatRoom.id) && !state.sending &&
@@ -201,7 +207,7 @@ import org.agentteams.mobile.core.*
     }
 }
 
-@Composable internal fun RunSteps(blocks: List<JsonObject>, streaming: Boolean, runLabel: String? = null, focusedCall: String? = null, stop: (() -> Unit)? = null) {
+@Composable internal fun RunSteps(blocks: List<JsonObject>, streaming: Boolean, runLabel: String? = null, focusedCall: String? = null, stop: (() -> Unit)? = null, completed: Boolean = false) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val calls = remember(blocks) {
         blocks.map { if (it.text("type") == "tool_call") ToolStep(it.obj("payload") ?: it) else null }
@@ -252,6 +258,7 @@ import org.agentteams.mobile.core.*
                 Text("${blocks.size} 步 · ${tools.size} 次工具调用", Modifier.weight(1f),
                     style = MaterialTheme.typography.bodySmall, color = muted)
             }
+            if (completed) Icon(Icons.Filled.Check, "已完成", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.tertiary)
             if (failed > 0) Icon(Icons.Outlined.ErrorOutline, "$failed 次工具调用失败",
                 Modifier.size(15.dp), tint = MaterialTheme.colorScheme.error)
             if (blocks.isNotEmpty()) Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,

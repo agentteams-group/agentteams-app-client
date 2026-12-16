@@ -56,6 +56,25 @@ public struct QueueRelease: Sendable {
     }
 }
 
+public enum RunEnd: String, Sendable {
+    case completed, quiet, cancelled, failed
+
+    public init?(_ block: [String:JSONValue]) {
+        // Older Harness versions used error for quiet, cancelled and failed endings.
+        guard let kind = (block["kind"] ?? block["payload"]?.object?["kind"])?.string,
+              block["type"] == .string("end") || (block["type"] == .string("error") && kind != "completed") else { return nil }
+        self.init(rawValue:kind)
+    }
+
+    public var status: String {
+        switch self {
+        case .completed, .quiet: return "completed"
+        case .cancelled: return "stopped"
+        case .failed: return "failed"
+        }
+    }
+}
+
 extension ChatMessage {
     public var assistantWake: Bool {
         guard content["msgtype"] == .string("m.notice"),
@@ -81,7 +100,9 @@ extension ChatMessage {
 
     fileprivate var finalAnswer: Bool {
         guard !streaming, content["org.agentteams.answer_preview"] != .bool(true) else { return false }
-        if content["org.agentteams.progress_only"] != .bool(true) { return !body.isEmpty }
+        if content["org.agentteams.progress_only"] != .bool(true) {
+            return !body.isEmpty && (blocks.isEmpty || blocks.contains { RunEnd($0) == nil })
+        }
         guard content["msgtype"] == .string("m.text") else { return false }
         if replyID != nil && content["org.agentteams.reply_txn"]?.string?.hasPrefix("matrix-reply:") == true { return true }
         return blocks.contains {
@@ -95,7 +116,7 @@ extension ChatMessage {
               transaction.hasPrefix("task-reply:") || transaction.hasPrefix("matrix-reply:") else { return false }
         return finalAnswer && !stopped && !body.isEmpty && attachment == nil && execution == nil &&
             content["msgtype"] == .string("m.text") && content["org.agentteams.approval"] == nil &&
-            blocks.allSatisfy { $0["type"] == .string("text") }
+            blocks.allSatisfy { $0["type"] == .string("text") || RunEnd($0)?.status == "completed" }
     }
 
     public var streaming: Bool {
@@ -255,8 +276,8 @@ extension ChatRoom {
             if let run = m.execution?["run_id"]?.string { return notices[m.sender + "/" + run]?.id == m.id }
             guard let run = m.runID, !run.isEmpty else { return true }
             if m.blocks.count == 1, let block = m.blocks.first {
-                if block["type"] == .string("error"), block["payload"]?.object?["kind"] == .string("quiet"),
-                   finals[RunKey(sender:m.sender,run:run,thread:m.threadID)] != nil { return false }
+                // The conversation fold consumes these markers to close the matching progress row.
+                if mergeTools, RunEnd(block)?.status == "completed", m.attachment == nil { return false }
                 if mergeTools, block["type"] == .string("tool_call"), let call = block["tool_call_id"]?.string, !call.isEmpty {
                     return tools.insert(m.sender + "/" + run + "/" + call).inserted
                 }

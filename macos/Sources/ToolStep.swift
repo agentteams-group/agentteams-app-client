@@ -68,7 +68,7 @@ struct ToolProcess:View {
         let pending = steps.last(where:\.waiting)
         let state = status
         VStack(alignment:.leading,spacing:3) {
-            if live != nil || phase == .stopping || phase == .running && steps.contains(where:\.running) {
+            if (live != nil && phase?.ended != true) || phase == .stopping || phase == .running && steps.contains(where:\.running) {
                 HStack(spacing:6) {
                     Button(action:toggle) {
                         HStack(spacing:5) {
@@ -95,7 +95,11 @@ struct ToolProcess:View {
             } else {
                 Button { toggle() } label: {
                     HStack(spacing:4) {
-                        Image(systemName:"list.bullet.indent").font(.system(size:11))
+                        if phase == .completed && failures == 0 {
+                            Image(systemName:"checkmark").foregroundStyle(.green).accessibilityLabel("已完成")
+                        } else {
+                            Image(systemName:"list.bullet.indent").font(.system(size:11))
+                        }
                         Text(calls.isEmpty && failures == 0 ? "思考摘要" : "执行过程")
                             .fontWeight(.medium).foregroundStyle(Color.primary).fixedSize()
                         if !calls.isEmpty {

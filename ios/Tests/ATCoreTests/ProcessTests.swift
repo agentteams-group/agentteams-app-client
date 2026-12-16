@@ -206,6 +206,76 @@ struct ProcessTests {
         #expect(room.conversation(agents:[agent]).last?.eventIDs == ["$1","$3","$4","$5"])
     }
 
+    @Test func successfulEndClosesOnlyItsOwnProcessAndKeepsTheAnswer() {
+        for block: [String:JSONValue] in [
+            ["type":.string("end"),"kind":.string("completed")],
+            ["type":.string("end"),"payload":.object(["kind":.string("quiet")])],
+            ["type":.string("error"),"kind":.string("quiet")]
+        ] {
+            var room = ChatRoom(id:"!room:s")
+            room.ingest([event(1,[start]),event(2,[start],sender:"@other:s"),
+                         event(3,[["type":.string("text"),"text":.string("正文")]],extra:[
+                            "msgtype":.string("m.text"),"body":.string("正文"),"org.agentteams.reply_txn":.string("matrix-reply:a")]),
+                         event(4,[block],extra:["body":.string("执行过程")]),
+                         event(5,[],extra:["com.agentteams.execution":.object(["status":.string("running"),"run_id":.string("$origin")])])])
+            #expect(room.timeline.map(\.id) == ["$1","$2","$3","$5"])
+            let rows = room.conversation(agents:[agent,"@other:s"])
+            #expect(rows.map(\.id) == ["$2","$1"])
+            #expect(rows.first?.process?.status == nil)
+            #expect(rows.last?.message.body == "正文")
+            #expect(rows.last?.process?.status == "completed")
+            #expect(rows.last?.eventIDs == ["$1","$3","$4","$5"])
+        }
+    }
+
+    @Test func quietEndWithoutStepsDoesNotLeaveRunningNoticeBesideReply() {
+        var room = ChatRoom(id:"!room:s")
+        room.ingest([event(1,[],extra:["com.agentteams.execution":.object(["status":.string("running"),"run_id":.string("$origin")])]),
+                     event(2,[],extra:["org.agentteams.run_id":.string(run),"msgtype":.string("m.text"),"body":.string("你好")]),
+                     event(3,[["type":.string("end"),"kind":.string("quiet")]])])
+        let rows = room.conversation(agents:[agent])
+        #expect(rows.map(\.id) == ["$2"])
+        #expect(rows.first?.eventIDs == ["$1","$2","$3"])
+    }
+
+    @Test func failedAndCancelledEndKeepDetailsAndCloseProgress() {
+        for type in ["error","end"] {
+            for (kind,status) in [("failed","failed"),("cancelled","stopped")] {
+                var room = ChatRoom(id:"!room:s")
+                let block: [String:JSONValue] = ["type":.string(type),"payload":.object([
+                    "kind":.string(kind),"title":.string("原因")])]
+                room.ingest([event(1,[start]),event(2,[block])])
+                let rows = room.conversation(agents:[agent])
+                #expect(rows.map(\.id) == ["$1","$2"])
+                #expect(rows.first?.process?.status == status)
+                #expect(rows.last?.message.segments.first?.block == block)
+            }
+        }
+    }
+
+    @Test func embeddedEndKeepsOtherContentAndRealErrors() {
+        var room = ChatRoom(id:"!room:s")
+        let error: [String:JSONValue] = ["type":.string("error"),"message":.string("真实错误")]
+        room.ingest([event(1,[start,["type":.string("end"),"kind":.string("completed")]]),event(2,[error])])
+        let rows = room.conversation(agents:[agent])
+        #expect(rows.map(\.id) == ["$1","$2"])
+        #expect(rows.first?.process?.status == "completed")
+        #expect(rows.last?.message.segments.first?.block == error)
+    }
+
+    @Test func hermesQuietEndingNeverCreatesAnErrorRow() {
+        var room = ChatRoom(id:"!room:s")
+        let quiet = event(2,[["type":.string("error"), "kind":.string("quiet"), "title":.string("已处理")]],
+                          extra:["msgtype":.string("m.notice"), "body":.string("执行过程")])
+        room.ingest([quiet])
+        #expect(room.timeline.isEmpty)
+        room.ingest([event(1,[],extra:["org.agentteams.run_id":.string(run), "msgtype":.string("m.text"),
+                                       "body":.string("大家好")])])
+        #expect(room.timeline.map(\.id) == ["$1"])
+        room.ingest([event(3,[["type":.string("error"), "kind":.string("failed")]])])
+        #expect(room.timeline.map(\.id) == ["$1", "$3"])
+    }
+
     @Test func persistedTeamReplyEndsPreviewAndQuietMarkerInEitherOrder() {
         let preview = event(1,[["type":.string("text"),"text":.string("预览")]],extra:[
             "org.agentteams.answer_preview":.bool(true), "org.agentteams.streaming":.bool(true)])

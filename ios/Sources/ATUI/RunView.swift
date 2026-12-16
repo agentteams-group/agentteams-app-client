@@ -42,10 +42,17 @@ struct RunView: View {
                         } else {
                             MessageText(text:message.body,mine:false)
                         }
-                    case "error":
-                        DisclosureGroup(block["message"]?.string ?? "执行异常") {
-                            Text(block["payload"]?.display ?? message.body).textSelection(.enabled)
-                        }.foregroundStyle(Color.waiting).frame(minHeight: 44)
+                    case "error", "end":
+                        let payload = block["payload"]?.object
+                        let title = (block["title"] ?? payload?["title"])?.string
+                        let detail = (block["message"] ?? payload?["message"])?.string
+                        if RunEnd(block) == .cancelled {
+                            Text("已停止").font(.meta).foregroundStyle(Color.muted)
+                        } else {
+                            DisclosureGroup(title ?? detail ?? "执行异常") {
+                                Text(block["payload"]?.display ?? detail ?? message.body).textSelection(.enabled)
+                            }.foregroundStyle(Color.waiting).frame(minHeight: 44)
+                        }
                     case "confirmation":
                         if let question = requests.first(where:{ $0.blockIndex == segment.id }) {
                             TimelineView(.explicit(decisionDates(question.responseDeadline))) { _ in

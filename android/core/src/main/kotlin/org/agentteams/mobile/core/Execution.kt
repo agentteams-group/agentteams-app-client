@@ -79,7 +79,7 @@ fun ChatExecution.pendingDecisions(roomId: String, messages: List<ChatMessage>, 
     }
     for (message in messages) {
         if (!appliesTo(message)) continue
-        if (message.blocks.any { it.text("type") in setOf("tool_call", "thinking", "text", "error") } ||
+        if (message.blocks.any { it.text("type") in setOf("tool_call", "thinking", "text", "error", "end") } ||
             (message.streaming && message.runId != null)) {
             progress = maxOf(progress, message.editedAt ?: message.timestamp)
         }
@@ -212,6 +212,24 @@ private fun List<ChatMessage>.liveAnswer(): ChatMessage {
         ("org.agentteams.run" to JsonObject(run + ("blocks" to blocks)))))
 }
 
+val JsonObject.runEndKind: String?
+    get() {
+        val type = text("type")
+        if (type != "end" && type != "error") return null
+        val kind = text("kind") ?: obj("payload")?.text("kind")
+        return when (kind) {
+            "completed" -> kind.takeIf { type == "end" }
+            "quiet", "cancelled", "failed" -> kind
+            else -> null
+        }
+    }
+
+internal val ChatMessage.silentRunEnd: Boolean
+    get() = when (blocks.singleOrNull()?.runEndKind) {
+        "quiet", "completed" -> !hasFile
+        else -> false
+    }
+
 fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet()): List<ChatMessage> {
     data class AnswerKey(val sender: String, val run: String?, val thread: String?, val supplement: String?)
     fun ChatMessage.answerKey() = AnswerKey(sender, runId, threadId, content.obj("org.agentteams.run")?.text("supplement_event_id"))
@@ -264,15 +282,25 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
     }
     val stops = mutableMapOf<Pair<String, String>, ChatMessage>()
     val ended = mutableSetOf<Pair<String, String>>()
+    val endKinds = mutableMapOf<AnswerKey, String>()
+    val endMarkers = mutableMapOf<AnswerKey, ChatMessage>()
     val terminalMessages = mutableMapOf<String, MutableSet<String>>()
     for (event in messages) {
         if (event.id in hidden) continue
         val message = answers[event.id] ?: event
         val execution = message.executionNotice
         val preview = message.content["org.agentteams.answer_preview"] == flag
-        val ending = message.blocks.singleOrNull()?.takeIf { it.text("type") == "error" }?.let { (it.obj("payload") ?: it).text("kind") }
+        val ending = message.blocks.lastOrNull()?.runEndKind
+        val agentEnd = message.sender in agents && ending != null && !message.runId.isNullOrBlank()
+        if (agentEnd) {
+            ended += message.sender to message.runId
+            endKinds[message.answerKey()] = ending
+        }
+        if (message.silentRunEnd || (agentEnd && ending == "cancelled" && message.blocks.size == 1 && !message.hasFile)) {
+            if (agentEnd) endMarkers[message.answerKey()] = message
+            continue
+        }
         if (message.sender in agents) {
-            if (ending == "quiet" || ending == "cancelled" || ending == "failed") message.runId?.let { ended += message.sender to it }
             if (execution != null && execution.text("status") in setOf("completed", "stopped", "failed", "unavailable")) {
                 val run = execution.text("message_run_id")?.takeIf(String::isNotBlank)
                 if (run != null) ended += message.sender to run
@@ -289,8 +317,7 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
             stops.putIfAbsent(message.sender to id, message)
             continue
         }
-        if (ending == "quiet") continue
-        if ((preview && message.previewId == null) || ending == "cancelled") {
+        if (preview && message.previewId == null) {
             val final = finals[message.answerKey()]
             if (final != null) {
                 // Queued replies and search hits may point to a preview or one of its edits.
@@ -340,10 +367,22 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
         val ack = stops[agent to run] ?: return@removeAll false
         control.text("action") == "stop" && item.timestamp <= ack.timestamp
     }
-    if (ended.isNotEmpty() || terminalMessages.isNotEmpty()) display.forEachIndexed { index, item ->
+    // End all live segments, but attach the marker and stop label only to the last output.
+    if (ended.isNotEmpty() || terminalMessages.isNotEmpty()) for (index in display.indices.reversed()) {
+        val item = display[index]
         val targets = terminalMessages[item.sender]
         val matched = targets != null && (item.id in targets || item.revisionId in targets || item.sourceIds.any { it in targets })
-        if (matched || item.sender to item.runId in ended) display[index] = item.copy(ended = true)
+        if (!matched && item.sender to item.runId !in ended) continue
+        val key = item.answerKey()
+        val marker = endMarkers.remove(key)
+        display[index] = item.copy(ended = true, completed = endKinds[key] == "completed",
+            stopped = item.stopped || (marker != null && endKinds[key] == "cancelled"),
+            sourceIds = if (marker == null) item.sourceIds else item.sourceIds + marker.sourceIds + marker.id + marker.revisionId)
+    }
+    for ((key, marker) in endMarkers) {
+        if (endKinds[key] != "cancelled") continue
+        val next = display.indexOfFirst { it.timestamp > marker.timestamp }
+        display.add(if (next < 0) display.size else next, marker.copy(body = "已停止", stopped = true, ended = true))
     }
     val processes = mutableMapOf<AnswerKey, MutableList<ChatMessage>>()
     val joined = mutableSetOf<String>()
