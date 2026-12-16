@@ -75,7 +75,7 @@ package struct SecureInputTicket: Decodable, Sendable {
         let title, description, label, placeholder, submitLabel: String?
     }
     package let id, recipient, provider, name, target, endpoint, expiresAt: String
-    package let model: String?
+    package let model, credentialType: String?
     package let status: Status
     let publicKey: String?
     let display: Display?
@@ -83,8 +83,15 @@ package struct SecureInputTicket: Decodable, Sendable {
     package var title: String { copy(display?.title, limit:64) ?? "安全输入" }
     package var description: String {
         if let purpose = copy(display?.description, limit:160) { return purpose }
+        if isMCPUpdate { return "用于更新此 MCP 连接的后端认证。" }
         return provider == "github" ? "用于授权 GitHub 连接。" : "用于配置模型连接。"
     }
+    package var isMCPUpdate: Bool { provider == "mcp" }
+    package var isPassword: Bool { isMCPUpdate && credentialType == "basic" }
+    package var statusLabel: String {
+        isMCPUpdate && status == .conflict ? "连接已变化，请重新发起" : status.label
+    }
+    package func valid(_ credential: String) -> Bool { SecureInputEnvelope.valid(credential,password:isPassword) }
     package var label: String { copy(display?.label, limit:32) ?? "凭证" }
     package var placeholder: String { copy(display?.placeholder, limit:80) ?? "输入凭证" }
     package var submitLabel: String { copy(display?.submitLabel, limit:16) ?? "保存" }
@@ -110,23 +117,33 @@ package struct SecureInputTicket: Decodable, Sendable {
         let endpoints = ["openai":"https://api.openai.com/v1",
                          "bailian":"https://dashscope.aliyuncs.com/compatible-mode/v1",
                          "github":"https://api.githubcopilot.com/mcp/"]
-        guard self.id == id, self.recipient == recipient, endpoints[provider] == endpoint,
+        let destination: Bool
+        if isMCPUpdate {
+            let url = URLComponents(string:endpoint)
+            destination = ["http","https"].contains(url?.scheme?.lowercased() ?? "") && url?.host?.isEmpty == false &&
+                url?.user == nil && url?.password == nil && (url?.query ?? "").isEmpty && url?.fragment == nil &&
+                ["bearer","api-key","basic"].contains(credentialType ?? "")
+        } else {
+            destination = endpoints[provider] == endpoint
+        }
+        guard self.id == id, self.recipient == recipient, destination,
               expiration != nil, SquadCatalog.matches(name,"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}"),
               !target.isEmpty, target.unicodeScalars.count <= 256,
               !target.unicodeScalars.contains(where:{ CharacterSet.controlCharacters.contains($0) }),
-              provider == "github" ? (model ?? "").isEmpty : model.map(SquadCatalog.modelName) == true
+              (isMCPUpdate || provider == "github") ? (model ?? "").isEmpty : model.map(SquadCatalog.modelName) == true
         else { throw APIError.invalidResponse }
     }
 
     package func seal(_ credential: String) throws -> SecureInputEnvelope {
         guard status == .pending, expiration.map({ $0 > Date() }) == true, let publicKey
         else { throw APIError.http(410,"安全输入已失效") }
-        return try SecureInputEnvelope.seal(credential,id:id,publicKey:publicKey)
+        return try SecureInputEnvelope.seal(credential,id:id,publicKey:publicKey,password:isPassword)
     }
     package var receipt: String? {
         switch status {
         case .saved: "安全输入 · \(name) · 已保存，请验证连接。"
         case .cancelled: "安全输入 · \(name) · 已取消。"
+        case .conflict: "安全输入 · \(name) · \(statusLabel)。凭证未保存。"
         default: nil
         }
     }
@@ -135,11 +152,13 @@ package struct SecureInputTicket: Decodable, Sendable {
 package struct SecureInputEnvelope: Sendable {
     let iv, ciphertext, wrappedKey: String
 
-    package static func valid(_ credential: String) -> Bool {
-        (1...4096).contains(credential.utf8.count) && credential.utf8.allSatisfy { (33...126).contains($0) }
+    package static func valid(_ credential: String,password: Bool = false) -> Bool {
+        guard (1...4096).contains(credential.utf8.count) else { return false }
+        if password { return !credential.unicodeScalars.contains { $0.properties.generalCategory == .control } }
+        return credential.utf8.allSatisfy { (33...126).contains($0) }
     }
-    static func seal(_ credential: String,id: String,publicKey: String) throws -> SecureInputEnvelope {
-        guard valid(credential), SquadCatalog.matches(id,"[a-f0-9]{32}") else {
+    static func seal(_ credential: String,id: String,publicKey: String,password: Bool = false) throws -> SecureInputEnvelope {
+        guard valid(credential,password:password), SquadCatalog.matches(id,"[a-f0-9]{32}") else {
             throw APIError.http(400,"凭证须为 1–4096 字节的非空格可打印 ASCII")
         }
         let rsa = try rsaKey(publicKey)

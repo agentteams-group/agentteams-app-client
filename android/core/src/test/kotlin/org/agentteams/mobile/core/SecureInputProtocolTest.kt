@@ -72,4 +72,17 @@ class SecureInputProtocolTest {
         assertFails { decrypt("wrong") }
         assertFails { SecureInputEnvelope.seal("with space",id,publicKey) }
     }
+
+    @Test fun validatesRegisteredMCPDestinationAndPassword() {
+        fun ticket(endpoint: String, type: String) = SecureInputTicket(
+            id, "@alice:test", "mcp", "docs", "docs", endpoint, "2030-01-01T00:00:00Z", "pending",
+            credentialType = type,
+        )
+        val registered = ticket("https://docs.example.test/mcp", "basic")
+        registered.check(id,"@alice:test")
+        assertTrue(registered.valid(" 测试密码 "))
+        assertFalse(registered.valid("line\nbreak"))
+        assertFails { ticket("https://secret@docs.example.test/mcp","basic").check(id,"@alice:test") }
+        assertFails { ticket("https://docs.example.test/mcp","other").check(id,"@alice:test") }
+    }
 }

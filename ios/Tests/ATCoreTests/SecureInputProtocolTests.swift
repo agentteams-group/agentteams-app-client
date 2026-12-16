@@ -69,4 +69,18 @@ struct SecureInputProtocolTests {
         #expect(throws: (any Error).self) { try AES.GCM.open(box,using:SymmetricKey(data:aes),authenticating:Data("wrong".utf8)) }
         #expect(throws: (any Error).self) { try SecureInputEnvelope.seal("with space",id:id,publicKey:spki) }
     }
+
+    @Test func validatesRegisteredMCPDestinationAndPassword() throws {
+        func ticket(_ endpoint: String, _ type: String) throws -> SecureInputTicket {
+            let body = ["id":id,"recipient":"@alice:test","provider":"mcp","name":"docs","target":"docs",
+                        "endpoint":endpoint,"expiresAt":"2030-01-01T00:00:00Z","status":"pending","credentialType":type]
+            return try JSONDecoder().decode(SecureInputTicket.self,from:JSONSerialization.data(withJSONObject:body))
+        }
+        let registered = try ticket("https://docs.example.test/mcp","basic")
+        try registered.check(id:id,recipient:"@alice:test")
+        #expect(registered.valid(" 测试密码 "))
+        #expect(!registered.valid("line\nbreak"))
+        #expect(throws: (any Error).self) { try ticket("https://secret@docs.example.test/mcp","basic").check(id:id,recipient:"@alice:test") }
+        #expect(throws: (any Error).self) { try ticket("https://docs.example.test/mcp","other").check(id:id,recipient:"@alice:test") }
+    }
 }
