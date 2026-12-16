@@ -75,12 +75,12 @@ class LoginScreenTest {
     }
 
     @Test fun missingFieldsCannotSubmit() {
-        compose.setContent { MaterialTheme { LoginScreen(false) { _, _, _, _, _ -> error("Must not submit empty login") } } }
+        compose.setContent { MaterialTheme { LoginScreen(false) { _, _, _, _ -> error("Must not submit empty login") } } }
         compose.onNodeWithText("进入工作区").performScrollTo().assertIsNotEnabled()
     }
 
     @Test fun addressHelpOpensOnDemand() {
-        compose.setContent { LoginScreen(false) { _, _, _, _, _ -> error("Address help must not submit") } }
+        compose.setContent { LoginScreen(false) { _, _, _, _ -> error("Address help must not submit") } }
         compose.onNodeWithText("地址说明").assertDoesNotExist()
         compose.onNodeWithContentDescription("地址说明").performClick()
         compose.onNodeWithText("地址说明").assertExists()
@@ -89,7 +89,7 @@ class LoginScreenTest {
     }
 
     @Test fun malformedAddressBlocksLoginUntilCorrected() {
-        compose.setContent { AppTheme { LoginScreen(false) { _, _, _, _, _ -> error("Invalid form") } } }
+        compose.setContent { AppTheme { LoginScreen(false) { _, _, _, _ -> error("Invalid form") } } }
         compose.onNodeWithContentDescription("地址").performTextInput("https://bad.example?token=x")
         compose.onNodeWithText("请输入有效的 HTTP 或 HTTPS 地址，检查主机名和端口。").assertExists()
         compose.onNodeWithContentDescription("用户名或完整 Matrix ID").performTextInput("alice")
@@ -107,7 +107,7 @@ class LoginScreenTest {
         val hint = "Matrix 请求过于频繁，请在 5 秒后重试"
         compose.setContent {
             AppTheme {
-                LoginScreen(false) { _, _, _, _, done ->
+                LoginScreen(false) { _, _, _, done ->
                     attempts++
                     done(LoginFailure(LoginField.RATE_LIMIT, hint, java.io.IOException()))
                 }
@@ -127,7 +127,7 @@ class LoginScreenTest {
 
     @Test fun completeFormUsesOneAddressAndPassesPasswordUnmodified() {
         var result: List<String>? = null
-        compose.setContent { MaterialTheme { LoginScreen(false) { matrix, controller, user, password, _ -> result = listOf(matrix, controller, user, password) } } }
+        compose.setContent { MaterialTheme { LoginScreen(false) { entry, user, password, _ -> result = listOf(entry.address, user, password) } } }
         compose.onNodeWithText("Matrix 地址").assertDoesNotExist()
         compose.onNodeWithText("Controller 地址").assertDoesNotExist()
         compose.onNodeWithText("单独配置 Matrix").assertDoesNotExist()
@@ -136,17 +136,17 @@ class LoginScreenTest {
         compose.onNodeWithContentDescription("密码").performScrollTo().performTextInput(" secret ")
         assertNull(result)
         compose.onNodeWithText("进入工作区").performScrollTo().assertIsEnabled().performClick()
-        compose.runOnIdle { assertEquals(listOf("https://at.example.com", "https://at.example.com", "alice", " secret "), result) }
+        compose.runOnIdle { assertEquals(listOf("https://at.example.com", "alice", " secret "), result) }
     }
 
     @Test fun httpWorkspaceShowsOneWarningAndStillAllowsLogin() {
-        var submittedAddresses: Pair<String, String>? = null
+        var submittedAddress: String? = null
         val warning = "HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。"
         val httpAddress = "http://192.168.1.2:18080"
         val httpsAddress = "https://at.example.com"
         compose.setContent {
             AppTheme {
-                LoginScreen(false) { matrix, controller, _, _, _ -> submittedAddresses = matrix to controller }
+                LoginScreen(false) { entry, _, _, _ -> submittedAddress = entry.address }
             }
         }
         val workspace = compose.onNodeWithContentDescription("地址")
@@ -159,6 +159,6 @@ class LoginScreenTest {
         compose.onNodeWithContentDescription("用户名或完整 Matrix ID").performScrollTo().performTextInput("alice")
         compose.onNodeWithContentDescription("密码").performScrollTo().performTextInput("pass")
         compose.onNodeWithText("进入工作区").performScrollTo().assertIsEnabled().performClick()
-        compose.runOnIdle { assertEquals(httpAddress to httpAddress, submittedAddresses) }
+        compose.runOnIdle { assertEquals(httpAddress, submittedAddress) }
     }
 }

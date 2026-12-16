@@ -51,7 +51,8 @@ private fun loginFailure(service: LoginField, error: Exception): LoginFailure {
 class PreviewLimit internal constructor(val mime: String, val size: Long, val download: suspend (OutputStream) -> Unit) :
     IOException("文件过大，无法直接预览")
 
-class ApiClient {
+class ApiClient(rootFile: java.io.File? = null) {
+    private val lanTrust = LanTrust(rootFile)
     private val client = OkHttpClient.Builder()
     .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).callTimeout(60, TimeUnit.SECONDS).build()
@@ -101,7 +102,7 @@ class ApiClient {
                 if (noStore) cacheControl(CacheControl.Builder().noCache().noStore().build())
             }.method(method, content).build()
         val response = suspendCancellableCoroutine { continuation ->
-            val call = transport.newCall(request)
+            val call = lanTrust.transport(server.base, transport).newCall(request)
             if (output != null) call.timeout().clearTimeout()
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
@@ -157,9 +158,13 @@ class ApiClient {
         }
     }
 
-    suspend fun login(matrix: String, controller: String, username: String, password: String): AccountSession {
+    suspend fun login(matrix: String, controller: String, username: String, password: String,
+                      expectedRoot: String? = null, confirm: suspend (TrustPrompt) -> Boolean = { false }): AccountSession {
         val matrixAddress = ServerAddress(matrix)
         val controllerAddress = ServerAddress(controller)
+        try { lanTrust.prepare(matrixAddress.base, expectedRoot, confirm) }
+        catch (failure: LoginFailure) { throw failure }
+        catch (error: Exception) { throw loginFailure(LoginField.MATRIX, error) }
         val body = buildJsonObject {
             put("type", "m.login.password")
             putJsonObject("identifier") { put("type", "m.id.user"); put("user", username.trim()) }

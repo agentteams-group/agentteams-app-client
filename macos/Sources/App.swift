@@ -250,19 +250,44 @@ struct Login: View {
             }
             Button {
                 Task {
-                    await store.login(matrix:matrix,controller:controller.isEmpty ? matrix : controller,user:name,password:password)
+                    await store.login(matrix:matrix,controller:controller.isEmpty ? matrix : controller,
+                                      user:name,password:password,confirmTrust:confirmTrust)
                     password = ""
                 }
             } label: { Text(store.loading ? "正在登录…" : "登录").frame(maxWidth:.infinity) }
             .buttonStyle(Primary()).keyboardShortcut(.defaultAction)
-            .disabled(matrix.isEmpty || name.isEmpty || password.isEmpty || store.loading)
+            .disabled(matrix.isEmpty || name.isEmpty || password.isEmpty)
         }.textFieldStyle(.roundedBorder).controlSize(.large).frame(width:340).padding(24)
+            .disabled(store.loading)
             .alert("地址说明",isPresented:$showAddressHelp) {
                 Button("知道了",role:.cancel) {}
             } message: {
                 Text("填写 AgentTeams 的登录服务地址，包含 HTTP 或 HTTPS。Controller 与登录服务共用地址时，下面一栏留空即可。")
             }
     }
+    @MainActor private func confirmTrust(_ prompt:LocalTrustPrompt) async -> Bool {
+        guard let window = NSApp.mainWindow else { return false }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = prompt.changed ? "此实例的根证书已更换" : "信任此 AgentTeams 实例？"
+        alert.informativeText = """
+        \(prompt.address)
+        AgentTeams Local Root CA
+
+        请与部署主机 Dashboard 中的根证书指纹核对。信任仅在此 App 中生效。
+        """
+        let fingerprint = NSTextField(wrappingLabelWithString:"SHA-256\n\(prompt.fingerprint)")
+        fingerprint.font = .monospacedSystemFont(ofSize:12,weight:.regular)
+        fingerprint.isSelectable = true
+        fingerprint.lineBreakMode = .byCharWrapping
+        fingerprint.preferredMaxLayoutWidth = 320
+        fingerprint.frame.size = fingerprint.fittingSize
+        alert.accessoryView = fingerprint
+        alert.addButton(withTitle:"信任并登录").keyEquivalent = ""
+        alert.addButton(withTitle:"取消").keyEquivalent = "\u{1b}"
+        return await alert.beginSheetModal(for:window) == .alertFirstButtonReturn
+    }
+
     func field(_ label:String,placeholder:String,value:Binding<String>) -> some View {
         VStack(alignment:.leading,spacing:6) {
             Text(label).font(.subheadline).foregroundStyle(Color.muted)
