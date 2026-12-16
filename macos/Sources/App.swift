@@ -15,7 +15,7 @@ import ATCore
                     guard CommandLine.arguments.contains("--login-local-stdin"), workspace.session == nil,
                           isatty(STDIN_FILENO) == 0, let user = readLine(), let password = readLine() else { return }
                     let address = "http://127.0.0.1:18080"
-                    await workspace.login(matrix:address,controller:address,user:user,password:password)
+                    await workspace.login(address:address,user:user,password:password)
                     print(workspace.session == nil ? "Local sign-in failed" : "Local sign-in succeeded")
                     fflush(stdout)
                 }
@@ -217,8 +217,7 @@ struct RootView: View {
 
 struct Login: View {
     @Bindable var store: Workspace
-    @AppStorage("matrixAddress") private var matrix = "http://127.0.0.1:18080"
-    @AppStorage("controllerAddress") private var controller = ""
+    @AppStorage("matrixAddress") private var address = "http://127.0.0.1:18080"
     @State private var name = ""
     @State private var password = ""
     private static let night = Bundle.main.url(forResource:"WorkspaceNight",withExtension:"webp").flatMap { NSImage(contentsOf:$0) }
@@ -271,23 +270,21 @@ struct Login: View {
     private func form(spacing:CGFloat) -> some View {
         VStack(alignment:.leading,spacing:spacing) {
             VStack(alignment:.leading,spacing:6) {
-                field("AgentTeams 地址",placeholder:"https://at.example.com",value:$matrix)
-                if (try? ServerAddress(matrix))?.usesUnencryptedHTTP == true ||
-                    (try? ServerAddress(controller))?.usesUnencryptedHTTP == true {
+                field("AgentTeams 地址",placeholder:"https://at.example.com",value:$address)
+                if (try? ServerAddress(address))?.usesUnencryptedHTTP == true {
                     Text("HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。")
                         .font(.footnote).foregroundStyle(Color.muted).fixedSize(horizontal:false,vertical:true)
                 }
             }
-            field("Controller 地址",placeholder:"默认与 AgentTeams 地址相同",value:$controller)
             field("账号",placeholder:"用户名或完整 Matrix ID",value:$name)
             VStack(alignment:.leading,spacing:6) {
                 Text("密码")
                 SecureField("密码",text:$password).loginInput()
             }
-            let disabled = matrix.isEmpty || name.isEmpty || password.isEmpty || store.loading
+            let disabled = address.isEmpty || name.isEmpty || password.isEmpty || store.loading
             Button {
                 Task {
-                    await store.login(matrix:matrix,controller:controller.isEmpty ? matrix : controller,user:name,password:password)
+                    await store.login(address:address,user:name,password:password)
                     password = ""
                 }
             } label: {

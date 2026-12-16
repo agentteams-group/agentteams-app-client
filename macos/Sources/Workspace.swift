@@ -409,20 +409,18 @@ struct QueuedDraft: Identifiable {
         return result.sorted { (times[$0.id] ?? 0) > (times[$1.id] ?? 0) }
     }
 
-    func login(matrix: String, controller: String, user: String, password: String) async {
+    func login(address: String, user: String, password: String) async {
         loading = true
         defer { loading = false }
         do {
-            let server = try ServerAddress(matrix)
-            let controller = try ServerAddress(controller)
+            let server = try ServerAddress(address)
             let user = user.trimmingCharacters(in:.whitespacesAndNewlines)
             let result: LoginSession
-            if server == controller,
-               let probe = try? await api.request(Object.self,server:server,path:["dashboard","api","auth","session",""]),
+            if let probe = try? await api.request(Object.self,server:server,path:["dashboard","api","auth","session",""]),
                probe["authenticated"] == .bool(false) {
                 result = try await Dashboard.login(server,user:user,password:password)
             } else {
-                let account = try await api.macLogin(matrix:server,controller:controller,user:user,password:password)
+                let account = try await api.macLogin(matrix:server,controller:server,user:user,password:password)
                 result = LoginSession(account:account,cookie:nil)
             }
             do {
