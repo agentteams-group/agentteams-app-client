@@ -48,13 +48,18 @@ final class AssistantNavigationTests: XCTestCase {
 
         let secure = app.secureTextFields["API Key"]
         XCTAssertTrue(secure.waitForExistence(timeout:15))
+        let purpose = app.staticTexts["将凭证保存到此部署的模型连接。"]
+        let privacy = app.staticTexts["凭证加密提交，不会发到聊天，也不会作为模型输入。"]
+        XCTAssertTrue(purpose.exists)
+        XCTAssertTrue(privacy.exists)
+        XCTAssertLessThan(purpose.frame.maxY,secure.frame.minY)
+        XCTAssertGreaterThan(privacy.frame.minY,secure.frame.maxY)
         XCTAssertFalse(app.staticTexts["https://api.openai.com/v1"].exists)
-        XCTAssertFalse(app.staticTexts["将凭证保存到此部署的模型连接。"].exists)
         XCTAssertTrue(app.staticTexts["准备好了，请核对连接后输入凭证。"].exists)
         capture("secure-input-ios-pending")
         app.buttons["连接详情"].tap()
         XCTAssertTrue(app.staticTexts["https://api.openai.com/v1"].exists)
-        XCTAssertTrue(app.staticTexts["将凭证保存到此部署的模型连接。"].exists)
+        XCTAssertTrue(purpose.exists)
         app.buttons["收起连接详情"].tap()
         secure.tap()
         secure.typeText("native-qa-fixture-only")

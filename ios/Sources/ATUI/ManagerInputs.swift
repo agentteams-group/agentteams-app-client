@@ -297,7 +297,6 @@ struct ManagerSecureInputCard: View {
             if showsDetails {
                 VStack(alignment:.leading,spacing:4) {
                     if let ticket {
-                        Text(ticket.description)
                         if let model = ticket.model, !model.isEmpty, !ticket.target.hasSuffix(" · " + model) {
                             Text("模型 \(model)")
                         }
@@ -308,12 +307,15 @@ struct ManagerSecureInputCard: View {
             }
             if let ticket {
                 if ticket.canEnter {
+                    Text(ticket.description).font(.subheadline)
                     SecureField(ticket.placeholder,text:$credential)
                         .textFieldStyle(.plain).managerField().accessibilityLabel(ticket.label)
                         #if os(iOS)
                         .textContentType(.init(rawValue:"")).keyboardType(.asciiCapable).textInputAutocapitalization(.never).autocorrectionDisabled()
                         #endif
                         .disabled(operation != nil)
+                    Text("凭证加密提交，不会发到聊天，也不会作为模型输入。")
+                        .font(.caption).foregroundStyle(.secondary)
                     if !credential.isEmpty && !SecureInputEnvelope.valid(credential) {
                         Text("请输入 1–4096 个无空格的可打印 ASCII 字符。").font(.footnote).foregroundStyle(Color.danger)
                     }

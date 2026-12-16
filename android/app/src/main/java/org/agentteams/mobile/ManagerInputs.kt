@@ -343,7 +343,6 @@ internal fun ManagerSecureInputCard(context: ManagerInputContext, marker: Secure
             if (showsDetails) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     ticket?.let { current ->
-                        Text(current.description,style = typography.bodySmall,color = theme.onSurfaceVariant)
                         current.model?.takeIf { it.isNotEmpty() && !current.target.endsWith(" · $it") }?.let {
                             Text("模型 $it",style = typography.bodySmall,color = theme.onSurfaceVariant)
                         }
@@ -354,6 +353,7 @@ internal fun ManagerSecureInputCard(context: ManagerInputContext, marker: Secure
             }
             ticket?.let { current ->
                 if (current.canEnter()) {
+                    Text(current.description,style = typography.bodyMedium)
                     AndroidView(
                         factory = { host ->
                             EditText(host).apply {
@@ -384,6 +384,8 @@ internal fun ManagerSecureInputCard(context: ManagerInputContext, marker: Secure
                         onRelease = { it.text.clear() },
                         modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp).background(theme.surfaceVariant,RoundedCornerShape(8.dp)),
                     )
+                    Text("凭证加密提交，不会发到聊天，也不会作为模型输入。",
+                        style = typography.bodySmall,color = theme.onSurfaceVariant)
                     if (credential.isNotEmpty() && !SecureInputEnvelope.valid(credential)) {
                         Text("请输入 1–4096 个无空格的可打印 ASCII 字符。",style = MaterialTheme.typography.bodySmall)
                     }
