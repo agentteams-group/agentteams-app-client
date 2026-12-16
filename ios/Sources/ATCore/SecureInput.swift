@@ -81,7 +81,10 @@ package struct SecureInputTicket: Decodable, Sendable {
     let display: Display?
 
     package var title: String { copy(display?.title, limit:64) ?? "安全输入" }
-    package var description: String { copy(display?.description, limit:160) ?? "凭证加密后直接提交到 Controller。" }
+    package var description: String {
+        if let purpose = copy(display?.description, limit:160) { return purpose }
+        return provider == "github" ? "用于授权 GitHub 连接。" : "用于配置模型连接。"
+    }
     package var label: String { copy(display?.label, limit:32) ?? "凭证" }
     package var placeholder: String { copy(display?.placeholder, limit:80) ?? "输入凭证" }
     package var submitLabel: String { copy(display?.submitLabel, limit:16) ?? "保存" }

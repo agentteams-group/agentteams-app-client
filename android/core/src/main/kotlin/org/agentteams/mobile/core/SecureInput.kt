@@ -72,7 +72,8 @@ class SecureInputTicket(
                                     val placeholder: String? = null, val submitLabel: String? = null)
 
     val title get() = copy(display?.title,64) ?: "安全输入"
-    val description get() = copy(display?.description,160) ?: "凭证加密后直接提交到 Controller。"
+    val description get() = copy(display?.description,160)
+        ?: if (provider == "github") "用于授权 GitHub 连接。" else "用于配置模型连接。"
     val label get() = copy(display?.label,32) ?: "凭证"
     val placeholder get() = copy(display?.placeholder,80) ?: "输入凭证"
     val submitLabel get() = copy(display?.submitLabel,16) ?: "保存"
