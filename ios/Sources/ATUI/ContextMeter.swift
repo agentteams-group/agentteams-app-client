@@ -206,6 +206,8 @@ private struct ContextControl<Picture:View>: View {
                     Button { target = id } label: {
                         ContextWand().frame(width:hit,height:hit).contentShape(Rectangle())
                     }.buttonStyle(.plain).help(label).accessibilityLabel(name(id) + " · " + label)
+                } else if usage.fraction == 0, let window = usage.window_tokens {
+                    Text("0 / \(window.formatted(.number.locale(Locale(identifier:"en_US"))))").monospacedDigit()
                 } else if usage.status == "unavailable" {
                     Text("暂无用量")
                 } else if usage.status == "unsupported" {

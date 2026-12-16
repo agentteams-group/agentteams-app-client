@@ -200,6 +200,7 @@ import kotlin.math.roundToInt
                                     }) { ContextWand() }
                                 }
                                 usage.status == "unsupported" -> Text("不支持")
+                                usage.fraction == 0.0 -> Text(String.format(java.util.Locale.US, "0 / %,d", usage.window_tokens))
                                 usage.read_only && usage.fraction != null -> Text("只读")
                                 usage.status == "unavailable" -> Text("暂无用量")
                                 else -> TextButton(onClick = { request(agent) }) { Text("暂不可用，重试") }
