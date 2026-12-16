@@ -143,7 +143,11 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
         } ?: 0L
     }
     val baseline = rememberSaveable { latest }
-    TextButton(onClick, modifier) { Text(if (unread > 0 || latest > baseline) "↓ 新消息" else "↓ 回到底部") }
+    ElevatedButton(onClick, modifier, contentPadding = PaddingValues(horizontal = 12.dp)) {
+        Icon(Icons.Outlined.ArrowDownward, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(if (unread > 0 || latest > baseline) "新消息" else "回到最新")
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -612,25 +616,17 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
             } else if (failed) ErrorBanner("发送失败，草稿已保留")
             inputError?.let { ErrorBanner(it) }
             val pickTarget = members.isNotEmpty() && (members.size > 1 || destination.target == null)
-            if ((pickTarget && target.isNotEmpty()) || !atEnd) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                if (pickTarget && target.isNotEmpty()) {
-                    var menu by remember { mutableStateOf(false) }
-                    Box(Modifier.weight(1f)) {
-                        TextButton(onClick = { menu = true }) { Text(members[target]?.let { "发送给 @$it" } ?: if (target.isEmpty()) "@ 提及成员" else "成员已离开，请重选") }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            (mapOf("" to "全房间") + members).forEach { (id, name) ->
-                                DropdownMenuItem(
-                                    text = { Text(name) },
-                                    leadingIcon = if (id.isBlank()) null else ({ Avatar(name, true, state.avatarKey(id)) }),
-                                    onClick = { target = id; transaction = UUID.randomUUID().toString(); menu = false })
-                            }
+            if (pickTarget && target.isNotEmpty()) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                var menu by remember { mutableStateOf(false) }
+                Box(Modifier.weight(1f)) {
+                    TextButton(onClick = { menu = true }) { Text(members[target]?.let { "发送给 @$it" } ?: "成员已离开，请重选") }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        (mapOf("" to "全房间") + members).forEach { (id, name) ->
+                            DropdownMenuItem(
+                                text = { Text(name) },
+                                leadingIcon = if (id.isBlank()) null else ({ Avatar(name, true, state.avatarKey(id)) }),
+                                onClick = { target = id; transaction = UUID.randomUUID().toString(); menu = false })
                         }
-                    }
-                } else Spacer(Modifier.weight(1f))
-                if (!atEnd) key(thread) {
-                    HistoryJump(messages, room?.events.orEmpty(), room?.unread ?: 0) {
-                        follow = true
-                        scope.launch { list.scrollToItem(0) }
                     }
                 }
             }
@@ -865,6 +861,13 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                                 modifier = Modifier.fillMaxWidth()) { Text(label) }
                         }
                     }
+                }
+            }
+            if (ready && !atEnd && messages.isNotEmpty() && room?.encrypted != true && query == null && panel == null) key(thread) {
+                HistoryJump(messages, room?.events.orEmpty(), room?.unread ?: 0,
+                    Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 8.dp)) {
+                    follow = true
+                    scope.launch { list.scrollToItem(0) }
                 }
             }
             if (room != null && !room.encrypted && query == null && thread == null && assistant) {

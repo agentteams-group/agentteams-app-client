@@ -111,7 +111,7 @@ struct ChatView: View {
     }
 
     private var latestButton: some View {
-        Button(newMessages ? "↓ 新消息" : "↓ 回到最新") {
+        Button {
             thread = nil
             if readPosition == .unavailable {
                 readPosition = .latest
@@ -119,8 +119,15 @@ struct ChatView: View {
             }
             scrollTarget = "bottom"
             newMessages = false
-        }.buttonStyle(ActionStyle(primary:false))
-            .frame(maxWidth:.infinity,alignment:.trailing).padding(.trailing,12).background(Color.surface)
+        } label: {
+            Label(newMessages ? "新消息" : "回到最新",systemImage:"arrow.down")
+                .font(.subheadline.weight(.medium)).foregroundStyle(Color.primary)
+                .padding(.horizontal,12).frame(minHeight:44)
+                .background(Color.surface,in:Capsule())
+                .overlay { Capsule().strokeBorder(Color.line) }
+                .contentShape(Capsule())
+        }.buttonStyle(.plain).shadow(color:.black.opacity(0.12),radius:5,y:2)
+            .padding(.trailing,12).padding(.bottom,8)
     }
 
     private var conversation: some View {
@@ -154,9 +161,11 @@ struct ChatView: View {
                 if let thread, !searching {
                     Button("返回完整会话") { self.thread = nil; scrollTarget = threadOrigin ?? thread; threadOrigin = nil }.frame(minHeight: 44)
                 }
-                // Reserve space for an explicit jump. A live update must not resize the lazy list mid-edit.
-                timeline.safeAreaInset(edge:.bottom, spacing:0) {
-                    if !searching && newMessages && !showsReturn { latestButton }
+                timeline.overlay(alignment:.bottomTrailing) {
+                    if !searching && (showsReturn || (thread != nil && newMessages) ||
+                                      (ready && thread == nil && !following && !locating)) {
+                        latestButton
+                    }
                 }
                 .allowsHitTesting(!searching)
                 .accessibilityHidden(searching)
@@ -180,7 +189,6 @@ struct ChatView: View {
                         }.id(store.session?.id)
                     }
                 }
-                if !searching && showsReturn { latestButton }
                 if searchTarget != nil && loadingHistory { ProgressView("正在定位历史消息…").font(.meta) }
                 if !store.reconnecting && !ready && roomError == nil && room?.messages.isEmpty != false {
                     ProgressView("正在连接房间…").padding()

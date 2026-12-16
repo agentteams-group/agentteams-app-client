@@ -37,9 +37,15 @@ import ATCore
         ToolActivity(["type":.string("tool_call"),"name":.string("a_very_long_integration_tool_name"),
                       "status":.string(status)],index:index)
     }
-    let pending = ToolProcess(steps:mixed,phase:.running,expanded:.constant(false))
+    let pending = ToolProcess(steps:mixed,phase:.completed,expanded:.constant(false))
     let narrow = NSHostingController(rootView:pending).sizeThatFits(in:CGSize(width:296,height:800))
     precondition(narrow.width <= 296 && narrow.height <= 30,"Unexpected pending summary \(narrow)")
+    let liveSteps = (0..<12).map { ToolActivity(["type":.string("thinking"),"content":.string("步骤 \($0)")],index:$0) }
+    for phase in [RunPhase.running,nil] {
+        let live = ToolProcess(steps:liveSteps,phase:phase,expanded:.constant(false),streaming:true)
+        let liveSize = NSHostingController(rootView:live).sizeThatFits(in:CGSize(width:420,height:800))
+        precondition((129...136).contains(liveSize.height),"A running process must open by default with room for four rows: \(liveSize)")
+    }
     print("PASS · compact tool summary \(compact) and inline details \(details)")
 }
 
@@ -123,9 +129,16 @@ import ATCore
     append(try sampleEvent("$sent",61*60000,["body":.string("发送后的新消息")],from:"@me:s"))
     try await Task.sleep(for:.milliseconds(150))
     let afterSend = latest.bounds.minY
-    append(try sampleEvent("$reply",62*60000,["body":.string(
-        (1...14).map { "回复第 \($0) 行" }.joined(separator:"\n"))],from:"@bot:s"))
+    append(try sampleEvent("$reply",62*60000,["body":.string("回复开始"),"org.agentteams.streaming":.bool(true)],from:"@bot:s"))
     try await Task.sleep(for:.milliseconds(250))
-    precondition(latest.bounds.minY > afterSend + 120,"New reply did not follow the user's new message")
-    print("PASS · follow new replies at the edge and retain the chat reading offset through workbench round trips")
+    let stream = timeline(view)!
+    let longReply = (1...75).map { "回复第 \($0) 行" }.joined(separator:"\n\n")
+    append(try sampleEvent("$reply-edit",63*60000,["m.relates_to":.object([
+        "rel_type":.string("m.replace"),"event_id":.string("$reply")]),
+        "m.new_content":.object(["body":.string(longReply)])],from:"@bot:s"))
+    try await Task.sleep(for:.milliseconds(500))
+    let distance = stream.documentView!.bounds.maxY - latest.bounds.maxY
+    precondition(latest.bounds.minY > afterSend + 120 && abs(distance) < 4,
+                 "A streamed reply grew beyond the visible bottom by \(distance) pt")
+    print("PASS · follow a growing reply to its measured bottom and retain the chat reading offset through workbench round trips")
 }

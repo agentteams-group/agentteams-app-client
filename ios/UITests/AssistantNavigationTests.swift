@@ -2087,6 +2087,30 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testReturnToLatestAboveComposer() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_HISTORY_ROOM"] != nil,
+                          "Requires a signed-in assistant room with scrollable history.")
+        let name = try XCTUnwrap(env["AT_IOS_HISTORY_ROOM"])
+        let app = XCUIApplication()
+        app.launch()
+        let room = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",name + "、")).firstMatch
+        XCTAssertTrue(room.waitForExistence(timeout:15))
+        room.tap()
+        let timeline = app.scrollViews.firstMatch
+        let composer = app.textFields["chat.composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout:10))
+        let latest = app.buttons.matching(NSPredicate(format:"label IN %@",["回到最新","新消息"])).firstMatch
+        for _ in 0..<3 where !latest.isHittable { timeline.swipeDown(velocity:.fast) }
+        XCTAssertTrue(latest.isHittable)
+        XCTAssertLessThan(latest.frame.maxY,composer.frame.minY)
+        XCTAssertLessThan(composer.frame.minY - latest.frame.maxY,80)
+        XCTAssertGreaterThan(latest.frame.midX,timeline.frame.midX)
+        latest.tap()
+        XCTAssertTrue(latest.waitForNonExistence(timeout:5))
+    }
+
+    @MainActor
     func testHistoryReadingPosition() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_HISTORY_ROOM"] != nil && env["AT_IOS_LIVE_UI"] == "1",

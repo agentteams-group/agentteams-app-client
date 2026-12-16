@@ -3,6 +3,26 @@ import PhotosUI
 import UniformTypeIdentifiers
 import ATCore
 
+private enum ChatEnd { case bottom }
+
+@available(macOS 15,*)
+private struct ChatTail: ViewModifier {
+    let scroll: ScrollViewProxy
+    let request: UUID
+    let following: Bool
+
+    func body(content: Content) -> some View {
+        content.onChange(of:request) { _,_ in scroll.scrollTo(ChatEnd.bottom,anchor:.bottom) }
+            .onScrollGeometryChange(for:CGFloat.self) { geometry in
+                let end = geometry.contentSize.height + geometry.contentInsets.bottom
+                guard end + geometry.contentInsets.top > geometry.containerSize.height else { return 0 }
+                return (end - geometry.visibleRect.maxY).rounded()
+            } action: { _,distance in
+                if following && distance > 1 { scroll.scrollTo(ChatEnd.bottom,anchor:.bottom) }
+            }
+    }
+}
+
 private extension View {
     @ViewBuilder func chatAlignment(atLatest:Bool) -> some View {
         if #available(macOS 15,*) {
@@ -101,7 +121,8 @@ struct Timeline: View {
     @State private var atEdge = true
     @State private var lastVisible = false
     private var bottom: Bool { atEdge || lastVisible }
-    @State private var followAfterSend = false
+    @State private var followingTail = false
+    @State private var tailRequest = UUID()
     @State private var userScrolling = false
     @State private var newContent = false
     @State private var older = false
@@ -117,6 +138,24 @@ struct Timeline: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var draft: Draft { store.drafts[room.id] ?? Draft() }
     var title: String { row.title }
+
+    private var canFollowTail: Bool {
+        store.selected == room.id && !userScrolling && !searching && draft.thread == nil && store.preview == nil
+    }
+
+    private var latestButton: some View {
+        Button {
+            destination = "end"
+        } label: {
+            Label(newContent ? "新消息" : "回到最新",systemImage:"arrow.down")
+                .font(.system(size:13,weight:.medium)).padding(.horizontal,12).frame(minHeight:34)
+                .background(Color.surface,in:Capsule())
+                .overlay { Capsule().strokeBorder(Color.muted.opacity(0.25)) }
+                .contentShape(Capsule())
+        }.buttonStyle(.plain).shadow(color:.black.opacity(0.12),radius:5,x:0,y:2)
+            .padding(.trailing,16).padding(.bottom,10)
+            .frame(maxWidth:960,alignment:.trailing).frame(maxWidth:.infinity)
+    }
 
     private var managerInput: ManagerChatContext? {
         guard !searching, draft.thread == nil, !room.encrypted, store.selected == room.id,
@@ -215,7 +254,7 @@ struct Timeline: View {
                         searchResults(proxy)
                     }
                     let scroll = ScrollView {
-                        LazyVStack(alignment:.leading,spacing:0) {
+                        let messages = LazyVStack(alignment:.leading,spacing:0) {
                             if room.previousBatch != nil && !searching {
                                 Button(older ? "加载中…" : olderFailed ? "加载历史失败，点按重试" : "加载更早消息") {
                                     loadOlder(proxy)
@@ -250,14 +289,11 @@ struct Timeline: View {
                                     .background(anchor == item.id ? Color.brandGreen.opacity(0.14) : .clear,in:RoundedRectangle(cornerRadius:9))
                                     .background(alignment:.bottom) {
                                         if item.id == visible.last?.id {
-                                            // The final bubble can be visible even when a lazy stack has discarded its footer.
                                             Color.clear.frame(height:1)
                                                 .onGeometryChange(for:Bool.self) { marker in
                                                     guard let viewport = marker.bounds(of:.scrollView) else { return false }
                                                     return viewport.maxY >= -1
-                                                } action: { visible in
-                                                    lastVisible = visible
-                                                }
+                                                } action: { lastVisible = $0 }
                                                 .onDisappear { lastVisible = false }
                                         }
                                     }
@@ -271,19 +307,18 @@ struct Timeline: View {
                                     }.padding(.top,8)
                                 }
                             }
-                        }.padding(.horizontal,16).padding(.bottom,10).frame(maxWidth:960)
-                        .frame(maxWidth:.infinity)
-                        .onGeometryChange(for:Bool.self) { stack in
-                            guard let viewport = stack.bounds(of:.scrollView) else { return false }
-                            // A recycled last row may not issue a second visibility change.
-                            return viewport.maxY >= stack.size.height - 15
-                        } action: { visible in
-                            atEdge = visible
-                        }
+                        }.padding(.horizontal,16).padding(.bottom,10).frame(maxWidth:960).frame(maxWidth:.infinity)
+                            .background(alignment:.bottom) { Color.clear.frame(height:1).id(ChatEnd.bottom) }
+                            .onGeometryChange(for:Bool.self) { stack in
+                                guard let viewport = stack.bounds(of:.scrollView) else { return false }
+                                return viewport.maxY >= stack.size.height - 15
+                            } action: { atEdge = $0 }
+                        legacyTailGeometry(messages,proxy:proxy)
                     }
-                    let anchored = scroll.onUserScroll { scrolling in
+                    let tracked = tailScroll(scroll,proxy:proxy)
+                    let anchored = tracked.onUserScroll { scrolling in
                         userScrolling = scrolling
-                        if scrolling { followAfterSend = false }
+                        if scrolling { followingTail = false }
                         else if historyAtTop && !olderFailed { loadOlder(proxy) }
                     }
                     .onChange(of:bottom) { _,visible in if visible { newContent = false } }
@@ -303,7 +338,7 @@ struct Timeline: View {
                         guard !open,let saved = searchOrigin else { return }
                         searchOrigin = nil
                         if saved == "end" {
-                            if let last = visible.last { proxy.scrollTo(last.id,anchor:.bottom) }
+                            tailRequest = UUID()
                         } else { proxy.scrollTo(saved,anchor:.top) }
                     }
                     .onAppear {
@@ -321,7 +356,9 @@ struct Timeline: View {
                             store.reading[room.id,default:[:]][draft.thread ?? ""] = bottom ? nil : tracker.top
                         }
                     }
-                    restored.onChange(of:store.inboxJump,initial:true) { _,jump in
+                    restored.overlay(alignment:.bottomTrailing) {
+                        if !bottom && !searching && draft.thread == nil { latestButton }
+                    }.onChange(of:store.inboxJump,initial:true) { _,jump in
                         guard let jump,jump.room == room.id else { return }
                         store.inboxJump = nil
                         destination = jump.event
@@ -332,20 +369,20 @@ struct Timeline: View {
                         destination = nil
                         if target == "end" {
                             boundary = nil
-                            followAfterSend = true
-                            if let last = visible.last { proxy.scrollTo(last.id,anchor:.bottom) }
+                            followingTail = true
+                            tailRequest = UUID()
                         } else {
-                            followAfterSend = false
+                            followingTail = false
                             jump(target,proxy:proxy)
                         }
                     }
                     .onChange(of:draft.thread) { _,thread in
                         readingTarget = UUID()
                         olderFailed = false
-                        followAfterSend = false
+                        followingTail = false
                         if let thread { proxy.scrollTo(thread,anchor:.top) }
                         else if let saved = returnID { proxy.scrollTo(saved,anchor:.top); returnID = nil }
-                        else if let last = visible.last { proxy.scrollTo(last.id,anchor:.bottom) }
+                        else { tailRequest = UUID() }
                     }
                     .onChange(of:draft.file?.name) { _,_ in
                         guard search.isEmpty,let last = visible.last else { return }
@@ -358,13 +395,11 @@ struct Timeline: View {
                         }
                     }
                     .onChange(of:receipt) { _,_ in
-                        if (bottom || followAfterSend) && !userScrolling,let last = visible.last {
-                            followTail(last.id,proxy:proxy)
+                        if (bottom || followingTail) && canFollowTail {
+                            followingTail = true
+                            tailRequest = UUID()
                         }
                         else { newContent = true }
-                    }
-                    .onChange(of:visible.last?.text) { _,_ in
-                        if followAfterSend,let last = visible.last { followTail(last.id,proxy:proxy) }
                     }
                 }
                 Divider()
@@ -454,11 +489,6 @@ struct Timeline: View {
                         destination = boundary
                     }.labelStyle(.iconOnly).help("上次读到这里")
                 }
-                if !bottom && search.isEmpty && draft.thread == nil {
-                    Button(newContent ? "新消息" : "回到最新",systemImage:"arrow.down.to.line") {
-                        destination = "end"
-                    }.buttonStyle(Primary()).controlSize(.small).fixedSize()
-                }
                 InboxButton(store:store,rooms:[row],aggregate:false)
             }
             if !room.encrypted {
@@ -511,14 +541,20 @@ struct Timeline: View {
         }
     }
 
-    private func followTail(_ id:String,proxy: ScrollViewProxy) {
-        guard !userScrolling,!searching,draft.thread == nil,store.preview == nil else { return }
-        let target = readingTarget
-        Task { @MainActor in
-            await Task.yield()
-            guard store.selected == room.id,readingTarget == target,!userScrolling,!searching,
-                  draft.thread == nil,store.preview == nil else { return }
-            proxy.scrollTo(id,anchor:.bottom)
+    @ViewBuilder private func tailScroll<Content:View>(_ scroll:Content,proxy:ScrollViewProxy) -> some View {
+        if #available(macOS 15,*) {
+            scroll.modifier(ChatTail(scroll:proxy,request:tailRequest,following:followingTail && canFollowTail))
+        } else {
+            scroll.onChange(of:tailRequest) { _,_ in proxy.scrollTo(ChatEnd.bottom,anchor:.bottom) }
+        }
+    }
+
+    @ViewBuilder private func legacyTailGeometry<Content:View>(_ content:Content,proxy:ScrollViewProxy) -> some View {
+        if #available(macOS 15,*) { content }
+        else {
+            content.onGeometryChange(for:CGFloat.self) { $0.size.height } action: { _ in
+                if followingTail && canFollowTail { proxy.scrollTo(ChatEnd.bottom,anchor:.bottom) }
+            }
         }
     }
 
@@ -565,7 +601,7 @@ struct Timeline: View {
             guard located,let target = store.feeds[room.id]?.root(for:id,in:current) else { retry = id; return }
             searchOrigin = nil
             search = ""; searching = false
-            followAfterSend = false
+            followingTail = false
             if let thread = draft.thread,target != thread,current.events[target]?.content.thread != thread {
                 store.switchThread(in:room.id,to:nil)
             }
@@ -579,7 +615,7 @@ struct Timeline: View {
         RoomInfo(store:store,room:room,row:row,open:$members,destination:$destination,tab:$infoTab)
     }
 
-    private func process(_ tools:[Object],id:String,phase:RunPhase?,live:Execution?) -> some View {
+    private func process(_ tools:[Object],id:String,phase:RunPhase?,live:Execution?,streaming:Bool = false) -> some View {
         let stopping = live.map { store.isStopping($0,in:room.id) } == true
         var stop:(() -> Void)?
         if let live,live.stop,!stopping,!store.sending.contains(room.id),!store.missingHistory(room.id) {
@@ -589,9 +625,12 @@ struct Timeline: View {
                            phase:stopping ? .stopping : phase,expanded:Binding(get:{
                                store.expandedTools[room.id]?.contains(id) == true
                            },set:{ open in
-                               if open { store.expandedTools[room.id,default:[]].insert(id) }
+                               if open {
+                                   followingTail = false
+                                   store.expandedTools[room.id,default:[]].insert(id)
+                               }
                                else { store.expandedTools[room.id]?.remove(id) }
-                           }),search:search,live:live,stop:stop)
+                           }),search:search,live:live,stop:stop,streaming:streaming)
     }
 
     func bubble(_ entry: ChatBubble, grouped:Bool, more:Bool, feed: RoomFeed, proxy: ScrollViewProxy,canWrite:Bool,canRedact:Bool,
@@ -654,7 +693,7 @@ struct Timeline: View {
                     }
                 }
                 if !mine && store.agentIDs.contains(item.sender) && (live != nil || feed.process[item.id] != nil) {
-                    process(feed.process[item.id] ?? [],id:entry.id,phase:feed.phases[item.id],live:live)
+                    process(feed.process[item.id] ?? [],id:entry.id,phase:feed.phases[item.id],live:live,streaming:entry.streaming)
                 }
                 if !visibleText.isEmpty && file?.name != entry.text && file?.path != entry.text && !(item.processOnly && feed.process[item.id] != nil)
                     && item.content["com.agentteams.execution"] == nil {

@@ -300,6 +300,15 @@ struct RoomFeed {
             if let final {
                 text = final.body
                 owner[final.id] = first.id
+                // If the preview arrived first, the completed turn still shows its trace above the answer.
+                if let origin = entries.drop(while:{ $0.id != first.id }).dropFirst()
+                    .prefix(while:{ $0.id != final.id }).first(where:{ $0.processOnly && process[$0.id] != nil }),
+                   let steps = process.removeValue(forKey:origin.id) {
+                    owner[origin.id] = first.id
+                    for entry in entries where owner[entry.id] == origin.id { owner[entry.id] = first.id }
+                    process[final.id,default:[]].insert(contentsOf:steps,at:0)
+                    if ended.contains(origin.id) { ended.insert(final.id) }
+                }
             } else if last.content["org.agentteams.answer_segment"] == .bool(true) {
                 text = previews.filter { $0.content["org.agentteams.answer_segment"] == .bool(true) }
                     .map(\.body).joined(separator:"\n").trimmingCharacters(in:.whitespacesAndNewlines)

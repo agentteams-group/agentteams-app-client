@@ -140,6 +140,19 @@ func checkFeed() throws {
     turns.ingest([try ending("failed")])
     precondition(!conversation().bubbles.contains { $0.id == "$p" } && conversation().process["$end"]?.count == 1)
     print("PASS · stable answer slot, segments, quiet terminal, failed turn, sender isolation and durable reply")
+    var lateProcessRoom = ChatRoom(id:"!late:s")
+    let thought: Object = ["org.agentteams.progress_only":.bool(true),"body":.string("思考"),
+        "org.agentteams.run":.object(["run_id":.string("task"),"blocks":.array([
+            .object(["type":.string("thinking"),"content":.string("核对回复")])])])]
+    lateProcessRoom.ingest(try [firstPreview,sampleEvent("$thought",2,thought),
+                                sampleEvent("$foreign-thought",3,thought,from:"@second:s"),
+                                sampleEvent("$thought-next",4,thought),ending("quiet"),sampleEvent("$final",10,answer)])
+    let lateProcessFeed = RoomFeed(lateProcessRoom,agents:agents)
+    precondition(lateProcessFeed.bubbles.map(\.id) == ["$p","$foreign-thought"])
+    precondition(lateProcessFeed.bubbles.first?.message.id == "$final" && lateProcessFeed.process["$final"]?.count == 2)
+    precondition(lateProcessFeed.root(for:"$thought-next",in:lateProcessRoom) == "$p")
+    precondition(lateProcessFeed.process["$foreign-thought"]?.count == 1)
+    print("PASS · late thinking folds above the durable answer without moving the preview or another Agent's process")
     try checkConcurrentReplies()
 }
 

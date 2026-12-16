@@ -35,14 +35,22 @@ struct ToolProcess:View {
     var search = ""
     var live:Execution?
     var stop:(() -> Void)?
+    var streaming = false
     @State private var dismissedSearch = ""
+    @State private var liveExpansion: Bool?
+    private var running: Bool {
+        if let phase { return phase == .running || phase == .stopping }
+        return live != nil || streaming || steps.contains(where:\.running)
+    }
     private var showing:Bool {
-        expanded || (!search.isEmpty && dismissedSearch != search && steps.contains { $0.matches(search) })
+        (running ? liveExpansion ?? true : expanded) ||
+            (!search.isEmpty && dismissedSearch != search && steps.contains { $0.matches(search) })
     }
     private func toggle() {
         let wasOpen = showing
         dismissedSearch = wasOpen ? search : ""
-        expanded = !wasOpen
+        if running { liveExpansion = !wasOpen }
+        else { expanded = !wasOpen }
     }
 
     private var status:String {
@@ -125,19 +133,50 @@ struct ToolProcess:View {
                     .help(showing ? "收起执行过程" : "展开执行过程")
                     .accessibilityValue(showing ? "已展开" : "已收起")
             }
-            if showing {
+            if showing && !steps.isEmpty {
+                ToolProcessSteps(steps:steps,search:search,followingLive:running)
+            }
+        }.onChange(of:running) { _,_ in liveExpansion = nil }
+    }
+}
+
+private struct ToolProcessSteps: View {
+    let steps: [ToolActivity]
+    let search: String
+    let followingLive: Bool
+    private struct Layout: Equatable {
+        var height: CGFloat = 0
+        var distanceToBottom: CGFloat = 0
+    }
+    @State private var layout = Layout()
+
+    var body: some View {
+        ScrollViewReader { scroll in
+            ScrollView {
                 VStack(alignment:.leading,spacing:0) {
                     ForEach(steps) { step in
                         ToolStep(step:step,first:step.id == steps.first?.id,last:step.id == steps.last?.id)
                             .background(step.matches(search) ? Color.brandGreen.opacity(0.22) : .clear,in:RoundedRectangle(cornerRadius:5))
+                            .id(step.id)
                     }
-                }.frame(maxWidth:420,alignment:.leading)
-            }
-        }
+                }.onGeometryChange(for:Layout.self) { content in
+                    Layout(height:content.size.height,
+                           distanceToBottom:content.size.height - (content.bounds(of:.scrollView)?.maxY ?? 0))
+                } action: { next in
+                    let shouldFollow = followingLive && layout.distanceToBottom <= 2 && next.height != layout.height
+                    layout = next
+                    if shouldFollow,next.distanceToBottom > 2,let last = steps.last { scroll.scrollTo(last.id,anchor:.bottom) }
+                }
+            }.frame(height:min(4 * ToolStep.rowHeight,max(layout.height,CGFloat(steps.count) * ToolStep.rowHeight)))
+                .onAppear {
+                    if followingLive,let last = steps.last { scroll.scrollTo(last.id,anchor:.bottom) }
+                }
+        }.frame(maxWidth:420,alignment:.leading)
     }
 }
 
 private struct ToolStep:View {
+    static let rowHeight: CGFloat = 26
     let step:ToolActivity
     let first:Bool
     let last:Bool
@@ -199,7 +238,7 @@ private struct ToolStep:View {
                     Image(systemName:"chevron.right").font(.system(size:10,weight:.medium))
                         .foregroundStyle(Color.muted).rotationEffect(.degrees(expanded ? 90 : 0))
                 }
-            }.lineLimit(1).frame(height:26).padding(.trailing,6)
+            }.lineLimit(1).frame(height:Self.rowHeight).padding(.trailing,6)
             if expanded && step.failed && !step.summary.isEmpty {
                 Text(step.summary).font(.system(size:12)).textSelection(.enabled)
                     .foregroundStyle(Color.danger).padding(.leading,96).padding(.bottom,4)

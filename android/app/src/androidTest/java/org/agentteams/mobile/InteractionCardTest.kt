@@ -286,18 +286,18 @@ class InteractionCardTest {
         compose.setContent {
             if (away.value) HistoryJump(rows.value, emptyMap(), unread.intValue) { away.value = false }
         }
-        compose.onNodeWithText("↓ 回到底部").assertIsDisplayed()
+        compose.onNodeWithText("回到最新").assertIsDisplayed()
         compose.runOnIdle { rows.value = listOf(message.copy(id = "old", revisionId = "old", timestamp = 5)) + rows.value }
-        compose.onNodeWithText("↓ 回到底部").assertIsDisplayed()
+        compose.onNodeWithText("回到最新").assertIsDisplayed()
         compose.runOnIdle {
             rows.value = listOf(message.copy(body = "终稿", revisionId = "edit", editedAt = 30), later)
         }
-        compose.onNodeWithText("↓ 新消息").assertIsDisplayed().performClick()
-        compose.onNodeWithText("↓ 新消息").assertDoesNotExist()
+        compose.onNodeWithText("新消息").assertIsDisplayed().performClick()
+        compose.onNodeWithText("新消息").assertDoesNotExist()
         compose.runOnIdle { away.value = true }
-        compose.onNodeWithText("↓ 回到底部").assertIsDisplayed()
+        compose.onNodeWithText("回到最新").assertIsDisplayed()
         compose.runOnIdle { unread.intValue = 1 }
-        compose.onNodeWithText("↓ 新消息").assertIsDisplayed()
+        compose.onNodeWithText("新消息").assertIsDisplayed()
     }
 
     @Test fun queueShowsOriginalTargetAndContextWhenAnotherAgentIsSelected() {
