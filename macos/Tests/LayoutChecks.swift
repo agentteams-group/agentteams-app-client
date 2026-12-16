@@ -1,6 +1,14 @@
 import SwiftUI
 import ATCore
 
+func checkChatHeading() {
+    let heading = MarkdownHeading("## 主持人结论")
+    precondition(heading?.level == 2 && heading?.text == "主持人结论")
+    precondition(MarkdownHeading("#议题") == nil)
+    precondition(MarkdownHeading("####### 文本") == nil)
+    print("PASS · chat headings use their Markdown level and display text without the syntax marker")
+}
+
 @MainActor func checkToolLayout() {
     let context = ToolActivity(["type":.string("tool_call"),"tool_name":.string("context_compaction"),
                                 "status":.string("running")],index:0)

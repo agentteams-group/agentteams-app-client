@@ -17,9 +17,14 @@ struct ChatMemberText: View {
         VStack(alignment:.leading,spacing:4) {
             if !missing.isEmpty { Text(mentions.render(AttributedString(missing.joined(separator:"、")))) }
             let lines = text.components(separatedBy:"\n")
-            if !text.contains("```"),lines.contains(where:{ listParts($0) != nil }) {
+            if !text.contains("```"),!text.contains("~~~"),
+               lines.contains(where:{ MarkdownHeading($0) != nil || listParts($0) != nil }) {
                 ForEach(Array(lines.enumerated()),id:\.offset) { _,line in
-                    if let (marker,body) = listParts(line) {
+                    if let heading = MarkdownHeading(line) {
+                        Text(inline(heading.text,mentions:mentions))
+                            .font(.system(size:max(14,18 - CGFloat(heading.level)),weight:.semibold))
+                            .accessibilityAddTraits(.isHeader).textSelection(.enabled)
+                    } else if let (marker,body) = listParts(line) {
                         HStack(alignment:.firstTextBaseline,spacing:6) {
                             Text(marker).foregroundStyle(.secondary).accessibilityHidden(true)
                             Text(inline(body,mentions:mentions)).textSelection(.enabled)

@@ -773,38 +773,40 @@ struct Composer: View {
 
     private var inputBar:some View {
         HStack(spacing:9) {
-            Menu {
-                Group {
-                    Button("照片图库") { choosingPhoto = true }
-                    Button("本机文件或图片") { pick() }
-                    Button("我的文件") { selecting = true }
-                }.disabled(draft.file != nil)
-                if let run,canSend,draft.attempt == nil {
-                    Divider()
-                    Button("排队发送") { store.enqueue(room.id,run:run); queueOpen = true }
-                }
-            } label: {
-                Label("添加附件",systemImage:"plus").labelStyle(.iconOnly)
-                    .frame(width:26,height:26).contentShape(Rectangle())
-            }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).help("附件与排队发送")
-                .disabled(busy || draft.edit != nil)
-            Menu {
-                Button("取消指定") { store.drafts[room.id]?.target = ""; store.drafts[room.id]?.transaction = UUID().uuidString }
-                ForEach(room.members.keys.filter { $0 != store.user }.sorted(),id:\.self) { member in
-                    Button(room.members[member] ?? member) {
-                        store.drafts[room.id, default:Draft()].target = member
-                        store.drafts[room.id]?.transaction = UUID().uuidString
+            HStack(spacing:5) {
+                Menu {
+                    Group {
+                        Button("照片图库") { choosingPhoto = true }
+                        Button("本机文件或图片") { pick() }
+                        Button("我的文件") { selecting = true }
+                    }.disabled(draft.file != nil)
+                    if let run,canSend,draft.attempt == nil {
+                        Divider()
+                        Button("排队发送") { store.enqueue(room.id,run:run); queueOpen = true }
                     }
-                }
-            } label: {
-                Label("提及成员",systemImage:"at").labelStyle(.iconOnly)
-                    .frame(width:26,height:26).contentShape(Rectangle())
-            }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).help("提及成员")
-                .disabled(busy || draft.edit != nil)
-            if let session = store.session {
-                ContextMeter(api:store.api,session:session,room:room,agents:store.agentIDs,
-                             group:group,runs:active) { id in
-                    Avatar(store:store,name:room.members[id] ?? id,pictures:[store.portrait(id,in:room)],size:22)
+                } label: {
+                    Label("添加附件",systemImage:"plus").labelStyle(.iconOnly)
+                        .frame(width:26,height:26).contentShape(Rectangle())
+                }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).help("附件与排队发送")
+                    .disabled(busy || draft.edit != nil)
+                Menu {
+                    Button("取消指定") { store.drafts[room.id]?.target = ""; store.drafts[room.id]?.transaction = UUID().uuidString }
+                    ForEach(room.members.keys.filter { $0 != store.user }.sorted(),id:\.self) { member in
+                        Button(room.members[member] ?? member) {
+                            store.drafts[room.id, default:Draft()].target = member
+                            store.drafts[room.id]?.transaction = UUID().uuidString
+                        }
+                    }
+                } label: {
+                    Label("提及成员",systemImage:"at").labelStyle(.iconOnly)
+                        .frame(width:26,height:26).contentShape(Rectangle())
+                }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).help("提及成员")
+                    .disabled(busy || draft.edit != nil)
+                if let session = store.session {
+                    ContextMeter(api:store.api,session:session,room:room,agents:store.agentIDs,
+                                 group:group,runs:active) { id in
+                        Avatar(store:store,name:room.members[id] ?? id,pictures:[store.portrait(id,in:room)],size:22)
+                    }
                 }
             }
             if !draft.target.isEmpty { Text(room.members[draft.target] ?? draft.target).lineLimit(1).font(.caption) }

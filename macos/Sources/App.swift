@@ -375,6 +375,10 @@ struct RoomList: View {
         if let room = store.matrix.rooms[item.id] {
             let recent = store.feeds[item.id]?.bubbles.filter { !$0.message.processOnly && $0.message.content["com.agentteams.execution"] == nil }
                 .max { $0.message.timestamp < $1.message.timestamp }
+            let preview = recent.map { message in
+                let firstLine = String(message.text.prefix { !$0.isNewline })
+                return MarkdownHeading(firstLine)?.text ?? message.text
+            }
             let unread = store.feeds[item.id]?.unreadNotices(for:store.user,after:store.markers[item.id],in:room) ?? []
             Button { store.selected = item.id; onSelect?() } label: {
                 HStack(spacing:9) {
@@ -395,7 +399,7 @@ struct RoomList: View {
                                 if unread.contains(where:\.isMention) { Text("@你") }
                                 else if room.highlights > 0 { Image(systemName:"bell.badge").accessibilityLabel("有重点通知") }
                             }
-                            Text(room.encrypted ? "加密房间" : recent?.text ?? item.subtitle).lineLimit(1)
+                            Text(room.encrypted ? "加密房间" : preview ?? item.subtitle).lineLimit(1)
                             Spacer(minLength:0)
                             if room.unread > 0 {
                                 Text(room.unread > 99 ? "99+" : "\(room.unread)").font(.system(size:11))
