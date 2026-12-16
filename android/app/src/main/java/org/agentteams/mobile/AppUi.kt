@@ -3,6 +3,9 @@
 package org.agentteams.mobile
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -139,6 +142,19 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     // Deliberately not saveable: passwords never enter saved instance state.
     var password by remember { mutableStateOf("") }
     var failure by remember(address, username, password) { mutableStateOf<LoginFailure?>(null) }
+    var scanError by remember(address) { mutableStateOf<String?>(null) }
+    val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
+        result.contents?.let { raw ->
+            val entry = scannedEntry(raw)
+            if (entry == null) {
+                scanError = "请扫描 Dashboard「局域网连接」中的地址二维码。"
+            } else {
+                if (entry != address) password = ""
+                address = entry
+                scanError = null
+            }
+        }
+    }
     val workspaceAddress = remember(address) { runCatching { ServerAddress(address) }.getOrNull() }
     val addressError = if (address.isNotEmpty() && workspaceAddress == null) {
         "请输入有效的 HTTP 或 HTTPS 地址，检查主机名和端口。"
@@ -190,7 +206,15 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text("AgentTeams 地址", style = sectionStyle)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("AgentTeams 地址", Modifier.weight(1f), style = sectionStyle)
+                        IconButton(enabled = !busy, onClick = {
+                            scanError = null
+                            scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                                .setPrompt("扫描 Dashboard 中的局域网地址").setBeepEnabled(false))
+                        }) { Icon(Icons.Outlined.QrCodeScanner, contentDescription = "扫码填入地址") }
+                    }
+                    scanError?.let { ErrorBanner(it) }
                     LoginInput(address, { address = it }, label = "AgentTeams 地址", placeholder = "https://at.example.com", enabled = !busy,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                         errorMessage = addressError)

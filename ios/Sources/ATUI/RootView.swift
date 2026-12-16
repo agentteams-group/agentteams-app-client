@@ -384,7 +384,13 @@ private struct LoginView: View {
 
     private var addressField: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text("AgentTeams 地址").font(.section)
+            HStack {
+                Text("AgentTeams 地址").font(.section)
+                #if os(iOS)
+                Spacer()
+                AddressScanButton(address: $workspace, password: $password).disabled(store.authenticating)
+                #endif
+            }
             TextField("AgentTeams 地址", text: $workspace, prompt: Text(verbatim: "https://at.example.com").foregroundColor(.muted))
                 .addressInput().accessibilityLabel("AgentTeams 地址")
                 .padding(.horizontal, 11).frame(minHeight: 44).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))

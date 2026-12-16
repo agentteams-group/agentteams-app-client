@@ -3,6 +3,27 @@ import Testing
 @testable import ATCore
 
 struct ContractTests {
+    @Test func scanOnlyFillsAnIPEntry() {
+        for address in ["https://192.168.1.20", "https://10.0.0.8:8443", "https://[fd00::10]:9443"] {
+            #expect(ServerAddress.scannedEntry(address) == address)
+        }
+        for invalid in [
+            "https://user:pass@192.168.1.1",
+            "https://192.168.1.1?token=a",
+            "https://192.168.1.1/#secret",
+            "https://192.168.1.1/dashboard/",
+            "https://192.168.1.1:0",
+            "https://192.168.1.1:65536",
+            "https://999.1.1.1",
+            "https://example.org",
+            "http://192.168.1.1",
+            "file:///tmp",
+            "javascript:alert(1)"
+        ] {
+            #expect(ServerAddress.scannedEntry(invalid) == nil)
+        }
+    }
+
     @Test func endpointValidationAndEncodedRoomPath() throws {
         #expect(throws: APIError.self) { try ServerAddress("https://user:password@example.com") }
         #expect(throws: APIError.self) { try ServerAddress("https://example.com?token=secret") }
