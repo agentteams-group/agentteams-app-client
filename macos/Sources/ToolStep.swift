@@ -177,7 +177,7 @@ private struct ToolProcessSteps: View {
 
 private struct ToolStep:View {
     static let rowHeight: CGFloat = 26
-    private static let elapsedWidth: CGFloat = 38
+    private static let elapsedWidth: CGFloat = 32
     let step:ToolActivity
     let first:Bool
     let last:Bool
