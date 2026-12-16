@@ -387,7 +387,7 @@ private struct LoginView: View {
         func makeBody(configuration: Configuration) -> some View {
             configuration.label.font(.bar)
                 .foregroundStyle(enabled ? Color.ink : .muted)
-                .background(enabled ? (configuration.isPressed ? Color.rgb(0xCEE36E) : .lime) : .selected,
+                .background(enabled ? (configuration.isPressed ? Color.brandGreenPressed : .brandGreen) : .selected,
                             in: RoundedRectangle(cornerRadius: 10))
         }
     }

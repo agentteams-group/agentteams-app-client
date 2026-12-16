@@ -148,7 +148,7 @@ private struct ContextControl<Picture:View>: View {
                     } label: {
                         HStack(spacing:4) { ContextWand(); Text(value.status == "busy" ? "确认排队" : "确认优化") }
                             .padding(.horizontal,9).padding(.vertical,6).foregroundStyle(.black)
-                            .background(Color.lime,in:RoundedRectangle(cornerRadius:7))
+                            .background(Color.brandGreen,in:RoundedRectangle(cornerRadius:7))
                     }.buttonStyle(.plain)
                 }
             } else {

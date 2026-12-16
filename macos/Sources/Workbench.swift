@@ -105,7 +105,7 @@ struct Workbench: View {
                         .font(.system(size:15,weight:.medium)).buttonStyle(.plain)
                         .foregroundStyle(store.work.page == page ? .primary : .secondary)
                         .frame(height:55).overlay(alignment:.bottom) {
-                            if store.work.page == page { Color.adaptive(0x798b2b,0xdaee7b).frame(height:2) }
+                            if store.work.page == page { Color.tabIndicator.frame(height:2) }
                         }
                 }
                 Spacer()

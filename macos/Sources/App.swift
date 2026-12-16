@@ -46,7 +46,9 @@ extension Color {
     init(rgb: Int) {
         self.init(.sRGB, red:Double(rgb >> 16)/255, green:Double(rgb >> 8 & 255)/255, blue:Double(rgb & 255)/255)
     }
-    static let lime = Color(rgb:0xdaee7b)
+    static let brandGreen = Color(rgb:0x1bc67b)
+    static let brandGreenPressed = Color(rgb:0x16a868)
+    static let tabIndicator = adaptive(0x098554,0x1bc67b)
     static let ink = Color(rgb:0x22252a)
     static func adaptive(_ light:Int,_ dark:Int) -> Color {
         Color(nsColor:NSColor(name:nil) { mode in
@@ -75,7 +77,7 @@ struct Primary: ButtonStyle {
         configuration.label.font(.system(size:13,weight:.medium))
             .foregroundStyle(enabled ? Color.ink : Color.muted)
             .padding(.horizontal,size == .small ? 8 : 10).frame(minHeight:size == .small ? 26 : 28)
-            .background(enabled ? (configuration.isPressed ? Color(rgb:0xcee36e) : .lime) : .chosen,
+            .background(enabled ? (configuration.isPressed ? Color.brandGreenPressed : .brandGreen) : .chosen,
                         in:RoundedRectangle(cornerRadius:6))
     }
 }
@@ -234,7 +236,7 @@ struct Login: View {
                 HStack(spacing:wide ? 48 : 24) {
                     VStack(alignment:.leading,spacing:0) {
                         Text(verbatim:"随时随地，连接你的")
-                        Text(verbatim:"7×24 Agent助手团队").foregroundStyle(Color(rgb:0x71e4ae))
+                        Text(verbatim:"7×24 Agent助手团队").foregroundStyle(Color.brandGreen)
                         Text("人与Agent团队，协作进化")
                             .font(.system(size:wide ? 20 : 16))
                             .foregroundStyle(Color(rgb:0xd4e2e4)).padding(.top,20)
@@ -292,7 +294,7 @@ struct Login: View {
                     .font(.system(size:15,weight:.medium))
                     .frame(maxWidth:.infinity,minHeight:46)
                     .foregroundStyle(disabled ? Color.muted : Color.ink)
-                    .background(disabled ? Color.canvas : Color.lime,in:RoundedRectangle(cornerRadius:10))
+                    .background(disabled ? Color.canvas : Color.brandGreen,in:RoundedRectangle(cornerRadius:10))
             }
             .buttonStyle(.plain).keyboardShortcut(.defaultAction).disabled(disabled)
         }
@@ -398,7 +400,7 @@ struct RoomList: View {
                             if room.unread > 0 {
                                 Text(room.unread > 99 ? "99+" : "\(room.unread)").font(.system(size:11))
                                     .padding(.horizontal,5).frame(minWidth:17,minHeight:17).fixedSize()
-                                    .foregroundStyle(Color.ink).background(Color.lime,in:Capsule())
+                                    .foregroundStyle(Color.ink).background(Color.brandGreen,in:Capsule())
                                     .accessibilityLabel("\(room.unread) 条未读")
                             }
                         }.font(.system(size:12)).foregroundStyle(Color.muted)

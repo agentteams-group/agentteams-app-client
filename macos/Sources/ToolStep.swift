@@ -129,7 +129,7 @@ struct ToolProcess:View {
                 VStack(alignment:.leading,spacing:0) {
                     ForEach(steps) { step in
                         ToolStep(step:step,first:step.id == steps.first?.id,last:step.id == steps.last?.id)
-                            .background(step.matches(search) ? Color.lime.opacity(0.22) : .clear,in:RoundedRectangle(cornerRadius:5))
+                            .background(step.matches(search) ? Color.brandGreen.opacity(0.22) : .clear,in:RoundedRectangle(cornerRadius:5))
                     }
                 }.frame(maxWidth:420,alignment:.leading)
             }

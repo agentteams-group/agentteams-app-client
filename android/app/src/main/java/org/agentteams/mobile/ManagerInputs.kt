@@ -317,7 +317,7 @@ internal fun ManagerSecureInputCard(context: ManagerInputContext, marker: Secure
         border = androidx.compose.foundation.BorderStroke(1.dp,theme.outlineVariant)) {
         Column(Modifier.padding(12.dp),verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.size(29.dp).background(Color(0xffdaee7b),RoundedCornerShape(7.dp)),contentAlignment = Alignment.Center) {
+                Box(Modifier.size(29.dp).background(brandGreen,RoundedCornerShape(7.dp)),contentAlignment = Alignment.Center) {
                     Icon(Icons.Outlined.Lock,null,Modifier.size(16.dp),tint = Color(0xff22252a))
                 }
                 Text(ticket?.title ?: "安全输入",style = typography.titleMedium)

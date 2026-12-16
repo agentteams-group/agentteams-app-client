@@ -224,7 +224,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFDAEE7B),
+                        containerColor = brandGreen,
                         contentColor = Color(0xFF22252A),
                         disabledContainerColor = MaterialTheme.colorScheme.primaryContainer,
                         disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant

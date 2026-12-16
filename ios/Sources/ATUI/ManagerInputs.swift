@@ -274,7 +274,7 @@ struct ManagerSecureInputCard: View {
             HStack(alignment:.center,spacing:9) {
                 Image(systemName:"lock.shield")
                     .font(.system(size:14,weight:.medium)).foregroundStyle(Color.ink)
-                    .frame(width:29,height:29).background(Color.lime,in:RoundedRectangle(cornerRadius:7))
+                    .frame(width:29,height:29).background(Color.brandGreen,in:RoundedRectangle(cornerRadius:7))
                     .accessibilityHidden(true)
                 Text(ticket?.title ?? "安全输入").font(.subheadline.weight(.semibold))
             }
@@ -456,7 +456,7 @@ private struct ManagerMacAction: ButtonStyle {
         configuration.label.font(.subheadline.weight(.medium))
             .foregroundStyle(enabled ? Color.ink : Color.muted)
             .padding(.horizontal,12).frame(minHeight:28)
-            .background(enabled ? Color.lime.opacity(configuration.isPressed ? 0.75 : 1) : .canvas,
+            .background(enabled ? (configuration.isPressed ? Color.brandGreenPressed : .brandGreen) : .canvas,
                         in:RoundedRectangle(cornerRadius:6))
     }
 }

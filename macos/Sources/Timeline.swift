@@ -240,7 +240,7 @@ struct Timeline: View {
                                     } action: { fraction in
                                         if let fraction { tracker.top = ReadingSpot(id:item.id,anchor:fraction) }
                                     }
-                                    .background(anchor == item.id ? Color.lime.opacity(0.14) : .clear,in:RoundedRectangle(cornerRadius:9))
+                                    .background(anchor == item.id ? Color.brandGreen.opacity(0.14) : .clear,in:RoundedRectangle(cornerRadius:9))
                                     .background(alignment:.bottom) {
                                         if item.id == visible.last?.id {
                                             // The final bubble can be visible even when a lazy stack has discarded its footer.
@@ -459,7 +459,7 @@ struct Timeline: View {
                 if let title = newTasks.first {
                     Button { newTasks = []; infoTab = "任务"; members = true } label: {
                         Label(newTasks.count > 1 ? "\(newTasks.count) 个任务已创建" : "任务已创建",systemImage:"checklist")
-                            .font(.caption).padding(6).background(Color.lime.opacity(0.24),in:RoundedRectangle(cornerRadius:6))
+                            .font(.caption).padding(6).background(Color.brandGreen.opacity(0.24),in:RoundedRectangle(cornerRadius:6))
                     }.help(title).transition(.move(edge:.trailing).combined(with:.opacity))
                 }
                 Button { newTasks = []; infoTab = "任务"; members = true } label: {

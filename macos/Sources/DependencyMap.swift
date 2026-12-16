@@ -170,7 +170,7 @@ struct DependencyMap: View {
                             }.font(.caption)
                         }.padding(.horizontal,10)
                             .frame(width:layout.card.width,height:layout.card.height,alignment:.leading)
-                            .background(active ? Color.lime.opacity(0.25) : Color.surface,in:RoundedRectangle(cornerRadius:9))
+                            .background(active ? Color.brandGreen.opacity(0.25) : Color.surface,in:RoundedRectangle(cornerRadius:9))
                             .overlay(RoundedRectangle(cornerRadius:9).stroke(active ? Color(rgb:0x90a930) : Color.secondary.opacity(0.24),lineWidth:active ? 2 : 1))
                             .contentShape(Rectangle())
                     }.buttonStyle(.plain).help(node.title).accessibilityAddTraits(active ? .isSelected : [])

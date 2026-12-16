@@ -1,6 +1,8 @@
 package org.agentteams.mobile
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -127,7 +129,10 @@ class LoginScreenTest {
         compose.onNodeWithContentDescription("密码").performScrollTo().performTextInput(" secret ")
         compose.onNodeWithText("密码").performScrollTo().assertIsDisplayed()
         assertNull(result)
-        compose.onNodeWithText("进入工作区").performScrollTo().assertIsEnabled().performClick()
+        val action = compose.onNodeWithText("进入工作区").performScrollTo().assertIsEnabled()
+        val pixels = action.captureToImage().toPixelMap()
+        assertEquals(0xff1bc67b.toInt(), pixels[pixels.width / 6, pixels.height / 4].toArgb())
+        action.performClick()
         compose.runOnIdle { assertEquals(listOf("https://at.example.com", "https://at.example.com", "alice", " secret "), result) }
     }
 

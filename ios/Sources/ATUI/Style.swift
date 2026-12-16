@@ -19,8 +19,9 @@ extension Color {
     static let selected = paired(0xECEEF1, 0x2D3037)
     static let surface = paired(0xFFFFFF, 0x22252B)
     static let line = paired(0xE5E7EB, 0x34373E)
-    static let lime = rgb(0xDAEE7B)
-    static let tabIndicator = paired(0x798B2B, 0xDAEE7B)
+    static let brandGreen = rgb(0x1BC67B)
+    static let brandGreenPressed = rgb(0x16A868)
+    static let tabIndicator = paired(0x098554, 0x1BC67B)
     static let running = paired(0x007833, 0x62E89A)
     static let success = paired(0x006D2C, 0x6CDC90)
     static let danger = paired(0xAC0216, 0xFF696D)
@@ -44,7 +45,7 @@ struct ActionStyle: ButtonStyle {
             .foregroundStyle(enabled ? (primary ? Color.rgb(0x22252A) : .ink) : .muted)
             .padding(.horizontal, 8).padding(.vertical, 4)
             .frame(minWidth: 44, minHeight: 28)
-            .background(primary ? (enabled ? (configuration.isPressed ? Color.rgb(0xCEE36E) : .lime) : .selected) : .surface,
+            .background(primary ? (enabled ? (configuration.isPressed ? Color.brandGreenPressed : .brandGreen) : .selected) : .surface,
                         in: RoundedRectangle(cornerRadius: 6))
             .overlay { if !primary { RoundedRectangle(cornerRadius: 6).stroke(Color.line) } }
             .frame(minHeight: 44).contentShape(Rectangle())

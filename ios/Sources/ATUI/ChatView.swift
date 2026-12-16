@@ -503,7 +503,7 @@ struct ChatView: View {
                                 .background {
                                     if highlighted == row.id {
                                         RoundedRectangle(cornerRadius:10)
-                                            .fill(Color.lime.opacity(0.14))
+                                            .fill(Color.brandGreen.opacity(0.14))
                                             .overlay { RoundedRectangle(cornerRadius:10).stroke(Color.running,lineWidth:1) }
                                             .padding(-3)
                                     }
