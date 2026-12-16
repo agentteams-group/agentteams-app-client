@@ -94,7 +94,7 @@ private final class SpeechStub: URLProtocol {
         print("PASS · Matrix-only session → Dashboard sign-in → Bailian available, same user and draft, no audio sent")
     } catch { await store.logout(); throw error }
     await store.logout()
-    await store.login(matrix:server.base.absoluteString,controller:server.base.absoluteString,user:user,password:password)
+    await store.login(address:server.base.absoluteString,user:user,password:password)
     guard let signed = store.signed else { throw APIError.invalidResponse }
     do {
         let me = try await store.api.me(signed.account)
