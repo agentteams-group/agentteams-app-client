@@ -177,7 +177,7 @@ private struct ToolProcessSteps: View {
 
 private struct ToolStep:View {
     static let rowHeight: CGFloat = 26
-    private static let elapsedWidth: CGFloat = 50
+    private static let elapsedWidth: CGFloat = 52
     let step:ToolActivity
     let first:Bool
     let last:Bool
@@ -215,10 +215,10 @@ private struct ToolStep:View {
                 HStack(spacing:3) {
                     if let time = step.elapsed {
                         Image(systemName:"clock").font(.system(size:10))
-                        Text(time).monospacedDigit()
+                        Text(time).monospacedDigit().minimumScaleFactor(0.8).help(time)
                     }
                 }.font(.system(size:11)).foregroundStyle(Color.muted)
-                    .frame(minWidth:Self.elapsedWidth,alignment:.leading).fixedSize()
+                    .frame(width:Self.elapsedWidth,alignment:.leading)
                 if thinking {
                     Text(step.summary.isEmpty ? step.title : step.summary).foregroundStyle(Color.muted)
                 } else {
