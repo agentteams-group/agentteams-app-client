@@ -742,6 +742,23 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testContextUsagePanelShowsTokenCountsAndPercentage() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_CONTEXT_SAMPLE"] == "1", "Requires the local context sample.")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        try openAssistant(app,name:try XCTUnwrap(env["AT_IOS_SEARCH_ROOM"]),throughReminder:false)
+        let meter = app.buttons["chat.context"]
+        XCTAssertTrue(meter.waitForExistence(timeout:10))
+        meter.tap()
+        XCTAssertTrue(app.staticTexts["已用 / 总量 · 占用率"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.staticTexts["36.2K / 258.4K · 14%"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label ENDSWITH %@", "优化上下文")).firstMatch.exists)
+        capture("chatContextUsage")
+    }
+
+    @MainActor
     func testChatReadingAndMultilineDraft() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_HISTORY_DRAFT"] == "1",

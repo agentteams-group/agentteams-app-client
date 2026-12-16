@@ -25,7 +25,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import kotlinx.coroutines.*
 import org.agentteams.mobile.core.*
-import kotlin.math.roundToInt
 
 @Composable internal fun ContextWand() {
     val color = LocalContentColor.current
@@ -57,7 +56,7 @@ import kotlin.math.roundToInt
         Canvas(Modifier.fillMaxSize().padding(1.dp)) {
             val style = Stroke(2.dp.toPx(), cap = StrokeCap.Round)
             drawCircle(track, style = style)
-            usage?.fraction?.let { drawArc(color, -90f, 360f * it.toFloat(), false, style = style) }
+            usage?.fraction?.takeIf { it > 0 }?.let { drawArc(color, -90f, 360f * minOf(it, 1.0).toFloat(), false, style = style) }
         }
         if (group) Icon(Icons.Filled.Group, null, Modifier.size(14.dp))
     }
@@ -134,7 +133,7 @@ import kotlin.math.roundToInt
         title.isNotBlank() && ids.none { it != id && members[it] == title }
     } ?: id
     fun label(id: String) = name(id) + " · 上下文用量" +
-        (values[id]?.fraction?.let { " ${(it * 100).roundToInt()}%" } ?: "暂不可用")
+        (values[id]?.summary?.let { " $it" } ?: "暂不可用")
 
     IconButton(onClick = {
         target = null
@@ -166,8 +165,11 @@ import kotlin.math.roundToInt
                     }
                 } else {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("上下文用量", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Column(Modifier.weight(1f)) {
+                            Text("上下文用量", style = MaterialTheme.typography.titleSmall)
+                            Text("已用 / 总量 · 占用率", style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         IconButton(onClick = { ids.forEach { request(it) } }) {
                             Icon(Icons.Filled.Refresh, "刷新用量", Modifier.size(18.dp))
                         }
@@ -177,9 +179,16 @@ import kotlin.math.roundToInt
                         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Avatar(name(agent), true, state.avatarKey(agent))
-                            Text(name(agent), Modifier.weight(1f).semantics { contentDescription = label(agent) },
-                                maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-                            UsageRing(usage, false, small = true)
+                            Column(Modifier.weight(1f)) {
+                                Text(name(agent), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                                usage?.summary?.let { summary ->
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        UsageRing(usage, false, small = true)
+                                        Text(summary, style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
                             when {
                                 agent in failures -> TextButton(onClick = { request(agent) }) { Text("请求失败，重试") }
                                 agent in writing || usage == null -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -195,15 +204,20 @@ import kotlin.math.roundToInt
                                         "failed" -> "重试优化"
                                         else -> "优化上下文"
                                     }
-                                    IconButton(onClick = { target = agent }, modifier = Modifier.semantics {
+                                    TextButton(onClick = { target = agent }, modifier = Modifier.semantics {
                                         contentDescription = name(agent) + " · " + action
-                                    }) { ContextWand() }
+                                    }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                                        ContextWand()
+                                        Spacer(Modifier.width(3.dp))
+                                        Text("优化")
+                                    }
                                 }
-                                usage.status == "unsupported" -> Text("不支持")
-                                usage.fraction == 0.0 -> Text(String.format(java.util.Locale.US, "0 / %,d", usage.window_tokens))
-                                usage.read_only && usage.fraction != null -> Text("只读")
-                                usage.status == "unavailable" -> Text("暂无用量")
-                                else -> TextButton(onClick = { request(agent) }) { Text("暂不可用，重试") }
+                                usage.status == "unsupported" -> Text("不支持优化")
+                                usage.status == "unavailable" && usage.summary == null -> Text("暂无用量")
+                                usage.read_only -> Text("只读")
+                                else -> if (usage.summary == null) {
+                                    TextButton(onClick = { request(agent) }) { Text("暂不可用，重试") }
+                                }
                             }
                         }
                     }

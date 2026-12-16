@@ -35,8 +35,8 @@ private struct UsageRing: View {
     var body: some View {
         ZStack {
             Circle().stroke(Color.secondary.opacity(0.22),lineWidth:2)
-            if let value = usage?.fraction {
-                Circle().trim(from:0,to:value).stroke(tint,style:StrokeStyle(lineWidth:2,lineCap:.round))
+            if let value = usage?.fraction, value > 0 {
+                Circle().trim(from:0,to:min(1,value)).stroke(tint,style:StrokeStyle(lineWidth:2,lineCap:.round))
                     .rotationEffect(.degrees(-90))
             }
             if group { Image(systemName:"person.2.fill").font(.system(size:10)) }
@@ -84,8 +84,8 @@ private struct ContextControl<Picture:View>: View {
         ids.sorted { (values[$0]?.fraction ?? -1) > (values[$1]?.fraction ?? -1) }
     }
     private var hint: String {
-        guard let id = ordered.first, let value = values[id]?.fraction else { return "上下文用量暂不可用" }
-        return (group ? name(id) + " · " : "") + "上下文用量 " + value.formatted(.percent)
+        guard let id = ordered.first, let value = values[id]?.summary else { return "上下文用量暂不可用" }
+        return (group ? name(id) + " · " : "") + "上下文用量 " + value
     }
     private func name(_ id: String) -> String {
         guard let name = room.members[id], !name.isEmpty,
@@ -154,7 +154,10 @@ private struct ContextControl<Picture:View>: View {
                 }
             } else {
                 HStack {
-                    Text("上下文用量").font(.caption).foregroundStyle(.secondary)
+                    VStack(alignment:.leading,spacing:2) {
+                        Text("上下文用量").font(.headline)
+                        Text("已用 / 总量 · 占用率").font(.caption).foregroundStyle(.secondary)
+                    }
                     Spacer()
                     Button { refresh() } label: {
                         Image(systemName:"arrow.clockwise").frame(width:hit,height:hit).contentShape(Rectangle())
@@ -177,12 +180,19 @@ private struct ContextControl<Picture:View>: View {
                 let usage = values[id]
                 HStack(spacing:7) {
                     picture(id)
-                    Text(name(id)).lineLimit(1)
+                    VStack(alignment:.leading,spacing:3) {
+                        Text(name(id)).lineLimit(1)
+                        if let summary = usage?.summary {
+                            HStack(spacing:5) {
+                                UsageRing(usage:usage).frame(width:12,height:12)
+                                Text(summary).font(.caption.monospacedDigit())
+                            }.foregroundStyle(.secondary)
+                        }
+                    }
                     Spacer(minLength:0)
-                    UsageRing(usage:usage).frame(width:13,height:13)
                     actions(id,usage)
-                }.accessibilityElement(children:.contain)
-                    .accessibilityLabel(name(id) + " · " + (usage?.fraction?.formatted(.percent) ?? "用量未知"))
+                }.frame(minHeight:hit)
+                    .accessibilityElement(children:.contain)
             }
         }.fixedSize(horizontal:false,vertical:true)
     }
@@ -205,17 +215,16 @@ private struct ContextControl<Picture:View>: View {
                     else if completed.contains(id) { Text("已优化") }
                     let label = usage.status == "busy" ? "排队优化" : usage.status == "failed" ? "重试优化" : "优化上下文"
                     Button { target = id } label: {
-                        ContextWand().frame(width:hit,height:hit).contentShape(Rectangle())
+                        HStack(spacing:3) { ContextWand(); Text("优化") }
+                            .frame(minWidth:hit,minHeight:hit).contentShape(Rectangle())
                     }.buttonStyle(.plain).help(label).accessibilityLabel(name(id) + " · " + label)
-                } else if usage.fraction == 0, let window = usage.window_tokens {
-                    Text("0 / \(window.formatted(.number.locale(Locale(identifier:"en_US"))))").monospacedDigit()
-                } else if usage.status == "unavailable" {
-                    Text("暂无用量")
                 } else if usage.status == "unsupported" {
-                    Text("不支持")
-                } else if usage.read_only == true && usage.fraction != nil {
+                    Text("不支持优化")
+                } else if usage.status == "unavailable" && usage.summary == nil {
+                    Text("暂无用量")
+                } else if usage.read_only == true {
                     Text("只读")
-                } else {
+                } else if usage.summary == nil {
                     Button("暂不可用，重试") { request(id) }
                 }
             }

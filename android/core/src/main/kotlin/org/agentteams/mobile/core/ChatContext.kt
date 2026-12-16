@@ -2,6 +2,9 @@ package org.agentteams.mobile.core
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
+import java.math.RoundingMode
+import java.text.NumberFormat
+import java.util.Locale
 
 enum class ContextAction(val path: String) { Compact("compact"), Cancel("cancel") }
 enum class ContextBand { Green, Yellow, Orange, Red }
@@ -15,8 +18,30 @@ enum class ContextBand { Green, Yellow, Orange, Red }
     val pending get() = status == "queued" || status == "compacting"
     val canOptimize get() = !read_only && status in setOf("ready", "busy", "failed")
     val fraction: Double? get() {
-        if (used_tokens == null || used_tokens < 0 || window_tokens == null || window_tokens <= 0) return null
-        return (used_tokens.toDouble() / window_tokens).coerceAtMost(1.0)
+        if (status == "unsupported" || used_tokens == null || used_tokens < 0 || window_tokens == null || window_tokens <= 0) return null
+        return used_tokens.toDouble() / window_tokens
+    }
+    val summary: String? get() {
+        val usage = fraction ?: return null
+        val used = used_tokens ?: return null
+        val window = window_tokens ?: return null
+        fun count(tokens: Long): String = when {
+            tokens >= 1_000_000 -> NumberFormat.getNumberInstance(Locale.US).apply {
+                maximumFractionDigits = 2
+                roundingMode = RoundingMode.HALF_UP
+            }.format(tokens / 1_000_000.0) + "M"
+            tokens >= 1_000 -> NumberFormat.getNumberInstance(Locale.US).apply {
+                maximumFractionDigits = 1
+                roundingMode = RoundingMode.HALF_UP
+            }.format(tokens / 1_000.0) + "K"
+            else -> tokens.toString()
+        }
+        val percent = if (usage > 0 && usage < 0.001) "<0.1%" else
+            NumberFormat.getPercentInstance(Locale.US).apply {
+                maximumFractionDigits = 1
+                roundingMode = RoundingMode.HALF_UP
+            }.format(usage)
+        return "${count(used)} / ${count(window)} · $percent"
     }
     val band: ContextBand? get() {
         val usage = fraction ?: return null
