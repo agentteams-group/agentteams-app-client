@@ -10,6 +10,14 @@ val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
 fun JsonObject.text(key: String): String? = (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
 fun JsonObject.obj(key: String): JsonObject? = get(key) as? JsonObject
 
+// A login QR carries only the active HTTPS IP origin, never a path or credentials.
+fun scannedEntry(raw: String): String? {
+    if (!raw.matches(Regex("""https://(?:[0-9]{1,3}(?:\.[0-9]{1,3}){3}|\[[0-9a-fA-F:]+])(?::[1-9][0-9]{0,4})?"""))) return null
+    val url = runCatching { ServerAddress(raw).base }.getOrNull() ?: return null
+    if (':' !in url.host && !url.host.split('.').all { it.toIntOrNull() in 0..255 && it.toInt().toString() == it }) return null
+    return raw
+}
+
 class ServerAddress(raw: String) {
     val base: HttpUrl
     val usesUnencryptedHttp: Boolean get() = !base.isHttps

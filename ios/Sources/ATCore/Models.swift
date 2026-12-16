@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 public enum JSONValue: Codable, Sendable, Equatable {
     case string(String), number(Double), bool(Bool), object([String: JSONValue]), array([JSONValue]), null
@@ -33,6 +34,15 @@ public enum JSONValue: Codable, Sendable, Equatable {
 public struct ServerAddress: Codable, Hashable, Sendable {
     public let base: URL
     package var usesUnencryptedHTTP: Bool { base.scheme?.lowercased() == "http" }
+
+    package static func scannedEntry(_ raw: String) -> String? {
+        guard raw.hasPrefix("https://"), let address = try? ServerAddress(raw),
+              let host = address.base.host(percentEncoded: false),
+              IPv4Address(host) != nil || IPv6Address(host) != nil else { return nil }
+        let literal = host.contains(":") ? "[\(host)]" : host
+        let port = address.base.port.map { ":\($0)" } ?? ""
+        return raw == "https://\(literal)\(port)" ? raw : nil
+    }
 
     public init(_ raw: String) throws {
         guard let c = URLComponents(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),

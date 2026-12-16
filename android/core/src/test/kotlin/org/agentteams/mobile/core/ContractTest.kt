@@ -5,6 +5,25 @@ import org.junit.Test
 import kotlin.test.*
 
 class ContractTest {
+    @Test fun scanOnlyFillsAnIPEntry() {
+        listOf("https://192.168.1.20", "https://10.0.0.8:8443", "https://[fd00::10]:9443").forEach {
+            assertEquals(it, scannedEntry(it))
+        }
+        listOf(
+            "https://user:pass@192.168.1.1",
+            "https://192.168.1.1?token=a",
+            "https://192.168.1.1/#secret",
+            "https://192.168.1.1/dashboard/",
+            "https://192.168.1.1:0",
+            "https://192.168.1.1:65536",
+            "https://999.1.1.1",
+            "https://example.org",
+            "http://192.168.1.1",
+            "file:///tmp",
+            "javascript:alert(1)"
+        ).forEach { assertNull(scannedEntry(it)) }
+    }
+
     @Test fun shortAssigneeNamesMatchOnlyAnUnambiguousMemberOfTheTaskTeam() {
         val team = Team("dev", leaderName = "lead", admin = Team.Member("alice"),
             workerMembers = listOf(Team.Member("tester"), Team.Member("shared")),
