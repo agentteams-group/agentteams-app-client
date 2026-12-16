@@ -71,13 +71,12 @@ import kotlin.math.roundToInt
     val ids = chat.members.keys.filter { it != session.userId && it in state.agentIds }.sorted()
     if (ids.isEmpty()) return
     key(session.id, room, ids) {
-        val latest = messages.lastOrNull { it.sender in ids && !it.streaming && it.runId != null }
-        ContextControl(state, api, session, room, ids, group || ids.size > 1, latest?.id)
+        ContextControl(state, api, session, room, ids, group || ids.size > 1, messages)
     }
 }
 
 @Composable private fun ContextControl(state: AppState, api: ApiClient, session: AccountSession,
-                                       room: String, ids: List<String>, group: Boolean, latest: String?) {
+                                       room: String, ids: List<String>, group: Boolean, messages: List<ChatMessage>) {
     val scope = rememberCoroutineScope()
     val jobs = remember { mutableMapOf<String, Job>() }
     val values = remember { mutableStateMapOf<String, ChatContextUsage>() }
@@ -87,7 +86,7 @@ import kotlin.math.roundToInt
     var opened by remember { mutableStateOf(false) }
     var target by remember { mutableStateOf<String?>(null) }
 
-    fun request(id: String, action: ContextAction? = null) {
+    fun request(id: String, action: ContextAction? = null, afterReply: Boolean = false) {
         if (id in writing) return
         jobs[id]?.cancel()
         if (action != null) writing[id] = true
@@ -105,6 +104,10 @@ import kotlin.math.roundToInt
                     }
                     values[id] = next
                     if (target == id && !next.canOptimize) target = null
+                    if (afterReply && action == null && attempt == 0 && next.status == "unavailable") {
+                        delay(1000L)
+                        continue
+                    }
                     if (!next.pending || attempt == 60) break
                     delay(if (next.status == "queued") 5000L else 2000L)
                 }
@@ -121,7 +124,10 @@ import kotlin.math.roundToInt
         }
     }
 
-    LaunchedEffect(latest) { ids.forEach { request(it) } }
+    ids.forEach { id ->
+        val latest = messages.lastOrNull { it.sender == id && !it.streaming && it.runId != null }
+        LaunchedEffect(id, latest?.id) { request(id, afterReply = latest != null) }
+    }
     val ordered = ids.sortedByDescending { values[it]?.fraction }
     val members = state.matrix.rooms[room]?.members.orEmpty()
     fun name(id: String) = members[id]?.takeIf { title ->
@@ -195,6 +201,7 @@ import kotlin.math.roundToInt
                                 }
                                 usage.status == "unsupported" -> Text("不支持")
                                 usage.read_only && usage.fraction != null -> Text("只读")
+                                usage.status == "unavailable" -> Text("暂无用量")
                                 else -> TextButton(onClick = { request(agent) }) { Text("暂不可用，重试") }
                             }
                         }

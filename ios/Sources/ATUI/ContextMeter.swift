@@ -113,7 +113,14 @@ private struct ContextControl<Picture:View>: View {
             panel
                 .presentationCompactAdaptation(.popover)
         }
-        .onChange(of:runs.map(\.id),initial:true) { _,_ in refresh() }
+        .onChange(of:runs,initial:true) { previous,current in
+            if previous == current { refresh(); return }
+            for id in ids {
+                let wasActive = previous.contains { $0.agent == id }
+                let active = current.contains { $0.agent == id }
+                if wasActive != active { request(id,afterReply:wasActive) }
+            }
+        }
         .onChange(of:phase) { _,new in
             if new == .active { refresh() }
             if new == .background { stop() }
@@ -199,6 +206,8 @@ private struct ContextControl<Picture:View>: View {
                     Button { target = id } label: {
                         ContextWand().frame(width:hit,height:hit).contentShape(Rectangle())
                     }.buttonStyle(.plain).help(label).accessibilityLabel(name(id) + " · " + label)
+                } else if usage.status == "unavailable" {
+                    Text("暂无用量")
                 } else if usage.status == "unsupported" {
                     Text("不支持")
                 } else if usage.read_only == true && usage.fraction != nil {
@@ -229,7 +238,7 @@ private struct ContextControl<Picture:View>: View {
         for id in ids where !writing.contains(id) { request(id) }
     }
 
-    private func request(_ id: String, action: ContextAction? = nil) {
+    private func request(_ id: String, action: ContextAction? = nil, afterReply: Bool = false) {
         guard !writing.contains(id), phase == .active else { return }
         jobs[id]?.cancel()
         if action != nil { writing.insert(id) }
@@ -248,6 +257,10 @@ private struct ContextControl<Picture:View>: View {
                     }
                     values[id] = next
                     if target == id && !next.canOptimize { target = nil }
+                    if afterReply && action == nil && attempt == 0 && next.status == "unavailable" {
+                        try await Task.sleep(for:.seconds(1))
+                        continue
+                    }
                     if !next.pending || attempt == 60 { break }
                     try await Task.sleep(for:.seconds(next.status == "queued" ? 5 : 2))
                 }
