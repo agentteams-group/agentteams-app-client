@@ -56,6 +56,7 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertGreaterThan(privacy.frame.minY,secure.frame.maxY)
         XCTAssertFalse(app.staticTexts["https://api.openai.com/v1"].exists)
         XCTAssertTrue(app.staticTexts["准备好了，请核对连接后输入凭证。"].exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "[secure_input:")).firstMatch.exists)
         capture("secure-input-ios-pending")
         app.buttons["连接详情"].tap()
         XCTAssertTrue(app.staticTexts["https://api.openai.com/v1"].exists)
