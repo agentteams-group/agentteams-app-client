@@ -40,6 +40,14 @@ import ATCore
     let pending = ToolProcess(steps:mixed,phase:.completed,expanded:.constant(false))
     let narrow = NSHostingController(rootView:pending).sizeThatFits(in:CGSize(width:296,height:800))
     precondition(narrow.width <= 296 && narrow.height <= 30,"Unexpected pending summary \(narrow)")
+    let untimed = ToolActivity(["type":.string("thinking"),"text":.string("核对结果")],index:0)
+    let timed = ToolActivity(["type":.string("tool_call"),"tool_name":.string("execute_command"),
+                              "status":.string("failed"),"started_at":.number(1000),"finished_at":.number(1004)],index:1)
+    precondition(untimed.elapsed == nil && timed.elapsed != nil)
+    let compactSteps = ToolProcess(steps:[untimed,timed],phase:.running,expanded:.constant(false))
+    let compactStepsSize = NSHostingController(rootView:compactSteps).sizeThatFits(in:CGSize(width:240,height:800))
+    precondition(compactStepsSize.width <= 240 && (79...84).contains(compactStepsSize.height),
+                 "Timed and untimed steps must fit on one line each: \(compactStepsSize)")
     let liveSteps = (0..<12).map { ToolActivity(["type":.string("thinking"),"content":.string("步骤 \($0)")],index:$0) }
     for phase in [RunPhase.running,nil] {
         let live = ToolProcess(steps:liveSteps,phase:phase,expanded:.constant(false),streaming:true)

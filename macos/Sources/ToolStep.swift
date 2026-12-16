@@ -211,12 +211,6 @@ private struct ToolStep:View {
             HStack(spacing:5) {
                 Image(systemName:icon).font(.system(size:14)).foregroundStyle(color).frame(width:25)
                     .accessibilityLabel(step.status)
-                HStack(spacing:3) {
-                    if let time = step.elapsed {
-                        Image(systemName:"clock").font(.system(size:10))
-                        Text(time).monospacedDigit()
-                    }
-                }.font(.system(size:11)).foregroundStyle(Color.muted).frame(minWidth:61,alignment:.leading).fixedSize()
                 if thinking {
                     Text(step.summary.isEmpty ? step.title : step.summary).foregroundStyle(Color.muted)
                 } else {
@@ -233,6 +227,13 @@ private struct ToolStep:View {
                     }
                 }
                 Spacer(minLength:0)
+                if let time = step.elapsed {
+                    Label {
+                        Text(time).monospacedDigit()
+                    } icon: {
+                        Image(systemName:"clock").font(.system(size:10))
+                    }.font(.system(size:11)).foregroundStyle(Color.muted).fixedSize()
+                }
                 if !complete && !step.status.isEmpty { Text(step.status).font(.system(size:12)).foregroundStyle(color).fixedSize() }
                 if hasDetails {
                     Image(systemName:"chevron.right").font(.system(size:10,weight:.medium))
@@ -241,7 +242,7 @@ private struct ToolStep:View {
             }.lineLimit(1).frame(height:Self.rowHeight).padding(.trailing,6)
             if expanded && step.failed && !step.summary.isEmpty {
                 Text(step.summary).font(.system(size:12)).textSelection(.enabled)
-                    .foregroundStyle(Color.danger).padding(.leading,96).padding(.bottom,4)
+                    .foregroundStyle(Color.danger).padding(.leading,30).padding(.bottom,4)
             }
         }.contentShape(Rectangle())
     }
