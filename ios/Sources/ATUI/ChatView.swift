@@ -848,6 +848,7 @@ struct ChatView: View {
             if separateField {
                 messageField.disabled(!canCompose).allowsHitTesting(!recordingBar)
                     .padding(.horizontal,10).background(Color.canvas,in:RoundedRectangle(cornerRadius:13))
+                    .padding(.top,6)
             }
             HStack(spacing: 0) {
                 HStack(spacing: 0) {
@@ -1301,6 +1302,10 @@ final class TimelineCache {
                       message.blocks.contains(where:{ $0["type"] == .string("text") && $0["isStreaming"] != .bool(true) }),
                   let seconds = Int(exactly:((message.updatedAt - start) / 1000).rounded(.down)) else { continue }
             starts[key] = nil
+            if seconds == 0 {
+                labels[row.id] = "用时不到 1 秒"
+                continue
+            }
             var parts = [String]()
             if seconds >= 86400 { parts.append("\(seconds / 86400) 天") }
             if seconds >= 3600 { parts.append("\(seconds / 3600 % 24) 小时") }
