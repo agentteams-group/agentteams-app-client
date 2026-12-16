@@ -419,7 +419,7 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
                     }
                 }
                 1 -> {
-                    TaskGraph(graph, node.id) { nodeId = it }
+                    TaskGraph(graph, node.id, avatarFor = state::taskAvatar) { nodeId = it }
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         graph.flatten().map { it.stage }.distinct().forEach { stage ->
                             Text("● ", color = stage.color())
