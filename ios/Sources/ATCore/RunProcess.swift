@@ -103,6 +103,10 @@ extension ChatMessage {
     public var segments: [RunSegment] {
         var result = [RunSegment]()
         for (offset, block) in blocks.enumerated() {
+            if let end = RunEnd(block) {
+                for index in result.indices { result[index].process?.status = end.status }
+                if end.status == "completed" { continue }
+            }
             let type = block["type"]?.string
             let payload = block["payload"]?.object
             if type == "thinking" || type == "tool_call" ||
@@ -155,11 +159,21 @@ extension ChatRoom {
         var lastFold = [ProcessScope:Int]()
         var owners = [ProcessScope:[String:Int]]()
         var notices = [ChatMessage]()
+        var endings = [ProcessScope:RunEnd]()
+        var endingIDs = [ProcessScope:Set<String>]()
         var approvals = [(Int, Approval)]()
         var questions = [(Int, QuestionRequest)]()
         for message in visible {
             var ids: Set = [message.id, message.latestID]
             if let segments = sources[message.id] { ids.formUnion(segments) }
+            if let run = message.runID, !run.isEmpty, let end = message.blocks.compactMap(RunEnd.init).last {
+                let scope = ProcessScope(message,run:run)
+                endings[scope] = end
+                if end.status == "completed", message.blocks.count == 1, message.attachment == nil {
+                    endingIDs[scope,default:[]].formUnion(ids)
+                    continue
+                }
+            }
             let plain = ConversationRow(message: message, eventIDs: ids)
             guard agents.contains(message.sender) else {
                 rows.append(plain)
@@ -241,6 +255,9 @@ extension ChatRoom {
                       !rows[index].message.body.isEmpty, let answerRun = rows[index].message.runID,
                       candidates.contains(answerRun) {
                 rows[index].eventIDs.formUnion([notice.id,notice.latestID])
+            } else if data["status"] == .string("running") || data["status"] == .string("stopping"),
+                      let scope = candidates.compactMap({ $0 }).map({ ProcessScope(notice,run:$0) }).first(where:{ endings[$0] != nil }) {
+                endingIDs[scope,default:[]].formUnion([notice.id,notice.latestID])
             } else { continue }
             absorbed.insert(notice.id)
         }
@@ -251,6 +268,11 @@ extension ChatRoom {
             let message = rows[index].message
             guard let run = message.runID, !run.isEmpty else { continue }
             let scope = ProcessScope(message,run:run)
+            if let ids = endingIDs.removeValue(forKey:scope) { rows[index].eventIDs.formUnion(ids) }
+            if let end = endings[scope], let process = rows[index].process,
+               process.status != "failed", process.status != "stopped" {
+                rows[index].process?.status = end.status
+            }
             if rows[index].process != nil && message.content["org.agentteams.progress_only"] == .bool(true) {
                 pending[scope,default:[]].append(index)
                 continue

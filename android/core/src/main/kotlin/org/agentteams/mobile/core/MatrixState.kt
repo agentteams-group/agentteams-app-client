@@ -75,6 +75,7 @@ data class ChatMessage(val id: String, val sender: String, val timestamp: Long, 
     val previewId: String? = null,
     val decisionActivity: List<ChatMessage> = emptyList(),
     val runProcess: ChatMessage? = null,
+    val completed: Boolean = false,
 ) {
     val fileRefs by lazy { content.fileReferences(body) }
     val displayBody get() = withoutQuote(body).withoutReferenceSuffix(fileRefs)
@@ -296,7 +297,7 @@ data class ChatRoom(
 
     val lastContent: ChatMessage? by lazy {
         if (encrypted) null else messages.lastOrNull { message ->
-            message.body.isNotBlank() && message.executionNotice == null &&
+            message.body.isNotBlank() && message.executionNotice == null && !message.silentRunEnd &&
                 (message.isReminder || message.content["org.agentteams.progress_only"] != JsonPrimitive(true) ||
                     message.blocks.any { it.text("type") == "text" }) &&
                 (message.blocks.isEmpty() || message.blocks.any { it.text("type") !in setOf("tool_call", "thinking") })
