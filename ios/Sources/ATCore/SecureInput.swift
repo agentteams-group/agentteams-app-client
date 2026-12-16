@@ -8,15 +8,31 @@ package struct SecureInputMarker: Equatable, Sendable {
 
     package init?(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in:.whitespacesAndNewlines)
-        let first = String(trimmed.prefix(while:{ !$0.isNewline }))
-        guard SquadCatalog.matches(first,"\\[secure_input:[a-f0-9]{32}\\]") else { return nil }
-        id = String(first.dropFirst("[secure_input:".count).dropLast())
-        message = String(trimmed.dropFirst(first.count)).trimmingCharacters(in:.whitespacesAndNewlines)
+        let lines = trimmed.split(omittingEmptySubsequences:false,whereSeparator:\.isNewline)
+        let pattern = "\\[secure_input:[a-f0-9]{32}\\]"
+        let marker: Substring
+        let prose: ArraySlice<Substring>
+        if let first = lines.first, SquadCatalog.matches(String(first),pattern) {
+            marker = first
+            prose = lines.dropFirst()
+        } else {
+            guard lines.count >= 3, let last = lines.last, SquadCatalog.matches(String(last),pattern),
+                  lines[lines.count-2].allSatisfy(\.isWhitespace), !trimmed.hasPrefix(">") else { return nil }
+            prose = lines.dropLast()
+            guard !prose.contains(where:{
+                let line = $0.drop(while:\.isWhitespace)
+                return line.hasPrefix("```") || line.hasPrefix("~~~")
+            }) else { return nil }
+            marker = last
+        }
+        id = String(marker.dropFirst("[secure_input:".count).dropLast())
+        message = prose.joined(separator:"\n").trimmingCharacters(in:.whitespacesAndNewlines)
     }
 
     package init?(_ item: ChatMessage, manager: String, user: String) {
         guard item.sender == manager, item.sender != user, !item.streaming, !item.stopped,
-              item.execution == nil, item.attachment == nil, item.replyID == nil, item.content["msgtype"] == .string("m.text"),
+              item.execution == nil, item.attachment == nil, item.content["msgtype"] == .string("m.text"),
+              item.content["m.relates_to"]?.object?["rel_type"] != .string("m.thread"),
               item.content["org.agentteams.answer_preview"] != .bool(true),
               item.content["org.agentteams.approval"] == nil, item.content["org.agentteams.progress_only"] != .bool(true),
               item.blocks.allSatisfy({ $0["type"] == .string("text") && $0["isStreaming"] != .bool(true) }),
