@@ -26,6 +26,9 @@ class SecureInputProtocolTest {
         assertNull(SecureInputMarker.parse("说明\n\n    [secure_input:$id]"))
         assertNull(SecureInputMarker.parse("~~~\n\n[secure_input:$id]"))
         assertNull(SecureInputMarker.parse("> 引用的内容\n\n[secure_input:$id]"))
+        val request = SecureInputMarker.parse("部署已准备好。\n\n**安全输入请求**\n- 请求 ID：示例\n- 连接名：示例\n\n[secure_input:$id]")
+        assertEquals("部署已准备好。",request?.message)
+        assertEquals("- 请求 ID：示例\n- 连接名：示例",request?.requestDetails)
     }
 
     @Test fun markerRequiresTheTrustedAuthorAndAPlainCompletedMessage() {

@@ -16,6 +16,9 @@ struct SecureInputProtocolTests {
         #expect(SecureInputMarker("说明\n\n    [secure_input:\(id)]") == nil)
         #expect(SecureInputMarker("\u{60}\u{60}\u{60}\n\n[secure_input:\(id)]") == nil)
         #expect(SecureInputMarker("> 引用的内容\n\n[secure_input:\(id)]") == nil)
+        let request = SecureInputMarker("部署已准备好。\n\n**安全输入请求**\n- 请求 ID：示例\n- 连接名：示例\n\n[secure_input:\(id)]")
+        #expect(request?.message == "部署已准备好。")
+        #expect(request?.requestDetails == "- 请求 ID：示例\n- 连接名：示例")
     }
 
     @Test func markerRequiresTheTrustedAuthorAndAPlainCompletedMessage() {
