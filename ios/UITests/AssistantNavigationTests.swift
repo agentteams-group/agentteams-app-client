@@ -140,7 +140,7 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(fields[1].contains(where:\.isNumber))
         for name in ["添加附件","提及成员","语音输入"] {
             let button = app.buttons[name]
-            XCTAssertGreaterThanOrEqual(button.frame.width,43.99)
+            XCTAssertGreaterThanOrEqual(button.frame.width,name == "语音输入" ? 43.99 : 35.99)
             XCTAssertGreaterThanOrEqual(button.frame.height,43.99)
         }
         if env["AT_IOS_OWN_MESSAGE_MENU"] == "1" {
@@ -745,6 +745,7 @@ final class AssistantNavigationTests: XCTestCase {
         let attach = app.buttons["添加附件"]
         let mention = app.buttons["提及成员"]
         XCTAssertEqual(attach.frame.maxX,mention.frame.minX,accuracy:0.01)
+        XCTAssertEqual(attach.frame.midY,input.frame.midY,accuracy:2)
         let header = app.staticTexts.matching(NSPredicate(format:"identifier BEGINSWITH 'chat.time.'")).firstMatch
         XCTAssertTrue(header.waitForExistence(timeout:5))
         capture("chatReading")
@@ -759,6 +760,7 @@ final class AssistantNavigationTests: XCTestCase {
         close.tap()
         input.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout:5))
+        XCTAssertLessThan(input.frame.maxY,mention.frame.minY)
         let sample = "AgentTeams\n12345"
         input.typeText(sample)
         XCTAssertEqual(input.value as? String,sample)

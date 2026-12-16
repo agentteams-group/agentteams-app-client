@@ -100,10 +100,11 @@ private struct ContextControl<Picture:View>: View {
             refresh()
         } label: {
             UsageRing(usage:ordered.first.flatMap { values[$0] }, group:group)
-                .frame(width:19,height:19)
                 #if os(iOS)
-                .frame(width:44,height:44)
+                .frame(width:16,height:16)
+                .frame(width:36,height:44)
                 #else
+                .frame(width:19,height:19)
                 .frame(width:26,height:26)
                 #endif
                 .contentShape(Rectangle())
