@@ -9,6 +9,14 @@ struct ToolPresentationTests {
         #expect(step.running && step.lineTitle == "优化上下文")
     }
 
+    @Test func subagentOperationsHaveDistinctExecutionLabels() {
+        let calls = [("spawn_agent","创建子智能体"),("wait_agent","等待子智能体"),("close_agent","关闭子智能体")]
+        for (tool,title) in calls {
+            let step = RunProcess.Step(id:tool,data:["tool_name":.string(tool), "status":.string("succeeded")])
+            #expect(step.lineTitle == title)
+        }
+    }
+
     @Test func receiptSummariesKeepFileNamesButHidePathsAndMessageContents() {
         var step = RunProcess.Step(id:"file",data:["tool_name":.string("teamharness.artifact"),
             "arguments":.object(["action":.string("publish_file"),"path":.string("/private/draft")]),

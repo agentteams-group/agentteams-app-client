@@ -125,7 +125,13 @@ func toolAction(_ data: [String: JSONValue]) -> (String, String) {
     case "search", "search_files", "grep": return ("搜索","magnifyingglass")
     case _ where commandNames.contains(value):
         return ("运行命令","terminal")
-    case "task", "spawn_agent": return ("派发任务","arrow.triangle.branch")
+    case "task": return ("派发任务","arrow.triangle.branch")
+    case "spawn_agent": return ("创建子智能体","person.badge.plus")
+    case "send_input": return ("向子智能体发送消息","paperplane")
+    case "resume_agent": return ("恢复子智能体","arrow.clockwise")
+    case "wait_agent": return ("等待子智能体","person.2")
+    case "close_agent": return ("关闭子智能体","person.2")
+    case "subagent": return ("子智能体操作","person.2")
     default: return (name,"wrench.and.screwdriver")
     }
 }

@@ -42,6 +42,12 @@ class ToolStep(val data: JsonObject) {
         "execute_command", "executecommand", "execute_shell_command", "bash", "exec", "shell" -> "终端"
         "list_directory", "listdirectory" -> "列出目录"
         "task", "delegate" -> "派发任务"
+        "spawn_agent" -> "创建子智能体"
+        "send_input" -> "向子智能体发送消息"
+        "resume_agent" -> "恢复子智能体"
+        "wait_agent" -> "等待子智能体"
+        "close_agent" -> "关闭子智能体"
+        "subagent" -> "子智能体操作"
         else -> when {
             task -> taskActions[taskAction] ?: "任务操作"
             artifact && taskAction == "publish_file" -> "发布产物"
