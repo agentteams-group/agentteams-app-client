@@ -54,6 +54,19 @@ import AVFoundation
 
 @MainActor func checkComposerReturn() {
     _ = NSApplication.shared
+    func height(_ expanded:Bool,_ lines:Int) -> CGFloat {
+        let panel = ComposerLayout(expanded:expanded) {
+            Color.clear.frame(width:88,height:26)
+            TextField("",text:.constant(Array(repeating:"消息",count:lines).joined(separator:"\n")),axis:.vertical)
+                .font(.system(size:14)).lineLimit(1...(expanded ? 6 : 1)).textFieldStyle(.plain)
+            Color.clear.frame(width:100,height:28)
+        }
+        return NSHostingController(rootView:panel).sizeThatFits(in:CGSize(width:320,height:500)).height
+    }
+    let compact = height(false,1), expanded = height(true,1), full = height(true,6)
+    precondition(compact == 28 && height(false,8) == compact && expanded > compact)
+    precondition(full > expanded && height(true,8) == full)
+    print("PASS · composer collapses, expands and caps at six lines: \(compact), \(expanded), \(full)")
     let editor = NSTextView(frame:NSRect(x:0,y:0,width:350,height:90))
     editor.isRichText = false
     editor.isFieldEditor = true

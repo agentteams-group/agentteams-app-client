@@ -28,12 +28,30 @@ struct ToolActivity:Identifiable {
             fields.contains { $0.value.formatted.localizedCaseInsensitiveContains(query) })
     }
 
-    var elapsed:String? {
-        guard case .number(let start) = block["started_at"],case .number(let end) = block["finished_at"],end > start else { return nil }
-        let prefix = block["timing_estimated"] == .bool(true) ? "约 " : ""
-        let ms = end - start
-        if ms < 1000 { return prefix + (ms < 1 ? "<1 毫秒" : String(format:"%.0f 毫秒",ms)) }
-        return prefix + String(format:"%.1f 秒",ms/1000)
+    private var timing: (start:Double, end:Double, estimated:Bool)? {
+        guard case .number(let start) = block["started_at"], case .number(let end) = block["finished_at"],
+              end > start else { return nil }
+        return (start,end,block["timing_estimated"] == .bool(true))
+    }
+
+    var elapsed: String? {
+        guard let timing else { return nil }
+        let ms = timing.end - timing.start
+        let prefix = timing.estimated ? "≈" : ""
+        if ms < 1 { return prefix + "<1ms" }
+        if ms < 100 { return prefix + "\(Int(ms))ms" }
+        return prefix + String(format:"%.1fS",locale:Locale(identifier:"en_US_POSIX"),ms / 1000)
+    }
+
+    var elapsedHelp: String? {
+        guard let timing else { return nil }
+        let label = timing.estimated ? "估算耗时" : "耗时"
+        let ms = (timing.end - timing.start).formatted(.number.precision(.fractionLength(0...3)).grouping(.never))
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss.SSS"
+        let start = formatter.string(from:Date(timeIntervalSince1970:timing.start / 1000))
+        let end = formatter.string(from:Date(timeIntervalSince1970:timing.end / 1000))
+        return "\(label) \(ms) ms\n开始 \(start)\n结束 \(end)"
     }
 
     // A full replacement can drop timing fields. Use only the same call's

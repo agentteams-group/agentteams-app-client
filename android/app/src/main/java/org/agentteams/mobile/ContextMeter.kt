@@ -140,7 +140,7 @@ import kotlin.math.roundToInt
         target = null
         opened = true
         ids.forEach { request(it) }
-    }, modifier = Modifier.semantics { contentDescription = label(ordered.first()) }) {
+    }, modifier = Modifier.size(36.dp, 48.dp).semantics { contentDescription = label(ordered.first()) }) {
         UsageRing(values[ordered.first()], group)
     }
     if (opened) Dialog(onDismissRequest = { opened = false }) {
