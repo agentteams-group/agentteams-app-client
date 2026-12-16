@@ -883,7 +883,7 @@ struct ChatView: View {
                             showMentions.toggle()
                         } label: {
                             Image(systemName:"at").dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                                .frame(width:36,height:44).contentShape(Rectangle())
+                                .composerToolTarget()
                         }.accessibilityLabel("提及成员")
                             .disabled(!canCompose || draft.busy || sending)
                         if let session = store.session, let room, writable {

@@ -54,6 +54,17 @@ struct ActionStyle: ButtonStyle {
     }
 }
 
+private struct ComposerToolTarget: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var textSize
+    let width: CGFloat
+    let accessibilityWidth: CGFloat
+
+    func body(content: Content) -> some View {
+        content.frame(width: textSize.isAccessibilitySize ? accessibilityWidth : width, height: 44)
+            .contentShape(Rectangle())
+    }
+}
+
 struct WorkspaceSearchField: View {
     let title: String
     let shortTitle: String
@@ -92,6 +103,10 @@ struct Tabs: View {
 }
 
 extension View {
+    func composerToolTarget(width: CGFloat = 30, accessibilityWidth: CGFloat = 36) -> some View {
+        modifier(ComposerToolTarget(width: width, accessibilityWidth: accessibilityWidth))
+    }
+
     func detailBar(_ title: String) -> some View {
         self.toolbar { ToolbarItem(placement: .principal) { Text(title).font(.bar) } }
         #if os(iOS)

@@ -152,9 +152,13 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(fields.count,2)
         XCTAssertFalse(fields[0].isEmpty)
         XCTAssertTrue(fields[1].contains(where:\.isNumber))
+        let accessibilitySize = env["AT_IOS_AX_SIZE"]?.localizedCaseInsensitiveContains("accessibility") == true
         for name in ["添加附件","提及成员","语音输入"] {
             let button = app.buttons[name]
-            XCTAssertGreaterThanOrEqual(button.frame.width,name == "语音输入" ? 43.99 : 35.99)
+            let minimumWidth: CGFloat = name == "语音输入"
+                ? (accessibilitySize ? 44 : 36)
+                : (accessibilitySize ? 36 : 30)
+            XCTAssertGreaterThanOrEqual(button.frame.width + 0.01, minimumWidth)
             XCTAssertGreaterThanOrEqual(button.frame.height,43.99)
         }
         if env["AT_IOS_OWN_MESSAGE_MENU"] == "1" {
@@ -775,7 +779,16 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(["","输入消息…"].contains(input.value as? String ?? ""))
         let attach = app.buttons["添加附件"]
         let mention = app.buttons["提及成员"]
+        let context = app.buttons["chat.context"]
         XCTAssertEqual(attach.frame.maxX,mention.frame.minX,accuracy:0.01)
+        XCTAssertEqual(mention.frame.maxX,context.frame.minX,accuracy:0.01)
+        if env["AT_IOS_AX_SIZE"] == nil {
+            for tool in [attach,mention,context] {
+                XCTAssertEqual(tool.frame.width,30,accuracy:0.5)
+                XCTAssertGreaterThanOrEqual(tool.frame.height + 0.01,44)
+            }
+            XCTAssertEqual(app.buttons["语音输入"].frame.width,36,accuracy:0.5)
+        }
         XCTAssertEqual(attach.frame.midY,input.frame.midY,accuracy:2)
         let header = app.staticTexts.matching(NSPredicate(format:"identifier BEGINSWITH 'chat.time.'")).firstMatch
         XCTAssertTrue(header.waitForExistence(timeout:5))

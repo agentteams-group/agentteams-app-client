@@ -102,12 +102,12 @@ private struct ContextControl<Picture:View>: View {
             UsageRing(usage:ordered.first.flatMap { values[$0] }, group:group)
                 #if os(iOS)
                 .frame(width:16,height:16)
-                .frame(width:36,height:44)
+                .composerToolTarget()
                 #else
                 .frame(width:19,height:19)
                 .frame(width:26,height:26)
-                #endif
                 .contentShape(Rectangle())
+                #endif
         }
         .buttonStyle(.plain).help(hint).accessibilityLabel(hint).accessibilityIdentifier("chat.context")
         .popover(isPresented:$opened) {

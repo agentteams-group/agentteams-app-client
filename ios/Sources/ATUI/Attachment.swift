@@ -237,7 +237,7 @@ struct AttachButton: View {
             #endif
         } label: {
             Image(systemName: "plus").dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                .frame(width:36,height:44).contentShape(Rectangle())
+                .composerToolTarget()
         }
         .accessibilityLabel("添加附件")
         .sheet(isPresented: presented(.workspace)) {

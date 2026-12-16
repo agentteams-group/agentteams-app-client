@@ -376,7 +376,7 @@ struct VoiceButton: View {
             } else { voice.presented = true }
         } label: {
             Image(systemName:"mic").dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                .frame(width:44,height:44).contentShape(Rectangle())
+                .composerToolTarget(width:36,accessibilityWidth:44)
         }.accessibilityLabel("语音输入")
         .accessibilityValue(voice.authorized ? "已授权" : "未授权")
         .accessibilityHint("长按选择识别语言")
