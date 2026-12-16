@@ -47,6 +47,9 @@ extension Color {
         self.init(.sRGB, red:Double(rgb >> 16)/255, green:Double(rgb >> 8 & 255)/255, blue:Double(rgb & 255)/255)
     }
     static let lime = Color(rgb:0xdaee7b)
+    static let actionPrimary = Color(rgb:0x1bc67b)
+    static let actionPrimaryPressed = Color(rgb:0x16a868)
+    static let actionPrimaryInk = Color(rgb:0x092b20)
     static let ink = Color(rgb:0x22252a)
     static func adaptive(_ light:Int,_ dark:Int) -> Color {
         Color(nsColor:NSColor(name:nil) { mode in
@@ -73,9 +76,9 @@ struct Primary: ButtonStyle {
     @Environment(\.controlSize) var size
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.system(size:13,weight:.medium))
-            .foregroundStyle(enabled ? Color.ink : Color.muted)
+            .foregroundStyle(enabled ? Color.actionPrimaryInk : Color.muted)
             .padding(.horizontal,size == .small ? 8 : 10).frame(minHeight:size == .small ? 26 : 28)
-            .background(enabled ? (configuration.isPressed ? Color(rgb:0xcee36e) : .lime) : .chosen,
+            .background(enabled ? (configuration.isPressed ? Color.actionPrimaryPressed : .actionPrimary) : .chosen,
                         in:RoundedRectangle(cornerRadius:6))
     }
 }
@@ -221,11 +224,19 @@ struct Login: View {
     @AppStorage("controllerAddress") private var controller = ""
     @State private var name = ""
     @State private var password = ""
+    @State private var showAddressHelp = false
     var body: some View {
         VStack(alignment:.leading,spacing:16) {
             Brand().padding(.bottom,15)
             Text("登录工作区").font(.system(size:24,weight:.semibold))
-            field("Matrix 地址",placeholder:"https://matrix.example.com",value:$matrix)
+            VStack(alignment:.leading,spacing:6) {
+                HStack(spacing:6) {
+                    Text("地址").font(.subheadline).foregroundStyle(Color.muted)
+                    Button { showAddressHelp = true } label: { Image(systemName:"info.circle") }
+                        .buttonStyle(.plain).foregroundStyle(Color.muted).accessibilityLabel("地址说明")
+                }
+                TextField("https://matrix.example.com",text:$matrix).accessibilityLabel("地址")
+            }
             field("Controller 地址",placeholder:"默认与 Matrix 相同",value:$controller)
             if (try? ServerAddress(matrix))?.usesUnencryptedHTTP == true ||
                 (try? ServerAddress(controller))?.usesUnencryptedHTTP == true {
@@ -246,6 +257,11 @@ struct Login: View {
             .buttonStyle(Primary()).keyboardShortcut(.defaultAction)
             .disabled(matrix.isEmpty || name.isEmpty || password.isEmpty || store.loading)
         }.textFieldStyle(.roundedBorder).controlSize(.large).frame(width:340).padding(24)
+            .alert("地址说明",isPresented:$showAddressHelp) {
+                Button("知道了",role:.cancel) {}
+            } message: {
+                Text("填写 AgentTeams 的登录服务地址，包含 HTTP 或 HTTPS。Controller 与登录服务共用地址时，下面一栏留空即可。")
+            }
     }
     func field(_ label:String,placeholder:String,value:Binding<String>) -> some View {
         VStack(alignment:.leading,spacing:6) {
@@ -356,6 +372,7 @@ struct RoomList: View {
                 if let sender = store.inviters[id] { Text("邀请人 · " + sender).lineLimit(1).font(.caption).help(sender) }
                 HStack {
                     Button("接受") { Task { await store.perform { try await store.api.join($0,room:id) } } }
+                        .buttonStyle(Primary())
                     Button("拒绝") { Task { await store.perform { try await store.api.rejectInvite($0,room:id) } } }
                 }
             }

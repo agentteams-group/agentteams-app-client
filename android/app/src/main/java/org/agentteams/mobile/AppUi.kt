@@ -143,6 +143,15 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     var password by remember { mutableStateOf("") }
     var failure by remember(address, username, password) { mutableStateOf<LoginFailure?>(null) }
     var scanError by remember(address) { mutableStateOf<String?>(null) }
+    var showAddressHelp by rememberSaveable { mutableStateOf(false) }
+    if (showAddressHelp) {
+        AlertDialog(
+            onDismissRequest = { showAddressHelp = false },
+            title = { Text("地址说明") },
+            text = { Text("填写打开 AgentTeams 工作区的网址，包含 HTTP 或 HTTPS。在同一局域网内，可以扫描 Dashboard 设置中「局域网连接」的二维码。") },
+            confirmButton = { TextButton(onClick = { showAddressHelp = false }) { Text("知道了") } },
+        )
+    }
     val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
         result.contents?.let { raw ->
             val entry = scannedEntry(raw)
@@ -207,7 +216,11 @@ import kotlinx.coroutines.flow.distinctUntilChanged
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("AgentTeams 地址", Modifier.weight(1f), style = sectionStyle)
+                        Text("地址", style = sectionStyle)
+                        IconButton(onClick = { showAddressHelp = true }) {
+                            Icon(Icons.Outlined.Info, contentDescription = "地址说明")
+                        }
+                        Spacer(Modifier.weight(1f))
                         IconButton(enabled = !busy, onClick = {
                             scanError = null
                             scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
@@ -215,7 +228,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                         }) { Icon(Icons.Outlined.QrCodeScanner, contentDescription = "扫码填入地址") }
                     }
                     scanError?.let { ErrorBanner(it) }
-                    LoginInput(address, { address = it }, label = "AgentTeams 地址", placeholder = "https://at.example.com", enabled = !busy,
+                    LoginInput(address, { address = it }, label = "地址", placeholder = "https://at.example.com", enabled = !busy,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                         errorMessage = addressError)
                     if (addressError != null) ErrorBanner(addressError)
@@ -245,8 +258,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                     shape = RoundedCornerShape(6.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFDAEE7B),
-                        contentColor = Color(0xFF22252A),
+                        containerColor = actionPrimary,
+                        contentColor = actionPrimaryInk,
                         disabledContainerColor = MaterialTheme.colorScheme.primaryContainer,
                         disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -470,7 +483,11 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(invite.value)
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Button(onClick = { model.join(invite.key) }, enabled = !state.busy) { Text("加入房间") }
+                        Button(
+                            onClick = { model.join(invite.key) },
+                            enabled = !state.busy,
+                            colors = ButtonDefaults.buttonColors(containerColor = actionPrimary, contentColor = actionPrimaryInk),
+                        ) { Text("加入房间") }
                         OutlinedButton(onClick = { model.rejectInvite(invite.key) }, enabled = !state.busy) { Text("拒绝") }
                     }
                 }

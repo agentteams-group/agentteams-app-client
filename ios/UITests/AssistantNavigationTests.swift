@@ -74,9 +74,13 @@ final class AssistantNavigationTests: XCTestCase {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName",size]
         }
         app.launch()
-        let workspace = app.textFields["AgentTeams 地址"]
+        let workspace = app.textFields["地址"]
         XCTAssertTrue(workspace.waitForExistence(timeout:6))
         XCTAssertEqual(workspace.value as? String,address)
+        app.buttons["地址说明"].tap()
+        let help = app.alerts["地址说明"]
+        XCTAssertTrue(help.waitForExistence(timeout:3))
+        help.buttons["知道了"].tap()
         XCTAssertFalse(app.textFields["Matrix 地址"].exists)
         XCTAssertFalse(app.buttons["单独配置 Matrix"].exists)
         let warning = app.staticTexts["HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。"]

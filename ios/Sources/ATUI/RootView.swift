@@ -268,6 +268,7 @@ private struct LoginView: View {
     @State private var workspace = UserDefaults.standard.string(forKey:"controllerAddress") ?? ""
     @State private var username = ""
     @State private var password = ""
+    @State private var showAddressHelp = false
 
     var body: some View {
         ZStack {
@@ -279,6 +280,11 @@ private struct LoginView: View {
             }
         }
         .preferredColorScheme(.dark)
+        .alert("地址说明", isPresented: $showAddressHelp) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text("填写打开 AgentTeams 工作区的网址，包含 HTTP 或 HTTPS。在同一局域网内，可以扫描 Dashboard 设置中「局域网连接」的二维码。")
+        }
     }
 
     private var background: some View {
@@ -385,14 +391,18 @@ private struct LoginView: View {
     private var addressField: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text("AgentTeams 地址").font(.section)
+                Text("地址").font(.section)
+                Button { showAddressHelp = true } label: {
+                    Image(systemName: "info.circle").foregroundStyle(Color.muted)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel("地址说明")
                 #if os(iOS)
                 Spacer()
                 AddressScanButton(address: $workspace, password: $password).disabled(store.authenticating)
                 #endif
             }
-            TextField("AgentTeams 地址", text: $workspace, prompt: Text(verbatim: "https://at.example.com").foregroundColor(.muted))
-                .addressInput().accessibilityLabel("AgentTeams 地址")
+            TextField("地址", text: $workspace, prompt: Text(verbatim: "https://at.example.com").foregroundColor(.muted))
+                .addressInput().accessibilityLabel("地址")
                 .padding(.horizontal, 11).frame(minHeight: 44).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
             if !workspace.isEmpty, (try? ServerAddress(workspace)) == nil {
                 Text("请输入有效的 HTTP 或 HTTPS 地址，检查主机名和端口。").font(.meta).foregroundStyle(Color.danger)
