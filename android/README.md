@@ -29,7 +29,7 @@ Windows 对应使用 `gradlew.bat`。Debug APK 自动采用本机调试签名，
 
 ## 连接 AT
 
-输入手机可访问的 Matrix、Controller 根地址，用现有 Human 账号登录。支持反向代理路径前缀。Controller 必须支持用户 Matrix token 以及项目 workflow / attention 接口，约定见 [接入说明](../docs/integration.md)。
+输入手机可访问的工作区统一入口，用现有 Human 账号登录。支持反向代理路径前缀。Controller 必须支持用户 Matrix token 以及项目 workflow / attention 接口，约定见 [接入说明](../docs/integration.md)。
 
 - 真机使用开发电脑的局域网 IP 或 HTTPS 域名，不能使用容器内部域名。
 - Android 官方模拟器访问宿主机可用 `10.0.2.2`。

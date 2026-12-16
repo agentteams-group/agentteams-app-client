@@ -32,7 +32,7 @@ if [[ "${1:-}" == snapshot ]]; then
 fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp Info.plist "$app/Contents/"
-cp AgentTeams.icns "$app/Contents/Resources/"
+cp AgentTeams.icns ../ios/Sources/ATUI/Brand/AgentTeamsBrand.png "$app/Contents/Resources/"
 swiftc "${flags[@]}" -module-name AgentTeams Sources/Core/*.swift Sources/*.swift -o "$app/Contents/MacOS/AgentTeams"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
