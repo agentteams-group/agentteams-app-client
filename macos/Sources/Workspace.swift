@@ -380,12 +380,21 @@ struct QueuedDraft: Identifiable {
         return result.sorted { (times[$0.id] ?? 0) > (times[$1.id] ?? 0) }
     }
 
-    func login(matrix: String, controller: String, user: String, password: String) async {
+    func login(matrix: String, controller: String, user: String, password: String,
+               confirmTrust: @MainActor (LocalTrustPrompt) async -> Bool = { _ in false }) async {
+        guard !loading else { return }
         loading = true
         defer { loading = false }
         do {
             let server = try ServerAddress(matrix)
             let controller = try ServerAddress(controller)
+            for target in server == controller ? [server] : [server,controller] {
+                if let prompt = try await LocalServerTrust.check(target.base,expectedFingerprint:nil) {
+                    guard await confirmTrust(prompt), !Task.isCancelled else { return }
+                    try LocalServerTrust.accept(prompt)
+                }
+            }
+            try Task.checkCancellation()
             let user = user.trimmingCharacters(in:.whitespacesAndNewlines)
             let result: LoginSession
             if server == controller,

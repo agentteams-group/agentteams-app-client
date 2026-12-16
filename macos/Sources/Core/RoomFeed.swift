@@ -95,7 +95,11 @@ struct RoomFeed {
     private(set) var bubbles: [ChatBubble] = []
     private(set) var stopped: Set<String> = []
     private(set) var phases:[String:RunPhase] = [:]
-    private(set) var elapsed:[String:Int] = [:]
+    private var elapsed:[String:Int] = [:]
+    func elapsedLabel(for id:String) -> String? {
+        guard let seconds = elapsed[id] else { return nil }
+        return seconds == 0 ? "用时不到 1 秒" : "用时 \(seconds) 秒"
+    }
     private(set) var process: [String:[Object]] = [:]
     private(set) var owner: [String:String] = [:]
     private(set) var receipt: String?

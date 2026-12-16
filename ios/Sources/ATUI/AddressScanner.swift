@@ -7,6 +7,7 @@ import VisionKit
 struct AddressScanButton: View {
     @Binding var address: String
     @Binding var password: String
+    @Binding var fingerprint: String?
     @State private var scanning = false
     @State private var error: String?
 
@@ -37,8 +38,9 @@ struct AddressScanButton: View {
                         error = "请扫描 Dashboard「局域网连接」中的地址二维码。"
                         return
                     }
-                    if address != entry { password = "" }
-                    address = entry
+                    if address != entry.address || fingerprint != entry.fingerprint { password = "" }
+                    address = entry.address
+                    fingerprint = entry.fingerprint
                 }
                 .navigationTitle("扫描局域网地址")
                 .navigationBarTitleDisplayMode(.inline)

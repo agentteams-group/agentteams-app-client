@@ -233,6 +233,38 @@ struct SessionTests {
         }
     }
 
+    @Test func scannedFingerprintCannotBeIgnoredForAnUnrelatedLogin() async throws {
+        let (store,vault) = try setup()
+        await store.refresh()
+        let ok = await store.login(matrix:address,controller:address,username:"must-not-send",password:"pass",
+                                   expectedFingerprint:String(repeating:"A",count:64)) { _ in
+            Issue.record("A mismatched fingerprint cannot be approved")
+            return true
+        }
+        #expect(!ok && store.session == nil && vault.saved == nil)
+        #expect(store.loginIssue?.message.contains("二维码") == true)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AT_TEST_UNTRUSTED_LAN"] != nil))
+    func decliningLocalTrustStopsLogin() async throws {
+        let lan = try #require(ProcessInfo.processInfo.environment["AT_TEST_UNTRUSTED_LAN"])
+        let (store,vault) = try setup()
+        await store.refresh()
+        for matrix in [lan,address] {
+            var prompted = false
+            let ok = await store.login(matrix:matrix,controller:lan,username:"must-not-send",password:"pass") { prompt in
+                #expect(store.authenticating && !prompted)
+                #expect(prompt.address == lan && prompt.fingerprint.count == 64)
+                prompted = true
+                let duplicate = await store.login(matrix:address,controller:address,username:"must-not-send",password:"pass")
+                #expect(!duplicate)
+                return false
+            }
+            #expect(prompted && !ok && !store.authenticating)
+            #expect(store.session == nil && vault.saved == nil && store.loginIssue == nil)
+        }
+    }
+
     @Test func sameAccountReopensOnlyCurrentAuthorizedDestinations() async throws {
         let (store,vault) = try setup()
         await store.refresh()
@@ -630,6 +662,7 @@ private final class LoginProtocol: URLProtocol, @unchecked Sendable {
                 client?.urlProtocol(self,didFailWithError:APIError.invalidResponse)
                 return
             }
+            #expect(user != "must-not-send", "Login credentials sent before local trust was confirmed")
             if user == "rejected" { status = 403 }
             else {
                 let identity = user == "other" ? "@alice:other" : "@alice:s"

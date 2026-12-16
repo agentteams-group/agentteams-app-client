@@ -1,6 +1,14 @@
 package org.agentteams.mobile
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.window.Popup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -29,6 +37,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
 import kotlinx.serialization.json.*
 import kotlinx.coroutines.CancellationException
@@ -286,6 +297,54 @@ import org.agentteams.mobile.core.*
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable private fun ToolDuration(step: ToolStep, label: String) {
+    val detail = remember(step.startedAt, step.finishedAt, step.timingEstimated) {
+        val format = DateTimeFormatter.ofPattern("HH:mm:ss.SSS").withZone(ZoneId.systemDefault())
+        buildString {
+            append("${step.durationMs} 毫秒")
+            if (step.timingEstimated) append("（估算）")
+            step.startedAt?.let { append("\n开始  " + format.format(Instant.ofEpochMilli(it))) }
+            step.finishedAt?.let { append("\n结束  " + format.format(Instant.ofEpochMilli(it))) }
+        }
+    }
+    var held by remember(detail) { mutableStateOf(false) }
+    Box(Modifier.semantics(mergeDescendants = true) { contentDescription = "工具耗时 $detail" }
+        .onFocusChanged { if (!it.hasFocus) held = false }
+        .onKeyEvent {
+            if (it.key != Key.Enter && it.key != Key.DirectionCenter && it.key != Key.Spacebar) return@onKeyEvent false
+            held = it.type == KeyEventType.KeyDown
+            true
+        }.focusable()
+        .pointerInput(detail) {
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                down.consume()
+                held = true
+                try {
+                    while (true) {
+                        val change = awaitPointerEvent().changes.singleOrNull() ?: break
+                        if (!change.pressed) {
+                            change.consume()
+                            break
+                        }
+                        val p = change.position
+                        if (change.isConsumed || p.x < 0 || p.y < 0 || p.x >= size.width || p.y >= size.height ||
+                            (p - down.position).getDistance() > viewConfiguration.touchSlop) break
+                    }
+                } finally { held = false }
+            }
+        }.sizeIn(minWidth = 44.dp, minHeight = 36.dp), contentAlignment = Alignment.Center) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (held) Popup(popupPositionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider()) {
+            Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.inverseSurface,
+                contentColor = MaterialTheme.colorScheme.inverseOnSurface) {
+                Text(detail, Modifier.padding(horizontal = 10.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
 @Composable private fun ToolDetails(step: ToolStep, active: Boolean, focused: Boolean, reveal: (() -> Unit)?) {
     val row = remember { BringIntoViewRequester() }
     LaunchedEffect(focused) {
@@ -323,8 +382,8 @@ import org.agentteams.mobile.core.*
             Text(listOfNotNull(step.action, if (details) step.name.takeIf { it.isNotBlank() } else step.shortName).joinToString(" · "),
                 Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
                 color = if (active && step.running) tint else LocalContentColor.current, style = MaterialTheme.typography.titleSmall)
-            Text(step.statusLabel(active) + (step.durationMs?.let { " · $it ms" } ?: ""),
-                style = MaterialTheme.typography.bodySmall, color = tint)
+            Text(step.statusLabel(active), style = MaterialTheme.typography.bodySmall, color = tint)
+            step.durationLabel?.let { ToolDuration(step, it) }
             Icon(if (details) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                 null, Modifier.padding(start = 4.dp).size(16.dp), tint = muted)
         }

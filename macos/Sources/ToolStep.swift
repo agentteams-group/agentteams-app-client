@@ -138,6 +138,8 @@ struct ToolProcess:View {
 }
 
 private struct ToolStep:View {
+    static let rowHeight: CGFloat = 26
+    private static let elapsedWidth: CGFloat = 32
     let step:ToolActivity
     let first:Bool
     let last:Bool
@@ -157,6 +159,15 @@ private struct ToolStep:View {
                 if expanded { details }
             } else { row }
         }.font(.system(size:13))
+            .overlay(alignment:.topLeading) {
+                if let time = step.elapsed,let detail = step.elapsedHelp {
+                    Text(time).font(.system(size:11)).monospacedDigit().foregroundStyle(Color.muted)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                        .frame(width:Self.elapsedWidth,height:Self.rowHeight,alignment:.leading)
+                        .contentShape(Rectangle()).help(detail).accessibilityLabel(detail)
+                        .padding(.leading,30)
+                }
+            }
             .background(alignment:.leading) {
                 if !last { Rectangle().fill(Color.secondary.opacity(0.25)).frame(width:1).padding(.leading,12).padding(.top,21) }
                 if !first { Rectangle().fill(Color.secondary.opacity(0.25)).frame(width:1,height:5).padding(.leading,12).frame(maxHeight:.infinity,alignment:.top) }
@@ -172,12 +183,7 @@ private struct ToolStep:View {
             HStack(spacing:5) {
                 Image(systemName:icon).font(.system(size:14)).foregroundStyle(color).frame(width:25)
                     .accessibilityLabel(step.status)
-                HStack(spacing:3) {
-                    if let time = step.elapsed {
-                        Image(systemName:"clock").font(.system(size:10))
-                        Text(time).monospacedDigit()
-                    }
-                }.font(.system(size:11)).foregroundStyle(Color.muted).frame(minWidth:61,alignment:.leading).fixedSize()
+                Color.clear.frame(width:Self.elapsedWidth,height:Self.rowHeight)
                 if thinking {
                     Text(step.summary.isEmpty ? step.title : step.summary).foregroundStyle(Color.muted)
                 } else {
@@ -199,10 +205,10 @@ private struct ToolStep:View {
                     Image(systemName:"chevron.right").font(.system(size:10,weight:.medium))
                         .foregroundStyle(Color.muted).rotationEffect(.degrees(expanded ? 90 : 0))
                 }
-            }.lineLimit(1).frame(height:26).padding(.trailing,6)
+            }.lineLimit(1).frame(height:Self.rowHeight).padding(.trailing,6)
             if expanded && step.failed && !step.summary.isEmpty {
                 Text(step.summary).font(.system(size:12)).textSelection(.enabled)
-                    .foregroundStyle(Color.danger).padding(.leading,96).padding(.bottom,4)
+                    .foregroundStyle(Color.danger).padding(.leading,Self.elapsedWidth + 35).padding(.bottom,4)
             }
         }.contentShape(Rectangle())
     }

@@ -136,13 +136,30 @@ extension RunProcess.Step {
         thinking ? data["content"]?.string ?? data["text"]?.string : nil
     }
 
-    var elapsedLabel: String? {
+    private var timing: (start:Double, end:Double, estimated:Bool)? {
         guard case .number(let start) = data["started_at"], case .number(let end) = data["finished_at"],
               end > start else { return nil }
-        let ms = end - start
-        let duration = ms < 1 ? "不足 1 毫秒" : ms < 100 ? String(format:"%.0f 毫秒",ms.rounded(.down)) :
-            String(format:"%.1f 秒",ms / 1000)
-        return (data["timing_estimated"] == .bool(true) ? "约 " : "") + duration
+        return (start,end,data["timing_estimated"] == .bool(true))
+    }
+
+    var elapsedLabel: String? {
+        guard let timing else { return nil }
+        let ms = timing.end - timing.start
+        let prefix = timing.estimated ? "≈" : ""
+        if ms < 1 { return prefix + "<1ms" }
+        if ms < 100 { return prefix + "\(Int(ms))ms" }
+        return prefix + String(format:"%.1fS",locale:Locale(identifier:"en_US_POSIX"),ms / 1000)
+    }
+
+    var elapsedDetail: String? {
+        guard let timing else { return nil }
+        let label = timing.estimated ? "估算耗时" : "耗时"
+        let ms = (timing.end - timing.start).formatted(.number.precision(.fractionLength(0...3)).grouping(.never))
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss.SSS"
+        let start = formatter.string(from:Date(timeIntervalSince1970:timing.start / 1000))
+        let end = formatter.string(from:Date(timeIntervalSince1970:timing.end / 1000))
+        return "\(label) \(ms) ms\n开始 \(start)\n结束 \(end)"
     }
 
     private var resultText: String? {
@@ -533,6 +550,63 @@ struct ProcessView: View {
     }
 }
 
+private struct ElapsedAnchor: PreferenceKey {
+    struct Target {
+        let bounds: Anchor<CGRect>
+        let step: RunProcess.Step
+    }
+    static var defaultValue: [Target] { [] }
+    static func reduce(value: inout [Target], nextValue: () -> [Target]) { value += nextValue() }
+}
+
+// Place these targets above the message's context menu so a hold never opens Copy / Reply.
+struct ToolTimeTargets: ViewModifier {
+    func body(content: Content) -> some View {
+        content.overlayPreferenceValue(ElapsedAnchor.self) { targets in
+            if !targets.isEmpty {
+                GeometryReader { proxy in
+                    ForEach(targets.indices,id:\.self) { index in
+                        let target = targets[index]
+                        let rect = proxy[target.bounds]
+                        TimeTarget(step:target.step, size:rect.size)
+                            .position(x:rect.midX,y:rect.midY)
+                    }
+                }
+            }
+        }
+    }
+
+    private struct TimeTarget: View {
+        let step: RunProcess.Step
+        let size: CGSize
+        @GestureState private var pressing = false
+        @State private var hovering = false
+
+        var body: some View {
+            Color.clear.frame(width:size.width,height:size.height)
+                .contentShape(Rectangle())
+                .simultaneousGesture(DragGesture(minimumDistance:0).updating($pressing) { drag, inside, _ in
+                    inside = CGRect(origin:.zero,size:size).contains(drag.location)
+                })
+                .onHover { hovering = $0 }
+                .anchorPreference(key:ElapsedTip.self,value:.bounds) { bounds in
+                    guard pressing || hovering, let text = step.elapsedDetail else { return nil }
+                    return (bounds,text)
+                }
+                .accessibilityElement()
+                .accessibilityLabel("执行耗时")
+                .accessibilityValue(Text(verbatim:step.elapsedDetail ?? ""))
+                .accessibilityIdentifier("chat.tool.elapsed")
+        }
+    }
+}
+
+struct ElapsedTip: PreferenceKey {
+    typealias Value = (bounds: Anchor<CGRect>, text: String)?
+    static var defaultValue: Value { nil }
+    static func reduce(value: inout Value, nextValue: () -> Value) { value = nextValue() ?? value }
+}
+
 private struct ToolView: View {
     @Environment(\.inspectingProcess) private var inspectingProcess
     @State private var showFailure = false
@@ -585,8 +659,10 @@ private struct ToolView: View {
                         let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:3)) : AnyLayout(HStackLayout(spacing:5))
                         layout {
                             if let elapsed {
-                                Label(elapsed,systemImage:"clock").font(.meta).monospacedDigit()
-                                    .foregroundStyle(Color.muted).fixedSize(horizontal:!size.isAccessibilitySize,vertical:true)
+                                Text(verbatim:elapsed).font(.meta).monospacedDigit().foregroundStyle(Color.muted)
+                                    .fixedSize(horizontal:true,vertical:true)
+                                    .frame(minWidth:32,minHeight:rowHeight,alignment:.leading)
+                                    .anchorPreference(key:ElapsedAnchor.self,value:.bounds) { [.init(bounds:$0,step:step)] }
                             }
                             HStack(spacing:4) {
                                 if name == "context_compaction" { ContextWand().accessibilityHidden(true) }

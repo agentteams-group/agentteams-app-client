@@ -128,6 +128,24 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                     }
                 }
             }
+            state.trustPrompt?.let { prompt ->
+                AlertDialog(
+                    onDismissRequest = { model.answerTrust(false) },
+                    title = { Text(if (prompt.changed) "根证书已更换，重新信任？" else "信任此 AgentTeams 实例？") },
+                    text = {
+                        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(prompt.address)
+                            Text("AgentTeams Local Root CA\nSHA-256  " + prompt.fingerprint.chunked(4).joinToString(" "),
+                                style = MaterialTheme.typography.bodySmall)
+                            Text(if (prompt.scanned) "根证书指纹与二维码一致。请确认二维码来自自己的部署主机。"
+                                else "请与部署主机 Dashboard「局域网连接」中的根证书指纹核对。")
+                            Text("仅在此 App 内信任，不修改系统设置。")
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = { model.answerTrust(true) }) { Text("信任并登录") } },
+                    dismissButton = { TextButton(onClick = { model.answerTrust(false) }) { Text("取消") } }
+                )
+            }
             state.error?.let { error ->
                 AlertDialog(onDismissRequest = model::dismissError, title = { Text("操作未完成") }, text = { Text(error) },
                     confirmButton = { TextButton(onClick = model::dismissError) { Text("知道了") } })
@@ -136,21 +154,33 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     }
 }
 
-@Composable internal fun LoginScreen(busy: Boolean, login: (String, String, String, String, (LoginFailure?) -> Unit) -> Unit) = AppTheme(dark = false) {
+@Composable internal fun LoginScreen(busy: Boolean, login: (LoginEntry, String, String, (LoginFailure?) -> Unit) -> Unit) = AppTheme(dark = false) {
     var address by rememberSaveable { mutableStateOf("") }
+    var expectedRoot by rememberSaveable { mutableStateOf<String?>(null) }
     var username by rememberSaveable { mutableStateOf("") }
     // Deliberately not saveable: passwords never enter saved instance state.
     var password by remember { mutableStateOf("") }
     var failure by remember(address, username, password) { mutableStateOf<LoginFailure?>(null) }
     var scanError by remember(address) { mutableStateOf<String?>(null) }
+    var showAddressHelp by rememberSaveable { mutableStateOf(false) }
+    if (showAddressHelp) {
+        AlertDialog(
+            onDismissRequest = { showAddressHelp = false },
+            title = { Text("地址说明") },
+            text = { Text("填写打开 AgentTeams 工作区的网址，包含 HTTP 或 HTTPS。在同一局域网内，可以扫描 Dashboard 设置中「局域网连接」的二维码。") },
+            confirmButton = { TextButton(onClick = { showAddressHelp = false }) { Text("知道了") } },
+        )
+    }
     val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
         result.contents?.let { raw ->
-            val entry = scannedEntry(raw)
+            val entry = loginEntry(raw)
             if (entry == null) {
                 scanError = "请扫描 Dashboard「局域网连接」中的地址二维码。"
             } else {
-                if (entry != address) password = ""
-                address = entry
+                if (entry.address != address || expectedRoot != entry.expectedRoot) password = ""
+                address = entry.address
+                expectedRoot = entry.expectedRoot
+                failure = null
                 scanError = null
             }
         }
@@ -207,7 +237,11 @@ import kotlinx.coroutines.flow.distinctUntilChanged
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("AgentTeams 地址", Modifier.weight(1f), style = sectionStyle)
+                        Text("地址", style = sectionStyle)
+                        IconButton(onClick = { showAddressHelp = true }) {
+                            Icon(Icons.Outlined.Info, contentDescription = "地址说明")
+                        }
+                        Spacer(Modifier.weight(1f))
                         IconButton(enabled = !busy, onClick = {
                             scanError = null
                             scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
@@ -215,7 +249,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                         }) { Icon(Icons.Outlined.QrCodeScanner, contentDescription = "扫码填入地址") }
                     }
                     scanError?.let { ErrorBanner(it) }
-                    LoginInput(address, { address = it }, label = "AgentTeams 地址", placeholder = "https://at.example.com", enabled = !busy,
+                    LoginInput(address, { if (address != it) expectedRoot = null; address = it }, label = "地址", placeholder = "https://at.example.com", enabled = !busy,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                         errorMessage = addressError)
                     if (addressError != null) ErrorBanner(addressError)
@@ -236,7 +270,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                 Button(
                     onClick = {
                         failure = null
-                        login(address, address, username, password) { result ->
+                        login(LoginEntry(address, expectedRoot), username, password) { result ->
                             if (result == null) password = "" else failure = result
                         }
                     },
@@ -245,8 +279,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                     shape = RoundedCornerShape(6.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFDAEE7B),
-                        contentColor = Color(0xFF22252A),
+                        containerColor = actionPrimary,
+                        contentColor = actionPrimaryInk,
                         disabledContainerColor = MaterialTheme.colorScheme.primaryContainer,
                         disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -470,7 +504,11 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(invite.value)
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Button(onClick = { model.join(invite.key) }, enabled = !state.busy) { Text("加入房间") }
+                        Button(
+                            onClick = { model.join(invite.key) },
+                            enabled = !state.busy,
+                            colors = ButtonDefaults.buttonColors(containerColor = actionPrimary, contentColor = actionPrimaryInk),
+                        ) { Text("加入房间") }
                         OutlinedButton(onClick = { model.rejectInvite(invite.key) }, enabled = !state.busy) { Text("拒绝") }
                     }
                 }

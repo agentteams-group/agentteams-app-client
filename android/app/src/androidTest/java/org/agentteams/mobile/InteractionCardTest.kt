@@ -197,6 +197,71 @@ class InteractionCardTest {
         compose.onNodeWithText("引用 · 说明.md").assertDoesNotExist()
     }
 
+    @Test fun focusedComposerExpandsThenKeepsDraftWhenCollapsed() {
+        val model = offlineModel()
+        val room = RoomDestination("r", "群聊")
+        val state = AppState(session = AccountSession("matrix", "controller", "", "@me:s"),
+            selectedRoom = room, matrix = MatrixState(rooms = mapOf(room.id to ChatRoom(room.id))))
+        lateinit var focus: androidx.compose.ui.focus.FocusManager
+        compose.setContent {
+            focus = androidx.compose.ui.platform.LocalFocusManager.current
+            AppTheme { ChatScreen(state, model, room) }
+        }
+        val field = compose.onNodeWithContentDescription("消息输入框")
+        val add = compose.onNodeWithContentDescription("添加附件")
+        val mention = compose.onNodeWithContentDescription("提及成员")
+        val voice = compose.onNodeWithContentDescription("语音")
+        val compact = field.fetchSemanticsNode().boundsInRoot
+        assertEquals(add.fetchSemanticsNode().boundsInRoot.center.y, compact.center.y, 2f)
+        field.performClick()
+        field.performTextInput("第一行")
+        val expanded = field.fetchSemanticsNode().boundsInRoot
+        assertTrue(expanded.width > compact.width)
+        assertTrue(expanded.bottom <= add.fetchSemanticsNode().boundsInRoot.top + 1f)
+        assertEquals(mention.fetchSemanticsNode().boundsInRoot.center.y, voice.fetchSemanticsNode().boundsInRoot.center.y, 2f)
+        field.performTextInput("\n下一行".repeat(6))
+        val maxHeight = field.fetchSemanticsNode().boundsInRoot.height
+        assertTrue(maxHeight > expanded.height)
+        field.performTextInput("\n更多内容")
+        assertEquals(maxHeight, field.fetchSemanticsNode().boundsInRoot.height, 1f)
+        compose.runOnIdle { focus.clearFocus() }
+        field.assertTextContains("更多内容", substring = true)
+        assertEquals(compact.height, field.fetchSemanticsNode().boundsInRoot.height, 1f)
+    }
+
+    @Test fun durationFollowsPressAndScrollWithoutTogglingTheTool() {
+        val tool = buildJsonObject {
+            put("type", "tool_call"); put("tool_name", "bash"); put("status", "succeeded")
+            put("started_at", 1700000000000L); put("finished_at", 1700000000218L)
+            put("timing_estimated", true); put("arguments", "cmd")
+        }
+        val list = androidx.compose.foundation.lazy.LazyListState()
+        compose.setContent {
+            AppTheme {
+                LazyColumn(Modifier.height(220.dp), state = list) {
+                    item { RunSteps(listOf(tool), false) }
+                    items(12) { Text("记录 $it", Modifier.height(50.dp)) }
+                }
+            }
+        }
+        compose.onNodeWithText("执行过程").performClick()
+        val timing = compose.onNodeWithContentDescription("218 毫秒（估算）", substring = true)
+        val tooltip = compose.onNodeWithText("218 毫秒", substring = true)
+        timing.assertTextContains("≈0.2S").performTouchInput { down(center) }
+        tooltip.assertIsDisplayed()
+        compose.onNodeWithText("关闭").assertDoesNotExist()
+        timing.performTouchInput { up() }
+        tooltip.assertDoesNotExist()
+        compose.onNodeWithText("参数").assertDoesNotExist()
+        timing.performTouchInput { down(center) }
+        tooltip.assertIsDisplayed()
+        timing.performTouchInput { moveBy(androidx.compose.ui.geometry.Offset(0f, -height.toFloat())) }
+        tooltip.assertDoesNotExist()
+        timing.performTouchInput { up() }
+        compose.runOnIdle { assertTrue(list.firstVisibleItemScrollOffset > 0 || list.firstVisibleItemIndex > 0) }
+        compose.onNodeWithText("参数").assertDoesNotExist()
+    }
+
     @Test fun editingAnEarlierMessageKeepsUnsentTextAndFiles() {
         val model = offlineModel()
         val user = AccountSession("matrix", "controller", "", "@me:s")

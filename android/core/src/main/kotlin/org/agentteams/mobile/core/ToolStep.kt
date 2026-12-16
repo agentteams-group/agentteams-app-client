@@ -77,10 +77,14 @@ class ToolStep(val data: JsonObject) {
         active && running -> "进行中"
         else -> "结果未确认"
     }
-    val durationMs: Long? get() {
-        val start = (data["started_at"] as? JsonPrimitive)?.longOrNull ?: return null
-        val end = (data["finished_at"] as? JsonPrimitive)?.longOrNull ?: return null
-        return (end - start).takeIf { it >= 0 }
+    val startedAt = (data["started_at"] as? JsonPrimitive)?.longOrNull
+    val finishedAt = (data["finished_at"] as? JsonPrimitive)?.longOrNull
+    val timingEstimated = data["timing_estimated"] == JsonPrimitive(true)
+    val durationMs = if (startedAt != null && finishedAt != null && startedAt >= 0 && finishedAt > startedAt)
+        finishedAt - startedAt else null
+    val durationLabel = durationMs?.let {
+        val label = if (it < 100) "${it}ms" else "%.1fS".format(java.util.Locale.ROOT, it / 1000.0)
+        if (timingEstimated) "≈$label" else label
     }
     private fun resultLabel(): String? {
         if (failed) return null

@@ -5,7 +5,8 @@ import Testing
 struct ContractTests {
     @Test func scanOnlyFillsAnIPEntry() {
         for address in ["https://192.168.1.20", "https://10.0.0.8:8443", "https://[fd00::10]:9443"] {
-            #expect(ServerAddress.scannedEntry(address) == address)
+            #expect(ServerAddress.scannedEntry(address)?.address == address)
+            #expect(ServerAddress.scannedEntry(address)?.fingerprint == nil)
         }
         for invalid in [
             "https://user:pass@192.168.1.1",
@@ -22,6 +23,22 @@ struct ContractTests {
         ] {
             #expect(ServerAddress.scannedEntry(invalid) == nil)
         }
+    }
+
+    @Test func scanSeparatesTheRootFingerprintFromTheLoginURL() throws {
+        let fingerprint = String(repeating: "A0", count: 32)
+        for address in ["https://192.168.1.2:19443", "https://[fd00::10]"] {
+            let entry = try #require(ServerAddress.scannedEntry(address + "#at-ca-sha256=" + fingerprint))
+            #expect(entry.address == address)
+            #expect(entry.fingerprint == fingerprint)
+        }
+        for fragment in ["", "other=" + fingerprint, "at-ca-sha256=", "at-ca-sha256=AB",
+                         "at-ca-sha256=" + String(repeating:"G",count:64),
+                         "at-ca-sha256=" + fingerprint + "#extra", "at-ca-sha256=" + fingerprint + "&x=1"] {
+            #expect(ServerAddress.scannedEntry("https://192.168.1.2#" + fragment) == nil)
+        }
+        #expect(ServerAddress.scannedEntry("http://192.168.1.2#at-ca-sha256=" + fingerprint) == nil)
+        #expect(ServerAddress.scannedEntry("https://user@192.168.1.2#at-ca-sha256=" + fingerprint) == nil)
     }
 
     @Test func endpointValidationAndEncodedRoomPath() throws {

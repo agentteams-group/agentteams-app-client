@@ -47,15 +47,23 @@ func checkTools() throws {
     room.ingest([edit,origin])
     let projected = RoomFeed(room,agents:["@agent:s"]).process["$a"]!.first!
     let timed = ToolActivity(projected,index:4)
-    precondition(timed.elapsed == "约 2.3 秒")
-    let fast = ToolActivity(["started_at":.number(1000),"finished_at":.number(1003)],index:0)
-    precondition(fast.elapsed == "3 毫秒", "Unexpected duration: \(fast.elapsed ?? "nil")")
+    precondition(timed.elapsed == "≈2.3S")
+    precondition(timed.elapsedHelp?.hasPrefix("估算耗时 2300 ms\n开始 ") == true)
+    for (milliseconds, label) in [(0.5,"<1ms"),(4.0,"4ms"),(99.0,"99ms"),(99.9,"99ms"),(100.0,"0.1S"),
+                                  (207.0,"0.2S"),(800.0,"0.8S"),(1000.0,"1.0S"),(1300.0,"1.3S")] {
+        let sample = ToolActivity(["started_at":.number(1000),"finished_at":.number(1000 + milliseconds)],index:0)
+        precondition(sample.elapsed == label, "Unexpected duration: \(sample.elapsed ?? "nil")")
+    }
+    let precise = ToolActivity(["started_at":.number(1000),"finished_at":.number(2325)],index:0)
+    precondition(precise.elapsed == "1.3S" && precise.elapsedHelp?.hasPrefix("耗时 1325 ms\n开始 ") == true)
+    precondition(precise.elapsedHelp?.contains(":01.000\n结束 ") == true && precise.elapsedHelp?.hasSuffix(":02.325") == true)
     precondition(timed.id == ToolActivity(call,index:0).id)
     let different = try sampleEvent("$e",3300,["m.relates_to":.object(["rel_type":.string("m.replace"),"event_id":.string("$a")]),
                                               "m.new_content":.object(data([done],run:"other"))])
     room.ingest([different])
     let isolated = RoomFeed(room,agents:["@agent:s"]).process["$a"]!.first!
-    precondition(ToolActivity(isolated,index:4).elapsed == nil)
+    let unmeasured = ToolActivity(isolated,index:4)
+    precondition(unmeasured.elapsed == nil && unmeasured.elapsedHelp == nil)
     print("PASS · call identity survives position changes, estimated duration stays within the same run")
     var active = ChatRoom(id:"!s:s")
     func phase(_ id:String,_ ts:Int,_ status:String) throws -> MatrixEvent {

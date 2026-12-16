@@ -17,7 +17,7 @@ func checkFeed() throws {
     linked.ingest(try [sampleEvent("$p",1000,progress),sampleEvent("$other",1100,linkedAnswer,from:"@other:s"),
                        sampleEvent("$a",1500,linkedAnswer),sampleEvent("$explicit",1700,["body":.string("> <@me:s> 你好\n\n答复"),"m.relates_to":relation])])
     let linkedFeed = RoomFeed(linked,agents:["@agent:s","@other:s"])
-    precondition(linkedFeed.elapsed == ["$a":0])
+    precondition(linkedFeed.elapsedLabel(for:"$a") == "用时不到 1 秒")
     precondition(linkedFeed.messages.first { $0.id == "$a" }?.visibleReply(agent:true) == nil)
     precondition(linkedFeed.messages.last?.visibleReply(agent:true) == "$question" && linkedFeed.messages.last?.body == "答复")
     precondition(linkedFeed.matchesTool("$p",query:"HELLO.md") && !linkedFeed.matchesTool("$a",query:"hello"))
@@ -35,7 +35,7 @@ func checkFeed() throws {
     let combined = RoomFeed(worker,agents:["@agent:s","@other:s"])
     precondition(combined.bubbles.map(\.id) == ["$other","$p","$handoff"])
     precondition(combined.bubbles[1].message.id == "$a" && combined.bubbles[1].text == "完成")
-    precondition(combined.process["$a"]?.count == 1 && combined.elapsed["$a"] == 1)
+    precondition(combined.process["$a"]?.count == 1 && combined.elapsedLabel(for:"$a") == "用时 1 秒")
     precondition(combined.root(for:"$a",in:worker) == "$p")
     print("PASS · Worker reply keeps its process and durable message together")
     var room = ChatRoom(id:"!room:s")

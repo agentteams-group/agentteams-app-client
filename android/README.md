@@ -33,7 +33,7 @@ Windows 对应使用 `gradlew.bat`。Debug APK 自动采用本机调试签名，
 
 - 真机使用开发电脑的局域网 IP 或 HTTPS 域名，不能使用容器内部域名。
 - Android 官方模拟器访问宿主机可用 `10.0.2.2`。
-- Debug 和 Release 都支持 HTTP。登录页会提示 HTTP 未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。HTTPS 连接使用系统证书校验。
+- Debug 和 Release 都支持 HTTP。登录页会提示 HTTP 未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。HTTPS 默认使用系统证书校验。局域网 IP 使用 AgentTeams 本地根证书时，首次登录先核对 Dashboard「局域网连接」中的根证书指纹，再点「信任并登录」。扫码携带指纹时会自动比对，仍需首次确认。信任仅保存在本 App 内，换 IP 后同一根证书可复用，原地址换根须重新确认。
 - token 使用 Android Keystore AES-GCM 加密，密文放在 `noBackupFilesDir`；密码不保存到磁盘或实例状态。退出时删除密文和对应密钥。
 
 本地 main-dev 模拟器验证时，Matrix 和 Controller 均填 `http://10.0.2.2:18080`。团队文件可从「我的文件」或「账号与连接」连接同一部署的 Dashboard，使用当前账号密码换取独立会话。该入口要求 Controller 根地址下有 /dashboard/ 反向代理。头像优先使用已连接 Dashboard 的上传头像，缺少会话时使用部署内置头像。

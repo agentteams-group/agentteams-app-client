@@ -184,6 +184,22 @@ private final class StubMatrix: URLProtocol {
     config.protocolClasses = [StubMatrix.self]
     let store = Workspace(restore:false,api:APIClient(transport:URLSession(configuration:config)))
     let server = try ServerAddress("https://example.invalid")
+    if let address = ProcessInfo.processInfo.environment["AT_TEST_UNTRUSTED_LAN"] {
+        for matrix in [address,server.base.absoluteString] {
+            var prompted = false
+            await store.login(matrix:matrix,controller:address,user:"test",password:"not-sent") { prompt in
+                precondition(store.loading && prompt.address == address && !prompted)
+                precondition(prompt.fingerprint.filter(\.isHexDigit).count == 64)
+                prompted = true
+                await store.login(matrix:"invalid",controller:"invalid",user:"test",password:"not-sent")
+                precondition(store.loading && store.error == nil)
+                return false
+            }
+            precondition(prompted && !store.loading && store.error == nil && store.session == nil)
+            precondition(StubMatrix.requests.isEmpty)
+        }
+        print("PASS · declined LAN certificate stops login before authentication, including separate Controller")
+    }
     store.signed = LoginSession(account:AccountSession(matrix:server,controller:server,accessToken:"",userID:"@me:s"),cookie:nil)
     let id = "!r:s"
     var room = ChatRoom(id:id)

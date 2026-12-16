@@ -5,6 +5,24 @@ import org.junit.Test
 import kotlin.test.*
 
 class RunTest {
+    @Test fun compactTimingKeepsPrecisionAndEstimationForDetails() {
+        fun call(ms: Long, estimated: Boolean = false) = ToolStep(buildJsonObject {
+            put("started_at", 1600000000000L); put("finished_at", 1600000000000L + ms)
+            put("timing_estimated", estimated)
+        })
+        assertNull(call(-1).durationLabel)
+        assertNull(call(0).durationLabel)
+        assertEquals("≈4ms", call(4, true).durationLabel)
+        assertEquals("≈0.2S", call(201, true).durationLabel)
+        assertEquals("4ms", call(4).durationLabel)
+        assertEquals("99ms", call(99).durationLabel)
+        assertEquals("0.1S", call(100).durationLabel)
+        assertEquals("0.2S", call(150).durationLabel)
+        assertEquals("1.0S", call(997).durationLabel)
+        assertTrue(call(997, true).timingEstimated)
+        assertEquals(997L, call(997).durationMs)
+    }
+
     @Test fun publishedWorkerReplyKeepsToolsInTheSameRow() {
         fun message(id: String, sender: String, type: String) = ChatMessage(id, sender, id.toLong(), "正文", buildJsonObject {
             put("msgtype", "m.text")

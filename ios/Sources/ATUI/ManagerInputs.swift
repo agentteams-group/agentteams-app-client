@@ -454,9 +454,9 @@ private struct ManagerMacAction: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.subheadline.weight(.medium))
-            .foregroundStyle(enabled ? Color.ink : Color.muted)
+            .foregroundStyle(enabled ? Color.actionPrimaryInk : Color.muted)
             .padding(.horizontal,12).frame(minHeight:28)
-            .background(enabled ? Color.lime.opacity(configuration.isPressed ? 0.75 : 1) : .canvas,
+            .background(enabled ? (configuration.isPressed ? Color.actionPrimaryPressed : .actionPrimary) : .canvas,
                         in:RoundedRectangle(cornerRadius:6))
     }
 }

@@ -17,6 +17,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 class SessionVault(context: Context) {
+    internal val trustedRoots = context.applicationContext.noBackupFilesDir.resolve("lan-roots.json")
     private val file = AtomicFile(context.applicationContext.noBackupFilesDir.resolve("account.enc"))
     private val alias = "org.agentteams.mobile.session"
     private fun keyStore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

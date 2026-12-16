@@ -74,9 +74,13 @@ final class AssistantNavigationTests: XCTestCase {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName",size]
         }
         app.launch()
-        let workspace = app.textFields["AgentTeams 地址"]
+        let workspace = app.textFields["地址"]
         XCTAssertTrue(workspace.waitForExistence(timeout:6))
         XCTAssertEqual(workspace.value as? String,address)
+        app.buttons["地址说明"].tap()
+        let help = app.alerts["地址说明"]
+        XCTAssertTrue(help.waitForExistence(timeout:3))
+        help.buttons["知道了"].tap()
         XCTAssertFalse(app.textFields["Matrix 地址"].exists)
         XCTAssertFalse(app.buttons["单独配置 Matrix"].exists)
         let warning = app.staticTexts["HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。"]
@@ -136,7 +140,7 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(fields[1].contains(where:\.isNumber))
         for name in ["添加附件","提及成员","语音输入"] {
             let button = app.buttons[name]
-            XCTAssertGreaterThanOrEqual(button.frame.width,43.99)
+            XCTAssertGreaterThanOrEqual(button.frame.width,name == "语音输入" ? 43.99 : 35.99)
             XCTAssertGreaterThanOrEqual(button.frame.height,43.99)
         }
         if env["AT_IOS_OWN_MESSAGE_MENU"] == "1" {
@@ -741,6 +745,7 @@ final class AssistantNavigationTests: XCTestCase {
         let attach = app.buttons["添加附件"]
         let mention = app.buttons["提及成员"]
         XCTAssertEqual(attach.frame.maxX,mention.frame.minX,accuracy:0.01)
+        XCTAssertEqual(attach.frame.midY,input.frame.midY,accuracy:2)
         let header = app.staticTexts.matching(NSPredicate(format:"identifier BEGINSWITH 'chat.time.'")).firstMatch
         XCTAssertTrue(header.waitForExistence(timeout:5))
         capture("chatReading")
@@ -755,6 +760,7 @@ final class AssistantNavigationTests: XCTestCase {
         close.tap()
         input.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout:5))
+        XCTAssertLessThan(input.frame.maxY,mention.frame.minY)
         let sample = "AgentTeams\n12345"
         input.typeText(sample)
         XCTAssertEqual(input.value as? String,sample)

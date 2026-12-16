@@ -24,6 +24,11 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     let progress: (@Sendable (Int) -> Void)?
     init(progress: (@Sendable (Int) -> Void)? = nil) { self.progress = progress }
 
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        LocalServerTrust.handle(challenge,completion:completionHandler)
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
                     totalBytesSent: Int64, totalBytesExpectedToSend total: Int64) {
         guard total > 0 else { return }
