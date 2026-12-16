@@ -85,13 +85,16 @@ final class AssistantNavigationTests: XCTestCase {
         let password = app.secureTextFields["密码"]
         let login = app.buttons["进入工作区"]
         for field in [account,password,login] {
-            for _ in 0..<6 where !field.isHittable { app.swipeUp(velocity:.slow) }
+            for _ in 0..<6 where !field.isHittable { app.scrollViews.firstMatch.swipeUp(velocity:.slow) }
             XCTAssertTrue(field.isHittable)
             field.tap()
-            if field.elementType != .button { field.typeText("test") }
+            if field.elementType != .button { field.typeText(field == password ? "test\n" : "test") }
         }
         let error = app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "端口")).firstMatch
         let visible = error.wait(for:\.isHittable,toEqual:true,timeout:6)
+        let tagline = app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH %@", "随时随地")).firstMatch
+        XCTAssertTrue(tagline.exists)
+        XCTAssertGreaterThanOrEqual(tagline.frame.minY, login.frame.maxY)
         capture("connection")
         XCTAssertTrue(visible)
         XCTAssertTrue(workspace.isHittable)

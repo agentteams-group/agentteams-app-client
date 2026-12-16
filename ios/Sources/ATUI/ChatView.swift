@@ -716,8 +716,11 @@ struct ChatView: View {
         }
     }
 
+    @State private var compactComposer = false
+
     private var composer: some View {
-        VStack(spacing: 0) {
+        let separateField = size.isAccessibilitySize || compactComposer
+        return VStack(spacing: 0) {
             Divider()
             let target = route
             let retryQueue = draft.failedQueue
@@ -842,7 +845,7 @@ struct ChatView: View {
                 }
             }.id(key)
             #endif
-            if size.isAccessibilitySize {
+            if separateField {
                 messageField.disabled(!canCompose).allowsHitTesting(!recordingBar)
                     .padding(.horizontal,10).background(Color.canvas,in:RoundedRectangle(cornerRadius:13))
             }
@@ -857,7 +860,6 @@ struct ChatView: View {
                         showMentions.toggle()
                     } label: {
                         Image(systemName:"at").dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                            .padding(.trailing,draft.edit == nil ? 14 : 0)
                             .frame(width:44,height:44).contentShape(Rectangle())
                     }.accessibilityLabel("提及成员")
                         .disabled(!canCompose || draft.busy || sending)
@@ -867,7 +869,7 @@ struct ChatView: View {
                             Avatar(store:store,roomID:room.id,userID:id,side:24)
                         }
                     }
-                    if size.isAccessibilitySize { Spacer(minLength:0) } else { messageField.disabled(!canCompose) }
+                    if separateField { Spacer(minLength:0) } else { messageField.disabled(!canCompose) }
                     #if os(iOS)
                     VoiceButton(voice:voice,scope:key)
                         .id("voice/" + key).disabled(!voiceBusy && (!canCompose || !ready || draft.busy || sending || draft.edit != nil))
@@ -898,6 +900,9 @@ struct ChatView: View {
             }.padding(.trailing, 6).background(Color.canvas, in: RoundedRectangle(cornerRadius: 13))
                 .padding(.vertical, 6)
         }.padding(.horizontal, 12).background(Color.surface)
+        #if os(iOS)
+        .onGeometryChange(for: Bool.self) { $0.size.width < 420 } action: { compactComposer = $0 }
+        #endif
         .onDrop(of:[UTType.data],isTargeted:nil) { providers in
             guard ready, writable, draft.edit == nil, !draft.busy, !sending else { return false }
             let originalKey = key

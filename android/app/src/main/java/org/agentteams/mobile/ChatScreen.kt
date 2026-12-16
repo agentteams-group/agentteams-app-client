@@ -675,7 +675,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                     }, error = { inputError = it }) { mic ->
                         if (editing == null) Box {
                             IconButton(onClick = { attachmentsOpen = true }, enabled = attachable, modifier = Modifier.size(48.dp)) {
-                                Icon(Icons.Outlined.Add, "添加附件", Modifier.offset(x = if (pickTarget && target.isEmpty()) 8.dp else 0.dp))
+                                Icon(Icons.Outlined.Add, "添加附件")
                             }
                             DropdownMenu(expanded = attachmentsOpen, onDismissRequest = { attachmentsOpen = false }) {
                                 if (running && valid && !failed && editing == null) {
@@ -709,7 +709,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                                 IconButton(enabled = ready && writable && !state.sending && !sendingFile, onClick = { menu = true },
                                     modifier = Modifier.size(48.dp)) {
                                     Icon(Icons.Outlined.AlternateEmail, "提及成员",
-                                        Modifier.offset(x = if (editing == null) (-8).dp else 0.dp).size(18.dp))
+                                        Modifier.size(18.dp))
                                 }
                                 DropdownMenu(menu, { menu = false }) {
                                     members.forEach { (id, name) ->
