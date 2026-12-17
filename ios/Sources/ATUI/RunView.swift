@@ -554,7 +554,8 @@ struct ProcessView: View {
             if expanded {
                 let rows = process.displaySteps(revealing:searchSummary)
                 ForEach(SubagentGroup.rows(rows.map { $0.step.data })) { group in
-                    SubagentDisclosure(group:group,reveal:group.indices.contains { rows[$0].id == searchSummary }) {
+                    SubagentDisclosure(group:group,reveal:group.indices.contains { rows[$0].id == searchSummary },
+                                       rowHeight:size.isAccessibilitySize || voiceOver || searchSummary != nil ? 44 : 22) {
                         ForEach(group.indices,id:\.self) { index in
                             let row = rows[index]
                             let match = searchSummary == row.id
