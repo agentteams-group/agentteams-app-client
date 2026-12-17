@@ -7,7 +7,11 @@ import CryptoKit
 struct SecureInputProtocolTests {
     private let id = String(repeating:"a",count:32)
 
-    @Test func extractsAnExactFirstLineOrFinalParagraph() {
+    @Test func extractsOneIsolatedCardAndPreservesSurroundingCopy() {
+        let marker = "[secure_input:\(id)]"
+        #expect(SecureInputMarker("小队就绪。\r\n\r\n\(marker)\r\n\r\n请确认。")?.message == "小队就绪。\n\n请确认。")
+        #expect(SecureInputMarker("\(marker)\n\n\(marker)") == nil)
+        #expect(SecureInputMarker("~~~\n\n\(marker)\n\n~~~") == nil)
         #expect(SecureInputMarker("[secure_input:\(id)]\n\n欢迎使用助手")?.message == "欢迎使用助手")
         #expect(SecureInputMarker("请完成 GitHub 授权。\n\n[secure_input:\(id)]")?.message == "请完成 GitHub 授权。")
         #expect(SecureInputMarker("> [secure_input:\(id)]") == nil)
