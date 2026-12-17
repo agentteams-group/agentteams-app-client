@@ -13,9 +13,16 @@ fun ChatRoom.awaitingAssistantReply(messages: List<ChatMessage>, user: String, a
     if (acknowledged.isEmpty()) return null
     val started = messages.drop(index + 1).any {
         it.sender in acknowledged && it.threadId == outgoing.threadId && (it.replyId == null || it.replyId == outgoing.id) &&
-            (it.executionNotice != null || it.blocks.isNotEmpty() || it.content.text("msgtype") == "m.text" && it.body.isNotEmpty())
+            (it.executionNotice != null || it.stopped || it.runId != null || it.blocks.isNotEmpty() ||
+                it.content.text("msgtype") == "m.text" && it.body.isNotEmpty())
     }
-    return outgoing.takeUnless { started }
+    if (started) return null
+    // The displayed process can absorb or hide its execution notices.
+    val received = this.messages.any {
+        val run = it.executionNotice?.text("run_id") ?: return@any false
+        it.sender in acknowledged && (run == outgoing.id || run == outgoing.revisionId)
+    }
+    return outgoing.takeUnless { received }
 }
 
 val ChatMessage.assistantWaitDeadline get() = timestamp + 30_000

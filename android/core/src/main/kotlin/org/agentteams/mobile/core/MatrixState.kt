@@ -50,6 +50,12 @@ fun List<ChatMessage>.topic(anchor: String): MessageTopic {
 @Serializable data class SyncResponse(
     val next_batch: String, val rooms: Rooms = Rooms(), val account_data: EventBatch = EventBatch(),
 ) {
+    fun avatarChanged(user: String, current: String?): Boolean {
+        fun changed(event: MatrixEvent) = event.type == "m.room.member" && event.state_key == user &&
+            event.content.text("membership") == "join" && event.content.text("avatar_url") != current
+        return rooms.join.values.any { it.state.events.any(::changed) || it.timeline.events.any(::changed) }
+    }
+
     @Serializable data class Rooms(
         val join: Map<String, JoinedRoom> = emptyMap(), val invite: Map<String, Invite> = emptyMap(),
         val leave: JsonObject = JsonObject(emptyMap()),
@@ -210,6 +216,7 @@ data class ChatRoom(
     val powerLevels: JsonObject? = null, val fullMembership: Boolean = false,
     val threadReceipts: Map<Pair<String, String>, String> = emptyMap(),
     val historyCursors: Map<String, String> = emptyMap(), val historyExhausted: Boolean = false,
+    val memberAvatars: Map<String, String> = emptyMap(),
 ) {
     val events get() = timeline.events
 
@@ -247,6 +254,7 @@ data class ChatRoom(
         val threads = threadReceipts.toMutableMap()
         var marker = fullyRead
         val people = members.toMutableMap()
+        val avatars = memberAvatars.toMutableMap()
         var changed: MutableMap<String, MatrixEvent>? = null
         incoming.forEach { event ->
             if (event.room_id.isNotEmpty() && event.room_id != id) return@forEach
@@ -262,8 +270,11 @@ data class ChatRoom(
                 "m.room.encryption", "m.room.encrypted" -> encryption = true
                 "m.room.power_levels" -> if (event.state_key == "") levels = event.content
                 "m.room.member" -> event.state_key?.let { user ->
-                    if (event.content.text("membership") == "join") people[user] = event.content.text("displayname") ?: user
-                    else people.remove(user)
+                    avatars.remove(user)
+                    if (event.content.text("membership") == "join") {
+                        people[user] = event.content.text("displayname") ?: user
+                        event.content.text("avatar_url")?.takeIf { it.startsWith("mxc://") }?.let { avatars[user] = it }
+                    } else people.remove(user)
                 }
             }
             val existing = (changed ?: events)[event.event_id]
@@ -272,7 +283,7 @@ data class ChatRoom(
                 updates[event.event_id] = event
             }
         }
-        return copy(powerLevels = levels, receipts = readers, threadReceipts = threads, fullyRead = marker, name = title, encrypted = encryption, members = people,
+        return copy(powerLevels = levels, receipts = readers, threadReceipts = threads, fullyRead = marker, name = title, encrypted = encryption, members = people, memberAvatars = avatars,
             timeline = changed?.let { timeline.updated(it, incoming) } ?: timeline)
     }
     private val redacted get() = timeline.redacted

@@ -102,6 +102,9 @@ public struct RootView: View {
         }
         .font(.copy).foregroundStyle(Color.ink).tint(.ink)
         .onChange(of:store.session?.id) { _, id in if id == nil { accountPresented = false } }
+        .task(id: scenePhase == .active ? store.session.map { [$0.id, store.avatarRevision] } : nil) {
+            if scenePhase == .active, let session = store.session { await store.refreshProfileAvatar(session) }
+        }
         .task(id: scenePhase == .active ? store.session?.id : nil) {
             if scenePhase == .active, let session = store.session { await store.refreshContinuously(session) }
         }

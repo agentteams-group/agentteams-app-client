@@ -144,7 +144,7 @@ import org.agentteams.mobile.core.*
     }
     if (opened) Dialog(onDismissRequest = { opened = false }) {
         Surface(shape = MaterialTheme.shapes.large) {
-            Column(Modifier.width(288.dp).heightIn(max = 360.dp).verticalScroll(rememberScrollState()).padding(14.dp)) {
+            Column(Modifier.width(308.dp).heightIn(max = 360.dp).verticalScroll(rememberScrollState()).padding(14.dp)) {
                 val estimate = "预计用时几秒到几十秒，长对话可能需要几分钟。"
                 val id = target
                 val selected = id?.let { values[it] }
@@ -181,11 +181,14 @@ import org.agentteams.mobile.core.*
                             Avatar(name(agent), true, state.avatarKey(agent))
                             UsageRing(usage, false, small = true)
                             Column(Modifier.weight(1f)) {
-                                Text(name(agent), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                                Text(name(agent), maxLines = 2, overflow = TextOverflow.MiddleEllipsis, style = MaterialTheme.typography.bodyMedium)
                                 usage?.summary?.let { summary ->
                                     Text(summary, style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
+                                if (usage?.status == "failed") Text("优化失败", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                                else if (usage?.status == "busy") Text("执行中", style = MaterialTheme.typography.bodySmall)
+                                else if (agent in completed) Text("已优化", style = MaterialTheme.typography.bodySmall)
                             }
                             when {
                                 agent in failures -> TextButton(onClick = { request(agent) }) { Text("请求失败，重试") }
@@ -194,9 +197,6 @@ import org.agentteams.mobile.core.*
                                     TextButton(onClick = { request(agent, ContextAction.Cancel) }) { Text("取消排队") }
                                 usage.status == "compacting" -> Text("优化中…")
                                 usage.canOptimize -> {
-                                    if (usage.status == "failed") Text("优化失败", style = MaterialTheme.typography.bodySmall)
-                                    else if (usage.status == "busy") Text("执行中", style = MaterialTheme.typography.bodySmall)
-                                    else if (agent in completed) Text("已优化", style = MaterialTheme.typography.bodySmall)
                                     val action = when (usage.status) {
                                         "busy" -> "排队优化"
                                         "failed" -> "重试优化"
@@ -207,7 +207,7 @@ import org.agentteams.mobile.core.*
                                     }, contentPadding = PaddingValues(horizontal = 6.dp)) {
                                         ContextWand()
                                         Spacer(Modifier.width(3.dp))
-                                        Text("优化")
+                                        Text(if (usage.status == "failed") "重试" else "优化")
                                     }
                                 }
                                 usage.status == "unsupported" -> Text("不支持优化")

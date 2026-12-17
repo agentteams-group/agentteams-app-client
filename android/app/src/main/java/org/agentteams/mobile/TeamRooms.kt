@@ -155,20 +155,20 @@ import org.agentteams.mobile.core.deletionTasks
                     ConversationRow("团队群聊", room, team.icon, state.groupAvatars(team)) { model.openRoom(room.id, team.title) }
                 }
             }
-            TeamRoles(directory)
+            TeamRoles(directory, room.memberAvatars)
         }
     }
 }
 
-@Composable internal fun TeamRoles(directory: TeamDirectory) {
+@Composable internal fun TeamRoles(directory: TeamDirectory, avatars: Map<String, String> = emptyMap()) {
     Column {
-        MemberGroup("人类成员", directory.people, false)
+        MemberGroup("人类成员", directory.people, false, avatars)
         HorizontalDivider(Modifier.padding(top = 10.dp))
-        MemberGroup("智能体", directory.agents, true)
+        MemberGroup("智能体", directory.agents, true, avatars)
     }
 }
 
-@Composable private fun MemberGroup(title: String, members: List<TeamDirectory.Entry>, agents: Boolean) {
+@Composable private fun MemberGroup(title: String, members: List<TeamDirectory.Entry>, agents: Boolean, avatars: Map<String, String>) {
     val colors = MaterialTheme.colorScheme
     Row(Modifier.padding(top = 20.dp, bottom = 6.dp).semantics(mergeDescendants = true) { heading() },
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -180,7 +180,7 @@ import org.agentteams.mobile.core.deletionTasks
             verticalAlignment = if (agents) Alignment.Top else Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(11.dp)) {
             val name = if (agents) entry.name else entry.userId?.removePrefix("@")?.substringBefore(':') ?: entry.name
-            val key = name.takeIf { it.isNotBlank() && it != "." && it != ".." }?.let { AvatarKey(if (agents) "agent" else "human", it) }
+            val key = name.takeIf { it.isNotBlank() && it != "." && it != ".." }?.let { AvatarKey(if (agents) "agent" else "human", it, avatars[entry.userId]) }
             Avatar(entry.name, account = key)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(entry.name, style = chatBody, fontWeight = FontWeight.Medium)

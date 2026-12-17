@@ -77,6 +77,16 @@ public final class AppStore {
     public private(set) var session: AccountSession?
     var profile: Profile?
     var matrix = MatrixState()
+    private(set) var profileAvatar: String?
+    private(set) var avatarRevision = UUID()
+
+    func refreshProfileAvatar(_ s: AccountSession) async {
+        do {
+            let url = try await api.profileAvatar(s)
+            guard !Task.isCancelled, session?.id == s.id else { return }
+            profileAvatar = url
+        } catch { return }
+    }
     private(set) var respondingToInvites = Set<String>()
     private(set) var inviteErrors: [String:String] = [:]
     // Matrix may still list a private room after the Controller removes its directory entry.
@@ -348,6 +358,7 @@ public final class AppStore {
         thumbnails.removeAllObjects()
         session = nil
         profile = nil
+        profileAvatar = nil
         matrix = MatrixState()
         respondingToInvites = []; inviteErrors = [:]
         teams = []
@@ -489,6 +500,7 @@ public final class AppStore {
                 let histories = since == nil ? await messageCache?.read(account:s.id,joined:Set(joined.keys)) : nil
                 guard !Task.isCancelled, session?.id == s.id, syncRetry == generation else { return }
                 matrix.apply(response,userID:s.userID)
+                if response.avatarChanged(for:s.userID, current:profileAvatar) { avatarRevision = UUID() }
                 for (id,update) in joined {
                     guard allowsRoom(id), !readOnly.contains(id), matrix.rooms[id]?.encrypted == false else {
                         discardHistory(id)

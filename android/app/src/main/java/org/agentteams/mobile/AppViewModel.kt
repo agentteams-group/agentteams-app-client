@@ -27,6 +27,7 @@ data class QueuedMessage(
 data class RoomDestination(val id: String, val name: String, val target: String? = null, val eventId: String? = null)
 data class AppState(
     val session: AccountSession? = null, val loadingSession: Boolean = true, val profile: Profile? = null,
+    val profileAvatar: String? = null,
     val matrix: MatrixState = MatrixState(), val managers: List<Assistant> = emptyList(), val workers: List<Assistant> = emptyList(),
     val taskIndexComplete: Boolean = false,
     val tasks: List<BoardTask> = emptyList(), val attention: List<WorkItem> = emptyList(), val submitted: Set<String> = emptySet(),
@@ -368,6 +369,18 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
         state.map { it.session to it.historyReset }.distinctUntilChanged().collectLatest { (s, _) ->
             if (s != null) coroutineScope {
                 val dispatch = Channel<Unit>(Channel.CONFLATED)
+                val avatarUpdates = Channel<Unit>(Channel.CONFLATED)
+                avatarUpdates.trySend(Unit)
+                launch {
+                    for (update in avatarUpdates) {
+                        try {
+                            val avatar = api.profileAvatar(s)
+                            updateFor(s) { it.copy(profileAvatar = avatar) }
+                        } catch (failure: CancellationException) {
+                            throw failure
+                        } catch (_: Exception) { /* Keep the previous profile offline. */ }
+                    }
+                }
                 launch {
                     var catchUp = true
                     while (isActive && current(s)) {
@@ -375,6 +388,7 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
                             val response = withContext(Dispatchers.Default) {
                                 val cursor = mutable.value.matrix.nextBatch
                                 val response = api.sync(s, cursor, catchUp)
+                                if (response.avatarChanged(s.userId, mutable.value.profileAvatar)) avatarUpdates.trySend(Unit)
                                 if (cursor != null && response.hasTaskDispatch(mutable.value.agentIds)) {
                                     dispatch.trySend(Unit)
                                 }
@@ -744,7 +758,7 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
         val events = api.roomState(s, id)
         updateFor(s) { state ->
             if (wasJoined && id !in state.matrix.rooms) return@updateFor state
-            val room = (state.matrix.rooms[id] ?: ChatRoom(id)).copy(members = emptyMap(), fullMembership = true).ingest(events)
+            val room = (state.matrix.rooms[id] ?: ChatRoom(id)).copy(members = emptyMap(), memberAvatars = emptyMap(), fullMembership = true).ingest(events)
             state.copy(matrix = state.matrix.copy(rooms = state.matrix.rooms + (id to room)))
         }
     }

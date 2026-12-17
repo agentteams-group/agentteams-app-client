@@ -12,10 +12,16 @@ extension ChatRoom {
             guard acknowledged.contains(message.sender),message.threadID == outgoing.threadID,
                   message.replyID == nil || message.replyID == outgoing.id else { return false }
             if message.content["com.agentteams.execution"] != nil { return true }
-            if message.content["org.agentteams.run"] != nil { return true }
+            if message.stopped || message.runID != nil || message.content["org.agentteams.run"] != nil { return true }
             return message.content["msgtype"]?.string == "m.text" && !message.body.isEmpty
         }
-        return started ? nil : outgoing
+        if started { return nil }
+        // The displayed process can absorb or hide its execution notices.
+        let received = self.messages.contains { message in
+            guard acknowledged.contains(message.sender), let run = message.execution?["run_id"]?.string else { return false }
+            return run == outgoing.id || run == outgoing.latestID
+        }
+        return received ? nil : outgoing
     }
 }
 

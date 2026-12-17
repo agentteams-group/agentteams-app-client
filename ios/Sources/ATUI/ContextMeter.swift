@@ -135,7 +135,7 @@ private struct ContextControl<Picture:View>: View {
         VStack(alignment:.leading,spacing:6) {
             if let id = target, let value = values[id], value.canOptimize {
                 Text(value.status == "busy" ? "排队优化上下文？" : "优化上下文？").font(.headline)
-                HStack { picture(id); Text(name(id)).lineLimit(1) }
+                HStack { picture(id); Text(name(id)).lineLimit(2).truncationMode(.middle) }
                 Text("较早的对话将整理为摘要。摘要可能省略细节，原始聊天记录会保留。")
                     .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 Text((value.status == "busy" ? "本轮结束后开始。" : "") + estimate)
@@ -171,7 +171,7 @@ private struct ContextControl<Picture:View>: View {
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 }
             }
-        }.font(.system(size:13)).padding(12).frame(width:276).fixedSize(horizontal:false,vertical:true)
+        }.font(.system(size:13)).padding(12).frame(width:308).fixedSize(horizontal:false,vertical:true)
     }
 
     private var rows: some View {
@@ -182,10 +182,13 @@ private struct ContextControl<Picture:View>: View {
                     picture(id)
                     UsageRing(usage:usage).frame(width:16,height:16)
                     VStack(alignment:.leading,spacing:3) {
-                        Text(name(id)).lineLimit(1)
+                        Text(name(id)).lineLimit(2).truncationMode(.middle)
                         if let summary = usage?.summary {
                             Text(summary).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         }
+                        if usage?.status == "failed" { Text("优化失败").font(.caption).foregroundStyle(Color.danger) }
+                        else if usage?.status == "busy" { Text("执行中").font(.caption).foregroundStyle(.secondary) }
+                        else if completed.contains(id) { Text("已优化").font(.caption).foregroundStyle(Color.success) }
                     }
                     Spacer(minLength:0)
                     actions(id,usage)
@@ -203,17 +206,14 @@ private struct ContextControl<Picture:View>: View {
                 ProgressView().controlSize(.small)
             } else if let usage {
                 if usage.status == "queued" {
-                    Text("已排队")
-                    if usage.read_only != true { Button("取消排队") { request(id,action:.cancel) } }
+                    if usage.read_only == true { Text("已排队") }
+                    else { Button("取消排队") { request(id,action:.cancel) } }
                 } else if usage.status == "compacting" {
                     Text("优化中…")
                 } else if usage.canOptimize {
-                    if usage.status == "failed" { Text("优化失败") }
-                    else if usage.status == "busy" { Text("执行中") }
-                    else if completed.contains(id) { Text("已优化") }
                     let label = usage.status == "busy" ? "排队优化" : usage.status == "failed" ? "重试优化" : "优化上下文"
                     Button { target = id } label: {
-                        HStack(spacing:3) { ContextWand(); Text("优化") }
+                        HStack(spacing:3) { ContextWand(); Text(usage.status == "failed" ? "重试" : "优化") }
                             .frame(minWidth:hit,minHeight:hit).contentShape(Rectangle())
                     }.buttonStyle(.plain).help(label).accessibilityLabel(name(id) + " · " + label)
                 } else if usage.status == "unsupported" {

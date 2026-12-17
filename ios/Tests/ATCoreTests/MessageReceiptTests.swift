@@ -47,6 +47,34 @@ struct MessageReceiptTests {
         #expect(room.awaitingAssistantReply(in:room.messages,user:"@me:x",agents:agents) == nil)
     }
 
+    @Test func foldedReceiptEndsWaitingOnlyForItsOwnTurnAndAgent() throws {
+        var room = ChatRoom(id:"!r:x")
+        let agents: Set<String> = ["@bot:x"]
+        room.members = ["@me:x":"我","@bot:x":"助手"]
+        let type = "com.agentteams.session_receipt"
+        room.ingest([event("$turn","m.room.message",["body":.string("进度"),"msgtype":.string("m.text"),
+            "com.agentteams.read_audience":audience("@bot:x","@me:x")]),
+            event("$read",type,["status":.string("read"),"version":.number(1),
+                "m.relates_to":.object(["rel_type":.string(type),"event_id":.string("$turn")])],from:"@bot:x",at:2)])
+        let displayed = room.messages
+        func notice(_ run: String, _ sender: String) -> MatrixEvent {
+            event(run + sender,"m.room.message",["com.agentteams.execution":.object([
+                "status":.string("stopped"),"run_id":.string(run)])],from:sender,at:3)
+        }
+        room.ingest([notice("$previous","@bot:x"),notice("$turn","@other:x")])
+        #expect(room.awaitingAssistantReply(in:displayed,user:"@me:x",agents:agents)?.id == "$turn")
+        var active = room
+        active.ingest([event("$running","m.room.message",["com.agentteams.execution":.object([
+            "status":.string("running"),"run_id":.string("$turn")])],from:"@bot:x",at:4)])
+        #expect(active.awaitingAssistantReply(in:displayed,user:"@me:x",agents:agents) == nil)
+        var progress = room
+        progress.ingest([event("$progress","m.room.message",["msgtype":.string("m.notice"),
+            "org.agentteams.run_id":.string("qwenpaw:turn")],from:"@bot:x",at:4)])
+        #expect(progress.awaitingAssistantReply(in:progress.messages.filter { $0.execution == nil },user:"@me:x",agents:agents) == nil)
+        room.ingest([notice("$turn","@bot:x")])
+        #expect(room.awaitingAssistantReply(in:displayed,user:"@me:x",agents:agents) == nil)
+    }
+
     private func event(_ id: String, _ type: String, _ content: [String:JSONValue],
                        from sender: String = "@me:x", at time: Double = 1) -> MatrixEvent {
         MatrixEvent(event_id:id,sender:sender,type:type,origin_server_ts:time,state_key:nil,redacts:nil,content:content)

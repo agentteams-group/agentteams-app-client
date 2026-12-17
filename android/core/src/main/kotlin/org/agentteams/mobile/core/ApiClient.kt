@@ -189,6 +189,12 @@ class ApiClient(rootFile: java.io.File? = null) {
                                query: Map<String, String> = emptyMap(), body: JsonObject? = null): String =
         request(ServerAddress(s.matrix), listOf("_matrix", "client", "v3") + path, s.accessToken, method, query, body)
 
+    suspend fun profileAvatar(s: AccountSession): String? = try {
+        json.decodeFromString<JsonObject>(matrix(s, listOf("profile", s.userId, "avatar_url"))).text("avatar_url")
+    } catch (error: ApiException) {
+        if (error.status == 404) null else throw error
+    }
+
     suspend fun me(s: AccountSession): Profile = json.decodeFromString(controller(s, listOf("me")))
     // Scoped Humans can join their teams without permission to enumerate platform Managers.
     suspend fun managers(s: AccountSession): List<Assistant> = try {

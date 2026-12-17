@@ -6,6 +6,19 @@ import kotlin.test.*
 
 class ContractTest {
 
+    @Test fun ownAvatarChangesOnStateAndTimelineOnlyForExactAccount() {
+        for (section in listOf("state", "timeline")) {
+            val response = json.decodeFromString<SyncResponse>("""{"next_batch":"b","rooms":{"join":{"!r:s":{"$section":{"events":[{"type":"m.room.member","state_key":"@me:s","content":{"membership":"join","avatar_url":"mxc://s/new"}}]}}}}}""")
+            assertTrue(response.avatarChanged("@me:s", "mxc://s/old"))
+            assertFalse(response.avatarChanged("@me:s", "mxc://s/new"))
+            assertFalse(response.avatarChanged("@me:server", null))
+            val room = MatrixState().apply(response).rooms.getValue("!r:s")
+            assertEquals("mxc://s/new", room.memberAvatars["@me:s"])
+            val cleared = room.ingest(listOf(json.decodeFromString<MatrixEvent>("""{"type":"m.room.member","state_key":"@me:s","content":{"membership":"join"}}""")))
+            assertNull(cleared.memberAvatars["@me:s"])
+        }
+    }
+
     @Test fun teamProfileUsesConfiguredRolesAndOnlyThisTeam() {
         val team = json.decodeFromString<Team>("""{"name":"cup","teamName":"辩论队","description":" 辩论赛 ","admin":{"name":"alice","matrixUserId":"@a:s"},"humanMembers":[{"name":"alice"},{"name":"bob"}],"leaderName":"host","leaderResponsibilities":"组织比赛","workerMembers":[{"name":"con","role":"worker"},{"name":"host","role":"team_leader"}],"workerNames":["con"],"members":[{"name":"con","role":"worker","runtime":"codex","skills":["debate-squad-con"]}]}""")
         val workers = json.decodeFromString<List<Assistant>>("""[{"name":"host","runtime":"hermes"},{"name":"x","team":"other","matrixUserID":"@x:s"}]""")

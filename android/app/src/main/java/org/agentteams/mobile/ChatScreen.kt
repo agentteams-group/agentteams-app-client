@@ -1055,7 +1055,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
             val start = (hit.body.indexOf(term, ignoreCase = true) - 12).coerceAtLeast(0)
             val excerpt = (if (start > 0) "…" else "") + hit.body.drop(start).take(90).replace('\n', ' ')
             val date = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(hit.timestamp))
-            SummaryRow(excerpt, "${room.members[hit.sender] ?: hit.sender} · $date", account = state.avatarKey(hit.sender)) { locate(hit.id) }
+            SummaryRow(excerpt, "${room.members[hit.sender] ?: hit.sender} · $date", account = state.avatarKey(hit.sender, room)) { locate(hit.id) }
         }
     }
 }
@@ -1177,7 +1177,7 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (!direct && process && previous?.sender == message.sender) Spacer(Modifier.width(28.dp))
         else if (!mine && !direct) Box(if (process) Modifier.padding(top = 10.dp).semantics { contentDescription = "$name · $time" } else Modifier) {
-            Avatar(name, true, state.avatarKey(message.sender))
+            Avatar(name, true, state.avatarKey(message.sender, room))
         }
         Column(Modifier.weight(1f), horizontalAlignment = if (mine) Alignment.End else Alignment.Start, verticalArrangement = Arrangement.spacedBy(3.dp)) {
             if (!process && !mine && !direct) Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -1308,7 +1308,7 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
         }
-        if (mine) Avatar("我", true, state.avatarKey(message.sender))
+        if (mine) Avatar("我", true, state.avatarKey(message.sender, room))
     }
 }
 

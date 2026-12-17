@@ -178,6 +178,13 @@ public final class APIClient: @unchecked Sendable {
         try await request(type, server: s.matrix, path: ["_matrix", "client", "v3"] + path,
                           token: s.accessToken, method: method, query: query, body: body)
     }
+    package func profileAvatar(_ s: AccountSession) async throws -> String? {
+        do {
+            let result = try await matrix([String:JSONValue].self, s, ["profile", s.userID, "avatar_url"])
+            return result["avatar_url"]?.string
+        } catch APIError.http(404, _) { return nil }
+    }
+
     public func sync(_ s: AccountSession, since: String?) async throws -> SyncResponse {
         try await sync(s, since: since, wait: true)
     }

@@ -38,14 +38,15 @@ internal class AccountImages(private val session: AccountSession, private val ap
     }
 }
 
-internal fun AppState.avatarKey(user: String?): AvatarKey? {
+internal fun AppState.avatarKey(user: String?, room: ChatRoom? = null): AvatarKey? {
     val account = session ?: return null
     if (user == null) return null
+    val mxc = room?.memberAvatars?.get(user) ?: profileAvatar?.takeIf { user == account.userId }
     val agent = assistants.find { it.matrixUserID == user }
-    if (agent != null) return agent.name.takeUnless { it.isBlank() || it == "." || it == ".." }?.let { AvatarKey("agent", it) }
+    if (agent != null) return agent.name.takeUnless { it.isBlank() || it == "." || it == ".." }?.let { AvatarKey("agent", it, mxc) }
     if (user.substringAfter(':') != account.userId.substringAfter(':')) return null
     val name = if (user == account.userId && profile != null) profile.name else user.removePrefix("@").substringBefore(':')
-    return if (name.isBlank() || name == "." || name == "..") null else AvatarKey("human", name)
+    return if (name.isBlank() || name == "." || name == "..") null else AvatarKey("human", name, mxc)
 }
 
 internal val Team.icon: AvatarKey? get() = leaderName.takeIf { it.isNotBlank() && it != "." && it != ".." }?.let { AvatarKey("agent", it) }
@@ -64,7 +65,7 @@ internal fun AppState.taskAvatar(task: BoardTask): AvatarKey? {
 internal fun AppState.groupAvatars(team: Team): List<AvatarKey> {
     val members = matrix.rooms[team.teamRoomID]?.members.orEmpty()
     val ids = members.keys.sorted().take(4)
-    val known = ids.mapNotNull { avatarKey(it) }
+    val known = ids.mapNotNull { avatarKey(it, matrix.rooms[team.teamRoomID]) }
     if (known.size > 1) return known
     return (listOfNotNull(team.icon) + (team.workerMembers + team.members).mapNotNull {
         val id = it.matrixUserID ?: it.matrixUserId

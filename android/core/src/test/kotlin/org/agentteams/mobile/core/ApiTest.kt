@@ -324,6 +324,21 @@ class ApiTest {
         assertEquals(401, assertFailsWith<ApiException> { api.workspaceFiles(s, "alice", emptyList()) }.status)
     }
 
+    @Test fun ownAvatarUsesMatrixWithoutDashboard() = runBlocking {
+        val s = session()
+        enqueue("""{"avatar_url":"mxc://s/portrait"}""")
+        val key = AvatarKey("human", "alice", api.profileAvatar(s))
+        val profile = server.takeRequest()
+        assertEquals(listOf("profile", s.userId, "avatar_url"), profile.requestUrl!!.pathSegments.takeLast(3))
+        assertEquals("Bearer test-token", profile.getHeader("Authorization"))
+        enqueue("image")
+        assertEquals("image", api.avatar(s, key).decodeToString())
+        val image = server.takeRequest()
+        assertEquals("/matrix/_matrix/client/v1/media/download/s/portrait", image.path)
+        assertNull(image.getHeader("Cookie"))
+        assertEquals("Bearer test-token", image.getHeader("Authorization"))
+    }
+
     @Test fun avatarUsesDashboardIdentityAndPublicPresetFallback() = runBlocking {
         val s = session()
         val view = DashboardSession(s.userId, s.controller, "at_dash_sess=test", "device")
