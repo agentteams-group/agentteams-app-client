@@ -765,8 +765,8 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                                     })
                                 }
                             }
-                            var menu by remember { mutableStateOf(false) }
-                            Box {
+                            if (!assistant) Box {
+                                var menu by remember { mutableStateOf(false) }
                                 IconButton(enabled = members.isNotEmpty() && ready && writable && !state.sending && !sendingFile, onClick = { menu = true },
                                     modifier = Modifier.size(36.dp, 48.dp)) {
                                     Icon(Icons.Outlined.AlternateEmail, "提及成员",

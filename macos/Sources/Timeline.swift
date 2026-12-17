@@ -411,7 +411,7 @@ struct Timeline: View {
                 } else { Composer(store:store,room:room,focused:$composerFocused,focusDraft:focusDraft,onSend:{
                                   guard draft.thread == nil else { return }
                                   destination = "end"
-                              },active:active,
+                              },active:active,assistant:row.assistant,
                                   group:store.matrix.usesGroupReadStatus(room:room.id,assistant:row.assistant)).id(draft.thread) }
             }
         }
@@ -835,6 +835,7 @@ struct Composer: View {
     let focusDraft: () -> Void
     let onSend: () -> Void
     let active:[Execution]
+    let assistant:Bool
     let group:Bool
     @State private var voice = VoiceInput()
     @Environment(\.scenePhase) private var phase
@@ -892,19 +893,21 @@ struct Composer: View {
                         .frame(width:26,height:26).contentShape(Rectangle())
                 }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).help("附件与排队发送")
                     .disabled(busy || draft.edit != nil)
-                Menu {
-                    Button("取消指定") { store.drafts[room.id]?.target = ""; store.drafts[room.id]?.transaction = UUID().uuidString }
-                    ForEach(room.members.keys.filter { $0 != store.user }.sorted(),id:\.self) { member in
-                        Button(room.members[member] ?? member) {
-                            store.drafts[room.id, default:Draft()].target = member
-                            store.drafts[room.id]?.transaction = UUID().uuidString
+                if !assistant {
+                    Menu {
+                        Button("取消指定") { store.drafts[room.id]?.target = ""; store.drafts[room.id]?.transaction = UUID().uuidString }
+                        ForEach(room.members.keys.filter { $0 != store.user }.sorted(),id:\.self) { member in
+                            Button(room.members[member] ?? member) {
+                                store.drafts[room.id, default:Draft()].target = member
+                                store.drafts[room.id]?.transaction = UUID().uuidString
+                            }
                         }
-                    }
-                } label: {
-                    Label("提及成员",systemImage:"at").labelStyle(.iconOnly)
-                        .frame(width:26,height:26).contentShape(Rectangle())
-                }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).help("提及成员")
-                    .disabled(busy || draft.edit != nil)
+                    } label: {
+                        Label("提及成员",systemImage:"at").labelStyle(.iconOnly)
+                            .frame(width:26,height:26).contentShape(Rectangle())
+                    }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).help("提及成员")
+                        .disabled(busy || draft.edit != nil)
+                }
                 if let session = store.session {
                     ContextMeter(api:store.api,session:session,room:room,agents:store.agentIDs,
                                  group:group,runs:active) { id in

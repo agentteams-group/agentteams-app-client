@@ -879,13 +879,15 @@ struct ChatView: View {
                                          references:Binding(get:{ draft.references },set:{ draft.references = $0 }),
                                          enqueue:queueAction).id(key).disabled(!canCompose || draft.busy || sending)
                         }
-                        Button {
-                            showMentions.toggle()
-                        } label: {
-                            Image(systemName:"at").dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                                .composerToolTarget()
-                        }.accessibilityLabel("提及成员")
-                            .disabled(!canCompose || draft.busy || sending)
+                        if !isAssistant {
+                            Button {
+                                showMentions.toggle()
+                            } label: {
+                                Image(systemName:"at").dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                                    .composerToolTarget()
+                            }.accessibilityLabel("提及成员")
+                                .disabled(!canCompose || draft.busy || sending)
+                        }
                         if let session = store.session, let room, writable {
                             ContextMeter(api:store.api,session:session,room:room,agents:Set(store.allAssistants.compactMap(\.matrixUserID)),
                                          group:groupReadStatus,runs:runs) { id in
