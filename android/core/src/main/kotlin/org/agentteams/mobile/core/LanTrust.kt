@@ -25,16 +25,17 @@ fun loginEntry(raw: String): LoginEntry? {
     val address = scannedEntry(raw.substringBefore('#')) ?: return null
     if (address == raw) return LoginEntry(address)
     val pin = Regex("""at-ca-sha256=([0-9a-fA-F]{64})""").matchEntire(raw.substringAfter('#')) ?: return null
-    if (!ServerAddress(address).base.isLanIP()) return null
     return LoginEntry(address, pin.groupValues[1].uppercase())
 }
 
-private fun HttpUrl.isLanIP(): Boolean {
+private fun HttpUrl.canProbeLocalRoot(pinned: Boolean): Boolean {
     if (!isHttps) return false
     if (':' !in host) {
         val parts = host.split('.')
         if (parts.size != 4 || parts.any { it.toIntOrNull() !in 0..255 || it.toInt().toString() != it }) return false
     }
+    // An enterprise LAN can use non-private IPs. Only a QR pin opts them in.
+    if (pinned) return true
     val ip = InetAddress.getByName(host)
     return ip.isSiteLocalAddress || ip.isLoopbackAddress || ip.isLinkLocalAddress ||
         (ip.address.size == 16 && (ip.address.first().toInt() and 0xfe) == 0xfc)
@@ -113,7 +114,7 @@ internal class LanTrust(private val file: File?) {
     private val HttpUrl.origin get() = newBuilder().encodedPath("/").build().toString().removeSuffix("/")
 
     suspend fun prepare(url: HttpUrl, expected: String?, confirm: suspend (TrustPrompt) -> Boolean) {
-        if (!url.isLanIP()) {
+        if (!url.canProbeLocalRoot(pinned = expected != null)) {
             require(expected == null)
             return
         }
