@@ -3,9 +3,6 @@
 package org.agentteams.mobile
 
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -170,8 +167,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
             confirmButton = { TextButton(onClick = { showAddressHelp = false }) { Text("知道了") } },
         )
     }
-    val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
-        result.contents?.let { raw ->
+    var scanning by rememberSaveable { mutableStateOf(false) }
+    if (scanning) {
+        AddressScanner(onDismiss = { scanning = false }) { raw ->
+            scanning = false
             val entry = loginEntry(raw)
             if (entry == null) {
                 scanError = "请扫描 Dashboard「局域网连接」中的地址二维码。"
@@ -243,8 +242,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                         Spacer(Modifier.weight(1f))
                         IconButton(enabled = !busy, onClick = {
                             scanError = null
-                            scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                                .setPrompt("扫描 Dashboard 中的局域网地址").setBeepEnabled(false))
+                            scanning = true
                         }) { Icon(Icons.Outlined.QrCodeScanner, contentDescription = "扫码填入地址") }
                     }
                     scanError?.let { ErrorBanner(it) }
