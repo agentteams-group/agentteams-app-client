@@ -169,7 +169,7 @@ extension RunProcess.Step {
         let prefix = timing.estimated ? "≈" : ""
         if ms < 1 { return prefix + "<1ms" }
         if ms < 100 { return prefix + "\(Int(ms))ms" }
-        return prefix + String(format:"%.1fS",locale:Locale(identifier:"en_US_POSIX"),ms / 1000)
+        return prefix + String(format:"%.1fs",locale:Locale(identifier:"en_US_POSIX"),ms / 1000)
     }
 
     var elapsedDetail: String? {
