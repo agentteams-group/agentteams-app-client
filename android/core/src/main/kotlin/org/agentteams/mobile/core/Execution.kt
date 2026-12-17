@@ -200,6 +200,10 @@ private val ChatMessage.isAnswerText: Boolean
             blocks.none { it.text("type") != "text" }
     }
 
+private val ChatMessage.qwenAnswer: Boolean
+    get() = replacesQwenPlaceholder && isAnswerText && content.text("msgtype") == "m.text" &&
+        !hasFile && !streaming && !stopped && executionNotice == null && "org.agentteams.approval" !in content
+
 private fun List<ChatMessage>.liveAnswer(): ChatMessage {
     val latest = last()
     fun ChatMessage.segment() = content["org.agentteams.answer_segment"] == JsonPrimitive(true)
@@ -274,9 +278,13 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
         if (steps.isEmpty()) return
         val row = collapseSteps(steps)
         val previous = display.lastOrNull()
-        if (previous != null && previous.sender in agents && previous.processMarker &&
-            !row.runId.isNullOrBlank() && previous.answerKey() == row.answerKey()) {
-            display[display.lastIndex] = row.copy(sourceIds = row.sourceIds + previous.id + previous.sourceIds)
+        if (previous != null && previous.sender in agents && !row.runId.isNullOrBlank() &&
+            previous.answerKey() == row.answerKey() && (previous.processMarker || previous.qwenAnswer)) {
+            // QwenPaw edits the placeholder into the answer in place, before its steps in timeline order.
+            val sources = row.sourceIds + row.id + row.revisionId + previous.id + previous.sourceIds
+            display[display.lastIndex] = if (previous.qwenAnswer) {
+                previous.copy(runProcess = row.copy(previewId = previous.id), sourceIds = sources, completed = true, ended = true)
+            } else row.copy(sourceIds = sources, previewId = previous.id)
         } else display += row
         steps.clear()
     }
@@ -336,7 +344,7 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
         // QwenPaw threads thinking under its placeholder but posts tool calls in the room.
         val root = display.lastOrNull()
         val step = if (root != null && root.id == message.threadId && root.threadId == null &&
-            root.sender in agents && root.processMarker && root.runId?.startsWith("qwenpaw:") == true &&
+            root.sender in agents && (root.processMarker || root.qwenAnswer) && root.runId?.startsWith("qwenpaw:") == true &&
             root.answerKey() == message.answerKey().copy(thread = null) &&
             (previous == null || previous.answerKey() == root.answerKey())) {
             message.copy(id = root.id, relation = null, sourceIds = message.sourceIds + message.id)

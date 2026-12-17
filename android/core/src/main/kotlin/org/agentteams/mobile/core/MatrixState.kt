@@ -76,6 +76,7 @@ data class ChatMessage(val id: String, val sender: String, val timestamp: Long, 
     val decisionActivity: List<ChatMessage> = emptyList(),
     val runProcess: ChatMessage? = null,
     val completed: Boolean = false,
+    internal val replacesQwenPlaceholder: Boolean = false,
 ) {
     val fileRefs by lazy { content.fileReferences(body) }
     val displayBody get() = withoutQuote(body).withoutReferenceSuffix(fileRefs)
@@ -145,6 +146,11 @@ data class RoomTimeline(val events: Map<String, MatrixEvent> = emptyMap(), priva
         return ChatMessage(event.event_id, event.sender, event.origin_server_ts, content.text("body") ?: "", content,
             sourceIds = revisions.map { it.event_id }.toSet(), revisionId = edited?.event_id ?: event.event_id, relation = event.content.obj("m.relates_to"),
             editedAt = edited?.origin_server_ts,
+            replacesQwenPlaceholder = edited != null && event.content.text("msgtype") == "m.notice" &&
+                event.content["org.agentteams.progress_only"] == JsonPrimitive(true) &&
+                event.content.text("org.agentteams.run_id")?.let {
+                    it.startsWith("qwenpaw:") && it == content.text("org.agentteams.run_id")
+                } == true,
             // Execution capabilities belong to the original Matrix notice, never an edited body or a group control.
             executionNotice = if (event.type == "m.room.message") event.content.obj("com.agentteams.execution") else null)
     }

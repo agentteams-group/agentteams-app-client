@@ -21,7 +21,7 @@ private val taskActions = mapOf(
     "files_get" to "下载产物到工作区", "files_put" to "发布任务产物",
 )
 
-data class SubagentRow(val key: String, val indices: MutableList<Int>, val name: String = "", val avatar: Int = 0,
+data class SubagentRow(val key: String, val indices: MutableList<Int>, var name: String = "", var avatar: Int = 0,
                        var task: String = "", var status: String = "")
 
 private fun ToolStep.children(): List<JsonObject> {
@@ -45,20 +45,16 @@ fun subagentRows(calls: List<ToolStep?>): List<SubagentRow> {
         if (children.isEmpty()) rows.add(SubagentRow("step-$index", mutableListOf(index)))
         children.forEachIndexed { offset, child ->
             val name = child.text("name").orEmpty()
-            val id = child.text("id") ?: name.ifBlank { "anonymous-$index-$offset" }
+            val id = child.text("id").orEmpty().ifBlank { name.ifBlank { "anonymous-$index-$offset" } }
             val row = groups.getOrPut(id) {
-                val display = name.ifBlank { "子智能体 ${groups.size + 1}" }
-                val avatar = avatars.getOrPut(display) {
-                    var value = display.encodeToByteArray().fold(0) { n, b -> (31 * n + (b.toInt() and 255)) % 6 }
-                    if (avatars.size < 6) while (value in avatars.values) value = (value + 1) % 6
-                    value
-                }
-                SubagentRow("child-$id",mutableListOf(),display,avatar + 1).also { rows.add(it) }
+                SubagentRow("child-$id", mutableListOf()).also { rows.add(it) }
             }
+            if (name.isNotBlank()) row.name = name
             if (row.indices.lastOrNull() != index) row.indices.add(index)
             if (row.task.isEmpty()) row.task = child.text("task").orEmpty()
             row.status = when (child.text("status")) {
                 "creating", "pendingInit" -> "创建中"
+                "created" -> "已创建"
                 "running" -> "工作中"
                 "completed" -> "已完成"
                 "errored", "failed" -> "失败"
@@ -67,6 +63,15 @@ fun subagentRows(calls: List<ToolStep?>): List<SubagentRow> {
                 null -> if (call?.failed == true) "失败" else if (call?.running == true) "创建中" else "已创建"
                 else -> "结果未确认"
             }
+        }
+    }
+    // A later wait event may be the first one to include the child's name.
+    groups.values.forEachIndexed { index, row ->
+        if (row.name.isEmpty()) row.name = "子智能体 ${index + 1}"
+        row.avatar = 1 + avatars.getOrPut(row.name) {
+            var value = row.name.encodeToByteArray().fold(0) { n, b -> (31 * n + (b.toInt() and 255)) % 6 }
+            if (avatars.size < 6) while (value in avatars.values) value = (value + 1) % 6
+            value
         }
     }
     return rows

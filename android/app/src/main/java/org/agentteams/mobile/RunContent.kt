@@ -1,6 +1,7 @@
 package org.agentteams.mobile
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.focusable
@@ -16,6 +17,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -25,6 +27,7 @@ import androidx.compose.material.icons.outlined.List
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.*
@@ -65,27 +68,25 @@ import org.agentteams.mobile.core.*
 @Composable internal fun RunContent(message: ChatMessage, state: AppState, model: AppViewModel, link: TaskLink?, linked: Boolean, runLabel: String?, focusedCall: String?, review: (String) -> Unit, focusedActivity: String? = null, stop: (() -> Unit)? = null, hiddenRecipient: String? = null, onMessage: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val room = state.selectedRoom?.id
-        val pending = mutableListOf<JsonObject>()
         val answer = if (message.runProcess != null && message.blocks.isEmpty()) listOf(buildJsonObject {
             put("type", "text"); put("text", message.body)
         }) else message.blocks
         val blocks = message.runProcess?.blocks.orEmpty() + answer
-        val lastStep = blocks.indexOfLast { it.text("type") == "thinking" || it.text("type") == "tool_call" }
-        // Flush the final steps at the same Compose call site, even when a later edit appends text.
-        for (index in 0..blocks.size) {
-            val block = blocks.getOrNull(index)
-            val type = block?.text("type")
-            if (block != null && (type == "thinking" || type == "tool_call")) {
-                pending.add(block)
+        fun isStep(type: String?) = type == "thinking" || type == "tool_call"
+        val lastStep = blocks.indexOfLast { isStep(it.text("type")) }
+        // Compose one item per contiguous process, so added steps cannot move its saved state.
+        var index = 0
+        while (index < blocks.size) {
+            val start = index
+            val block = blocks[index++]
+            val type = block.text("type")
+            if (isStep(type)) {
+                while (index < blocks.size && isStep(blocks[index].text("type"))) index++
+                val label = runLabel.takeIf { index > lastStep }
+                RunSteps(blocks.subList(start, index), label != null, label, focusedCall, stop.takeIf { label != null },
+                    completed = message.completed && !message.stopped && index > lastStep)
                 continue
             }
-            if (pending.isNotEmpty()) {
-                val label = runLabel.takeIf { index > lastStep }
-                RunSteps(pending.toList(), label != null, label, focusedCall, stop.takeIf { label != null },
-                    completed = message.completed && !message.stopped && index > lastStep)
-                pending.clear()
-            }
-            if (block == null) break
             val data = block.obj("payload") ?: block
             when (type) {
                 "text" -> {
@@ -211,7 +212,9 @@ import org.agentteams.mobile.core.*
 }
 
 @Composable internal fun RunSteps(blocks: List<JsonObject>, streaming: Boolean, runLabel: String? = null, focusedCall: String? = null, stop: (() -> Unit)? = null, completed: Boolean = false) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    // A live preview follows new calls until the user explicitly opens or closes it.
+    var disclosure by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val expanded = disclosure == true
     val calls = remember(blocks) {
         blocks.map { if (it.text("type") == "tool_call") ToolStep(it.obj("payload") ?: it) else null }
     }
@@ -219,7 +222,7 @@ import org.agentteams.mobile.core.*
     val header = remember { BringIntoViewRequester() }
     val scope = rememberCoroutineScope()
     LaunchedEffect(focusedIndex) {
-        if (focusedIndex >= 0) expanded = true
+        if (focusedIndex >= 0) disclosure = true
     }
     val tools = calls.filterNotNull()
     val groups = remember(calls) { subagentRows(calls) }
@@ -235,13 +238,15 @@ import org.agentteams.mobile.core.*
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().bringIntoViewRequester(header).semantics { stateDescription = if (expanded) "已展开" else "已收起" }
             .clickable(enabled = blocks.isNotEmpty(), role = Role.Button, onClickLabel = if (expanded) "收起执行过程" else "展开执行过程") {
-                expanded = !expanded
-                if (expanded) scope.launch {
+                disclosure = !expanded
+                if (!expanded) scope.launch {
                     withFrameNanos { }
                     header.bringIntoView()
                 }
             }
-            .heightIn(min = 48.dp),
+            .heightIn(min = 48.dp).padding(vertical = 7.dp)
+            .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(8.dp))
+            .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (streaming) {
                 val tint = when {
@@ -252,11 +257,11 @@ import org.agentteams.mobile.core.*
                 CircularProgressIndicator(Modifier.size(12.dp), color = tint, strokeWidth = 1.5.dp)
                 Text(status, style = MaterialTheme.typography.bodySmall, color = tint)
                 if (stop != null) Row(Modifier.clickable(role = Role.Button, onClick = stop)
-                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    .sizeIn(minWidth = 48.dp, minHeight = 34.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.Stop, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
                     Text("停止", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
-                Text(if (groups.any { it.name.isNotEmpty() }) counts else title, Modifier.weight(1f),
+                Text(if (tools.isNotEmpty() && runLabel?.startsWith("等待") != true) counts else title, Modifier.weight(1f),
                     style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             } else {
                 Icon(Icons.Outlined.List, "执行过程", Modifier.size(16.dp), tint = muted)
@@ -266,18 +271,19 @@ import org.agentteams.mobile.core.*
             if (completed) Icon(Icons.Filled.Check, "已完成", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.tertiary)
             if (failed > 0) Icon(Icons.Outlined.ErrorOutline, "$failed 次工具调用失败",
                 Modifier.size(15.dp), tint = MaterialTheme.colorScheme.error)
-            if (blocks.isNotEmpty()) Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+            if (blocks.isNotEmpty()) Icon(if (expanded) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
                 null, Modifier.size(16.dp), tint = muted)
         }
-        if (expanded) {
-            if (mixed) Action(if (showThinking) "收起思考" else "查看思考") { showThinking = !showThinking }
+        val preview = streaming && disclosure == null && tools.isNotEmpty()
+        if (expanded || preview) {
+            if (expanded && mixed) Action(if (showThinking) "收起思考" else "查看思考") { showThinking = !showThinking }
             val rows = remember(calls, showThinking) {
                 groups.filter { !mixed || showThinking || calls[it.indices.first()] != null }
             }
             fun stepKey(index: Int): Any = calls[index]?.data?.text("tool_call_id")?.takeIf { it.isNotBlank() } ?: index
             @Composable fun Step(index: Int, reveal: (() -> Unit)? = null) {
                 val step = calls[index]
-                if (step != null) ToolDetails(step, streaming, index == focusedIndex, reveal)
+                if (step != null) ToolDetails(step, streaming, index == focusedIndex, reveal, preview)
                 else {
                     val block = blocks[index]
                     val text = (block.obj("payload") ?: block).text("content").orEmpty()
@@ -294,31 +300,44 @@ import org.agentteams.mobile.core.*
                 val robots = intArrayOf(R.drawable.childbot_1,R.drawable.childbot_2,R.drawable.childbot_3,
                     R.drawable.childbot_4,R.drawable.childbot_5,R.drawable.childbot_6)
                 Row(Modifier.fillMaxWidth().semantics { stateDescription = if (open) "已展开" else "已折叠" }
-                    .clickable(role = Role.Button) { open = !open }.heightIn(min = 48.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Image(painterResource(robots[row.avatar - 1]),null,Modifier.size(20.dp))
+                    .clickable(role = Role.Button) {
+                        open = !open
+                        if (open) reveal?.invoke()
+                    }.heightIn(min = if (preview) 36.dp else 48.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Image(painterResource(robots[row.avatar - 1]),null,Modifier.size(18.dp))
                     Text(row.name,Modifier.widthIn(max = 120.dp),style = MaterialTheme.typography.labelMedium,
                         maxLines = 1,overflow = TextOverflow.Ellipsis)
                     Text(row.task,Modifier.weight(1f),style = MaterialTheme.typography.bodySmall,color = muted,
                         maxLines = if (open) Int.MAX_VALUE else 1,overflow = TextOverflow.Ellipsis)
                     Text(row.status,style = MaterialTheme.typography.labelSmall,
-                        color = if (row.status == "失败") MaterialTheme.colorScheme.error else muted)
-                    Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,null,Modifier.size(16.dp))
+                        color = when (row.status) {
+                            "失败" -> MaterialTheme.colorScheme.error
+                            "已完成" -> MaterialTheme.colorScheme.tertiary
+                            else -> muted
+                        })
+                    Icon(if (open) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,null,Modifier.size(16.dp))
                 }
                 if (open) Column(Modifier.padding(start = 12.dp)) {
                     for (index in row.indices) key(stepKey(index)) { Step(index,reveal) }
                 }
             }
-            if (tools.size <= 6) {
+            if (tools.isEmpty()) {
                 for (row in rows) key(row.key) { Group(row) }
             } else {
-                val start = if (focusedIndex >= 0) focusedIndex else calls.indexOfLast { streaming && it?.running == true }
-                val position = rows.indexOfFirst { start in it.indices }.coerceAtLeast(0)
-                val list = rememberLazyListState(position)
-                LaunchedEffect(focusedIndex) {
-                    if (focusedIndex >= 0) list.scrollToItem(position)
+                val list = rememberLazyListState()
+                LaunchedEffect(list) {
+                    list.interactionSource.interactions.collect {
+                        if (it is DragInteraction.Start && disclosure == null) disclosure = true
+                    }
                 }
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 288.dp).drawWithContent {
+                LaunchedEffect(focusedIndex, if (preview) rows.size else 0) {
+                    if (focusedIndex >= 0) {
+                        val match = rows.indexOfFirst { focusedIndex in it.indices }
+                        if (match >= 0) list.scrollToItem(match)
+                    } else if (preview) list.scrollToItem(rows.lastIndex)
+                }
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = if (preview) 36.dp * 4 else 288.dp).drawWithContent {
                     drawContent()
                     val info = list.layoutInfo
                     if (info.totalItemsCount > 0) {
@@ -329,7 +348,13 @@ import org.agentteams.mobile.core.*
                     }
                 }, state = list) {
                     items(rows.size, key = { rows[it].key }) { index ->
-                        Group(rows[index]) { list.requestScrollToItem(index) }
+                        Group(rows[index]) {
+                            disclosure = true
+                            scope.launch {
+                                withFrameNanos { }
+                                list.scrollToItem(index)
+                            }
+                        }
                     }
                 }
             }
@@ -385,7 +410,7 @@ import org.agentteams.mobile.core.*
     }
 }
 
-@Composable private fun ToolDetails(step: ToolStep, active: Boolean, focused: Boolean, reveal: (() -> Unit)?) {
+@Composable private fun ToolDetails(step: ToolStep, active: Boolean, focused: Boolean, reveal: (() -> Unit)?, preview: Boolean) {
     val row = remember { BringIntoViewRequester() }
     LaunchedEffect(focused) {
         if (focused) row.bringIntoView()
@@ -415,20 +440,25 @@ import org.agentteams.mobile.core.*
             drawLine(muted.copy(alpha = 0.25f), Offset(6.dp.toPx(), 0f), Offset(6.dp.toPx(), size.height))
             drawCircle(tint, 2.5.dp.toPx(), Offset(6.dp.toPx(), size.height / 2))
             drawContent()
-        }.heightIn(min = 48.dp).padding(start = 16.dp, end = 4.dp), verticalArrangement = Arrangement.Center) {
+        }.heightIn(min = if (preview) 36.dp else 48.dp).padding(start = 16.dp, end = 4.dp), verticalArrangement = Arrangement.Center) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (step.name == "context_compaction") ContextWand()
             else Icon(Icons.Outlined.Build, null, Modifier.padding(end = 4.dp).size(12.dp), tint = muted)
-            Text(listOfNotNull(step.action, if (details) step.name.takeIf { it.isNotBlank() } else step.shortName).joinToString(" · "),
-                Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
+            val target = when {
+                details -> step.name.takeIf { it.isNotBlank() }
+                preview -> step.target ?: step.shortName
+                else -> step.shortName
+            }
+            Text(listOfNotNull(step.action, target).joinToString(" · "),
+                Modifier.weight(1f), maxLines = if (preview) 1 else 2, overflow = TextOverflow.Ellipsis,
                 color = if (active && step.running) tint else LocalContentColor.current, style = MaterialTheme.typography.titleSmall)
             Text(step.statusLabel(active), style = MaterialTheme.typography.bodySmall, color = tint)
             step.durationLabel?.let { ToolDuration(step, it) }
-            Icon(if (details) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+            Icon(if (details) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
                 null, Modifier.padding(start = 4.dp).size(16.dp), tint = muted)
         }
-        step.target?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-        if ((details && step.failed) || (!step.failed && !details && step.target == null)) step.summary?.let {
+        if (!preview) step.target?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        if ((details && step.failed) || (!preview && !step.failed && !details && step.target == null)) step.summary?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = tint, maxLines = if (step.failed) 2 else 1, overflow = TextOverflow.Ellipsis)
         }
     }

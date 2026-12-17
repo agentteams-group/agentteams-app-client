@@ -832,7 +832,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                         if (summaryId == null && runLabel != null && thread == null) item(key = "current-run") {
                             RunSteps(emptyList(), true, runLabel, stop = stop)
                         }
-                        itemsIndexed(messages.asReversed(), key = { _, message -> message.previewId ?: message.id },
+                        itemsIndexed(messages.asReversed(), key = { _, message -> message.timelineKey },
                             contentType = { _, message ->
                                 when {
                                     message.attachment != null -> "attachment"
@@ -1093,7 +1093,23 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
     }
 }
 
-@Composable internal fun MessageText(body: String, mine: Boolean, plain: Boolean = false, openMenu: () -> Unit) {
+@Composable internal fun MessageText(body: String, mine: Boolean, plain: Boolean = false, manager: Boolean = false, openMenu: () -> Unit) {
+    val team = if (mine && manager) remember(body) { SquadCatalog.deploymentTeam(body) } else null
+    if (team != null) {
+        var details by rememberSaveable { mutableStateOf(false) }
+        Row(Modifier.background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(11.dp))
+            .combinedClickable(onLongClick = openMenu, onClick = { details = true })
+            .padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("部署小队 · $team", style = chatBody)
+            Icon(Icons.Outlined.ChevronRight, "查看部署指令", Modifier.size(18.dp))
+        }
+        if (details) AlertDialog(onDismissRequest = { details = false }, title = { Text("部署指令") },
+            text = { SelectionContainer {
+                Text(body.lines().joinToString("\n") { it.trimStart() }, Modifier.verticalScroll(rememberScrollState()))
+            } },
+            confirmButton = { TextButton(onClick = { details = false }) { Text("关闭") } })
+        return
+    }
     val shape = if (mine) RoundedCornerShape(11.dp, 0.dp, 11.dp, 11.dp) else RoundedCornerShape(0.dp, 11.dp, 11.dp, 11.dp)
     val bg = if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer
     Box((if (plain) Modifier.fillMaxWidth() else Modifier.widthIn(max = 310.dp).background(bg, shape))
@@ -1104,6 +1120,10 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
         else Text(body, style = chatBody)
     }
 }
+
+// Keep the interactive process row when a streamed answer replaces its preview.
+internal val ChatMessage.timelineKey: String
+    get() = (runProcess ?: this).let { it.previewId ?: it.id }
 
 private fun ChatMessage.processOnly(agents: Set<String>) = sender in agents && !stopped && quoteId(true) == null &&
     blocks.isNotEmpty() && blocks.all { it.text("type") == "thinking" || it.text("type") == "tool_call" }
@@ -1208,7 +1228,7 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
                 }
                 else if (message.blocks.isNotEmpty() || message.runProcess != null) RunContent(message, state, model, link, linkedTask != null, runLabel, focusedCall, review, focusedActivity, stop, recipient) { menu = true }
                 else if (request?.prompt == null && text.isNotBlank()) MessageText(
-                    answerText?.let { message.hidingAssistantAddress(it, recipient) } ?: text, mine, direct
+                    answerText?.let { message.hidingAssistantAddress(it, recipient) } ?: text, mine, direct, managerInput != null
                 ) { menu = true }
                 if (menu) DropdownMenu(expanded = true, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("复制") }, onClick = { clipboard.setText(AnnotatedString(raw)); menu = false })

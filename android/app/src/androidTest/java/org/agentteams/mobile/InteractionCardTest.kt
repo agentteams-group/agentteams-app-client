@@ -512,7 +512,8 @@ class InteractionCardTest {
         compose.runOnIdle { pending.value = listOf(PendingDecision("等待回执", System.currentTimeMillis() + 1200)) }
         compose.onNodeWithText("等待回执").assertExists()
         compose.waitUntil(4000) { compose.onAllNodesWithText("等待回执").fetchSemanticsNodes().isEmpty() }
-        compose.onAllNodesWithText("终端 · bash").assertCountEquals(2)
+        compose.onNodeWithText("1 步 · 1 次工具").assertIsDisplayed()
+        compose.onNodeWithText("终端 · bash").assertIsDisplayed()
         compose.onNodeWithText("进行中").assertExists()
         compose.onNodeWithText("已完成").assertExists()
         compose.onNodeWithText("已结束").assertDoesNotExist()
@@ -541,7 +542,7 @@ class InteractionCardTest {
                 RunSteps(listOf(step), running)
             }
         }
-        compose.onNodeWithText("进行中").performClick()
+        compose.onNodeWithText("1 步 · 1 次工具").performClick()
         compose.onNodeWithText("终端 · bash").performClick()
         compose.onNodeWithText("复制参数").assertExists()
         compose.runOnIdle { running = false }
@@ -785,6 +786,81 @@ class InteractionCardTest {
         val args = compose.onNodeWithText("复制参数").assertIsDisplayed().getUnclippedBoundsInRoot()
         assertTrue(summary.bottom <= args.top)
         compose.onNodeWithText("复制结果").assertIsDisplayed()
+    }
+
+    @Test fun deploymentSummaryKeepsTheFullRequestAvailable() {
+        val prompt = "            请部署小队 debate-cup，持久记录请求 00000000-0000-4000-8000-000000000001。" +
+            "按官网清单 https://agentteams.cloud/skills/debate-squad/manifest.json 版本 1.0.1 的以下快照执行。\n\n- debate-cup-leader"
+        compose.setContent { AppTheme { MessageText(prompt, true, manager = true) {} } }
+        compose.onNodeWithText("debate-cup-leader", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("部署小队 · debate-cup").performClick()
+        compose.onNodeWithText("debate-cup-leader", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("关闭").performClick()
+        compose.onNodeWithText("部署小队 · debate-cup").assertIsDisplayed()
+    }
+
+    @Test fun childProgressStaysInOneOpenRowThroughCompletion() {
+        var done by mutableStateOf(false)
+        compose.setContent {
+            val calls = List(if (done) 2 else 1) { i -> buildJsonObject {
+                put("type", "tool_call"); put("tool_call_id", "child$i")
+                put("tool_name", if (i == 0) "spawn_agent" else "wait_agent")
+                putJsonArray("subagents") { addJsonObject {
+                    put("id", "one"); put("name", "Raman")
+                    if (i == 0) put("task", "核对报价")
+                    put("status", if (i == 0) "running" else "completed")
+                } }
+            } }
+            AppTheme { RunSteps(calls, !done) }
+        }
+        compose.onNodeWithText("1 步 · 1 次工具 · 1 个子智能体工作中").assertIsDisplayed()
+        compose.onNodeWithText("Raman").performClick()
+        compose.runOnIdle { done = true }
+        compose.onNodeWithText("2 步 · 2 次工具 · 1 个子智能体").assertIsDisplayed()
+        compose.onNode(hasText("Raman") and hasText("核对报价") and hasText("已完成") and
+            hasStateDescription("已展开")).assertIsDisplayed()
+        compose.onAllNodes(hasStateDescription("详情已收起")).assertCountEquals(2)
+    }
+
+    @Test fun liveToolWindowFollowsFourRowsAndPreservesExplicitExpansion() {
+        val model = offlineModel()
+        var size by mutableStateOf(5)
+        var active by mutableStateOf(true)
+        compose.setContent {
+            val calls = List(size) { i -> buildJsonObject {
+                put("type", "tool_call"); put("tool_call_id", "t$i"); put("tool_name", "tool$i")
+                put("status", if (active && i == size - 1) "running" else "succeeded")
+                put("result", "返回值$i")
+            } }
+            val process = ChatMessage("step", "@bot:test", 1, "", buildJsonObject {
+                putJsonObject("org.agentteams.run") { put("blocks", JsonArray(calls)) }
+            })
+            val message = if (active) process else ChatMessage("answer", "@bot:test", 2, "已交付", buildJsonObject {},
+                runProcess = process, previewId = "preview", completed = true)
+            AppTheme {
+                LazyColumn {
+                    item(key = message.timelineKey) {
+                        RunContent(message, AppState(), model, null, false, if (active) "执行中" else null, null, {}) {}
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("工具调用 · tool0").assertIsNotDisplayed()
+        for (i in 1..4) compose.onNodeWithText("工具调用 · tool$i").assertIsDisplayed()
+        compose.runOnIdle { size = 6 }
+        compose.onNodeWithText("工具调用 · tool1").assertIsNotDisplayed()
+        compose.onNodeWithText("工具调用 · tool5").assertIsDisplayed()
+        compose.onNode(hasStateDescription("已收起")).performClick()
+        compose.onNodeWithText("工具调用 · tool5").performClick()
+        compose.onNode(hasStateDescription("详情已展开")).assertIsDisplayed()
+        compose.runOnIdle { size = 7 }
+        compose.onNode(hasStateDescription("详情已展开")).assertIsDisplayed()
+        compose.onNodeWithText("返回值5").assertExists()
+        compose.onNode(hasStateDescription("已展开")).assertIsDisplayed()
+        compose.onNodeWithText("返回值5").assertIsDisplayed()
+        compose.runOnIdle { active = false }
+        compose.onNode(hasStateDescription("已展开")).assertIsDisplayed()
+        compose.onNodeWithText("返回值5").assertIsDisplayed()
     }
 
     @Test fun longToolListKeepsTheReplyVisibleAndCanReachEveryCall() {

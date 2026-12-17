@@ -25,7 +25,7 @@ class SquadTemplate internal constructor(
         require(if (development) repo != null else repository.isEmpty())
         val folder = "https://agentteams.cloud/skills/$id/"
         val manifestUrl = folder + "manifest.json"
-        val roles = agents.joinToString("\n") { "- $name-" + it.role + " · codex · " + it.skill + " · " + folder + it.path }
+        val roles = agents.joinToString("\n            ") { "- $name-" + it.role + " · codex · " + it.skill + " · " + folder + it.path }
         val modelName = chosen.ifEmpty { "当前集群默认模型" }
         val base = """
             请部署小队 $name，持久记录请求 $requestId。按官网清单 $manifestUrl 版本 $version 的以下快照执行。
@@ -75,6 +75,13 @@ object SquadCatalog {
     private val unauthenticated by lazy { ApiClient() }
     internal fun teamName(text: String) = text.matches(Regex("[a-z](?:[a-z0-9-]{0,8}[a-z0-9])?"))
     internal fun modelName(text: String) = text.matches(Regex("[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}"))
+
+    private val deploymentHeader = Regex(
+        """请部署小队 ([a-z0-9-]+)，持久记录请求 [0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}。按官网清单 https://agentteams\.cloud/skills/[a-z0-9-]+/manifest\.json 版本 1\.\d+\.\d+ 的以下快照执行。"""
+    )
+
+    fun deploymentTeam(body: String): String? =
+        deploymentHeader.matchEntire(body.substringBefore('\n').trim())?.groupValues?.get(1)?.takeIf(::teamName)
 
     fun repository(input: String): String? {
         val slug = input.trim().replaceFirst(Regex("^https://github\\.com/", RegexOption.IGNORE_CASE), "").removeSuffix("/")
