@@ -877,6 +877,8 @@ class InteractionCardTest {
         val model = offlineModel()
         compose.setContent { AppTheme { Dashboard(state, model) } }
         compose.onNodeWithText("红队").performClick()
+        compose.onNodeWithText("暂无消息").assertIsDisplayed()
+        assertEquals(listOf("dev", "lead", "me"), state.groupAvatars(team).map { it.name })
         compose.onNode(hasText("小王") and hasText("团队管理员")).assertIsDisplayed()
         compose.onNode(hasText("lead") and hasText("团队负责人")).assertIsDisplayed()
         compose.onNode(hasText("dev") and hasText("Worker")).assertIsDisplayed()

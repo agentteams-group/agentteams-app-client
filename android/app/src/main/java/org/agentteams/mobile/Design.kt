@@ -154,13 +154,7 @@ private val type = Typography(
 @Composable internal fun GroupAvatar(group: List<AvatarKey>) {
     Box(Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.primaryContainer)) {
         group.take(4).forEachIndexed { index, key ->
-            val offsets = when (group.size) {
-                2 -> listOf(0 to 0, 12 to 12)
-                3 -> listOf(9 to 0, 0 to 17, 17 to 17)
-                else -> listOf(0 to 0, 17 to 0, 0 to 17, 17 to 17)
-            }
-            val (x, y) = offsets[index]
-            Box(Modifier.offset(x.dp, y.dp).size(if (group.size == 2) 22.dp else 17.dp)) {
+            Box(Modifier.offset((index % 2 * 17).dp, (index / 2 * 17).dp).size(16.dp)) {
                 Avatar(key.name, true, key)
             }
         }

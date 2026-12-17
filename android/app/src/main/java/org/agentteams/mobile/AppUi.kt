@@ -553,7 +553,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     }
 }
 
-internal val ChatRoom.preview get() = if (encrypted) "加密房间" else lastContent?.displayBody ?: "还没有消息"
+internal val ChatRoom.preview get() = if (encrypted) "加密房间" else lastContent?.displayBody ?: "暂无消息"
 internal val ChatRoom.activityLabel get() = lastContent?.let {
     java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(it.timestamp))
 }.orEmpty()
