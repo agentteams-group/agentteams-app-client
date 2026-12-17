@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'macos/build.sh'
+      - 'macos/Info.plist'
       - 'macos/package.sh'
       - 'macos/Distribution.entitlements'
       - '.github/workflows/macos-package.yml'
