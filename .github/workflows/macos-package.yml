@@ -1,0 +1,31 @@
+name: macOS packaging checks
+
+on:
+  pull_request:
+    paths:
+      - 'macos/build.sh'
+      - 'macos/package.sh'
+      - 'macos/Distribution.entitlements'
+      - '.github/workflows/macos-package.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify the local build and distribution entitlements
+        run: |
+          plutil -lint macos/Distribution.entitlements
+          macos/build.sh
+          codesign --verify --strict output/macos/AgentTeams.app
+      - name: Reject release packaging with an ad hoc identity
+        run: |
+          if MACOS_SIGN_IDENTITY=- MACOS_NOTARY_PROFILE=unused macos/package.sh >package.log 2>&1; then
+            exit 1
+          fi
+          grep -F 'Developer ID Application:' package.log
+          test -z "$(find output/macos -name '*.dmg')"

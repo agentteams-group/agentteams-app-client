@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-out="$PWD/../output/macos"
+out="${AGENTTEAMS_MACOS_OUTPUT:-$PWD/../output/macos}"
 app="$out/AgentTeams.app"
 sdk="${SDKROOT:-$(xcrun --sdk macosx --show-sdk-path)}"
 # Command Line Tools 27 ships SwiftUI interfaces without the State macro plugin.
