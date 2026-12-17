@@ -50,7 +50,7 @@ struct ToolProcess:View {
         let wasOpen = showing
         dismissedSearch = wasOpen ? search : ""
         if running { liveExpansion = !wasOpen }
-        else { expanded = !wasOpen }
+        expanded = !wasOpen
     }
 
     private var status:String {
