@@ -158,10 +158,15 @@ private struct ToolProcessSteps: View {
         ScrollViewReader { scroll in
             ScrollView {
                 VStack(alignment:.leading,spacing:0) {
-                    ForEach(steps) { step in
-                        ToolStep(step:step,first:step.id == steps.first?.id,last:step.id == steps.last?.id)
-                            .background(step.matches(search) ? Color.actionPrimary.opacity(0.22) : .clear,in:RoundedRectangle(cornerRadius:5))
-                            .id(step.id)
+                    ForEach(SubagentGroup.rows(steps.map(\.block))) { group in
+                        SubagentDisclosure(group:group,reveal:group.indices.contains { steps[$0].matches(search) }) {
+                            ForEach(group.indices,id:\.self) { index in
+                                let step = steps[index]
+                                ToolStep(step:step,first:step.id == steps.first?.id,last:step.id == steps.last?.id)
+                                    .background(step.matches(search) ? Color.actionPrimary.opacity(0.22) : .clear,in:RoundedRectangle(cornerRadius:5))
+                                    .id(step.id)
+                            }
+                        }
                     }
                 }.onGeometryChange(for:Layout.self) { content in
                     Layout(height:content.size.height,

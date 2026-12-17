@@ -4,6 +4,18 @@ import Testing
 @testable import ATUI
 
 struct ToolPresentationTests {
+    @Test func childStepsAreGroupedByIdentityAcrossParallelCalls() {
+        let a: [String:JSONValue] = ["id":.string("1"),"name":.string("Hubble"),"status":.string("running")]
+        let b: [String:JSONValue] = ["id":.string("2"),"name":.string("Bacon"),"status":.string("running")]
+        var done = a
+        done["status"] = .string("completed")
+        let groups = SubagentGroup.rows([["subagents":.array([.object(a)])],[:],["subagents":.array([.object(b)])],
+                                         ["subagents":.array([.object(done),.object(b)])]])
+        #expect(groups.map(\.indices) == [[0,3],[1],[2,3]])
+        #expect(groups[0].status == "已完成")
+        #expect(groups[2].status == "工作中")
+        #expect(groups[0].avatar != groups[2].avatar)
+    }
     @Test func contextCompactionAppearsInTheCurrentProcess() {
         let step = RunProcess.Step(id:"compact",data:["tool_name":.string("context_compaction"), "status":.string("running")])
         #expect(step.running && step.lineTitle == "优化上下文")

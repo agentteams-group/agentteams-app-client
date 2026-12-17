@@ -57,7 +57,7 @@ extension AppStore {
     }
 }
 
-private struct Portrait: View {
+struct Portrait: View {
     let store: AppStore
     let user: String
     let mxc: String?
@@ -76,7 +76,7 @@ private struct Portrait: View {
         init(_ image: Image) { self.image = image }
     }
 
-    @MainActor private func portrait(_ preset: String) -> Image {
+    @MainActor static func portrait(_ preset: String) -> Image {
         if let cached = Self.defaults.object(forKey: preset as NSString) { return cached.image }
         if let file = Bundle.module.url(forResource: preset, withExtension: "png") {
             #if os(iOS)
@@ -96,7 +96,7 @@ private struct Portrait: View {
         let account = assignedAgent.map { (name:$0,agent:true) } ?? store.avatarAccount(for: user)
         let name = account?.name ?? String(user.dropFirst().prefix { $0 != ":" })
         let agent = account?.agent ?? false
-        portrait(preset(name: name, agent: agent)).resizable().scaledToFill()
+        Self.portrait(preset(name: name, agent: agent)).resizable().scaledToFill()
             .overlay { MatrixPortrait(store: store, mxc: mxc, name: account?.name, agent: agent) }
     }
 }

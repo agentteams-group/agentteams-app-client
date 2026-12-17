@@ -553,19 +553,24 @@ struct ProcessView: View {
             }
             if expanded {
                 let rows = process.displaySteps(revealing:searchSummary)
-                ForEach(rows) { row in
-                    let match = searchSummary == row.id
-                    ToolView(step:row.step,narration:row.narration,
-                             ended:process.status.map { $0 != "running" && $0 != "stopping" } ?? false,
-                             largeTargets:voiceOver || searchSummary != nil,
-                             match:match,first:row.id == rows.first?.id,last:row.id == rows.last?.id)
-                        .overlay {
-                            if match {
-                                RoundedRectangle(cornerRadius:8).stroke(Color.running)
-                                    .allowsHitTesting(false).id(SearchToolAnchor.id)
-                                    .preference(key:SearchToolAnchor.self,value:true)
-                            }
+                ForEach(SubagentGroup.rows(rows.map { $0.step.data })) { group in
+                    SubagentDisclosure(group:group,reveal:group.indices.contains { rows[$0].id == searchSummary }) {
+                        ForEach(group.indices,id:\.self) { index in
+                            let row = rows[index]
+                            let match = searchSummary == row.id
+                            ToolView(step:row.step,narration:row.narration,
+                                     ended:process.status.map { $0 != "running" && $0 != "stopping" } ?? false,
+                                     largeTargets:voiceOver || searchSummary != nil,
+                                     match:match,first:row.id == rows.first?.id,last:row.id == rows.last?.id)
+                                .overlay {
+                                    if match {
+                                        RoundedRectangle(cornerRadius:8).stroke(Color.running)
+                                            .allowsHitTesting(false).id(SearchToolAnchor.id)
+                                            .preference(key:SearchToolAnchor.self,value:true)
+                                    }
+                                }
                         }
+                    }
                 }
             }
         }.onChange(of:searchSummary,initial:true) { _, id in

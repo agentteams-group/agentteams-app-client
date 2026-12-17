@@ -5,6 +5,18 @@ import org.junit.Test
 import kotlin.test.*
 
 class RunTest {
+    @Test fun sharedWaitGroupsByChildIdentity() {
+        fun child(name: String, status: String = "running") = buildJsonObject {
+            put("id", name); put("name", name); put("status", status)
+        }
+        fun call(vararg children: JsonObject) = ToolStep(buildJsonObject { put("subagents", JsonArray(children.toList())) })
+        val groups = subagentRows(listOf(call(child("Hubble")), null, call(child("Bacon")),
+            call(child("Hubble","completed"),child("Bacon"))))
+        assertEquals(listOf(listOf(0,3),listOf(1),listOf(2,3)),groups.map { it.indices })
+        assertEquals("已完成",groups.first().status)
+        assertEquals("工作中",groups.last().status)
+        assertNotEquals(groups.first().avatar,groups.last().avatar)
+    }
     @Test fun namedSubagentProgressUsesTheSharedActionAndTarget() {
         val call = ToolStep(buildJsonObject {
             put("tool_name", "Agent")
