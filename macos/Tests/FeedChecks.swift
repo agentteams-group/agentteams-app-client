@@ -8,6 +8,26 @@ func sampleEvent(_ id: String,_ time: Int,_ data: Object,from: String = "@agent:
 }
 
 func checkFeed() throws {
+    do {
+        var history = ChatRoom(id:"!history:s")
+        let run = "qwenpaw:turn"
+        let anchor:Object = ["body":.string("等待"),"msgtype":.string("m.notice"),
+                             "org.agentteams.progress_only":.bool(true),"org.agentteams.run_id":.string(run)]
+        let answer:Object = ["body":.string("答复"),"msgtype":.string("m.text"),"org.agentteams.run_id":.string(run)]
+        let edit:Object = ["m.new_content":.object(answer),
+                           "m.relates_to":.object(["rel_type":.string("m.replace"),"event_id":.string("$root")])]
+        var step = anchor
+        step["org.agentteams.run"] = .object(["run_id":.string(run),"blocks":.array([.object(["type":.string("thinking")])])])
+        var threaded = step
+        threaded["m.relates_to"] = .object(["rel_type":.string("m.thread"),"event_id":.string("$root")])
+        history.ingest(try [sampleEvent("$root",100,anchor),sampleEvent("$room",200,step),
+                            sampleEvent("$thread",300,threaded),sampleEvent("$final",400,edit),
+                            sampleEvent("$other",500,threaded,from:"@other:s")])
+        let merged = RoomFeed(history,agents:["@agent:s","@other:s"])
+        precondition(merged.bubbles.count == 2 && merged.bubbles.first?.text == "答复")
+        precondition(merged.process["$root"]?.count == 2 && merged.process["$other"]?.count == 1)
+    }
+
     var linked = ChatRoom(id:"!linked:s")
     let relation:JSONValue = .object(["m.in_reply_to":.object(["event_id":.string("$question")])])
     let progress:Object = ["org.agentteams.progress_only":.bool(true),"body":.string("检查"),

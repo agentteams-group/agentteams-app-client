@@ -473,6 +473,22 @@ struct APITests {
         }
     }
 
+    @Test func ownAvatarUsesMatrixWithoutDashboard() async throws {
+        let s = try session()
+        let api = client { request in
+            #expect(request.url?.host == "matrix.example.com")
+            #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
+            #expect(request.value(forHTTPHeaderField:"Cookie") == nil)
+            if request.url?.path == "/_matrix/client/v3/profile/@alice:example.com/avatar_url" {
+                return (200, #"{"avatar_url":"mxc://example.com/portrait"}"#)
+            }
+            #expect(request.url?.path == "/_matrix/client/v1/media/download/example.com/portrait")
+            return (200, "image")
+        }
+        let mxc = try #require(try await api.profileAvatar(s))
+        #expect(try await api.download(s,mxc:mxc) == Data("image".utf8))
+    }
+
     @Test func dashboardKeepsCookieSeparateAndVerifiesMatrixIdentity() async throws {
         let api = client { request in
             let path = request.url?.path ?? ""

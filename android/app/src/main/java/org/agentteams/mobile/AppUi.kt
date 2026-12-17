@@ -353,12 +353,19 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     )
 }
 
-@Composable private fun Dashboard(state: AppState, model: AppViewModel) {
+@Composable internal fun Dashboard(state: AppState, model: AppViewModel) {
     val tab = state.selectedTab
     var account by remember { mutableStateOf(false) }
     var work by rememberSaveable { mutableIntStateOf(0) }
     var pending by rememberSaveable { mutableStateOf(false) }
     val pages = rememberSaveableStateHolder()
+    var teamName by rememberSaveable { mutableStateOf<String?>(null) }
+    if (tab == 1 && teamName != null) {
+        pages.SaveableStateProvider("team:$teamName") {
+            TeamPage(state, model, state.teams.firstOrNull { it.name == teamName }) { teamName = null }
+        }
+        return
+    }
     val titles = listOf("助手", "我的团队", "工作台")
     val icons = listOf(Icons.Outlined.ChatBubbleOutline, Icons.Outlined.People, Icons.Outlined.WorkOutline)
     BackHandler(pending) { pending = false }
@@ -414,7 +421,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                 when (page) {
                     -1 -> WorkbenchScreen(state, model)
                     0 -> AssistantsScreen(state, model)
-                    1 -> TeamRoomsScreen(state, model)
+                    1 -> TeamRoomsScreen(state, model) { teamName = it }
                     2 -> TaskBoardScreen(state, model::openTask)
                     3 -> Artifacts(state, model)
                     4 -> WorkspaceFilesScreen(model)
@@ -546,13 +553,13 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     }
 }
 
-internal val ChatRoom.preview get() = if (encrypted) "加密房间" else lastContent?.displayBody ?: "还没有消息"
+internal val ChatRoom.preview get() = if (encrypted) "加密房间" else lastContent?.displayBody ?: "暂无消息"
 internal val ChatRoom.activityLabel get() = lastContent?.let {
     java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(it.timestamp))
 }.orEmpty()
 
 @Composable internal fun ConversationRow(name: String, room: ChatRoom, account: AvatarKey? = null, group: List<AvatarKey> = emptyList(), open: () -> Unit) {
-    SummaryRow(name, room.preview, room.activityLabel, room.unread, account, group, open = open)
+    SummaryRow(name, room.preview, room.activityLabel, room.unread, account, group, conversation = true, open = open)
 }
 
 @Composable fun SectionTitle(title: String) { Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp).semantics { heading() }) }

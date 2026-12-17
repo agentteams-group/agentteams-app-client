@@ -46,6 +46,16 @@ public struct MatrixEvent: Codable, Sendable {
 }
 
 public struct SyncResponse: Decodable, Sendable {
+    package func avatarChanged(for user: String, current: String?) -> Bool {
+        func changed(_ event: MatrixEvent) -> Bool {
+            event.type == "m.room.member" && event.state_key == user &&
+                event.content["membership"] == .string("join") && event.content["avatar_url"]?.string != current
+        }
+        return rooms?.join?.values.contains { room in
+            room.state?.events?.contains(where:changed) == true || room.timeline?.events?.contains(where:changed) == true
+        } == true
+    }
+
     public let next_batch: String
     public let rooms: Rooms?
     public let account_data: EventBatch?

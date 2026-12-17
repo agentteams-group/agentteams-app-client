@@ -41,6 +41,7 @@ struct SquadProtocolTests {
         #expect(prompt.contains("source=shared"))
         #expect(prompt.contains("--skills"))
         #expect(prompt.contains("skillWarnings"))
+        #expect(prompt.contains("不得报告部署完成"))
         #expect(!prompt.contains("push-worker-skills.sh"))
         #expect(throws: APIError.self) {
             try template.deploymentPrompt(name:"team-1",repository:"",model:"unlisted",requestID:id)

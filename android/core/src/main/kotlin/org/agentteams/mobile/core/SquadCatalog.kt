@@ -25,7 +25,7 @@ class SquadTemplate internal constructor(
         require(if (development) repo != null else repository.isEmpty())
         val folder = "https://agentteams.cloud/skills/$id/"
         val manifestUrl = folder + "manifest.json"
-        val roles = agents.joinToString("\n") { "- $name-" + it.role + " · codex · " + it.skill + " · " + folder + it.path }
+        val roles = agents.joinToString("\n            ") { "- $name-" + it.role + " · codex · " + it.skill + " · " + folder + it.path }
         val modelName = chosen.ifEmpty { "当前集群默认模型" }
         val base = """
             请部署小队 $name，持久记录请求 $requestId。按官网清单 $manifestUrl 版本 $version 的以下快照执行。
@@ -52,7 +52,7 @@ class SquadTemplate internal constructor(
             - 先用 `agt skill list` 查看 `source=shared` 的技能。已有同名资产直接复用，保留已有编辑。
             - 仅缺少时按清单下载，打成顶层为 `<技能名>/`、内含 SKILL.md 和配套文件的 ZIP，逐个执行 `agt skill publish -f <技能名>.zip`，核对 name、`scope=deployment` 并再次列出确认。
             - 创建各 Worker 时用 `--skills <技能名>` 或 YAML `spec.skills` 声明对应角色技能，由 Controller 自动扫描分发。已有成员仅补缺失的绑定，保留其他技能。
-            - 等到 Running，再用 `agt get workers <名称> -o json` 核对 skills 和 skillWarnings。
+            - 等到 Running，再用 `agt get workers <名称> -o json` 核对 skills 和 skillWarnings。若缺少角色技能或仍有该技能的加载告警，报告受影响的成员和原因，不得报告部署完成。
             - 禁止自行操作对象存储、改 HOME 或调用技能推送脚本。
         """.trimIndent()
         if (!development) return base + "\n不得扩大审批权限或启动仓库巡检。"
@@ -75,6 +75,13 @@ object SquadCatalog {
     private val unauthenticated by lazy { ApiClient() }
     internal fun teamName(text: String) = text.matches(Regex("[a-z](?:[a-z0-9-]{0,8}[a-z0-9])?"))
     internal fun modelName(text: String) = text.matches(Regex("[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}"))
+
+    private val deploymentHeader = Regex(
+        """请部署小队 ([a-z0-9-]+)，持久记录请求 [0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}。按官网清单 https://agentteams\.cloud/skills/[a-z0-9-]+/manifest\.json 版本 1\.\d+\.\d+ 的以下快照执行。"""
+    )
+
+    fun deploymentTeam(body: String): String? =
+        deploymentHeader.matchEntire(body.substringBefore('\n').trim())?.groupValues?.get(1)?.takeIf(::teamName)
 
     fun repository(input: String): String? {
         val slug = input.trim().replaceFirst(Regex("^https://github\\.com/", RegexOption.IGNORE_CASE), "").removeSuffix("/")

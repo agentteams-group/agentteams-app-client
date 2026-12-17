@@ -57,6 +57,27 @@ class ReadStatusTest {
         assertNull(started.awaitingAssistantReply(started.messages, outgoing.sender, agents))
     }
 
+    @Test fun foldedReceiptEndsWaitingOnlyForItsOwnTurnAndAgent() {
+        val outgoing = root.copy(content = JsonObject(content + ("msgtype" to JsonPrimitive("m.text"))))
+        val acknowledged = room.ingest(listOf(outgoing, ack("read")))
+        fun notice(run: String, sender: String) = MatrixEvent("m.room.message", buildJsonObject {
+            putJsonObject("com.agentteams.execution") { put("run_id", run); put("status", "stopped") }
+        }, run + sender, sender, 20)
+        val displayed = acknowledged.messages
+        val unrelated = acknowledged.ingest(listOf(notice("old", bot), notice("root", user)))
+        assertEquals("root", unrelated.awaitingAssistantReply(displayed, root.sender, agents)?.id)
+        val active = unrelated.ingest(listOf(MatrixEvent("m.room.message", buildJsonObject {
+            putJsonObject("com.agentteams.execution") { put("run_id", "root"); put("status", "running") }
+        }, "running", bot, 21)))
+        assertNull(active.awaitingAssistantReply(displayed, root.sender, agents))
+        val progress = acknowledged.ingest(listOf(MatrixEvent("m.room.message", buildJsonObject {
+            put("msgtype", "m.notice"); put("org.agentteams.run_id", "qwenpaw:turn")
+        }, "progress", bot, 21)))
+        assertNull(progress.awaitingAssistantReply(progress.messages, root.sender, agents))
+        val stopped = unrelated.ingest(listOf(notice("root", bot)))
+        assertNull(stopped.awaitingAssistantReply(displayed, root.sender, agents))
+    }
+
     @Test fun lazySyncMembershipIsNotACompleteSnapshot() {
         val fields = buildJsonObject { put("body", "hello") }
         assertSame(fields, room.copy(fullMembership = false).withAudience(fields, agents, emptySet()))

@@ -32,6 +32,19 @@ class SquadProtocolTest {
         assertTrue(SquadCatalog.load { _, _ -> throw ApiException(404,"missing") }.isEmpty())
     }
 
+    @Test fun multiRoleDeploymentDoesNotTurnIntoIndentedCodeBlocks() {
+        val template = SquadTemplate("debate-squad","1.0.1","辩论赛","","","debate-cup",
+            listOf("leader","pro","con").map { SquadTemplate.Agent(it,it,it,"v1/$it/SKILL.md") }, emptyList())
+        val prompt = template.deploymentPrompt("debate-cup","","",UUID.randomUUID())
+        assertTrue(prompt.startsWith("请部署小队 debate-cup"))
+        assertEquals("debate-cup", SquadCatalog.deploymentTeam(prompt))
+        assertEquals("debate-cup", SquadCatalog.deploymentTeam("            $prompt"))
+        assertEquals(null, SquadCatalog.deploymentTeam("请部署小队 debate-cup"))
+        assertEquals(null, SquadCatalog.deploymentTeam(prompt.replace("agentteams.cloud", "example.com")))
+        assertEquals(3, prompt.lines().count { it.startsWith("- debate-cup-") })
+        assertTrue(prompt.lines().none { it.startsWith("    ") })
+    }
+
     @Test fun ordinaryTemplateAllowsOnlyListedModelAndNoGitHubInstructions() {
         val template = SquadCatalog.parse(manifest,"docs")
         val id = UUID.fromString("00000000-0000-4000-8000-000000000001")
@@ -45,6 +58,7 @@ class SquadProtocolTest {
         assertTrue("source=shared" in prompt)
         assertTrue("--skills" in prompt)
         assertTrue("skillWarnings" in prompt)
+        assertTrue("不得报告部署完成" in prompt)
         assertTrue("push-worker-skills.sh" !in prompt)
         assertFailsWith<IllegalArgumentException> { template.deploymentPrompt("team-1","","unlisted",id) }
         assertFailsWith<IllegalArgumentException> { SquadCatalog.parse(manifest.replace("v1/docs-leader","../docs-leader"),"docs") }

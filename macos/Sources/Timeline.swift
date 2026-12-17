@@ -763,9 +763,9 @@ struct Timeline: View {
         }
         return VStack(alignment:.leading,spacing:5) {
             content
-            if awaitingReply {
-                TimelineView(.explicit([.distantPast,item.assistantWaitDeadline])) { clock in
-                    if clock.date < item.assistantWaitDeadline {
+            if awaitingReply, item.assistantWaitDeadline > .now {
+                TimelineView(.explicit([.now, item.assistantWaitDeadline])) { _ in
+                    if Date.now < item.assistantWaitDeadline {
                         ProgressView().controlSize(.small).accessibilityLabel("助手已读，等待回复")
                             .padding(.leading,row.assistant ? 0 : 38)
                     }

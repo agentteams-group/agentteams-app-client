@@ -56,6 +56,18 @@ public struct RunProcess: Sendable {
         (steps.last(where: \.running) ?? steps.last)?.data ?? [:]
     }
 
+    // This is the gap before a standalone thought, not model inference time.
+    public static func thoughtInterval(after steps: some BidirectionalCollection<[String:JSONValue]>, at timestamp: Double) -> JSONValue? {
+        guard let last = steps.last, last["type"] == .string("tool_call"),
+              case .number(let start) = last["started_at"], case .number(let end) = last["finished_at"],
+              start > 0, end > start, timestamp > end else { return nil }
+        for prior in steps.dropLast() where prior["type"] == .string("tool_call") {
+            if case .number(let finish) = prior["finished_at"], finish > start { return nil }
+            if ["running","in_progress","pending"].contains(prior["status"]?.string ?? "") { return nil }
+        }
+        return .number(timestamp - end)
+    }
+
     private var indices: [String: Int] = [:]
     fileprivate mutating func append(_ step: Step) {
         if let index = indices[step.id] {
@@ -217,10 +229,33 @@ extension ChatRoom {
                 rows.append(plain)
                 continue
             }
-            let scope = ProcessScope(message,run:run)
+            var scope = ProcessScope(message,run:run)
+            // QwenPaw threads thoughts under a notice, posts tool calls in the room
+            // and edits that same notice into the answer. Keep its original row ID.
+            if run.hasPrefix("qwenpaw:"), message.content["org.agentteams.progress_only"] == .bool(true),
+               let root = rows.last?.message, root.sender == message.sender, root.runID == run,
+               root.threadID == nil, message.threadID == nil || message.threadID == root.id,
+               root.attachment == nil, root.execution == nil, root.content["org.agentteams.approval"] == nil,
+               let original = events[root.id]?.content, original["msgtype"] == .string("m.notice"),
+               original["org.agentteams.progress_only"] == .bool(true), original["org.agentteams.run_id"] == .string(run),
+               root.blocks.allSatisfy({ $0["type"] == .string("text") }),
+               root.latestID == root.id || (root.content["msgtype"] == .string("m.text") && !root.streaming && !root.stopped && !root.body.isEmpty),
+               scope.supplement == ProcessScope(root,run:run).supplement {
+                scope = ProcessScope(root,run:run)
+                let index = rows.count - 1
+                if rows[index].process == nil {
+                    lastFold[scope] = index
+                    folds[scope.turn,default:[]].append(index)
+                    rows[index].process = RunProcess()
+                    if root.latestID != root.id {
+                        rows[index].processOrigin = root
+                        rows[index].process?.status = "completed"
+                    }
+                }
+            }
             // A receipt can follow a user reply or a different tool. Update its first visible card.
             var destination: Int?
-            for step in process.steps {
+            for var step in process.steps {
                 let index: Int
                 if let owner = owners[scope]?[step.id] {
                     index = owner
@@ -232,6 +267,10 @@ extension ChatRoom {
                     }
                     index = rows.count - 1
                     owners[scope,default:[:]][step.id] = index
+                }
+                if step.thinking, message.blocks.count == 1, step.data["started_at"] == nil,
+                   let previous = rows[index].process?.steps {
+                    step.data["step_interval_ms"] = RunProcess.thoughtInterval(after:previous.lazy.map(\.data),at:message.timestamp)
                 }
                 rows[index].process?.append(step)
                 destination = max(destination ?? index,index)
@@ -258,7 +297,10 @@ extension ChatRoom {
             } else if data["status"] == .string("running") || data["status"] == .string("stopping"),
                       let scope = candidates.compactMap({ $0 }).map({ ProcessScope(notice,run:$0) }).first(where:{ endings[$0] != nil }) {
                 endingIDs[scope,default:[]].formUnion([notice.id,notice.latestID])
-            } else { continue }
+            } else if data["status"] != .string("completed") || notice.content["org.agentteams.progress_only"] != .bool(true) ||
+                        notice.content["msgtype"] != .string("m.notice") || data["message_id"] != nil {
+                continue
+            }
             absorbed.insert(notice.id)
         }
         rows.removeAll { absorbed.contains($0.id) }
@@ -288,6 +330,22 @@ extension ChatRoom {
             rows[index].processOrigin = rows[first].message
             rows[index].process = process
             joined.formUnion(matching)
+        }
+        // Legacy QwenPaw posted a threaded file URI just before the unthreaded upload.
+        var markers = [String:Int]()
+        for index in rows.indices {
+            let item = rows[index].message
+            guard agents.contains(item.sender) else { continue }
+            if item.body.hasPrefix("[File: file:///"), item.body.hasSuffix("]"), !item.body.contains("\n"),
+               item.runID != nil, item.content["msgtype"] == .string("m.text"), item.blocks.isEmpty,
+               let name = item.body.dropLast().split(separator:"/").last?.removingPercentEncoding {
+                markers[item.sender + "/" + name] = index
+            } else if let file = item.attachment,
+                      let marker = markers.removeValue(forKey:item.sender + "/" + file.name),
+                      item.timestamp - rows[marker].message.timestamp <= 30_000 {
+                rows[index].eventIDs.formUnion(rows[marker].eventIDs)
+                joined.insert(marker)
+            }
         }
         return rows.enumerated().compactMap { joined.contains($0.offset) ? nil : $0.element }
     }

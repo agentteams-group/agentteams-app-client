@@ -159,6 +159,19 @@ struct ConversationTests {
         }
     }
 
+    @Test func ownAvatarChangesOnMemberStateAndTimelineOnlyForExactAccount() throws {
+        for section in ["state", "timeline"] {
+            let data = Data(#"{"next_batch":"b","rooms":{"join":{"!r:s":{"\#(section)":{"events":[{"type":"m.room.member","state_key":"@me:s","content":{"membership":"join","avatar_url":"mxc://s/new"}}]}}}}}"#.utf8)
+            let response = try JSONDecoder().decode(SyncResponse.self, from:data)
+            #expect(response.avatarChanged(for:"@me:s", current:"mxc://s/old"))
+            #expect(!response.avatarChanged(for:"@me:s", current:"mxc://s/new"))
+            #expect(!response.avatarChanged(for:"@me:server", current:nil))
+            var state = MatrixState()
+            state.apply(response)
+            #expect(state.rooms["!r:s"]?.memberAvatars["@me:s"] == "mxc://s/new")
+        }
+    }
+
     @Test func memberAvatarIsScopedToFullIDAndClearsOnLeave() throws {
         let batch = try JSONDecoder().decode(EventBatch.self, from: Data(#"{"events":[{"type":"m.room.member","state_key":"@a:s","content":{"membership":"join","avatar_url":"mxc://s/image"}},{"type":"m.room.member","state_key":"@a:s","content":{"membership":"leave"}}]}"#.utf8))
         var room = ChatRoom(id: "r")

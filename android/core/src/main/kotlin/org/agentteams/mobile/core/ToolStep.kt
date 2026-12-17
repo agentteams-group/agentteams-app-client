@@ -11,6 +11,7 @@ private fun JsonElement?.record(): JsonObject? = when {
 
 private val successes = setOf("succeeded", "success", "completed")
 private val failures = setOf("failed", "error")
+private val commandTools = setOf("execute_command", "executecommand", "execute_shell_command", "bash", "exec", "shell", "exec_command")
 private val subagentTools = setOf("spawn_agent", "send_input", "resume_agent", "wait_agent", "close_agent", "subagent")
 internal val JsonObject.toolFinished get() = text("status") in successes || text("status") in failures
 
@@ -21,7 +22,7 @@ private val taskActions = mapOf(
     "files_get" to "下载产物到工作区", "files_put" to "发布任务产物",
 )
 
-data class SubagentRow(val key: String, val indices: MutableList<Int>, val name: String = "", val avatar: Int = 0,
+data class SubagentRow(val key: String, val indices: MutableList<Int>, var name: String = "", var avatar: Int = 0,
                        var task: String = "", var status: String = "")
 
 private fun ToolStep.children(): List<JsonObject> {
@@ -45,20 +46,16 @@ fun subagentRows(calls: List<ToolStep?>): List<SubagentRow> {
         if (children.isEmpty()) rows.add(SubagentRow("step-$index", mutableListOf(index)))
         children.forEachIndexed { offset, child ->
             val name = child.text("name").orEmpty()
-            val id = child.text("id") ?: name.ifBlank { "anonymous-$index-$offset" }
+            val id = child.text("id").orEmpty().ifBlank { name.ifBlank { "anonymous-$index-$offset" } }
             val row = groups.getOrPut(id) {
-                val display = name.ifBlank { "子智能体 ${groups.size + 1}" }
-                val avatar = avatars.getOrPut(display) {
-                    var value = display.encodeToByteArray().fold(0) { n, b -> (31 * n + (b.toInt() and 255)) % 6 }
-                    if (avatars.size < 6) while (value in avatars.values) value = (value + 1) % 6
-                    value
-                }
-                SubagentRow("child-$id",mutableListOf(),display,avatar + 1).also { rows.add(it) }
+                SubagentRow("child-$id", mutableListOf()).also { rows.add(it) }
             }
+            if (name.isNotBlank()) row.name = name
             if (row.indices.lastOrNull() != index) row.indices.add(index)
             if (row.task.isEmpty()) row.task = child.text("task").orEmpty()
             row.status = when (child.text("status")) {
                 "creating", "pendingInit" -> "创建中"
+                "created" -> "已创建"
                 "running" -> "工作中"
                 "completed" -> "已完成"
                 "errored", "failed" -> "失败"
@@ -67,6 +64,15 @@ fun subagentRows(calls: List<ToolStep?>): List<SubagentRow> {
                 null -> if (call?.failed == true) "失败" else if (call?.running == true) "创建中" else "已创建"
                 else -> "结果未确认"
             }
+        }
+    }
+    // A later wait event may be the first one to include the child's name.
+    groups.values.forEachIndexed { index, row ->
+        if (row.name.isEmpty()) row.name = "子智能体 ${index + 1}"
+        row.avatar = 1 + avatars.getOrPut(row.name) {
+            var value = row.name.encodeToByteArray().fold(0) { n, b -> (31 * n + (b.toInt() and 255)) % 6 }
+            if (avatars.size < 6) while (value in avatars.values) value = (value + 1) % 6
+            value
         }
     }
     return rows
@@ -87,8 +93,9 @@ class ToolStep(val data: JsonObject) {
     val name = data.text("tool_name").orEmpty()
     val arguments = data["arguments"] ?: data["args"]
     private val args = arguments.record()
-    private val tool = data.text("subagent_action")?.takeIf { it in subagentTools }
+    val tool = data.text("subagent_action")?.takeIf { it in subagentTools }
         ?: name.lowercase().replace('-', '_').replace(' ', '_')
+    val isCommand = tool in commandTools
     private val task = tool == "teamharness.task" || tool == "mcp__teamharness__task"
     private val artifact = tool == "teamharness.artifact" || tool == "mcp__teamharness__artifact"
     private val message = tool == "teamharness.message" || tool == "mcp__teamharness__message"
@@ -99,12 +106,13 @@ class ToolStep(val data: JsonObject) {
     private val github = if (tool.startsWith("github_")) tool.substringAfter('.', "") else ""
     val action = when (tool) {
         "context_compaction" -> "优化上下文"
-        "read", "read_file" -> "读取文件"
-        "write", "write_file", "edit" -> "写入文件"
-        "apply_patch", "applypatch" -> "应用补丁"
+        "read", "read_file", "readfile" -> "读取文件"
+        "write", "write_file", "writefile" -> "写入文件"
+        "edit", "edit_file", "editfile" -> "修改文件"
+        "apply_patch", "applypatch", "patch" -> "应用补丁"
         "web_search", "websearch" -> "网页搜索"
-        "grep", "search" -> "搜索"
-        "execute_command", "executecommand", "execute_shell_command", "bash", "exec", "shell" -> "终端"
+        "grep", "search", "search_files" -> "搜索"
+        in commandTools -> "运行命令"
         "list_directory", "listdirectory" -> "列出目录"
         "task", "delegate" -> "派发任务"
         "spawn_agent" -> "创建子智能体"
@@ -127,6 +135,8 @@ class ToolStep(val data: JsonObject) {
         }
     }
     val target = when {
+        isCommand -> (args?.text("command") ?: args?.text("value") ?: (arguments as? JsonPrimitive)
+            ?.takeIf { it.isString && args == null }?.content)?.take(512)?.lineSequence()?.firstOrNull { it.isNotBlank() }
         subagent -> (data.text("subagent_target") ?: args?.text("target"))?.substringBefore('\n')?.takeIf(String::isNotBlank)
         task && taskAction !in setOf("files_list", "files_read", "files_get", "files_put") -> args?.text("title") ?: args?.text("taskId")
         harness -> null
@@ -149,6 +159,9 @@ class ToolStep(val data: JsonObject) {
         active && running -> "进行中"
         else -> "结果未确认"
     }
+    val lineTitle = if (isCommand) {
+        if (failed) action else target ?: action
+    } else listOfNotNull(action, target ?: shortName).joinToString(" · ")
     val startedAt = (data["started_at"] as? JsonPrimitive)?.longOrNull
     val finishedAt = (data["finished_at"] as? JsonPrimitive)?.longOrNull
     val timingEstimated = data["timing_estimated"] == JsonPrimitive(true)

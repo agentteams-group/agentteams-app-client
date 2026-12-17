@@ -223,12 +223,29 @@ struct RoomFeed {
         }
 
         var first: [RunKey:String] = [:]
+        var roots: [RunKey:String] = [:]
         var calls: [String:[String:Int]] = [:]
         var turns: [RunKey:[ChatMessage]] = [:]
         for item in messages where agents.contains(item.sender) {
             let supplement = item.content["org.agentteams.run"]?.object?["supplement_event_id"]?.string
-            let key = RunKey(sender:item.sender,run:item.runKey,thread:item.content.thread,
+            var key = RunKey(sender:item.sender,run:item.runKey,thread:item.content.thread,
                              supplement:supplement?.hasPrefix("$") == true ? supplement : nil)
+            // QwenPaw edits a progress notice into the answer. Its steps can
+            // arrive both in the room and in the thread rooted at that notice.
+            if key.run.hasPrefix("qwenpaw:") {
+                let roomKey = RunKey(sender:key.sender,run:key.run,thread:nil,supplement:key.supplement)
+                if key.thread == nil, item.media == nil, item.content["org.agentteams.approval"] == nil,
+                   let original = room.events[item.id]?.content, original.text("msgtype") == "m.notice",
+                   original["org.agentteams.progress_only"] == .bool(true), original.text("org.agentteams.run_id") == key.run,
+                   item.blocks.allSatisfy({ $0.text("type") == "text" }),
+                   latestID[item.id] == item.id || (item.content.text("msgtype") == "m.text" && !item.streaming && !item.body.isEmpty) {
+                    roots[key] = item.id
+                } else if item.processOnly, item.content["org.agentteams.progress_only"] == .bool(true),
+                          let root = roots[roomKey], key.thread == nil || key.thread == root {
+                    key = roomKey
+                    first[key] = root
+                }
+            }
             if !key.run.isEmpty { turns[key,default:[]].append(item) }
             let tools = item.blocks.filter {
                 if let end = RunEnd($0) { return end == .failed }
@@ -254,6 +271,10 @@ struct RoomFeed {
                         continue
                     }
                     calls[parent,default:[:]][call] = process[parent]?.count ?? 0
+                }
+                if tool.text("type") == "thinking", item.blocks.count == 1, tool["started_at"] == nil,
+                   let previous = process[parent] {
+                    tool["step_interval_ms"] = RunProcess.thoughtInterval(after:previous,at:item.timestamp)
                 }
                 process[parent,default:[]].append(tool)
             }

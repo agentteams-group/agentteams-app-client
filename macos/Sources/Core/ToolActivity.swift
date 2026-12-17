@@ -29,6 +29,7 @@ struct ToolActivity:Identifiable {
     }
 
     private var timing: (start:Double, end:Double, estimated:Bool)? {
+        if case .number(let gap) = block["step_interval_ms"], gap > 0 { return (0,gap,false) }
         guard case .number(let start) = block["started_at"], case .number(let end) = block["finished_at"],
               end > start else { return nil }
         return (start,end,block["timing_estimated"] == .bool(true))
@@ -47,6 +48,7 @@ struct ToolActivity:Identifiable {
         guard let timing else { return nil }
         let label = timing.estimated ? "估算耗时" : "耗时"
         let ms = (timing.end - timing.start).formatted(.number.precision(.fractionLength(0...3)).grouping(.never))
+        if block["step_interval_ms"] != nil { return "距上一步结束 \(ms) ms" }
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss.SSS"
         let start = formatter.string(from:Date(timeIntervalSince1970:timing.start / 1000))

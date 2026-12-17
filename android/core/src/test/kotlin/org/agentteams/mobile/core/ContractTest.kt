@@ -5,6 +5,44 @@ import org.junit.Test
 import kotlin.test.*
 
 class ContractTest {
+
+    @Test fun ownAvatarChangesOnStateAndTimelineOnlyForExactAccount() {
+        for (section in listOf("state", "timeline")) {
+            val response = json.decodeFromString<SyncResponse>("""{"next_batch":"b","rooms":{"join":{"!r:s":{"$section":{"events":[{"type":"m.room.member","state_key":"@me:s","content":{"membership":"join","avatar_url":"mxc://s/new"}}]}}}}}""")
+            assertTrue(response.avatarChanged("@me:s", "mxc://s/old"))
+            assertFalse(response.avatarChanged("@me:s", "mxc://s/new"))
+            assertFalse(response.avatarChanged("@me:server", null))
+            val room = MatrixState().apply(response).rooms.getValue("!r:s")
+            assertEquals("mxc://s/new", room.memberAvatars["@me:s"])
+            val cleared = room.ingest(listOf(json.decodeFromString<MatrixEvent>("""{"type":"m.room.member","state_key":"@me:s","content":{"membership":"join"}}""")))
+            assertNull(cleared.memberAvatars["@me:s"])
+        }
+    }
+
+    @Test fun teamProfileUsesConfiguredRolesAndOnlyThisTeam() {
+        val team = json.decodeFromString<Team>("""{"name":"cup","teamName":"辩论队","description":" 辩论赛 ","admin":{"name":"alice","matrixUserId":"@a:s"},"humanMembers":[{"name":"alice"},{"name":"bob"}],"leaderName":"host","leaderResponsibilities":"组织比赛","workerMembers":[{"name":"con","role":"worker"},{"name":"host","role":"team_leader"}],"workerNames":["con"],"members":[{"name":"con","role":"worker","runtime":"codex","skills":["debate-squad-con"]}]}""")
+        val workers = json.decodeFromString<List<Assistant>>("""[{"name":"host","runtime":"hermes"},{"name":"x","team":"other","matrixUserID":"@x:s"}]""")
+        val profile = team.directory(mapOf("@a:s" to "小王", "@x:s" to "X"), workers)
+        assertEquals("辩论赛", profile.summary)
+        assertEquals(listOf("小王", "bob"), profile.people.map { it.name })
+        assertEquals("团队管理员", profile.people.first().role)
+        assertEquals(listOf("host", "con"), profile.agents.map { it.name })
+        assertEquals(listOf("Hermes", "Codex"), profile.agents.map { it.runtime })
+        assertEquals("组织比赛", profile.agents.first().intro)
+        assertTrue(profile.agents.last().intro.contains("反方"))
+    }
+
+    @Test fun teamDirectoryDoesNotInferRolesFromNamesOrOtherTeams() {
+        val team = Team("debate-cup", leaderName = "lead", workerNames = listOf("pro"))
+        val directory = team.directory(emptyMap(), listOf(
+            Assistant("lead", runtime = "custom", skills = listOf("translation")),
+            Assistant("pro", team = "other", runtime = "codex", skills = listOf("debate-squad-pro"))))
+        assertEquals("暂无团队描述", directory.summary)
+        assertEquals("技能 · translation", directory.agents.first().intro)
+        assertEquals(listOf("custom", "运行时未知"), directory.agents.map { it.runtime })
+        assertFalse(directory.agents.last().intro.contains("正方"))
+    }
+
     @Test fun scanOnlyFillsAnIPEntry() {
         listOf("https://192.168.1.20", "https://10.0.0.8:8443", "https://[fd00::10]:9443").forEach {
             assertEquals(it, scannedEntry(it))

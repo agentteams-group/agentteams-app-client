@@ -50,7 +50,7 @@ struct ToolProcess:View {
         let wasOpen = showing
         dismissedSearch = wasOpen ? search : ""
         if running { liveExpansion = !wasOpen }
-        else { expanded = !wasOpen }
+        expanded = !wasOpen
     }
 
     private var status:String {
@@ -157,7 +157,7 @@ private struct ToolProcessSteps: View {
                         SubagentDisclosure(group:group,reveal:group.indices.contains { steps[$0].matches(search) }) {
                             ForEach(group.indices,id:\.self) { index in
                                 let step = steps[index]
-                                ToolStep(step:step,first:step.id == steps.first?.id,last:step.id == steps.last?.id)
+                                ToolStep(step:step,nested:!group.name.isEmpty,first:step.id == steps.first?.id,last:step.id == steps.last?.id)
                                     .background(step.matches(search) ? Color.actionPrimary.opacity(0.22) : .clear,in:RoundedRectangle(cornerRadius:5))
                                     .id(step.id)
                             }
@@ -183,6 +183,7 @@ private struct ToolStep:View {
     static let rowHeight: CGFloat = 26
     private static let elapsedWidth: CGFloat = 32
     let step:ToolActivity
+    let nested:Bool
     let first:Bool
     let last:Bool
     @State private var expanded = false
@@ -200,7 +201,7 @@ private struct ToolStep:View {
                     .accessibilityValue(expanded ? "已展开" : "已收起")
                 if expanded { details }
             } else { row }
-        }.font(.system(size:13))
+        }.font(nested ? .caption2 : .system(size:13))
             .overlay(alignment:.topLeading) {
                 if let time = step.elapsed,let detail = step.elapsedHelp {
                     Text(time).font(.system(size:11)).monospacedDigit().foregroundStyle(Color.muted)
@@ -223,7 +224,7 @@ private struct ToolStep:View {
         let color:Color = step.failed ? .danger : step.waiting ? .pendingTool : step.running ? .running : .primary
         return VStack(alignment:.leading,spacing:0) {
             HStack(spacing:5) {
-                Image(systemName:icon).font(.system(size:14)).foregroundStyle(color).frame(width:25)
+                Image(systemName:icon).font(.system(size:nested ? 11 : 14)).foregroundStyle(color).frame(width:25)
                     .accessibilityLabel(step.status)
                 Color.clear.frame(width:Self.elapsedWidth,height:Self.rowHeight)
                 if thinking {

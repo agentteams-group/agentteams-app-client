@@ -3,6 +3,30 @@ import Testing
 @testable import ATCore
 
 struct ContractTests {
+
+    @Test func teamProfileUsesConfiguredRolesAndOnlyThisTeam() throws {
+        let team = try JSONDecoder().decode(Team.self, from: Data(#"{"name":"cup","teamName":"辩论队","description":" 辩论赛 ","admin":{"name":"alice","matrixUserId":"@a:s"},"humanMembers":[{"name":"alice"},{"name":"bob"}],"leaderName":"host","leaderResponsibilities":"组织比赛","workerMembers":[{"name":"con","role":"worker"},{"name":"host","role":"team_leader"}],"workerNames":["con"],"members":[{"name":"con","role":"worker","runtime":"codex","skills":["debate-squad-con"]}]}"#.utf8))
+        let workers = try JSONDecoder().decode([Assistant].self, from: Data(#"[{"name":"host","runtime":"hermes"},{"name":"x","team":"other","matrixUserID":"@x:s"}]"#.utf8))
+        let profile = team.directory(room: ["@a:s":"小王", "@x:s":"X"], workers: workers)
+        #expect(profile.summary == "辩论赛")
+        #expect(profile.people.map { $0.name } == ["小王", "bob"])
+        #expect(profile.people.first?.role == "团队管理员")
+        #expect(profile.agents.map { $0.name } == ["host", "con"])
+        #expect(profile.agents.map { $0.runtime } == ["Hermes", "Codex"])
+        #expect(profile.agents.first?.intro == "组织比赛")
+        #expect(profile.agents.last?.intro.contains("反方") == true)
+    }
+
+    @Test func teamDirectoryDoesNotInferRolesFromNamesOrOtherTeams() throws {
+        let team = try JSONDecoder().decode(Team.self, from: Data(#"{"name":"debate-cup","leaderName":"lead","workerNames":["pro"]}"#.utf8))
+        let workers = try JSONDecoder().decode([Assistant].self, from: Data(#"[{"name":"lead","runtime":"custom","skills":["translation"]},{"name":"pro","team":"other","runtime":"codex","skills":["debate-squad-pro"]}]"#.utf8))
+        let profile = team.directory(room: [:], workers: workers)
+        #expect(profile.summary == "暂无团队描述")
+        #expect(profile.agents.first?.intro == "技能 · translation")
+        #expect(profile.agents.map { $0.runtime } == ["custom", "运行时未知"])
+        #expect(profile.agents.last?.intro.contains("正方") == false)
+    }
+
     @Test func scanOnlyFillsAnIPEntry() {
         for address in ["https://192.168.1.20", "https://10.0.0.8:8443", "https://[fd00::10]:9443"] {
             #expect(ServerAddress.scannedEntry(address)?.address == address)

@@ -534,9 +534,9 @@ struct ChatView: View {
                                             .padding(-3)
                                     }
                                 }
-                            if pendingReply?.id == message.id {
-                                TimelineView(.explicit([.distantPast,message.assistantWaitDeadline])) { clock in
-                                    if clock.date < message.assistantWaitDeadline {
+                            if pendingReply?.id == message.id, message.assistantWaitDeadline > .now {
+                                TimelineView(.explicit([.now, message.assistantWaitDeadline])) { _ in
+                                    if Date.now < message.assistantWaitDeadline {
                                         ProgressView().controlSize(.small)
                                             .frame(maxWidth:.infinity,alignment:.leading).padding(.leading,assistantWaitIndent)
                                             .accessibilityLabel("助手已读，等待回复")

@@ -5,6 +5,39 @@ import org.junit.Test
 import kotlin.test.*
 
 class RunTest {
+    @Test fun localFileMarkerFoldsOnlyIntoMatchingAgentUpload() {
+        val marker = ChatMessage("note", "@agent:s", 1, "[File: file:///root/nacos%E8%B0%83%E7%A0%94.pptx]", buildJsonObject {
+            put("msgtype", "m.text"); put("org.agentteams.run_id", "run")
+            putJsonObject("m.relates_to") { put("rel_type", "m.thread"); put("event_id", "root") }
+        })
+        val file = ChatMessage("file", marker.sender, 3, "nacos调研.pptx", buildJsonObject {
+            put("msgtype", "m.file"); put("url", "mxc://server/file")
+        })
+        val other = file.copy(id = "other", sender = "@other:s", timestamp = 2)
+        val agents = setOf(marker.sender)
+        assertEquals(2, visibleTimeline(listOf(marker, other), agents).size)
+        val messages = listOf(marker, other, file)
+        val rows = visibleTimeline(messages, agents)
+        assertEquals(listOf("other", "file"), rows.map { it.id })
+        assertTrue(rows.last().containsEvent(marker.id))
+        assertEquals(3, visibleTimeline(messages).size)
+    }
+
+    @Test fun childCanReportItsNameAfterCreation() {
+        fun call(name: String, status: String) = ToolStep(buildJsonObject {
+            putJsonArray("subagents") { addJsonObject {
+                put("id", "one"); put("name", name); put("status", status)
+            } }
+        })
+        val created = call("", "created")
+        val running = call("Raman", "running")
+        assertEquals("已创建", subagentRows(listOf(created)).single().status)
+        val row = subagentRows(listOf(created, running)).single()
+        assertEquals("Raman", row.name)
+        assertEquals(subagentRows(listOf(running)).single().avatar, row.avatar)
+        assertEquals("工作中", row.status)
+    }
+
     @Test fun sharedWaitGroupsByChildIdentity() {
         fun child(name: String, status: String = "running") = buildJsonObject {
             put("id", name); put("name", name); put("status", status)
@@ -160,6 +193,22 @@ class RunTest {
         assertEquals("invalid input", call.summary)
     }
 
+    @Test fun shellRowsShowTheFirstCommandWithoutAToolPrefix() {
+        for (name in listOf("Bash", "exec", "exec_command", "execute-command", "executeCommand", "execute_shell_command", "shell")) {
+            val step = ToolStep(buildJsonObject {
+                put("tool_name", name)
+                putJsonObject("args") { put("command", "echo ok\necho more"); put("title", "summary") }
+            })
+            assertTrue(step.isCommand)
+            assertEquals("echo ok", step.lineTitle)
+        }
+        assertEquals("pwd", ToolStep(buildJsonObject { put("tool_name", "bash"); put("arguments", "pwd") }).lineTitle)
+        assertEquals("运行命令", ToolStep(buildJsonObject {
+            put("tool_name", "bash"); put("arguments", "pwd"); put("status", "failed")
+        }).lineTitle)
+        assertFalse(ToolStep(buildJsonObject { put("tool_name", "mcp__example__shell") }).isCommand)
+    }
+
     @Test fun toolStatusDoesNotInferCompletionFromOutput() {
         val step = ToolStep(buildJsonObject {
             put("tool_name", "bash")
@@ -168,7 +217,7 @@ class RunTest {
             putJsonObject("result") { put("output", "ok\nmore details") }
             put("status", "in_progress")
         })
-        assertEquals("终端", step.action)
+        assertEquals("运行命令", step.action)
         assertEquals("echo ok", step.target)
         assertEquals("ok", step.summary)
         assertEquals(298L, step.durationMs)
@@ -369,6 +418,50 @@ class RunTest {
             assertEquals(2, visibleTimeline(listOf(other, step), agents).size)
         }
         assertEquals(2, visibleTimeline(listOf(root, step)).size)
+    }
+
+    @Test fun qwenEditedAnswerKeepsThreadThoughtsAndRoomToolsInTheSameProcess() {
+        fun event(id: String, body: JsonObjectBuilder.() -> Unit) =
+            MatrixEvent("m.room.message", buildJsonObject(body), id, "@bot:a", id.toLong() * 1000)
+        val run = "qwenpaw:deploy"
+        val root = event("1") {
+            put("msgtype","m.notice"); put("body","处理中..."); put("org.agentteams.run_id",run)
+            put("org.agentteams.progress_only",true)
+        }
+        fun step(id: String, thread: String? = null) = event(id) {
+            put("msgtype","m.notice"); put("org.agentteams.progress_only",true)
+            if (thread != null) putJsonObject("m.relates_to") { put("rel_type","m.thread"); put("event_id",thread) }
+            putJsonObject("org.agentteams.run") {
+                put("run_id",run)
+                putJsonArray("blocks") { addJsonObject {
+                    put("type",if (thread == null) "tool_call" else "thinking")
+                    put("tool_call_id",id)
+                    if (id == "3") { put("started_at", 3000); put("finished_at", 3083); put("status", "succeeded") }
+                } }
+            }
+        }
+        val final = event("6") {
+            putJsonObject("m.relates_to") { put("rel_type","m.replace"); put("event_id","1") }
+            putJsonObject("m.new_content") {
+                put("msgtype","m.text"); put("body","小队部署完成"); put("org.agentteams.run_id",run)
+                put("org.agentteams.progress_only",false)
+            }
+        }
+        val agents = setOf(root.sender)
+        fun rows(vararg entries: MatrixEvent) = RoomTimeline(entries.associateBy { it.event_id }).visibleMessages(agents)
+        val progress = listOf(root,step("2","1"),step("3"),step("4","1"),step("5"))
+        val live = rows(*progress.toTypedArray()).single()
+        val result = rows(*progress.toTypedArray(), final).single()
+        assertEquals("小队部署完成", result.body)
+        assertEquals(live.previewId ?: live.id, result.previewId ?: result.id)
+        assertEquals(4, result.runProcess?.blocks?.size)
+        assertEquals(live.blocks, result.runProcess?.blocks)
+        assertNull(live.blocks[0]["step_interval_ms"])
+        assertEquals(JsonPrimitive(917), live.blocks[2]["step_interval_ms"])
+        for (id in 1..6) assertTrue(result.containsEvent(id.toString()))
+        assertEquals(2,rows(root,step("2","other"),final).size)
+        assertEquals(2,rows(root,step("2","1").copy(sender="@peer:a"),final).size)
+        assertEquals(2,rows(root,step("2","1"),event("3") { put("body","新消息") },final).size)
     }
 
     @Test fun qwenThinkingOnThePlaceholderThreadAndMainTimelineToolShareOneRow() {

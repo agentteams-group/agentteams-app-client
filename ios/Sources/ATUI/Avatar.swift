@@ -97,7 +97,7 @@ struct Portrait: View {
         let name = account?.name ?? String(user.dropFirst().prefix { $0 != ":" })
         let agent = account?.agent ?? false
         Self.portrait(preset(name: name, agent: agent)).resizable().scaledToFill()
-            .overlay { MatrixPortrait(store: store, mxc: mxc, name: account?.name, agent: agent) }
+            .overlay { MatrixPortrait(store: store, mxc: mxc ?? (user == store.session?.userID ? store.profileAvatar : nil), name: account?.name, agent: agent) }
     }
 }
 

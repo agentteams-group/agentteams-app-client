@@ -129,6 +129,21 @@ fun ChatRoom.groupExecution(user: String, agents: Set<String>, target: String, q
         ?: recovered?.takeIf { ended[it.runId] == "completed" }
 }
 
+private fun thoughtInterval(steps: List<JsonObject>, timestamp: Long): Long? {
+    fun JsonObject.fields() = obj("payload") ?: this
+    val last = steps.lastOrNull()?.takeIf { it.text("type") == "tool_call" }?.fields() ?: return null
+    val start = (last["started_at"] as? JsonPrimitive)?.longOrNull ?: return null
+    val end = (last["finished_at"] as? JsonPrimitive)?.longOrNull ?: return null
+    if (start <= 0 || end <= start || timestamp <= end) return null
+    for (prior in steps.subList(0, steps.lastIndex)) {
+        if (prior.text("type") != "tool_call") continue
+        val fields = prior.fields()
+        if (((fields["finished_at"] as? JsonPrimitive)?.longOrNull ?: 0) > start ||
+            fields.text("status") in setOf("running","in_progress","pending")) return null
+    }
+    return timestamp - end
+}
+
 private fun collapseSteps(group: List<ChatMessage>): ChatMessage {
     val first = group.first()
     val steps = mutableListOf<JsonObject>()
@@ -139,7 +154,9 @@ private fun collapseSteps(group: List<ChatMessage>): ChatMessage {
         val index = calls[id]
         if (index == null) {
             if (id != null) calls[id] = steps.size
-            steps += block
+            val gap = if (block.text("type") == "thinking" && message.blocks.size == 1 && data["started_at"] == null)
+                thoughtInterval(steps, message.timestamp) else null
+            steps += if (gap == null) block else JsonObject(block + ("step_interval_ms" to JsonPrimitive(gap)))
         } else {
             val prior = steps[index].obj("payload") ?: steps[index]
             if (prior.toolFinished && !data.toolFinished) continue
@@ -199,6 +216,10 @@ private val ChatMessage.isAnswerText: Boolean
             content["org.agentteams.answer_preview"] != flag && body.isNotBlank() &&
             blocks.none { it.text("type") != "text" }
     }
+
+private val ChatMessage.qwenAnswer: Boolean
+    get() = replacesQwenPlaceholder && isAnswerText && content.text("msgtype") == "m.text" &&
+        !hasFile && !streaming && !stopped && executionNotice == null && "org.agentteams.approval" !in content
 
 private fun List<ChatMessage>.liveAnswer(): ChatMessage {
     val latest = last()
@@ -274,9 +295,13 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
         if (steps.isEmpty()) return
         val row = collapseSteps(steps)
         val previous = display.lastOrNull()
-        if (previous != null && previous.sender in agents && previous.processMarker &&
-            !row.runId.isNullOrBlank() && previous.answerKey() == row.answerKey()) {
-            display[display.lastIndex] = row.copy(sourceIds = row.sourceIds + previous.id + previous.sourceIds)
+        if (previous != null && previous.sender in agents && !row.runId.isNullOrBlank() &&
+            previous.answerKey() == row.answerKey() && (previous.processMarker || previous.qwenAnswer)) {
+            // QwenPaw edits the placeholder into the answer in place, before its steps in timeline order.
+            val sources = row.sourceIds + row.id + row.revisionId + previous.id + previous.sourceIds
+            display[display.lastIndex] = if (previous.qwenAnswer) {
+                previous.copy(runProcess = row.copy(previewId = previous.id), sourceIds = sources, completed = true, ended = true)
+            } else row.copy(sourceIds = sources, previewId = previous.id)
         } else display += row
         steps.clear()
     }
@@ -336,7 +361,7 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
         // QwenPaw threads thinking under its placeholder but posts tool calls in the room.
         val root = display.lastOrNull()
         val step = if (root != null && root.id == message.threadId && root.threadId == null &&
-            root.sender in agents && root.processMarker && root.runId?.startsWith("qwenpaw:") == true &&
+            root.sender in agents && (root.processMarker || root.qwenAnswer) && root.runId?.startsWith("qwenpaw:") == true &&
             root.answerKey() == message.answerKey().copy(thread = null) &&
             (previous == null || previous.answerKey() == root.answerKey())) {
             message.copy(id = root.id, relation = null, sourceIds = message.sourceIds + message.id)
@@ -403,6 +428,23 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
         display[index] = item.copy(runProcess = process, previewId = item.previewId ?: process.id,
             sourceIds = item.sourceIds + process.sourceIds + process.id + process.revisionId)
         joined.addAll(previous.map { it.id })
+    }
+    // Legacy QwenPaw posted a threaded file URI just before the unthreaded upload.
+    val markers = mutableMapOf<Pair<String, String>, ChatMessage>()
+    display.forEachIndexed { index, item ->
+        if (item.sender !in agents) return@forEachIndexed
+        if (item.body.startsWith("[File: file:///") && item.body.endsWith("]") && '\n' !in item.body &&
+            item.runId != null && item.content.text("msgtype") == "m.text" && item.blocks.isEmpty()) {
+            val encoded = item.body.dropLast(1).substringAfterLast('/')
+            val name = runCatching { java.net.URLDecoder.decode(encoded.replace("+", "%2B"), "UTF-8") }.getOrNull()
+            if (name != null) markers[item.sender to name] = item
+        } else if (item.attachment != null) {
+            val marker = markers.remove(item.sender to (item.content.text("filename") ?: item.body)) ?: return@forEachIndexed
+            if (item.timestamp - marker.timestamp in 0..30_000) {
+                display[index] = item.copy(sourceIds = item.sourceIds + marker.sourceIds + marker.id + marker.revisionId)
+                joined.add(marker.id)
+            }
+        }
     }
     display.removeAll { it.id in joined }
     return foldDecisionActivity(groupAttachments(display), agents)
