@@ -36,7 +36,17 @@ class LanTrustTest {
         assertEquals(LoginEntry(address), loginEntry(address))
         listOf("#at-ca-sha256=", "#at-ca-sha256=bad", "?t=1#at-ca-sha256=$fingerprint",
             "#at-ca-sha256=$fingerprint&x=1", "#other=$fingerprint").forEach { assertNull(loginEntry(address + it)) }
-        assertNull(loginEntry("https://8.8.8.8#at-ca-sha256=$fingerprint"))
+        val enterprise = "https://192.0.2.12:19443"
+        assertEquals(LoginEntry(enterprise, fingerprint), loginEntry("$enterprise#at-ca-sha256=$fingerprint"))
+        listOf("http://192.0.2.12", "https://example.org", "https://192.0.2.12/login").forEach {
+            assertNull(loginEntry("$it#at-ca-sha256=$fingerprint"))
+        }
+    }
+
+    @Test fun typedEnterpriseAddressUsesSystemTrust() = runBlocking {
+        val trust = LanTrust(file)
+        trust.prepare(ServerAddress("https://192.0.2.12:19443").base, null) { fail("No QR pin") }
+        assertFalse(file.exists())
     }
 
     @Test fun credentialsWaitForApprovalAndTransportStaysPinned() = runBlocking {
