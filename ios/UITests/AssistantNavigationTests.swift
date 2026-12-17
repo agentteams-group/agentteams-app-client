@@ -710,7 +710,7 @@ final class AssistantNavigationTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         try openAssistant(app,name:"AgentTeams 助手",throughReminder:false)
-        let matches = app.buttons.matching(NSPredicate(format:"identifier == 'chat.process' AND label CONTAINS '2 步' AND label CONTAINS '1 次工具调用'"))
+        let matches = app.buttons.matching(NSPredicate(format:"identifier == 'chat.process' AND label CONTAINS '2 步' AND label CONTAINS '1 次工具'"))
         XCTAssertTrue(matches.firstMatch.waitForExistence(timeout:10))
         let summary = try XCTUnwrap(matches.allElementsBoundByIndex.last { $0.isHittable && $0.frame.minY >= app.navigationBars.firstMatch.frame.maxY })
         XCTAssertEqual(summary.value as? String,"已折叠")
@@ -1102,7 +1102,7 @@ final class AssistantNavigationTests: XCTestCase {
         }
         capture("searchJump")
         if let tool = env["AT_IOS_FAILED_TOOL"], summary != nil {
-            let step = app.buttons.matching(NSPredicate(format:"label CONTAINS %@ AND label CONTAINS '失败' AND NOT (label CONTAINS '次工具调用')",tool)).firstMatch
+            let step = app.buttons.matching(NSPredicate(format:"label CONTAINS %@ AND label CONTAINS '失败' AND NOT (label CONTAINS '次工具')",tool)).firstMatch
             let large = env["AT_IOS_AX_SIZE"] != nil
             if large {
                 XCTAssertTrue(step.waitForExistence(timeout:5))
@@ -1241,7 +1241,7 @@ final class AssistantNavigationTests: XCTestCase {
         capture("approvalDetails")
         if let tool = env["AT_IOS_HISTORY_TOOL"], !tool.isEmpty {
             app.buttons["收起工具参数"].tap()
-            let process = app.buttons.matching(NSPredicate(format:"label CONTAINS %@ AND label CONTAINS '次工具调用'",tool)).firstMatch
+            let process = app.buttons.matching(NSPredicate(format:"label CONTAINS %@ AND label CONTAINS '次工具'",tool)).firstMatch
             XCTAssertTrue(process.waitForExistence(timeout:5))
             XCTAssertEqual(process.value as? String,"已折叠")
             XCTAssertGreaterThanOrEqual(process.frame.height,43.99)
@@ -1249,7 +1249,7 @@ final class AssistantNavigationTests: XCTestCase {
             capture("processSummary")
             process.tap()
             XCTAssertEqual(process.value as? String,"已展开")
-            let step = app.buttons.matching(NSPredicate(format:"label CONTAINS %@ AND NOT (label CONTAINS '次工具调用')",tool)).firstMatch
+            let step = app.buttons.matching(NSPredicate(format:"label CONTAINS %@ AND NOT (label CONTAINS '次工具')",tool)).firstMatch
             XCTAssertTrue(step.wait(for:\.isHittable,toEqual:true,timeout:5))
             XCTAssertGreaterThanOrEqual(step.frame.height,43.99)
             XCTAssertGreaterThanOrEqual(step.frame.minY,process.frame.maxY - 0.01)

@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.List
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Stop
@@ -221,6 +222,8 @@ import org.agentteams.mobile.core.*
         if (focusedIndex >= 0) expanded = true
     }
     val tools = calls.filterNotNull()
+    val groups = remember(calls) { subagentRows(calls) }
+    val counts = processCounts(groups, blocks.size, tools.size, streaming)
     val failed = tools.count { it.failed }
     val mixed = tools.isNotEmpty() && tools.size < blocks.size
     var showThinking by rememberSaveable { mutableStateOf(false) }
@@ -253,12 +256,12 @@ import org.agentteams.mobile.core.*
                     Icon(Icons.Filled.Stop, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
                     Text("停止", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
-                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
-                    color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (groups.any { it.name.isNotEmpty() }) counts else title, Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             } else {
-                Text("执行过程", style = MaterialTheme.typography.bodyMedium, color = muted)
-                Text("${blocks.size} 步 · ${tools.size} 次工具调用", Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodySmall, color = muted)
+                Icon(Icons.Outlined.List, "执行过程", Modifier.size(16.dp), tint = muted)
+                Text(counts, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                    color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (completed) Icon(Icons.Filled.Check, "已完成", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.tertiary)
             if (failed > 0) Icon(Icons.Outlined.ErrorOutline, "$failed 次工具调用失败",
@@ -269,7 +272,7 @@ import org.agentteams.mobile.core.*
         if (expanded) {
             if (mixed) Action(if (showThinking) "收起思考" else "查看思考") { showThinking = !showThinking }
             val rows = remember(calls, showThinking) {
-                subagentRows(calls).filter { !mixed || showThinking || calls[it.indices.first()] != null }
+                groups.filter { !mixed || showThinking || calls[it.indices.first()] != null }
             }
             fun stepKey(index: Int): Any = calls[index]?.data?.text("tool_call_id")?.takeIf { it.isNotBlank() } ?: index
             @Composable fun Step(index: Int, reveal: (() -> Unit)? = null) {

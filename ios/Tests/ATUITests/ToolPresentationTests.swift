@@ -15,6 +15,8 @@ struct ToolPresentationTests {
         #expect(groups[0].status == "已完成")
         #expect(groups[2].status == "工作中")
         #expect(groups[0].avatar != groups[2].avatar)
+        #expect(SubagentGroup.counts(groups, steps:4, tools:3, live:true) == "4 步 · 3 次工具 · 1 个子智能体工作中")
+        #expect(SubagentGroup.counts(groups, steps:4, tools:3, live:false) == "4 步 · 3 次工具 · 2 个子智能体")
     }
     @Test func contextCompactionAppearsInTheCurrentProcess() {
         let step = RunProcess.Step(id:"compact",data:["tool_name":.string("context_compaction"), "status":.string("running")])
@@ -97,7 +99,7 @@ struct ToolPresentationTests {
         #expect(rows[0].narration?.summaryText == "查一下团队")
         #expect(rows[1].narration == nil && rows[1].step.failed)
         #expect(rows[2].step.thinking)
-        #expect(process.compactCounts == "4 步 · 2 次工具调用")
+        #expect(process.compactCounts == "4 步 · 2 次工具")
         #expect(process.displaySteps(revealing:"event:$p:0").map(\.id) == process.steps.map(\.id))
         #expect(process.displaySteps(revealing:"call:a").map(\.id) == rows.map(\.id))
     }
@@ -114,7 +116,7 @@ struct ToolPresentationTests {
         var room = ChatRoom(id:"!r:s")
         room.ingest([event])
         let process = try #require(room.messages.first?.segments.first?.process)
-        #expect(process.compactCounts == "2 步 · 1 次工具调用")
+        #expect(process.compactCounts == "2 步 · 1 次工具")
         #expect(process.failures == 1)
         #expect(process.steps.first?.lineTitle == "查询团队")
         #expect(process.steps.last?.lineTitle == "运行命令")

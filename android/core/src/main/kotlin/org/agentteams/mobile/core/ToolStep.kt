@@ -72,6 +72,17 @@ fun subagentRows(calls: List<ToolStep?>): List<SubagentRow> {
     return rows
 }
 
+fun processCounts(rows: List<SubagentRow>, steps: Int, tools: Int, live: Boolean): String {
+    val total = rows.count { it.name.isNotEmpty() }
+    val working = if (live) rows.count { it.status == "工作中" || it.status == "创建中" } else 0
+    return buildList {
+        add("$steps 步")
+        if (tools > 0) add("$tools 次工具")
+        if (working > 0) add("$working 个子智能体工作中")
+        else if (total > 0) add("$total 个子智能体")
+    }.joinToString(" · ")
+}
+
 class ToolStep(val data: JsonObject) {
     val name = data.text("tool_name").orEmpty()
     val arguments = data["arguments"] ?: data["args"]
