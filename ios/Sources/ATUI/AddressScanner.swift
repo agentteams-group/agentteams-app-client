@@ -1,11 +1,12 @@
-import Vision
+import CoreImage
 
-func addressQRCode(in data: Data) throws -> String? {
-    let request = VNDetectBarcodesRequest()
-    request.symbologies = [.qr]
-    try VNImageRequestHandler(data: data).perform([request])
-    guard request.results?.count == 1 else { return nil }
-    return request.results?.first?.payloadStringValue
+func addressQRCode(in data: Data) -> String? {
+    guard let image = CIImage(data: data, options: [.applyOrientationProperty: true]),
+          let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: nil,
+                                    options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]) else { return nil }
+    let codes = detector.features(in: image)
+    guard codes.count == 1 else { return nil }
+    return (codes.first as? CIQRCodeFeature)?.messageString
 }
 
 #if os(iOS)
@@ -81,6 +82,9 @@ private struct AddressScanSheet: View {
                 .disabled(photo != nil)
                 .padding(.bottom)
             }
+            .foregroundStyle(.white)
+            .background(.black)
+            .toolbarColorScheme(.dark, for: .navigationBar)
             .navigationTitle("扫描局域网地址")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("取消") { dismiss() } }
@@ -101,7 +105,7 @@ private struct AddressScanSheet: View {
                         message = "无法读取照片，请重新选择。"
                         return
                     }
-                    let raw = try await Task.detached { try addressQRCode(in: data) }.value
+                    let raw = await Task.detached { addressQRCode(in: data) }.value
                     try Task.checkCancellation()
                     guard let raw else {
                         message = "请选择只包含一个清晰地址二维码的照片。"
