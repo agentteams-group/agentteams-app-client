@@ -58,6 +58,7 @@ class SquadProtocolTest {
         assertTrue("source=shared" in prompt)
         assertTrue("--skills" in prompt)
         assertTrue("skillWarnings" in prompt)
+        assertTrue("不得报告部署完成" in prompt)
         assertTrue("push-worker-skills.sh" !in prompt)
         assertFailsWith<IllegalArgumentException> { template.deploymentPrompt("team-1","","unlisted",id) }
         assertFailsWith<IllegalArgumentException> { SquadCatalog.parse(manifest.replace("v1/docs-leader","../docs-leader"),"docs") }
