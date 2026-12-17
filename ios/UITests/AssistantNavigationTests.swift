@@ -20,7 +20,7 @@ final class AssistantNavigationTests: XCTestCase {
                 for _ in 0..<5 where !field.isHittable { app.swipeUp(velocity:.slow) }
                 XCTAssertTrue(field.isHittable)
                 field.tap()
-                field.typeText("fixture")
+                field.typeText("fixture\n")
             }
             let login = app.buttons["进入工作区"]
             for _ in 0..<5 where !login.isHittable && !assistant.exists { app.swipeUp(velocity:.slow) }
