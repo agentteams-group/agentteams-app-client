@@ -24,7 +24,6 @@ import org.agentteams.mobile.core.ArchivedRoom
 import org.agentteams.mobile.core.text
 import org.agentteams.mobile.core.AvatarKey
 import org.agentteams.mobile.core.Team
-import org.agentteams.mobile.core.roomTask
 import org.agentteams.mobile.core.deletionTasks
 
 @Composable internal fun TeamRoomsScreen(state: AppState, model: AppViewModel) {
@@ -54,9 +53,6 @@ import org.agentteams.mobile.core.deletionTasks
     val archiveIds = state.archivedRooms.map { it.room_id }.toSet()
     val assistantIds = (state.teams.map { it.leaderDMRoomID } + state.managers.map { it.roomID }).toSet()
     val rooms = state.rooms.filter { it.id !in archiveIds && it.id !in assistantIds }
-    val byTeam = state.teams.associateWith { team ->
-        (state.tasks.filter { team.matches(it.teamId) }.flatMap { listOfNotNull(it.roomId, it.sourceRoomId) } + team.teamRoomID).toSet()
-    }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             SearchField(query, "搜索团队或房间", Modifier.weight(1f)) { query = it }
@@ -67,16 +63,16 @@ import org.agentteams.mobile.core.deletionTasks
         }
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 16.dp)) {
             if (rooms.isEmpty() && state.loading) item { LinearProgressIndicator() }
-            byTeam.forEach { (team, ids) ->
-                val visible = rooms.filter { it.id in ids && (team.title.contains(query, true) || it.name.contains(query, true)) }
+            state.teams.forEach { team ->
+                val visible = rooms.filter { it.id == team.teamRoomID && (team.title.contains(query, true) || it.name.contains(query, true)) }
                 if ((selected == null && visible.isEmpty()) || (selected != null && selected != team.name)) return@forEach
                 val avatars = state.groupAvatars(team)
                 if (selected == null) {
                     val recent = visible.first()
                     val role = if (team.isAdmin(state.profile, state.session?.userId)) "管理员" else "成员"
                     item(key = team.name) {
-                        SummaryRow(team.title, "$role · ${visible.size} 个房间 · ${recent.preview}",
-                            recent.activityLabel, visible.sumOf { it.unread }, team.icon, avatars) { selected = team.name; query = "" }
+                        SummaryRow(team.title, "$role · ${recent.preview}",
+                            recent.activityLabel, visible.sumOf { it.unread }, team.icon, avatars, conversation = true) { selected = team.name; query = "" }
                     }
                 } else {
                     item {
@@ -87,17 +83,13 @@ import org.agentteams.mobile.core.deletionTasks
                         }
                     }
                     if (visible.isEmpty()) item { Text("暂无匹配房间") }
-                    visible.groupBy { if (it.id == team.teamRoomID) "团队群聊" else "任务协作房间" }.forEach { (label, group) ->
-                        item { SectionTitle(label) }
-                        items(group, key = { it.id }) { room ->
-                            val title = team.roomTask(state.tasks, room.id)?.title ?: room.name
-                            val icon = state.roomAvatar(room.id)
-                            ConversationRow(title, room, icon, if (room.id == team.teamRoomID) avatars else emptyList()) { model.openRoom(room.id, title) }
-                        }
+                    if (visible.isNotEmpty()) item { SectionTitle("团队群聊") }
+                    items(visible, key = { it.id }) { room ->
+                        ConversationRow(room.name, room, state.roomAvatar(room.id), avatars) { model.openRoom(room.id, room.name) }
                     }
                 }
             }
-            if (selected == null && byTeam.isEmpty() && !state.loading) item { Text("暂无已加入的团队") }
+            if (selected == null && state.teams.isEmpty() && !state.loading) item { Text("暂无已加入的团队") }
             if (state.invites.isNotEmpty()) item { SectionTitle("房间邀请") }
             items(state.invites.entries.sortedBy { it.key }, key = { "invite:${it.key}" }) { (id, name) ->
                 ListItem(headlineContent = { Text(name) }, supportingContent = {
@@ -117,7 +109,8 @@ import org.agentteams.mobile.core.deletionTasks
     if (archiveOpen) ModalBottomSheet(onDismissRequest = { if (!archiveBusy) archiveOpen = false }) {
         val team = state.teams.find { it.name == selected }
         val archived = state.archivedRooms.filter { room ->
-            team == null || team.matches(room.room_meta?.text("teamName")) || room.room_id in byTeam[team].orEmpty()
+            team == null || team.matches(room.room_meta?.text("teamName")) || room.room_id == team.teamRoomID ||
+                state.tasks.any { team.matches(it.teamId) && room.room_id in listOf(it.roomId, it.sourceRoomId) }
         }
         LazyColumn(contentPadding = PaddingValues(16.dp)) {
             item { SectionTitle(team?.let { "${it.title} · 已归档房间" } ?: "已归档房间") }

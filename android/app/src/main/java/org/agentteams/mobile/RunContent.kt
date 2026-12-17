@@ -41,7 +41,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import java.time.Instant
@@ -255,7 +257,9 @@ import org.agentteams.mobile.core.*
                     else -> MaterialTheme.colorScheme.tertiary
                 }
                 CircularProgressIndicator(Modifier.size(12.dp), color = tint, strokeWidth = 1.5.dp)
-                Text(status, style = MaterialTheme.typography.bodySmall, color = tint)
+                if (groups.none { it.name.isNotEmpty() } || status !in listOf("进行中", "执行中")) {
+                    Text(status, style = MaterialTheme.typography.bodySmall, color = tint)
+                }
                 if (stop != null) Row(Modifier.clickable(role = Role.Button, onClick = stop)
                     .sizeIn(minWidth = 48.dp, minHeight = 34.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.Stop, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
@@ -280,14 +284,17 @@ import org.agentteams.mobile.core.*
             val rows = remember(calls, showThinking) {
                 groups.filter { !mixed || showThinking || calls[it.indices.first()] != null }
             }
+            val accessibility = LocalContext.current.getSystemService(android.view.accessibility.AccessibilityManager::class.java)
+            val largeRows = LocalDensity.current.fontScale >= 1.3f || accessibility?.isTouchExplorationEnabled == true || focusedIndex >= 0
+            val rowHeight = with(LocalDensity.current) { (if (largeRows) 48.dp else 26.dp).roundToPx().toDp() }
             fun stepKey(index: Int): Any = calls[index]?.data?.text("tool_call_id")?.takeIf { it.isNotBlank() } ?: index
             @Composable fun Step(index: Int, reveal: (() -> Unit)? = null) {
                 val step = calls[index]
-                if (step != null) ToolDetails(step, streaming, index == focusedIndex, reveal, preview)
+                if (step != null) ToolDetails(step, streaming, index == focusedIndex, reveal, rowHeight)
                 else {
                     val block = blocks[index]
                     val text = (block.obj("payload") ?: block).text("content").orEmpty()
-                    SelectionContainer { Text(text, Modifier.padding(9.dp)) }
+                    SelectionContainer { Text(text, Modifier.padding(horizontal = 9.dp, vertical = 2.dp)) }
                 }
             }
             @Composable fun Group(row: SubagentRow, reveal: (() -> Unit)? = null) {
@@ -303,7 +310,7 @@ import org.agentteams.mobile.core.*
                     .clickable(role = Role.Button) {
                         open = !open
                         if (open) reveal?.invoke()
-                    }.heightIn(min = if (preview) 36.dp else 48.dp),
+                    }.heightIn(min = if (preview || largeRows) rowHeight else 22.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     Image(painterResource(robots[row.avatar - 1]),null,Modifier.size(18.dp))
                     Text(row.name,Modifier.widthIn(max = 120.dp),style = MaterialTheme.typography.labelMedium,
@@ -337,7 +344,7 @@ import org.agentteams.mobile.core.*
                         if (match >= 0) list.scrollToItem(match)
                     } else if (preview) list.scrollToItem(rows.lastIndex)
                 }
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = if (preview) 36.dp * 4 else 288.dp).drawWithContent {
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = if (preview) rowHeight * 4 else 260.dp).drawWithContent {
                     drawContent()
                     val info = list.layoutInfo
                     if (info.totalItemsCount > 0) {
@@ -399,7 +406,7 @@ import org.agentteams.mobile.core.*
                     }
                 } finally { held = false }
             }
-        }.sizeIn(minWidth = 44.dp, minHeight = 36.dp), contentAlignment = Alignment.Center) {
+        }.sizeIn(minWidth = 36.dp, minHeight = 26.dp), contentAlignment = Alignment.Center) {
         Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (held) Popup(popupPositionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider()) {
             Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.inverseSurface,
@@ -410,7 +417,7 @@ import org.agentteams.mobile.core.*
     }
 }
 
-@Composable private fun ToolDetails(step: ToolStep, active: Boolean, focused: Boolean, reveal: (() -> Unit)?, preview: Boolean) {
+@Composable private fun ToolDetails(step: ToolStep, active: Boolean, focused: Boolean, reveal: (() -> Unit)?, rowHeight: Dp) {
     val row = remember { BringIntoViewRequester() }
     LaunchedEffect(focused) {
         if (focused) row.bringIntoView()
@@ -440,25 +447,24 @@ import org.agentteams.mobile.core.*
             drawLine(muted.copy(alpha = 0.25f), Offset(6.dp.toPx(), 0f), Offset(6.dp.toPx(), size.height))
             drawCircle(tint, 2.5.dp.toPx(), Offset(6.dp.toPx(), size.height / 2))
             drawContent()
-        }.heightIn(min = if (preview) 36.dp else 48.dp).padding(start = 16.dp, end = 4.dp), verticalArrangement = Arrangement.Center) {
+        }.heightIn(min = rowHeight).padding(start = 16.dp, end = 4.dp), verticalArrangement = Arrangement.Center) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (step.name == "context_compaction") ContextWand()
             else Icon(Icons.Outlined.Build, null, Modifier.padding(end = 4.dp).size(12.dp), tint = muted)
             val target = when {
                 details -> step.name.takeIf { it.isNotBlank() }
-                preview -> step.target ?: step.shortName
-                else -> step.shortName
+                else -> step.target ?: step.shortName
             }
             Text(listOfNotNull(step.action, target).joinToString(" · "),
-                Modifier.weight(1f), maxLines = if (preview) 1 else 2, overflow = TextOverflow.Ellipsis,
+                Modifier.weight(1f), maxLines = if (rowHeight >= 48.dp) 4 else 1, overflow = TextOverflow.Ellipsis,
                 color = if (active && step.running) tint else LocalContentColor.current, style = MaterialTheme.typography.titleSmall)
             Text(step.statusLabel(active), style = MaterialTheme.typography.bodySmall, color = tint)
             step.durationLabel?.let { ToolDuration(step, it) }
             Icon(if (details) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
                 null, Modifier.padding(start = 4.dp).size(16.dp), tint = muted)
         }
-        if (!preview) step.target?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-        if ((details && step.failed) || (!preview && !step.failed && !details && step.target == null)) step.summary?.let {
+        if (details) step.target?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        if (details && step.failed) step.summary?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = tint, maxLines = if (step.failed) 2 else 1, overflow = TextOverflow.Ellipsis)
         }
     }

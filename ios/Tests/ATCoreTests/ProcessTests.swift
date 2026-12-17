@@ -327,3 +327,37 @@ struct ProcessTests {
         #expect(room.lastDisplayMessage?.body == "任务已完成")
     }
 }
+
+extension ProcessTests {
+    @Test func qwenEditedPlaceholderKeepsThreadThoughtsAndRoomCallsTogether() throws {
+        let key = JSONValue.string("qwenpaw:deploy")
+        var room = ChatRoom(id:"!room:s")
+        let root = event(1,[],extra:["msgtype":.string("m.notice"), "body":.string("处理中..."),
+            "org.agentteams.progress_only":.bool(true), "org.agentteams.run_id":key])
+        func progress(_ n: Int, thread: String? = nil) -> MatrixEvent {
+            var block = thread == nil ? start : thinking
+            if thread == nil { block["tool_call_id"] = .string("call-\(n)") }
+            var fields: [String:JSONValue] = ["org.agentteams.progress_only":.bool(true),
+                "org.agentteams.run":.object(["version":.string("1"),"run_id":key,"blocks":.array([.object(block)])])]
+            if let thread { fields["m.relates_to"] = .object(["rel_type":.string("m.thread"),"event_id":.string(thread)]) }
+            return event(n,[],extra:fields)
+        }
+        room.ingest([root,progress(2,thread:"$1"),progress(3),progress(4,thread:"$1"),progress(5)])
+        let live = room.conversation(agents:[agent])
+        #expect(live.map(\.id) == ["$1"])
+        #expect(live.first?.process?.steps.count == 4)
+        room.ingest([event(6,[],extra:["m.relates_to":.object(["rel_type":.string("m.replace"),"event_id":.string("$1")]),
+            "m.new_content":.object(["msgtype":.string("m.text"),"body":.string("部署完成"),"org.agentteams.run_id":key])])])
+        let rows = room.conversation(agents:[agent])
+        #expect(rows.map(\.id) == ["$1"])
+        let result = try #require(rows.first)
+        #expect(result.message.body == "部署完成" && result.processOrigin != nil)
+        #expect(result.process?.calls == 2 && result.process?.status == "completed")
+        #expect(result.eventIDs == ["$1","$2","$3","$4","$5","$6"])
+        room.ingest([event(7,[],extra:["msgtype":.string("m.notice"),"org.agentteams.progress_only":.bool(true),
+            "com.agentteams.execution":.object(["run_id":.string("$source"),"status":.string("completed")])])])
+        #expect(room.conversation(agents:[agent]).count == 1)
+        room.ingest([progress(8,thread:"$other")])
+        #expect(room.conversation(agents:[agent]).count == 2)
+    }
+}

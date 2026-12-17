@@ -552,7 +552,7 @@ internal val ChatRoom.activityLabel get() = lastContent?.let {
 }.orEmpty()
 
 @Composable internal fun ConversationRow(name: String, room: ChatRoom, account: AvatarKey? = null, group: List<AvatarKey> = emptyList(), open: () -> Unit) {
-    SummaryRow(name, room.preview, room.activityLabel, room.unread, account, group, open = open)
+    SummaryRow(name, room.preview, room.activityLabel, room.unread, account, group, conversation = true, open = open)
 }
 
 @Composable fun SectionTitle(title: String) { Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp).semantics { heading() }) }

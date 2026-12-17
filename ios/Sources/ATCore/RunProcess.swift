@@ -217,7 +217,30 @@ extension ChatRoom {
                 rows.append(plain)
                 continue
             }
-            let scope = ProcessScope(message,run:run)
+            var scope = ProcessScope(message,run:run)
+            // QwenPaw threads thoughts under a notice, posts tool calls in the room
+            // and edits that same notice into the answer. Keep its original row ID.
+            if run.hasPrefix("qwenpaw:"), message.content["org.agentteams.progress_only"] == .bool(true),
+               let root = rows.last?.message, root.sender == message.sender, root.runID == run,
+               root.threadID == nil, message.threadID == nil || message.threadID == root.id,
+               root.attachment == nil, root.execution == nil, root.content["org.agentteams.approval"] == nil,
+               let original = events[root.id]?.content, original["msgtype"] == .string("m.notice"),
+               original["org.agentteams.progress_only"] == .bool(true), original["org.agentteams.run_id"] == .string(run),
+               root.blocks.allSatisfy({ $0["type"] == .string("text") }),
+               root.latestID == root.id || (root.content["msgtype"] == .string("m.text") && !root.streaming && !root.stopped && !root.body.isEmpty),
+               scope.supplement == ProcessScope(root,run:run).supplement {
+                scope = ProcessScope(root,run:run)
+                let index = rows.count - 1
+                if rows[index].process == nil {
+                    lastFold[scope] = index
+                    folds[scope.turn,default:[]].append(index)
+                    rows[index].process = RunProcess()
+                    if root.latestID != root.id {
+                        rows[index].processOrigin = root
+                        rows[index].process?.status = "completed"
+                    }
+                }
+            }
             // A receipt can follow a user reply or a different tool. Update its first visible card.
             var destination: Int?
             for step in process.steps {
@@ -258,7 +281,10 @@ extension ChatRoom {
             } else if data["status"] == .string("running") || data["status"] == .string("stopping"),
                       let scope = candidates.compactMap({ $0 }).map({ ProcessScope(notice,run:$0) }).first(where:{ endings[$0] != nil }) {
                 endingIDs[scope,default:[]].formUnion([notice.id,notice.latestID])
-            } else { continue }
+            } else if data["status"] != .string("completed") || notice.content["org.agentteams.progress_only"] != .bool(true) ||
+                        notice.content["msgtype"] != .string("m.notice") || data["message_id"] != nil {
+                continue
+            }
             absorbed.insert(notice.id)
         }
         rows.removeAll { absorbed.contains($0.id) }
