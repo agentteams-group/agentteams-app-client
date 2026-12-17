@@ -163,7 +163,7 @@ struct QuestionView: View {
                             } label: {
                                 Label(option.label,systemImage:question.multiSelect ? (active ? "checkmark.square.fill" : "square") : (active ? "largecircle.fill.circle" : "circle"))
                                     .frame(maxWidth:.infinity,alignment:.leading).padding(6)
-                                    .background(active ? Color.lime.opacity(0.24) : Color.surface,in:RoundedRectangle(cornerRadius:7))
+                                    .background(active ? Color.actionPrimary.opacity(0.24) : Color.surface,in:RoundedRectangle(cornerRadius:7))
                             }.buttonStyle(.plain).accessibilityValue(active ? "已选中" : "未选中")
                         }
                     }

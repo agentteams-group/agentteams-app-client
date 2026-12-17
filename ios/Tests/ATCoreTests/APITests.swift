@@ -45,6 +45,18 @@ struct APITests {
         } == [.green,.green,.yellow,.yellow,.orange,.orange,.red,.red])
     }
 
+    @Test func contextUsageShowsCompactCountsAndDistinguishesZeroFromMissing() {
+        #expect(ChatContextUsage(status:"ready",used_tokens:21_147,window_tokens:1_048_576,read_only:true)
+            .summary == "21.1K / 1.05M · 2%")
+        #expect(ChatContextUsage(status:"unavailable",used_tokens:0,window_tokens:258_400).summary == "0 / 258.4K · 0%")
+        #expect(ChatContextUsage(status:"unavailable").summary == nil)
+        #expect(ChatContextUsage(status:"unavailable").band == nil)
+        let bands: [ContextBand] = [.green, .green, .yellow, .orange, .red]
+        #expect([0,49,50,65,80].compactMap { ChatContextUsage(status:"ready",used_tokens:$0,window_tokens:100).band } == bands)
+        #expect(ChatContextUsage(status:"ready",used_tokens:1,window_tokens:1_000_000).summary == "1 / 1M · <0.1%")
+        #expect(ChatContextUsage(status:"ready",used_tokens:120,window_tokens:100).summary == "120 / 100 · 120%")
+    }
+
     @Test func nodeOutputCatalogRespectsExecutionOwnerVersionAndPendingState() async throws {
         let task = BoardTask(id:"dev//root",taskID:"root",projectID:"",teamID:"dev",title:"Task",
                              projectTitle:"",status:"running",assignee:"",roomID:nil,summary:nil)

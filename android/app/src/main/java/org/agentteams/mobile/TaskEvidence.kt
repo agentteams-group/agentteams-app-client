@@ -2,7 +2,7 @@ package org.agentteams.mobile
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
@@ -19,12 +19,22 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.window.Dialog
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccessTime
+import androidx.compose.material.icons.outlined.Autorenew
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material.icons.outlined.Replay
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -108,7 +118,12 @@ import java.time.format.DateTimeFormatter
     }
 }
 
-@Composable internal fun TaskGraph(rows: List<List<BoardTask>>, current: String, open: (String) -> Unit) {
+@Composable internal fun TaskGraph(
+    rows: List<List<BoardTask>>,
+    current: String,
+    avatarFor: (BoardTask) -> AvatarKey? = { null },
+    open: (String) -> Unit
+) {
     var zoom by rememberSaveable { mutableFloatStateOf(1f) }
     val columns = rows.maxOfOrNull { it.size } ?: 1
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -171,18 +186,54 @@ import java.time.format.DateTimeFormatter
                 val span = if (row.size == 1) minOf(columns, 2) else 1
                 row.forEach { task ->
                     val x = positions.getValue(task.taskId).first - (span - 1) / 2f
-                    val color = task.stage.color()
-                    OutlinedCard(onClick = { open(task.id) }, border = BorderStroke(if (task.id == current) 2.dp else 1.dp, if (task.id == current) MaterialTheme.colorScheme.onSurface else color.copy(alpha = .45f)),
-                        colors = CardDefaults.outlinedCardColors(containerColor = color.copy(alpha = .12f)),
-                        modifier = Modifier.offset(x = width * x + 6.dp, y = height * y + 15.dp).size(width * span - 12.dp, height - 30.dp)
-                            .semantics { selected = task.id == current }) {
-                        Column(Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
-                            Text(task.title, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(task.stage.label, color = color, style = MaterialTheme.typography.labelSmall)
-                        }
+                    GraphNode(task, task.id == current, avatarFor(task),
+                        Modifier.offset(x = width * x + 6.dp, y = height * y + 15.dp).size(width * span - 12.dp, height - 30.dp)) {
+                        open(task.id)
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable private fun GraphNode(task: BoardTask, current: Boolean, portrait: AvatarKey?, modifier: Modifier, open: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val (accent, icon) = when (task.stage) {
+        TaskStage.COMPLETED -> Color(0xff07c160) to Icons.Outlined.CheckCircle
+        TaskStage.ACTIVE -> Color(0xfff4bd2b) to Icons.Outlined.Autorenew
+        TaskStage.REVISION -> Color(0xffee7d89) to Icons.Outlined.Replay
+        TaskStage.BLOCKED, TaskStage.FAILED -> Color(0xffee7d89) to Icons.Outlined.ErrorOutline
+        else -> Color(0xff94a3b8) to Icons.Outlined.AccessTime
+    }
+    val owner = portrait?.name ?: task.assignee.removePrefix("@").substringBefore(':')
+    val avatar = portrait ?: owner.takeUnless { it.isBlank() || it == "." || it == ".." }?.let { AvatarKey("agent", it) }
+    Card(onClick = open, colors = CardDefaults.cardColors(containerColor = colors.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        modifier = modifier.semantics {
+            selected = current
+            stateDescription = task.stage.label
+        }) {
+        Box(Modifier.fillMaxSize()) {
+            Box(Modifier.align(Alignment.CenterStart).width(3.dp).fillMaxHeight().background(accent))
+            Column(Modifier.align(Alignment.CenterStart).fillMaxWidth().padding(horizontal = 9.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(Modifier.padding(end = if (current) 8.dp else 0.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Icon(icon, null, Modifier.size(13.dp), tint = task.stage.color())
+                    Text(task.title, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (avatar == null) Icon(Icons.Outlined.PersonOutline, null, Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+                    else Avatar(owner, true, avatar)
+                    Text(owner.ifBlank { "待分配" }, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                    if (task.stage != TaskStage.COMPLETED) {
+                        Text(task.stage.label, Modifier.background(accent.copy(alpha = .13f), CircleShape).padding(horizontal = 3.dp),
+                            maxLines = 1, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                    }
+                }
+            }
+            if (current) Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(6.dp).background(colors.onSurface, CircleShape))
         }
     }
 }

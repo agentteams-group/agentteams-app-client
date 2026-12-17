@@ -372,8 +372,18 @@ private struct LoginView: View {
         .frame(maxWidth: .infinity)
     }
 
+    @ScaledMetric(relativeTo:.subheadline) private var labelSize:CGFloat = 14
+
+    private func loginField<Content:View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment:.leading, spacing:6) {
+            Text(title).font(.system(size:labelSize,weight:.medium)).accessibilityHidden(true)
+            content().font(.subheadline).padding(.horizontal,12).frame(minHeight:44)
+                .background(Color.canvas, in:RoundedRectangle(cornerRadius:10))
+        }
+    }
+
     private var loginCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
             addressField
             if (try? ServerAddress(workspace))?.usesUnencryptedHTTP == true {
                 Text("HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。")
@@ -381,14 +391,15 @@ private struct LoginView: View {
                     .padding(12).frame(maxWidth:.infinity,alignment:.leading)
                     .background(Color.canvas,in:RoundedRectangle(cornerRadius:9))
             }
-            Text("账号").font(.section).padding(.top, 6)
-            TextField("用户名或完整 Matrix ID", text: $username,
-                      prompt: Text("用户名或完整 Matrix ID").foregroundColor(.muted))
-                .textContentType(.username).addressInput()
-                .padding(.horizontal, 11).frame(minHeight: 44).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
-            SecureField("密码", text: $password, prompt: Text("密码").foregroundColor(.muted))
-                .textContentType(.password)
-                .padding(.horizontal, 11).frame(minHeight: 44).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
+            loginField("账号") {
+                TextField("用户名或完整 Matrix ID", text: $username,
+                          prompt: Text("用户名或完整 Matrix ID").foregroundColor(.muted))
+                    .textContentType(.username).addressInput()
+            }
+            loginField("密码") {
+                SecureField("密码", text: $password, prompt: Text("密码").foregroundColor(.muted))
+                    .textContentType(.password)
+            }
             issue(.credentials)
             if let error = store.error { ErrorBanner(text: error) }
             Button {
@@ -404,18 +415,29 @@ private struct LoginView: View {
                     if store.authenticating { ProgressView().controlSize(.small) }
                     Text(store.authenticating ? "正在进入…" : "进入工作区")
                 }
-                .frame(maxWidth: .infinity, minHeight: 44)
+                .frame(maxWidth: .infinity, minHeight: 46)
             }
-            .buttonStyle(ActionStyle())
+            .buttonStyle(LoginButtonStyle())
             .disabled((try? ServerAddress(workspace)) == nil ||
                       username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
         }
         .textFieldStyle(.plain)
         .foregroundStyle(Color.ink)
-        .padding(16)
+        .padding(20)
         .background(.white, in: RoundedRectangle(cornerRadius: 16))
         .environment(\.colorScheme, .light)
         .disabled(store.authenticating)
+    }
+
+    private struct LoginButtonStyle: ButtonStyle {
+        @Environment(\.isEnabled) private var enabled
+
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.font(.bar)
+                .foregroundStyle(enabled ? Color.ink : .muted)
+                .background(enabled ? (configuration.isPressed ? Color.actionPrimaryPressed : .actionPrimary) : .selected,
+                            in: RoundedRectangle(cornerRadius: 10))
+        }
     }
 
     @ViewBuilder private func issue(_ field: LoginIssue.Field) -> some View {

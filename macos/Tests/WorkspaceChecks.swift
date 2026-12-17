@@ -177,6 +177,41 @@ private final class StubMatrix: URLProtocol {
     store.matrix.invites["!public:s"] = "普通群聊"
     precondition(store.visibleInvites == ["!public:s"])
     print("PASS · team assistant full identity, legacy name, role loss, invitation, group and direct access")
+
+    let task = "!task:s", child = "!child:s", archived = "!archive:s"
+    for id in [task,child,archived] { store.matrix.rooms[id] = ChatRoom(id:id) }
+    store.tasks = [
+        ["team_id":.string("support"),"task_id":.string("one"),"room_id":.string(task)],
+        ["team_id":.string("support"),"task_id":.string("two"),"room_id":.string("room:" + child),"parent_task_id":.string("one")],
+        ["team_id":.string("other"),"task_id":.string("one"),"source_room_id":.string(group)],
+        ["team_id":.string("support"),"task_id":.string("old"),"room_id":.string(archived)]
+    ]
+    store.archived = [["room_id":.string(archived)]]
+    let worker = "!worker:s", removed = "!deleted-team:s", other = "!other:s"
+    store.workers = [["name":.string("helper"),"roomID":.string(worker)]]
+    for id in [worker,removed,other] { store.matrix.rooms[id] = ChatRoom(id:id) }
+    store.teams.append(["name":.string("removed"),"teamRoomID":.string(removed)])
+    precondition(Set(store.listedRooms(store.conversations).map(\.id)) == [group,removed])
+    store.teams.removeLast()
+    precondition(store.listedRooms(store.conversations).map(\.id) == [group])
+    precondition(store.visibleInvites == ["!public:s"])
+    let linked = store.roomTasks(group)
+    precondition(linked.map(\.id) == ["support//one","support//two"])
+    precondition(store.roomTasks(task).map(\.key) == ["one"])
+    store.switchSection(.teams)
+    precondition(store.selected == group)
+    store.openTask(linked[0])
+    precondition(store.section == .work && store.work.task == linked[0].id)
+    for id in [task,child,archived,worker,removed,other] {
+        store.openRoom(id)
+        precondition(store.selected == id)
+        store.switchSection(.teams)
+        precondition(store.selected == group)
+    }
+    store.teams = []
+    store.switchSection(.teams)
+    precondition(store.selected == nil)
+    print("PASS · team list only includes current groups, related tasks respect team scope and direct navigation")
 }
 
 @MainActor func checkWorkspace() async throws {
@@ -292,6 +327,13 @@ private final class StubMatrix: URLProtocol {
     precondition(store.work.boardTop == main.id)
     store.goBack()
     precondition(store.selected == id && store.section == .assistant && store.reading[id]?[""]?.id == "$start")
+    store.switchSection(.work)
+    store.work.query = "A"
+    store.work.project = "one/"
+    store.openTask(main)
+    store.openTask(child)
+    store.showTaskBoard()
+    precondition(store.work.task == nil && store.work.query == "A" && store.work.project == "one/")
     store.humans = [["matrixUserID":.string("@person:s"),"name":.string("name")]]
     precondition(store.portrait("@person:s",in:room).name == "name")
     precondition(store.portrait("@person:foreign",in:room).kind == nil)

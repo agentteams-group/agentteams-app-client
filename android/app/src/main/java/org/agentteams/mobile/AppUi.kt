@@ -31,7 +31,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -209,7 +208,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
         }
     }
     val overlay = Color(0xFF101E26)
-    val sectionStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.Medium)
+    val sectionStyle = MaterialTheme.typography.titleMedium
     Scaffold(
         modifier = Modifier.fillMaxSize().background(overlay)
             .paint(painterResource(R.drawable.workspace_night), sizeToIntrinsics = false, contentScale = ContentScale.Crop)
@@ -232,8 +231,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
             Column(
                 modifier = Modifier.widthIn(max = 432.dp).fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(16.dp))
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -252,20 +251,24 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                     LoginInput(address, { if (address != it) expectedRoot = null; address = it }, label = "地址", placeholder = "https://at.example.com", enabled = !busy,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                         errorMessage = addressError)
+                    if (workspaceAddress?.usesUnencryptedHttp == true) {
+                        Text("HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite })
+                    }
                     if (addressError != null) ErrorBanner(addressError)
                 }
-                if (workspaceAddress?.usesUnencryptedHttp == true) {
-                    Text("HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }
-                            .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(8.dp)).padding(12.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("账号", style = sectionStyle)
+                    LoginInput(username, { username = it }, label = "用户名或完整 Matrix ID", enabled = !busy,
+                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), errorMessage = credentialError)
                 }
-                Text("账号", modifier = Modifier.padding(top = 6.dp), style = sectionStyle)
-                LoginInput(username, { username = it }, label = "用户名或完整 Matrix ID", enabled = !busy,
-                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), errorMessage = credentialError)
-                LoginInput(password, { password = it }, label = "密码", enabled = !busy,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    visualTransformation = PasswordVisualTransformation(), errorMessage = credentialError)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("密码", style = sectionStyle)
+                    LoginInput(password, { password = it }, label = "密码", enabled = !busy,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        visualTransformation = PasswordVisualTransformation(), errorMessage = credentialError)
+                }
                 failure?.takeIf { it.field == LoginField.CREDENTIALS || it.field == LoginField.RATE_LIMIT }?.let { ErrorBanner(it.message.orEmpty()) }
                 Button(
                     onClick = {
@@ -274,9 +277,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                             if (result == null) password = "" else failure = result
                         }
                     },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
                     enabled = valid && !busy,
-                    shape = RoundedCornerShape(6.dp),
+                    shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = actionPrimary,
@@ -290,7 +293,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                         Spacer(Modifier.width(8.dp))
                     }
                     Text(if (busy) "正在进入…" else "进入工作区",
-                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp))
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, lineHeight = 20.sp))
                 }
             }
             Column(
@@ -321,7 +324,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     errorMessage: String? = null
 ) {
     val colors = MaterialTheme.colorScheme
-    val textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp)
+    val textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 20.sp)
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
@@ -338,8 +341,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
         decorationBox = { input ->
             Box(
                 modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
-                    .background(colors.surfaceContainer, RoundedCornerShape(9.dp))
-                    .padding(horizontal = 11.dp, vertical = 8.dp),
+                    .background(colors.surfaceContainer, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
                 if (value.isEmpty()) {

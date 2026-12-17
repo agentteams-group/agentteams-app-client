@@ -2,14 +2,16 @@ import SwiftUI
 import ATCore
 
 private struct MapLayout {
+    static let cardWidth:CGFloat = 206
+    static let gap:CGFloat = 42
     let size: CGSize
     let card: CGSize
     var centers: [String:CGPoint] = [:]
 
     init(_ graph: TaskGraph,scale:Double = 1) {
-        card = CGSize(width:158 * scale,height:76)
-        let stride = card.width + 42
-        let width = CGFloat(max(1,graph.columns.count)) * stride - 42
+        card = CGSize(width:Self.cardWidth * scale,height:68)
+        let stride = card.width + Self.gap
+        let width = CGFloat(max(1,graph.columns.count)) * stride - Self.gap
         let height = CGFloat(graph.columns.map(\.count).max() ?? 1) * 96 - 20
         size = CGSize(width:width,height:height)
         for (column,nodes) in graph.columns.enumerated() {
@@ -50,7 +52,7 @@ struct DependencyMap: View {
         VStack(alignment:.leading,spacing:10) {
             GeometryReader { frame in
                 let columns = max(1,graph.columns.count)
-                let fit = min(1,max(0.6,(frame.size.width - 24 - Double(columns - 1) * 42)/(Double(columns) * 158)))
+                let fit = min(1,max(0.6,(frame.size.width - 24 - CGFloat(columns - 1) * MapLayout.gap)/(CGFloat(columns) * MapLayout.cardWidth)))
                 let scale = min(2,max(0.6,(store.work.graphZoom ?? fit) * magnification))
                 let layout = MapLayout(graph,scale:scale)
                 VStack(spacing:0) {
@@ -161,23 +163,58 @@ struct DependencyMap: View {
                 if let center = layout.centers[node.key] {
                     let active = node.id == current.id
                     Button { store.work.graphNode = node.id } label: {
-                        VStack(alignment:.leading,spacing:5) {
-                            Text(node.title).font(.system(size:13,weight:.medium)).lineLimit(2)
-                            HStack(spacing:5) {
-                                Circle().fill(stageColor(node.stage)).frame(width:7,height:7)
-                                Text(node.stage)
-                                Text(node.owner).foregroundStyle(.secondary).lineLimit(1)
-                            }.font(.caption)
-                        }.padding(.horizontal,10)
-                            .frame(width:layout.card.width,height:layout.card.height,alignment:.leading)
-                            .background(active ? Color.lime.opacity(0.25) : Color.surface,in:RoundedRectangle(cornerRadius:9))
-                            .overlay(RoundedRectangle(cornerRadius:9).stroke(active ? Color(rgb:0x90a930) : Color.secondary.opacity(0.24),lineWidth:active ? 2 : 1))
-                            .contentShape(Rectangle())
+                        nodeCard(node,size:layout.card,selected:active)
                     }.buttonStyle(.plain).help(node.title).accessibilityAddTraits(active ? .isSelected : [])
                         .position(center).id(node.id)
                 }
             }
         }.frame(width:layout.size.width,height:layout.size.height)
+    }
+
+    private func nodeCard(_ node:WorkItemRecord,size:CGSize,selected:Bool) -> some View {
+        let directory = store.workers + store.managers
+        let agent = directory.first { !node.owner.isEmpty && ($0.text("name") == node.owner || $0.text("matrixUserID") == node.owner) }
+        let name = agent?["name"]?.string ?? String(node.owner.split(separator:":",maxSplits:1).first ?? "").trimmingCharacters(in:CharacterSet(charactersIn:"@"))
+        let userID = agent?["matrixUserID"]?.string ?? node.owner
+        let mxc = store.matrix.rooms[node.room].flatMap { store.portrait(userID,in:$0).mxc }
+        let stage = BoardStage(node)
+        let style: (Color,String) = switch stage {
+        case .completed: (Color(rgb:0x07c160),"checkmark.circle")
+        case .active: (Color(rgb:0xf4bd2b),"arrow.clockwise")
+        case .revision: (Color(rgb:0xee7d89),"arrow.counterclockwise")
+        case .failed,.blocked: (Color(rgb:0xee7d89),"exclamationmark.circle")
+        default: (Color(rgb:0x94a3b8),"clock")
+        }
+        return VStack(alignment:.leading,spacing:4) {
+            HStack(spacing:5) {
+                Image(systemName:style.1).foregroundStyle(stageColor(node.stage)).accessibilityHidden(true)
+                Text(node.title).fontWeight(.semibold).lineLimit(1)
+                Spacer(minLength:0)
+            }.font(.system(size:13)).padding(.trailing,selected ? 7 : 0)
+            HStack(spacing:5) {
+                if name.isEmpty {
+                    Image(systemName:"person.crop.circle").accessibilityHidden(true)
+                } else {
+                    Avatar(store:store,name:name,pictures:[Portrait(kind:"agent",name:name,mxc:mxc)],size:16)
+                }
+                Text(name.isEmpty ? "待分配" : name).lineLimit(1)
+                Spacer(minLength:0)
+                if stage != .completed {
+                    Text(stage.rawValue).lineLimit(1).padding(.horizontal,4)
+                        .background(style.0.opacity(0.13),in:Capsule())
+                }
+            }.font(.caption).foregroundStyle(Color.muted)
+        }.padding(.horizontal,10)
+            .frame(width:size.width,height:size.height,alignment:.leading)
+            .background(Color.surface,in:RoundedRectangle(cornerRadius:10))
+            .overlay(alignment:.leading) { style.0.frame(width:3) }
+            .overlay(alignment:.topTrailing) {
+                if selected { Circle().fill(Color.primary).frame(width:6,height:6).padding(7) }
+            }
+            .clipShape(RoundedRectangle(cornerRadius:10))
+            .shadow(color:.black.opacity(0.08),radius:2,y:1)
+            .contentShape(Rectangle())
+            .accessibilityLabel([node.title,stage.rawValue,name].filter { !$0.isEmpty }.joined(separator:"，"))
     }
 }
 

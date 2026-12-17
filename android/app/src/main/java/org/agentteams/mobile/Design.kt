@@ -120,7 +120,7 @@ private val type = Typography(
 
 @Composable internal fun Tabs(names: List<String>, selected: Int, divider: Boolean = true, select: (Int) -> Unit) {
     // The primary fill is too light for a thin selection indicator on white.
-    val indicator = if (isSystemInDarkTheme()) lime else Color(0xff798b2b)
+    val indicator = if (isSystemInDarkTheme()) actionPrimary else Color(0xff098554)
     Row(Modifier.horizontalScroll(rememberScrollState())) {
         names.forEachIndexed { index, name ->
             Column(Modifier.selectable(index == selected, role = Role.Tab) { select(index) }.widthIn(min = 48.dp),

@@ -6,6 +6,7 @@ struct Avatar: View {
     var roomID: String?
     var userID: String?
     var side: CGFloat = 34
+    var assignedAgent: String?
 
     private var room: ChatRoom? { roomID.flatMap { store.matrix.rooms[$0] } }
     private var account: String? {
@@ -15,7 +16,7 @@ struct Avatar: View {
     var body: some View {
         Group {
             if let account {
-                Portrait(store: store, user: account, mxc: room?.memberAvatars[account])
+                Portrait(store: store, user: account, mxc: room?.memberAvatars[account], assignedAgent: assignedAgent)
             } else {
                 let users = Array((room?.members.keys.sorted() ?? []).prefix(4))
                 ZStack {
@@ -60,6 +61,7 @@ private struct Portrait: View {
     let store: AppStore
     let user: String
     let mxc: String?
+    var assignedAgent: String? = nil
 
     // Same Unicode scalar FNV-1a mapping as Dashboard src/lib/avatars.ts.
     private func preset(name: String, agent: Bool) -> String {
@@ -91,7 +93,7 @@ private struct Portrait: View {
     }
 
     var body: some View {
-        let account = store.avatarAccount(for: user)
+        let account = assignedAgent.map { (name:$0,agent:true) } ?? store.avatarAccount(for: user)
         let name = account?.name ?? String(user.dropFirst().prefix { $0 != ":" })
         let agent = account?.agent ?? false
         portrait(preset(name: name, agent: agent)).resizable().scaledToFill()

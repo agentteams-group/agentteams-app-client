@@ -341,15 +341,7 @@ struct TaskDetailView: View {
                         HStack(alignment: .center, spacing: 8) {
                             ForEach(layers[i]) { node in
                                 Button { selected = node } label: {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(node.title ?? node.id).lineLimit(2)
-                                        Status(value: node.status ?? "")
-                                    }.panel().frame(width:limits.width(at:zoom))
-                                    .overlay {
-                                        if node.taskId == focusedNode {
-                                            RoundedRectangle(cornerRadius:11).stroke(Color.running,lineWidth:1.5)
-                                        }
-                                    }
+                                    graphCard(node,width:limits.width(at:zoom),selected:node.taskId == focusedNode)
                                     .anchorPreference(key:NodeAnchors.self,value:.bounds) { [node.taskId:$0] }
                                     .frame(minHeight:44)
                                     .contentShape(Rectangle())
@@ -388,6 +380,52 @@ struct TaskDetailView: View {
             Text("节点列表").font(.bar)
             nodeList
         }
+    }
+
+    private func graphCard(_ node:TaskNode,width:CGFloat,selected:Bool) -> some View {
+        let status = node.status ?? ""
+        let stage = TaskStage(status:status)
+        let owner = node.assignedTo ?? ""
+        let agent = store.allAssistants.first { !owner.isEmpty && ($0.matrixUserID == owner || $0.name == owner) }
+        let name = agent?.name ?? String(owner.split(separator:":",maxSplits:1).first ?? "").trimmingCharacters(in:CharacterSet(charactersIn:"@"))
+        let style: (Color,String) = switch status {
+        case "completed","success","done": (.rgb(0x07C160),"checkmark.circle")
+        case "in_progress","in-progress","active","running": (.rgb(0xF4BD2B),"arrow.clockwise")
+        case "revision": (.rgb(0xEE7D89),"arrow.counterclockwise")
+        case "blocked","failed","error": (.rgb(0xEE7D89),"exclamationmark.circle")
+        default: (.rgb(0x94A3B8),"clock")
+        }
+        let label = TaskStage.label(status)
+        return VStack(alignment:.leading,spacing:4) {
+            HStack(spacing:5) {
+                Image(systemName:style.1).foregroundStyle(stage.color).accessibilityHidden(true)
+                Text(node.title ?? node.id).font(.bar).lineLimit(2)
+                Spacer(minLength:0)
+            }.padding(.trailing,selected ? 8 : 0)
+            HStack(spacing:5) {
+                if name.isEmpty {
+                    Image(systemName:"person.crop.circle").accessibilityHidden(true)
+                } else {
+                    Avatar(store:store,roomID:task.roomID,userID:agent?.matrixUserID ?? owner,side:16,assignedAgent:name)
+                }
+                Text(name.isEmpty ? "待分配" : name).lineLimit(1)
+                if stage != .completed {
+                    Spacer(minLength:0)
+                    Text(label).lineLimit(1).padding(.horizontal,4)
+                        .background(style.0.opacity(0.13),in:Capsule())
+                }
+            }.font(.meta).foregroundStyle(Color.muted)
+        }.padding(.horizontal,10).padding(.vertical,7).frame(minHeight:54)
+            .frame(width:width,alignment:.leading)
+            .background(Color.surface,in:RoundedRectangle(cornerRadius:10))
+            .overlay(alignment:.leading) { style.0.frame(width:3) }
+            .overlay(alignment:.topTrailing) {
+                if selected { Circle().fill(Color.ink).frame(width:6,height:6).padding(7) }
+            }
+            .clipShape(RoundedRectangle(cornerRadius:10))
+            .shadow(color:.black.opacity(0.08),radius:2,y:1)
+            .accessibilityLabel(node.title ?? node.id)
+            .accessibilityValue([label,name].filter { !$0.isEmpty }.joined(separator:"，"))
     }
 
     @ViewBuilder private var events: some View {

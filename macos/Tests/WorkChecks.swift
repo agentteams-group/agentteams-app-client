@@ -69,10 +69,21 @@ func checkProjects() throws {
     selection.graphNode = nodes[2].id
     selection.select(nodes[2])
     precondition(selection.graphNode == nil && selection.tab == "概要")
-    selection.switchProject("other/",records:nodes)
-    selection.select(nodes.last!)
-    selection.switchProject("support/",records:nodes)
-    precondition(selection.task == nodes[2].id && selection.boardTop == nodes[2].id)
+    precondition(Set(selection.boardItems(nodes).map(\.id)) == [root.id,nodes.last!.id])
+    selection.query = "missing"
+    precondition(selection.boardItems(nodes).isEmpty)
+    selection.query = "b"
+    precondition(selection.boardItems(nodes).map(\.id) == [root.id])
+    selection.query = ""
+    selection.filterProject("other/")
+    precondition(selection.boardItems(nodes).map(\.id) == [nodes.last!.id] && selection.boardTop == nil)
+    selection.filterProject("support/")
+    precondition(selection.boardItems(nodes).map(\.id) == [root.id])
+    var assigned = nodes[2].raw
+    assigned["status"] = .string("assigned")
+    precondition(BoardStage(WorkItemRecord(assigned)) == .assigned && BoardStage(nodes[3]) == .review)
+    selection.archive = true
+    precondition(selection.boardItems(nodes).count == nodes.count - 1)
     precondition(WorkItemRecord.duration(start:"2026-12-12T08:30:00Z",end:"2026-12-12T09:32:13.456Z") == "1 小时 2 分 13 秒")
     precondition(WorkItemRecord.duration(start:"invalid",end:"invalid") == nil)
     print("PASS · dependency ranks and edges, cyclic and missing inputs, project selection and duration")

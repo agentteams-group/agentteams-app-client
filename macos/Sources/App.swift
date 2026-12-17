@@ -50,6 +50,7 @@ extension Color {
     static let actionPrimary = Color(rgb:0x1bc67b)
     static let actionPrimaryPressed = Color(rgb:0x16a868)
     static let actionPrimaryInk = Color(rgb:0x092b20)
+    static let tabIndicator = adaptive(0x098554,0x1bc67b)
     static let ink = Color(rgb:0x22252a)
     static func adaptive(_ light:Int,_ dark:Int) -> Color {
         Color(nsColor:NSColor(name:nil) { mode in
@@ -220,51 +221,100 @@ struct RootView: View {
 
 struct Login: View {
     @Bindable var store: Workspace
-    @AppStorage("matrixAddress") private var matrix = "http://127.0.0.1:18080"
-    @AppStorage("controllerAddress") private var controller = ""
+    @AppStorage("matrixAddress") private var address = "http://127.0.0.1:18080"
     @State private var name = ""
     @State private var password = ""
     @State private var showAddressHelp = false
+    private static let night = Bundle.main.url(forResource:"WorkspaceNight",withExtension:"webp").flatMap { NSImage(contentsOf:$0) }
+
     var body: some View {
-        VStack(alignment:.leading,spacing:16) {
-            Brand().padding(.bottom,15)
-            Text("登录工作区").font(.system(size:24,weight:.semibold))
+        GeometryReader { area in
+            let compact = area.size.height < 640
+            let wide = area.size.width >= 1000
+            VStack(spacing:0) {
+                Brand().foregroundStyle(.white)
+                    .frame(maxWidth:.infinity,alignment:.leading)
+                    .padding(.vertical,compact ? 10 : 20)
+                Color.white.opacity(0.15).frame(height:1)
+                HStack(spacing:wide ? 48 : 24) {
+                    VStack(alignment:.leading,spacing:0) {
+                        Text(verbatim:"随时随地，连接你的")
+                        Text(verbatim:"7×24 Agent助手团队").foregroundStyle(Color.actionPrimary)
+                        Text("人与Agent团队，协作进化")
+                            .font(.system(size:wide ? 20 : 16))
+                            .foregroundStyle(Color(rgb:0xd4e2e4)).padding(.top,20)
+                    }
+                    .font(.system(size:wide ? 44 : 32,weight:.semibold))
+                    .foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.8)
+                    .frame(maxWidth:.infinity,alignment:.leading)
+                    form(spacing:compact ? 10 : 14)
+                        .background {
+                            RoundedRectangle(cornerRadius:16).fill(.white)
+                                .shadow(color:.black.opacity(0.22),radius:20,y:8)
+                        }
+                }
+                .frame(maxWidth:wide ? 920 : 704)
+                .frame(maxHeight:.infinity)
+                .padding(.bottom,compact ? 14 : 28)
+            }
+            .padding(.horizontal,wide ? 52 : 28)
+            .frame(maxWidth:1280)
+            .frame(maxWidth:.infinity)
+        }
+        .background {
+            if let night = Self.night {
+                Image(nsImage:night).resizable().scaledToFill()
+                    .overlay(LinearGradient(colors:[Color(rgb:0x08111c).opacity(0.7),Color(rgb:0x08111c).opacity(0.18)],
+                                            startPoint:.topLeading,endPoint:.trailing))
+                    .accessibilityHidden(true)
+            }
+        }
+        .background(Color(rgb:0x101e26)).clipped()
+        .alert("地址说明",isPresented:$showAddressHelp) {
+            Button("知道了",role:.cancel) {}
+        } message: {
+            Text("填写 AgentTeams 部署地址，包含 HTTP 或 HTTPS。")
+        }
+    }
+
+    private func form(spacing:CGFloat) -> some View {
+        VStack(alignment:.leading,spacing:spacing) {
             VStack(alignment:.leading,spacing:6) {
                 HStack(spacing:6) {
-                    Text("地址").font(.subheadline).foregroundStyle(Color.muted)
+                    Text("地址")
                     Button { showAddressHelp = true } label: { Image(systemName:"info.circle") }
                         .buttonStyle(.plain).foregroundStyle(Color.muted).accessibilityLabel("地址说明")
                 }
-                TextField("https://matrix.example.com",text:$matrix).accessibilityLabel("地址")
+                TextField("https://at.example.com",text:$address).accessibilityLabel("地址").loginInput()
+                if (try? ServerAddress(address))?.usesUnencryptedHTTP == true {
+                    Text("HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。")
+                        .font(.footnote).foregroundStyle(Color.muted).fixedSize(horizontal:false,vertical:true)
+                }
             }
-            field("Controller 地址",placeholder:"默认与 Matrix 相同",value:$controller)
-            if (try? ServerAddress(matrix))?.usesUnencryptedHTTP == true ||
-                (try? ServerAddress(controller))?.usesUnencryptedHTTP == true {
-                Text("HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。")
-                    .font(.footnote).foregroundStyle(Color.muted).fixedSize(horizontal:false,vertical:true)
-            }
-            field("账号",placeholder:"用户名或 Matrix ID",value:$name)
+            field("账号",placeholder:"用户名或完整 Matrix ID",value:$name)
             VStack(alignment:.leading,spacing:6) {
-                Text("密码").font(.subheadline).foregroundStyle(Color.muted)
-                SecureField("密码",text:$password)
+                Text("密码")
+                SecureField("密码",text:$password).loginInput()
             }
+            let disabled = address.isEmpty || name.isEmpty || password.isEmpty || store.loading
             Button {
                 Task {
-                    await store.login(matrix:matrix,controller:controller.isEmpty ? matrix : controller,
-                                      user:name,password:password,confirmTrust:confirmTrust)
+                    await store.login(matrix:address,controller:address,user:name,password:password,confirmTrust:confirmTrust)
                     password = ""
                 }
-            } label: { Text(store.loading ? "正在登录…" : "登录").frame(maxWidth:.infinity) }
-            .buttonStyle(Primary()).keyboardShortcut(.defaultAction)
-            .disabled(matrix.isEmpty || name.isEmpty || password.isEmpty)
-        }.textFieldStyle(.roundedBorder).controlSize(.large).frame(width:340).padding(24)
-            .disabled(store.loading)
-            .alert("地址说明",isPresented:$showAddressHelp) {
-                Button("知道了",role:.cancel) {}
-            } message: {
-                Text("填写 AgentTeams 的登录服务地址，包含 HTTP 或 HTTPS。Controller 与登录服务共用地址时，下面一栏留空即可。")
+            } label: {
+                Text(store.loading ? "正在进入…" : "进入工作区")
+                    .font(.system(size:15,weight:.medium))
+                    .frame(maxWidth:.infinity,minHeight:46)
+                    .foregroundStyle(disabled ? Color.muted : Color.actionPrimaryInk)
+                    .background(disabled ? Color.canvas : Color.actionPrimary,in:RoundedRectangle(cornerRadius:10))
             }
+            .buttonStyle(.plain).keyboardShortcut(.defaultAction).disabled(disabled)
+        }
+        .font(.system(size:14,weight:.medium)).foregroundStyle(Color.ink)
+        .frame(width:348).padding(20).environment(\.colorScheme,.light)
     }
+
     @MainActor private func confirmTrust(_ prompt:LocalTrustPrompt) async -> Bool {
         guard let window = NSApp.mainWindow else { return false }
         let alert = NSAlert()
@@ -288,11 +338,19 @@ struct Login: View {
         return await alert.beginSheetModal(for:window) == .alertFirstButtonReturn
     }
 
-    func field(_ label:String,placeholder:String,value:Binding<String>) -> some View {
+    private func field(_ label:String,placeholder:String,value:Binding<String>) -> some View {
         VStack(alignment:.leading,spacing:6) {
-            Text(label).font(.subheadline).foregroundStyle(Color.muted)
-            TextField(placeholder,text:value)
+            Text(label)
+            TextField(placeholder,text:value).accessibilityLabel(label).loginInput()
         }
+    }
+}
+
+private extension View {
+    func loginInput() -> some View {
+        textFieldStyle(.plain).font(.system(size:15))
+            .padding(.horizontal,12).frame(minHeight:44)
+            .background(Color.canvas,in:RoundedRectangle(cornerRadius:10))
     }
 }
 
@@ -314,6 +372,7 @@ struct RoomList: View {
     @State private var listHeight:CGFloat?
     var onSelect: (() -> Void)?
     var body: some View {
+        let listed = store.listedRooms(rooms)
         VStack(alignment:.leading,spacing:embedded ? 3 : 12) {
             HStack {
                 if embedded {
@@ -334,9 +393,9 @@ struct RoomList: View {
                             invitation(id)
                         }
                     }
-                    let filtered = rooms.filter { store.search.isEmpty || $0.title.localizedCaseInsensitiveContains(store.search) }
+                    let filtered = listed.filter { store.search.isEmpty || $0.title.localizedCaseInsensitiveContains(store.search) }
                     let groups = Dictionary(grouping:filtered) { $0.subtitle.components(separatedBy:" · ").first ?? "协作房间" }
-                    ForEach(["平台助手","团队助手","团队群聊","任务协作","协作房间"],id:\.self) { group in
+                    ForEach(["平台助手","团队助手","团队群聊"],id:\.self) { group in
                         if let items = groups[group] {
                             Text(group).font(.system(size:12)).foregroundStyle(Color.muted).padding(.horizontal,8).padding(.top,9)
                             ForEach(items) { item in roomButton(item) }
@@ -352,6 +411,10 @@ struct RoomList: View {
         if let room = store.matrix.rooms[item.id] {
             let recent = store.feeds[item.id]?.bubbles.filter { !$0.message.processOnly && $0.message.content["com.agentteams.execution"] == nil }
                 .max { $0.message.timestamp < $1.message.timestamp }
+            let preview = recent.map { message in
+                let firstLine = String(message.text.prefix { !$0.isNewline })
+                return MarkdownHeading(firstLine)?.text ?? message.text
+            }
             let unread = store.feeds[item.id]?.unreadNotices(for:store.user,after:store.markers[item.id],in:room) ?? []
             Button { store.selected = item.id; onSelect?() } label: {
                 HStack(spacing:9) {
@@ -372,12 +435,12 @@ struct RoomList: View {
                                 if unread.contains(where:\.isMention) { Text("@你") }
                                 else if room.highlights > 0 { Image(systemName:"bell.badge").accessibilityLabel("有重点通知") }
                             }
-                            Text(room.encrypted ? "加密房间" : recent?.text ?? item.subtitle).lineLimit(1)
+                            Text(room.encrypted ? "加密房间" : preview ?? item.subtitle).lineLimit(1)
                             Spacer(minLength:0)
                             if room.unread > 0 {
                                 Text(room.unread > 99 ? "99+" : "\(room.unread)").font(.system(size:11))
                                     .padding(.horizontal,5).frame(minWidth:17,minHeight:17).fixedSize()
-                                    .foregroundStyle(Color.ink).background(Color.lime,in:Capsule())
+                                    .foregroundStyle(Color.ink).background(Color.actionPrimary,in:Capsule())
                                     .accessibilityLabel("\(room.unread) 条未读")
                             }
                         }.font(.system(size:12)).foregroundStyle(Color.muted)

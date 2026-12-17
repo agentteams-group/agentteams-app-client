@@ -376,6 +376,24 @@ import ATCore
             list.cacheDisplay(in:list.bounds,to:image)
             try image.representation(using:.png,properties:[:])!.write(to:URL(filePath:CommandLine.arguments[1]).appending(path:file))
         }
+        board.showTaskBoard()
+        for width in [800,1260] {
+            window.setContentSize(NSSize(width:width,height:680))
+            try await Task.sleep(for:.milliseconds(350))
+            list.layoutSubtreeIfNeeded()
+            let image = list.bitmapImageRepForCachingDisplay(in:list.bounds)!
+            list.cacheDisplay(in:list.bounds,to:image)
+            try image.representation(using:.png,properties:[:])!.write(to:URL(filePath:CommandLine.arguments[1]).appending(path:"board-\(width).png"))
+        }
+        let signIn = NSHostingView(rootView:Login(store:Workspace(restore:false)))
+        window.contentView = signIn
+        for (width,height) in [(800,540),(1160,780),(1440,900)] {
+            window.setContentSize(NSSize(width:width,height:height))
+            signIn.layoutSubtreeIfNeeded()
+            let image = signIn.bitmapImageRepForCachingDisplay(in:signIn.bounds)!
+            signIn.cacheDisplay(in:signIn.bounds,to:image)
+            try image.representation(using:.png,properties:[:])!.write(to:URL(filePath:CommandLine.arguments[1]).appending(path:"sign-in-\(width).png"))
+        }
         window.orderOut(nil)
     }
 }

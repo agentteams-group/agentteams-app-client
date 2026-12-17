@@ -23,7 +23,7 @@ extension Color {
     static let actionPrimary = rgb(0x1BC67B)
     static let actionPrimaryPressed = rgb(0x16A868)
     static let actionPrimaryInk = rgb(0x092B20)
-    static let tabIndicator = paired(0x798B2B, 0xDAEE7B)
+    static let tabIndicator = paired(0x098554, 0x1BC67B)
     static let running = paired(0x007833, 0x62E89A)
     static let success = paired(0x006D2C, 0x6CDC90)
     static let danger = paired(0xAC0216, 0xFF696D)
@@ -51,6 +51,17 @@ struct ActionStyle: ButtonStyle {
                         in: RoundedRectangle(cornerRadius: 6))
             .overlay { if !primary { RoundedRectangle(cornerRadius: 6).stroke(Color.line) } }
             .frame(minHeight: 44).contentShape(Rectangle())
+    }
+}
+
+private struct ComposerToolTarget: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var textSize
+    let width: CGFloat
+    let accessibilityWidth: CGFloat
+
+    func body(content: Content) -> some View {
+        content.frame(width: textSize.isAccessibilitySize ? accessibilityWidth : width, height: 44)
+            .contentShape(Rectangle())
     }
 }
 
@@ -92,6 +103,10 @@ struct Tabs: View {
 }
 
 extension View {
+    func composerToolTarget(width: CGFloat = 30, accessibilityWidth: CGFloat = 36) -> some View {
+        modifier(ComposerToolTarget(width: width, accessibilityWidth: accessibilityWidth))
+    }
+
     func detailBar(_ title: String) -> some View {
         self.toolbar { ToolbarItem(placement: .principal) { Text(title).font(.bar) } }
         #if os(iOS)

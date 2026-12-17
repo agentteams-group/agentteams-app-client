@@ -513,6 +513,19 @@ private struct ImageReader: View {
     }
 }
 
+struct MarkdownHeading {
+    let level: Int
+    let text: String
+
+    init?(_ line:String) {
+        let marks = line.prefix { $0 == "#" }.count
+        let tail = line.dropFirst(marks)
+        guard (1...6).contains(marks),tail.first == " " else { return nil }
+        level = marks
+        text = String(tail.dropFirst())
+    }
+}
+
 struct MarkdownDocument: View {
     let text: String
     var body: some View {
@@ -520,13 +533,12 @@ struct MarkdownDocument: View {
         LazyVStack(alignment:.leading,spacing:3) {
             ForEach(lines.indices,id:\.self) { index in
                 let line = lines[index]
-                let marks = line.prefix { $0 == "#" }.count
-                let heading = (1...6).contains(marks) && line.dropFirst(marks).first == " "
-                let content = heading ? String(line.dropFirst(marks + 1)) : line.hasPrefix("- ") ? "• " + line.dropFirst(2) : line
+                let heading = MarkdownHeading(line)
+                let content = heading?.text ?? (line.hasPrefix("- ") ? "• " + line.dropFirst(2) : line)
                 if line.isEmpty { Color.clear.frame(height:7) }
                 else {
                     Text((try? AttributedString(markdown:content,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(content))
-                        .font(.system(size:heading ? max(15,22 - CGFloat(marks) * 2) : 14,weight:heading ? .medium : .regular))
+                        .font(.system(size:heading.map { max(15,22 - CGFloat($0.level) * 2) } ?? 14,weight:heading == nil ? .regular : .medium))
                 }
             }
         }

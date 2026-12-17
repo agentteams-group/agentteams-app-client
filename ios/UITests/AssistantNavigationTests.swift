@@ -99,9 +99,12 @@ final class AssistantNavigationTests: XCTestCase {
         let account = app.textFields["用户名或完整 Matrix ID"]
         let password = app.secureTextFields["密码"]
         let login = app.buttons["进入工作区"]
+        XCTAssertFalse(login.isEnabled)
         for field in [account,password,login] {
             for _ in 0..<6 where !field.isHittable { app.scrollViews.firstMatch.swipeUp(velocity:.slow) }
             XCTAssertTrue(field.isHittable)
+            if field == password { XCTAssertGreaterThan(password.frame.midY - account.frame.midY, 72) }
+            if field == login { XCTAssertTrue(login.isEnabled) }
             field.tap()
             if field.elementType != .button { field.typeText(field == password ? "test\n" : "test") }
         }
@@ -149,9 +152,13 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(fields.count,2)
         XCTAssertFalse(fields[0].isEmpty)
         XCTAssertTrue(fields[1].contains(where:\.isNumber))
+        let accessibilitySize = env["AT_IOS_AX_SIZE"]?.localizedCaseInsensitiveContains("accessibility") == true
         for name in ["添加附件","提及成员","语音输入"] {
             let button = app.buttons[name]
-            XCTAssertGreaterThanOrEqual(button.frame.width,name == "语音输入" ? 43.99 : 35.99)
+            let minimumWidth: CGFloat = name == "语音输入"
+                ? (accessibilitySize ? 44 : 36)
+                : (accessibilitySize ? 36 : 30)
+            XCTAssertGreaterThanOrEqual(button.frame.width + 0.01, minimumWidth)
             XCTAssertGreaterThanOrEqual(button.frame.height,43.99)
         }
         if env["AT_IOS_OWN_MESSAGE_MENU"] == "1" {
@@ -739,6 +746,23 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testContextUsagePanelShowsTokenCountsAndPercentage() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_CONTEXT_SAMPLE"] == "1", "Requires the local context sample.")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        try openAssistant(app,name:try XCTUnwrap(env["AT_IOS_SEARCH_ROOM"]),throughReminder:false)
+        let meter = app.buttons["chat.context"]
+        XCTAssertTrue(meter.waitForExistence(timeout:10))
+        meter.tap()
+        XCTAssertTrue(app.staticTexts["已用 / 总量 · 占用率"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.staticTexts["36.2K / 258.4K · 14%"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label ENDSWITH %@", "优化上下文")).firstMatch.exists)
+        capture("chatContextUsage")
+    }
+
+    @MainActor
     func testChatReadingAndMultilineDraft() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_HISTORY_DRAFT"] == "1",
@@ -755,7 +779,16 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(["","输入消息…"].contains(input.value as? String ?? ""))
         let attach = app.buttons["添加附件"]
         let mention = app.buttons["提及成员"]
+        let context = app.buttons["chat.context"]
         XCTAssertEqual(attach.frame.maxX,mention.frame.minX,accuracy:0.01)
+        XCTAssertEqual(mention.frame.maxX,context.frame.minX,accuracy:0.01)
+        if env["AT_IOS_AX_SIZE"] == nil {
+            for tool in [attach,mention,context] {
+                XCTAssertEqual(tool.frame.width,30,accuracy:0.5)
+                XCTAssertGreaterThanOrEqual(tool.frame.height + 0.01,44)
+            }
+            XCTAssertEqual(app.buttons["语音输入"].frame.width,36,accuracy:0.5)
+        }
         XCTAssertEqual(attach.frame.midY,input.frame.midY,accuracy:2)
         let header = app.staticTexts.matching(NSPredicate(format:"identifier BEGINSWITH 'chat.time.'")).firstMatch
         XCTAssertTrue(header.waitForExistence(timeout:5))
@@ -2088,6 +2121,30 @@ final class AssistantNavigationTests: XCTestCase {
         if !app.buttons[prefix + event].exists { panel.tap() }
         XCTAssertTrue(app.buttons[prefix + event].waitForExistence(timeout:5))
         capture("unreadBack")
+    }
+
+    @MainActor
+    func testReturnToLatestAboveComposer() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_HISTORY_ROOM"] != nil,
+                          "Requires a signed-in assistant room with scrollable history.")
+        let name = try XCTUnwrap(env["AT_IOS_HISTORY_ROOM"])
+        let app = XCUIApplication()
+        app.launch()
+        let room = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",name + "、")).firstMatch
+        XCTAssertTrue(room.waitForExistence(timeout:15))
+        room.tap()
+        let timeline = app.scrollViews.firstMatch
+        let composer = app.textFields["chat.composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout:10))
+        let latest = app.buttons.matching(NSPredicate(format:"label IN %@",["回到最新","新消息"])).firstMatch
+        for _ in 0..<3 where !latest.isHittable { timeline.swipeDown(velocity:.fast) }
+        XCTAssertTrue(latest.isHittable)
+        XCTAssertLessThan(latest.frame.maxY,composer.frame.minY)
+        XCTAssertLessThan(composer.frame.minY - latest.frame.maxY,80)
+        XCTAssertGreaterThan(latest.frame.midX,timeline.frame.midX)
+        latest.tap()
+        XCTAssertTrue(latest.waitForNonExistence(timeout:5))
     }
 
     @MainActor

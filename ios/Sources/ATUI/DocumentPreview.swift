@@ -142,7 +142,7 @@ struct SlidesPreview: View {
     private var textLink: some View {
         NavigationLink {
             ScrollView {
-                Text(verbatim:overlappingText).font(.chatBody).textSelection(.enabled)
+                Text(verbatim:overlappingText).font(.callout).textSelection(.enabled)
                     .frame(maxWidth:.infinity,alignment:.leading).padding(14)
                     .accessibilityIdentifier("slide.text")
             }.detailBar("第 \(page + 1) 页文字")

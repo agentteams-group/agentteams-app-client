@@ -276,7 +276,7 @@ struct ManagerSecureInputCard: View {
             HStack(alignment:.center,spacing:10) {
                 Image(systemName:"lock.shield")
                     .font(.system(size:14,weight:.semibold))
-                    .frame(width:30,height:30).background(Color.running.opacity(0.18),in:RoundedRectangle(cornerRadius:8))
+                    .frame(width:30,height:30).background(Color.actionPrimary.opacity(0.18),in:RoundedRectangle(cornerRadius:8))
                     .accessibilityHidden(true)
                 VStack(alignment:.leading,spacing:2) {
                     Text(ticket?.title ?? "安全输入").font(.subheadline.weight(.semibold))

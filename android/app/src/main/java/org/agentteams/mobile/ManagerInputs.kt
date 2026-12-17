@@ -323,7 +323,7 @@ internal fun ManagerSecureInputCard(context: ManagerInputContext, marker: Secure
         Column(Modifier.padding(12.dp),verticalArrangement = Arrangement.spacedBy(9.dp)) {
             Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.size(30.dp).background(theme.tertiary.copy(alpha = 0.18f),RoundedCornerShape(8.dp)),
+                Box(Modifier.size(30.dp).background(actionPrimary.copy(alpha = 0.18f),RoundedCornerShape(8.dp)),
                     contentAlignment = Alignment.Center) {
                     Icon(Icons.Outlined.Lock,null,Modifier.size(16.dp),tint = theme.onSurface)
                 }

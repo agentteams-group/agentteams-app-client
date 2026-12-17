@@ -9,10 +9,9 @@ struct WorkSelection {
     var page = WorkPage.tasks
     var task: String?
     var boardTop: String?
-    var collapsedStages:Set<String> = []
     var project = ""
     var query = ""
-    var descending = false
+    var oldestFirst = false
     var archive = false
     var archiveScope = ArchiveScope.all
     var tab = "概要"
@@ -21,24 +20,74 @@ struct WorkSelection {
     var graphNode: String?
     var graphTab = "节点概要"
     var graphZoom: Double?
-    private var taskByProject: [String:String] = [:]
 
     mutating func select(_ item: WorkItemRecord) {
         if task != item.id { graphNode = nil; graphZoom = nil; graphTab = "节点概要" }
         task = item.id
-        collapsedStages.remove(item.stage)
         tab = "概要"
-        taskByProject[item.group] = item.id
-        taskByProject[project] = item.id
     }
 
-    mutating func switchProject(_ next: String,records: [WorkItemRecord]) {
-        if let task { taskByProject[project] = task }
+    mutating func filterProject(_ next: String) {
         project = next
-        let matches = records.filter { (next.isEmpty || $0.group == next) && $0.matches(query) }
-        if let item = matches.first(where:{ $0.id == taskByProject[next] }) ?? matches.first { select(item) }
-        else { task = nil }
-        boardTop = task
+        boardTop = nil
+    }
+
+    func boardItems(_ records:[WorkItemRecord]) -> [WorkItemRecord] {
+        let scoped = records.filter { project.isEmpty || $0.group == project }
+        func sorted(_ items:[WorkItemRecord]) -> [WorkItemRecord] {
+            items.sorted {
+                let a = TaskEvent.date($0.raw["created_at"]), b = TaskEvent.date($1.raw["created_at"])
+                if let a,let b,a != b { return oldestFirst ? a < b : a > b }
+                if (a == nil) != (b == nil) { return a != nil }
+                return $0.title < $1.title
+            }
+        }
+        if archive { return sorted(scoped.filter { $0.matches(query) }) }
+        let index = Dictionary(scoped.map { ($0.id,$0) },uniquingKeysWith:{ first,_ in first })
+        func parent(_ item:WorkItemRecord) -> WorkItemRecord? {
+            item.parent == item.key ? nil : index[item.group + "/" + item.parent]
+        }
+        let roots = scoped.filter { parent($0) == nil }
+        if query.isEmpty { return sorted(roots) }
+        let matches = Set(scoped.filter { $0.matches(query) }.compactMap { item -> String? in
+            var current = item
+            var seen:Set<String> = [item.id]
+            while let next = parent(current) {
+                guard seen.insert(next.id).inserted else { return nil }
+                current = next
+            }
+            return current.id
+        })
+        return sorted(roots.filter { matches.contains($0.id) })
+    }
+}
+
+enum BoardStage: String {
+    case pending = "待办", assigned = "已派发", active = "进行中", review = "待验收", completed = "已完成"
+    case blocked = "阻塞", revision = "需修订", failed = "失败", cancelled = "已取消", unknown = "未知"
+
+    init(_ item:WorkItemRecord) {
+        switch item.status {
+        case "assigned","delegated","acknowledged": self = .assigned
+        default:
+            switch item.stage {
+            case "待开始": self = .pending
+            case "受阻": self = .blocked
+            default: self = Self(rawValue:item.stage) ?? .unknown
+            }
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .assigned,.review: return Color(rgb:0x527da5)
+        case .active: return Color(rgb:0xcb9300)
+        case .completed: return Color(rgb:0x00966a)
+        case .blocked: return Color(rgb:0x8b5535)
+        case .revision: return Color(rgb:0x94689b)
+        case .failed: return Color(rgb:0xca3d48)
+        default: return Color(rgb:0x767d84)
+        }
     }
 }
 
@@ -49,11 +98,14 @@ struct Workbench: View {
             HStack(spacing:22) {
                 ReturnButton(store:store)
                 ForEach(WorkPage.allCases,id:\.self) { page in
-                    Button(page.rawValue) { store.work.page = page }
+                    Button(page.rawValue) {
+                        if page == .tasks && store.work.page == .tasks { store.showTaskBoard() }
+                        store.work.page = page
+                    }
                         .font(.system(size:15,weight:.medium)).buttonStyle(.plain)
                         .foregroundStyle(store.work.page == page ? .primary : .secondary)
                         .frame(height:55).overlay(alignment:.bottom) {
-                            if store.work.page == page { Color.adaptive(0x798b2b,0xdaee7b).frame(height:2) }
+                            if store.work.page == page { Color.tabIndicator.frame(height:2) }
                         }
                 }
                 Spacer()
@@ -74,7 +126,7 @@ struct Workbench: View {
                 }.padding(.horizontal,20).padding(.vertical,9).background(Color.canvas)
             }
             switch store.work.page {
-            case .tasks: board
+            case .tasks: tasks
             case .outputs: Library(store:store,outputs:true).id(refresh)
             case .files: Library(store:store,outputs:false).id(refresh)
             }
@@ -82,125 +134,180 @@ struct Workbench: View {
     }
     @State private var refresh = UUID()
 
+    @ViewBuilder var tasks: some View {
+        if let task = store.records.first(where:{ $0.id == store.work.task }) {
+            VStack(alignment:.leading,spacing:0) {
+                Button("返回看板",systemImage:"chevron.left") { store.showTaskBoard() }
+                    .buttonStyle(.plain).padding([.horizontal,.top],16)
+                TaskPanel(store:store,item:task).id(task.id + refresh.uuidString)
+            }
+        } else {
+            board
+        }
+    }
+
     var board: some View {
         let records = store.records
+        let projects = Set(records.map(\.group))
         let archives = Set(store.archived.map { $0.text("room_id") })
         let scoped = store.archived.filter { store.work.archiveScope.matches($0,user:store.user) }
         let visible = Set(scoped.map { $0.text("room_id") })
+        let candidates = records.filter {
+            store.work.archive ? visible.contains($0.room) : !archives.contains($0.room)
+        }
+        let matching = store.work.boardItems(candidates)
+        let grouped = Dictionary(grouping:matching,by:BoardStage.init)
         let unlisted = scoped.filter { row in
             let id = row.text("room_id")
             return store.work.archive && store.work.project.isEmpty && !id.isEmpty && !records.contains { $0.room == id } &&
                 (store.work.query.isEmpty || row.text("name").localizedCaseInsensitiveContains(store.work.query))
         }
-        let matching = records.filter { item in
-            (store.work.project.isEmpty || item.group == store.work.project) &&
-            (store.work.archive ? visible.contains(item.room) : !archives.contains(item.room)) && item.matches(store.work.query)
-        }.sorted { store.work.descending ? $0.title > $1.title : $0.title < $1.title }
-        let grouped = Dictionary(grouping:matching,by:\.stage)
-        return HStack(spacing:0) {
-            VStack(spacing:9) {
-                TextField("搜索任务、负责人、项目或 Run ID",text:$store.work.query).textFieldStyle(.roundedBorder)
-                HStack {
-                    Picker("项目",selection:Binding(get:{ store.work.project },set:{ store.work.switchProject($0,records:records) })) {
-                        Text("所有项目").tag("")
-                        ForEach(Set(records.map(\.group)).sorted(),id:\.self) { key in
-                            let task = records.first { $0.group == key }
-                            Text([task?.team,task?.projectName].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator:" · ")).tag(key)
-                        }
-                    }.labelsHidden()
-                    Button("排序",systemImage:"arrow.up.arrow.down") { store.work.descending.toggle() }.labelStyle(.iconOnly)
-                    Toggle("归档",isOn:$store.work.archive).toggleStyle(.button)
-                }.controlSize(.small)
-                if store.work.archive {
-                    Picker("归档范围",selection:$store.work.archiveScope) {
-                        ForEach(ArchiveScope.allCases,id:\.self) { Text($0.rawValue).tag($0) }
-                    }.controlSize(.small)
-                }
-                ScrollView {
-                    LazyVStack(alignment:.leading,spacing:3) {
-                        ForEach(["进行中","待验收","需修订","受阻","待开始","失败","已完成","已取消","未知状态"],id:\.self) { stage in
-                            if let items = grouped[stage] {
-                                let collapsed = store.work.collapsedStages.contains(stage) && store.work.query.isEmpty
-                                Button {
-                                    if collapsed { store.work.collapsedStages.remove(stage) }
-                                    else { store.work.collapsedStages.insert(stage) }
-                                } label: {
-                                    HStack {
-                                        Text("\(stage)  ·  \(items.count)")
-                                        Spacer()
-                                        if store.work.query.isEmpty { Image(systemName:collapsed ? "chevron.right" : "chevron.down") }
-                                    }.font(.caption).foregroundStyle(Color.muted).padding(8).contentShape(Rectangle())
-                                }.buttonStyle(.plain).disabled(!store.work.query.isEmpty)
-                                ForEach(collapsed ? [] : items) { item in
-                                    Button { store.work.select(item) } label: {
-                                        VStack(alignment:.leading,spacing:3) {
-                                            Text(item.title).lineLimit(2).multilineTextAlignment(.leading)
-                                            let progress = AssignmentProgress(task:item,records:records,complete:store.taskIndexComplete)
-                                            let owner = store.matrix.rooms[item.room]?.members[item.owner] ?? item.owner
-                                            let name = owner.hasPrefix("@") ? String(owner.dropFirst().prefix { $0 != ":" }) : owner
-                                            HStack(spacing:5) {
-                                                Text([item.team,name].filter { !$0.isEmpty }.joined(separator:" · ")).lineLimit(1)
-                                                if item.stage == "已完成" {
-                                                    Spacer(minLength:0)
-                                                    Image(systemName:"checkmark.circle").foregroundStyle(Color.running)
-                                                    if let total = progress.total {
-                                                        Text("\(progress.done)/\(total)").monospacedDigit().fixedSize()
-                                                    }
-                                                }
-                                            }.font(.system(size:12)).foregroundStyle(Color.muted)
-                                            if let current = progress.current {
-                                                Text(current.title).lineLimit(1).font(.caption).foregroundStyle(Color.muted)
-                                            }
-                                            if item.stage != "已完成",let total = progress.total {
-                                                HStack {
-                                                    ProgressView(value:Double(progress.done),total:Double(total)).tint(Color.running)
-                                                        .accessibilityHidden(true)
-                                                    Text("\(progress.done)/\(total)").font(.caption).monospacedDigit()
-                                                        .accessibilityLabel("已完成 \(progress.done) 步，共 \(total) 步")
-                                                    if progress.awaitingReview { Text("等待验收").font(.caption).fixedSize() }
-                                                }
-                                            }
-                                        }.padding(7).frame(maxWidth:.infinity,alignment:.leading)
-                                        .background(store.work.task == item.id ? Color.chosen : .clear,in:RoundedRectangle(cornerRadius:8))
-                                        .contentShape(Rectangle())
-                                    }.buttonStyle(.plain)
-                                    .help([item.title,item.owner].joined(separator:" · "))
-                                    .accessibilityValue(item.stage)
-                                    .accessibilityAddTraits(store.work.task == item.id ? .isSelected : [])
-                                    .id(item.id)
+        return VStack(spacing:0) {
+            boardFilters(records)
+            if matching.isEmpty && unlisted.isEmpty {
+                ContentUnavailableView(store.work.query.isEmpty ? "暂无任务" : "未找到匹配任务",systemImage:"briefcase")
+            } else {
+                GeometryReader { area in
+                    let columns = area.size.width >= 1040 ? 5 : area.size.width >= 680 ? 3 : 2
+                    ScrollViewReader { scroll in
+                        ScrollView {
+                            VStack(alignment:.leading,spacing:18) {
+                                if !matching.isEmpty {
+                                    boardGroup("任务流程",stages:[.pending,.assigned,.active,.review,.completed],columns:columns,items:grouped)
+                                    let other: [BoardStage] = grouped[.unknown] == nil ? [] : [.unknown]
+                                    boardGroup("需要关注",stages:[.blocked,.revision,.failed] + other,columns:min(3,columns),items:grouped)
+                                    if grouped[.cancelled] != nil {
+                                        boardGroup("已取消",stages:[.cancelled],columns:columns,items:grouped)
+                                    }
                                 }
+                                ForEach(unlisted.indices,id:\.self) { index in
+                                    let entry = unlisted[index]
+                                    let id = entry.text("room_id")
+                                    let name = entry.text("name").isEmpty ? "归档房间" : entry.text("name")
+                                    let flags = entry.merging(["archived":.bool(true),"is_task_room":.bool(true)]) { old,_ in old }
+                                    HStack {
+                                        Button(name) { Task { await store.openHistory(id) } }.buttonStyle(.plain).help(id)
+                                        Spacer()
+                                        if flags["can_archive"] == .bool(true) || flags["can_delete"] == .bool(true) {
+                                            TaskActions(store:store,room:id,title:name,permissions:flags).id(id)
+                                        }
+                                    }.padding(8)
+                                }
+                            }.padding(.horizontal,16).padding(.bottom,16)
+                        }
+                        .defaultScrollAnchor(.top)
+                        .onAppear {
+                            if let item = matching.first(where:{ $0.id == store.work.boardTop }) {
+                                scroll.scrollTo(BoardStage(item),anchor:.top)
                             }
                         }
-                        if matching.isEmpty && unlisted.isEmpty { Text("没有匹配的任务").foregroundStyle(.secondary).padding() }
-                        ForEach(unlisted.indices,id:\.self) { index in
-                            let entry = unlisted[index]
-                            let id = entry.text("room_id")
-                            let name = entry.text("name").isEmpty ? "归档房间" : entry.text("name")
-                            let flags = entry.merging(["archived":.bool(true),"is_task_room":.bool(true)]) { old,_ in old }
-                            HStack {
-                                Button(name) { Task { await store.openHistory(id) } }.buttonStyle(.plain).help(id)
-                                Spacer()
-                                if flags["can_archive"] == .bool(true) || flags["can_delete"] == .bool(true) {
-                                    TaskActions(store:store,room:id,title:name,permissions:flags).id(id)
-                                }
-                            }.padding(8)
-                        }
-                    }.scrollTargetLayout()
-                }.scrollPosition(id:$store.work.boardTop,anchor:.top)
-            }.padding(12).frame(width:254)
-            Divider()
-            if let task = matching.first(where:{$0.id == store.work.task}) ?? matching.first {
-                TaskPanel(store:store,item:task).id(task.id + refresh.uuidString)
-            } else {
-                ContentUnavailableView("暂无任务",systemImage:"briefcase")
+                    }
+                }
             }
-        }.onChange(of:matching.map(\.id),initial:true) { _,ids in
-            if !ids.contains(store.work.task ?? "") {
-                if let item = matching.first { store.work.select(item) }
-                else { store.work.task = nil }
+        }.onChange(of:projects,initial:true) { _,ids in
+            if store.taskIndexComplete,!store.work.project.isEmpty,!ids.contains(store.work.project) {
+                store.work.filterProject("")
             }
-            if let top = store.work.boardTop,!ids.contains(top) { store.work.boardTop = store.work.task }
         }
+    }
+
+    private func boardFilters(_ records:[WorkItemRecord]) -> some View {
+        HStack(spacing:10) {
+            Label("任务看板",systemImage:"rectangle.split.3x1").font(.headline).fixedSize()
+            Spacer(minLength:0)
+            TextField("搜索任务、负责人、项目或 Run ID",text:$store.work.query)
+                .textFieldStyle(.roundedBorder).frame(minWidth:140,maxWidth:320)
+                .accessibilityLabel("搜索任务")
+            Picker("项目",selection:Binding(get:{ store.work.project },set:{ store.work.filterProject($0) })) {
+                Text("所有项目").tag("")
+                ForEach(Set(records.map(\.group)).sorted(),id:\.self) { key in
+                    let task = records.first { $0.group == key }
+                    Text([task?.team,task?.projectName].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator:" · ")).tag(key)
+                }
+            }.labelsHidden().frame(maxWidth:170).accessibilityLabel("筛选项目")
+            Button("按创建时间排序",systemImage:"arrow.up.arrow.down") {
+                store.work.oldestFirst.toggle()
+                store.work.boardTop = nil
+            }.labelStyle(.iconOnly).help(store.work.oldestFirst ? "时间 旧→新" : "时间 新→旧")
+            Toggle("归档",isOn:$store.work.archive).toggleStyle(.button)
+            if store.work.archive {
+                Picker("归档范围",selection:$store.work.archiveScope) {
+                    ForEach(ArchiveScope.allCases,id:\.self) { Text($0.rawValue).tag($0) }
+                }.labelsHidden().accessibilityLabel("归档范围")
+            }
+        }.controlSize(.small).padding(16)
+    }
+
+    private func boardGroup(_ title:String,stages:[BoardStage],columns:Int,items:[BoardStage:[WorkItemRecord]]) -> some View {
+        VStack(alignment:.leading,spacing:8) {
+            Text(title).font(.subheadline).foregroundStyle(Color.muted).accessibilityAddTraits(.isHeader)
+            LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:10),count:columns),alignment:.leading,spacing:10) {
+                ForEach(stages,id:\.self) { stage in
+                    boardColumn(stage,items:items[stage] ?? []).id(stage)
+                }
+            }
+        }
+    }
+
+    private func boardColumn(_ stage:BoardStage,items:[WorkItemRecord]) -> some View {
+        VStack(spacing:0) {
+            HStack(spacing:7) {
+                Circle().fill(stage.color).frame(width:8,height:8).accessibilityHidden(true)
+                Text(stage.rawValue).fontWeight(.semibold)
+                Spacer()
+                Text("\(items.count)").monospacedDigit().foregroundStyle(Color.muted)
+            }.font(.subheadline).padding(10).background(Color.surface)
+                .accessibilityElement(children:.combine)
+            Divider()
+            if items.isEmpty {
+                Text("暂无任务").font(.caption).foregroundStyle(Color.muted).padding(.top,14)
+                Spacer(minLength:0)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing:8) {
+                        ForEach(items) { item in boardCard(item).id(item.id) }
+                    }.scrollTargetLayout().padding(8)
+                }.defaultScrollAnchor(.top)
+                    .scrollPosition(id:Binding(get:{
+                        items.contains(where:{ $0.id == store.work.boardTop }) ? store.work.boardTop : nil
+                    },set:{ _ in }),anchor:.top)
+            }
+        }.frame(height:288)
+            .background(Color.canvas.opacity(0.6))
+            .clipShape(RoundedRectangle(cornerRadius:10))
+            .overlay { RoundedRectangle(cornerRadius:10).strokeBorder(Color.chosen) }
+    }
+
+    private func boardCard(_ item:WorkItemRecord) -> some View {
+        let progress = AssignmentProgress(task:item,records:store.records,complete:store.taskIndexComplete)
+        let owner = store.matrix.rooms[item.room]?.members[item.owner] ?? item.owner
+        let name = owner.hasPrefix("@") ? String(owner.dropFirst().prefix { $0 != ":" }) : owner
+        return Button {
+            store.work.boardTop = item.id
+            store.openTask(item)
+        } label: {
+            VStack(alignment:.leading,spacing:6) {
+                HStack(alignment:.firstTextBaseline,spacing:4) {
+                    Text(item.title).font(.system(size:13,weight:.medium)).lineLimit(2).multilineTextAlignment(.leading)
+                    Spacer(minLength:0)
+                    if item.projectSummary { Text("项目").font(.caption).foregroundStyle(Color.muted) }
+                }
+                if let total = progress.total {
+                    ProgressView("子任务 \(progress.done)/\(total) 已完成",value:Double(progress.done),total:Double(total))
+                        .tint(Color.running).font(.caption).controlSize(.small)
+                }
+                if progress.awaitingReview { Text("等待验收").font(.caption).foregroundStyle(Color.pendingTool) }
+                VStack(alignment:.leading,spacing:3) {
+                    if item.key != item.title { Text(item.key).monospaced().lineLimit(1).truncationMode(.middle) }
+                    let ownerLine = [name,item.team].filter { !$0.isEmpty }.joined(separator:" · ")
+                    if !ownerLine.isEmpty { Text(ownerLine).lineLimit(1) }
+                    if let date = TaskEvent.date(item.raw["created_at"]) { Text(date,style:.relative) }
+                }.font(.caption).foregroundStyle(Color.muted)
+            }.padding(10).frame(maxWidth:.infinity,alignment:.leading)
+                .background(Color.surface,in:RoundedRectangle(cornerRadius:8))
+                .overlay { RoundedRectangle(cornerRadius:8).strokeBorder(Color.chosen) }
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).help(item.title).accessibilityValue(BoardStage(item).rawValue)
     }
 }
 
@@ -230,7 +337,8 @@ struct TaskPanel: View {
             HStack {
                 Text(item.title).font(.system(size:19,weight:.medium)).lineLimit(2)
                 Spacer()
-                Text(item.stage).font(.system(size:13)).foregroundStyle(stageColor(item.stage))
+                let stage = BoardStage(item)
+                Text(stage.rawValue).font(.system(size:13)).foregroundStyle(stage.color)
             }
             ViewThatFits(in:.horizontal) {
                 HStack {

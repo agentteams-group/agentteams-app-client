@@ -53,7 +53,7 @@ func checkTools() throws {
     let timed = ToolActivity(projected,index:4)
     precondition(timed.elapsed == "≈2.3S")
     precondition(timed.elapsedHelp?.hasPrefix("估算耗时 2300 ms\n开始 ") == true)
-    for (milliseconds, label) in [(0.5,"<1ms"),(4.0,"4ms"),(99.0,"99ms"),(99.9,"99ms"),(100.0,"0.1S"),
+    for (milliseconds, label) in [(0.5,"<1ms"),(2.0,"2ms"),(4.0,"4ms"),(99.0,"99ms"),(99.9,"99ms"),(100.0,"0.1S"),
                                   (207.0,"0.2S"),(800.0,"0.8S"),(1000.0,"1.0S"),(1300.0,"1.3S")] {
         let sample = ToolActivity(["started_at":.number(1000),"finished_at":.number(1000 + milliseconds)],index:0)
         precondition(sample.elapsed == label, "Unexpected duration: \(sample.elapsed ?? "nil")")

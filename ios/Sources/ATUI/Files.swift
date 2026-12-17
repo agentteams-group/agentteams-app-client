@@ -353,7 +353,7 @@ private struct FilePreviewPage: View {
                                         .accessibilityLabel(saving ? "保存中…" : "保存到文件区")
                                         .foregroundStyle(Color.rgb(0x22252A))
                                         .padding(.horizontal,10).padding(.vertical,6)
-                                        .background(Color.lime,in:RoundedRectangle(cornerRadius:8))
+                                        .background(Color.actionPrimary,in:RoundedRectangle(cornerRadius:8))
                                         .frame(minHeight:44)
                                 }.disabled(saving)
                                 .confirmationDialog("保存后团队成员可见",isPresented:Binding(get:{ confirmTeam != nil },set:{ if !$0 { confirmTeam = nil } }),
