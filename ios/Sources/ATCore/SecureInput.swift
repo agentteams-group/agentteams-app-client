@@ -5,18 +5,43 @@ import Security
 package struct SecureInputMarker: Equatable, Sendable {
     package let id: String
     package let message: String
+    package let requestDetails: String?
 
     package init?(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in:.whitespacesAndNewlines)
-        let first = String(trimmed.prefix(while:{ !$0.isNewline }))
-        guard SquadCatalog.matches(first,"\\[secure_input:[a-f0-9]{32}\\]") else { return nil }
-        id = String(first.dropFirst("[secure_input:".count).dropLast())
-        message = String(trimmed.dropFirst(first.count)).trimmingCharacters(in:.whitespacesAndNewlines)
+        let lines = trimmed.split(omittingEmptySubsequences:false,whereSeparator:\.isNewline)
+        let pattern = "\\[secure_input:[a-f0-9]{32}\\]"
+        let marker: Substring
+        let prose: ArraySlice<Substring>
+        if let first = lines.first, SquadCatalog.matches(String(first),pattern) {
+            marker = first
+            prose = lines.dropFirst()
+        } else {
+            guard lines.count >= 3, let last = lines.last, SquadCatalog.matches(String(last),pattern),
+                  lines[lines.count-2].allSatisfy(\.isWhitespace), !trimmed.hasPrefix(">") else { return nil }
+            prose = lines.dropLast()
+            guard !prose.contains(where:{
+                let line = $0.drop(while:\.isWhitespace)
+                return line.hasPrefix("```") || line.hasPrefix("~~~")
+            }) else { return nil }
+            marker = last
+        }
+        id = String(marker.dropFirst("[secure_input:".count).dropLast())
+        let decoration = CharacterSet(charactersIn:"#* \t")
+        if let heading = prose.firstIndex(where:{ $0.trimmingCharacters(in:decoration) == "安全输入请求" }) {
+            message = prose[..<heading].joined(separator:"\n").trimmingCharacters(in:.whitespacesAndNewlines)
+            let details = prose[prose.index(after:heading)...].joined(separator:"\n").trimmingCharacters(in:.whitespacesAndNewlines)
+            requestDetails = details.isEmpty ? nil : details
+        } else {
+            message = prose.joined(separator:"\n").trimmingCharacters(in:.whitespacesAndNewlines)
+            requestDetails = nil
+        }
     }
 
     package init?(_ item: ChatMessage, manager: String, user: String) {
         guard item.sender == manager, item.sender != user, !item.streaming, !item.stopped,
-              item.execution == nil, item.attachment == nil, item.replyID == nil, item.content["msgtype"] == .string("m.text"),
+              item.execution == nil, item.attachment == nil, item.content["msgtype"] == .string("m.text"),
+              item.content["m.relates_to"]?.object?["rel_type"] != .string("m.thread"),
               item.content["org.agentteams.answer_preview"] != .bool(true),
               item.content["org.agentteams.approval"] == nil, item.content["org.agentteams.progress_only"] != .bool(true),
               item.blocks.allSatisfy({ $0["type"] == .string("text") && $0["isStreaming"] != .bool(true) }),
@@ -50,13 +75,23 @@ package struct SecureInputTicket: Decodable, Sendable {
         let title, description, label, placeholder, submitLabel: String?
     }
     package let id, recipient, provider, name, target, endpoint, expiresAt: String
-    package let model: String?
+    package let model, credentialType: String?
     package let status: Status
     let publicKey: String?
     let display: Display?
 
     package var title: String { copy(display?.title, limit:64) ?? "安全输入" }
-    package var description: String { copy(display?.description, limit:160) ?? "凭证加密后直接提交到 Controller。" }
+    package var description: String {
+        if let purpose = copy(display?.description, limit:160) { return purpose }
+        if isMCPUpdate { return "用于更新此 MCP 连接的后端认证。" }
+        return provider == "github" ? "用于授权 GitHub 连接。" : "用于配置模型连接。"
+    }
+    package var isMCPUpdate: Bool { provider == "mcp" }
+    package var isPassword: Bool { isMCPUpdate && credentialType == "basic" }
+    package var statusLabel: String {
+        isMCPUpdate && status == .conflict ? "连接已变化，请重新发起" : status.label
+    }
+    package func valid(_ credential: String) -> Bool { SecureInputEnvelope.valid(credential,password:isPassword) }
     package var label: String { copy(display?.label, limit:32) ?? "凭证" }
     package var placeholder: String { copy(display?.placeholder, limit:80) ?? "输入凭证" }
     package var submitLabel: String { copy(display?.submitLabel, limit:16) ?? "保存" }
@@ -82,23 +117,33 @@ package struct SecureInputTicket: Decodable, Sendable {
         let endpoints = ["openai":"https://api.openai.com/v1",
                          "bailian":"https://dashscope.aliyuncs.com/compatible-mode/v1",
                          "github":"https://api.githubcopilot.com/mcp/"]
-        guard self.id == id, self.recipient == recipient, endpoints[provider] == endpoint,
+        let destination: Bool
+        if isMCPUpdate {
+            let url = URLComponents(string:endpoint)
+            destination = ["http","https"].contains(url?.scheme?.lowercased() ?? "") && url?.host?.isEmpty == false &&
+                url?.user == nil && url?.password == nil && (url?.query ?? "").isEmpty && url?.fragment == nil &&
+                ["bearer","api-key","basic"].contains(credentialType ?? "")
+        } else {
+            destination = endpoints[provider] == endpoint
+        }
+        guard self.id == id, self.recipient == recipient, destination,
               expiration != nil, SquadCatalog.matches(name,"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}"),
               !target.isEmpty, target.unicodeScalars.count <= 256,
               !target.unicodeScalars.contains(where:{ CharacterSet.controlCharacters.contains($0) }),
-              provider == "github" ? (model ?? "").isEmpty : model.map(SquadCatalog.modelName) == true
+              (isMCPUpdate || provider == "github") ? (model ?? "").isEmpty : model.map(SquadCatalog.modelName) == true
         else { throw APIError.invalidResponse }
     }
 
     package func seal(_ credential: String) throws -> SecureInputEnvelope {
         guard status == .pending, expiration.map({ $0 > Date() }) == true, let publicKey
         else { throw APIError.http(410,"安全输入已失效") }
-        return try SecureInputEnvelope.seal(credential,id:id,publicKey:publicKey)
+        return try SecureInputEnvelope.seal(credential,id:id,publicKey:publicKey,password:isPassword)
     }
     package var receipt: String? {
         switch status {
         case .saved: "安全输入 · \(name) · 已保存，请验证连接。"
         case .cancelled: "安全输入 · \(name) · 已取消。"
+        case .conflict: "安全输入 · \(name) · \(statusLabel)。凭证未保存。"
         default: nil
         }
     }
@@ -107,11 +152,13 @@ package struct SecureInputTicket: Decodable, Sendable {
 package struct SecureInputEnvelope: Sendable {
     let iv, ciphertext, wrappedKey: String
 
-    package static func valid(_ credential: String) -> Bool {
-        (1...4096).contains(credential.utf8.count) && credential.utf8.allSatisfy { (33...126).contains($0) }
+    package static func valid(_ credential: String,password: Bool = false) -> Bool {
+        guard (1...4096).contains(credential.utf8.count) else { return false }
+        if password { return !credential.unicodeScalars.contains { $0.properties.generalCategory == .control } }
+        return credential.utf8.allSatisfy { (33...126).contains($0) }
     }
-    static func seal(_ credential: String,id: String,publicKey: String) throws -> SecureInputEnvelope {
-        guard valid(credential), SquadCatalog.matches(id,"[a-f0-9]{32}") else {
+    static func seal(_ credential: String,id: String,publicKey: String,password: Bool = false) throws -> SecureInputEnvelope {
+        guard valid(credential,password:password), SquadCatalog.matches(id,"[a-f0-9]{32}") else {
             throw APIError.http(400,"凭证须为 1–4096 字节的非空格可打印 ASCII")
         }
         let rsa = try rsaKey(publicKey)

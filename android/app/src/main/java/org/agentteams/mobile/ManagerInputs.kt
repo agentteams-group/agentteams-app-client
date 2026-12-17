@@ -225,6 +225,8 @@ internal fun ManagerSecureInputCard(context: ManagerInputContext, marker: Secure
     var operation by remember(context,marker.id) { mutableStateOf<Job?>(null) }
     var generation by remember(context,marker.id) { mutableIntStateOf(0) }
     var retry by remember(context,marker.id) { mutableIntStateOf(0) }
+    var showsDetails by remember(context,marker.id) { mutableStateOf(false) }
+    var expired by remember(context,marker.id) { mutableStateOf(false) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
@@ -240,12 +242,13 @@ internal fun ManagerSecureInputCard(context: ManagerInputContext, marker: Secure
             val value = model.api.secureInput(context.session,marker.id)
             if (observed != generation || !model.active(context)) return
             apply(value)
-            if (clearError) error = null
+            if (clearError && !expired) error = null
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) {
             if (observed != generation || !model.active(context)) return
             credential = ""
             ticket = null
+            if ((failure as? ApiException)?.status == 410) expired = true
             error = secureFailure(failure)
         }
     }
@@ -274,6 +277,7 @@ internal fun ManagerSecureInputCard(context: ManagerInputContext, marker: Secure
             catch (failure: Exception) {
                 val status = (failure as? ApiException)?.status
                 if (status in setOf(400,401,403,410)) {
+                    if (status == 410) expired = true
                     error = secureFailure(failure)
                     if (status != 400) ticket = null
                 } else {
@@ -299,6 +303,7 @@ internal fun ManagerSecureInputCard(context: ManagerInputContext, marker: Secure
         delay(Duration.between(Instant.now(),expiration).toMillis().coerceAtLeast(0))
         if (ticket?.status in setOf("pending","processing")) {
             credential = ""
+            expired = true
             error = "请求已过期，请让 Manager 重新发起。"
         }
     }
@@ -315,25 +320,44 @@ internal fun ManagerSecureInputCard(context: ManagerInputContext, marker: Secure
     OutlinedCard(Modifier.widthIn(max = 360.dp),shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.outlinedCardColors(containerColor = theme.surface),
         border = androidx.compose.foundation.BorderStroke(1.dp,theme.outlineVariant)) {
-        Column(Modifier.padding(12.dp),verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.size(29.dp).background(Color(0xffdaee7b),RoundedCornerShape(7.dp)),contentAlignment = Alignment.Center) {
-                    Icon(Icons.Outlined.Lock,null,Modifier.size(16.dp),tint = Color(0xff22252a))
+        Column(Modifier.padding(12.dp),verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.size(30.dp).background(theme.tertiary.copy(alpha = 0.18f),RoundedCornerShape(8.dp)),
+                    contentAlignment = Alignment.Center) {
+                    Icon(Icons.Outlined.Lock,null,Modifier.size(16.dp),tint = theme.onSurface)
                 }
-                Text(ticket?.title ?: "安全输入",style = typography.titleMedium)
+                Column(Modifier.weight(1f),verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(ticket?.title ?: "安全输入",style = typography.titleSmall)
+                    ticket?.let { current ->
+                        Text(current.target,style = typography.bodySmall,color = theme.onSurfaceVariant,
+                            modifier = Modifier.semantics { contentDescription = "目标 ${current.target}" })
+                    }
+                }
+                if (ticket?.isMCPUpdate == false || marker.requestDetails != null) {
+                    TextButton(onClick = { showsDetails = !showsDetails }) {
+                        Text(if (showsDetails) "收起详情" else "详情",style = typography.labelMedium)
+                    }
+                }
+            }
+            if (showsDetails) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    ticket?.let { current ->
+                        current.model?.takeIf { it.isNotEmpty() && !current.target.endsWith(" · $it") }?.let {
+                            Text("模型 $it",style = typography.bodySmall,color = theme.onSurfaceVariant)
+                        }
+                        if (!current.isMCPUpdate) Text(current.endpoint,style = typography.bodySmall,color = theme.onSurfaceVariant)
+                    }
+                    marker.requestDetails?.let { Text(it,style = typography.bodySmall,color = theme.onSurfaceVariant) }
+                }
             }
             ticket?.let { current ->
-                Text(current.description,style = typography.bodyMedium,color = theme.onSurfaceVariant)
-                Column(Modifier.fillMaxWidth().background(theme.surfaceVariant,RoundedCornerShape(8.dp)).padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(current.target,style = typography.titleSmall,modifier = Modifier.semantics { contentDescription = "目标 ${current.target}" })
-                    current.model?.takeIf { it.isNotEmpty() && !current.target.endsWith(" · $it") }?.let {
-                        Text("模型  $it",style = typography.bodySmall,color = theme.onSurfaceVariant)
-                    }
-                    Text(current.endpoint,style = typography.bodySmall,color = theme.onSurfaceVariant)
+                if (current.isMCPUpdate) {
+                    Text(current.endpoint,style = typography.bodySmall,color = theme.onSurfaceVariant,
+                        modifier = Modifier.semantics { contentDescription = "连接地址 ${current.endpoint}" })
                 }
                 if (current.canEnter()) {
-                    Text(current.label,style = typography.labelMedium)
+                    Text(current.description,style = typography.bodyMedium)
                     AndroidView(
                         factory = { host ->
                             EditText(host).apply {
@@ -364,24 +388,27 @@ internal fun ManagerSecureInputCard(context: ManagerInputContext, marker: Secure
                         onRelease = { it.text.clear() },
                         modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp).background(theme.surfaceVariant,RoundedCornerShape(8.dp)),
                     )
-                    if (credential.isNotEmpty() && !SecureInputEnvelope.valid(credential)) {
-                        Text("请输入 1–4096 个无空格的可打印 ASCII 字符。",style = MaterialTheme.typography.bodySmall)
+                    Text("凭证加密提交，不会发到聊天，也不会作为模型输入。",
+                        style = typography.bodySmall,color = theme.onSurfaceVariant)
+                    if (credential.isNotEmpty() && !current.valid(credential)) {
+                        Text(if (current.isPassword) "请输入有效密码。" else "请输入 1–4096 个无空格的可打印 ASCII 字符。",
+                            style = MaterialTheme.typography.bodySmall)
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End,verticalAlignment = Alignment.CenterVertically) {
                         Action("取消请求",enabled = operation == null) { mutate(true) }
                         Spacer(Modifier.width(8.dp))
-                        Action(current.submitLabel,enabled = operation == null && SecureInputEnvelope.valid(credential),primary = true) {
+                        Action(current.submitLabel,enabled = operation == null && current.valid(credential),primary = true) {
                             mutate(false)
                         }
                     }
-                } else {
+                } else if (error == null) {
                     Text(current.statusLabel,style = typography.labelMedium,
                         color = if (current.status == "saved") theme.tertiary else theme.onSurfaceVariant)
                 }
             }
             if (error != null) {
                 Text(error.orEmpty(),style = MaterialTheme.typography.bodySmall)
-                if (permitted && operation == null) TextButton(onClick = { retry++ }) { Text("查询状态") }
+                if (permitted && operation == null && !expired) TextButton(onClick = { retry++ }) { Text("查询状态") }
             } else if (ticket == null || operation != null) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
     }
