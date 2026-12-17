@@ -15,7 +15,7 @@ import ATCore
                     guard CommandLine.arguments.contains("--login-local-stdin"), workspace.session == nil,
                           isatty(STDIN_FILENO) == 0, let user = readLine(), let password = readLine() else { return }
                     let address = "http://127.0.0.1:18080"
-                    await workspace.login(address:address,user:user,password:password)
+                    await workspace.login(matrix:address,controller:address,user:user,password:password)
                     print(workspace.session == nil ? "Local sign-in failed" : "Local sign-in succeeded")
                     fflush(stdout)
                 }
@@ -46,8 +46,10 @@ extension Color {
     init(rgb: Int) {
         self.init(.sRGB, red:Double(rgb >> 16)/255, green:Double(rgb >> 8 & 255)/255, blue:Double(rgb & 255)/255)
     }
-    static let brandGreen = Color(rgb:0x1bc67b)
-    static let brandGreenPressed = Color(rgb:0x16a868)
+    static let lime = Color(rgb:0xdaee7b)
+    static let actionPrimary = Color(rgb:0x1bc67b)
+    static let actionPrimaryPressed = Color(rgb:0x16a868)
+    static let actionPrimaryInk = Color(rgb:0x092b20)
     static let tabIndicator = adaptive(0x098554,0x1bc67b)
     static let ink = Color(rgb:0x22252a)
     static func adaptive(_ light:Int,_ dark:Int) -> Color {
@@ -75,9 +77,9 @@ struct Primary: ButtonStyle {
     @Environment(\.controlSize) var size
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.system(size:13,weight:.medium))
-            .foregroundStyle(enabled ? Color.ink : Color.muted)
+            .foregroundStyle(enabled ? Color.actionPrimaryInk : Color.muted)
             .padding(.horizontal,size == .small ? 8 : 10).frame(minHeight:size == .small ? 26 : 28)
-            .background(enabled ? (configuration.isPressed ? Color.brandGreenPressed : .brandGreen) : .chosen,
+            .background(enabled ? (configuration.isPressed ? Color.actionPrimaryPressed : .actionPrimary) : .chosen,
                         in:RoundedRectangle(cornerRadius:6))
     }
 }
@@ -222,6 +224,7 @@ struct Login: View {
     @AppStorage("matrixAddress") private var address = "http://127.0.0.1:18080"
     @State private var name = ""
     @State private var password = ""
+    @State private var showAddressHelp = false
     private static let night = Bundle.main.url(forResource:"WorkspaceNight",withExtension:"webp").flatMap { NSImage(contentsOf:$0) }
 
     var body: some View {
@@ -236,7 +239,7 @@ struct Login: View {
                 HStack(spacing:wide ? 48 : 24) {
                     VStack(alignment:.leading,spacing:0) {
                         Text(verbatim:"随时随地，连接你的")
-                        Text(verbatim:"7×24 Agent助手团队").foregroundStyle(Color.brandGreen)
+                        Text(verbatim:"7×24 Agent助手团队").foregroundStyle(Color.actionPrimary)
                         Text("人与Agent团队，协作进化")
                             .font(.system(size:wide ? 20 : 16))
                             .foregroundStyle(Color(rgb:0xd4e2e4)).padding(.top,20)
@@ -267,12 +270,22 @@ struct Login: View {
             }
         }
         .background(Color(rgb:0x101e26)).clipped()
+        .alert("地址说明",isPresented:$showAddressHelp) {
+            Button("知道了",role:.cancel) {}
+        } message: {
+            Text("填写 AgentTeams 部署地址，包含 HTTP 或 HTTPS。")
+        }
     }
 
     private func form(spacing:CGFloat) -> some View {
         VStack(alignment:.leading,spacing:spacing) {
             VStack(alignment:.leading,spacing:6) {
-                field("AgentTeams 地址",placeholder:"https://at.example.com",value:$address)
+                HStack(spacing:6) {
+                    Text("地址")
+                    Button { showAddressHelp = true } label: { Image(systemName:"info.circle") }
+                        .buttonStyle(.plain).foregroundStyle(Color.muted).accessibilityLabel("地址说明")
+                }
+                TextField("https://at.example.com",text:$address).accessibilityLabel("地址").loginInput()
                 if (try? ServerAddress(address))?.usesUnencryptedHTTP == true {
                     Text("HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。")
                         .font(.footnote).foregroundStyle(Color.muted).fixedSize(horizontal:false,vertical:true)
@@ -286,20 +299,43 @@ struct Login: View {
             let disabled = address.isEmpty || name.isEmpty || password.isEmpty || store.loading
             Button {
                 Task {
-                    await store.login(address:address,user:name,password:password)
+                    await store.login(matrix:address,controller:address,user:name,password:password,confirmTrust:confirmTrust)
                     password = ""
                 }
             } label: {
                 Text(store.loading ? "正在进入…" : "进入工作区")
                     .font(.system(size:15,weight:.medium))
                     .frame(maxWidth:.infinity,minHeight:46)
-                    .foregroundStyle(disabled ? Color.muted : Color.ink)
-                    .background(disabled ? Color.canvas : Color.brandGreen,in:RoundedRectangle(cornerRadius:10))
+                    .foregroundStyle(disabled ? Color.muted : Color.actionPrimaryInk)
+                    .background(disabled ? Color.canvas : Color.actionPrimary,in:RoundedRectangle(cornerRadius:10))
             }
             .buttonStyle(.plain).keyboardShortcut(.defaultAction).disabled(disabled)
         }
         .font(.system(size:14,weight:.medium)).foregroundStyle(Color.ink)
         .frame(width:348).padding(20).environment(\.colorScheme,.light)
+    }
+
+    @MainActor private func confirmTrust(_ prompt:LocalTrustPrompt) async -> Bool {
+        guard let window = NSApp.mainWindow else { return false }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = prompt.changed ? "此实例的根证书已更换" : "信任此 AgentTeams 实例？"
+        alert.informativeText = """
+        \(prompt.address)
+        AgentTeams Local Root CA
+
+        请与部署主机 Dashboard 中的根证书指纹核对。信任仅在此 App 中生效。
+        """
+        let fingerprint = NSTextField(wrappingLabelWithString:"SHA-256\n\(prompt.fingerprint)")
+        fingerprint.font = .monospacedSystemFont(ofSize:12,weight:.regular)
+        fingerprint.isSelectable = true
+        fingerprint.lineBreakMode = .byCharWrapping
+        fingerprint.preferredMaxLayoutWidth = 320
+        fingerprint.frame.size = fingerprint.fittingSize
+        alert.accessoryView = fingerprint
+        alert.addButton(withTitle:"信任并登录").keyEquivalent = ""
+        alert.addButton(withTitle:"取消").keyEquivalent = "\u{1b}"
+        return await alert.beginSheetModal(for:window) == .alertFirstButtonReturn
     }
 
     private func field(_ label:String,placeholder:String,value:Binding<String>) -> some View {
@@ -404,7 +440,7 @@ struct RoomList: View {
                             if room.unread > 0 {
                                 Text(room.unread > 99 ? "99+" : "\(room.unread)").font(.system(size:11))
                                     .padding(.horizontal,5).frame(minWidth:17,minHeight:17).fixedSize()
-                                    .foregroundStyle(Color.ink).background(Color.brandGreen,in:Capsule())
+                                    .foregroundStyle(Color.ink).background(Color.actionPrimary,in:Capsule())
                                     .accessibilityLabel("\(room.unread) 条未读")
                             }
                         }.font(.system(size:12)).foregroundStyle(Color.muted)
@@ -424,6 +460,7 @@ struct RoomList: View {
                 if let sender = store.inviters[id] { Text("邀请人 · " + sender).lineLimit(1).font(.caption).help(sender) }
                 HStack {
                     Button("接受") { Task { await store.perform { try await store.api.join($0,room:id) } } }
+                        .buttonStyle(Primary())
                     Button("拒绝") { Task { await store.perform { try await store.api.rejectInvite($0,room:id) } } }
                 }
             }

@@ -276,7 +276,7 @@ struct ManagerSecureInputCard: View {
             HStack(alignment:.center,spacing:10) {
                 Image(systemName:"lock.shield")
                     .font(.system(size:14,weight:.semibold))
-                    .frame(width:30,height:30).background(Color.brandGreen.opacity(0.18),in:RoundedRectangle(cornerRadius:8))
+                    .frame(width:30,height:30).background(Color.actionPrimary.opacity(0.18),in:RoundedRectangle(cornerRadius:8))
                     .accessibilityHidden(true)
                 VStack(alignment:.leading,spacing:2) {
                     Text(ticket?.title ?? "安全输入").font(.subheadline.weight(.semibold))
@@ -483,9 +483,9 @@ private struct ManagerMacAction: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.subheadline.weight(.medium))
-            .foregroundStyle(enabled ? Color.ink : Color.muted)
+            .foregroundStyle(enabled ? Color.actionPrimaryInk : Color.muted)
             .padding(.horizontal,12).frame(minHeight:28)
-            .background(enabled ? (configuration.isPressed ? Color.brandGreenPressed : .brandGreen) : .canvas,
+            .background(enabled ? (configuration.isPressed ? Color.actionPrimaryPressed : .actionPrimary) : .canvas,
                         in:RoundedRectangle(cornerRadius:6))
     }
 }

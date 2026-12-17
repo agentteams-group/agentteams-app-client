@@ -3,6 +3,44 @@ import Testing
 @testable import ATCore
 
 struct ContractTests {
+    @Test func scanOnlyFillsAnIPEntry() {
+        for address in ["https://192.168.1.20", "https://10.0.0.8:8443", "https://[fd00::10]:9443"] {
+            #expect(ServerAddress.scannedEntry(address)?.address == address)
+            #expect(ServerAddress.scannedEntry(address)?.fingerprint == nil)
+        }
+        for invalid in [
+            "https://user:pass@192.168.1.1",
+            "https://192.168.1.1?token=a",
+            "https://192.168.1.1/#secret",
+            "https://192.168.1.1/dashboard/",
+            "https://192.168.1.1:0",
+            "https://192.168.1.1:65536",
+            "https://999.1.1.1",
+            "https://example.org",
+            "http://192.168.1.1",
+            "file:///tmp",
+            "javascript:alert(1)"
+        ] {
+            #expect(ServerAddress.scannedEntry(invalid) == nil)
+        }
+    }
+
+    @Test func scanSeparatesTheRootFingerprintFromTheLoginURL() throws {
+        let fingerprint = String(repeating: "A0", count: 32)
+        for address in ["https://192.168.1.2:19443", "https://[fd00::10]"] {
+            let entry = try #require(ServerAddress.scannedEntry(address + "#at-ca-sha256=" + fingerprint))
+            #expect(entry.address == address)
+            #expect(entry.fingerprint == fingerprint)
+        }
+        for fragment in ["", "other=" + fingerprint, "at-ca-sha256=", "at-ca-sha256=AB",
+                         "at-ca-sha256=" + String(repeating:"G",count:64),
+                         "at-ca-sha256=" + fingerprint + "#extra", "at-ca-sha256=" + fingerprint + "&x=1"] {
+            #expect(ServerAddress.scannedEntry("https://192.168.1.2#" + fragment) == nil)
+        }
+        #expect(ServerAddress.scannedEntry("http://192.168.1.2#at-ca-sha256=" + fingerprint) == nil)
+        #expect(ServerAddress.scannedEntry("https://user@192.168.1.2#at-ca-sha256=" + fingerprint) == nil)
+    }
+
     @Test func endpointValidationAndEncodedRoomPath() throws {
         #expect(throws: APIError.self) { try ServerAddress("https://user:password@example.com") }
         #expect(throws: APIError.self) { try ServerAddress("https://example.com?token=secret") }

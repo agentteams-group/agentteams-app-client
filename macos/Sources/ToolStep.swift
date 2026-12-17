@@ -76,7 +76,7 @@ struct ToolProcess:View {
         let pending = steps.last(where:\.waiting)
         let state = status
         VStack(alignment:.leading,spacing:3) {
-            if live != nil || phase == .stopping || phase == .running && steps.contains(where:\.running) {
+            if (live != nil && phase?.ended != true) || phase == .stopping || phase == .running && steps.contains(where:\.running) {
                 HStack(spacing:6) {
                     Button(action:toggle) {
                         HStack(spacing:5) {
@@ -103,7 +103,11 @@ struct ToolProcess:View {
             } else {
                 Button { toggle() } label: {
                     HStack(spacing:4) {
-                        Image(systemName:"list.bullet.indent").font(.system(size:11))
+                        if phase == .completed && failures == 0 {
+                            Image(systemName:"checkmark").foregroundStyle(.green).accessibilityLabel("已完成")
+                        } else {
+                            Image(systemName:"list.bullet.indent").font(.system(size:11))
+                        }
                         Text(calls.isEmpty && failures == 0 ? "思考摘要" : "执行过程")
                             .fontWeight(.medium).foregroundStyle(Color.primary).fixedSize()
                         if !calls.isEmpty {
@@ -156,7 +160,7 @@ private struct ToolProcessSteps: View {
                 VStack(alignment:.leading,spacing:0) {
                     ForEach(steps) { step in
                         ToolStep(step:step,first:step.id == steps.first?.id,last:step.id == steps.last?.id)
-                            .background(step.matches(search) ? Color.brandGreen.opacity(0.22) : .clear,in:RoundedRectangle(cornerRadius:5))
+                            .background(step.matches(search) ? Color.actionPrimary.opacity(0.22) : .clear,in:RoundedRectangle(cornerRadius:5))
                             .id(step.id)
                     }
                 }.onGeometryChange(for:Layout.self) { content in
@@ -197,6 +201,15 @@ private struct ToolStep:View {
                 if expanded { details }
             } else { row }
         }.font(.system(size:13))
+            .overlay(alignment:.topLeading) {
+                if let time = step.elapsed,let detail = step.elapsedHelp {
+                    Text(time).font(.system(size:11)).monospacedDigit().foregroundStyle(Color.muted)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                        .frame(width:Self.elapsedWidth,height:Self.rowHeight,alignment:.leading)
+                        .contentShape(Rectangle()).help(detail).accessibilityLabel(detail)
+                        .padding(.leading,30)
+                }
+            }
             .background(alignment:.leading) {
                 if !last { Rectangle().fill(Color.secondary.opacity(0.25)).frame(width:1).padding(.leading,12).padding(.top,21) }
                 if !first { Rectangle().fill(Color.secondary.opacity(0.25)).frame(width:1,height:5).padding(.leading,12).frame(maxHeight:.infinity,alignment:.top) }
@@ -212,12 +225,7 @@ private struct ToolStep:View {
             HStack(spacing:5) {
                 Image(systemName:icon).font(.system(size:14)).foregroundStyle(color).frame(width:25)
                     .accessibilityLabel(step.status)
-                HStack {
-                    if let time = step.elapsed {
-                        Text(time).monospacedDigit().minimumScaleFactor(0.8).help(step.elapsedHelp ?? time)
-                    }
-                }.font(.system(size:11)).foregroundStyle(Color.muted)
-                    .frame(width:Self.elapsedWidth,alignment:.leading)
+                Color.clear.frame(width:Self.elapsedWidth,height:Self.rowHeight)
                 if thinking {
                     Text(step.summary.isEmpty ? step.title : step.summary).foregroundStyle(Color.muted)
                 } else {

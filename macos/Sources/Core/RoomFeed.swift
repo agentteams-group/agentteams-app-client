@@ -66,13 +66,16 @@ extension ChatMessage {
         return ref
     }
     var answerPreview: Bool { streaming && content["org.agentteams.answer_preview"] == .bool(true) }
-    var ending: String? {
-        blocks.last { $0.text("type") == "error" && ["quiet","failed","cancelled"].contains($0.text("kind")) }?["kind"]?.string
+    var ending: RunEnd? {
+        blocks.reversed().lazy.compactMap { RunEnd($0) }.first
     }
     var processOnly: Bool {
-        content["org.agentteams.progress_only"] == .bool(true) &&
-            !blocks.isEmpty && blocks.allSatisfy { ["tool_call","tool_result","thinking","error"].contains($0.text("type")) }
-            && media == nil && content["org.agentteams.task_artifact"] == nil && content["org.agentteams.approval"] == nil
+        let steps = blocks
+        guard !steps.isEmpty,media == nil,taskArtifact == nil,content["org.agentteams.approval"] == nil else { return false }
+        let progress = content["org.agentteams.progress_only"] == .bool(true)
+        return steps.allSatisfy {
+            RunEnd($0) != nil || (progress && ["tool_call","tool_result","thinking","error"].contains($0.text("type")))
+        }
     }
 }
 
@@ -95,7 +98,11 @@ struct RoomFeed {
     private(set) var bubbles: [ChatBubble] = []
     private(set) var stopped: Set<String> = []
     private(set) var phases:[String:RunPhase] = [:]
-    private(set) var elapsed:[String:Int] = [:]
+    private var elapsed:[String:Int] = [:]
+    func elapsedLabel(for id:String) -> String? {
+        guard let seconds = elapsed[id] else { return nil }
+        return seconds == 0 ? "用时不到 1 秒" : "用时 \(seconds) 秒"
+    }
     private(set) var process: [String:[Object]] = [:]
     private(set) var owner: [String:String] = [:]
     private(set) var receipt: String?
@@ -224,8 +231,8 @@ struct RoomFeed {
                              supplement:supplement?.hasPrefix("$") == true ? supplement : nil)
             if !key.run.isEmpty { turns[key,default:[]].append(item) }
             let tools = item.blocks.filter {
-                ["tool_call","tool_result","thinking","error"].contains($0.text("type"))
-                    && !($0.text("type") == "error" && $0.text("kind") == "quiet")
+                if let end = RunEnd($0) { return end == .failed }
+                return ["tool_call","tool_result","thinking","error"].contains($0.text("type"))
             }
             guard !tools.isEmpty else { continue }
             var parent = item.id
@@ -269,29 +276,25 @@ struct RoomFeed {
                 elapsed[answer.id] = seconds
             }
             let terminal = entries.last { $0.ending != nil }
-            if let terminal {
+            if let end = terminal?.ending {
+                let anchor = entries.first { process[$0.id] != nil }
                 for row in entries {
                     ended.insert(row.id)
-                    if phases[row.id]?.ended != true {
-                        switch terminal.ending {
-                        case "failed": phases[row.id] = .failed
-                        case "cancelled": phases[row.id] = .stopped
-                        default: break
-                        }
-                    }
+                    if phases[row.id]?.ended != true { phases[row.id] = RunPhase(rawValue:end.status) }
+                    guard let marker = row.ending,row.processOnly,process[row.id] == nil,owner[row.id] == nil else { continue }
+                    if let anchor { owner[row.id] = anchor.id }
+                    else if marker == .cancelled { stopped.insert(row.id) }
+                    else { hidden.insert(row.id) }
                 }
-            }
-            for entry in entries where entry.ending == "quiet" && entry.processOnly && process[entry.id] == nil {
-                hidden.insert(entry.id)
             }
             let previews = entries.filter(\.answerPreview)
             guard let first = previews.first,let last = previews.last else { continue }
             let final = entries.last {
-                $0.timestamp >= first.timestamp && !$0.streaming && $0.content.text("msgtype") == "m.text"
+                $0.timestamp >= first.timestamp && !$0.streaming && !$0.processOnly && $0.content.text("msgtype") == "m.text"
                     && ($0.content["org.agentteams.progress_only"] != .bool(true) || $0.publishedRunReply) && !$0.body.isEmpty
                     && $0.content["org.agentteams.approval"] == nil && $0.media == nil
             }
-            if final == nil,let terminal,terminal.ending != "quiet" {
+            if final == nil,let terminal,terminal.ending?.status != "completed" {
                 for row in previews { owner[row.id] = owner[terminal.id] ?? terminal.id }
                 continue
             }
@@ -331,7 +334,7 @@ struct RoomFeed {
             }
             if anchor != origin {
                 owner[origin] = anchor
-                for entry in preceding where owner[entry.id] == origin { owner[entry.id] = anchor }
+                for entry in entries where owner[entry.id] == origin { owner[entry.id] = anchor }
             }
             hidden.insert(origin)
             process[reply.id,default:[]].insert(contentsOf:steps,at:0)

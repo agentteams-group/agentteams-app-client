@@ -38,7 +38,7 @@ extension RoomFeed {
         let target = owner[id] ?? id
         if bubbles.contains(where:{ $0.id == target }) { return target }
         // A room marker may point to a hidden control event.
-        if source.content["com.agentteams.execution"] != nil || messages.contains(where:{ $0.id == id && $0.ending == "quiet" }) {
+        if source.content["com.agentteams.execution"] != nil || messages.contains(where:{ $0.id == id && $0.ending?.status == "completed" }) {
             return bubbles.last(where:{ $0.message.timestamp <= source.timestamp })?.id
         }
         return nil

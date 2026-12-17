@@ -31,6 +31,7 @@ data class AppState(
     val taskIndexComplete: Boolean = false,
     val tasks: List<BoardTask> = emptyList(), val attention: List<WorkItem> = emptyList(), val submitted: Set<String> = emptySet(),
     val loading: Boolean = false, val busy: Boolean = false, val sending: Boolean = false,
+    val trustPrompt: TrustPrompt? = null,
     val error: String? = null, val syncError: String? = null, val syncReady: Boolean = false, val resourceErrors: List<String> = emptyList(),
     val selectedRoom: RoomDestination? = null, val selectedTask: String? = null,
     val teams: List<Team> = emptyList(), val archivedRooms: List<ArchivedRoom> = emptyList(),
@@ -143,7 +144,7 @@ data class AppState(
     }
 }
 
-class AppViewModel(private val vault: SessionVault, internal val api: ApiClient = ApiClient(),
+class AppViewModel(private val vault: SessionVault, internal val api: ApiClient = ApiClient(vault.trustedRoots),
     private val messageCache: MessageCache? = null) : ViewModel() {
     internal fun images(session: AccountSession) = AccountImages(session, api) {
         session.dashboard?.let(::expireStorage)
@@ -211,12 +212,26 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
         if (room != null) scheduleHistoryWrite(room)
     }
 
-    fun login(matrix: String, controller: String, username: String, password: String, completed: (LoginFailure?) -> Unit) {
+    private var trustAnswer: CompletableDeferred<Boolean>? = null
+
+    fun answerTrust(approved: Boolean) { trustAnswer?.complete(approved) }
+
+    private suspend fun confirmTrust(prompt: TrustPrompt): Boolean {
+        val answer = CompletableDeferred<Boolean>()
+        trustAnswer = answer
+        mutable.update { it.copy(trustPrompt = prompt) }
+        return try { answer.await() } finally {
+            trustAnswer = null
+            mutable.update { it.copy(trustPrompt = null) }
+        }
+    }
+
+    fun login(entry: LoginEntry, username: String, password: String, completed: (LoginFailure?) -> Unit) {
         if (mutable.value.busy) return
         mutable.update { it.copy(busy = true, error = null) }
         viewModelScope.launch {
             try {
-                val session = api.login(matrix, controller, username, password)
+                val session = api.login(entry.address, entry.address, username, password, entry.expectedRoot, ::confirmTrust)
                 try { vault.save(session) }
                 catch (error: Exception) {
                     withContext(NonCancellable) { withTimeoutOrNull(3000) { runCatching { api.logout(session) } } }

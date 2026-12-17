@@ -286,7 +286,7 @@ struct Timeline: View {
                                     } action: { fraction in
                                         if let fraction { tracker.top = ReadingSpot(id:item.id,anchor:fraction) }
                                     }
-                                    .background(anchor == item.id ? Color.brandGreen.opacity(0.14) : .clear,in:RoundedRectangle(cornerRadius:9))
+                                    .background(anchor == item.id ? Color.actionPrimary.opacity(0.14) : .clear,in:RoundedRectangle(cornerRadius:9))
                                     .background(alignment:.bottom) {
                                         if item.id == visible.last?.id {
                                             Color.clear.frame(height:1)
@@ -321,6 +321,7 @@ struct Timeline: View {
                         if scrolling { followingTail = false }
                         else if historyAtTop && !olderFailed { loadOlder(proxy) }
                     }
+                    .simultaneousGesture(TapGesture().onEnded { composerFocused = false })
                     .onChange(of:bottom) { _,visible in if visible { newContent = false } }
                     .onChange(of:store.preview?.id) { previous,next in
                         if previous == nil,next != nil,!bottom,!searching,let spot = tracker.top {
@@ -506,7 +507,7 @@ struct Timeline: View {
                 if let title = newTasks.first {
                     Button { newTasks = []; infoTab = "任务"; members = true } label: {
                         Label(newTasks.count > 1 ? "\(newTasks.count) 个任务已创建" : "任务已创建",systemImage:"checklist")
-                            .font(.caption).padding(6).background(Color.brandGreen.opacity(0.24),in:RoundedRectangle(cornerRadius:6))
+                            .font(.caption).padding(6).background(Color.actionPrimary.opacity(0.24),in:RoundedRectangle(cornerRadius:6))
                     }.help(title).transition(.move(edge:.trailing).combined(with:.opacity))
                 }
                 Button { newTasks = []; infoTab = "任务"; members = true } label: {
@@ -724,7 +725,7 @@ struct Timeline: View {
                     HStack(spacing:6) {
                         Text(Date(timeIntervalSince1970:max(item.timestamp,item.updatedAt)/1000),format:.dateTime.hour().minute())
                         if mine { ReadStatus(store:store,room:room,feed:feed,item:item,group:groupReadStatus) }
-                        else if let seconds = feed.elapsed[item.id] { Text("· 用时 \(seconds) 秒") }
+                        else if let elapsed = feed.elapsedLabel(for:item.id) { Text("· " + elapsed) }
                     }.font(.system(size:12)).foregroundStyle(Color.muted)
                 }
             }
@@ -795,6 +796,38 @@ private struct UploadStyle: ProgressViewStyle {
     }
 }
 
+// Reposition the same editor and controls to preserve the insertion point and open menus.
+struct ComposerLayout: Layout {
+    let expanded: Bool
+    private let gap:CGFloat = 6
+
+    private func widths(_ width:CGFloat,_ views:Subviews) -> (left:CGFloat,editor:CGFloat,right:CGFloat) {
+        let right = views[2].sizeThatFits(.unspecified).width
+        let left = views[0].sizeThatFits(.init(width:width * 0.42,height:nil)).width
+        return (left,expanded ? width : max(0,width - left - right - 2 * gap),right)
+    }
+
+    func sizeThatFits(proposal:ProposedViewSize,subviews:Subviews,cache:inout ()) -> CGSize {
+        let width = min(proposal.width ?? 960,960)
+        let sizes = widths(width,subviews)
+        let tools = max(subviews[0].sizeThatFits(.init(width:sizes.left,height:nil)).height,
+                        subviews[2].sizeThatFits(.unspecified).height)
+        let editor = subviews[1].sizeThatFits(.init(width:sizes.editor,height:nil)).height
+        return CGSize(width:width,height:expanded ? editor + gap + tools : max(editor,tools))
+    }
+
+    func placeSubviews(in bounds:CGRect,proposal:ProposedViewSize,subviews:Subviews,cache:inout ()) {
+        let sizes = widths(bounds.width,subviews)
+        let y = expanded ? bounds.maxY : bounds.midY
+        subviews[0].place(at:CGPoint(x:bounds.minX,y:y),anchor:expanded ? .bottomLeading : .leading,
+                          proposal:.init(width:sizes.left,height:nil))
+        subviews[1].place(at:expanded ? bounds.origin : CGPoint(x:bounds.minX + sizes.left + gap,y:bounds.midY),
+                          anchor:expanded ? .topLeading : .leading,proposal:.init(width:sizes.editor,height:nil))
+        subviews[2].place(at:CGPoint(x:bounds.maxX,y:y),anchor:expanded ? .bottomTrailing : .trailing,
+                          proposal:.init(width:sizes.right,height:nil))
+    }
+}
+
 struct Composer: View {
     @Bindable var store: Workspace
     let room: ChatRoom
@@ -842,7 +875,7 @@ struct Composer: View {
     }
 
     private var inputBar:some View {
-        HStack(spacing:9) {
+        ComposerLayout(expanded:focused) {
             HStack(spacing:5) {
                 Menu {
                     Group {
@@ -878,13 +911,15 @@ struct Composer: View {
                         Avatar(store:store,name:room.members[id] ?? id,pictures:[store.portrait(id,in:room)],size:22)
                     }
                 }
+                if !draft.target.isEmpty {
+                    Text(room.members[draft.target] ?? draft.target).lineLimit(1).font(.caption)
+                }
             }
-            if !draft.target.isEmpty { Text(room.members[draft.target] ?? draft.target).lineLimit(1).font(.caption) }
             TextField(run?.steer == true ? "补充当前任务…" : "输入消息…",text:Binding(get:{draft.text},set:{ value in
                 store.drafts[room.id,default:Draft()].text = value
                 store.drafts[room.id]?.transaction = UUID().uuidString
             }),axis:.vertical)
-                .font(.system(size:14)).lineLimit(1...6).textFieldStyle(.plain).focused($focused)
+                .font(.system(size:14)).lineLimit(1...(focused ? 6 : 1)).textFieldStyle(.plain).focused($focused)
                 .onPasteCommand(of:[.image]) { providers in
                     guard let item = providers.first else { return }
                     Task { await readAttachment { _ in try await Attachment.pasted(item) } }
@@ -892,14 +927,16 @@ struct Composer: View {
                 .onKeyPress(keys:[.return],phases:.down) { key in
                     Self.handleReturn(in:NSApp.keyWindow?.firstResponder as? NSTextView,modifiers:key.modifiers,submit:submit)
                 }
-            if let signed = store.signed {
-                VoiceControls(store:store,voice:voice,signed:signed) {
-                    if store.drafts[room.id] == nil { store.drafts[room.id] = Draft() }
-                    recordingTarget = (signed.account.id,draft.transaction,destination)
-                }.disabled(voice.session.holdsSend || busy)
+            HStack(spacing:9) {
+                if let signed = store.signed {
+                    VoiceControls(store:store,voice:voice,signed:signed) {
+                        if store.drafts[room.id] == nil { store.drafts[room.id] = Draft() }
+                        recordingTarget = (signed.account.id,draft.transaction,destination)
+                    }.disabled(voice.session.holdsSend || busy)
+                }
+                Button(!busy && draft.attempt != nil ? "重试" : draft.edit != nil ? "更新" : "发送") { submit() }
+                    .buttonStyle(Primary()).disabled(!canSend)
             }
-            Button(!busy && draft.attempt != nil ? "重试" : draft.edit != nil ? "更新" : "发送") { submit() }
-                .buttonStyle(Primary()).disabled(!canSend)
         }
     }
 
@@ -977,8 +1014,9 @@ struct Composer: View {
                     VoicePanel(state:voice.session,levels:voice.levels,cancel:voice.cancel,
                                stop:{ voice.stop() },send:{ voice.stop(send:true) },insert:acceptVoice)
                 } else { inputBar }
-            }.padding(6).background(Color.canvas,in:RoundedRectangle(cornerRadius:10))
-        }.padding(.horizontal,16).padding(.vertical,8).frame(maxWidth:960).frame(maxWidth:.infinity)
+            }.padding(.horizontal,10).padding(.vertical,6)
+                .background(Color.canvas,in:RoundedRectangle(cornerRadius:focused ? 14 : 20))
+        }.padding(.horizontal,16).padding(.top,6).padding(.bottom,8).frame(maxWidth:960).frame(maxWidth:.infinity)
         .photosPicker(isPresented:$choosingPhoto,selection:$photo,matching:.images,preferredItemEncoding:.current)
         .onChange(of:photo) { _,item in
             guard let item else { return }

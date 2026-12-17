@@ -268,6 +268,10 @@ private struct LoginView: View {
     @State private var workspace = UserDefaults.standard.string(forKey:"controllerAddress") ?? ""
     @State private var username = ""
     @State private var password = ""
+    @State private var showAddressHelp = false
+    @State private var scannedFingerprint: String?
+    @State private var trustPrompt: LocalTrustPrompt?
+    @State private var trustDecision: CheckedContinuation<Bool,Never>?
 
     var body: some View {
         ZStack {
@@ -279,6 +283,42 @@ private struct LoginView: View {
             }
         }
         .preferredColorScheme(.dark)
+        .alert("地址说明", isPresented: $showAddressHelp) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text("填写打开 AgentTeams 工作区的网址，包含 HTTP 或 HTTPS。在同一局域网内，可以扫描 Dashboard 设置中「局域网连接」的二维码。")
+        }
+        .alert(trustPrompt?.changed == true ? "此实例的根证书已更换" : "信任此 AgentTeams 实例？",
+               isPresented: Binding(get: { trustPrompt != nil }, set: { if !$0 { trustPrompt = nil } }),
+               presenting: trustPrompt) { _ in
+            Button("取消", role: .cancel) { resolveTrust(false) }
+            Button("信任并登录") { resolveTrust(true) }
+        } message: { prompt in
+            let check = scannedFingerprint == prompt.fingerprint ? "已与二维码中的根证书指纹核对。" : "请与部署主机 Dashboard 中的根证书指纹核对。"
+            Text(verbatim: """
+            \(prompt.address)
+            AgentTeams Local Root CA
+
+            SHA-256
+            \(prompt.fingerprint)
+
+            \(check)信任仅在此 App 中生效。
+            """)
+        }
+        .onDisappear { resolveTrust(false) }
+    }
+
+    @MainActor private func confirmTrust(_ prompt: LocalTrustPrompt) async -> Bool {
+        await withCheckedContinuation { decision in
+            trustDecision = decision
+            trustPrompt = prompt
+        }
+    }
+
+    private func resolveTrust(_ trust: Bool) {
+        trustDecision?.resume(returning: trust)
+        trustDecision = nil
+        trustPrompt = nil
     }
 
     private var background: some View {
@@ -324,6 +364,7 @@ private struct LoginView: View {
             }
             .padding(24).frame(maxWidth: 480)
             .onChange(of:workspace) { store.loginIssue = nil }
+            .onChange(of:scannedFingerprint) { store.loginIssue = nil }
             .onChange(of:username) { store.loginIssue = nil }
             .onChange(of:password) { store.loginIssue = nil }
         }
@@ -357,7 +398,8 @@ private struct LoginView: View {
             if let error = store.error { ErrorBanner(text: error) }
             Button {
                 Task {
-                    if await store.login(matrix:workspace,controller:workspace,username:username,password:password) {
+                    if await store.login(matrix:workspace,controller:workspace,username:username,password:password,
+                                         expectedFingerprint:scannedFingerprint,confirmTrust:confirmTrust) {
                         UserDefaults.standard.set(store.session?.controller.base.absoluteString,forKey:"controllerAddress")
                         password = ""
                     }
@@ -387,7 +429,7 @@ private struct LoginView: View {
         func makeBody(configuration: Configuration) -> some View {
             configuration.label.font(.bar)
                 .foregroundStyle(enabled ? Color.ink : .muted)
-                .background(enabled ? (configuration.isPressed ? Color.brandGreenPressed : .brandGreen) : .selected,
+                .background(enabled ? (configuration.isPressed ? Color.actionPrimaryPressed : .actionPrimary) : .selected,
                             in: RoundedRectangle(cornerRadius: 10))
         }
     }
@@ -399,15 +441,24 @@ private struct LoginView: View {
     }
 
     private var addressField: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            loginField("AgentTeams 地址") {
-                TextField("AgentTeams 地址", text: $workspace, prompt: Text(verbatim: "https://at.example.com").foregroundColor(.muted))
-                    .addressInput().accessibilityLabel("AgentTeams 地址")
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text("地址").font(.section)
+                Button { showAddressHelp = true } label: {
+                    Image(systemName: "info.circle").foregroundStyle(Color.muted)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel("地址说明")
+                #if os(iOS)
+                Spacer()
+                AddressScanButton(address: $workspace, password: $password, fingerprint: $scannedFingerprint)
+                #endif
             }
-            if (try? ServerAddress(workspace))?.usesUnencryptedHTTP == true {
-                Text("HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。")
-                    .font(.meta).foregroundStyle(Color.muted).fixedSize(horizontal:false,vertical:true)
-            }
+            TextField("地址", text: Binding(get: { workspace }, set: { value in
+                if value != workspace { scannedFingerprint = nil }
+                workspace = value
+            }), prompt: Text(verbatim: "https://at.example.com").foregroundColor(.muted))
+                .addressInput().accessibilityLabel("地址")
+                .padding(.horizontal, 11).frame(minHeight: 44).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
             if !workspace.isEmpty, (try? ServerAddress(workspace)) == nil {
                 Text("请输入有效的 HTTP 或 HTTPS 地址，检查主机名和端口。").font(.meta).foregroundStyle(Color.danger)
             } else {

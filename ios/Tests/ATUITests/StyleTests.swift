@@ -43,8 +43,8 @@ struct StyleTests {
                 #expect(contrast(text,background) >= 4.5)
             }
         }
-        #expect(Color.brandGreen == .rgb(0x1BC67B))
-        #expect(contrast(.rgb(0x22252A),.brandGreen) >= 4.5)
-        #expect(contrast(.rgb(0x22252A),.brandGreenPressed) >= 4.5)
+        #expect(Color.actionPrimary == .rgb(0x1BC67B))
+        #expect(contrast(.actionPrimaryInk,.actionPrimary) >= 4.5)
+        #expect(contrast(.actionPrimaryInk,.actionPrimaryPressed) >= 4.5)
     }
 }

@@ -32,6 +32,23 @@ struct HistoryAnchorTests {
         #expect(frames.anchor(ids,highlighted:"$tool")?.id == "$tool")
     }
 
+    @Test(arguments: [999, 1000])
+    func shortRepliesNeverShowZeroSeconds(milliseconds: Int) throws {
+        let events = try JSONDecoder().decode([MatrixEvent].self, from:Data(#"""
+        [
+          {"type":"m.room.message","event_id":"$preview","sender":"@a:s","origin_server_ts":1000,
+           "content":{"msgtype":"m.notice","org.agentteams.run_id":"r","org.agentteams.answer_preview":true,"body":"你好"}},
+          {"type":"m.room.message","event_id":"$answer","sender":"@a:s","origin_server_ts":\#(1000 + milliseconds),
+           "content":{"msgtype":"m.text","org.agentteams.run_id":"r","body":"你好！"}}
+        ]
+        """#.utf8))
+        var room = ChatRoom(id:"!r:s")
+        room.ingest(events)
+        let cache = TimelineCache()
+        _ = cache.rows(in:room,agents:["@a:s"],thread:nil)
+        #expect(cache.turnDurations["$answer"] == (milliseconds < 1000 ? "用时不到 1 秒" : "用时 1 秒"))
+    }
+
     @Test func previewRevisionsAndCoalescedAnswersUseDifferentPresentation() throws {
         let events = try JSONDecoder().decode([MatrixEvent].self,from:Data(#"""
         [

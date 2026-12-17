@@ -18,7 +18,7 @@ struct ToolActivity:Identifiable {
     let target:String
     let summary:String
     let status:String
-    var failed:Bool { status == "失败" || block.text("type") == "error" }
+    var failed:Bool { status == "失败" || block.text("type") == "error" || RunEnd(block) == .failed }
     var running:Bool { status == "进行中" }
     var waiting:Bool { ["等待审批","等待确认"].contains(status) }
     var call:Bool { ["tool_call","tool_result"].contains(block.text("type")) }
@@ -28,24 +28,30 @@ struct ToolActivity:Identifiable {
             fields.contains { $0.value.formatted.localizedCaseInsensitiveContains(query) })
     }
 
-    private var elapsedMilliseconds:Double? {
-        guard case .number(let start) = block["started_at"],case .number(let end) = block["finished_at"],end > start else { return nil }
-        return end - start
+    private var timing: (start:Double, end:Double, estimated:Bool)? {
+        guard case .number(let start) = block["started_at"], case .number(let end) = block["finished_at"],
+              end > start else { return nil }
+        return (start,end,block["timing_estimated"] == .bool(true))
     }
 
-    var elapsed:String? {
-        guard let ms = elapsedMilliseconds else { return nil }
-        let prefix = block["timing_estimated"] == .bool(true) ? "≈" : ""
+    var elapsed: String? {
+        guard let timing else { return nil }
+        let ms = timing.end - timing.start
+        let prefix = timing.estimated ? "≈" : ""
         if ms < 1 { return prefix + "<1ms" }
         if ms < 100 { return prefix + "\(Int(ms))ms" }
         return prefix + String(format:"%.1fs",locale:Locale(identifier:"en_US_POSIX"),ms / 1000)
     }
 
-    var elapsedHelp:String? {
-        guard let ms = elapsedMilliseconds else { return nil }
-        let duration = ms.formatted(.number.precision(.fractionLength(0...3)).grouping(.never))
-        let label = block["timing_estimated"] == .bool(true) ? "估算耗时" : "耗时"
-        return "\(label) \(duration) ms"
+    var elapsedHelp: String? {
+        guard let timing else { return nil }
+        let label = timing.estimated ? "估算耗时" : "耗时"
+        let ms = (timing.end - timing.start).formatted(.number.precision(.fractionLength(0...3)).grouping(.never))
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss.SSS"
+        let start = formatter.string(from:Date(timeIntervalSince1970:timing.start / 1000))
+        let end = formatter.string(from:Date(timeIntervalSince1970:timing.end / 1000))
+        return "\(label) \(ms) ms\n开始 \(start)\n结束 \(end)"
     }
 
     // A full replacement can drop timing fields. Use only the same call's
@@ -84,11 +90,14 @@ struct ToolActivity:Identifiable {
 
     init(_ block:Object,index:Int) {
         self.block = block
-        let type = block.text("type"), key = block.text("tool_call_id")
+        let type = RunEnd(block) == .failed ? "error" : block.text("type")
+        let key = block.text("tool_call_id")
         id = key.isEmpty ? "\(type)-\(index)" : "call-" + key
         name = block["tool_name"]?.string ?? block.text("name")
-        let tool = name.lowercased().replacingOccurrences(of:"-",with:"_")
         let args = (block["arguments"] ?? block["args"] ?? block["input"])?.record ?? [:]
+        let subagent = block.text("subagent_action")
+        let tool = ["spawn_agent","send_input","resume_agent","wait_agent","close_agent","subagent"].contains(subagent)
+            ? subagent : name.lowercased().replacingOccurrences(of:"-",with:"_")
         let result = block["result"] ?? block["output"]
         let outer = result?.record ?? [:]
         let taskTool = ["teamharness.task","mcp__teamharness__task"].contains(tool)
@@ -102,7 +111,7 @@ struct ToolActivity:Identifiable {
         let targets = taskTool ? ["taskId","artifactId","title"] :
             ["path","file_path","directory","query","command","cmd","url","taskId","name","target"]
         let privatePath = artifactTool || messageTool || (taskTool && ["files_list","files_read","files_get","files_put"].contains(action))
-        target = privatePath ? "" : Self.firstLine(targets.map { args.text($0) })
+        target = privatePath ? "" : Self.firstLine([block.text("subagent_target")] + targets.map { args.text($0) })
         let envelope = outer["truncated"] == .bool(false) ? outer["preview"]?.record ?? outer : outer
         let receipt = envelope["structuredContent"]?.record ??
             envelope.rows("content").first { $0.text("type") == "text" }?["text"]?.record ?? envelope
@@ -122,7 +131,7 @@ struct ToolActivity:Identifiable {
         else if type == "error" || failure {
             summary = Self.firstLine([receipt.text("message"),receipt["error"]?.object?.text("message") ?? "",
                                       receipt.text("error"),receipt.text("reason"),block.text("error"),block.text("message"),
-                                      result?.string ?? "",receipt.text("output"),block.text("note")])
+                                      result?.string ?? "",receipt.text("output"),block.text("note"),block.text("title")])
         } else if harness && status == "已完成" {
             let task = receipt["task"]?.object
             let review = receipt["review"]?.object ?? task?["review"]?.object
@@ -185,7 +194,13 @@ struct ToolActivity:Identifiable {
         case "list_directory","listdirectory","ls": return ("查看目录","folder")
         case "search","web_search","websearch","grep","file_search": return ("搜索","magnifyingglass")
         case "exec","execute_command","executecommand","execute_shell_command","shell","bash": return ("执行命令","terminal")
-        case "spawn","spawn_agent","sessions_spawn","delegate_task": return ("分派任务","person.2")
+        case "spawn","sessions_spawn","delegate_task": return ("分派任务","person.2")
+        case "spawn_agent": return ("创建子智能体","person.badge.plus")
+        case "send_input": return ("向子智能体发送消息","paperplane")
+        case "resume_agent": return ("恢复子智能体","arrow.clockwise")
+        case "wait_agent": return ("等待子智能体","person.2")
+        case "close_agent": return ("关闭子智能体","person.2")
+        case "subagent": return ("子智能体操作","person.2")
         case "teamharness.message","mcp__teamharness__message": return ("发送消息","bubble.left")
         default: return tool.contains(".") || tool.hasPrefix("mcp") ? ("外部工具","puzzlepiece") : ("","wrench")
         }

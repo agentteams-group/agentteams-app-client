@@ -180,7 +180,7 @@ private suspend fun recordAudio(volume: (Float) -> Unit, finished: () -> Boolean
         }
     }
     if (!busy) normal {
-        IconButton(enabled = enabled, onClick = { error(null); recordedRoute = route; permission.launch(Manifest.permission.RECORD_AUDIO) }) {
+        IconButton(modifier = Modifier.size(36.dp, 48.dp), enabled = enabled, onClick = { error(null); recordedRoute = route; permission.launch(Manifest.permission.RECORD_AUDIO) }) {
             Icon(Icons.Outlined.MicNone, "语音", Modifier.size(19.dp))
         }
     } else {

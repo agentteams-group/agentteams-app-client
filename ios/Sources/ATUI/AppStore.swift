@@ -277,13 +277,23 @@ public final class AppStore {
         }
     }
 
-    func login(matrix rawMatrix: String, controller rawController: String, username: String, password: String) async -> Bool {
+    func login(matrix rawMatrix: String, controller rawController: String, username: String, password: String,
+               expectedFingerprint: String? = nil,
+               confirmTrust: @MainActor (LocalTrustPrompt) async -> Bool = { _ in false }) async -> Bool {
         guard session == nil, !authenticating else { return false }
         authenticating = true; error = nil; loginIssue = nil
         defer { authenticating = false }
         do {
-            let s = try await api.loginHuman(matrix: ServerAddress(rawMatrix), controller: ServerAddress(rawController),
-                                        username: username.trimmingCharacters(in: .whitespacesAndNewlines), password: password)
+            let matrix = try ServerAddress(rawMatrix), controller = try ServerAddress(rawController)
+            for target in matrix == controller ? [matrix] : [matrix,controller] {
+                if let prompt = try await LocalServerTrust.check(target.base, expectedFingerprint: target == matrix ? expectedFingerprint : nil) {
+                    guard await confirmTrust(prompt), !Task.isCancelled else { return false }
+                    try LocalServerTrust.accept(prompt)
+                }
+            }
+            try Task.checkCancellation()
+            let s = try await api.loginHuman(matrix: matrix, controller: controller,
+                                             username: username.trimmingCharacters(in: .whitespacesAndNewlines), password: password)
             do { try vault.save(s) }
             catch { try? await api.logout(s); self.error = error.localizedDescription; return false }
             if let previous = expiredSession, previous.userID != s.userID || previous.controller != s.controller || previous.matrix != s.matrix {

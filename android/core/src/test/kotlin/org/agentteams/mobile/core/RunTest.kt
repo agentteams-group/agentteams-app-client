@@ -5,6 +5,35 @@ import org.junit.Test
 import kotlin.test.*
 
 class RunTest {
+    @Test fun namedSubagentProgressUsesTheSharedActionAndTarget() {
+        val call = ToolStep(buildJsonObject {
+            put("tool_name", "Agent")
+            put("subagent_action", "spawn_agent")
+            put("subagent_target", "Reviewer · 扫描目录")
+            put("status", "running")
+        })
+        assertEquals("创建子智能体", call.action)
+        assertEquals("Reviewer · 扫描目录", call.target)
+        assertTrue(call.running)
+    }
+    @Test fun compactTimingKeepsPrecisionAndEstimationForDetails() {
+        fun call(ms: Long, estimated: Boolean = false) = ToolStep(buildJsonObject {
+            put("started_at", 1600000000000L); put("finished_at", 1600000000000L + ms)
+            put("timing_estimated", estimated)
+        })
+        assertNull(call(-1).durationLabel)
+        assertNull(call(0).durationLabel)
+        assertEquals("≈4ms", call(4, true).durationLabel)
+        assertEquals("≈0.2S", call(201, true).durationLabel)
+        assertEquals("4ms", call(4).durationLabel)
+        assertEquals("99ms", call(99).durationLabel)
+        assertEquals("0.1S", call(100).durationLabel)
+        assertEquals("0.2S", call(150).durationLabel)
+        assertEquals("1.0S", call(997).durationLabel)
+        assertTrue(call(997, true).timingEstimated)
+        assertEquals(997L, call(997).durationMs)
+    }
+
     @Test fun publishedWorkerReplyKeepsToolsInTheSameRow() {
         fun message(id: String, sender: String, type: String) = ChatMessage(id, sender, id.toLong(), "正文", buildJsonObject {
             put("msgtype", "m.text")
@@ -12,7 +41,10 @@ class RunTest {
             if (type == "text") put("org.agentteams.reply_txn", "task-reply:one")
             putJsonObject("org.agentteams.run") {
                 put("version", "1"); put("run_id", "task:example:1")
-                putJsonArray("blocks") { addJsonObject { put("type", type); put("text", "正文") } }
+                putJsonArray("blocks") { addJsonObject {
+                    put("type", type)
+                    if (type == "end") put("kind", "completed") else put("text", "正文")
+                } }
             }
         })
         val tool = message("1", "@a:s", "tool_call")
@@ -24,6 +56,12 @@ class RunTest {
         assertEquals("1", rows[1].previewId)
         assertTrue(rows[1].containsEvent(tool.id))
         assertEquals("正文", rows[1].body)
+
+        val end = message("5", "@a:s", "end")
+        val joined = visibleTimeline(listOf(tool, end, reply), setOf(tool.sender)).single()
+        assertTrue(joined.completed)
+        assertTrue(joined.containsEvent(end.id))
+        assertEquals(tool.id, joined.runProcess?.id)
     }
 
     private fun delivery(id: String, target: String, uri: String) =
@@ -550,6 +588,59 @@ class RunTest {
             }
         }
         assertFalse(visibleTimeline(listOf(first, end), setOf("@bot:a")).single().streaming)
+    }
+
+    private fun ending(type: String, kind: String, wrapped: Boolean = false) = message("end") {
+        putJsonObject("org.agentteams.run") {
+            put("version", "1"); put("run_id", "turn")
+            putJsonArray("blocks") { addJsonObject {
+                put("type", type)
+                if (wrapped) putJsonObject("payload") { put("kind", kind); put("title", "详情") }
+                else { put("kind", kind); put("title", "详情") }
+            } }
+        }
+    }
+
+    @Test fun runEndClosesOnlyTheSendersProgressAndKeepsTheReply() {
+        val process = step("step", "succeeded")
+        val other = process.copy(id = "other", sender = "@bot:b")
+        val reply = message("reply") {
+            put("msgtype", "m.text"); put("org.agentteams.run_id", "turn")
+        }
+        val agents = setOf(process.sender, other.sender)
+        val completed = ending("end", "completed")
+        for (end in listOf(completed, ending("end", "quiet", true), ending("error", "quiet"))) {
+            val rows = visibleTimeline(listOf(process, other, reply, end), agents)
+            assertEquals(listOf("step", "other", "reply"), rows.map { it.id })
+            assertTrue(rows.first().ended)
+            assertEquals(end == completed, rows.first().completed)
+            assertFalse(rows[1].ended)
+            assertEquals("reply", rows.last().body)
+            assertTrue(rows.last().containsEvent("end"))
+            val room = ChatRoom("room").ingest(listOf(reply, end).mapIndexed { index, row ->
+                MatrixEvent("m.room.message", JsonObject(row.content + ("body" to JsonPrimitive(row.body))),
+                    row.id, row.sender, index.toLong())
+            })
+            assertEquals("reply", room.lastContent?.id)
+        }
+    }
+
+    @Test fun cancellationMarksTheExistingOutputWhileFailureRemainsVisible() {
+        val live = message("answer") { put("m.streaming", true); put("org.agentteams.run_id", "turn") }
+        val agents = setOf(live.sender)
+        for (type in listOf("end", "error")) {
+            val stopped = visibleTimeline(listOf(live, ending(type, "cancelled")), agents).single()
+            assertTrue(stopped.stopped)
+            assertFalse(stopped.streaming)
+            val failed = visibleTimeline(listOf(live, ending(type, "failed", true)), agents)
+            assertTrue(failed.first().ended)
+            assertEquals("详情", failed.last().blocks.single().obj("payload")?.text("title"))
+        }
+        val cancelled = visibleTimeline(listOf(ending("end", "cancelled", true)), agents).single()
+        assertEquals("已停止", cancelled.body)
+        assertTrue(cancelled.stopped)
+        val error = ending("error", "runtime")
+        assertEquals(error, visibleTimeline(listOf(error), agents).single())
     }
 
     @Test fun unavailableStopsOnlyTheReferencedOutputAndNeverClaimsAToolResult() {

@@ -208,6 +208,24 @@ struct ChatView: View {
 
     var body: some View {
         conversation
+        .overlayPreferenceValue(ElapsedTip.self) { tip in
+            if let tip {
+                GeometryReader { geometry in
+                    let rect = geometry[tip.bounds]
+                    let above = rect.midY > geometry.size.height / 2
+                    Text(verbatim:tip.text)
+                        .font(.meta.monospacedDigit()).foregroundStyle(Color.ink)
+                        .padding(.horizontal,12).padding(.vertical,8)
+                        .background(.regularMaterial,in:RoundedRectangle(cornerRadius:12))
+                        .shadow(color:.black.opacity(0.12),radius:6,y:2)
+                        .padding(.horizontal,12)
+                        .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:above ? .bottomLeading : .topLeading)
+                        .padding(.top,above ? 0 : max(0,rect.maxY + 6))
+                        .padding(.bottom,above ? max(0,geometry.size.height - rect.minY + 6) : 0)
+                        .accessibilityIdentifier("chat.tool.elapsed.tip")
+                }.allowsHitTesting(false)
+            }
+        }
         .managerSquadCatalog(managerInput,templates:$squadTemplates,sent:$squadSent)
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -511,7 +529,7 @@ struct ChatView: View {
                                 .background {
                                     if highlighted == row.id {
                                         RoundedRectangle(cornerRadius:10)
-                                            .fill(Color.brandGreen.opacity(0.14))
+                                            .fill(Color.actionPrimary.opacity(0.14))
                                             .overlay { RoundedRectangle(cornerRadius:10).stroke(Color.running,lineWidth:1) }
                                             .padding(-3)
                                     }
@@ -722,14 +740,14 @@ struct ChatView: View {
             }
             if !readers.isEmpty || !results.isEmpty { Button("阅读状态") { reading = message } }
         }
+        .modifier(ToolTimeTargets())
     }
 
-    @State private var compactComposer = false
+    @State private var composerSlot: CGRect = .zero
 
     private var composer: some View {
-        let separateField = size.isAccessibilitySize || compactComposer
+        let expanded = composerFocused || showMentions
         return VStack(spacing: 0) {
-            Divider()
             let target = route
             let retryQueue = draft.failedQueue
             let permitted = retryQueue != nil ? writable : store.canPost(destination.id,event:target.eventType)
@@ -853,64 +871,74 @@ struct ChatView: View {
                 }
             }.id(key)
             #endif
-            if separateField {
-                messageField.disabled(!canCompose).allowsHitTesting(!recordingBar)
-                    .padding(.horizontal,10).background(Color.canvas,in:RoundedRectangle(cornerRadius:13))
-            }
-            HStack(spacing: 0) {
+            ZStack(alignment:.bottomLeading) {
                 HStack(spacing: 0) {
-                    if draft.edit == nil {
-                        AttachButton(store:store, picker:$attachmentPicker, target:destination.name, draftKey:key,
-                                     references:Binding(get:{ draft.references },set:{ draft.references = $0 }),
-                                     enqueue:queueAction).id(key).disabled(!canCompose || draft.busy || sending)
+                    HStack(spacing: 0) {
+                        if draft.edit == nil {
+                            AttachButton(store:store, picker:$attachmentPicker, target:destination.name, draftKey:key,
+                                         references:Binding(get:{ draft.references },set:{ draft.references = $0 }),
+                                         enqueue:queueAction).id(key).disabled(!canCompose || draft.busy || sending)
+                        }
+                        Button {
+                            showMentions.toggle()
+                        } label: {
+                            Image(systemName:"at").dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                                .frame(width:36,height:44).contentShape(Rectangle())
+                        }.accessibilityLabel("提及成员")
+                            .disabled(!canCompose || draft.busy || sending)
+                        if let session = store.session, let room, writable {
+                            ContextMeter(api:store.api,session:session,room:room,agents:Set(store.allAssistants.compactMap(\.matrixUserID)),
+                                         group:groupReadStatus,runs:runs) { id in
+                                Avatar(store:store,roomID:room.id,userID:id,side:24)
+                            }
+                        }
+                        Color.clear.frame(height:44)
+                            .onGeometryChange(for:CGRect.self) { $0.frame(in:.named("composer")) } action: { composerSlot = $0 }
+                        #if os(iOS)
+                        VoiceButton(voice:voice,scope:key)
+                            .id("voice/" + key).disabled(!voiceBusy && (!canCompose || !ready || draft.busy || sending || draft.edit != nil))
+                        #endif
                     }
-                    Button {
-                        showMentions.toggle()
-                    } label: {
-                        Image(systemName:"at").dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                            .frame(width:44,height:44).contentShape(Rectangle())
-                    }.accessibilityLabel("提及成员")
-                        .disabled(!canCompose || draft.busy || sending)
-                    if let session = store.session, let room, writable {
-                        ContextMeter(api:store.api,session:session,room:room,agents:Set(store.allAssistants.compactMap(\.matrixUserID)),
-                                     group:groupReadStatus,runs:runs) { id in
-                            Avatar(store:store,roomID:room.id,userID:id,side:24)
+                    .opacity(recordingBar ? 0 : 1).allowsHitTesting(!recordingBar).accessibilityHidden(recordingBar)
+                    #if os(iOS)
+                    .overlay {
+                        if recordingBar {
+                            RecordingControls(wave:voice.waveform,started:voice.started,local:voice.local,
+                                              transcript:voice.draft.text.isEmpty ? draft.text : voice.draft.text,
+                                              cancel:voice.reset,stop:{ voice.stop() })
                         }
                     }
-                    if separateField { Spacer(minLength:0) } else { messageField.disabled(!canCompose) }
-                    #if os(iOS)
-                    VoiceButton(voice:voice,scope:key)
-                        .id("voice/" + key).disabled(!voiceBusy && (!canCompose || !ready || draft.busy || sending || draft.edit != nil))
                     #endif
-                }
-                .opacity(recordingBar ? 0 : 1).allowsHitTesting(!recordingBar).accessibilityHidden(recordingBar)
-                #if os(iOS)
-                .overlay {
-                    if recordingBar {
-                        RecordingControls(wave:voice.waveform,started:voice.started,local:voice.local,
-                                          transcript:voice.draft.text.isEmpty ? draft.text : voice.draft.text,
-                                          cancel:voice.reset,stop:{ voice.stop() })
-                    }
-                }
-                #endif
-                Button(sending ? "发送中" : retryQueue != nil ? "重试排队" : draft.failed ? "重试" : "发送") {
-                    #if os(iOS)
-                    if canSendVoice {
-                        voice.stop(send:.init(route:target,transaction:store.drafts[key]?.transaction))
-                        return
-                    }
-                    #endif
-                    Task { await send(target,queue:retryQueue) }
-                }.buttonStyle(ActionStyle())
-                    .disabled(!permitted || !ready || changedTarget || draft.busy || sending ||
-                        (voiceBusy ? !canSendVoice || retryQueue != nil :
-                            draft.attachment == nil && draft.references.isEmpty && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-            }.padding(.trailing, 6).background(Color.canvas, in: RoundedRectangle(cornerRadius: 13))
-                .padding(.vertical, 6)
-        }.padding(.horizontal, 12).background(Color.surface)
-        #if os(iOS)
-        .onGeometryChange(for: Bool.self) { $0.size.width < 420 } action: { compactComposer = $0 }
-        #endif
+                    Button(sending ? "发送中" : retryQueue != nil ? "重试排队" : draft.failed ? "重试" : "发送") {
+                        #if os(iOS)
+                        if canSendVoice {
+                            voice.stop(send:.init(route:target,transaction:store.drafts[key]?.transaction))
+                            return
+                        }
+                        #endif
+                        Task { await send(target,queue:retryQueue) }
+                    }.buttonStyle(ActionStyle())
+                        .disabled(!permitted || !ready || changedTarget || draft.busy || sending ||
+                            (voiceBusy ? !canSendVoice || retryQueue != nil :
+                                draft.attachment == nil && draft.references.isEmpty && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                }.padding(.horizontal,6)
+                // Keep the same editor and selection while moving it above the tools.
+                messageField
+                    .disabled(!canCompose)
+                    .opacity(recordingBar ? 0 : 1)
+                    .allowsHitTesting(!recordingBar)
+                    .accessibilityHidden(recordingBar)
+                    .frame(width:expanded ? nil : composerSlot.width)
+                    .padding(.leading,expanded ? 15 : composerSlot.minX)
+                    .padding(.trailing,expanded ? 15 : 0)
+                    .padding(.bottom,expanded ? 44 : 0)
+            }
+            .coordinateSpace(name:"composer")
+            .background(Color.surface,in:RoundedRectangle(cornerRadius:22))
+            .overlay { RoundedRectangle(cornerRadius:22).strokeBorder(Color.line).allowsHitTesting(false) }
+            .shadow(color:.black.opacity(0.06),radius:5,y:1)
+            .padding(.vertical,6)
+        }.padding(.horizontal,12).background(Color.surface)
         .onDrop(of:[UTType.data],isTargeted:nil) { providers in
             guard ready, writable, draft.edit == nil, !draft.busy, !sending else { return false }
             let originalKey = key
@@ -937,7 +965,7 @@ struct ChatView: View {
             }
         }
             .font(.chatBody)
-            .lineLimit(size.isAccessibilitySize ? 1...3 : 1...6).textFieldStyle(.plain).autocorrectionDisabled()
+            .lineLimit(1...(composerFocused ? (size.isAccessibilitySize ? 3 : 6) : 1)).textFieldStyle(.plain).autocorrectionDisabled()
             .focused($composerFocused)
             .frame(minHeight:44).contentShape(Rectangle())
             .onTapGesture { composerFocused = true }
@@ -1309,6 +1337,10 @@ final class TimelineCache {
                       message.blocks.contains(where:{ $0["type"] == .string("text") && $0["isStreaming"] != .bool(true) }),
                   let seconds = Int(exactly:((message.updatedAt - start) / 1000).rounded(.down)) else { continue }
             starts[key] = nil
+            if seconds == 0 {
+                labels[row.id] = "用时不到 1 秒"
+                continue
+            }
             var parts = [String]()
             if seconds >= 86400 { parts.append("\(seconds / 86400) 天") }
             if seconds >= 3600 { parts.append("\(seconds / 3600 % 24) 小时") }

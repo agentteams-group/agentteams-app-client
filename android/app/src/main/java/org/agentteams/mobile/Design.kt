@@ -30,8 +30,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-internal val brandGreen = Color(0xff1bc67b)
-private val brandGreenPressed = Color(0xff16a868)
+private val lime = Color(0xffdaee7b)
+internal val actionPrimary = Color(0xff1bc67b)
+internal val actionPrimaryInk = Color(0xff092b20)
+private val actionPrimaryPressed = Color(0xff16a868)
 private val ink = Color(0xff22252a)
 private val compact = TextStyle(fontSize = 12.sp, lineHeight = 18.sp)
 private val caption = TextStyle(fontSize = 11.sp, lineHeight = 16.sp)
@@ -70,14 +72,14 @@ private val type = Typography(
     val focused by interaction.collectIsFocusedAsState()
     val bg = when {
         !enabled -> colors.primaryContainer
-        primary -> if (pressed) brandGreenPressed else brandGreen
+        primary -> if (pressed) actionPrimaryPressed else actionPrimary
         pressed -> colors.surfaceContainer
         else -> colors.surface
     }
     val fg = when {
         !enabled -> colors.onSurfaceVariant
         danger -> colors.error
-        primary -> ink
+        primary -> actionPrimaryInk
         else -> colors.onSurface
     }
     val shape = RoundedCornerShape(6.dp)
@@ -118,7 +120,7 @@ private val type = Typography(
 
 @Composable internal fun Tabs(names: List<String>, selected: Int, divider: Boolean = true, select: (Int) -> Unit) {
     // The primary fill is too light for a thin selection indicator on white.
-    val indicator = if (isSystemInDarkTheme()) brandGreen else Color(0xff098554)
+    val indicator = if (isSystemInDarkTheme()) actionPrimary else Color(0xff098554)
     Row(Modifier.horizontalScroll(rememberScrollState())) {
         names.forEachIndexed { index, name ->
             Column(Modifier.selectable(index == selected, role = Role.Tab) { select(index) }.widthIn(min = 48.dp),

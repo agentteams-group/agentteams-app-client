@@ -16,6 +16,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.content.ReceiveContentListener
 import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.lazy.*
@@ -147,6 +153,57 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
         Icon(Icons.Outlined.ArrowDownward, contentDescription = null, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(6.dp))
         Text(if (unread > 0 || latest > baseline) "新消息" else "回到最新")
+    }
+}
+
+// Keep a single editor in the composition so changing rows preserves the IME and selection.
+@OptIn(ExperimentalLayoutApi::class)
+@Composable private fun ChatComposer(
+    draft: String, placeholder: String, onDraft: (String) -> Unit,
+    trailing: @Composable RowScope.() -> Unit, leading: @Composable RowScope.() -> Unit,
+) {
+    val focus = LocalFocusManager.current
+    var expanded by remember { mutableStateOf(false) }
+    val imeVisible = WindowInsets.isImeVisible
+    var seenIme by remember(expanded) { mutableStateOf(false) }
+    LaunchedEffect(expanded, imeVisible) {
+        if (expanded && imeVisible) seenIme = true
+        if (expanded && seenIme && !imeVisible) focus.clearFocus()
+    }
+    val lines = if (!expanded) 1 else if (LocalDensity.current.fontScale >= 1.3f) 3 else 6
+    Layout(content = {
+        Row(verticalAlignment = Alignment.CenterVertically, content = leading)
+        BasicTextField(draft, onDraft, Modifier.onFocusChanged { expanded = it.isFocused }
+            .semantics { contentDescription = "消息输入框" }
+            .onPreviewKeyEvent { event ->
+                if (event.key != Key.Tab || event.type != KeyEventType.KeyDown ||
+                    event.isCtrlPressed || event.isAltPressed || event.isMetaPressed) return@onPreviewKeyEvent false
+                focus.moveFocus(if (event.isShiftPressed) FocusDirection.Previous else FocusDirection.Next)
+            }, maxLines = lines, textStyle = chatBody.copy(color = MaterialTheme.colorScheme.onSurface),
+            decorationBox = { input ->
+                Box(Modifier.heightIn(min = if (expanded) 40.dp else 48.dp)
+                    .padding(horizontal = if (expanded) 10.dp else 4.dp, vertical = 6.dp), contentAlignment = Alignment.CenterStart) {
+                    if (draft.isEmpty()) Text(placeholder, style = chatBody, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    input()
+                }
+            })
+        Row(verticalAlignment = Alignment.CenterVertically, content = trailing)
+    }, modifier = Modifier.fillMaxWidth()) { children, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val left = children[0].measure(loose)
+        val right = children[2].measure(loose)
+        val width = constraints.maxWidth
+        val available = if (expanded) width else (width - left.width - right.width).coerceAtLeast(0)
+        val input = children[1].measure(loose.copy(minWidth = available, maxWidth = available))
+        val barHeight = maxOf(left.height, right.height, if (expanded) 0 else input.height)
+        val barTop = if (expanded) input.height else 0
+        layout(width, barTop + barHeight) {
+            left.placeRelative(0, barTop + (barHeight - left.height) / 2)
+            right.placeRelative(width - right.width, barTop + (barHeight - right.height) / 2)
+            if (expanded) input.placeRelative(0, 0)
+            else input.placeRelative(left.width, (barHeight - input.height) / 2)
+        }
     }
 }
 
@@ -661,55 +718,64 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
             val progress = state.upload?.takeIf { it.first == destination.id }?.second
             if (progress != null) LinearProgressIndicator({ progress / 100f }, Modifier.fillMaxWidth())
             else if (sendingFile || (attachment != null && state.sending)) LinearProgressIndicator(Modifier.fillMaxWidth())
-            Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(13.dp))
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(13.dp)).padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.height(6.dp))
+            val capsule = RoundedCornerShape(24.dp)
+            Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, capsule)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, capsule).padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
                 key(destination.id, target, thread, reply, editing) {
                     SpeechInput(ready && writable && !state.sending && !sendingFile && !failed, model, transaction to execution, append = { text, send ->
                         draft = listOf(draft, text).filter { it.isNotBlank() }.joinToString(" ")
                         transaction = UUID.randomUUID().toString()
                         if (send) voiceSend = transaction
                     }, error = { inputError = it }) { mic ->
-                        if (editing == null) Box {
-                            IconButton(onClick = { attachmentsOpen = true }, enabled = attachable, modifier = Modifier.size(48.dp)) {
-                                Icon(Icons.Outlined.Add, "添加附件")
-                            }
-                            DropdownMenu(expanded = attachmentsOpen, onDismissRequest = { attachmentsOpen = false }) {
-                                if (running && valid && !failed && editing == null) {
-                                    DropdownMenuItem(text = { Text("排队发送") }, onClick = {
+                        ChatComposer(draft, if (canSteer) "补充当前任务…" else "输入消息…",
+                            onDraft = { draft = it; inputError = null; transaction = UUID.randomUUID().toString() },
+                            trailing = {
+                                mic()
+                                Action(if (state.sending) "发送中" else if (failed) "重试" else "发送", sendEnabled, primary = true) { submit() }
+                            }) {
+                            if (editing == null) Box {
+                                IconButton(onClick = { attachmentsOpen = true }, enabled = attachable, modifier = Modifier.size(36.dp, 48.dp)) {
+                                    Icon(Icons.Outlined.Add, "添加附件")
+                                }
+                                DropdownMenu(expanded = attachmentsOpen, onDismissRequest = { attachmentsOpen = false }) {
+                                    if (running && valid && !failed && editing == null) {
+                                        DropdownMenuItem(text = { Text("排队发送") }, onClick = {
+                                            attachmentsOpen = false
+                                            if (model.state.value.execution(destination.id, target) == execution) {
+                                                model.enqueue(destination.id, QueuedMessage(referenceBody(draft.trim(), refs), target.ifBlank { null }, transaction,
+                                                    execution, attachment, messageRelations(reply, thread).withReferences(refs)))
+                                                draft = ""; refs = emptyList(); reply = null; transaction = UUID.randomUUID().toString()
+                                                model.attach(destination.id, null)
+                                            } else inputError = "执行已变化，请确认发送目标"
+                                        })
+                                    }
+                                    if (referenceTeam != null) DropdownMenuItem(text = { Text("引用团队文件") },
+                                        onClick = { attachmentsOpen = false; referencesOpen = true })
+                                    DropdownMenuItem(text = { Text("从我的文件选择") }, onClick = { attachmentsOpen = false; filesOpen = true })
+                                    DropdownMenuItem(text = { Text("照片") }, onClick = { attachmentsOpen = false; document.launch(arrayOf("image/*")) })
+                                    DropdownMenuItem(text = { Text("上传设备文件") }, onClick = { attachmentsOpen = false; document.launch(arrayOf("*/*")) })
+                                    DropdownMenuItem(text = { Text("粘贴图片") }, onClick = {
                                         attachmentsOpen = false
-                                        if (model.state.value.execution(destination.id, target) == execution) {
-                                            model.enqueue(destination.id, QueuedMessage(referenceBody(draft.trim(), refs), target.ifBlank { null }, transaction,
-                                                execution, attachment, messageRelations(reply, thread).withReferences(refs)))
-                                            draft = ""; refs = emptyList(); reply = null; transaction = UUID.randomUUID().toString()
-                                            model.attach(destination.id, null)
-                                        } else inputError = "执行已变化，请确认发送目标"
+                                        val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                                        val uri = clipboard?.primaryClip?.takeIf { it.itemCount > 0 && it.description.hasMimeType("image/*") }
+                                            ?.getItemAt(0)?.uri?.takeIf { it.scheme == "content" }
+                                        if (uri != null) pickFile(uri) else inputError = "剪贴板里没有可读取的图片"
                                     })
                                 }
-                                if (referenceTeam != null) DropdownMenuItem(text = { Text("引用团队文件") },
-                                    onClick = { attachmentsOpen = false; referencesOpen = true })
-                                DropdownMenuItem(text = { Text("从我的文件选择") }, onClick = { attachmentsOpen = false; filesOpen = true })
-                                DropdownMenuItem(text = { Text("照片") }, onClick = { attachmentsOpen = false; document.launch(arrayOf("image/*")) })
-                                DropdownMenuItem(text = { Text("上传设备文件") }, onClick = { attachmentsOpen = false; document.launch(arrayOf("*/*")) })
-                                DropdownMenuItem(text = { Text("粘贴图片") }, onClick = {
-                                    attachmentsOpen = false
-                                    val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
-                                    val uri = clipboard?.primaryClip?.takeIf { it.itemCount > 0 && it.description.hasMimeType("image/*") }
-                                        ?.getItemAt(0)?.uri?.takeIf { it.scheme == "content" }
-                                    if (uri != null) pickFile(uri) else inputError = "剪贴板里没有可读取的图片"
-                                })
                             }
-                        }
-                        if (pickTarget && target.isEmpty()) {
                             var menu by remember { mutableStateOf(false) }
                             Box {
-                                IconButton(enabled = ready && writable && !state.sending && !sendingFile, onClick = { menu = true },
-                                    modifier = Modifier.size(48.dp)) {
+                                IconButton(enabled = members.isNotEmpty() && ready && writable && !state.sending && !sendingFile, onClick = { menu = true },
+                                    modifier = Modifier.size(36.dp, 48.dp)) {
                                     Icon(Icons.Outlined.AlternateEmail, "提及成员",
                                         Modifier.size(18.dp))
                                 }
                                 DropdownMenu(menu, { menu = false }) {
                                     members.forEach { (id, name) ->
                                         DropdownMenuItem(text = { Text(name) }, leadingIcon = { Avatar(name, true, state.avatarKey(id)) },
+                                            trailingIcon = if (editing == null && target == id) ({ Icon(Icons.Outlined.Check, "已选择") }) else null,
                                             onClick = {
                                                 if (editing == null) target = id else draft = "${draft.trimEnd()} $id".trimStart()
                                                 transaction = UUID.randomUUID().toString()
@@ -718,25 +784,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                                     }
                                 }
                             }
-                        }
-                        if (ready && writable) ContextMeter(state, model.api, destination.id, groupReadStatus, timeline)
-                        BasicTextField(draft, { draft = it; inputError = null; transaction = UUID.randomUUID().toString() },
-                            Modifier.weight(1f).heightIn(min = 48.dp).semantics { contentDescription = "消息输入框" }
-                                .onPreviewKeyEvent { event ->
-                                    if (event.key != Key.Tab || event.type != KeyEventType.KeyDown ||
-                                        event.isCtrlPressed || event.isAltPressed || event.isMetaPressed) return@onPreviewKeyEvent false
-                                    focus.moveFocus(if (event.isShiftPressed) FocusDirection.Previous else FocusDirection.Next)
-                                }, maxLines = 6,
-                            textStyle = chatBody.copy(color = MaterialTheme.colorScheme.onSurface),
-                            decorationBox = { input ->
-                                Box(Modifier.heightIn(min = 48.dp).padding(vertical = 8.dp), contentAlignment = Alignment.CenterStart) {
-                                    if (draft.isEmpty()) Text(if (canSteer) "补充当前任务…" else "输入消息…", style = chatBody, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    input()
-                                }
-                            })
-                        mic()
-                        Action(if (state.sending) "发送中" else if (failed) "重试" else "发送", sendEnabled, primary = true) {
-                            submit()
+                            if (ready && writable) ContextMeter(state, model.api, destination.id, groupReadStatus, timeline)
                         }
                     }
                 }
@@ -777,7 +825,9 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                 } else {
                     if (state.syncError == null && !ready && roomError == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                     val (today, zone) = rememberChatDay()
-                    LazyColumn(Modifier.fillMaxSize().historyAnchor(list, follow).nestedScroll(historyScroll), state = list,
+                    LazyColumn(Modifier.fillMaxSize().historyAnchor(list, follow).nestedScroll(historyScroll)
+                        .pointerInput(focus) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false); focus.clearFocus() } },
+                        state = list,
                         reverseLayout = true, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                         if (summaryId == null && runLabel != null && thread == null) item(key = "current-run") {
                             RunSteps(emptyList(), true, runLabel, stop = stop)
@@ -1224,6 +1274,7 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
                         message.stopped -> "已停止"
                         message.streaming && !waitingForDecision -> "正在输出…"
                         accepted -> "$time 已补充至当前轮" + if (read) " · 已读" else ""
+                        elapsed == 0L -> "$time · 用时不到 1 秒"
                         elapsed != null -> "$time · 用时 " + if (elapsed < 60) "$elapsed 秒" else "${elapsed / 60} 分 ${elapsed % 60} 秒"
                         readers.isNotEmpty() -> "$time ${readers.readSummary()}"
                         read -> "$time 已读"

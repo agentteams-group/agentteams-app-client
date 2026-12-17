@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 public enum JSONValue: Codable, Sendable, Equatable {
     case string(String), number(Double), bool(Bool), object([String: JSONValue]), array([JSONValue]), null
@@ -33,6 +34,23 @@ public enum JSONValue: Codable, Sendable, Equatable {
 public struct ServerAddress: Codable, Hashable, Sendable {
     public let base: URL
     package var usesUnencryptedHTTP: Bool { base.scheme?.lowercased() == "http" }
+
+    package static func scannedEntry(_ raw: String) -> (address:String, fingerprint:String?)? {
+        let parts = raw.split(separator:"#",maxSplits:1,omittingEmptySubsequences:false)
+        let entry = String(parts[0])
+        guard entry.hasPrefix("https://"), let address = try? ServerAddress(entry),
+              let host = address.base.host(percentEncoded: false),
+              IPv4Address(host) != nil || IPv6Address(host) != nil else { return nil }
+        let literal = host.contains(":") ? "[\(host)]" : host
+        let port = address.base.port.map { ":\($0)" } ?? ""
+        guard entry == "https://\(literal)\(port)" else { return nil }
+        guard parts.count == 2 else { return (entry,nil) }
+        let prefix = "at-ca-sha256="
+        let fingerprint = parts[1].dropFirst(prefix.count)
+        guard parts[1].hasPrefix(prefix), fingerprint.count == 64,
+              fingerprint.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
+        return (entry,fingerprint.uppercased())
+    }
 
     public init(_ raw: String) throws {
         guard let c = URLComponents(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),

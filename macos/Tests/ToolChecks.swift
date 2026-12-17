@@ -8,6 +8,10 @@ func checkTools() throws {
     }
     let file = step("read_file",.string(#"{"path":"资料/验收说明.md"}"#),"in_progress")
     precondition(file.title == "读取文件" && file.target == "资料/验收说明.md" && file.running)
+    let child = ToolActivity(["type":.string("tool_call"),"tool_name":.string("Agent"),
+                              "subagent_action":.string("spawn_agent"),"subagent_target":.string("Reviewer · 扫描目录"),
+                              "status":.string("running")],index:0)
+    precondition(child.title == "创建子智能体" && child.target == "Reviewer · 扫描目录" && child.running)
     let task = step("teamharness.task",.object(["action":.string("submit"),"taskId":.string("T1")]),"succeeded",
                     .object(["structuredContent":.string(#"{"ok":true,"task":{"status":"submitted"}}"#)]))
     precondition(task.title == "提交任务结果" && task.target == "T1" && task.summary == "已提交，待验收")
@@ -48,14 +52,15 @@ func checkTools() throws {
     let projected = RoomFeed(room,agents:["@agent:s"]).process["$a"]!.first!
     let timed = ToolActivity(projected,index:4)
     precondition(timed.elapsed == "≈2.3s")
-    precondition(timed.elapsedHelp == "估算耗时 2300 ms")
-    for (milliseconds, label) in [(0.5,"<1ms"),(2.0,"2ms"),(99.0,"99ms"),(99.9,"99ms"),(100.0,"0.1s"),
-                                  (800.0,"0.8s"),(1000.0,"1.0s"),(1300.0,"1.3s")] {
+    precondition(timed.elapsedHelp?.hasPrefix("估算耗时 2300 ms\n开始 ") == true)
+    for (milliseconds, label) in [(0.5,"<1ms"),(2.0,"2ms"),(4.0,"4ms"),(99.0,"99ms"),(99.9,"99ms"),(100.0,"0.1s"),
+                                  (207.0,"0.2s"),(800.0,"0.8s"),(1000.0,"1.0s"),(1300.0,"1.3s")] {
         let sample = ToolActivity(["started_at":.number(1000),"finished_at":.number(1000 + milliseconds)],index:0)
         precondition(sample.elapsed == label, "Unexpected duration: \(sample.elapsed ?? "nil")")
     }
     let precise = ToolActivity(["started_at":.number(1000),"finished_at":.number(2325)],index:0)
-    precondition(precise.elapsed == "1.3s" && precise.elapsedHelp == "耗时 1325 ms")
+    precondition(precise.elapsed == "1.3s" && precise.elapsedHelp?.hasPrefix("耗时 1325 ms\n开始 ") == true)
+    precondition(precise.elapsedHelp?.contains(":01.000\n结束 ") == true && precise.elapsedHelp?.hasSuffix(":02.325") == true)
     precondition(timed.id == ToolActivity(call,index:0).id)
     let different = try sampleEvent("$e",3300,["m.relates_to":.object(["rel_type":.string("m.replace"),"event_id":.string("$a")]),
                                               "m.new_content":.object(data([done],run:"other"))])

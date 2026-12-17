@@ -9,6 +9,23 @@ struct ToolPresentationTests {
         #expect(step.running && step.lineTitle == "优化上下文")
     }
 
+    @Test func subagentOperationsHaveDistinctExecutionLabels() {
+        let calls = [("spawn_agent","创建子智能体"),("wait_agent","等待子智能体"),("close_agent","关闭子智能体")]
+        for (tool,title) in calls {
+            let step = RunProcess.Step(id:tool,data:["tool_name":.string(tool), "status":.string("succeeded")])
+            #expect(step.lineTitle == title)
+        }
+        var step = RunProcess.Step(id:"spawn",data:["tool_name":.string("spawn_agent"),
+            "status":.string("running"),"arguments":.object(["target":.string("Laplace · 扫描目录")])])
+        #expect(step.lineTitle == "创建子智能体 · Laplace · 扫描目录")
+        step.data["status"] = .string("failed")
+        #expect(step.lineTitle == "创建子智能体 · Laplace · 扫描目录")
+        step.data["tool_name"] = .string("delegate_task")
+        step.data["subagent_action"] = .string("spawn_agent")
+        step.data["subagent_target"] = .string("检查测试")
+        #expect(step.lineTitle == "创建子智能体 · 检查测试")
+    }
+
     @Test func receiptSummariesKeepFileNamesButHidePathsAndMessageContents() {
         var step = RunProcess.Step(id:"file",data:["tool_name":.string("teamharness.artifact"),
             "arguments":.object(["action":.string("publish_file"),"path":.string("/private/draft")]),
@@ -187,13 +204,20 @@ struct ToolPresentationTests {
 
     @Test func elapsedTimeDistinguishesEstimatesAndRejectsInvalidIntervals() {
         var step = RunProcess.Step(id:"a",data:["started_at":.number(100),"finished_at":.number(1800)])
-        #expect(step.elapsedLabel == "1.7 秒")
+        #expect(step.elapsedLabel == "1.7S")
+        #expect(step.elapsedDetail?.hasPrefix("耗时 1700 ms\n开始 ") == true)
+        #expect(step.elapsedDetail?.contains("\n结束 ") == true)
+        for (end,label) in [(100.5,"<1ms"), (104,"4ms"), (199.9,"99ms"), (200,"0.1S"), (318,"0.2S")] {
+            step.data["finished_at"] = .number(end)
+            #expect(step.elapsedLabel == label)
+        }
         step.data["timing_estimated"] = .bool(true)
-        #expect(step.elapsedLabel == "约 1.7 秒")
+        #expect(step.elapsedLabel == "≈0.2S")
+        #expect(step.elapsedDetail?.hasPrefix("估算耗时 218 ms") == true)
         step.data["finished_at"] = .number(126)
-        #expect(step.elapsedLabel == "约 26 毫秒")
+        #expect(step.elapsedLabel == "≈26ms")
         step.data["finished_at"] = .number(90)
-        #expect(step.elapsedLabel == nil)
+        #expect(step.elapsedLabel == nil && step.elapsedDetail == nil)
         step.data["finished_at"] = nil
         #expect(step.elapsedLabel == nil)
     }

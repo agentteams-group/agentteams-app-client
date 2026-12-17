@@ -1,6 +1,14 @@
 package org.agentteams.mobile
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.window.Popup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -12,6 +20,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -29,6 +38,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
 import kotlinx.serialization.json.*
 import kotlinx.coroutines.CancellationException
@@ -66,7 +78,8 @@ import org.agentteams.mobile.core.*
             }
             if (pending.isNotEmpty()) {
                 val label = runLabel.takeIf { index > lastStep }
-                RunSteps(pending.toList(), label != null, label, focusedCall, stop.takeIf { label != null })
+                RunSteps(pending.toList(), label != null, label, focusedCall, stop.takeIf { label != null },
+                    completed = message.completed && !message.stopped && index > lastStep)
                 pending.clear()
             }
             if (block == null) break
@@ -100,8 +113,12 @@ import org.agentteams.mobile.core.*
                         else -> message.body
                     })
                 }
-                "error" -> if (data.text("kind") == "failed") ErrorBanner(data.text("title") ?: message.body)
-                    else Text(data.text("title") ?: message.body, style = MaterialTheme.typography.bodySmall)
+                "error", "end" -> when (block.runEndKind) {
+                    "failed" -> ErrorBanner(data.text("title") ?: message.body)
+                    "quiet", "completed" -> Unit
+                    "cancelled" -> if (!message.stopped) Text("已停止", style = MaterialTheme.typography.bodySmall)
+                    else -> Text(data.text("title") ?: message.body, style = MaterialTheme.typography.bodySmall)
+                }
                 "review.report" -> {
                     val chatRoom = state.matrix.rooms[room]
                     val editable = chatRoom != null && state.writable(chatRoom.id) && !state.sending &&
@@ -190,7 +207,7 @@ import org.agentteams.mobile.core.*
     }
 }
 
-@Composable internal fun RunSteps(blocks: List<JsonObject>, streaming: Boolean, runLabel: String? = null, focusedCall: String? = null, stop: (() -> Unit)? = null) {
+@Composable internal fun RunSteps(blocks: List<JsonObject>, streaming: Boolean, runLabel: String? = null, focusedCall: String? = null, stop: (() -> Unit)? = null, completed: Boolean = false) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val calls = remember(blocks) {
         blocks.map { if (it.text("type") == "tool_call") ToolStep(it.obj("payload") ?: it) else null }
@@ -241,6 +258,7 @@ import org.agentteams.mobile.core.*
                 Text("${blocks.size} 步 · ${tools.size} 次工具调用", Modifier.weight(1f),
                     style = MaterialTheme.typography.bodySmall, color = muted)
             }
+            if (completed) Icon(Icons.Filled.Check, "已完成", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.tertiary)
             if (failed > 0) Icon(Icons.Outlined.ErrorOutline, "$failed 次工具调用失败",
                 Modifier.size(15.dp), tint = MaterialTheme.colorScheme.error)
             if (blocks.isNotEmpty()) Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
@@ -286,6 +304,54 @@ import org.agentteams.mobile.core.*
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable private fun ToolDuration(step: ToolStep, label: String) {
+    val detail = remember(step.startedAt, step.finishedAt, step.timingEstimated) {
+        val format = DateTimeFormatter.ofPattern("HH:mm:ss.SSS").withZone(ZoneId.systemDefault())
+        buildString {
+            append("${step.durationMs} 毫秒")
+            if (step.timingEstimated) append("（估算）")
+            step.startedAt?.let { append("\n开始  " + format.format(Instant.ofEpochMilli(it))) }
+            step.finishedAt?.let { append("\n结束  " + format.format(Instant.ofEpochMilli(it))) }
+        }
+    }
+    var held by remember(detail) { mutableStateOf(false) }
+    Box(Modifier.semantics(mergeDescendants = true) { contentDescription = "工具耗时 $detail" }
+        .onFocusChanged { if (!it.hasFocus) held = false }
+        .onKeyEvent {
+            if (it.key != Key.Enter && it.key != Key.DirectionCenter && it.key != Key.Spacebar) return@onKeyEvent false
+            held = it.type == KeyEventType.KeyDown
+            true
+        }.focusable()
+        .pointerInput(detail) {
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                down.consume()
+                held = true
+                try {
+                    while (true) {
+                        val change = awaitPointerEvent().changes.singleOrNull() ?: break
+                        if (!change.pressed) {
+                            change.consume()
+                            break
+                        }
+                        val p = change.position
+                        if (change.isConsumed || p.x < 0 || p.y < 0 || p.x >= size.width || p.y >= size.height ||
+                            (p - down.position).getDistance() > viewConfiguration.touchSlop) break
+                    }
+                } finally { held = false }
+            }
+        }.sizeIn(minWidth = 44.dp, minHeight = 36.dp), contentAlignment = Alignment.Center) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (held) Popup(popupPositionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider()) {
+            Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.inverseSurface,
+                contentColor = MaterialTheme.colorScheme.inverseOnSurface) {
+                Text(detail, Modifier.padding(horizontal = 10.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
 @Composable private fun ToolDetails(step: ToolStep, active: Boolean, focused: Boolean, reveal: (() -> Unit)?) {
     val row = remember { BringIntoViewRequester() }
     LaunchedEffect(focused) {
@@ -323,8 +389,8 @@ import org.agentteams.mobile.core.*
             Text(listOfNotNull(step.action, if (details) step.name.takeIf { it.isNotBlank() } else step.shortName).joinToString(" · "),
                 Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
                 color = if (active && step.running) tint else LocalContentColor.current, style = MaterialTheme.typography.titleSmall)
-            Text(step.statusLabel(active) + (step.durationMs?.let { " · $it ms" } ?: ""),
-                style = MaterialTheme.typography.bodySmall, color = tint)
+            Text(step.statusLabel(active), style = MaterialTheme.typography.bodySmall, color = tint)
+            step.durationLabel?.let { ToolDuration(step, it) }
             Icon(if (details) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                 null, Modifier.padding(start = 4.dp).size(16.dp), tint = muted)
         }
