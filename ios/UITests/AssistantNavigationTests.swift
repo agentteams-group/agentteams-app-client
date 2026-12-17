@@ -153,7 +153,8 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertFalse(fields[0].isEmpty)
         XCTAssertTrue(fields[1].contains(where:\.isNumber))
         let accessibilitySize = env["AT_IOS_AX_SIZE"]?.localizedCaseInsensitiveContains("accessibility") == true
-        for name in ["添加附件","提及成员","语音输入"] {
+        XCTAssertFalse(app.buttons["提及成员"].exists)
+        for name in ["添加附件","语音输入"] {
             let button = app.buttons[name]
             let minimumWidth: CGFloat = name == "语音输入"
                 ? (accessibilitySize ? 44 : 36)
@@ -367,22 +368,17 @@ final class AssistantNavigationTests: XCTestCase {
         let room = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",name + "、")).firstMatch
         XCTAssertTrue(room.waitForExistence(timeout:15))
         room.tap()
-        let at = app.buttons["提及成员"]
-        XCTAssertTrue(at.wait(for:\.isEnabled,toEqual:true,timeout:10))
-        at.tap()
-        let choice = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@", "mention.@" + target + ":")).firstMatch
-        XCTAssertTrue(choice.wait(for:\.isHittable,toEqual:true,timeout:6))
-        XCTAssertTrue(choice.label.contains("@" + target + ":"))
-        XCTAssertGreaterThanOrEqual(choice.frame.height + 0.001,44)
-        capture("mentionList")
-        app.buttons["关闭成员选择"].tap()
-        XCTAssertTrue(choice.waitForNonExistence(timeout:3))
         let field = app.textFields["chat.composer"]
+        XCTAssertTrue(field.wait(for:\.isEnabled,toEqual:true,timeout:10))
+        XCTAssertFalse(app.buttons["提及成员"].exists)
+        let choice = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@", "mention.@" + target + ":")).firstMatch
         field.tap()
         field.typeText("hi @zzzz")
         XCTAssertTrue(app.staticTexts["没有匹配的成员"].waitForExistence(timeout:4))
         field.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:4) + String(target.prefix(4)))
         XCTAssertTrue(choice.wait(for:\.isHittable,toEqual:true,timeout:5))
+        XCTAssertTrue(choice.label.contains("@" + target + ":"))
+        XCTAssertGreaterThanOrEqual(choice.frame.height + 0.001,44)
         capture("mentionMatch")
         choice.tap()
         XCTAssertTrue(choice.waitForNonExistence(timeout:4))
@@ -778,12 +774,11 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(send.exists && !send.isEnabled)
         XCTAssertTrue(["","输入消息…"].contains(input.value as? String ?? ""))
         let attach = app.buttons["添加附件"]
-        let mention = app.buttons["提及成员"]
         let context = app.buttons["chat.context"]
-        XCTAssertEqual(attach.frame.maxX,mention.frame.minX,accuracy:0.01)
-        XCTAssertEqual(mention.frame.maxX,context.frame.minX,accuracy:0.01)
+        XCTAssertFalse(app.buttons["提及成员"].exists)
+        XCTAssertEqual(attach.frame.maxX,context.frame.minX,accuracy:0.01)
         if env["AT_IOS_AX_SIZE"] == nil {
-            for tool in [attach,mention,context] {
+            for tool in [attach,context] {
                 XCTAssertEqual(tool.frame.width,30,accuracy:0.5)
                 XCTAssertGreaterThanOrEqual(tool.frame.height + 0.01,44)
             }
@@ -798,13 +793,9 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(files.waitForExistence(timeout:4))
         app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.25)).tap()
         XCTAssertTrue(files.waitForNonExistence(timeout:4))
-        mention.tap()
-        let close = app.buttons["关闭成员选择"]
-        XCTAssertTrue(close.waitForExistence(timeout:4))
-        close.tap()
         input.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout:5))
-        XCTAssertLessThan(input.frame.maxY,mention.frame.minY)
+        XCTAssertLessThan(input.frame.maxY,context.frame.minY)
         let sample = "AgentTeams\n12345"
         input.typeText(sample)
         XCTAssertEqual(input.value as? String,sample)
@@ -2888,7 +2879,8 @@ final class AssistantNavigationTests: XCTestCase {
 
     private func tapComposer(_ app: XCUIApplication, offset: CGFloat) {
         let field = app.textFields["chat.composer"]
-        let controls = app.buttons["提及成员"].frame
+        let mention = app.buttons["提及成员"]
+        let controls = (mention.exists ? mention : app.buttons["chat.context"]).frame
         // The native multi-line editor occupies only part of the 44 pt input row.
         let centerY = abs(field.frame.midY - controls.midY) < 22 ? controls.midY : field.frame.midY
         field.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
