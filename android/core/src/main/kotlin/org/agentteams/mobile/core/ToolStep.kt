@@ -93,7 +93,7 @@ class ToolStep(val data: JsonObject) {
     val durationMs = if (startedAt != null && finishedAt != null && startedAt >= 0 && finishedAt > startedAt)
         finishedAt - startedAt else null
     val durationLabel = durationMs?.let {
-        val label = if (it < 100) "${it}ms" else "%.1fS".format(java.util.Locale.ROOT, it / 1000.0)
+        val label = if (it < 100) "${it}ms" else "%.1fs".format(java.util.Locale.ROOT, it / 1000.0)
         if (timingEstimated) "≈$label" else label
     }
     private fun resultLabel(): String? {

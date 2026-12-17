@@ -247,7 +247,7 @@ class InteractionCardTest {
         compose.onNodeWithText("执行过程").performClick()
         val timing = compose.onNodeWithContentDescription("218 毫秒（估算）", substring = true)
         val tooltip = compose.onNodeWithText("218 毫秒", substring = true)
-        timing.assertTextContains("≈0.2S").performTouchInput { down(center) }
+        timing.assertTextContains("≈0.2s").performTouchInput { down(center) }
         tooltip.assertIsDisplayed()
         compose.onNodeWithText("关闭").assertDoesNotExist()
         timing.performTouchInput { up() }

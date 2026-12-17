@@ -204,15 +204,15 @@ struct ToolPresentationTests {
 
     @Test func elapsedTimeDistinguishesEstimatesAndRejectsInvalidIntervals() {
         var step = RunProcess.Step(id:"a",data:["started_at":.number(100),"finished_at":.number(1800)])
-        #expect(step.elapsedLabel == "1.7S")
+        #expect(step.elapsedLabel == "1.7s")
         #expect(step.elapsedDetail?.hasPrefix("耗时 1700 ms\n开始 ") == true)
         #expect(step.elapsedDetail?.contains("\n结束 ") == true)
-        for (end,label) in [(100.5,"<1ms"), (104,"4ms"), (199.9,"99ms"), (200,"0.1S"), (318,"0.2S")] {
+        for (end,label) in [(100.5,"<1ms"), (104,"4ms"), (199.9,"99ms"), (200,"0.1s"), (318,"0.2s")] {
             step.data["finished_at"] = .number(end)
             #expect(step.elapsedLabel == label)
         }
         step.data["timing_estimated"] = .bool(true)
-        #expect(step.elapsedLabel == "≈0.2S")
+        #expect(step.elapsedLabel == "≈0.2s")
         #expect(step.elapsedDetail?.hasPrefix("估算耗时 218 ms") == true)
         step.data["finished_at"] = .number(126)
         #expect(step.elapsedLabel == "≈26ms")
