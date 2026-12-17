@@ -94,8 +94,10 @@ struct ToolActivity:Identifiable {
         let key = block.text("tool_call_id")
         id = key.isEmpty ? "\(type)-\(index)" : "call-" + key
         name = block["tool_name"]?.string ?? block.text("name")
-        let tool = name.lowercased().replacingOccurrences(of:"-",with:"_")
         let args = (block["arguments"] ?? block["args"] ?? block["input"])?.record ?? [:]
+        let subagent = block.text("subagent_action")
+        let tool = ["spawn_agent","send_input","resume_agent","wait_agent","close_agent","subagent"].contains(subagent)
+            ? subagent : name.lowercased().replacingOccurrences(of:"-",with:"_")
         let result = block["result"] ?? block["output"]
         let outer = result?.record ?? [:]
         let taskTool = ["teamharness.task","mcp__teamharness__task"].contains(tool)
@@ -109,7 +111,7 @@ struct ToolActivity:Identifiable {
         let targets = taskTool ? ["taskId","artifactId","title"] :
             ["path","file_path","directory","query","command","cmd","url","taskId","name","target"]
         let privatePath = artifactTool || messageTool || (taskTool && ["files_list","files_read","files_get","files_put"].contains(action))
-        target = privatePath ? "" : Self.firstLine(targets.map { args.text($0) })
+        target = privatePath ? "" : Self.firstLine([block.text("subagent_target")] + targets.map { args.text($0) })
         let envelope = outer["truncated"] == .bool(false) ? outer["preview"]?.record ?? outer : outer
         let receipt = envelope["structuredContent"]?.record ??
             envelope.rows("content").first { $0.text("type") == "text" }?["text"]?.record ?? envelope
@@ -192,7 +194,13 @@ struct ToolActivity:Identifiable {
         case "list_directory","listdirectory","ls": return ("查看目录","folder")
         case "search","web_search","websearch","grep","file_search": return ("搜索","magnifyingglass")
         case "exec","execute_command","executecommand","execute_shell_command","shell","bash": return ("执行命令","terminal")
-        case "spawn","spawn_agent","sessions_spawn","delegate_task": return ("分派任务","person.2")
+        case "spawn","sessions_spawn","delegate_task": return ("分派任务","person.2")
+        case "spawn_agent": return ("创建子智能体","person.badge.plus")
+        case "send_input": return ("向子智能体发送消息","paperplane")
+        case "resume_agent": return ("恢复子智能体","arrow.clockwise")
+        case "wait_agent": return ("等待子智能体","person.2")
+        case "close_agent": return ("关闭子智能体","person.2")
+        case "subagent": return ("子智能体操作","person.2")
         case "teamharness.message","mcp__teamharness__message": return ("发送消息","bubble.left")
         default: return tool.contains(".") || tool.hasPrefix("mcp") ? ("外部工具","puzzlepiece") : ("","wrench")
         }
