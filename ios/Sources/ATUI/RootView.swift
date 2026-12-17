@@ -166,6 +166,7 @@ private struct ConversationRow: View {
     let id: String
     let title: String
     var team: Team?
+    var roomTitle: String?
     var pending = 0
     @Environment(\.dynamicTypeSize) private var size
     var body: some View {
@@ -175,7 +176,7 @@ private struct ConversationRow: View {
         let details = size.isAccessibilitySize ? AnyLayout(HStackLayout()) : AnyLayout(VStackLayout(alignment:.trailing,spacing:3))
         Button {
             if let team { store.path.append(.team(team.id)) }
-            else { store.openRoom(id, name: title) }
+            else { store.openRoom(id, name: roomTitle ?? title) }
         } label: {
             HStack(spacing: 11) {
                 Avatar(store: store, roomID: id)
@@ -197,40 +198,65 @@ private struct ConversationRow: View {
                 }.multilineTextAlignment(.leading)
             }.padding(.vertical, 6).frame(minHeight: 54).contentShape(Rectangle())
         }.buttonStyle(.plain)
-        Divider()
+        if roomTitle == nil { Divider() }
     }
 }
 
 private struct TeamPage: View {
-    @Environment(\.dynamicTypeSize) private var size
     let store: AppStore
     let team: Team
+
     var body: some View {
+        let roomID = team.teamRoomID ?? ""
+        let room = store.matrix.rooms[roomID]
+        let directory = team.directory(room: room?.members ?? [:], workers: store.workers, userID: store.session?.userID)
         ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(store.isAdmin(team) ? "团队管理员" : "成员").foregroundStyle(Color.muted)
-                Text(team.title).font(.heading)
-                Text("团队群聊").font(.section).accessibilityAddTraits(.isHeader).padding(.top, 10)
-                if let id = team.teamRoomID, store.matrix.rooms[id] != nil {
-                    ConversationRow(store: store, id: id, title: team.title)
-                }
-                Text("成员").font(.section).accessibilityAddTraits(.isHeader).padding(.top, 10)
-                if let roomID = team.teamRoomID, let room = store.matrix.rooms[roomID] {
-                    ForEach(room.members.keys.sorted(), id: \.self) { id in
-                        let agent = store.allAssistants.first { $0.matrixUserID == id }
-                        HStack {
-                            Avatar(store: store, roomID: roomID, userID: id, side: 26)
-                            let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading)) : AnyLayout(HStackLayout())
-                            layout {
-                                Text(agent?.name ?? room.members[id] ?? id)
-                                if !size.isAccessibilitySize { Spacer() }
-                                Text(store.memberRole(id,room:roomID)).font(.meta).foregroundStyle(Color.muted)
+            VStack(alignment: .leading, spacing: 0) {
+                if room != nil {
+                    Text(team.title).font(.heading).accessibilityAddTraits(.isHeader)
+                    Text(directory.summary).font(.subheadline).foregroundStyle(Color.muted)
+                        .padding(.top, 5).padding(.bottom, 12)
+                    ConversationRow(store: store, id: roomID, title: "团队群聊", roomTitle: team.title)
+                        .padding(.horizontal, 12).padding(.vertical, 3)
+                        .background(Color.canvas, in: RoundedRectangle(cornerRadius: 14))
+                    group("人类成员", directory.people, agents: false)
+                    Divider().padding(.top, 10)
+                    group("智能体", directory.agents, agents: true)
+                } else { Text("团队已不可访问") }
+            }.padding(.horizontal, 18).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading)
+        }.background(Color.surface).detailBar("团队详情")
+            .task(id: roomID) { if room != nil { try? await store.loadRoom(roomID) } }
+    }
+
+    private func group(_ title: String, _ members: [TeamDirectory.Entry], agents: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text(title).font(.callout.weight(.semibold))
+                Text("\(members.count)").font(.copy).foregroundStyle(Color.muted)
+            }.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+                .padding(.top, 20).padding(.bottom, 6)
+            ForEach(members.indices, id: \.self) { index in
+                let entry = members[index]
+                HStack(alignment: agents ? .top : .center, spacing: 11) {
+                    Avatar(store: store, roomID: team.teamRoomID, userID: entry.userID ?? "@\(entry.name)",
+                           assignedAgent: agents ? entry.name : nil)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(entry.name).font(.callout.weight(.medium))
+                        if !entry.role.isEmpty {
+                            HStack(spacing: 8) {
+                                let accent = entry.role != "Worker"
+                                Text(entry.role).font(.meta).foregroundStyle(accent ? Color.running : Color.muted)
+                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                    .background(accent ? Color.actionPrimary.opacity(0.12) : Color.canvas,
+                                                in: RoundedRectangle(cornerRadius: 5))
+                                if agents { Text(entry.runtime).font(.copy).foregroundStyle(Color.muted) }
                             }
-                        }.accessibilityElement(children:.combine)
+                        }
+                        if agents { Text(entry.intro).font(.subheadline).foregroundStyle(Color.muted) }
                     }
-                }
-            }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        }.background(Color.surface).detailBar("我的团队").task { if let id = team.teamRoomID { try? await store.loadRoom(id) } }
+                }.padding(.vertical, 9).accessibilityElement(children: .combine)
+            }
+        }
     }
 }
 

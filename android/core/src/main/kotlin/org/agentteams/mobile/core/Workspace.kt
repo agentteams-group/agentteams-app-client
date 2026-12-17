@@ -17,8 +17,10 @@ import java.text.Collator
     val humanMembers: List<Member> = emptyList(), val members: List<Member> = emptyList(),
     val workerMembers: List<Member> = emptyList(), val leaderName: String = "",
     val teamRoomID: String = "", val leaderDMRoomID: String = "",
+    val description: String = "", val leaderResponsibilities: String = "", val workerNames: List<String> = emptyList(),
 ) {
-    @Serializable data class Member(val name: String, val role: String? = null, val matrixUserID: String? = null, val matrixUserId: String? = null)
+    @Serializable data class Member(val name: String, val role: String? = null, val matrixUserID: String? = null, val matrixUserId: String? = null,
+        val runtime: String = "", val skills: List<String> = emptyList())
     val title: String get() = teamName?.takeIf(String::isNotEmpty) ?: name
     fun matches(teamId: String?) = teamId != null && (name == teamId || teamName == teamId)
     fun isAdmin(profile: Profile?, userId: String?): Boolean {

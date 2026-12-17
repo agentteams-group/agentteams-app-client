@@ -153,10 +153,10 @@ class TeamRolesTest {
     @Test fun leaderIsListedOnceAndEmptyMemberSectionIsHidden() {
         val team = Team("team", leaderName = "lead", admin = Team.Member("admin"),
             workerMembers = listOf(Team.Member("lead", "team_leader"), Team.Member("dev", "worker")))
-        compose.setContent { AppTheme { TeamRoles(team) } }
+        compose.setContent { AppTheme { TeamRoles(team.directory(emptyMap(), emptyList())) } }
         compose.onAllNodesWithText("lead").assertCountEquals(1)
         compose.onNodeWithText("团队管理员").assertExists()
-        compose.onNodeWithText("团队负责人").assertExists()
+        compose.onNodeWithText("Leader").assertExists()
         compose.onNodeWithText("Worker").assertExists()
         compose.onNodeWithText("成员").assertDoesNotExist()
     }

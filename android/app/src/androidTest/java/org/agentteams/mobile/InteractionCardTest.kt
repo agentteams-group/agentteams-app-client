@@ -854,7 +854,7 @@ class InteractionCardTest {
         compose.setContent { AppTheme { Dashboard(state.copy(selectedTab = 1), model) } }
         compose.onNodeWithText("红队").performClick()
         compose.onNodeWithText("团队群聊").assertIsDisplayed()
-        compose.onAllNodesWithText("红队").assertCountEquals(2)
+        compose.onAllNodesWithText("红队").assertCountEquals(1)
         compose.onNodeWithText("搜索团队或房间").assertDoesNotExist()
         compose.onNodeWithText("成员与角色").assertDoesNotExist()
         compose.onNodeWithText("工作台").assertDoesNotExist()
@@ -869,20 +869,22 @@ class InteractionCardTest {
 
     @Test fun teamPageShowsJoinedMembersAndRolesBelowGroupConversation() {
         val team = Team("red", "红队", admin = Team.Member("admin", matrixUserId = "@me:s"),
-            teamRoomID = "!group:s", leaderName = "lead")
+            teamRoomID = "!group:s", leaderName = "lead", description = "负责交付")
         val room = ChatRoom("!group:s", "红队群", members = mapOf("@me:s" to "小王", "@lead:s" to "Lead", "@dev:s" to "Dev"))
         val state = AppState(session = AccountSession("matrix", "controller", "", "@me:s"), selectedTab = 1,
             teams = listOf(team), matrix = MatrixState(rooms = mapOf(room.id to room)), workers = listOf(
-                Assistant("lead", matrixUserID = "@lead:s"), Assistant("dev", matrixUserID = "@dev:s")))
+                Assistant("lead", matrixUserID = "@lead:s"), Assistant("dev", matrixUserID = "@dev:s", runtime = "codex", skills = listOf("dev-squad-developer"))))
         val model = offlineModel()
         compose.setContent { AppTheme { Dashboard(state, model) } }
         compose.onNodeWithText("红队").performClick()
         compose.onNodeWithText("暂无消息").assertIsDisplayed()
         assertEquals(listOf("dev", "lead", "me"), state.groupAvatars(team).map { it.name })
         compose.onNode(hasText("小王") and hasText("团队管理员")).assertIsDisplayed()
-        compose.onNode(hasText("lead") and hasText("团队负责人")).assertIsDisplayed()
-        compose.onNode(hasText("dev") and hasText("Worker")).assertIsDisplayed()
-        compose.onNode(hasText("红队") and hasClickAction()).performClick()
+        compose.onNode(hasText("lead") and hasText("Leader")).assertIsDisplayed()
+        compose.onNodeWithText("负责交付").assertIsDisplayed()
+        compose.onNodeWithText("人类成员").assertIsDisplayed()
+        compose.onNode(hasText("dev") and hasText("Worker") and hasText("Codex") and hasText("负责功能开发和问题修复。")).assertIsDisplayed()
+        compose.onNode(hasText("团队群聊") and hasClickAction()).performClick()
         compose.runOnIdle { assertEquals("!group:s", model.state.value.selectedRoom?.id) }
     }
 

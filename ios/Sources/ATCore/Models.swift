@@ -115,6 +115,7 @@ public struct Assistant: Decodable, Identifiable, Sendable {
     public let role: String?
     public let team: String?
     public let leaderDMRoomID: String?
+    public let skills: [String]?
     public var id: String { matrixUserID ?? name }
 }
 

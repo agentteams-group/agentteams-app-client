@@ -16,7 +16,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -26,6 +27,8 @@ import kotlinx.coroutines.launch
 import org.agentteams.mobile.core.ArchivedRoom
 import org.agentteams.mobile.core.AvatarKey
 import org.agentteams.mobile.core.Team
+import org.agentteams.mobile.core.TeamDirectory
+import org.agentteams.mobile.core.directory
 import org.agentteams.mobile.core.deletionTasks
 
 @Composable internal fun TeamRoomsScreen(state: AppState, model: AppViewModel, select: (String) -> Unit) {
@@ -123,11 +126,6 @@ import org.agentteams.mobile.core.deletionTasks
         }, dismissButton = { Action("取消") { dismiss() } })
 }
 
-@Composable private fun TeamSection(title: String) {
-    Text(title, style = MaterialTheme.typography.titleMedium, fontSize = 16.sp,
-        modifier = Modifier.padding(top = 10.dp).semantics { heading() })
-}
-
 @Composable internal fun TeamPage(state: AppState, model: AppViewModel, team: Team?, back: () -> Unit) {
     androidx.activity.compose.BackHandler(onBack = back)
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -135,7 +133,7 @@ import org.agentteams.mobile.core.deletionTasks
             IconButton(onClick = back, modifier = Modifier.align(Alignment.CenterStart)) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
             }
-            Text("我的团队", style = MaterialTheme.typography.titleMedium, fontSize = 17.sp)
+            Text("团队详情", style = MaterialTheme.typography.titleMedium, fontSize = 17.sp)
         }
         val room = team?.let { state.matrix.rooms[it.teamRoomID] }
         if (team == null || room == null || !state.canAccessRoom(room.id) || state.archived(room.id)) {
@@ -147,63 +145,58 @@ import org.agentteams.mobile.core.deletionTasks
             catch (failure: CancellationException) { throw failure }
             catch (_: Exception) { /* Keep the last synced roster available offline. */ }
         }
-        val admin = team.isAdmin(state.profile, state.session?.userId)
-        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            item {
-                Text(if (admin) "团队管理员" else "成员", style = chatBody, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            item { Text(team.title, style = MaterialTheme.typography.titleLarge) }
-            item { TeamSection("团队群聊") }
-            item {
-                ConversationRow(team.title, room, team.icon, state.groupAvatars(team)) { model.openRoom(room.id, team.title) }
-            }
-            item { TeamSection("成员") }
-            if (room.members.isEmpty() && !room.fullMembership) item { TeamRoles(team) }
-            items(room.members.keys.sorted(), key = { it }) { id ->
-                val agent = state.assistants.firstOrNull { it.matrixUserID == id }
-                val name = agent?.name ?: room.members[id]?.takeIf { it.isNotBlank() } ?: id
-                val role = when {
-                    id == (team.admin?.matrixUserId ?: team.admin?.matrixUserID) || (admin && id == state.session?.userId) -> "团队管理员"
-                    agent == null -> "成员"
-                    agent.role == "team_leader" || agent.name == team.leaderName -> "团队负责人"
-                    agent in state.managers -> "Manager"
-                    else -> "Worker"
+        val directory = team.directory(room.members, state.workers, state.session?.userId)
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp)) {
+            Text(team.title, style = MaterialTheme.typography.titleLarge)
+            Text(directory.summary, Modifier.padding(top = 5.dp, bottom = 12.dp), fontSize = 14.sp, lineHeight = 21.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 3.dp)) {
+                    ConversationRow("团队群聊", room, team.icon, state.groupAvatars(team)) { model.openRoom(room.id, team.title) }
                 }
-                RoleRow(name, role, state.avatarKey(id))
             }
+            TeamRoles(directory)
         }
     }
 }
 
-@Composable internal fun TeamRoles(team: Team) {
-    val members = team.members.ifEmpty { team.workerMembers }
-    val humans = (team.humanMembers + members.filter { it.role == "human" })
-        .distinctBy { it.name }.filter { it.name != team.admin?.name }
-    fun avatar(kind: String, name: String) = name.takeIf { it.isNotBlank() && it != "." && it != ".." }?.let { AvatarKey(kind, it) }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        team.admin?.let { RoleRow(it.name, "团队管理员", avatar("human", it.name)) }
-        if (team.leaderName.isNotBlank()) RoleRow(team.leaderName, "团队负责人", team.icon)
-        members.filter { it.name != team.leaderName && it.role != "human" }.forEach {
-            RoleRow(it.name, "Worker", avatar("agent", it.name))
-        }
-        humans.forEach { RoleRow(it.name, "成员", avatar("human", it.name)) }
+@Composable internal fun TeamRoles(directory: TeamDirectory) {
+    Column {
+        MemberGroup("人类成员", directory.people, false)
+        HorizontalDivider(Modifier.padding(top = 10.dp))
+        MemberGroup("智能体", directory.agents, true)
     }
 }
 
-@Composable private fun RoleRow(name: String, role: String, account: AvatarKey?) {
-    if (name.isBlank() || name == "." || name == "..") return
-    Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Avatar(name, small = true, account = account)
-        val muted = MaterialTheme.colorScheme.onSurfaceVariant
-        if (LocalDensity.current.fontScale >= 1.3f) {
-            Column {
-                Text(name, style = chatBody)
-                Text(role, fontSize = 12.sp, color = muted)
+@Composable private fun MemberGroup(title: String, members: List<TeamDirectory.Entry>, agents: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.padding(top = 20.dp, bottom = 6.dp).semantics(mergeDescendants = true) { heading() },
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Text(members.size.toString(), fontSize = 13.sp, color = colors.onSurfaceVariant)
+    }
+    members.forEach { entry ->
+        Row(Modifier.fillMaxWidth().padding(vertical = 9.dp).semantics(mergeDescendants = true) {},
+            verticalAlignment = if (agents) Alignment.Top else Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+            val name = if (agents) entry.name else entry.userId?.removePrefix("@")?.substringBefore(':') ?: entry.name
+            val key = name.takeIf { it.isNotBlank() && it != "." && it != ".." }?.let { AvatarKey(if (agents) "agent" else "human", it) }
+            Avatar(entry.name, account = key)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(entry.name, style = chatBody, fontWeight = FontWeight.Medium)
+                if (entry.role.isNotEmpty()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val accent = entry.role != "Worker"
+                        Surface(shape = RoundedCornerShape(5.dp),
+                            color = if (accent) actionPrimary.copy(alpha = .12f) else colors.surfaceContainer) {
+                            Text(entry.role, Modifier.padding(horizontal = 6.dp, vertical = 2.dp), fontSize = 12.sp,
+                                color = if (accent) colors.tertiary else colors.onSurfaceVariant)
+                        }
+                        if (agents) Text(entry.runtime, fontSize = 13.sp, color = colors.onSurfaceVariant)
+                    }
+                }
+                if (agents) Text(entry.intro, fontSize = 14.sp, lineHeight = 20.sp, color = colors.onSurfaceVariant)
             }
-        } else {
-            Text(name, Modifier.weight(1f), style = chatBody)
-            Text(role, fontSize = 12.sp, color = muted)
         }
     }
 }
