@@ -1,6 +1,8 @@
 package org.agentteams.mobile
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -266,7 +268,9 @@ import org.agentteams.mobile.core.*
         }
         if (expanded) {
             if (mixed) Action(if (showThinking) "收起思考" else "查看思考") { showThinking = !showThinking }
-            val indices = blocks.indices.filter { !mixed || showThinking || calls[it] != null }
+            val rows = remember(calls, showThinking) {
+                subagentRows(calls).filter { !mixed || showThinking || calls[it.indices.first()] != null }
+            }
             fun stepKey(index: Int): Any = calls[index]?.data?.text("tool_call_id")?.takeIf { it.isNotBlank() } ?: index
             @Composable fun Step(index: Int, reveal: (() -> Unit)? = null) {
                 val step = calls[index]
@@ -277,13 +281,39 @@ import org.agentteams.mobile.core.*
                     SelectionContainer { Text(text, Modifier.padding(9.dp)) }
                 }
             }
+            @Composable fun Group(row: SubagentRow, reveal: (() -> Unit)? = null) {
+                if (row.name.isEmpty()) {
+                    Step(row.indices.first(), reveal)
+                    return
+                }
+                var open by rememberSaveable { mutableStateOf(false) }
+                LaunchedEffect(focusedIndex) { if (focusedIndex in row.indices) open = true }
+                val robots = intArrayOf(R.drawable.childbot_1,R.drawable.childbot_2,R.drawable.childbot_3,
+                    R.drawable.childbot_4,R.drawable.childbot_5,R.drawable.childbot_6)
+                Row(Modifier.fillMaxWidth().semantics { stateDescription = if (open) "已展开" else "已折叠" }
+                    .clickable(role = Role.Button) { open = !open }.heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Image(painterResource(robots[row.avatar - 1]),null,Modifier.size(20.dp))
+                    Text(row.name,Modifier.widthIn(max = 120.dp),style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,overflow = TextOverflow.Ellipsis)
+                    Text(row.task,Modifier.weight(1f),style = MaterialTheme.typography.bodySmall,color = muted,
+                        maxLines = if (open) Int.MAX_VALUE else 1,overflow = TextOverflow.Ellipsis)
+                    Text(row.status,style = MaterialTheme.typography.labelSmall,
+                        color = if (row.status == "失败") MaterialTheme.colorScheme.error else muted)
+                    Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,null,Modifier.size(16.dp))
+                }
+                if (open) Column(Modifier.padding(start = 12.dp)) {
+                    for (index in row.indices) key(stepKey(index)) { Step(index,reveal) }
+                }
+            }
             if (tools.size <= 6) {
-                for (index in indices) key(stepKey(index)) { Step(index) }
+                for (row in rows) key(row.key) { Group(row) }
             } else {
                 val start = if (focusedIndex >= 0) focusedIndex else calls.indexOfLast { streaming && it?.running == true }
-                val list = rememberLazyListState(indices.indexOf(start).coerceAtLeast(0))
+                val position = rows.indexOfFirst { start in it.indices }.coerceAtLeast(0)
+                val list = rememberLazyListState(position)
                 LaunchedEffect(focusedIndex) {
-                    if (focusedIndex >= 0) list.scrollToItem(indices.indexOf(focusedIndex))
+                    if (focusedIndex >= 0) list.scrollToItem(position)
                 }
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 288.dp).drawWithContent {
                     drawContent()
@@ -295,8 +325,8 @@ import org.agentteams.mobile.core.*
                             Size(width, info.visibleItemsInfo.size * unit))
                     }
                 }, state = list) {
-                    items(indices.size, key = { "${indices[it]}:${stepKey(indices[it])}" }) { position ->
-                        Step(indices[position]) { list.requestScrollToItem(position) }
+                    items(rows.size, key = { rows[it].key }) { index ->
+                        Group(rows[index]) { list.requestScrollToItem(index) }
                     }
                 }
             }

@@ -21,6 +21,57 @@ private val taskActions = mapOf(
     "files_get" to "下载产物到工作区", "files_put" to "发布任务产物",
 )
 
+data class SubagentRow(val key: String, val indices: MutableList<Int>, val name: String = "", val avatar: Int = 0,
+                       var task: String = "", var status: String = "")
+
+private fun ToolStep.children(): List<JsonObject> {
+    (data["subagents"] as? JsonArray)?.let { return it.filterIsInstance<JsonObject>() }
+    if ((data.text("subagent_action") ?: name) !in subagentTools) return emptyList()
+    val agents = data.obj("result")?.get("agents") as? JsonArray
+    if (!agents.isNullOrEmpty()) return agents.filterIsInstance<JsonObject>()
+    val label = target ?: return emptyList()
+    return listOf(buildJsonObject {
+        put("name", label.substringBefore(" · ", ""))
+        put("task", label.substringAfter(" · "))
+    })
+}
+
+fun subagentRows(calls: List<ToolStep?>): List<SubagentRow> {
+    val rows = mutableListOf<SubagentRow>()
+    val groups = mutableMapOf<String,SubagentRow>()
+    val avatars = mutableMapOf<String,Int>()
+    calls.forEachIndexed { index, call ->
+        val children = call?.children().orEmpty()
+        if (children.isEmpty()) rows.add(SubagentRow("step-$index", mutableListOf(index)))
+        children.forEachIndexed { offset, child ->
+            val name = child.text("name").orEmpty()
+            val id = child.text("id") ?: name.ifBlank { "anonymous-$index-$offset" }
+            val row = groups.getOrPut(id) {
+                val display = name.ifBlank { "子智能体 ${groups.size + 1}" }
+                val avatar = avatars.getOrPut(display) {
+                    var value = display.encodeToByteArray().fold(0) { n, b -> (31 * n + (b.toInt() and 255)) % 6 }
+                    if (avatars.size < 6) while (value in avatars.values) value = (value + 1) % 6
+                    value
+                }
+                SubagentRow("child-$id",mutableListOf(),display,avatar + 1).also { rows.add(it) }
+            }
+            if (row.indices.lastOrNull() != index) row.indices.add(index)
+            if (row.task.isEmpty()) row.task = child.text("task").orEmpty()
+            row.status = when (child.text("status")) {
+                "creating", "pendingInit" -> "创建中"
+                "running" -> "工作中"
+                "completed" -> "已完成"
+                "errored", "failed" -> "失败"
+                "stopped", "interrupted" -> "已停止"
+                "shutdown" -> "已关闭"
+                null -> if (call?.failed == true) "失败" else if (call?.running == true) "创建中" else "已创建"
+                else -> "结果未确认"
+            }
+        }
+    }
+    return rows
+}
+
 class ToolStep(val data: JsonObject) {
     val name = data.text("tool_name").orEmpty()
     val arguments = data["arguments"] ?: data["args"]
