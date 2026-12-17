@@ -17,7 +17,11 @@ import kotlin.test.*
 class SecureInputProtocolTest {
     private val id = "a".repeat(32)
 
-    @Test fun extractsAnExactFirstLineOrFinalParagraph() {
+    @Test fun extractsOneIsolatedCardAndPreservesSurroundingCopy() {
+        val marker = "[secure_input:$id]"
+        assertEquals("小队就绪。\n\n请确认。",SecureInputMarker.parse("小队就绪。\r\n\r\n$marker\r\n\r\n请确认。")?.message)
+        assertNull(SecureInputMarker.parse("$marker\n\n$marker"))
+        assertNull(SecureInputMarker.parse("~~~\n\n$marker\n\n~~~"))
         assertEquals("欢迎使用助手", SecureInputMarker.parse("[secure_input:$id]\n\n欢迎使用助手")?.message)
         assertEquals("请完成 GitHub 授权。", SecureInputMarker.parse("请完成 GitHub 授权。\n\n[secure_input:$id]")?.message)
         assertNull(SecureInputMarker.parse("> [secure_input:$id]"))
@@ -48,6 +52,9 @@ class SecureInputProtocolTest {
         val reply = """, "m.relates_to": {"m.in_reply_to":{"event_id":"request"}}"""
         val trailing = "请完成 GitHub 授权。\n\n$body"
         assertEquals(id,SecureInputMarker.parse(item(manager,reply,trailing),manager,user)?.id)
+        val final = reply + """, "org.agentteams.run":{"version":"1","run_id":"turn","supplement_event_id":"request"}"""
+        assertEquals(id,SecureInputMarker.parse(item(manager,final,"收到。\n\n\n创建新连接。\n\n\n$body"),manager,user)?.id)
+        assertNull(SecureInputMarker.parse(item(manager,""", "org.agentteams.run":{"blocks":null}"""),manager,user))
         val quoted = item(manager,reply + """, "formatted_body":"<mx-reply>quote</mx-reply>" """,trailing)
         assertNull(SecureInputMarker.parse(quoted,manager,user))
         val thread = item(manager,""", "m.relates_to": {"rel_type":"m.thread","event_id":"thread"}""",trailing)

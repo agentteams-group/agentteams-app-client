@@ -7,7 +7,11 @@ import CryptoKit
 struct SecureInputProtocolTests {
     private let id = String(repeating:"a",count:32)
 
-    @Test func extractsAnExactFirstLineOrFinalParagraph() {
+    @Test func extractsOneIsolatedCardAndPreservesSurroundingCopy() {
+        let marker = "[secure_input:\(id)]"
+        #expect(SecureInputMarker("小队就绪。\r\n\r\n\(marker)\r\n\r\n请确认。")?.message == "小队就绪。\n\n请确认。")
+        #expect(SecureInputMarker("\(marker)\n\n\(marker)") == nil)
+        #expect(SecureInputMarker("~~~\n\n\(marker)\n\n~~~") == nil)
         #expect(SecureInputMarker("[secure_input:\(id)]\n\n欢迎使用助手")?.message == "欢迎使用助手")
         #expect(SecureInputMarker("请完成 GitHub 授权。\n\n[secure_input:\(id)]")?.message == "请完成 GitHub 授权。")
         #expect(SecureInputMarker("> [secure_input:\(id)]") == nil)
@@ -40,6 +44,11 @@ struct SecureInputProtocolTests {
         let trailing = "请完成 GitHub 授权。\n\n\(body)"
         let replyItem = item(manager,["m.relates_to":.object(reply)],text:trailing)
         #expect(SecureInputMarker(replyItem,manager:manager,user:user)?.id == id)
+        let final = item(manager,["m.relates_to":.object(reply),"org.agentteams.run":.object([
+            "version":.string("1"),"run_id":.string("turn"),"supplement_event_id":.string("$request")
+        ])],text:"收到。\n\n\n创建新连接。\n\n\n\(body)")
+        #expect(SecureInputMarker(final,manager:manager,user:user)?.id == id)
+        #expect(SecureInputMarker(item(manager,["org.agentteams.run":.object(["blocks":.null])]),manager:manager,user:user) == nil)
         let quoted = item(manager,["m.relates_to":.object(reply),"formatted_body":.string("<mx-reply>quote</mx-reply>")],text:trailing)
         #expect(SecureInputMarker(quoted,manager:manager,user:user) == nil)
         let thread = item(manager,["m.relates_to":.object(["rel_type":.string("m.thread"),"event_id":.string("$thread")])],text:trailing)

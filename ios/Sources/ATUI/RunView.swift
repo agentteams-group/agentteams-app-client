@@ -451,8 +451,7 @@ extension RunProcess {
     }
 
     var compactCounts: String {
-        let count = calls
-        return "\(steps.count) 步" + (count > 0 ? " · \(count) 次工具调用" : "")
+        SubagentGroup.counts(SubagentGroup.rows(steps.map(\.data)),steps:steps.count,tools:calls,live:active)
     }
 }
 
@@ -516,16 +515,12 @@ struct ProcessView: View {
                                 TimelineView(.explicit(decisionDates(waiting.deadline))) { _ in
                                     Text(store.runWait(message,room:roomID)?.title ?? process.statusTitle).foregroundStyle(Color.waiting)
                                 }
-                            } else if active {
-                                Text(toolLabel(process.actionTitle).operation)
-                                    .lineLimit(size.isAccessibilitySize ? nil : 1).foregroundStyle(Color.running)
                             } else {
-                                Text("执行过程").font(.copy.weight(.medium)).foregroundStyle(Color.ink)
-                                    .fixedSize(horizontal:!size.isAccessibilitySize,vertical:true)
-                                Text(counts).lineLimit(size.isAccessibilitySize ? nil : 1).monospacedDigit()
+                                Text(counts).lineLimit(size.isAccessibilitySize ? nil : 1).minimumScaleFactor(0.8)
+                                    .monospacedDigit().foregroundStyle(active ? Color.running : Color.muted)
                                 if process.status == "completed" {
                                     Image(systemName:"checkmark").foregroundStyle(Color.success).accessibilityHidden(true)
-                                } else if process.status != nil && process.status != "failed" {
+                                } else if !active && process.status != nil && process.status != "failed" {
                                     Text(process.statusTitle)
                                 }
                             }
@@ -554,7 +549,8 @@ struct ProcessView: View {
             if expanded {
                 let rows = process.displaySteps(revealing:searchSummary)
                 ForEach(SubagentGroup.rows(rows.map { $0.step.data })) { group in
-                    SubagentDisclosure(group:group,reveal:group.indices.contains { rows[$0].id == searchSummary }) {
+                    SubagentDisclosure(group:group,reveal:group.indices.contains { rows[$0].id == searchSummary },
+                                       rowHeight:size.isAccessibilitySize || voiceOver || searchSummary != nil ? 44 : 22) {
                         ForEach(group.indices,id:\.self) { index in
                             let row = rows[index]
                             let match = searchSummary == row.id

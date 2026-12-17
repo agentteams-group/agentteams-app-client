@@ -72,6 +72,8 @@ struct ToolProcess:View {
 
     var body:some View {
         let calls = steps.filter(\.call)
+        let groups = SubagentGroup.rows(steps.map(\.block))
+        let counts = SubagentGroup.counts(groups,steps:steps.count,tools:calls.count,live:running)
         let failures = steps.filter(\.failed).count
         let pending = steps.last(where:\.waiting)
         let state = status
@@ -90,10 +92,10 @@ struct ToolProcess:View {
                                 .frame(height:26).contentShape(Rectangle())
                         }.help("停止本轮执行")
                     }
-                    if let current = steps.last(where:{ $0.running || $0.waiting }) ?? steps.last {
+                    if !steps.isEmpty {
                         Button(action:toggle) {
                             HStack(spacing:4) {
-                                Text(current.title + (current.waiting ? " · " + current.status : "")).lineLimit(1)
+                                Text(counts).lineLimit(1)
                                 Image(systemName:"chevron.right").rotationEffect(.degrees(showing ? 90 : 0))
                             }.foregroundStyle(Color.muted).frame(height:26).contentShape(Rectangle())
                         }
@@ -108,15 +110,7 @@ struct ToolProcess:View {
                         } else {
                             Image(systemName:"list.bullet.indent").font(.system(size:11))
                         }
-                        Text(calls.isEmpty && failures == 0 ? "思考摘要" : "执行过程")
-                            .fontWeight(.medium).foregroundStyle(Color.primary).fixedSize()
-                        if !calls.isEmpty {
-                            ViewThatFits(in:.horizontal) {
-                                Text("\(steps.count)步 · \(calls.count)次工具调用")
-                                Text("\(steps.count)步 · \(calls.count)次")
-                                Text("\(calls.count) 次")
-                            }
-                        }
+                        Text(counts).monospacedDigit().accessibilityLabel("执行过程，" + counts)
                         if failures > 0 {
                             Image(systemName:"exclamationmark.circle.fill").foregroundStyle(Color.danger)
                                 .accessibilityLabel("\(failures) 次异常").help("\(failures) 次异常")
@@ -138,7 +132,7 @@ struct ToolProcess:View {
                     .accessibilityValue(showing ? "已展开" : "已收起")
             }
             if showing && !steps.isEmpty {
-                ToolProcessSteps(steps:steps,search:search,followingLive:running)
+                ToolProcessSteps(steps:steps,groups:groups,search:search,followingLive:running)
             }
         }.onChange(of:running) { _,_ in liveExpansion = nil }
     }
@@ -146,6 +140,7 @@ struct ToolProcess:View {
 
 private struct ToolProcessSteps: View {
     let steps: [ToolActivity]
+    let groups: [SubagentGroup]
     let search: String
     let followingLive: Bool
     private struct Layout: Equatable {
@@ -158,7 +153,7 @@ private struct ToolProcessSteps: View {
         ScrollViewReader { scroll in
             ScrollView {
                 VStack(alignment:.leading,spacing:0) {
-                    ForEach(SubagentGroup.rows(steps.map(\.block))) { group in
+                    ForEach(groups) { group in
                         SubagentDisclosure(group:group,reveal:group.indices.contains { steps[$0].matches(search) }) {
                             ForEach(group.indices,id:\.self) { index in
                                 let step = steps[index]

@@ -12,6 +12,17 @@ package struct SubagentGroup: Identifiable {
                                  "failed":"失败", "errored":"失败", "stopped":"已停止", "interrupted":"已停止",
                                  "shutdown":"已关闭", "created":"已创建"]
 
+    package static func counts(_ rows: [SubagentGroup], steps: Int, tools: Int, live: Bool) -> String {
+        var parts = ["\(steps) 步"]
+        if tools > 0 { parts.append("\(tools) 次工具") }
+        let total = rows.count { !$0.name.isEmpty }
+        if total > 0 {
+            let working = live ? rows.count { $0.status == "工作中" || $0.status == "创建中" } : 0
+            parts.append(working > 0 ? "\(working) 个子智能体工作中" : "\(total) 个子智能体")
+        }
+        return parts.joined(separator:" · ")
+    }
+
     private static func children(_ data: [String:JSONValue]) -> [[String:JSONValue]] {
         if case .array(let values) = data["subagents"] { return values.compactMap(\.object) }
         let action = (data["subagent_action"] ?? data["tool_name"])?.string ?? ""

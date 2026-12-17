@@ -11,21 +11,19 @@ package struct SecureInputMarker: Equatable, Sendable {
         let trimmed = raw.trimmingCharacters(in:.whitespacesAndNewlines)
         let lines = trimmed.split(omittingEmptySubsequences:false,whereSeparator:\.isNewline)
         let pattern = "\\[secure_input:[a-f0-9]{32}\\]"
-        let marker: Substring
-        let prose: ArraySlice<Substring>
-        if let first = lines.first, SquadCatalog.matches(String(first),pattern) {
-            marker = first
-            prose = lines.dropFirst()
-        } else {
-            guard lines.count >= 3, let last = lines.last, SquadCatalog.matches(String(last),pattern),
-                  lines[lines.count-2].allSatisfy(\.isWhitespace), !trimmed.hasPrefix(">") else { return nil }
-            prose = lines.dropLast()
-            guard !prose.contains(where:{
-                let line = $0.drop(while:\.isWhitespace)
-                return line.hasPrefix("```") || line.hasPrefix("~~~")
-            }) else { return nil }
-            marker = last
+        let matches = lines.indices.filter { SquadCatalog.matches(String(lines[$0]),pattern) }
+        guard matches.count == 1, let index = matches.first else { return nil }
+        let marker = lines[index]
+        if index > 0 {
+            guard lines[index-1].allSatisfy(\.isWhitespace),
+                  index+1 == lines.count || lines[index+1].allSatisfy(\.isWhitespace),
+                  !trimmed.hasPrefix(">"), !lines[..<index].contains(where:{
+                      let line = $0.drop(while:\.isWhitespace)
+                      return line.hasPrefix("```") || line.hasPrefix("~~~")
+                  }) else { return nil }
         }
+        var prose = lines
+        prose.removeSubrange(index == 0 ? 0...0 : (index-1)...index)
         id = String(marker.dropFirst("[secure_input:".count).dropLast())
         let decoration = CharacterSet(charactersIn:"#* \t")
         if let heading = prose.firstIndex(where:{ $0.trimmingCharacters(in:decoration) == "安全输入请求" }) {
@@ -49,9 +47,15 @@ package struct SecureInputMarker: Equatable, Sendable {
               item.content["formatted_body"]?.string?.trimmingCharacters(in:.whitespacesAndNewlines).hasPrefix("<mx-reply>") != true
         else { return nil }
         if let run = item.content["org.agentteams.run"] {
-            guard case .array(let blocks) = run.object?["blocks"],
-                  blocks.allSatisfy({ $0.object?["type"] == .string("text") && $0.object?["isStreaming"] != .bool(true) })
-            else { return nil }
+            guard let metadata = run.object else { return nil }
+            if let raw = metadata["blocks"] {
+                guard case .array(let blocks) = raw,
+                      blocks.allSatisfy({ $0.object?["type"] == .string("text") && $0.object?["isStreaming"] != .bool(true) })
+                else { return nil }
+            } else {
+                // A persisted answer after a supplement can carry only run metadata.
+                guard metadata["version"] == .string("1"), metadata["run_id"]?.string?.isEmpty == false else { return nil }
+            }
         }
         self.init(text)
     }

@@ -16,6 +16,8 @@ class RunTest {
         assertEquals("已完成",groups.first().status)
         assertEquals("工作中",groups.last().status)
         assertNotEquals(groups.first().avatar,groups.last().avatar)
+        assertEquals("4 步 · 3 次工具 · 1 个子智能体工作中", processCounts(groups, 4, 3, true))
+        assertEquals("4 步 · 3 次工具 · 2 个子智能体", processCounts(groups, 4, 3, false))
     }
     @Test fun namedSubagentProgressUsesTheSharedActionAndTarget() {
         val call = ToolStep(buildJsonObject {

@@ -26,14 +26,13 @@ class SecureInputMarker private constructor(val id: String, val message: String,
         fun parse(raw: String): SecureInputMarker? {
             val text = raw.trim()
             val lines = text.lines()
-            marker.matchEntire(lines.first())?.let {
-                return fromProse(it.groupValues[1],lines.drop(1))
+            val index = lines.indices.singleOrNull { marker.matches(lines[it]) } ?: return null
+            if (index > 0) {
+                if (lines[index - 1].isNotBlank() || !lines.getOrNull(index + 1).isNullOrBlank() || text.startsWith(">")) return null
+                if (lines.take(index).any { it.trimStart().startsWith("```") || it.trimStart().startsWith("~~~") }) return null
             }
-            val match = marker.matchEntire(lines.last()) ?: return null
-            if (lines.size < 3 || lines[lines.lastIndex - 1].isNotBlank() || text.startsWith(">")) return null
-            val prose = lines.dropLast(1)
-            if (prose.any { it.trimStart().startsWith("```") || it.trimStart().startsWith("~~~") }) return null
-            return fromProse(match.groupValues[1],prose)
+            val prose = lines.take((index - 1).coerceAtLeast(0)) + lines.drop(index + 1)
+            return fromProse(marker.matchEntire(lines[index])!!.groupValues[1],prose)
         }
 
         private fun fromProse(id: String, prose: List<String>): SecureInputMarker {
@@ -54,9 +53,15 @@ class SecureInputMarker private constructor(val id: String, val message: String,
                 item.content.text("formatted_body")?.trimStart()?.startsWith("<mx-reply>") == true) return null
             val run = item.content["org.agentteams.run"]
             if (run != null) {
-                val raw = (run as? JsonObject)?.get("blocks") as? JsonArray ?: return null
-                if (raw.any { (it as? JsonObject)?.text("type") != "text" ||
-                        (it as? JsonObject)?.get("isStreaming") == JsonPrimitive(true) }) return null
+                if (run !is JsonObject) return null
+                val blocks = run["blocks"]
+                if (blocks != null) {
+                    if (blocks !is JsonArray || blocks.any { (it as? JsonObject)?.text("type") != "text" ||
+                            (it as? JsonObject)?.get("isStreaming") == JsonPrimitive(true) }) return null
+                } else {
+                    // A persisted answer after a supplement can carry only run metadata.
+                    if (run.text("version") != "1" || run.text("run_id").isNullOrEmpty()) return null
+                }
             }
             return item.content.text("body")?.let(::parse)
         }

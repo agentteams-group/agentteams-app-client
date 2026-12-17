@@ -244,7 +244,7 @@ class InteractionCardTest {
                 }
             }
         }
-        compose.onNodeWithText("执行过程").performClick()
+        compose.onNodeWithContentDescription("执行过程").performClick()
         val timing = compose.onNodeWithContentDescription("218 毫秒（估算）", substring = true)
         val tooltip = compose.onNodeWithText("218 毫秒", substring = true)
         timing.assertTextContains("≈0.2s").performTouchInput { down(center) }
@@ -706,8 +706,8 @@ class InteractionCardTest {
         } }
         compose.setContent { AppTheme { Box(Modifier.width(300.dp)) { RunSteps(calls, false) } } }
         compose.onNodeWithText("0 次失败", substring = true).assertDoesNotExist()
-        compose.onNodeWithText("执行过程").assertIsDisplayed()
-        compose.onNodeWithText("3 步 · 3 次工具调用").assertIsDisplayed()
+        compose.onNodeWithContentDescription("执行过程").assertIsDisplayed()
+        compose.onNodeWithText("3 步 · 3 次工具").assertIsDisplayed()
         compose.onNode(hasStateDescription("已收起")).assertHeightIsEqualTo(48.dp).performClick()
         compose.onAllNodes(hasStateDescription("详情已收起")).assertCountEquals(3)
     }
@@ -720,7 +720,7 @@ class InteractionCardTest {
             put("error", "缺少任务标题")
         }
         compose.setContent { AppTheme { RunSteps(listOf(thought, tool), false) } }
-        compose.onNodeWithText("执行过程").performClick()
+        compose.onNodeWithContentDescription("执行过程").performClick()
         compose.onNodeWithText("缺少任务标题").assertDoesNotExist()
         compose.onNodeWithContentDescription("1 次工具调用失败").assertExists()
         compose.onNodeWithText("检查上下文").assertDoesNotExist()
