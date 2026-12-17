@@ -20,6 +20,22 @@ struct ProcessTests {
     let start: [String: JSONValue] = ["type":.string("tool_call"), "tool_name":.string("execute_command"),
         "tool_call_id":.string("a"), "arguments":.object(["command":.string("pwd")]), "status":.string("running")]
 
+    @Test func thoughtGapNeedsAnAdjacentFinishedToolInTheSameTurn() throws {
+        var done = start
+        done["status"] = .string("succeeded")
+        done["started_at"] = .number(100)
+        done["finished_at"] = .number(183)
+        var room = ChatRoom(id:"!room:s")
+        room.ingest([event(100,[done]),event(1875,[thinking]),event(2000,[thinking])])
+        let steps = try #require(room.conversation(agents:[agent]).first?.process?.steps)
+        #expect(steps[1].data["step_interval_ms"] == .number(1692))
+        #expect(steps[1].data["started_at"] == nil && steps[2].data["step_interval_ms"] == nil)
+        var other = start
+        other["tool_call_id"] = .string("parallel")
+        room.ingest([event(80,[other])])
+        #expect(room.conversation(agents:[agent]).first?.process?.steps[2].data["step_interval_ms"] == nil)
+    }
+
     @Test func publishedWorkerReplyKeepsToolsInTheSameRow() {
         var room = ChatRoom(id:"!room:s")
         let text: [String:JSONValue] = ["type":.string("text"),"text":.string("正文")]

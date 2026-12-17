@@ -402,6 +402,7 @@ class RunTest {
                 putJsonArray("blocks") { addJsonObject {
                     put("type",if (thread == null) "tool_call" else "thinking")
                     put("tool_call_id",id)
+                    if (id == "3") { put("started_at", 3000); put("finished_at", 3083); put("status", "succeeded") }
                 } }
             }
         }
@@ -421,6 +422,8 @@ class RunTest {
         assertEquals(live.previewId ?: live.id, result.previewId ?: result.id)
         assertEquals(4, result.runProcess?.blocks?.size)
         assertEquals(live.blocks, result.runProcess?.blocks)
+        assertNull(live.blocks[0]["step_interval_ms"])
+        assertEquals(JsonPrimitive(917), live.blocks[2]["step_interval_ms"])
         for (id in 1..6) assertTrue(result.containsEvent(id.toString()))
         assertEquals(2,rows(root,step("2","other"),final).size)
         assertEquals(2,rows(root,step("2","1").copy(sender="@peer:a"),final).size)

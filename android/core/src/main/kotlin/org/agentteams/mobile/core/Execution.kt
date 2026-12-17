@@ -129,6 +129,21 @@ fun ChatRoom.groupExecution(user: String, agents: Set<String>, target: String, q
         ?: recovered?.takeIf { ended[it.runId] == "completed" }
 }
 
+private fun thoughtInterval(steps: List<JsonObject>, timestamp: Long): Long? {
+    fun JsonObject.fields() = obj("payload") ?: this
+    val last = steps.lastOrNull()?.takeIf { it.text("type") == "tool_call" }?.fields() ?: return null
+    val start = (last["started_at"] as? JsonPrimitive)?.longOrNull ?: return null
+    val end = (last["finished_at"] as? JsonPrimitive)?.longOrNull ?: return null
+    if (start <= 0 || end <= start || timestamp <= end) return null
+    for (prior in steps.subList(0, steps.lastIndex)) {
+        if (prior.text("type") != "tool_call") continue
+        val fields = prior.fields()
+        if (((fields["finished_at"] as? JsonPrimitive)?.longOrNull ?: 0) > start ||
+            fields.text("status") in setOf("running","in_progress","pending")) return null
+    }
+    return timestamp - end
+}
+
 private fun collapseSteps(group: List<ChatMessage>): ChatMessage {
     val first = group.first()
     val steps = mutableListOf<JsonObject>()
@@ -139,7 +154,9 @@ private fun collapseSteps(group: List<ChatMessage>): ChatMessage {
         val index = calls[id]
         if (index == null) {
             if (id != null) calls[id] = steps.size
-            steps += block
+            val gap = if (block.text("type") == "thinking" && message.blocks.size == 1 && data["started_at"] == null)
+                thoughtInterval(steps, message.timestamp) else null
+            steps += if (gap == null) block else JsonObject(block + ("step_interval_ms" to JsonPrimitive(gap)))
         } else {
             val prior = steps[index].obj("payload") ?: steps[index]
             if (prior.toolFinished && !data.toolFinished) continue

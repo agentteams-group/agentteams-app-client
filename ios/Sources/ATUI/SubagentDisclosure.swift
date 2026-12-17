@@ -26,7 +26,7 @@ struct SubagentDisclosure<Content: View>: View {
                         robot.resizable().frame(width:18,height:18).accessibilityHidden(true)
                         Text(group.name).fontWeight(.medium).lineLimit(1).frame(maxWidth:120,alignment:.leading)
                             .fixedSize(horizontal:true,vertical:false)
-                        Text(group.task).foregroundStyle(.secondary).lineLimit(expanded ? nil : 1)
+                        Text(group.task).foregroundStyle(.secondary).lineLimit(1)
                             .frame(maxWidth:.infinity,alignment:.leading)
                         Text(group.status).fixedSize().foregroundStyle(group.status == "失败" ? Color.red : group.status == "已完成" ? .green : .secondary)
                         Image(systemName:expanded ? "chevron.down" : "chevron.right").foregroundStyle(.secondary)

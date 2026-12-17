@@ -713,6 +713,21 @@ class InteractionCardTest {
         compose.onAllNodes(hasStateDescription("详情已收起")).assertCountEquals(3)
     }
 
+    @Test fun thoughtGapSharesTheToolTimeColumn() {
+        val tool = buildJsonObject {
+            put("type","tool_call"); put("tool_name","execute_command"); put("status","succeeded")
+            put("started_at",1000); put("finished_at",1083)
+        }
+        val thought = buildJsonObject { put("type","thinking"); put("content","检查状态"); put("step_interval_ms",1692) }
+        compose.setContent { AppTheme { RunSteps(listOf(tool, thought), false) } }
+        compose.onNodeWithContentDescription("执行过程").performClick()
+        compose.onNodeWithText("查看思考").performClick()
+        fun left(text: String) = compose.onNodeWithText(text, useUnmergedTree = true).getUnclippedBoundsInRoot().left
+        assertEquals(left("83ms"),left("1.7s"))
+        compose.onNodeWithContentDescription("距上一步结束 1692 毫秒", useUnmergedTree = true).assertExists()
+        assertTrue(left("检查状态") > left("1.7s"))
+    }
+
     @Test fun mixedStepsOpenOnTheToolsAndKeepThinkingAvailableInOrder() {
         val thought = buildJsonObject { put("type", "thinking"); put("content", "检查上下文") }
         val tool = buildJsonObject {
@@ -844,6 +859,13 @@ class InteractionCardTest {
         compose.runOnIdle { done = true }
         compose.onNodeWithText("6 步 · 6 次工具 · 5 个子智能体").assertIsDisplayed()
         compose.onNode(hasText("Raman") and hasText("已完成") and hasStateDescription("已展开")).assertIsDisplayed()
+        compose.onNodeWithText("Raman").assertHeightIsEqualTo(22.dp)
+        for (title in listOf("创建子智能体", "等待子智能体")) {
+            val result = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            compose.onNodeWithText(title, useUnmergedTree = true)
+                .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(result) }
+            assertTrue(result.single().layoutInput.style.fontSize.value <= layouts.single().layoutInput.style.fontSize.value)
+        }
         compose.onAllNodes(hasStateDescription("详情已收起")).assertCountEquals(2)
     }
 

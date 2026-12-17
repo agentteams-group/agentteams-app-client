@@ -216,6 +216,12 @@ struct ToolPresentationTests {
         }
     }
 
+    @Test func thoughtIntervalIsCompactAndIdentifiedInDetails() {
+        let step = RunProcess.Step(id:"note",data:["type":.string("thinking"),"step_interval_ms":.number(1692)])
+        #expect(step.elapsedLabel == "1.7s")
+        #expect(step.elapsedDetail == "距上一步结束 1692 ms")
+    }
+
     @Test func elapsedTimeDistinguishesEstimatesAndRejectsInvalidIntervals() {
         var step = RunProcess.Step(id:"a",data:["started_at":.number(100),"finished_at":.number(1800)])
         #expect(step.elapsedLabel == "1.7s")

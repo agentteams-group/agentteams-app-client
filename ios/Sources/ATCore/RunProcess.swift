@@ -56,6 +56,18 @@ public struct RunProcess: Sendable {
         (steps.last(where: \.running) ?? steps.last)?.data ?? [:]
     }
 
+    // This is the gap before a standalone thought, not model inference time.
+    public static func thoughtInterval(after steps: some BidirectionalCollection<[String:JSONValue]>, at timestamp: Double) -> JSONValue? {
+        guard let last = steps.last, last["type"] == .string("tool_call"),
+              case .number(let start) = last["started_at"], case .number(let end) = last["finished_at"],
+              start > 0, end > start, timestamp > end else { return nil }
+        for prior in steps.dropLast() where prior["type"] == .string("tool_call") {
+            if case .number(let finish) = prior["finished_at"], finish > start { return nil }
+            if ["running","in_progress","pending"].contains(prior["status"]?.string ?? "") { return nil }
+        }
+        return .number(timestamp - end)
+    }
+
     private var indices: [String: Int] = [:]
     fileprivate mutating func append(_ step: Step) {
         if let index = indices[step.id] {
@@ -243,7 +255,7 @@ extension ChatRoom {
             }
             // A receipt can follow a user reply or a different tool. Update its first visible card.
             var destination: Int?
-            for step in process.steps {
+            for var step in process.steps {
                 let index: Int
                 if let owner = owners[scope]?[step.id] {
                     index = owner
@@ -255,6 +267,10 @@ extension ChatRoom {
                     }
                     index = rows.count - 1
                     owners[scope,default:[:]][step.id] = index
+                }
+                if step.thinking, message.blocks.count == 1, step.data["started_at"] == nil,
+                   let previous = rows[index].process?.steps {
+                    step.data["step_interval_ms"] = RunProcess.thoughtInterval(after:previous.lazy.map(\.data),at:message.timestamp)
                 }
                 rows[index].process?.append(step)
                 destination = max(destination ?? index,index)

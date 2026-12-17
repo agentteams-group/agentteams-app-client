@@ -287,14 +287,20 @@ import org.agentteams.mobile.core.*
             val accessibility = LocalContext.current.getSystemService(android.view.accessibility.AccessibilityManager::class.java)
             val largeRows = LocalDensity.current.fontScale >= 1.3f || accessibility?.isTouchExplorationEnabled == true || focusedIndex >= 0
             val rowHeight = with(LocalDensity.current) { (if (largeRows) 48.dp else 26.dp).roundToPx().toDp() }
+            val timed = tools.any { it.durationLabel != null } || blocks.any { it["step_interval_ms"] != null }
             fun stepKey(index: Int): Any = calls[index]?.data?.text("tool_call_id")?.takeIf { it.isNotBlank() } ?: index
-            @Composable fun Step(index: Int, reveal: (() -> Unit)? = null) {
+            @Composable fun Step(index: Int, reveal: (() -> Unit)? = null, nested: Boolean = false) {
                 val step = calls[index]
-                if (step != null) ToolDetails(step, streaming, index == focusedIndex, reveal, rowHeight)
+                if (step != null) ToolDetails(step, streaming, index == focusedIndex, reveal, rowHeight, nested, timed)
                 else {
                     val block = blocks[index]
                     val text = (block.obj("payload") ?: block).text("content").orEmpty()
-                    SelectionContainer { Text(text, Modifier.padding(horizontal = 9.dp, vertical = 2.dp)) }
+                    val gap = (block["step_interval_ms"] as? JsonPrimitive)?.longOrNull
+                    Row(Modifier.padding(start = if (mixed) 16.dp else 9.dp, end = 9.dp).heightIn(min = rowHeight),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        if (timed) TimeColumn(gap = gap)
+                        SelectionContainer { Text(text, style = MaterialTheme.typography.bodyMedium, color = muted) }
+                    }
                 }
             }
             @Composable fun Group(row: SubagentRow, reveal: (() -> Unit)? = null) {
@@ -316,7 +322,7 @@ import org.agentteams.mobile.core.*
                     Text(row.name,Modifier.widthIn(max = 120.dp),style = MaterialTheme.typography.labelMedium,
                         maxLines = 1,overflow = TextOverflow.Ellipsis)
                     Text(row.task,Modifier.weight(1f),style = MaterialTheme.typography.bodySmall,color = muted,
-                        maxLines = if (open) Int.MAX_VALUE else 1,overflow = TextOverflow.Ellipsis)
+                        maxLines = 1,overflow = TextOverflow.Ellipsis)
                     Text(row.status,style = MaterialTheme.typography.labelSmall,
                         color = when (row.status) {
                             "失败" -> MaterialTheme.colorScheme.error
@@ -326,7 +332,7 @@ import org.agentteams.mobile.core.*
                     Icon(if (open) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,null,Modifier.size(16.dp))
                 }
                 if (open) Column(Modifier.padding(start = 12.dp)) {
-                    for (index in row.indices) key(stepKey(index)) { Step(index,reveal) }
+                    for (index in row.indices) key(stepKey(index)) { Step(index, reveal, nested = true) }
                 }
             }
             if (tools.isEmpty()) {
@@ -370,8 +376,14 @@ import org.agentteams.mobile.core.*
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun ToolDuration(step: ToolStep, label: String) {
-    val detail = remember(step.startedAt, step.finishedAt, step.timingEstimated) {
+@Composable private fun TimeColumn(step: ToolStep? = null, gap: Long? = null) {
+    val label = if (gap == null) step?.durationLabel else if (gap < 100) "${gap}ms" else "%.1fs".format(java.util.Locale.ROOT, gap / 1000.0)
+    val width = with(LocalDensity.current) { 42.dp * fontScale }
+    if (label == null) {
+        Spacer(Modifier.width(width))
+        return
+    }
+    val detail = if (step == null) "距上一步结束 $gap 毫秒" else remember(step.startedAt, step.finishedAt, step.timingEstimated) {
         val format = DateTimeFormatter.ofPattern("HH:mm:ss.SSS").withZone(ZoneId.systemDefault())
         buildString {
             append("${step.durationMs} 毫秒")
@@ -381,7 +393,7 @@ import org.agentteams.mobile.core.*
         }
     }
     var held by remember(detail) { mutableStateOf(false) }
-    Box(Modifier.semantics(mergeDescendants = true) { contentDescription = "工具耗时 $detail" }
+    Box(Modifier.semantics(mergeDescendants = true) { contentDescription = if (step == null) detail else "工具耗时 $detail" }
         .onFocusChanged { if (!it.hasFocus) held = false }
         .onKeyEvent {
             if (it.key != Key.Enter && it.key != Key.DirectionCenter && it.key != Key.Spacebar) return@onKeyEvent false
@@ -406,8 +418,8 @@ import org.agentteams.mobile.core.*
                     }
                 } finally { held = false }
             }
-        }.sizeIn(minWidth = 36.dp, minHeight = 26.dp), contentAlignment = Alignment.Center) {
-        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }.width(width).heightIn(min = 26.dp), contentAlignment = Alignment.CenterStart) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (held) Popup(popupPositionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider()) {
             Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.inverseSurface,
                 contentColor = MaterialTheme.colorScheme.inverseOnSurface) {
@@ -417,7 +429,7 @@ import org.agentteams.mobile.core.*
     }
 }
 
-@Composable private fun ToolDetails(step: ToolStep, active: Boolean, focused: Boolean, reveal: (() -> Unit)?, rowHeight: Dp) {
+@Composable private fun ToolDetails(step: ToolStep, active: Boolean, focused: Boolean, reveal: (() -> Unit)?, rowHeight: Dp, nested: Boolean, timed: Boolean) {
     val row = remember { BringIntoViewRequester() }
     LaunchedEffect(focused) {
         if (focused) row.bringIntoView()
@@ -445,21 +457,22 @@ import org.agentteams.mobile.core.*
         }
         .drawWithContent {
             drawLine(muted.copy(alpha = 0.25f), Offset(6.dp.toPx(), 0f), Offset(6.dp.toPx(), size.height))
-            drawCircle(tint, 2.5.dp.toPx(), Offset(6.dp.toPx(), size.height / 2))
+            drawCircle(tint, (if (nested) 1.5.dp else 2.5.dp).toPx(), Offset(6.dp.toPx(), size.height / 2))
             drawContent()
         }.heightIn(min = rowHeight).padding(start = 16.dp, end = 4.dp), verticalArrangement = Arrangement.Center) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (timed) TimeColumn(step)
             if (step.name == "context_compaction") ContextWand()
-            else Icon(Icons.Outlined.Build, null, Modifier.padding(end = 4.dp).size(12.dp), tint = muted)
+            else Icon(Icons.Outlined.Build, null, Modifier.padding(end = 4.dp).size(if (nested) 10.dp else 12.dp), tint = muted)
             val target = when {
                 details -> step.name.takeIf { it.isNotBlank() }
                 else -> step.target ?: step.shortName
             }
             Text(listOfNotNull(step.action, target).joinToString(" · "),
                 Modifier.weight(1f), maxLines = if (rowHeight >= 48.dp) 4 else 1, overflow = TextOverflow.Ellipsis,
-                color = if (active && step.running) tint else LocalContentColor.current, style = MaterialTheme.typography.titleSmall)
+                color = if (active && step.running) tint else if (nested) muted else LocalContentColor.current,
+                style = if (nested) MaterialTheme.typography.bodySmall else MaterialTheme.typography.titleSmall)
             Text(step.statusLabel(active), style = MaterialTheme.typography.bodySmall, color = tint)
-            step.durationLabel?.let { ToolDuration(step, it) }
             Icon(if (details) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
                 null, Modifier.padding(start = 4.dp).size(16.dp), tint = muted)
         }
