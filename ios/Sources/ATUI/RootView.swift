@@ -385,6 +385,12 @@ private struct LoginView: View {
     private var loginCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             addressField
+            if (try? ServerAddress(workspace))?.usesUnencryptedHTTP == true {
+                Text("HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。")
+                    .font(.meta).foregroundStyle(Color.muted)
+                    .padding(12).frame(maxWidth:.infinity,alignment:.leading)
+                    .background(Color.canvas,in:RoundedRectangle(cornerRadius:9))
+            }
             loginField("账号") {
                 TextField("用户名或完整 Matrix ID", text: $username,
                           prompt: Text("用户名或完整 Matrix ID").foregroundColor(.muted))
