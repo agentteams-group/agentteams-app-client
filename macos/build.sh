@@ -15,7 +15,7 @@ if [[ ! -f "$out/libATCore.a" || build.sh -nt "$out/libATCore.a" || -n "$(find .
 fi
 swift build --package-path ../ios --scratch-path "$out/packages" --disable-automatic-resolution --target ZIPFoundation
 zip="$out/packages/debug"
-flags+=(-package-name AgentTeams -I "$out" -L "$out" -lATCore -I "$zip"
+flags+=(-package-name AgentTeams -I "$out" -L "$out" -lATCore -I "$zip" -I "$zip/Modules"
   ../ios/Sources/ATUI/PresentationPreview.swift ../ios/Sources/ATUI/MessageCache.swift ../ios/Sources/ATUI/MessageMentions.swift ../ios/Sources/ATUI/ManagerInputs.swift ../ios/Sources/ATUI/ContextMeter.swift ../ios/Sources/ATUI/ChatWebPreview.swift)
 flags+=(../ios/Sources/ATUI/SubagentDisclosure.swift)
 if [[ -f "$zip/ZIPFoundation.o" ]]; then
