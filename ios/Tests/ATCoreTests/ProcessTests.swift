@@ -20,6 +20,23 @@ struct ProcessTests {
     let start: [String: JSONValue] = ["type":.string("tool_call"), "tool_name":.string("execute_command"),
         "tool_call_id":.string("a"), "arguments":.object(["command":.string("pwd")]), "status":.string("running")]
 
+    @Test func localFileMarkerFoldsOnlyIntoMatchingAgentUpload() {
+        var room = ChatRoom(id:"!room:s")
+        let marker = event(1,[],extra:["msgtype":.string("m.text"),
+            "body":.string("[File: file:///root/nacos%E8%B0%83%E7%A0%94.pptx]"),
+            "org.agentteams.run_id":.string(run),
+            "m.relates_to":.object(["rel_type":.string("m.thread"),"event_id":.string("$root")])])
+        let file: [String:JSONValue] = ["msgtype":.string("m.file"),"body":.string("nacos调研.pptx"),
+            "url":.string("mxc://server/file")]
+        room.ingest([marker,event(2,[],sender:"@other:s",extra:file)])
+        #expect(room.conversation(agents:[agent]).count == 2)
+        room.ingest([event(3,[],extra:file)])
+        let rows = room.conversation(agents:[agent])
+        #expect(rows.map(\.id) == ["$2","$3"])
+        #expect(rows.last?.eventIDs.contains("$1") == true)
+        #expect(room.conversation(agents:[]).count == 3)
+    }
+
     @Test func thoughtGapNeedsAnAdjacentFinishedToolInTheSameTurn() throws {
         var done = start
         done["status"] = .string("succeeded")

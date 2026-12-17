@@ -331,6 +331,22 @@ extension ChatRoom {
             rows[index].process = process
             joined.formUnion(matching)
         }
+        // Legacy QwenPaw posted a threaded file URI just before the unthreaded upload.
+        var markers = [String:Int]()
+        for index in rows.indices {
+            let item = rows[index].message
+            guard agents.contains(item.sender) else { continue }
+            if item.body.hasPrefix("[File: file:///"), item.body.hasSuffix("]"), !item.body.contains("\n"),
+               item.runID != nil, item.content["msgtype"] == .string("m.text"), item.blocks.isEmpty,
+               let name = item.body.dropLast().split(separator:"/").last?.removingPercentEncoding {
+                markers[item.sender + "/" + name] = index
+            } else if let file = item.attachment,
+                      let marker = markers.removeValue(forKey:item.sender + "/" + file.name),
+                      item.timestamp - rows[marker].message.timestamp <= 30_000 {
+                rows[index].eventIDs.formUnion(rows[marker].eventIDs)
+                joined.insert(marker)
+            }
+        }
         return rows.enumerated().compactMap { joined.contains($0.offset) ? nil : $0.element }
     }
 }

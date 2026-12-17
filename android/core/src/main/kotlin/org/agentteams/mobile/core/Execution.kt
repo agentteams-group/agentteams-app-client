@@ -429,6 +429,23 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
             sourceIds = item.sourceIds + process.sourceIds + process.id + process.revisionId)
         joined.addAll(previous.map { it.id })
     }
+    // Legacy QwenPaw posted a threaded file URI just before the unthreaded upload.
+    val markers = mutableMapOf<Pair<String, String>, ChatMessage>()
+    display.forEachIndexed { index, item ->
+        if (item.sender !in agents) return@forEachIndexed
+        if (item.body.startsWith("[File: file:///") && item.body.endsWith("]") && '\n' !in item.body &&
+            item.runId != null && item.content.text("msgtype") == "m.text" && item.blocks.isEmpty()) {
+            val encoded = item.body.dropLast(1).substringAfterLast('/')
+            val name = runCatching { java.net.URLDecoder.decode(encoded.replace("+", "%2B"), "UTF-8") }.getOrNull()
+            if (name != null) markers[item.sender to name] = item
+        } else if (item.attachment != null) {
+            val marker = markers.remove(item.sender to (item.content.text("filename") ?: item.body)) ?: return@forEachIndexed
+            if (item.timestamp - marker.timestamp in 0..30_000) {
+                display[index] = item.copy(sourceIds = item.sourceIds + marker.sourceIds + marker.id + marker.revisionId)
+                joined.add(marker.id)
+            }
+        }
+    }
     display.removeAll { it.id in joined }
     return foldDecisionActivity(groupAttachments(display), agents)
 }

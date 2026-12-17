@@ -5,6 +5,24 @@ import org.junit.Test
 import kotlin.test.*
 
 class RunTest {
+    @Test fun localFileMarkerFoldsOnlyIntoMatchingAgentUpload() {
+        val marker = ChatMessage("note", "@agent:s", 1, "[File: file:///root/nacos%E8%B0%83%E7%A0%94.pptx]", buildJsonObject {
+            put("msgtype", "m.text"); put("org.agentteams.run_id", "run")
+            putJsonObject("m.relates_to") { put("rel_type", "m.thread"); put("event_id", "root") }
+        })
+        val file = ChatMessage("file", marker.sender, 3, "nacos调研.pptx", buildJsonObject {
+            put("msgtype", "m.file"); put("url", "mxc://server/file")
+        })
+        val other = file.copy(id = "other", sender = "@other:s", timestamp = 2)
+        val agents = setOf(marker.sender)
+        assertEquals(2, visibleTimeline(listOf(marker, other), agents).size)
+        val messages = listOf(marker, other, file)
+        val rows = visibleTimeline(messages, agents)
+        assertEquals(listOf("other", "file"), rows.map { it.id })
+        assertTrue(rows.last().containsEvent(marker.id))
+        assertEquals(3, visibleTimeline(messages).size)
+    }
+
     @Test fun childCanReportItsNameAfterCreation() {
         fun call(name: String, status: String) = ToolStep(buildJsonObject {
             putJsonArray("subagents") { addJsonObject {

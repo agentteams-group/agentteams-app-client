@@ -104,6 +104,9 @@ struct MarkdownContent: View {
                             .fixedSize(horizontal:true,vertical:false).padding(7)
                     }.background(Color.line.opacity(0.6),in:RoundedRectangle(cornerRadius:6))
                 case .table(let rows):
+                    let numbered = rows.first?.count == 2 && rows.count > 1 && rows.dropFirst().allSatisfy {
+                        $0.count == 2 && Int(String($0[0].characters)) != nil
+                    }
                     ScrollView(.horizontal) {
                         VStack(alignment:.leading,spacing:1) {
                             ForEach(rows.indices,id:\.self) { i in
@@ -111,7 +114,11 @@ struct MarkdownContent: View {
                                     ForEach(rows[i].indices,id:\.self) { j in
                                         rendered(rows[i][j]).fontWeight(i == 0 ? .medium : .regular)
                                             .lineLimit(nil).fixedSize(horizontal:false,vertical:true)
-                                            .frame(width:j == 0 ? cellWidth * 0.6 : cellWidth,alignment:.leading)
+                                            .containerRelativeFrame(.horizontal,alignment:.leading) { width, _ in
+                                                if !numbered { return j == 0 ? cellWidth * 0.6 : cellWidth }
+                                                let numberWidth = cellWidth * 0.32
+                                                return j == 0 ? numberWidth : max(cellWidth, width - numberWidth - 27)
+                                            }
                                             .padding(6)
                                     }
                                 }.background(i == 0 ? Color.line : Color.surface)
