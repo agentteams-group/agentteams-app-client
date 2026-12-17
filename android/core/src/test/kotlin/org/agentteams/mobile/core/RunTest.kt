@@ -175,6 +175,22 @@ class RunTest {
         assertEquals("invalid input", call.summary)
     }
 
+    @Test fun shellRowsShowTheFirstCommandWithoutAToolPrefix() {
+        for (name in listOf("Bash", "exec", "exec_command", "execute-command", "executeCommand", "execute_shell_command", "shell")) {
+            val step = ToolStep(buildJsonObject {
+                put("tool_name", name)
+                putJsonObject("args") { put("command", "echo ok\necho more"); put("title", "summary") }
+            })
+            assertTrue(step.isCommand)
+            assertEquals("echo ok", step.lineTitle)
+        }
+        assertEquals("pwd", ToolStep(buildJsonObject { put("tool_name", "bash"); put("arguments", "pwd") }).lineTitle)
+        assertEquals("运行命令", ToolStep(buildJsonObject {
+            put("tool_name", "bash"); put("arguments", "pwd"); put("status", "failed")
+        }).lineTitle)
+        assertFalse(ToolStep(buildJsonObject { put("tool_name", "mcp__example__shell") }).isCommand)
+    }
+
     @Test fun toolStatusDoesNotInferCompletionFromOutput() {
         val step = ToolStep(buildJsonObject {
             put("tool_name", "bash")
@@ -183,7 +199,7 @@ class RunTest {
             putJsonObject("result") { put("output", "ok\nmore details") }
             put("status", "in_progress")
         })
-        assertEquals("终端", step.action)
+        assertEquals("运行命令", step.action)
         assertEquals("echo ok", step.target)
         assertEquals("ok", step.summary)
         assertEquals(298L, step.durationMs)

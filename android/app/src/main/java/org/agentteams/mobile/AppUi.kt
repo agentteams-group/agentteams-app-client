@@ -353,12 +353,19 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     )
 }
 
-@Composable private fun Dashboard(state: AppState, model: AppViewModel) {
+@Composable internal fun Dashboard(state: AppState, model: AppViewModel) {
     val tab = state.selectedTab
     var account by remember { mutableStateOf(false) }
     var work by rememberSaveable { mutableIntStateOf(0) }
     var pending by rememberSaveable { mutableStateOf(false) }
     val pages = rememberSaveableStateHolder()
+    var teamName by rememberSaveable { mutableStateOf<String?>(null) }
+    if (tab == 1 && teamName != null) {
+        pages.SaveableStateProvider("team:$teamName") {
+            TeamPage(state, model, state.teams.firstOrNull { it.name == teamName }) { teamName = null }
+        }
+        return
+    }
     val titles = listOf("助手", "我的团队", "工作台")
     val icons = listOf(Icons.Outlined.ChatBubbleOutline, Icons.Outlined.People, Icons.Outlined.WorkOutline)
     BackHandler(pending) { pending = false }
@@ -414,7 +421,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                 when (page) {
                     -1 -> WorkbenchScreen(state, model)
                     0 -> AssistantsScreen(state, model)
-                    1 -> TeamRoomsScreen(state, model)
+                    1 -> TeamRoomsScreen(state, model) { teamName = it }
                     2 -> TaskBoardScreen(state, model::openTask)
                     3 -> Artifacts(state, model)
                     4 -> WorkspaceFilesScreen(model)

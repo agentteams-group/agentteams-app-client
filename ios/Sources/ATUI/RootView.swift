@@ -214,10 +214,6 @@ private struct TeamPage: View {
                 if let id = team.teamRoomID, store.matrix.rooms[id] != nil {
                     ConversationRow(store: store, id: id, title: team.title)
                 }
-                Text("任务协作房间").font(.section).accessibilityAddTraits(.isHeader).padding(.top, 10)
-                ForEach(store.tasks.filter { $0.teamID == team.id && $0.roomID != team.teamRoomID && !store.readOnly.contains($0.roomID ?? "") && store.matrix.rooms[$0.roomID ?? ""] != nil }) { task in
-                    if let id = task.roomID { ConversationRow(store: store, id: id, title: task.title) }
-                }
                 Text("成员").font(.section).accessibilityAddTraits(.isHeader).padding(.top, 10)
                 if let roomID = team.teamRoomID, let room = store.matrix.rooms[roomID] {
                     ForEach(room.members.keys.sorted(), id: \.self) { id in

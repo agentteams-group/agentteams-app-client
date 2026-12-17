@@ -277,6 +277,8 @@ final class AssistantNavigationTests: XCTestCase {
         try audit("teams")
         row.tap()
         XCTAssertTrue(app.staticTexts["团队群聊"].waitForExistence(timeout:5))
+        XCTAssertFalse(app.staticTexts["任务协作房间"].exists)
+        XCTAssertTrue(app.staticTexts["成员"].firstMatch.exists)
         try audit("members")
         edgeBack(app)
         XCTAssertTrue(row.waitForExistence(timeout:5))
@@ -414,6 +416,7 @@ final class AssistantNavigationTests: XCTestCase {
         row.tap()
         XCTAssertTrue(app.staticTexts["团队群聊"].waitForExistence(timeout:5))
         XCTAssertFalse(row.label.contains("条未读消息"))
+        XCTAssertFalse(app.staticTexts["任务协作房间"].exists)
         if showMembers { capture("members") }
         row.tap()
         return row
