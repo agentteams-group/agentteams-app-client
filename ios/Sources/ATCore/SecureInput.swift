@@ -47,9 +47,15 @@ package struct SecureInputMarker: Equatable, Sendable {
               item.content["formatted_body"]?.string?.trimmingCharacters(in:.whitespacesAndNewlines).hasPrefix("<mx-reply>") != true
         else { return nil }
         if let run = item.content["org.agentteams.run"] {
-            guard case .array(let blocks) = run.object?["blocks"],
-                  blocks.allSatisfy({ $0.object?["type"] == .string("text") && $0.object?["isStreaming"] != .bool(true) })
-            else { return nil }
+            guard let metadata = run.object else { return nil }
+            if let raw = metadata["blocks"] {
+                guard case .array(let blocks) = raw,
+                      blocks.allSatisfy({ $0.object?["type"] == .string("text") && $0.object?["isStreaming"] != .bool(true) })
+                else { return nil }
+            } else {
+                // A persisted answer after a supplement can carry only run metadata.
+                guard metadata["version"] == .string("1"), metadata["run_id"]?.string?.isEmpty == false else { return nil }
+            }
         }
         self.init(text)
     }

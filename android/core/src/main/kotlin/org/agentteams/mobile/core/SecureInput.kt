@@ -53,9 +53,15 @@ class SecureInputMarker private constructor(val id: String, val message: String,
                 item.content.text("formatted_body")?.trimStart()?.startsWith("<mx-reply>") == true) return null
             val run = item.content["org.agentteams.run"]
             if (run != null) {
-                val raw = (run as? JsonObject)?.get("blocks") as? JsonArray ?: return null
-                if (raw.any { (it as? JsonObject)?.text("type") != "text" ||
-                        (it as? JsonObject)?.get("isStreaming") == JsonPrimitive(true) }) return null
+                if (run !is JsonObject) return null
+                val blocks = run["blocks"]
+                if (blocks != null) {
+                    if (blocks !is JsonArray || blocks.any { (it as? JsonObject)?.text("type") != "text" ||
+                            (it as? JsonObject)?.get("isStreaming") == JsonPrimitive(true) }) return null
+                } else {
+                    // A persisted answer after a supplement can carry only run metadata.
+                    if (run.text("version") != "1" || run.text("run_id").isNullOrEmpty()) return null
+                }
             }
             return item.content.text("body")?.let(::parse)
         }

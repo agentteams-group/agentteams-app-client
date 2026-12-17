@@ -52,6 +52,9 @@ class SecureInputProtocolTest {
         val reply = """, "m.relates_to": {"m.in_reply_to":{"event_id":"request"}}"""
         val trailing = "请完成 GitHub 授权。\n\n$body"
         assertEquals(id,SecureInputMarker.parse(item(manager,reply,trailing),manager,user)?.id)
+        val final = reply + """, "org.agentteams.run":{"version":"1","run_id":"turn","supplement_event_id":"request"}"""
+        assertEquals(id,SecureInputMarker.parse(item(manager,final,"收到。\n\n\n创建新连接。\n\n\n$body"),manager,user)?.id)
+        assertNull(SecureInputMarker.parse(item(manager,""", "org.agentteams.run":{"blocks":null}"""),manager,user))
         val quoted = item(manager,reply + """, "formatted_body":"<mx-reply>quote</mx-reply>" """,trailing)
         assertNull(SecureInputMarker.parse(quoted,manager,user))
         val thread = item(manager,""", "m.relates_to": {"rel_type":"m.thread","event_id":"thread"}""",trailing)
