@@ -61,6 +61,7 @@ extension Color {
     static let pendingTool = adaptive(0x87510b,0xf6c36b)
     static let danger = adaptive(0xac0216,0xff696d)
     static let running = adaptive(0x007833,0x62e89a)
+    static let success = running
     static let canvas = Color(nsColor:NSColor(name:nil) { mode in
         mode.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua ? NSColor(Color(rgb:0x1b1d22)) : NSColor(Color(rgb:0xf1f2f4))
     })
