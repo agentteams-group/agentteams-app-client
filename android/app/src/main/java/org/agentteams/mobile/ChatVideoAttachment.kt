@@ -9,11 +9,15 @@ import android.widget.VideoView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -43,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -186,12 +191,9 @@ internal fun VideoFileMenu(
         DropdownMenu(expanded = page != null, onDismissRequest = { page = null }) {
             when (page) {
                 VideoMenuPage.Actions -> {
-                    DropdownMenuItem(text = { Text("下载") }, leadingIcon = { Icon(Icons.Outlined.Download, null) },
-                        onClick = { page = null; download() })
-                    DropdownMenuItem(text = { Text("保存") }, leadingIcon = { Icon(Icons.Outlined.Folder, null) },
-                        onClick = { page = VideoMenuPage.Destination })
-                    DropdownMenuItem(text = { Text("分享") }, leadingIcon = { Icon(Icons.Outlined.Share, null) },
-                        onClick = { page = null; share() })
+                    VideoPrimaryMenuItem("下载", Icons.Outlined.Download) { page = null; download() }
+                    VideoPrimaryMenuItem("保存", Icons.Outlined.Folder) { page = VideoMenuPage.Destination }
+                    VideoPrimaryMenuItem("分享", Icons.Outlined.Share) { page = null; share() }
                 }
                 VideoMenuPage.Destination -> {
                     DropdownMenuItem(text = { Text("保存到") }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回文件操作") },
@@ -206,4 +208,18 @@ internal fun VideoFileMenu(
             }
         }
     }
+}
+
+@Composable
+private fun VideoPrimaryMenuItem(title: String, icon: ImageVector, onClick: () -> Unit) {
+    DropdownMenuItem(text = {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+            Text(title)
+        }
+    }, onClick = onClick)
 }

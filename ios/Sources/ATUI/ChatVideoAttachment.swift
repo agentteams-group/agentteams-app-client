@@ -154,10 +154,10 @@ struct ChatVideoAttachment: View {
                 VStack(alignment:.leading,spacing:0) {
                     switch actionPage {
                     case .main:
-                        menuRow("下载",icon:"arrow.down.to.line") { choose(.download) }
-                        menuRow("保存",icon:"folder",next:true) { actionPage = .save }
+                        menuRow("下载",icon:"arrow.down.to.line",centered:true) { choose(.download) }
+                        menuRow("保存",icon:"folder",centered:true) { actionPage = .save }
                             .disabled(store.profile == nil || BrowserFile.workspace(file).destination == nil)
-                        menuRow("分享",icon:"square.and.arrow.up") { choose(.share) }
+                        menuRow("分享",icon:"square.and.arrow.up",centered:true) { choose(.share) }
                     case .save:
                         menuRow("保存到",icon:"chevron.left") { actionPage = .main }
                         Divider().padding(.horizontal,8)
@@ -174,20 +174,20 @@ struct ChatVideoAttachment: View {
                             }
                         }.frame(maxHeight:min(CGFloat(writableTeams.count) * 44,220))
                     }
-                }.frame(width:actionPage == .main ? 122 : 166)
+                }.frame(width:actionPage == .main ? 112 : 166)
                     .padding(4).presentationCompactAdaptation(.popover)
                     .onDisappear(perform:performPendingAction)
             }
     }
 
-    private func menuRow(_ title:String,icon:String,next:Bool = false,action: @escaping () -> Void) -> some View {
+    private func menuRow(_ title:String,icon:String,next:Bool = false,centered:Bool = false,action: @escaping () -> Void) -> some View {
         Button(action:action) {
             HStack(spacing:8) {
                 Image(systemName:icon).frame(width:20)
                 Text(title).lineLimit(1)
-                Spacer(minLength:0)
+                if !centered { Spacer(minLength:0) }
                 if next { Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary) }
-            }.padding(.horizontal,9).frame(minHeight:44).contentShape(Rectangle())
+            }.padding(.horizontal,9).frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
         }.buttonStyle(.plain).font(.subheadline)
     }
 
