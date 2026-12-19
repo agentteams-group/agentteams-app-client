@@ -77,8 +77,11 @@ struct Attachment {
     }
 
     var content: [String: JSONValue] {
-        ["url": .string(mxc ?? ""), "filename": .string(name),
-         "msgtype": .string(mime.hasPrefix("image/") ? "m.image" : "m.file"),
+        let kind: String
+        if mime.hasPrefix("image/") { kind = "m.image" }
+        else if mime.hasPrefix("video/") { kind = "m.video" }
+        else { kind = "m.file" }
+        return ["url": .string(mxc ?? ""), "filename": .string(name), "msgtype": .string(kind),
          "info": .object(["mimetype": .string(mime), "size": .number(Double(data.count))])]
     }
 }

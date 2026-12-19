@@ -616,10 +616,10 @@ struct Timeline: View {
         RoomInfo(store:store,room:room,row:row,open:$members,destination:$destination,tab:$infoTab)
     }
 
-    private func process(_ tools:[Object],id:String,phase:RunPhase?,live:Execution?,streaming:Bool = false) -> some View {
+    private func process(_ tools:[Object],id:String,phase:RunPhase?,live:Execution?,streaming:Bool = false,continued:Bool = false) -> some View {
         let stopping = live.map { store.isStopping($0,in:room.id) } == true
         var stop:(() -> Void)?
-        if let live,live.stop,!stopping,!store.sending.contains(room.id),!store.missingHistory(room.id) {
+        if let live,live.stop,!continued,!stopping,!store.sending.contains(room.id),!store.missingHistory(room.id) {
             stop = { Task { await store.send(room.id,run:live,stop:true) } }
         }
         return ToolProcess(steps:tools.enumerated().map { ToolActivity($0.element,index:$0.offset) },
@@ -631,7 +631,24 @@ struct Timeline: View {
                                    store.expandedTools[room.id,default:[]].insert(id)
                                }
                                else { store.expandedTools[room.id]?.remove(id) }
-                           }),search:search,live:live,stop:stop,streaming:streaming)
+                           }),search:search,live:live,stop:stop,streaming:streaming,continued:continued)
+    }
+
+    @ViewBuilder private func chatMedia(_ media:WorkFile,mine:Bool) -> some View {
+        if media.imageMessage {
+            ChatImage(store:store,file:media,mine:mine).id(media.id)
+        } else {
+            if media.videoMessage && !media.tooLargeToPreview {
+                ChatVideo(store:store,file:media).id(media.id)
+            } else {
+                FileRow(file:media,chat:true) { store.preview = media }
+            }
+            if let task = media.task {
+                Button { store.openTask(task) } label: {
+                    Label(task.title,systemImage:"briefcase").lineLimit(1)
+                }.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary).help("查看所属任务")
+            }
+        }
     }
 
     func bubble(_ entry: ChatBubble, grouped:Bool, more:Bool, feed: RoomFeed, proxy: ScrollViewProxy,canWrite:Bool,canRedact:Bool,
@@ -681,20 +698,10 @@ struct Timeline: View {
                         jump(ref,proxy:proxy)
                     }.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
-                if let media = file {
-                    if media.imageMessage {
-                        ChatImage(store:store,file:media,mine:mine).id(media.id)
-                    } else {
-                        FileRow(file:media) { store.preview = media }
-                        if let task = media.task {
-                            Button { store.openTask(task) } label: {
-                                Label(task.title,systemImage:"briefcase").lineLimit(1)
-                            }.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary).help("查看所属任务")
-                        }
-                    }
-                }
+                if let media = file, !media.videoMessage && !media.imageMessage { chatMedia(media,mine:mine) }
                 if !mine && store.agentIDs.contains(item.sender) && (live != nil || feed.process[item.id] != nil) {
-                    process(feed.process[item.id] ?? [],id:entry.id,phase:feed.phases[item.id],live:live,streaming:entry.streaming)
+                    process(feed.process[item.id] ?? [],id:entry.id,phase:feed.phases[item.id],live:live,
+                            streaming:entry.streaming,continued:feed.continued.contains(item.id))
                 }
                 if !visibleText.isEmpty && file?.name != entry.text && file?.path != entry.text && !(item.processOnly && feed.process[item.id] != nil)
                     && item.content["com.agentteams.execution"] == nil {
@@ -714,6 +721,10 @@ struct Timeline: View {
                             }
                             return ["https","http","mailto"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
                         })
+                }
+                if let media = file, media.videoMessage || media.imageMessage { chatMedia(media,mine:mine) }
+                ForEach(entry.relatedAttachments,id:\.id) { attachment in
+                    if let media = store.chatFile(attachment,in:room.id) { chatMedia(media,mine:mine) }
                 }
                 if let secureMarker, let managerInput {
                     ManagerSecureInputCard(context:managerInput,marker:secureMarker).id(managerInput.key + secureMarker.id)

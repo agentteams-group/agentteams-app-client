@@ -36,9 +36,11 @@ struct ToolProcess:View {
     var live:Execution?
     var stop:(() -> Void)?
     var streaming = false
+    var continued = false
     @State private var dismissedSearch = ""
     @State private var liveExpansion: Bool?
     private var running: Bool {
+        if continued { return false }
         if let phase { return phase == .running || phase == .stopping }
         return live != nil || streaming || steps.contains(where:\.running)
     }
@@ -189,7 +191,8 @@ private struct ToolStep:View {
     @State private var expanded = false
 
     private var hasDetails:Bool {
-        !step.fields.isEmpty || !step.summary.isEmpty || (!step.name.isEmpty && step.name != step.title)
+        step.block["activity_only"] != .bool(true) &&
+            (!step.fields.isEmpty || !step.summary.isEmpty || (!step.name.isEmpty && step.name != step.title))
     }
 
     var body:some View {

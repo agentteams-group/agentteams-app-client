@@ -109,10 +109,11 @@ extension Workspace {
         if data["sensitive"] == .bool(true) {
             guard !data.text("team").isEmpty else { return nil }
         } else {
-            guard data.text("kind") == "output",message.content.text("msgtype") == "m.file",
+            guard data.text("kind") == "output",["m.file","m.video"].contains(message.content.text("msgtype")),
                   message.media?.name == (data.text("name") as NSString).lastPathComponent else { return message.media }
         }
-        return WorkFile(source:.task(task,data),path:data.text("name"),size:data["size"]?.bytes ?? message.media?.size ?? 0)
+        return WorkFile(source:.task(task,data),path:data.text("name"),size:data["size"]?.bytes ?? message.media?.size ?? 0,
+                        videoMessage:message.media?.videoMessage == true)
     }
 
     func linkedTask(_ message: ChatMessage,in room: String) -> WorkItemRecord? {

@@ -500,7 +500,7 @@ struct ChatView: View {
                                 }
                             }
                             let match = searchSummary.flatMap { searchTarget == nil && row.eventIDs.contains($0.event) ? $0.step : nil }
-                            bubble(message, process: row.process, showsProcessBody:row.processOrigin != nil, agents: agents, humans: humans,
+                            bubble(message, process: row.process, showsProcessBody:row.processOrigin != nil, relatedAttachments:row.relatedAttachments, agents: agents, humans: humans,
                                    searchSummary:match,elapsed:turnDurations[row.id],control:row.id == actionRow ? selected : nil,
                                    managerInput:manager,secureMarker:markers[message.id])
                                 .background {
@@ -685,7 +685,7 @@ struct ChatView: View {
         }
     }
 
-    private func bubble(_ message: ChatMessage, process: RunProcess?, showsProcessBody: Bool, agents: Set<String>, humans: Set<String>,
+    private func bubble(_ message: ChatMessage, process: RunProcess?, showsProcessBody: Bool, relatedAttachments: [ChatMessage], agents: Set<String>, humans: Set<String>,
                         searchSummary: String?, elapsed: String?, control: Execution?, managerInput: ManagerChatContext?,
                         secureMarker: SecureInputMarker?) -> some View {
         let mine = message.sender == store.session?.userID
@@ -695,14 +695,15 @@ struct ChatView: View {
             let candidates = room?.members.keys.filter { agents.contains($0) } ?? []
             return assistant.target ?? (candidates.count == 1 ? candidates.first : nil)
         }
-        return MessageBubble(store: store, message: message, process: process, showsProcessBody:showsProcessBody, roomID: destination.id,
+        return MessageBubble(store: store, message: message, process: process, showsProcessBody:showsProcessBody,
+                      relatedAttachments:relatedAttachments, roomID: destination.id,
                       searchSummary:searchSummary,elapsed:elapsed,
                       assistant:destination.target == message.sender,
                       managerInput:managerInput,secureMarker:secureMarker,
                       assistantPeer:peer,
                       progressive:following && ready && !loadingHistory && timelineCache.progressiveID == message.id,
                       actions:control.map { AnyView(executionActions($0)) },
-                      receipt:mine ? (groupReadStatus ? readers.groupSummary : results.supplementSummary ?? readers.summary) : nil,
+                      receipt:mine ? (results.supplementSummary ?? (groupReadStatus ? readers.groupSummary : readers.summary)) : nil,
                       openReading:mine && groupReadStatus && !readers.isEmpty ? { reading = message } : nil,
                       dismissKeyboard:{ composerFocused = false },
                       previewAttachment:{ file in
@@ -1540,7 +1541,7 @@ private struct ChatScroll: ViewModifier {
 extension SupplementReceipt {
     var detail: String {
         switch status {
-        case .accepted: return "已接受补充"
+        case .accepted: return "已加入当前执行"
         case .unconfirmed: return "暂无补充回执"
         case .rejected("run_ended"): return "补充被拒绝 · 本轮已结束"
         case .rejected("run_ending"): return "补充被拒绝 · 本轮正在结束"
@@ -1555,7 +1556,7 @@ extension Array where Element == SupplementReceipt {
         guard let first else { return nil }
         if count == 1 {
             switch first.status {
-            case .accepted: return "已补充到当前轮"
+            case .accepted: return "已加入当前执行"
             case .unconfirmed: return "补充待确认"
             case .rejected: return "补充被拒绝"
             }
@@ -1572,7 +1573,7 @@ extension Array where Element == MessageReader {
     var summary: String {
         guard let first else { return "已发送" }
         if count == 1 {
-            if first.acceptedSupplement { return "已补充到当前轮" }
+            if first.acceptedSupplement { return "已加入当前执行" }
             return first.read ? "已读" : "未读"
         }
         let read = filter(\.read).count
@@ -1645,6 +1646,7 @@ private struct MessageBubble: View {
     let message: ChatMessage
     let process: RunProcess?
     var showsProcessBody = false
+    let relatedAttachments: [ChatMessage]
     let roomID: String
     let searchSummary: String?
     let elapsed: String?
@@ -1663,6 +1665,34 @@ private struct MessageBubble: View {
     let locate: (String) -> Void
     private var mine: Bool { message.sender == store.session?.userID }
     private var room: ChatRoom? { store.matrix.rooms[roomID] }
+    @ViewBuilder private func attachmentView(_ file: WorkspaceFile, imageURI: String?) -> some View {
+        #if os(iOS)
+        if file.isVideo {
+            ChatVideoAttachment(store:store,file:file,openFile:{ previewAttachment(file) })
+                .id(store.session?.id)
+        } else {
+            regularAttachmentView(file,imageURI:imageURI)
+        }
+        #else
+        regularAttachmentView(file,imageURI:imageURI)
+        #endif
+    }
+
+    @ViewBuilder private func regularAttachmentView(_ file: WorkspaceFile,imageURI: String?) -> some View {
+        if let imageURI {
+            FileRow(store:store,file:file,imageURI:imageURI)
+                #if os(iOS)
+                .overlay(alignment:.topTrailing) {
+                    ChatMediaActions { previewAttachment(file) }
+                }
+                #endif
+        } else {
+            Button { previewAttachment(file) } label: {
+                FileRow(store:store,file:file).metadata(largeText:size.isAccessibilitySize,chat:true)
+            }.buttonStyle(.plain)
+        }
+    }
+
     var body: some View {
         let name = mine ? "你" : room?.members[message.sender] ?? message.sender.components(separatedBy: ":").first ?? message.sender
         let recipient = message.redundantAssistantRecipient(user:store.session?.userID,peer:assistantPeer)
@@ -1697,10 +1727,6 @@ private struct MessageBubble: View {
                 }
                 let references = TeamFile.references(in:message,teams:store.teams)
                 let gallery = chatGalleryImages(references,photo:message.imageURI == nil ? nil : message.attachment)
-                if !gallery.isEmpty {
-                    ChatImageGallery(store:store,files:gallery).id(store.session?.dashboardID)
-                        .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
-                }
                 let approval = agent ? Approval(message:message,roomID:roomID) : nil
                 let prompt = approval?.codexPrompt(message.body)
                 let displayText = prompt == nil
@@ -1725,19 +1751,17 @@ private struct MessageBubble: View {
                         MessageText(text: displayText, mine: mine)
                     }
                 }
+                if !gallery.isEmpty {
+                    ChatImageGallery(store:store,files:gallery).id(store.session?.dashboardID)
+                        .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
+                }
                 ForEach(Array(references.enumerated()),id:\.offset) { _, file in
                     if !gallery.contains(.team(file)) { FileRow(store:store,item:.team(file)) }
                 }
                 if let file = message.attachment {
                     VStack(alignment:.leading,spacing:0) {
                         if !gallery.contains(.workspace(file)) {
-                            if let imageURI = message.imageURI {
-                                FileRow(store:store,file:file,imageURI:imageURI)
-                            } else {
-                                Button { previewAttachment(file) } label: {
-                                    FileRow(store:store,file:file).metadata(largeText:size.isAccessibilitySize)
-                                }.buttonStyle(.plain)
-                            }
+                            attachmentView(file,imageURI:message.imageURI)
                         }
                         if agent, let delivery = message.delivery {
                             if let source = delivery.resolve(room:roomID,index:store.taskIndex,tasks:store.tasks) {
@@ -1758,6 +1782,9 @@ private struct MessageBubble: View {
                             }
                         }
                     }
+                }
+                ForEach(relatedAttachments,id:\.id) { item in
+                    if let file = item.attachment { attachmentView(file,imageURI:item.imageURI) }
                 }
                 if mine || elapsed != nil || (assistant && process == nil && message.execution == nil) {
                     MessageHeader(message:message,name:name,process:false,receipt:receipt,elapsed:elapsed,hideName:assistant,openReading:openReading)

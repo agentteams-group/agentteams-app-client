@@ -82,6 +82,7 @@ data class ChatMessage(val id: String, val sender: String, val timestamp: Long, 
     val decisionActivity: List<ChatMessage> = emptyList(),
     val runProcess: ChatMessage? = null,
     val completed: Boolean = false,
+    val continuedToolActive: Boolean = false,
     internal val replacesQwenPlaceholder: Boolean = false,
 ) {
     val fileRefs by lazy { content.fileReferences(body) }

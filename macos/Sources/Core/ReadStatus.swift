@@ -55,7 +55,7 @@ private extension ChatMessage {
 }
 
 enum SupplementStatus:String {
-    case waiting = "补充待确认", accepted = "补充已接受", rejected = "补充未被接受", ended = "运行已结束，补充未被接受"
+    case waiting = "补充待确认", accepted = "已加入当前执行", rejected = "补充未被接受", ended = "运行已结束，补充未被接受"
 }
 
 extension RoomFeed {

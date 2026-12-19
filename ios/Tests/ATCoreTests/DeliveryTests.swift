@@ -51,6 +51,28 @@ struct DeliveryTests {
         #expect(!room.canPostMessage(user:actor))
     }
 
+    @Test func identifiesNativeAndHistoricalVideoAttachments() throws {
+        let events = try JSONDecoder().decode([MatrixEvent].self,from:Data(#"""
+        [
+          {"type":"m.room.message","sender":"@agent:s","event_id":"$old","content":{"msgtype":"m.file","body":"clip.mp4","url":"mxc://s/old","info":{"mimetype":"video/mp4","size":7307961}}},
+          {"type":"m.room.message","sender":"@agent:s","event_id":"$new","content":{"msgtype":"m.video","body":"窗上的雨滴滑过暖光。","filename":"clip.mov","url":"mxc://s/new","org.agentteams.task_artifact":{"taskId":"exec","kind":"output","name":"clip.mov"}}},
+          {"type":"m.room.message","sender":"@agent:s","event_id":"$doc","content":{"msgtype":"m.file","body":"report.pdf","url":"mxc://s/doc","info":{"mimetype":"application/pdf"}}}
+        ]
+        """#.utf8))
+        var room = ChatRoom(id:"!r:s")
+        room.ingest(events)
+        let legacy = try #require(room.messages.first { $0.id == "$old" })
+        let native = try #require(room.messages.first { $0.id == "$new" })
+        let document = try #require(room.messages.first { $0.id == "$doc" })
+        #expect(legacy.attachment?.isVideo == true)
+        #expect(legacy.attachment?.size == 7307961)
+        #expect(native.attachment?.isVideo == true)
+        #expect(native.attachment?.name == "clip.mov")
+        #expect(native.captionOrText == "窗上的雨滴滑过暖光。")
+        #expect(native.delivery?.taskID == "exec")
+        #expect(document.attachment?.isVideo == false)
+    }
+
     @Test func projectionResolvesExecutionInExactRoomAndTeamOnly() throws {
         let raw = #"{"type":"m.room.message","sender":"@agent:s","event_id":"$file","content":{"msgtype":"m.file","url":"mxc://s/blob","filename":"report.md","body":"out/report.md","org.agentteams.task_artifact":{"taskId":"exec","kind":"output","name":"out/report.md"},"m.relates_to":{"rel_type":"com.agentteams.attachment","event_id":"$parent"}}}"#
         var room = ChatRoom(id:"!blue:s")

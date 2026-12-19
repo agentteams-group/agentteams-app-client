@@ -79,8 +79,11 @@ extension ChatMessage {
         let uri = content.text("url")
         guard Portrait.media(uri) != nil else { return nil }
         let name = content["filename"]?.string ?? body
-        return WorkFile(source:.media(uri),path:name.isEmpty ? "附件" : name,size:content["info"]?.object?["size"]?.bytes ?? 0,
-                        imageMessage:content.text("msgtype") == "m.image")
+        let kind = content.text("msgtype")
+        let info = content["info"]?.object
+        let video = kind == "m.video" || (kind == "m.file" && info?.text("mimetype").lowercased().hasPrefix("video/") == true)
+        return WorkFile(source:.media(uri),path:name.isEmpty ? "附件" : name,size:info?["size"]?.bytes ?? 0,
+                        imageMessage:kind == "m.image",videoMessage:video)
     }
     var streaming: Bool {
         let live = content["org.matrix.msc4357.live"]

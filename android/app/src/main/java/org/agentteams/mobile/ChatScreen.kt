@@ -25,6 +25,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.content.ReceiveContentListener
 import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -57,6 +58,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -1284,7 +1287,11 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
                 val style = MaterialTheme.typography.bodyMedium
                 if (mine && groupReadStatus) {
                     Text(time, color = muted, style = style)
-                    Text(readers.readSummary(group = true),
+                    Text(when {
+                        accepted -> "已加入当前执行"
+                        steer && rejected == null -> "补充待确认"
+                        else -> readers.readSummary(group = true)
+                    },
                         if (readers.isNotEmpty()) Modifier.clickable(role = Role.Button, onClickLabel = "查看已读和未读成员") {
                             showReaders = true
                         }.padding(vertical = 3.dp) else Modifier,
@@ -1293,7 +1300,7 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
                     val status = when {
                         message.stopped -> "已停止"
                         message.streaming && !waitingForDecision -> "正在输出…"
-                        accepted -> "$time 已补充至当前轮" + if (read) " · 已读" else ""
+                        accepted -> "$time 已加入当前执行" + if (read) " · 已读" else ""
                         elapsed == 0L -> "$time · 用时不到 1 秒"
                         elapsed != null -> "$time · 用时 " + if (elapsed < 60) "$elapsed 秒" else "${elapsed / 60} 分 ${elapsed % 60} 秒"
                         readers.isNotEmpty() -> "$time ${readers.readSummary()}"
@@ -1465,13 +1472,16 @@ internal class ChatThumbnails {
         if (path == null) savedTeams[team.name] = model.saveAttachment(message, team.name, payload)
         else file = PreviewRequest(path.last()) { model.workspaceFile(path, team.name) }
     }
-    @Composable fun FileMenu(payload: FilePayload?, enabled: Boolean, includeArtifact: Boolean = false) {
+    @Composable fun FileMenu(payload: FilePayload?, enabled: Boolean, includeArtifact: Boolean = false, overlay: Boolean = false) {
         var menu by remember { mutableStateOf(false) }
         Box {
             IconButton(enabled = enabled, onClick = { menu = true }) {
-                Icon(Icons.Outlined.MoreVert, if (includeArtifact) "$filename 文件操作" else "保存到团队文件区")
+                Icon(Icons.Outlined.MoreVert, if (includeArtifact) "$filename 文件操作" else "保存到团队文件区",
+                    modifier = if (overlay) Modifier.background(Color.Black.copy(alpha = 0.65f), CircleShape).padding(3.dp) else Modifier,
+                    tint = if (overlay) Color.White else LocalContentColor.current)
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                if (overlay) DropdownMenuItem(text = { Text("文件详情") }, onClick = { menu = false; open() })
                 if (includeArtifact) {
                     owner?.let { DropdownMenuItem(text = { Text("查看所属任务") }, onClick = { menu = false; model.openRoomTask(it.id) }) }
                     DropdownMenuItem(text = { Text(personalLabel) }, onClick = { menu = false; personal() })
@@ -1483,7 +1493,13 @@ internal class ChatThumbnails {
             }
         }
     }
-    if (artifact != null) {
+    if (message.videoAttachment) {
+        key(url) {
+            ChatVideoAttachment(filename, size, actions = {
+                FileMenu(null, !working, includeArtifact = true, overlay = true)
+            }) { model.attachment(url) }
+        }
+    } else if (artifact != null && !image) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) {
                 ArtifactRow(TaskFile(artifact.text("name") ?: filename, size = size), owner?.title ?: "任务暂不可访问", working) {
@@ -1493,25 +1509,51 @@ internal class ChatThumbnails {
             FileMenu(null, !working, includeArtifact = true)
         }
     } else {
-        if (image && (size == null || size <= 4 * 1024 * 1024)) {
-            val thumb = thumbnails.image(url) {
+        val thumb = if (image && (size == null || size <= 4 * 1024 * 1024)) {
+            thumbnails.image(url) {
                 withContext(Dispatchers.IO) { decodeImage(model.attachment(url, thumbnail = true).bytes, 600) }
             }
-            thumb?.let {
-                Image(it.asImageBitmap(), filename, Modifier.sizeIn(maxWidth = 196.dp, maxHeight = 160.dp)
+        } else null
+        if (thumb != null) {
+            Box {
+                Image(thumb.asImageBitmap(), "查看原图 $filename", Modifier.sizeIn(maxWidth = 242.dp, maxHeight = 216.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .clickable(enabled = !working) { open() })
+                Box(Modifier.align(Alignment.TopEnd)) { FileMenu(null, !working, includeArtifact = true, overlay = true) }
+            }
+        } else if (!image) {
+            val ext = filename.substringAfterLast('.', "").uppercase()
+            val formattedSize = size?.let { android.text.format.Formatter.formatShortFileSize(LocalContext.current, it) }
+            Row(Modifier.clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
+                verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f).heightIn(min = 56.dp).clickable(enabled = !working) { open() }.padding(horizontal = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    val colors = MaterialTheme.colorScheme
+                    Box(Modifier.size(36.dp).background(if (ext == "PDF") colors.errorContainer else colors.surface, RoundedCornerShape(7.dp)),
+                        contentAlignment = Alignment.Center) {
+                        if (ext.isEmpty() || ext.length > 4) Icon(Icons.Outlined.Description, null, Modifier.size(18.dp))
+                        else Text(ext, style = MaterialTheme.typography.labelSmall, color = if (ext == "PDF") colors.onErrorContainer else colors.onSurface)
+                    }
+                    Column {
+                        Text(filename, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
+                        Text(listOfNotNull(ext.takeIf { it.isNotEmpty() }, formattedSize).joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    }
+                }
+                FileMenu(null, !working, includeArtifact = true)
+            }
+        } else {
+            val details = listOfNotNull(filename.takeIf { it != message.body || message.attachmentTarget != null },
+                info?.text("mimetype"), size?.let { "$it B" })
+            if (details.isNotEmpty()) Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+            FlowRow {
+                Action(if (image) "查看图片" else "查看文件", !working) { open() }
+                TextButton(enabled = !working, onClick = { personal() }) { Text(personalLabel) }
+                if (teams.isNotEmpty()) FileMenu(null, !working)
             }
         }
-        val details = listOfNotNull(filename.takeIf { it != message.body || message.attachmentTarget != null },
-            info?.text("mimetype"), size?.let { "$it B" })
-        if (details.isNotEmpty()) Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
-        FlowRow {
-            Action(if (image) "查看图片" else "查看文件", !working) { open() }
-            TextButton(enabled = !working, onClick = { personal() }) { Text(personalLabel) }
-            if (teams.isNotEmpty()) FileMenu(null, !working)
-        }
     }
-    if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (working) LinearProgressIndicator()
     error?.let { ErrorBanner(it) }
     (file ?: original.takeIf { viewing || originalOpen })?.let { request ->
         FilePreviewDialog(request, switchImage = switchImage.takeIf { !working && viewing }, actions = if (request !== original) null else { payload, busy ->

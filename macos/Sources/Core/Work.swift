@@ -96,6 +96,7 @@ struct WorkFile: Identifiable {
     var date = ""
     var directory = false
     var imageMessage = false
+    var videoMessage = false
     var sensitive:Bool {
         if case .task(_,let data) = source { return data["sensitive"] == .bool(true) }
         return false

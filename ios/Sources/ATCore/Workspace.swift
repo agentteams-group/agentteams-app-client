@@ -86,9 +86,10 @@ public struct WorkspaceFile: Identifiable, Hashable, Sendable {
     fileprivate var declaredPath: String?
     package fileprivate(set) var isResult = false
     public let size: Int64?
+    public let isVideo: Bool
     public var id: Self { self }
-    public init(name: String, source: Source, size: Int64? = nil) {
-        self.name = name; self.source = source; self.size = size
+    public init(name: String, source: Source, size: Int64? = nil, isVideo: Bool = false) {
+        self.name = name; self.source = source; self.size = size; self.isVideo = isVideo
     }
     public static func safeName(_ name: String) -> Bool {
         !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\\") && !name.contains("\0")
@@ -209,7 +210,11 @@ extension ChatMessage {
         let file = content["org.agentteams.task_artifact"]?.object
         let candidate = content["filename"]?.string ?? file?["name"]?.string ?? body
         let size: Int64?
-        if case .number(let value) = content["info"]?.object?["size"] { size = Int64(exactly: value) } else { size = nil }
-        return WorkspaceFile(name: WorkspaceFile.safeName(candidate) ? candidate : "附件", source: .matrix(url), size: size)
+        let info = content["info"]?.object
+        if case .number(let value) = info?["size"] { size = Int64(exactly: value) } else { size = nil }
+        let kind = content["msgtype"]?.string
+        let video = kind == "m.video" || (kind == "m.file" && info?["mimetype"]?.string?.lowercased().hasPrefix("video/") == true)
+        return WorkspaceFile(name: WorkspaceFile.safeName(candidate) ? candidate : "附件",
+                             source: .matrix(url), size: size, isVideo: video)
     }
 }
