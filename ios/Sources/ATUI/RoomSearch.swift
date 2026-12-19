@@ -60,6 +60,7 @@ struct RoomSearchView: View {
     let loadingHistory: Bool
     let older: () async -> Void
     let select: (String, RunProcess.Step?) -> Void
+    let initialTerm: String
 
     private struct Query: Equatable {
         var text = ""
@@ -76,6 +77,17 @@ struct RoomSearchView: View {
     @State private var failure: String?
     @FocusState private var focused: Bool
     @Environment(\.dynamicTypeSize) private var size
+
+    init(store: AppStore, room: ChatRoom, loadingHistory: Bool, older: @escaping () async -> Void,
+         initialTerm: String = "", select: @escaping (String, RunProcess.Step?) -> Void) {
+        self.store = store
+        self.room = room
+        self.loadingHistory = loadingHistory
+        self.older = older
+        self.initialTerm = initialTerm
+        self.select = select
+        _query = State(initialValue:Query(text:String(initialTerm.prefix(256))))
+    }
 
     var body: some View {
         let request = query
@@ -127,7 +139,7 @@ struct RoomSearchView: View {
         .frame(maxHeight:term.isEmpty ? nil : .infinity,alignment:.top)
         .background(Color.surface)
         .overlay(alignment:.bottom) { Divider() }
-        .onAppear { focused = true }
+        .onAppear { focused = initialTerm.isEmpty }
         .task(id:request) {
             guard term.count >= 2, !store.readOnly.contains(room.id) else { busy = false; return }
             busy = true

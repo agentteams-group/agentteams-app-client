@@ -5,13 +5,15 @@ import ATCore
 struct ChatView: View {
     @Bindable var store: AppStore
     let destination: RoomDestination
+    var voiceNavigation: (() -> Void)? = nil
+    var voiceAction: Binding<VoiceChatAction?>? = nil
     @FocusState private var composerFocused: Bool
     #if os(iOS)
     @State private var visibleReply: String?
-    @State private var voice = SpeechInput()
+    @Environment(SpeechInput.self) private var voice
     @State private var previewDraft: UUID?
-    private var voiceBusy: Bool { voice.draft.busy }
-    private var recordingBar: Bool { voice.draft.showsRecordingBar }
+    private var voiceBusy: Bool { voice.draft.scope == key && voice.draft.busy }
+    private var recordingBar: Bool { voice.draft.scope == key && voice.draft.showsRecordingBar }
     private var canSendVoice: Bool { voice.draft.phase == .recording && voice.draft.scope == key }
     #else
     private var voiceBusy: Bool { false }
@@ -35,6 +37,8 @@ struct ChatView: View {
     @State private var timelineCache = TimelineCache()
     @State private var restoreAnchor: HistoryFrames.Anchor?
     @State private var searching = false
+    @State private var voiceSearchTerm = ""
+    @State private var voiceSearchRevision = UUID()
     @State private var squadSent = false
     @State private var squadTemplates = [SquadTemplate]()
     @State private var searchTarget: String?
@@ -133,6 +137,10 @@ struct ChatView: View {
             .padding(.trailing,12).padding(.bottom,8)
     }
 
+    private var showsConversationTools: Bool {
+        ready && isAssistant && !searching && thread == nil && room?.encrypted != true
+    }
+
     private var conversation: some View {
         VStack(spacing: 0) {
             SyncFailure(store:store)
@@ -174,10 +182,11 @@ struct ChatView: View {
                 .allowsHitTesting(!searching)
                 .accessibilityHidden(searching)
                 .overlay(alignment:.trailing) {
-                    if ready, isAssistant, !searching, thread == nil {
+                    if showsConversationTools {
                         ConversationTools(unread:store.conversationTasks.unread.contains(destination.id),
                                           creations:store.conversationTasks.creations[destination.id] ?? [],
-                                          active:visible && phase == .active && !timelineCovered) { item in
+                                          active:visible && phase == .active && !timelineCovered,
+                                          voiceNavigation:voiceNavigation) { item in
                             composerFocused = false
                             shelf = item
                         }.id(destination.id)
@@ -185,12 +194,12 @@ struct ChatView: View {
                 }
                 .overlay(alignment:.top) {
                     if searching, let room {
-                        RoomSearchView(store:store,room:room,loadingHistory:loadingHistory,older:older) { id, step in
+                        RoomSearchView(store:store,room:room,loadingHistory:loadingHistory,older:older,initialTerm:voiceSearchTerm) { id, step in
                             searchSummary = step.map { (id,$0.id) }
                             pendingToolJump = step.map { !$0.thinking || size.isAccessibilitySize } ?? false
                             searching = false
                             searchTarget = id
-                        }.id(store.session?.id)
+                        }.id(store.session?.id).id(voiceSearchRevision)
                     }
                 }
                 if searchTarget != nil && loadingHistory { ProgressView("正在定位历史消息…").font(.meta) }
@@ -200,6 +209,11 @@ struct ChatView: View {
             }
         }
         .background(Color.surface)
+        #if os(iOS)
+        .overlay {
+            if !showsConversationTools, let voiceNavigation { VoiceNavigationDock(action:voiceNavigation) }
+        }
+        #endif
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if store.readOnly.contains(destination.id) {
                 Label("已归档 · 只读",systemImage:"archivebox")
@@ -252,7 +266,7 @@ struct ChatView: View {
             }
             ToolbarItem {
                 Button {
-                    if !searching { searchSummary = nil }
+                    if !searching { searchSummary = nil; voiceSearchTerm = "" }
                     searching.toggle()
                 } label: {
                     Image(systemName:searching ? "xmark" : "magnifyingglass")
@@ -302,6 +316,27 @@ struct ChatView: View {
             }
         }
         .onDisappear { visible = false; showMentions = false; restoreAnchor = nil }
+        .onChange(of:voiceAction?.wrappedValue, initial:true) { _, action in
+            guard let action,
+                  case .room(let current) = store.path.last, current.id == destination.id else { return }
+            if case .roomSearch(let id,_) = action, id != destination.id { return }
+            if case .roomPanel(let id,_) = action, id != destination.id { return }
+            voiceAction?.wrappedValue = nil
+            composerFocused = false
+            switch action {
+            case .roomPanel(_,let panel):
+                if panel == .chatFiles { shelf = .files }
+                else { context = true }
+            case .tasks: shelf = .tasks
+            case .files: shelf = .files
+            case .context: context = true
+            case .search(let term), .roomSearch(_,let term):
+                searchSummary = nil
+                voiceSearchTerm = term
+                voiceSearchRevision = UUID()
+                searching = true
+            }
+        }
         .onChange(of:key) { showMentions = false; selection = nil; restoreAnchor = nil; previewAnchor = nil; legacyPull = nil }
         .onChange(of:draft.edit) { showMentions = false; selection = nil }
         .onChange(of:phase) { _, active in if active == .active { acknowledge() } }

@@ -36,7 +36,7 @@ import java.text.DateFormat
 import java.util.Date
 import kotlin.math.roundToInt
 
-@Composable internal fun ConversationHandle(unread: Boolean, newTasks: List<BoardTask> = emptyList(), open: (String) -> Unit) {
+@Composable internal fun ConversationHandle(unread: Boolean, newTasks: List<BoardTask> = emptyList(), navigation: @Composable () -> Unit = {}, open: (String) -> Unit) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     var position by rememberSaveable { mutableFloatStateOf(.45f) }
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopEnd) {
@@ -63,6 +63,7 @@ import kotlin.math.roundToInt
                         if (expanded) "收起会话工具" else if (unread) "会话工具，有任务更新" else "会话工具", Modifier.size(18.dp))
                 }
             }
+            navigation()
             if (expanded) {
                 IconButton(onClick = { open("任务") }) {
                     BadgedBox(badge = { if (unread) Badge() }) {

@@ -1,0 +1,134 @@
+# Local fixture for the iOS voice navigation UI test. Run with Python 3.9+.
+import json
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote, urlsplit
+
+USER = '@qa:test.local'
+ASSISTANT = '@end-team:test.local'
+ROOM = '!end-team:test.local'
+PLATFORM_USER = '@manager:test.local'
+PLATFORM_ROOM = '!agentteams:test.local'
+TEAM_ROOM = '!end-team-group:test.local'
+TASK = {'task_id': 'release', 'title': 'Release Task', 'status': 'completed', 'team_id': 'end-team'}
+FILES = [
+    {'name': 'release-notes.md', 'artifactId': 'release-notes', 'size': 2580},
+    {'name': 'verification-report.pdf', 'artifactId': 'verification-report', 'size': 128400},
+]
+def room_state(name, assistant):
+    return [
+        {'type': 'm.room.name', 'state_key': '', 'content': {'name': name}},
+        *[{'type': 'm.room.member', 'state_key': user, 'sender': user, 'content': {'membership': 'join'}}
+          for user in [USER, assistant]],
+    ]
+
+
+STATE = room_state('End Team助手', ASSISTANT)
+PLATFORM_STATE = room_state('AgentTeams 助手', PLATFORM_USER)
+TEAM_STATE = room_state('End Team', ASSISTANT)
+WELCOME = {
+    'type': 'm.room.message', 'event_id': '$qa-welcome', 'sender': ASSISTANT,
+    'origin_server_ts': int(time.time() * 1000),
+    'content': {'msgtype': 'm.text', 'body': 'Voice navigation test room'},
+}
+PLATFORM_WELCOME = WELCOME | {
+    'event_id': '$qa-platform-welcome', 'sender': PLATFORM_USER,
+    'content': {'msgtype': 'm.text', 'body': '你好，我是 AgentTeams 助手。'},
+}
+TEAM_MESSAGE = WELCOME | {
+    'event_id': '$qa-team-message',
+    'content': {'msgtype': 'm.text', 'body': '本周同步纪要'},
+}
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def reply(self, body, status=200):
+        data = json.dumps(body, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        if url.path.endswith('/sync'):
+            if 'since=' in url.query:
+                time.sleep(1)
+                return self.reply({'next_batch': 'sync'})
+            return self.reply({'next_batch': 'sync', 'rooms': {'join': {
+                ROOM: {'state': {'events': STATE}, 'timeline': {'events': [WELCOME]}},
+                PLATFORM_ROOM: {'state': {'events': PLATFORM_STATE}, 'timeline': {'events': [PLATFORM_WELCOME]}},
+                TEAM_ROOM: {'state': {'events': TEAM_STATE}, 'timeline': {'events': [TEAM_MESSAGE]}},
+            }}})
+        responses = {
+            '/api/v1/me': {'name': 'qa', 'permissionLevel': 1, 'accessibleTeams': ['end-team']},
+            '/api/v1/teams': {'teams': [{'name': 'end-team', 'teamName': 'End Team', 'admin': {'name': 'qa', 'matrixUserId': USER},
+                                        'leaderName': 'end-team-leader', 'leaderDMRoomID': ROOM, 'teamRoomID': TEAM_ROOM}]},
+            '/api/v1/managers': {'managers': [
+                {'name': 'default', 'matrixUserID': PLATFORM_USER, 'roomID': PLATFORM_ROOM},
+                {'name': 'end-team-leader', 'matrixUserID': ASSISTANT, 'leaderDMRoomID': ROOM},
+            ]},
+            '/api/v1/workers': {'workers': []},
+            '/api/v1/tasks': {'tasks': [TASK, {'task_id': 'audit', 'title': 'Audit', 'status': 'blocked', 'room_id': TEAM_ROOM, 'source_room_id': PLATFORM_ROOM, 'assigned_to': 'Alice'}], 'complete': True},
+            '/api/v1/projects': {'projects': []},
+            '/api/v1/task-rooms/archived': {'rooms': []},
+            '/api/v1/humans/qa/files/release-notes.md': {'message': 'Voice preview fixture'},
+            '/api/v1/humans/qa/files': {'entries': [{'name': 'release-notes.md', 'path': 'files/release-notes.md', 'type': 'file'}]},
+            '/api/v1/tasks/audit': {'task': {'id': 'audit', 'title': 'Audit'}},
+            '/api/v1/tasks/release': {'task': TASK | {'id': 'release', 'team': 'end-team', 'nodes': [{'id': 'check', 'taskId': 'check', 'title': '回归测试'}], 'artifacts': FILES}},
+            '/api/v1/tasks/release/files': {'files': FILES},
+        }
+        state = STATE
+        for room_id, room_events in [(PLATFORM_ROOM, PLATFORM_STATE), (TEAM_ROOM, TEAM_STATE)]:
+            if '/rooms/' + room_id + '/' in unquote(url.path):
+                state = room_events
+                break
+        if url.path.endswith('/members'):
+            return self.reply({'chunk': state[1:]})
+        if url.path.endswith('/state'):
+            return self.reply(state)
+        if url.path.endswith('/messages'):
+            return self.reply({'chunk': []})
+        return self.reply(responses.get(url.path, {}))
+
+    def do_POST(self):
+        content = self.rfile.read(int(self.headers.get('Content-Length', 0)))
+        url = urlsplit(self.path)
+        if url.path.endswith('/login'):
+            return self.reply({'access_token': 'qa-fixture', 'user_id': USER})
+        if url.path == '/_matrix/client/v3/search':
+            return self.reply({'search_categories': {'room_events': {'results': [{'result': TEAM_MESSAGE}]}}})
+        if url.path != '/api/v1/navigation/resolve':
+            return self.reply({})
+        request = json.loads(content)
+        print('navigation request', request, flush=True)
+        expected = {
+            '打开 End Team 文件区': ('assistants', False, {'action': 'open_team_files', 'target': 'End Team'}),
+            '打开发布任务下的回归测试': ('workbench', False, {'action': 'open_subtask', 'scope': 'Release Task', 'target': '回归测试'}),
+            '预览 release-notes.md': ('assistants', False, {'action': 'preview_file', 'target': 'release-notes.md'}),
+            '查看 End Team 的消息已读状态': ('assistants', False, {'action': 'open_room', 'target': 'End Team'}),
+            '打开 Audit 任务的来源消息': ('assistants', False, {'action': 'open_task_source', 'target': 'Audit'}),
+            '打开 Audit 任务的协作会话': ('workbench', False, {'action': 'open_task_chat', 'target': 'Audit'}),
+            '在 End Team 里搜同步': ('workbench', False, {'action': 'search_room', 'scope': 'End Team', 'target': '同步'}),
+            '打开发布任务': ('chat', False, {'action': 'open_task', 'target': 'Release Task'}),
+            '查看这个任务的产物': ('task', True, {'action': 'open_task_artifacts', 'scope': 'current_task'}),
+            '打开 End Team 助手': ('artifacts', True, {'action': 'open_assistant', 'target': 'End Team'}),
+            '导航到发布任务': ('workbench', False, {'action': 'open_task', 'target': 'Release Task'}),
+            '打开我的收藏': ('chat', False, {'action': 'open_bookmarks'}),
+            '打开 End Team 团队': ('teams', False, {'action': 'open_team', 'target': 'End Team'}),
+            '打开 End Team 群聊': ('team', False, {'action': 'open_team_chat', 'target': 'End Team'}),
+            '搜会话同步': ('chat', True, {'action': 'search', 'scope': 'current_chat', 'target': '同步'}),
+            '搜索任务 Release': ('chat', True, {'action': 'search', 'scope': 'tasks', 'target': 'Release'}),
+            '看 Release Task 的拓扑': ('workbench', False, {'action': 'open_task_view', 'scope': 'topology', 'target': 'Release Task'}),
+            '搜索我的文件 release': ('task', True, {'action': 'search', 'scope': 'files', 'target': 'release'}),
+        }
+        if request['text'] not in expected:
+            return self.reply({'error': 'unexpected navigation request'}, 400)
+        page, has_task, response = expected[request['text']]
+        if request['page'] != page or request['hasCurrentTask'] != has_task:
+            return self.reply({'error': 'incorrect page context'}, 400)
+        return self.reply(response)
+
+
+ThreadingHTTPServer(('127.0.0.1', 19653), Fixture).serve_forever()

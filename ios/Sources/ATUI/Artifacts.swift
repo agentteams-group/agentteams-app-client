@@ -72,8 +72,32 @@ struct ArtifactOrigins {
     }
 }
 
+struct VoiceArtifactPage: View {
+    let store: AppStore
+    let taskChanged: (String?) -> Void
+    @State private var selection: ArtifactSelection
+
+    init(store: AppStore, taskID: String?, taskChanged: @escaping (String?) -> Void) {
+        self.store = store
+        self.taskChanged = taskChanged
+        var selection = ArtifactSelection()
+        if let task = store.tasks.first(where:{ $0.id == taskID }) {
+            selection.project = "\(task.teamID ?? "")/\(task.projectID)"
+            selection.task = task.id
+        }
+        _selection = State(initialValue:selection)
+    }
+
+    var body: some View {
+        Artifacts(store:store,selection:$selection).detailBar("产物")
+            .onAppear { taskChanged(selection.task) }
+            .onChange(of:selection.task) { _, task in taskChanged(task) }
+    }
+}
+
 struct Artifacts: View {
     let store: AppStore
+    @Binding var selection: ArtifactSelection
     @Environment(\.dynamicTypeSize) private var size
     @State private var retry = 0
     @State private var loaded: [Revision]?
@@ -92,7 +116,6 @@ struct Artifacts: View {
         let retry: Int
     }
 
-    private var selection: ArtifactSelection { store.artifacts }
     private var tasks: [BoardTask] {
         store.tasks.filter { selection.team.isEmpty || $0.teamID == selection.team }
     }
@@ -130,7 +153,7 @@ struct Artifacts: View {
                     if selection.project == nil {
                         if projects.isEmpty { empty }
                         ForEach(projects) { project in
-                            Button { store.artifacts.project = project.id } label: {
+                            Button { selection.project = project.id } label: {
                                 row(project.title,icon:"folder",subtitle:"\(project.rows.count) 个任务")
                             }.buttonStyle(.plain)
                             Divider()
@@ -141,7 +164,7 @@ struct Artifacts: View {
                             else { empty }
                         } else {
                             ForEach(sorted(group.rows)) { task in
-                                Button { store.artifacts.task = task.id } label: {
+                                Button { selection.task = task.id } label: {
                                     row(task.title,icon:"doc.text",subtitle:detail(task))
                                 }.buttonStyle(.plain)
                                 Divider()
@@ -159,22 +182,22 @@ struct Artifacts: View {
         return layout {
             HStack(spacing:10) {
                 Menu {
-                    Button("全部团队") { store.artifacts.team = "" }
-                    ForEach(store.teams) { team in Button(team.title) { store.artifacts.team = team.id } }
+                    Button("全部团队") { selection.team = "" }
+                    ForEach(store.teams) { team in Button(team.title) { selection.team = team.id } }
                 } label: {
                     Text(store.teams.first { $0.id == selection.team }?.title ?? (selection.team.isEmpty ? "全部团队" : selection.team))
                         .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
                 }.accessibilityIdentifier("artifacts.team")
                 Menu {
-                    Button("全部类型") { store.artifacts.format = .all }
+                    Button("全部类型") { selection.format = .all }
                     ForEach(ArtifactKind.allCases,id:\.self) { kind in
-                        Button(kind.rawValue) { store.artifacts.format = .category(kind) }
+                        Button(kind.rawValue) { selection.format = .category(kind) }
                     }
                     let extensions = Set(tasks.flatMap { (entries[$0.id]?.files ?? []).map { ($0.name as NSString).pathExtension.lowercased() } })
                     if !extensions.isEmpty {
                         Menu("按扩展名") {
                             ForEach(extensions.sorted(),id:\.self) { ext in
-                                if !ext.isEmpty { Button(ext.uppercased()) { store.artifacts.format = .suffix(ext) } }
+                                if !ext.isEmpty { Button(ext.uppercased()) { selection.format = .suffix(ext) } }
                             }
                         }
                     }
@@ -186,7 +209,7 @@ struct Artifacts: View {
             HStack(spacing:10) {
                 Menu {
                     ForEach(TaskBoardFilter.Order.allCases,id:\.self) { order in
-                        Button(order.rawValue) { store.artifacts.order = order }
+                        Button(order.rawValue) { selection.order = order }
                     }
                 } label: {
                     Text(selection.order.rawValue).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
@@ -201,11 +224,11 @@ struct Artifacts: View {
 
     private func breadcrumbs(_ group: TaskBoardListing.Group?) -> some View {
         let path = HStack(spacing:7) {
-            Button { store.artifacts.project = nil } label: {
+            Button { selection.project = nil } label: {
                 Text("全部产物").fixedSize().frame(minHeight:44).contentShape(Rectangle())
             }
             Image(systemName:"chevron.right").font(.meta).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-            Button { store.artifacts.task = nil } label: {
+            Button { selection.task = nil } label: {
                 Text(group?.title ?? "所属项目").lineLimit(1).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
             }.disabled(selection.task == nil)
             if selection.task != nil {

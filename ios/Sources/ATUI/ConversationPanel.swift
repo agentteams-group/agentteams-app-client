@@ -10,6 +10,7 @@ struct ConversationTools: View {
     let unread: Bool
     let creations: [TaskActivity.Creation]
     let active: Bool
+    var voiceNavigation: (() -> Void)? = nil
     let open: (ConversationShelf) -> Void
     @State private var activity = TaskActivity()
     @State private var notice = [TaskActivity.Creation]()
@@ -39,9 +40,10 @@ struct ConversationTools: View {
     var body: some View {
         GeometryReader { geo in
             // Keep the toggle fixed while the two actions unfold below it.
-            let travel = max(0,geo.size.height - 144)
+            let voiceHeight: CGFloat = voiceNavigation == nil ? 0 : 44
+            let travel = max(0,geo.size.height - 144 - voiceHeight)
             let top = 6 + min(travel,max(0,position * travel + drag))
-            let target = CGPoint(x:geo.size.width - 22,y:top + (expanded ? 66 : 22))
+            let target = CGPoint(x:geo.size.width - 22,y:top + (expanded ? 66 + voiceHeight : 22))
             if let task = notice.first {
                 if arrived {
                     Button { open(.tasks) } label: {
@@ -70,6 +72,9 @@ struct ConversationTools: View {
                 }
                 .accessibilityLabel(expanded ? "收起任务和文件" : "展开任务和文件")
                 .accessibilityIdentifier("chat.tools")
+                #if os(iOS)
+                if let voiceNavigation { VoiceNavigationButton(action:voiceNavigation) }
+                #endif
                 if expanded {
                     Button { open(.tasks) } label: { icon("checklist",target:true) }
                         .accessibilityLabel("会话任务").accessibilityIdentifier("chat.tasks")
@@ -80,7 +85,7 @@ struct ConversationTools: View {
             .font(.system(size:16,weight:.medium)).foregroundStyle(Color.ink).buttonStyle(.plain)
             .background {
                 Capsule().fill(.regularMaterial).overlay(Capsule().stroke(Color.line))
-                    .shadow(color:.black.opacity(0.09),radius:4,y:2).padding(expanded ? 3 : 7)
+                    .shadow(color:.black.opacity(0.09),radius:4,y:2).padding(expanded || voiceNavigation != nil ? 3 : 7)
             }
             .highPriorityGesture(DragGesture(coordinateSpace:.global).updating($drag) { value,offset,_ in
                 offset = value.translation.height

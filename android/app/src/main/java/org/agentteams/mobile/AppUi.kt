@@ -112,14 +112,17 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                         model.images(if (state.storageExpired) session.copy(dashboard = null) else session)
                     }
                     CompositionLocalProvider(LocalImages provides images) {
-                        key(route) {
-                            holder.SaveableStateProvider(route) {
-                                when {
-                                    room != null -> ChatScreen(state, model, room)
-                                    taskId != null -> TaskDetailScreen(state.tasks.firstOrNull { it.id == taskId }, state, model)
-                                    else -> Dashboard(state, model)
+                        Box(Modifier.fillMaxSize()) {
+                            key(route) {
+                                holder.SaveableStateProvider(route) {
+                                    when {
+                                        room != null -> ChatScreen(state, model, room)
+                                        taskId != null -> TaskDetailScreen(state.tasks.firstOrNull { it.id == taskId }, state, model)
+                                        else -> Dashboard(state, model)
+                                    }
                                 }
                             }
+                            if (room == null && taskId != null) VoiceDock(state, model, "task")
                         }
                     }
                 }
@@ -360,9 +363,26 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     var pending by rememberSaveable { mutableStateOf(false) }
     val pages = rememberSaveableStateHolder()
     var teamName by rememberSaveable { mutableStateOf<String?>(null) }
+    var inbox by rememberSaveable { mutableStateOf("inbox") }
+    LaunchedEffect(state.voice) {
+        val target = state.voice ?: return@LaunchedEffect
+        teamName = target.id.takeIf { target.page == "team" }
+        pending = target.page in inboxPages
+        inbox = if (pending) target.page else "inbox"
+        account = target.page == "account"
+        work = when (target.page) {
+            "artifacts" -> 1
+            "files" -> 2
+            else -> 0
+        }
+        if (target.page !in setOf("board", "artifacts", "files", "archived_tasks")) model.consumeVoice(target)
+    }
     if (tab == 1 && teamName != null) {
-        pages.SaveableStateProvider("team:$teamName") {
-            TeamPage(state, model, state.teams.firstOrNull { it.name == teamName }) { teamName = null }
+        Box(Modifier.fillMaxSize()) {
+            pages.SaveableStateProvider("team:$teamName") {
+                TeamPage(state, model, state.teams.firstOrNull { it.name == teamName }) { teamName = null }
+            }
+            VoiceDock(state, model, "team")
         }
         return
     }
@@ -383,7 +403,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                     style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (!pending && tab != 2) {
                     val count = state.reminders.size + state.questions.size + state.approvals.size + state.attention.size + state.invites.size + state.rooms.sumOf { it.mentionCount(state.session?.userId.orEmpty()) }
-                    IconButton(onClick = { pending = true }) {
+                    IconButton(onClick = { inbox = "inbox"; pending = true }) {
                         BadgedBox(badge = { if (count > 0) Badge { Text("$count") } }) { Icon(Icons.Outlined.Notifications, "待我处理") }
                     }
                 }
@@ -419,14 +439,19 @@ import kotlinx.coroutines.flow.distinctUntilChanged
             val page = if (pending) -1 else if (tab == 2) tab + work else tab
             pages.SaveableStateProvider(page) {
                 when (page) {
-                    -1 -> WorkbenchScreen(state, model)
+                    -1 -> if (inbox == "inbox") WorkbenchScreen(state, model) else VoiceInbox(state, model, inbox)
                     0 -> AssistantsScreen(state, model)
                     1 -> TeamRoomsScreen(state, model) { teamName = it }
-                    2 -> TaskBoardScreen(state, model::openTask)
+                    2 -> TaskBoardScreen(state, model::consumeVoice, model::openTask)
                     3 -> Artifacts(state, model)
                     4 -> WorkspaceFilesScreen(model)
                 }
             }
+            if (page != 3) VoiceDock(state, model, when {
+                pending || tab == 0 -> "assistants"
+                tab == 1 -> "teams"
+                else -> "workbench"
+            })
         }
         if (!pending) {
             HorizontalDivider()

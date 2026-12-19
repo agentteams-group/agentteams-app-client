@@ -41,6 +41,14 @@ struct TaskBoardView: View {
                     }.accessibilityLabel("刷新任务").disabled(store.loading)
                 }
             }.padding(.leading, 14)
+            if let constraint = store.board.constraint {
+                HStack {
+                    Text(constraint.title)
+                    if !store.taskIndexComplete { Text("仅显示已加载任务").font(.meta) }
+                    Spacer()
+                    Button("清除筛选") { store.board.constraint = nil }
+                }.padding(.horizontal, 14).frame(minHeight:44)
+            }
             if store.board.byProject {
                 toolbar {
                     Menu {
@@ -110,7 +118,8 @@ struct TaskBoardView: View {
                     }
                 }.padding(.horizontal, 14).padding(.bottom, 16)
             }.refreshable { await store.refresh() }.background(Color.canvas)
-        }.onChange(of:store.board.search) { _, _ in collapsed.removeAll() }
+        }.onChange(of:store.board.constraint) { _, _ in collapsed.removeAll() }
+        .onChange(of:store.board.search) { _, _ in collapsed.removeAll() }
         .onChange(of:store.board.byProject) { _, _ in collapsed.removeAll() }
         .onChange(of:store.board.selected) { _, _ in collapsed.removeAll() }
         .sheet(isPresented: $archives) { ArchiveList(store: store) }
@@ -152,6 +161,7 @@ struct TaskDetailView: View {
     var store: AppStore
     let task: BoardTask
     var entry: ArtifactTarget?
+    private let section: VoiceTaskSection
     @State private var openedEntry = false
     @State private var tab = 0
     @State private var snapshot: TaskSnapshot.Detail?
@@ -168,6 +178,15 @@ struct TaskDetailView: View {
     @State private var refresh = 0
     @State private var trace = TaskTraceLoad()
     @State private var loading = true
+
+    init(store: AppStore, task: BoardTask, entry: ArtifactTarget? = nil, section: VoiceTaskSection = .overview) {
+        self.store = store
+        self.task = task
+        self.entry = entry
+        self.section = section
+        _tab = State(initialValue:section.tab)
+    }
+
     private var revision: [String] {
         let records = store.taskIndex.filter { task.belongsToSameProject(as:$0) && $0.main_task_id == task.taskID }
         return [String(refresh),task.status] + records.map { $0.task_id + "/" + ($0.status ?? "") }.sorted()
@@ -460,6 +479,12 @@ struct TaskDetailView: View {
             guard !Task.isCancelled, store.session?.id == s.id else { return }
             guard value.matches(task) else { throw APIError.invalidResponse }
             snapshot = value
+            if !openedEntry, case .subtask(let name) = section {
+                openedEntry = true
+                let matches = VoiceNavigationAction.matches(name,in:nodes) { [$0.title ?? "",$0.taskId,$0.id] }
+                if matches.count == 1 { selected = matches.first }
+                else { failures.append(matches.isEmpty ? "未找到子任务，请在拓扑中查看。" : "有多个匹配的子任务，请在拓扑中选择。") }
+            }
             if !openedEntry, let entry, let node = entry.node(in:nodes) {
                 openedEntry = true
                 tab = 1

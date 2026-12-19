@@ -60,7 +60,7 @@ private suspend fun recordAudio(volume: (Float) -> Unit, finished: () -> Boolean
 }
 
 @Composable internal fun RowScope.SpeechInput(enabled: Boolean, model: AppViewModel, route: Pair<String, ChatExecution?>, append: (String, Boolean) -> Unit,
-    error: (String?) -> Unit, normal: @Composable RowScope.(@Composable () -> Unit) -> Unit) {
+    error: (String?) -> Unit, navigation: Boolean = false, normal: @Composable RowScope.(@Composable () -> Unit) -> Unit) {
     val context = LocalContext.current
     val latestRoute by rememberUpdatedState(route)
     var recordedRoute by remember { mutableStateOf<Pair<String, ChatExecution?>?>(null) }
@@ -103,7 +103,7 @@ private suspend fun recordAudio(volume: (Float) -> Unit, finished: () -> Boolean
     LaunchedEffect(busy, status == null) {
         if (!busy || status != null) return@LaunchedEffect
         seconds = 0
-        while (seconds < 60) { delay(1000); seconds++ }
+        while (seconds < (if (navigation) 12 else 60)) { delay(1000); seconds++ }
         finish()
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
@@ -117,7 +117,12 @@ private suspend fun recordAudio(volume: (Float) -> Unit, finished: () -> Boolean
             recording = scope.launch {
                 val current = coroutineContext.job
                 try {
-                    val audio = recordAudio({ if (current.isActive) level(it) }) { status != null }
+                    var silence = 0
+                    var heardVoice = false
+                    val audio = recordAudio({ peak ->
+                        if (current.isActive) level(peak)
+                        if (peak > 0.025f) { heardVoice = true; silence = 0 } else silence++
+                    }) { status != null || (navigation && heardVoice && silence >= 15) }
                     if (audio.none { it > 128 || it < -128 }) {
                         error("未听到语音，请检查麦克风后重试")
                         return@launch
@@ -180,8 +185,14 @@ private suspend fun recordAudio(volume: (Float) -> Unit, finished: () -> Boolean
         }
     }
     if (!busy) normal {
-        IconButton(modifier = Modifier.size(36.dp, 48.dp), enabled = enabled, onClick = { error(null); recordedRoute = route; permission.launch(Manifest.permission.RECORD_AUDIO) }) {
-            Icon(Icons.Outlined.MicNone, "语音", Modifier.size(19.dp))
+        IconButton(modifier = Modifier.size(if (navigation) 48.dp else 36.dp, 48.dp), enabled = enabled, onClick = { error(null); recordedRoute = route; permission.launch(Manifest.permission.RECORD_AUDIO) }) {
+            Icon(Icons.Outlined.MicNone, if (navigation) "语音导航" else "语音", Modifier.size(19.dp))
+        }
+    } else if (navigation) {
+        VoiceBubble(status ?: partial.ifBlank { "正在听…" }, ::close) {
+            if (status == null) TextButton(onClick = { finish() }) {
+                Text("结束录音", color = androidx.compose.ui.graphics.Color.White)
+            }
         }
     } else {
         IconButton(onClick = ::close) { Icon(Icons.Filled.Close, "取消录音", Modifier.size(18.dp)) }

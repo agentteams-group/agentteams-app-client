@@ -21,11 +21,19 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import org.agentteams.mobile.core.*
 
-@Composable internal fun Artifacts(state: AppState, model: AppViewModel) {
+@Composable internal fun BoxScope.Artifacts(state: AppState, model: AppViewModel) {
     var team by rememberSaveable { mutableStateOf("") }
     var selectedProject by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedTask by rememberSaveable { mutableStateOf<String?>(null) }
     var byName by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(state.voice) {
+        val voice = state.voice?.takeIf { it.page == "artifacts" } ?: return@LaunchedEffect
+        val task = state.tasks.find { it.id == voice.id }
+        team = task?.teamId.orEmpty()
+        selectedProject = task?.projectGroup
+        selectedTask = task?.id
+        model.consumeVoice(voice)
+    }
     val visible = state.tasks.filter { team.isEmpty() || it.teamId == team }
     val groups = sortedTasks(visible, state, byName).groupBy { it.projectGroup }
     val projects = if (byName) groups.entries.sortedBy { it.value.first().projectLabel }.associate { it.toPair() } else groups
@@ -57,6 +65,7 @@ import org.agentteams.mobile.core.*
             }
         }
     }
+    VoiceDock(state.copy(selectedTask = task?.id), model, "artifacts")
 }
 
 private fun category(name: String) = when (name.substringAfterLast('.').lowercase()) {

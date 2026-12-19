@@ -1,0 +1,241 @@
+package org.agentteams.mobile
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import org.agentteams.mobile.core.*
+
+data class VoiceTarget(
+    val page: String, val id: String = "", val query: String = "", val scope: String = "",
+    val event: String? = null
+)
+
+internal data class VoiceChoice(val title: String, val target: VoiceTarget)
+internal val inboxPages = setOf("inbox", "approvals", "questions", "mentions", "reminders", "expiring", "unread", "failed_messages")
+private val homePages = inboxPages + setOf("assistants", "teams", "workbench", "files", "account", "archived_tasks")
+private const val unsupported = "当前版本暂不支持该项能力"
+
+internal fun AppState.voiceTask(): BoardTask? {
+    val room = selectedRoom
+    return if (room != null) tasks.singleOrNull { it.executionRoomId == room.id }
+    else tasks.find { it.id == selectedTask }
+}
+
+private fun String.keyName() = filter(Char::isLetterOrDigit).lowercase()
+private fun <T> List<T>.matching(name: String, labels: (T) -> List<String>): List<T> {
+    val key = name.keyName()
+    if (key.isEmpty()) return emptyList()
+    val exact = filter { item -> labels(item).any { it.equals(name, true) } }
+    if (exact.isNotEmpty()) return exact
+    val names = map { it to labels(it).map(String::keyName) }
+    return names.filter { key in it.second }.ifEmpty {
+        names.filter { (_, values) -> values.any { key in it } }
+    }.map { it.first }
+}
+
+internal fun AppState.voiceChoices(command: NavigationAction): List<VoiceChoice> {
+    val (action, target, scope) = command
+    fun one(page: String, id: String = "", query: String = "", filter: String = "") =
+        listOf(VoiceChoice("", VoiceTarget(page, id, query, filter)))
+    fun roomPage(page: String, query: String = "") =
+        selectedRoom?.let { one("room", it.id, query, page) }.orEmpty()
+    when (action) {
+        "open_task_board" -> return one("board")
+        "open_artifacts" -> return one("artifacts")
+        "open_page" -> return when (target) {
+            in homePages -> one(target)
+            "chat_tasks", "chat_files", "chat_context" -> roomPage(target)
+            else -> error(unsupported)
+        }
+        "filter_tasks" -> return when (scope) {
+            "active", "blocked", "review" -> one("board", filter = scope)
+            "assignee" -> tasks.map { it.assignee }.distinct().matching(target) {
+                listOf(it, it.removePrefix("@").substringBefore(':'))
+            }.map { VoiceChoice(it, VoiceTarget("board", it, scope = scope)) }
+            else -> error(unsupported)
+        }
+        "search" -> return when (scope) {
+            "tasks" -> one("board", query = target)
+            "files" -> one("files", query = target)
+            "current_chat" -> roomPage("search", target)
+            else -> error(unsupported)
+        }
+        "open_assistant" -> return assistantRooms.matching(target) {
+            listOf(it.name, it.name.removeSuffix("助手"))
+        }.map { VoiceChoice(it.name, VoiceTarget("room", it.id)) }
+        "open_room", "search_room" -> {
+            val panel = when {
+                action == "search_room" -> "search"
+                scope == "files" -> "chat_files"
+                scope == "context" -> "chat_context"
+                scope.isEmpty() -> ""
+                else -> error(unsupported)
+            }
+            if (action == "open_room" && target.isEmpty()) return roomPage(panel)
+            val name = if (action == "search_room") scope else target
+            return rooms.matching(name) { listOf(it.name, it.id) }.map {
+                VoiceChoice(it.name + " · " + it.id, VoiceTarget("room", it.id, if (panel == "search") target else "", panel))
+            }
+        }
+        "open_team", "open_team_chat", "open_team_files", "search_team_files", "preview_file" -> {
+            val query = action == "search_team_files" || action == "preview_file"
+            if (action == "preview_file" && scope.isEmpty()) return one("files", query = target, filter = "preview")
+            return teams.matching(if (query) scope else target) { listOf(it.name, it.title) }.mapNotNull { team ->
+                val destination = when (action) {
+                    "open_team", "open_team_chat" -> {
+                        if (rooms.none { it.id == team.teamRoomID }) return@mapNotNull null
+                        if (action == "open_team") VoiceTarget("team", team.name) else VoiceTarget("room", team.teamRoomID)
+                    }
+                    else -> VoiceTarget("files", team.name, if (query) target else "", if (action == "preview_file") "preview" else "")
+                }
+                VoiceChoice(team.title + " · " + team.name, destination)
+            }
+        }
+        "clarify_task" -> error("请说出任务名称。")
+        "clarify_assistant" -> error("请说出助手或团队名称。")
+        "open_task", "open_task_chat", "open_task_source", "open_task_artifacts", "open_subtask", "open_task_view" -> {
+            val name = if (action == "open_subtask") scope else target
+            val parents = if (name.isEmpty()) listOfNotNull(voiceTask())
+                else tasks.matching(name) { listOf(it.title, it.taskId, it.id, it.runId) }
+            return parents.flatMap { task ->
+                val label = listOf(task.title, task.teamId, task.taskId).filter(String::isNotBlank).joinToString(" · ")
+                if (action == "open_subtask") {
+                    val children = task.subtasks(tasks).matching(target) { listOf(it.title, it.taskId) }
+                    if (children.isNotEmpty()) return@flatMap children.map {
+                        VoiceChoice(label + " / " + it.title, VoiceTarget("task", it.id))
+                    }
+                }
+                val destination = when (action) {
+                    "open_task_artifacts" -> VoiceTarget("artifacts", task.id)
+                    "open_task_chat", "open_task_source" -> VoiceTarget(action, task.id)
+                    "open_subtask" -> VoiceTarget("task", task.id, scope = "topology")
+                    "open_task_view" -> {
+                        check(scope in setOf("overview", "events", "topology")) { unsupported }
+                        VoiceTarget("task", task.id, scope = scope)
+                    }
+                    else -> VoiceTarget("task", task.id)
+                }
+                listOf(VoiceChoice(label, destination))
+            }
+        }
+        else -> error(unsupported)
+    }
+}
+
+@Composable
+internal fun BoxScope.VoiceDock(state: AppState, model: AppViewModel, page: String) {
+    Surface(Modifier.align(Alignment.CenterEnd).padding(end = 6.dp), shape = MaterialTheme.shapes.extraLarge,
+        tonalElevation = 3.dp, shadowElevation = 3.dp) {
+        VoiceNavigation(state, model, page)
+    }
+}
+
+@Composable
+internal fun VoiceInbox(state: AppState, model: AppViewModel, page: String) {
+    val user = state.session?.userId.orEmpty()
+    val rows = when (page) {
+        "questions" -> state.questions.map { RoomDestination(it.roomId, it.questions.joinToString { q -> q.text }, eventId = it.eventId) }
+        "reminders" -> state.reminders.map { (room, message) -> RoomDestination(room, message.body, eventId = message.id) }
+        "mentions" -> state.rooms.filter { it.mentionCount(user) > 0 }.map {
+            RoomDestination(it.id, it.name, eventId = it.lastMention(user), mention = true)
+        }
+        "unread" -> state.rooms.filter { it.unread > 0 }.map { RoomDestination(it.id, it.name + " · " + it.unread) }
+        "failed_messages" -> state.rooms.filter { state.queues[it.id]?.any { item -> item.failed } == true }
+            .map { RoomDestination(it.id, it.name) }
+        else -> state.approvals.filter { page != "expiring" || it.expiresAt != null }.sortedBy { it.expiresAt ?: Long.MAX_VALUE }.map {
+            val deadline = it.expiresAt?.let { time -> java.text.DateFormat.getDateTimeInstance().format(java.util.Date(time)) }
+            RoomDestination(it.roomId, listOfNotNull(it.tool, deadline).joinToString(" · "), eventId = it.eventId)
+        }
+    }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
+        item {
+            SectionTitle(when (page) {
+                "questions" -> "待回答"
+                "reminders" -> "助手提醒"
+                "mentions" -> "提到我的消息"
+                "unread" -> "未读会话"
+                "failed_messages" -> "发送失败的队列"
+                "expiring" -> "审批截止时间"
+                else -> "待审批"
+            })
+        }
+        if (rows.isEmpty()) item { Text("当前已加载内容中没有匹配项") }
+        items(rows) { row ->
+            TextButton(onClick = { model.openRoom(row.id, eventId = row.eventId, mention = row.mention) }) { Text(row.name) }
+        }
+    }
+}
+
+@Composable
+internal fun VoiceBubble(text: String, dismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit = {}) {
+    Dialog(onDismissRequest = dismiss) {
+        Surface(shape = MaterialTheme.shapes.large, color = Color(0xED222428), contentColor = Color.White) {
+            Column(Modifier.widthIn(min = 160.dp, max = 300.dp).heightIn(max = 340.dp)
+                .verticalScroll(rememberScrollState()).padding(20.dp)) {
+                Text(text)
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+internal fun VoiceNavigation(state: AppState, model: AppViewModel, page: String) {
+    var transcript by remember { mutableStateOf<String?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    var choices by remember { mutableStateOf(emptyList<VoiceChoice>()) }
+    var picked by remember { mutableStateOf<VoiceTarget?>(null) }
+    fun close() {
+        transcript = null
+        picked = null
+        notice = null
+        choices = emptyList()
+    }
+    Row {
+        SpeechInput(transcript == null, model, "navigation" to null,
+            append = { words, _ -> transcript = words.trim() }, error = { notice = it }, navigation = true) { mic -> mic() }
+    }
+    LaunchedEffect(transcript, picked) {
+        val text = transcript ?: return@LaunchedEffect
+        try {
+            val selection = picked ?: run {
+                val session = state.session ?: error("请先登录。")
+                val command = localNavigation(text) ?: model.api.resolveNavigation(session, text, page, state.voiceTask() != null)
+                val matches = state.voiceChoices(command)
+                if (matches.isEmpty()) error("找不到可访问的目标，请说出完整名称。")
+                if (matches.size > 1) {
+                    choices = matches
+                    return@LaunchedEffect
+                }
+                matches.single().target
+            }
+            model.navigateByVoice(selection)
+            close()
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: IllegalStateException) {
+            notice = failure.message ?: unsupported
+        } catch (_: Exception) {
+            notice = "语音导航暂不可用，请稍后重试。"
+        }
+    }
+    LaunchedEffect(notice) { if (notice != null) { delay(3000); close() } }
+    if (transcript != null || notice != null) {
+        VoiceBubble(notice ?: if (choices.isEmpty()) "正在跳转…\n$transcript" else "请选择要打开的位置", ::close) {
+            choices.forEach { choice ->
+                TextButton(onClick = { choices = emptyList(); picked = choice.target }) { Text(choice.title, color = Color.White) }
+            }
+        }
+    }
+}
