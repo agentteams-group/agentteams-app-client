@@ -139,17 +139,27 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
 @Composable internal fun WorkspaceFilesScreen(model: AppViewModel, select: (suspend (List<String>, String?) -> Unit)? = null) {
     val state by model.state.collectAsStateWithLifecycle()
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    val voice = state.voice?.takeIf { select == null && it.page == "files" }
+    DisposableEffect(voice) {
+        onDispose { voice?.let(model::consumeVoice) }
+    }
+    LaunchedEffect(voice) {
+        if (voice != null) selected = voice.id.ifEmpty { null }
+    }
     val teams = state.teams.sortedBy { it.name }
     val team = teams.find { it.name == selected }
     val holder = rememberSaveableStateHolder()
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         Tabs(listOf("个人文件") + teams.map { it.title }, teams.indexOf(team) + 1) {
+            voice?.let(model::consumeVoice)
             selected = teams.getOrNull(it - 1)?.name
         }
-        if (team != null && (state.session?.dashboard == null || state.storageExpired)) {
+        if (selected != null && team == null) {
+            Text("团队文件区已不可访问")
+        } else if (team != null && (state.session?.dashboard == null || state.storageExpired)) {
             Column(Modifier.verticalScroll(rememberScrollState())) { StorageConnection(state, model::loginStorage) }
         } else holder.SaveableStateProvider(team?.name ?: "") {
-            Directory(model, team?.name, select)
+            Directory(model, team?.name, select, voice = voice?.takeIf { it.id == team?.name.orEmpty() })
         }
     }
 }
@@ -176,7 +186,7 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
         }
         if (state.session?.dashboard == null || state.storageExpired) {
             StorageConnection(state, model::loginStorage)
-        } else Directory(model, team.name, null, keys) { file ->
+        } else Directory(model, team.name, null, selectedKeys = keys) { file ->
             val ref = file.reference
             when {
                 ref == null || !ref.belongsTo(team) -> "无法确认文件归属，请刷新或改用附件"
@@ -192,7 +202,7 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
 
 @Composable private fun Directory(
     model: AppViewModel, team: String?, select: (suspend (List<String>, String?) -> Unit)?,
-    selectedKeys: Set<String> = emptySet(), toggle: ((WorkspaceFile) -> String?)? = null,
+    voice: VoiceTarget? = null, selectedKeys: Set<String> = emptySet(), toggle: ((WorkspaceFile) -> String?)? = null,
 ) {
     var directory by rememberSaveable { mutableStateOf(listOf<String>()) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -280,11 +290,29 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
         Action("刷新", pending == null && !fetching) { folders.clear(); index = null; generation++ }
     }
     Tabs(listOf("列表", "目录树", "网格"), mode) { mode = it }
+    var previewQuery by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(voice) {
+        if (voice != null) {
+            directory = emptyList()
+            query = voice.query
+            previewQuery = voice.query.takeIf { voice.scope == "preview" }
+            model.consumeVoice(voice)
+        }
+    }
     val loading = if (searching) fetching else directory !in folders
     if ((loading && error == null) || pending != null) LinearProgressIndicator(Modifier.fillMaxWidth())
     error?.let { ErrorBanner(it) }
     val results = remember(query, index) { if (active) index?.matches(query).orEmpty() else emptyList() }
     val more = active && index?.hasMore == true
+    LaunchedEffect(previewQuery, query, index, fetching) {
+        val requested = previewQuery ?: return@LaunchedEffect
+        if (requested != query) { previewQuery = null; return@LaunchedEffect }
+        if (index == null || fetching || more || error != null) return@LaunchedEffect
+        previewQuery = null
+        val files = results.filterNot { it.second.isDirectory }
+        val match = files.singleOrNull { it.second.name.equals(query, true) } ?: files.singleOrNull()
+        if (match != null) open(match.second, match.first)
+    }
     if (searching && !active) Text("请至少输入 2 个字符", Modifier.padding(12.dp))
     if (active && (more || results.size > 200 || error != null)) Row(verticalAlignment = Alignment.CenterVertically) {
         Text(if (results.size > 200) "仅显示前 200 项，请缩小范围" else "已找到 ${results.size} 项",

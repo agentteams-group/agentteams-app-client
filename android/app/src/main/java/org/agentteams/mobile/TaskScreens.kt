@@ -30,7 +30,7 @@ import kotlinx.coroutines.delay
 import java.time.Instant
 import org.agentteams.mobile.core.*
 
-@Composable fun TaskBoardScreen(state: AppState, openTask: (String) -> Unit) {
+@Composable fun TaskBoardScreen(state: AppState, consume: (VoiceTarget) -> Unit = {}, openTask: (String) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     var mode by rememberSaveable { mutableIntStateOf(0) }
     var sort by rememberSaveable { mutableStateOf(false) }
@@ -48,10 +48,39 @@ import org.agentteams.mobile.core.*
         state.resourceErrors.none { it.startsWith("任务") }) {
         LaunchedEffect(selected) { selected = "" }
     }
-    val visible = ordered.filter { it in rows }
+    var stage by rememberSaveable { mutableStateOf("") }
+    var owner by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(state.voice) {
+        val target = state.voice?.takeIf { it.page == "board" } ?: return@LaunchedEffect
+        mode = 0
+        selected = ""
+        collapsed = emptyList()
+        query = target.query
+        stage = target.scope
+        owner = target.id
+        consume(target)
+    }
+    val visible = ordered.filter { task ->
+        task in rows && when (stage) {
+            "active" -> task.stage in setOf(TaskStage.ACTIVE, TaskStage.ASSIGNED, TaskStage.REVISION)
+            "blocked" -> task.stage in setOf(TaskStage.BLOCKED, TaskStage.FAILED)
+            "review" -> task.stage == TaskStage.REVIEW
+            "assignee" -> task.assignee == owner
+            else -> true
+        }
+    }
     val groups = if (mode == 0) visible.sortedBy { it.stage.ordinal }.groupBy { it.stage.label }
         else visible.filter { selected.isEmpty() || it.projectGroup == selected }.groupBy { it.projectGroup }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        if (stage.isNotEmpty()) {
+            val label = when (stage) {
+                "active" -> "进行中"
+                "blocked" -> "受阻"
+                "review" -> "待验收"
+                else -> "负责人 $owner"
+            }
+            TextButton(onClick = { stage = ""; owner = "" }) { Text("$label · 清除筛选") }
+        }
         SearchField(query, "搜索任务、Run ID、负责人或项目") { query = it }
         Row {
             Box(Modifier.weight(1f)) { Column { Tabs(listOf("按状态", "按项目"), mode) { mode = it } } }
@@ -322,6 +351,15 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
         }
     }
     var page by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(state.voice) {
+        val target = state.voice?.takeIf { it.page == "task" && it.id == indexed.id } ?: return@LaunchedEffect
+        page = when (target.scope) {
+            "topology" -> 1
+            "events" -> 2
+            else -> 0
+        }
+        model.consumeVoice(target)
+    }
     var nodeId by rememberSaveable { mutableStateOf(task.id) }
     val node = graph.flatten().firstOrNull { it.id == nodeId } ?: task
     val collaboration = task.executionRoomId ?: meta?.executionRoomId

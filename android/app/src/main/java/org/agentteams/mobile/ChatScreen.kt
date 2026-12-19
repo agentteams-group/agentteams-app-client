@@ -566,6 +566,19 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     }
     val atEnd = follow
     var panel by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(state.voice) {
+        val voice = state.voice?.takeIf { it.page == "room" && it.id == destination.id } ?: return@LaunchedEffect
+        topicAnchor = null
+        contextOpen = voice.scope == "chat_context"
+        query = voice.query.takeIf { voice.scope == "search" && room?.encrypted == false }
+        panel = when {
+            room?.encrypted != false -> null
+            voice.scope == "chat_tasks" -> "任务"
+            voice.scope == "chat_files" -> "文件"
+            else -> null
+        }
+        model.consumeVoice(voice)
+    }
     val unobscured = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused &&
         !contextOpen && !filesOpen && !referencesOpen && panel == null && draftPreview == null && referencePreview == null
     val highlightedKey = highlight?.let { event -> messages.firstOrNull { it.containsEvent(event) }?.timelineKey }
@@ -959,10 +972,14 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                 }
             }
             if (room != null && !room.encrypted && query == null && thread == null && assistant) {
-                ConversationHandle(room.id in state.roomProgress.pending, newTasks) {
+                ConversationHandle(room.id in state.roomProgress.pending, newTasks, navigation = { VoiceNavigation(state, model, "chat") }) {
                     if (it == "任务") newTasks = emptyList()
                     panel = it
                 }
+            } else {
+                VoiceDock(state, model, "chat")
+            }
+            if (room != null && !room.encrypted && query == null && thread == null) {
                 panel?.let { kind ->
                     ConversationPanel(kind, room, visible, state, model, referenceTeam, { panel = null }, ::locate)
                 }

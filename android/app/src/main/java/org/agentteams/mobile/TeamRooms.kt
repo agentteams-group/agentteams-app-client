@@ -52,6 +52,12 @@ import org.agentteams.mobile.core.deletionTasks
             } finally { archiveBusy = false }
         }
     }
+    LaunchedEffect(state.voice) {
+        val voice = state.voice?.takeIf { it.page == "archived_tasks" } ?: return@LaunchedEffect
+        archiveOpen = true
+        runArchive { model.loadArchived(); null }
+        model.consumeVoice(voice)
+    }
     val archiveIds = state.archivedRooms.map { it.room_id }.toSet()
     val assistantIds = (state.teams.map { it.leaderDMRoomID } + state.managers.map { it.roomID }).toSet()
     val rooms = state.rooms.filter { it.id !in archiveIds && it.id !in assistantIds }

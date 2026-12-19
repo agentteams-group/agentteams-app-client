@@ -34,6 +34,7 @@ data class AppState(
     val loading: Boolean = false, val busy: Boolean = false, val sending: Boolean = false,
     val trustPrompt: TrustPrompt? = null,
     val error: String? = null, val syncError: String? = null, val syncReady: Boolean = false, val resourceErrors: List<String> = emptyList(),
+    val voice: VoiceTarget? = null,
     val selectedRoom: RoomDestination? = null, val selectedTask: String? = null,
     val teams: List<Team> = emptyList(), val archivedRooms: List<ArchivedRoom> = emptyList(),
     val upload: Pair<String, Int>? = null, val storageExpired: Boolean = false,
@@ -180,6 +181,47 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
 
     private fun current(s: AccountSession) = mutable.value.session?.id == s.id
     private fun updateFor(s: AccountSession, update: (AppState) -> AppState) { if (current(s)) mutable.update(update) }
+    internal fun consumeVoice(target: VoiceTarget) {
+        mutable.update { if (it.voice == target) it.copy(voice = null) else it }
+    }
+
+    internal suspend fun navigateByVoice(selection: VoiceTarget) {
+        val before = state.value
+        val session = before.session ?: return
+        var target = selection
+        if (selection.page in setOf("open_task_chat", "open_task_source")) {
+            val task = before.tasks.firstOrNull { it.id == selection.id } ?: error("任务已不可访问。")
+            val source = selection.page == "open_task_source"
+            val meta = if (source || task.executionRoomId == null) try {
+                api.taskMeta(session, task)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) { null } else null
+            val room = if (source) task.sourceRoomId ?: meta?.originRoomId else task.executionRoomId ?: meta?.executionRoomId
+            target = if (room != null && before.rooms.any { it.id == room } && (source || !before.archived(room))) {
+                VoiceTarget("room", room, event = if (source) meta?.originEvent(room) else null)
+            } else VoiceTarget("task", task.id)
+        }
+        updateFor(session) { current ->
+            val base = current.copy(selectedRoom = null, selectedTask = null, roomBeforeTask = null,
+                taskHistory = emptyList(), voice = target)
+            when (target.page) {
+                "room" -> {
+                    val room = current.rooms.find { it.id == target.id } ?: error("会话已不可访问。")
+                    val dest = current.assistantRooms.find { it.id == room.id } ?: RoomDestination(room.id, room.name)
+                    base.copy(selectedRoom = dest.copy(eventId = target.event))
+                }
+                "task" -> {
+                    check(current.tasks.any { it.id == target.id }) { "任务已不可访问。" }
+                    base.copy(selectedTask = target.id)
+                }
+                "team", "teams", "archived_tasks" -> base.copy(selectedTab = 1)
+                "workbench", "board", "files", "artifacts" -> base.copy(selectedTab = 2)
+                else -> base.copy(selectedTab = 0)
+            }
+        }
+    }
+
     fun dismissError() { mutable.update { it.copy(error = null) } }
     fun openRoom(id: String, name: String? = null, eventId: String? = null, mention: Boolean = false) {
         mutable.update { state ->
