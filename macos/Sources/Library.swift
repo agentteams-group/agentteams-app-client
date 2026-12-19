@@ -455,23 +455,10 @@ struct FilePreview: View {
         #endif
     }
     func download() async {
-        guard let login = store.signed else { return }
         loading = true
         defer { loading = false }
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = file.displayName
-        guard await panel.begin() == .OK,let url = panel.url else { return }
         do {
-            guard login.account.id == store.session?.id else { return }
-            if let data { try data.write(to:url,options:.atomic) }
-            else {
-                let temp = try await Dashboard.download(file.request(login))
-                let manager = FileManager.default
-                defer { try? manager.removeItem(at:temp) }
-                guard login.account.id == store.session?.id else { return }
-                if manager.fileExists(atPath:url.path) { _ = try manager.replaceItemAt(url,withItemAt:temp) }
-                else { try manager.moveItem(at:temp,to:url) }
-            }
+            guard let url = try await store.downloadFile(file,cached:data) else { return }
             if data != nil { failure = nil }
             copy = nil
             saved = "已下载到 " + url.lastPathComponent
@@ -494,6 +481,25 @@ struct FilePreview: View {
             saved = "已保存至 " + (destination.isEmpty ? "个人文件" : destination) + " / " + result.parentDirectory + result.displayName
         } catch APIError.http(403,_) { failure = "当前账号没有此目录的写入权限。" }
         catch { failure = error.localizedDescription }
+    }
+}
+
+extension Workspace {
+    func downloadFile(_ file:WorkFile,cached:Data? = nil) async throws -> URL? {
+        guard let login = signed else { return nil }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = file.displayName
+        guard await panel.begin() == .OK,let url = panel.url,login.account.id == session?.id else { return nil }
+        if let cached { try cached.write(to:url,options:.atomic) }
+        else {
+            let temp = try await Dashboard.download(file.request(login))
+            let manager = FileManager.default
+            defer { try? manager.removeItem(at:temp) }
+            guard login.account.id == session?.id else { return nil }
+            if manager.fileExists(atPath:url.path) { _ = try manager.replaceItemAt(url,withItemAt:temp) }
+            else { try manager.moveItem(at:temp,to:url) }
+        }
+        return url
     }
 }
 

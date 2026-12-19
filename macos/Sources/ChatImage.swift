@@ -101,6 +101,9 @@ struct ChatVideo:View {
     @State private var duration:Duration?
     @State private var requested = false
     @State private var failed = false
+    @State private var hovering = false
+    @State private var exporting = false
+    @State private var exportError:String?
 
     var body:some View {
         VStack(alignment:.leading,spacing:5) {
@@ -126,7 +129,28 @@ struct ChatVideo:View {
             }.aspectRatio(16/9,contentMode:.fit).frame(maxWidth:320)
                 .clipShape(RoundedRectangle(cornerRadius:10))
                 .overlay(alignment:.topTrailing) {
-                    if player == nil { ChatMediaActions { store.preview = file } }
+                    Menu {
+                        Button("下载视频",systemImage:"arrow.down.to.line") {
+                            Task { await download() }
+                        }.disabled(exporting)
+                        Button("保存到文件区…",systemImage:"folder") { store.preview = file }
+                    } label: {
+                        Image(systemName:"ellipsis").font(.system(size:14,weight:.semibold))
+                            .foregroundStyle(.white).frame(width:28,height:28)
+                            .background(.black.opacity(0.65),in:Circle())
+                    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        .padding(5).accessibilityLabel("文件操作")
+                }
+                .overlay(alignment:.topLeading) {
+                    if hovering {
+                        HStack {
+                            Text(file.displayName).lineLimit(1).truncationMode(.middle)
+                                .font(.caption).foregroundStyle(.white)
+                                .padding(.horizontal,7).padding(.vertical,4)
+                                .background(.black.opacity(0.7),in:RoundedRectangle(cornerRadius:4))
+                            Spacer(minLength:40)
+                        }.padding(7).allowsHitTesting(false)
+                    }
                 }
                 .overlay(alignment:.bottomLeading) {
                     if player == nil, let duration {
@@ -137,7 +161,9 @@ struct ChatVideo:View {
                             .padding(6).allowsHitTesting(false)
                     }
                 }
+                .onHover { hovering = $0 }
             if failed { Text("视频加载失败，点按重试。").font(.caption).foregroundStyle(Color.danger) }
+            if let exportError { Text(exportError).font(.caption).foregroundStyle(Color.danger) }
         }
         .task(id:requested) {
             if requested || (file.size > 0 && file.size <= 16 * 1024 * 1024) { await prepare() }
@@ -151,6 +177,15 @@ struct ChatVideo:View {
             if let source { try? FileManager.default.removeItem(at:source) }
             source = nil
         }
+    }
+
+    private func download() async {
+        guard !exporting else { return }
+        exporting = true
+        exportError = nil
+        defer { exporting = false }
+        do { _ = try await store.downloadFile(file) }
+        catch { exportError = error.localizedDescription }
     }
 
     private func prepare() async {
