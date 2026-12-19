@@ -7,6 +7,7 @@ import WebKit
 struct FileRow: View {
     let file: WorkFile
     var columns = false
+    var chat = false
     let action: ()->Void
 
     private var origin:String {
@@ -21,9 +22,14 @@ struct FileRow: View {
     var body: some View {
         Button(action:action) {
             HStack(spacing:9) {
-                Image(systemName:file.sensitive ? "exclamationmark.shield" : file.icon)
-                    .frame(width:columns ? 20 : 28,height:columns ? 20 : 28)
-                    .background(columns ? Color.clear : .canvas,in:RoundedRectangle(cornerRadius:6))
+                if chat && file.type == "pdf" && !file.sensitive {
+                    Text("PDF").font(.caption2.weight(.semibold)).foregroundStyle(Color.danger)
+                        .frame(width:34,height:34).background(Color.danger.opacity(0.12),in:RoundedRectangle(cornerRadius:6))
+                } else {
+                    Image(systemName:file.sensitive ? "exclamationmark.shield" : file.icon)
+                        .frame(width:columns ? 20 : 28,height:columns ? 20 : 28)
+                        .background(columns ? Color.clear : .canvas,in:RoundedRectangle(cornerRadius:6))
+                }
                 VStack(alignment:.leading,spacing:2) {
                     Text(file.displayName).lineLimit(1).truncationMode(.middle)
                     if !columns && !file.directory {
@@ -37,8 +43,9 @@ struct FileRow: View {
                         Text(file.directory ? "" : file.detail).frame(width:118,alignment:.trailing)
                     }.font(.system(size:12)).foregroundStyle(Color.muted).lineLimit(1)
                 }
-                Image(systemName:"chevron.right").font(.caption).foregroundStyle(Color.muted)
-            }.padding(.vertical,columns ? 0 : 4).frame(minHeight:32).contentShape(Rectangle())
+                Image(systemName:chat ? "ellipsis" : "chevron.right").font(.caption).foregroundStyle(Color.muted)
+            }.padding(.vertical,columns ? 0 : 4).padding(.horizontal,chat ? 8 : 0).frame(minHeight:chat ? 44 : 32)
+                .background(chat ? Color.canvas : .clear,in:RoundedRectangle(cornerRadius:8)).contentShape(Rectangle())
         }.buttonStyle(.plain).help(file.path)
             .accessibilityLabel([file.path,origin,file.date,file.directory ? "文件夹" : file.detail]
                 .filter { !$0.isEmpty }.joined(separator:"，"))

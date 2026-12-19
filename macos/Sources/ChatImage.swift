@@ -61,12 +61,15 @@ struct ChatImage:View {
                     Label("查看原图",systemImage:"photo").padding(8)
                         .background(Color.canvas,in:RoundedRectangle(cornerRadius:8))
                 }
-                if !mine || image == nil {
+                if image == nil {
                     Text(file.name).lineLimit(1).truncationMode(.middle).font(.caption).foregroundStyle(.secondary)
                 }
             }
         }.buttonStyle(.plain).help(file.name + " · 查看原图")
         .accessibilityLabel("查看原图 " + file.name)
+        .overlay(alignment:.topTrailing) {
+            if image != nil { ChatMediaActions { store.preview = file } }
+        }
         .task(id:store.session?.id) {
             image = nil
             loading = true
@@ -78,59 +81,112 @@ struct ChatImage:View {
     }
 }
 
+private struct ChatMediaActions:View {
+    let action: () -> Void
+    var body:some View {
+        Button(action:action) {
+            Image(systemName:"ellipsis").font(.system(size:14,weight:.semibold))
+                .foregroundStyle(.white).frame(width:28,height:28)
+                .background(.black.opacity(0.65),in:Circle()).padding(5)
+        }.buttonStyle(.plain).accessibilityLabel("文件操作").help("文件操作")
+    }
+}
+
 struct ChatVideo:View {
     let store:Workspace
     let file:WorkFile
     @State private var player:AVPlayer?
     @State private var source:URL?
+    @State private var poster:CGImage?
+    @State private var duration:Duration?
     @State private var requested = false
     @State private var failed = false
 
     var body:some View {
         VStack(alignment:.leading,spacing:5) {
-            if let player {
-                VideoPlayer(player:player).frame(width:320,height:180)
-                    .accessibilityLabel("播放 " + file.name)
-            } else if requested {
-                ProgressView("正在加载视频").controlSize(.small)
-            } else {
-                Button { requested = true } label: {
-                    Label(failed ? "重试播放" : "播放视频",systemImage:"play.circle")
+            Group {
+                if let player {
+                    VideoPlayer(player:player).accessibilityLabel("播放 " + file.name)
+                } else {
+                    Button {
+                        if let source { startPlayback(source) }
+                        else { requested = true }
+                    } label: {
+                        ZStack {
+                            Color.black
+                            if let poster { Image(decorative:poster,scale:1).resizable().scaledToFit() }
+                            if requested { ProgressView().controlSize(.small).tint(.white) }
+                            else {
+                                Image(systemName:"play.circle.fill").foregroundStyle(.white)
+                                    .font(.system(size:34)).shadow(radius:4)
+                            }
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityLabel("播放视频 " + file.name)
                 }
-            }
-            if failed { Text("视频加载失败").font(.caption).foregroundStyle(Color.danger) }
-            Text(file.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }.aspectRatio(16/9,contentMode:.fit).frame(maxWidth:320)
+                .clipShape(RoundedRectangle(cornerRadius:10))
+                .overlay(alignment:.topTrailing) {
+                    if player == nil { ChatMediaActions { store.preview = file } }
+                }
+                .overlay(alignment:.bottomLeading) {
+                    if player == nil, let duration {
+                        Text(duration,format:.time(pattern:duration >= .seconds(3600) ? .hourMinuteSecond : .minuteSecond))
+                            .font(.caption2.monospacedDigit()).foregroundStyle(.white)
+                            .padding(.horizontal,5).padding(.vertical,2)
+                            .background(.black.opacity(0.65),in:RoundedRectangle(cornerRadius:4))
+                            .padding(6).allowsHitTesting(false)
+                    }
+                }
+            if failed { Text("视频加载失败，点按重试。").font(.caption).foregroundStyle(Color.danger) }
         }
-        .task(id:requested) { if requested { await load() } }
+        .task(id:requested) {
+            if requested || (file.size > 0 && file.size <= 16 * 1024 * 1024) { await prepare() }
+        }
         .onDisappear {
             requested = false
             player?.pause()
             player = nil
+            poster = nil
+            duration = nil
             if let source { try? FileManager.default.removeItem(at:source) }
             source = nil
         }
     }
 
-    private func load() async {
-        guard let login = store.signed else { requested = false; return }
+    private func prepare() async {
+        guard source == nil, let login = store.signed else { return }
         failed = false
         do {
             let data = try await file.read(login,limit:WorkFile.previewLimit)
             try Task.checkCancellation()
-            guard store.session?.id == login.account.id else { requested = false; return }
+            guard store.session?.id == login.account.id else { return }
             let suffix = file.type.wholeMatch(of:#/[a-z0-9]{1,8}/#) == nil ? "mp4" : file.type
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("agentteams-video-" + UUID().uuidString)
                 .appendingPathExtension(suffix)
             try data.write(to:url,options:.atomic)
             source = url
-            let video = AVPlayer(url:url)
-            player = video
-            video.play()
+            let asset = AVURLAsset(url:url)
+            if requested { startPlayback(url) }
+            else {
+                let generator = AVAssetImageGenerator(asset:asset)
+                generator.appliesPreferredTrackTransform = true
+                generator.maximumSize = CGSize(width:640,height:360)
+                let frame = try? await generator.image(at:.zero).image
+                if !Task.isCancelled { poster = frame }
+            }
+            if let time = try? await asset.load(.duration), time.seconds.isFinite, time.seconds > 0, !Task.isCancelled {
+                duration = .seconds(time.seconds)
+            }
         } catch is CancellationError {
             return
         } catch {
-            failed = true
+            if !Task.isCancelled { failed = requested; requested = false }
         }
-        requested = false
+    }
+
+    private func startPlayback(_ url:URL) {
+        let video = AVPlayer(url:url)
+        player = video
+        video.play()
     }
 }

@@ -152,7 +152,16 @@ public struct ConversationRow: Identifiable, Sendable {
     public var id: String { processOrigin?.id ?? message.id }
     public fileprivate(set) var eventIDs: Set<String>
     public fileprivate(set) var process: RunProcess?
+    public fileprivate(set) var relatedAttachments: [ChatMessage] = []
     package fileprivate(set) var processOrigin: ChatMessage?
+}
+
+private extension ChatMessage {
+    var attachmentParentID: String? {
+        guard attachment != nil, let relation = content["m.relates_to"]?.object,
+              ["com.agentteams.attachment", "org.agentteams.attachment"].contains(relation["rel_type"]?.string ?? "") else { return nil }
+        return relation["event_id"]?.string
+    }
 }
 
 extension ChatRoom {
@@ -174,6 +183,10 @@ extension ChatRoom {
     public func conversation(agents: Set<String>, thread: String? = nil) -> [ConversationRow] {
         let (messages,sources) = visibleMessages(mergeTools: false)
         let visible = messages.filter { thread == nil || $0.id == thread || $0.threadID == thread }
+        let visibleSenders = Dictionary(uniqueKeysWithValues:visible.map { ($0.id,$0.sender) })
+        let scopedMessages = thread == nil ? visible : messages.filter {
+            visibleSenders[$0.id] != nil || $0.attachmentParentID.flatMap { visibleSenders[$0] } == $0.sender
+        }
         var rows = [ConversationRow]()
         var folds = [RunKey:[Int]]()
         var lastFold = [ProcessScope:Int]()
@@ -185,7 +198,7 @@ extension ChatRoom {
         var latestSupplement = [RunKey:String]()
         var approvals = [(Int, Approval)]()
         var questions = [(Int, QuestionRequest)]()
-        for message in visible {
+        for message in scopedMessages {
             var ids: Set = [message.id, message.latestID]
             if let segments = sources[message.id] { ids.formUnion(segments) }
             if let run = message.runID, !run.isEmpty, agents.contains(message.sender) {
@@ -365,6 +378,21 @@ extension ChatRoom {
                 rows[index].eventIDs.formUnion(rows[marker].eventIDs)
                 joined.insert(marker)
             }
+        }
+        var replyRows = [String:Int]()
+        for index in rows.indices where !joined.contains(index) {
+            let row = rows[index]
+            if row.message.attachment == nil, !row.message.body.isEmpty {
+                for id in row.eventIDs.union([row.message.id]) { replyRows[id] = index }
+            }
+        }
+        for index in rows.indices where !joined.contains(index) {
+            let attachment = rows[index].message
+            guard let target = attachment.attachmentParentID, let parent = replyRows[target],
+                  rows[parent].message.sender == attachment.sender else { continue }
+            rows[parent].relatedAttachments.append(attachment)
+            rows[parent].eventIDs.formUnion(rows[index].eventIDs)
+            joined.insert(index)
         }
         return rows.enumerated().compactMap { joined.contains($0.offset) ? nil : $0.element }
     }

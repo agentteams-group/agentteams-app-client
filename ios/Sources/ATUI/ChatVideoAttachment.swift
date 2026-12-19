@@ -4,6 +4,23 @@ import AVKit
 import ATCore
 import SwiftUI
 
+struct ChatMediaActions: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action:action) {
+            Image(systemName:"ellipsis")
+                .font(.system(size:15,weight:.semibold))
+                .foregroundStyle(.white)
+                .frame(width:28,height:28)
+                .background(.black.opacity(0.65),in:Circle())
+                .frame(width:44,height:44)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityLabel("文件操作")
+    }
+}
+
 struct ChatVideoAttachment: View {
     let store: AppStore
     let file: WorkspaceFile
@@ -11,6 +28,7 @@ struct ChatVideoAttachment: View {
     @State private var download: FileDownload?
     @State private var poster: CGImage?
     @State private var player: AVPlayer?
+    @State private var duration: Duration?
     @State private var requested = false
     @State private var failed = false
     @State private var retry = 0
@@ -44,13 +62,27 @@ struct ChatVideoAttachment: View {
                         .accessibilityLabel("播放视频 " + file.name)
                         .accessibilityValue(poster == nil ? "" : "预览已加载")
                 }
-            }.frame(width:224,height:126).clipShape(RoundedRectangle(cornerRadius:10))
-            Text(file.name).font(.meta).lineLimit(2).frame(maxWidth:224,alignment:.leading)
+            }.aspectRatio(16/9,contentMode:.fit)
+                .frame(maxWidth:242)
+                .clipShape(RoundedRectangle(cornerRadius:10))
+                .overlay(alignment:.bottomLeading) {
+                    if player == nil, let duration {
+                        Text(duration,format:.time(pattern:duration >= .seconds(3600) ? .hourMinuteSecond : .minuteSecond))
+                            .font(.caption2.monospacedDigit()).foregroundStyle(.white)
+                            .padding(.horizontal,5).padding(.vertical,2)
+                            .background(.black.opacity(0.65),in:RoundedRectangle(cornerRadius:4))
+                            .padding(6).allowsHitTesting(false)
+                    }
+                }
+                .overlay(alignment:.topTrailing) {
+                    if player == nil {
+                        ChatMediaActions(action:openFile)
+                            .accessibilityIdentifier("chat.video.actions")
+                    }
+                }
             if failed && requested {
                 Text("无法加载视频，点按重试。").font(.meta).foregroundStyle(Color.muted)
             }
-            Button("文件操作",systemImage:"ellipsis",action:openFile)
-                .font(.meta).buttonStyle(.plain).frame(minHeight:44)
         }
         .task(id:loadAttempt) {
             guard loadAttempt != nil, download == nil, let session = store.session else { return }
@@ -59,13 +91,17 @@ struct ChatVideoAttachment: View {
                 let result = try await store.api.localFile(session,file:file)
                 guard !Task.isCancelled, store.session?.id == session.id else { return }
                 download = result
+                let asset = AVURLAsset(url:result.url)
                 if requested { startPlaying(result) }
                 else {
-                    let generator = AVAssetImageGenerator(asset:AVURLAsset(url:result.url))
+                    let generator = AVAssetImageGenerator(asset:asset)
                     generator.appliesPreferredTrackTransform = true
                     generator.maximumSize = CGSize(width:448,height:252)
                     let frame = try? await generator.image(at:.zero).image
                     if !Task.isCancelled { poster = frame }
+                }
+                if let time = try? await asset.load(.duration), time.seconds.isFinite, time.seconds > 0, !Task.isCancelled {
+                    duration = .seconds(time.seconds)
                 }
             } catch {
                 if !Task.isCancelled { failed = true }

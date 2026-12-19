@@ -9,6 +9,8 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.platform.app.InstrumentationRegistry
@@ -30,12 +32,14 @@ class VideoDeliveryTest {
             AppTheme {
                 Column {
                     Text(caption)
-                    ChatVideoAttachment("night-drop.mp4") { FilePayload(fixture.readBytes(), "video/mp4") }
+                    ChatVideoAttachment("night-drop.mp4", size = fixture.length()) { FilePayload(fixture.readBytes(), "video/mp4") }
                 }
             }
         }
         compose.onNodeWithText(caption).assertIsDisplayed()
-        compose.onNodeWithText("播放视频").performClick()
+        compose.waitUntil(12000) { compose.onAllNodes(hasTestTag("chat.video.poster"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("chat.video.poster", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithContentDescription("播放视频").performClick()
         compose.onNodeWithContentDescription("播放 night-drop.mp4").assertIsDisplayed()
         compose.waitUntil(12000) {
             var playing = false

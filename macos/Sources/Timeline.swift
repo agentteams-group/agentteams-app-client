@@ -641,7 +641,7 @@ struct Timeline: View {
             if media.videoMessage && !media.tooLargeToPreview {
                 ChatVideo(store:store,file:media).id(media.id)
             } else {
-                FileRow(file:media) { store.preview = media }
+                FileRow(file:media,chat:true) { store.preview = media }
             }
             if let task = media.task {
                 Button { store.openTask(task) } label: {
@@ -698,7 +698,7 @@ struct Timeline: View {
                         jump(ref,proxy:proxy)
                     }.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
-                if let media = file, !media.videoMessage { chatMedia(media,mine:mine) }
+                if let media = file, !media.videoMessage && !media.imageMessage { chatMedia(media,mine:mine) }
                 if !mine && store.agentIDs.contains(item.sender) && (live != nil || feed.process[item.id] != nil) {
                     process(feed.process[item.id] ?? [],id:entry.id,phase:feed.phases[item.id],live:live,
                             streaming:entry.streaming,continued:feed.continued.contains(item.id))
@@ -722,7 +722,10 @@ struct Timeline: View {
                             return ["https","http","mailto"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
                         })
                 }
-                if let media = file, media.videoMessage { chatMedia(media,mine:mine) }
+                if let media = file, media.videoMessage || media.imageMessage { chatMedia(media,mine:mine) }
+                ForEach(entry.relatedAttachments,id:\.id) { attachment in
+                    if let media = store.chatFile(attachment,in:room.id) { chatMedia(media,mine:mine) }
+                }
                 if let secureMarker, let managerInput {
                     ManagerSecureInputCard(context:managerInput,marker:secureMarker).id(managerInput.key + secureMarker.id)
                 }

@@ -20,6 +20,28 @@ struct ProcessTests {
     let start: [String: JSONValue] = ["type":.string("tool_call"), "tool_name":.string("execute_command"),
         "tool_call_id":.string("a"), "arguments":.object(["command":.string("pwd")]), "status":.string("running")]
 
+    @Test func deliveryReplyFoldsItsOwnRelatedMediaInOrder() throws {
+        var room = ChatRoom(id:"!room:s")
+        let reply = event(1,[],extra:["msgtype":.string("m.text"),"body":.string("图片和视频都做好了。")])
+        let image: [String:JSONValue] = ["msgtype":.string("m.image"),"body":.string("scene.png"),
+            "url":.string("mxc://server/image"),
+            "m.relates_to":.object(["rel_type":.string("com.agentteams.attachment"),"event_id":.string("$1")])]
+        var video = image
+        video["msgtype"] = .string("m.video")
+        video["body"] = .string("scene.mp4")
+        video["url"] = .string("mxc://server/video")
+        room.ingest([event(2,[],extra:image),event(3,[],extra:video),event(4,[],sender:"@other:s",extra:image)])
+        #expect(room.conversation(agents:[agent]).count == 3)
+        room.ingest([reply])
+        let rows = room.conversation(agents:[agent])
+        let final = try #require(rows.first)
+        #expect(final.message.body == "图片和视频都做好了。")
+        #expect(final.relatedAttachments.map(\.id) == ["$2","$3"])
+        #expect(final.eventIDs.isSuperset(of:["$1","$2","$3"]))
+        #expect(rows.map(\.id) == ["$1","$4"])
+        #expect(room.conversation(agents:[agent],thread:"$1").first?.relatedAttachments.count == 2)
+    }
+
     @Test func localFileMarkerFoldsOnlyIntoMatchingAgentUpload() {
         var room = ChatRoom(id:"!room:s")
         let marker = event(1,[],extra:["msgtype":.string("m.text"),

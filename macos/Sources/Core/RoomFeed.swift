@@ -56,6 +56,12 @@ extension MatrixEvent {
 }
 
 extension ChatMessage {
+    var attachmentParentID:String? {
+        guard media != nil, let relation = content["m.relates_to"]?.object,
+              ["com.agentteams.attachment","org.agentteams.attachment"].contains(relation.text("rel_type")) else { return nil }
+        return relation["event_id"]?.string
+    }
+
     var runKey: String {
         content["org.agentteams.run"]?.object?["run_id"]?.string ?? content.text("org.agentteams.run_id")
     }
@@ -85,6 +91,7 @@ struct ChatBubble: Identifiable {
     let message: ChatMessage
     let text: String
     let streaming: Bool
+    var relatedAttachments:[ChatMessage] = []
 }
 
 enum RunPhase:String {
@@ -395,5 +402,23 @@ struct RoomFeed {
                 bubbles.append(ChatBubble(id:item.id,message:item,text:item.body,streaming:item.streaming && !ended.contains(item.id)))
             }
         }
+        var reportRows = [String:Int]()
+        for index in bubbles.indices {
+            let row = bubbles[index]
+            if row.message.media == nil, !row.text.isEmpty {
+                reportRows[row.id] = index
+                reportRows[row.message.id] = index
+            }
+        }
+        var grouped = Set<String>()
+        for row in bubbles {
+            guard let target = row.message.attachmentParentID,
+                  let parent = reportRows[owner[target] ?? target],
+                  bubbles[parent].message.sender == row.message.sender else { continue }
+            bubbles[parent].relatedAttachments.append(row.message)
+            owner[row.id] = bubbles[parent].id
+            grouped.insert(row.id)
+        }
+        bubbles.removeAll { grouped.contains($0.id) }
     }
 }
