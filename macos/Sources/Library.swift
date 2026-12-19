@@ -292,7 +292,17 @@ private struct FileBrowser: View {
                     }
                 }
             }
-            if !Task.isCancelled && request == key && login.account.id == store.session?.id { files = loaded }
+            if !Task.isCancelled && request == key && login.account.id == store.session?.id {
+                files = loaded
+                if let query = location.previewQuery {
+                    location.previewQuery = nil
+                    let matches = location.rows(loaded).map(\.file).filter { !$0.directory }
+                    if query == location.search, matches.count == 1, failure == nil {
+                        location.selected = matches[0].id
+                        store.preview = matches[0]
+                    }
+                }
+            }
         } catch {
             if !Task.isCancelled {
                 failure = error.localizedDescription

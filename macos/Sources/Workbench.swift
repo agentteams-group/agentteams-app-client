@@ -11,6 +11,8 @@ struct WorkSelection {
     var boardTop: String?
     var project = ""
     var query = ""
+    var stageFilter: BoardStage?
+    var ownerFilter: String?
     var oldestFirst = false
     var archive = false
     var archiveScope = ArchiveScope.all
@@ -34,6 +36,12 @@ struct WorkSelection {
 
     func boardItems(_ records:[WorkItemRecord]) -> [WorkItemRecord] {
         let scoped = records.filter { project.isEmpty || $0.group == project }
+        if stageFilter != nil || ownerFilter != nil {
+            return sorted(scoped.filter { item in
+                (stageFilter == nil || BoardStage(item) == stageFilter) &&
+                (ownerFilter == nil || item.owner == ownerFilter) && item.matches(query)
+            })
+        }
         func sorted(_ items:[WorkItemRecord]) -> [WorkItemRecord] {
             items.sorted {
                 let a = TaskEvent.date($0.raw["created_at"]), b = TaskEvent.date($1.raw["created_at"])
@@ -215,6 +223,12 @@ struct Workbench: View {
         HStack(spacing:10) {
             Label("任务看板",systemImage:"rectangle.split.3x1").font(.headline).fixedSize()
             Spacer(minLength:0)
+            if let label = store.work.stageFilter?.rawValue ?? store.work.ownerFilter {
+                Button {
+                    store.work.stageFilter = nil
+                    store.work.ownerFilter = nil
+                } label: { Label(label,systemImage:"xmark.circle") }.help("清除筛选")
+            }
             TextField("搜索任务、负责人、项目或 Run ID",text:$store.work.query)
                 .textFieldStyle(.roundedBorder).frame(minWidth:140,maxWidth:320)
                 .accessibilityLabel("搜索任务")

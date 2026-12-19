@@ -177,6 +177,7 @@ struct QueuedDraft: Identifiable {
     var taskNotice: String?
     var changingTask = false
     private var resourceRevision = 0
+    var voiceRoom: VoiceRoomRequest?
     var work = WorkSelection()
     #if SNAPSHOT
     var sampleFiles: [WorkFile] = []
@@ -468,6 +469,7 @@ struct QueuedDraft: Identifiable {
     }
 
     func logout(expired: Bool = false) async {
+        voiceRoom = nil
         guard let previous = signed else { return }
         do { if !temporary { try vault.clear() } } catch { self.error = error.localizedDescription; return }
         expiredLocation = expired ? ExpiredLocation(self,account:previous.account) : nil

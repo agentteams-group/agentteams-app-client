@@ -73,6 +73,7 @@ struct VoiceSession {
 }
 
 @MainActor @Observable final class VoiceInput {
+    private static weak var active: VoiceInput?
     private let engine = AVAudioEngine()
     private var recognition: SFSpeechRecognitionTask?
     private var finishInput: (() -> Void)?
@@ -85,6 +86,11 @@ struct VoiceSession {
     func start(cloud:DashboardSpeech?,language:SpeechLanguage) async {
         guard !session.holdsSend else { return }
         let key = session.begin(cloud:cloud != nil)
+        if let active = Self.active, active !== self, active.session.holdsSend {
+            session.fail(key,message:"请先结束当前语音输入。")
+            return
+        }
+        Self.active = self
         if let cloud {
             let access = await cloud.access()
             guard session.id == key else { return }

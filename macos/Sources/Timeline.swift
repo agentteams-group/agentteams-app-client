@@ -371,6 +371,14 @@ struct Timeline: View {
                     }
                     restored.overlay(alignment:.bottomTrailing) {
                         if !bottom && !searching && draft.thread == nil { latestButton }
+                    }.onChange(of:store.voiceRoom,initial:true) { _, request in
+                        guard let request, request.room == room.id else { return }
+                        store.voiceRoom = nil
+                        if let panel = request.panel { infoTab = panel }
+                        members = request.panel != nil
+                        if request.search != nil { searchOrigin = bottom ? "end" : tracker.top?.id }
+                        search = request.search ?? ""
+                        searching = request.search != nil
                     }.onChange(of:store.inboxJump,initial:true) { _,jump in
                         guard let jump,jump.room == room.id else { return }
                         store.inboxJump = nil

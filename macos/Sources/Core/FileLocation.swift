@@ -45,6 +45,7 @@ struct FileLocation {
     var directories: [String:String] = [:]
     var expanded: Set<String> = []
     var search = ""
+    var previewQuery: String?
     var layout = "列表"
     var category = ""
     var byName = true
@@ -56,6 +57,7 @@ struct FileLocation {
     var searching: Bool { !search.isEmpty || !category.isEmpty }
 
     mutating func switchTeam(_ value: String) {
+        previewQuery = nil
         team = value
         expanded = []
         search = ""; category = ""
