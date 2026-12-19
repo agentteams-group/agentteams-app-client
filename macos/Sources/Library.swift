@@ -45,6 +45,7 @@ struct FileRow: View {
                 }
                 Image(systemName:chat ? "ellipsis" : "chevron.right").font(.caption).foregroundStyle(Color.muted)
             }.padding(.vertical,columns ? 0 : 4).padding(.horizontal,chat ? 8 : 0).frame(minHeight:chat ? 44 : 32)
+                .frame(maxWidth:chat ? 320 : .infinity,alignment:.leading)
                 .background(chat ? Color.canvas : .clear,in:RoundedRectangle(cornerRadius:8)).contentShape(Rectangle())
         }.buttonStyle(.plain).help(file.path)
             .accessibilityLabel([file.path,origin,file.date,file.directory ? "文件夹" : file.detail]
