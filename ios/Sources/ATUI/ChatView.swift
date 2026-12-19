@@ -224,7 +224,7 @@ struct ChatView: View {
         }
     }
 
-    var body: some View {
+    private var conversationWithNavigation: some View {
         conversation
         .overlayPreferenceValue(ElapsedTip.self) { tip in
             if let tip {
@@ -301,6 +301,15 @@ struct ChatView: View {
                 .detailBar("阅读状态").toolbar { Button("返回会话") { reading = nil } }
             }.presentationDetents([.medium,.large])
         }
+    }
+
+    private var historyAnchor: String? {
+        guard ready, !locating else { return nil }
+        return room?.pendingHistory?.latest
+    }
+
+    var body: some View {
+        conversationWithNavigation
         .onAppear { visible = true; acknowledge() }
         .onChange(of:runs.isEmpty) { _,finished in
             if finished, visible, phase == .active, isAssistant {
@@ -357,8 +366,8 @@ struct ChatView: View {
             failedSearchTarget = roomError == nil ? nil : id
             if roomError != nil { searchTarget = nil }
         }
-        .task(id:ready && !locating ? room?.pendingHistory?.latest : nil) {
-            guard ready, !locating, room?.pendingHistory != nil else { return }
+        .task(id:historyAnchor) {
+            guard historyAnchor != nil else { return }
             try? await store.reconnectHistory(destination.id)
         }
         .task(id:room?.missingEditRoots) {
