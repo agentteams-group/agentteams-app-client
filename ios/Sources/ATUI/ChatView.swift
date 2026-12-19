@@ -357,6 +357,10 @@ struct ChatView: View {
             failedSearchTarget = roomError == nil ? nil : id
             if roomError != nil { searchTarget = nil }
         }
+        .task(id:ready && !locating ? room?.pendingHistory?.latest : nil) {
+            guard ready, !locating, room?.pendingHistory != nil else { return }
+            try? await store.reconnectHistory(destination.id)
+        }
         .task(id:room?.missingEditRoots) {
             guard ready, !locating, room?.missingEditRoots.isEmpty == false else { return }
             do { try await store.recoverEdits(destination.id) }

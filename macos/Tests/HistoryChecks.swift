@@ -67,4 +67,22 @@ private final class HistoryPages:URLProtocol {
     precondition(store.roomLoadErrors[id] == nil)
     precondition(store.reading[id]?[""]?.id == "$1" && store.drafts[id]?.text == "未发送")
     print("PASS · repeated sync gaps, overlapping pages, failed history retry and concurrent live updates")
+
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at:folder) }
+    let account = UUID()
+    let cache = MessageCache(directory:folder)
+    let original = store.matrix.rooms[id]!
+    cache.save(original,account:account)
+    let loaded = await cache.read(account:account,joined:[id])
+    var fresh = ChatRoom(id:id)
+    fresh.ingest([original.events["$5"]!])
+    fresh.restoreHistory(loaded[id]!)
+    store.matrix.rooms[id] = fresh
+    store.rebuild(id)
+    precondition(store.feeds[id]?.bubbles.map(\.text) == ["一","二","三","四","五"])
+    cache.remove(id,account:account)
+    let remaining = await cache.read(account:account,joined:[id])
+    precondition(remaining.isEmpty)
+    print("PASS · cached room feed restored from disk and deleted")
 }

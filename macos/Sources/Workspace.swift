@@ -565,6 +565,7 @@ struct QueuedDraft: Identifiable {
     }
 
     private func discardCache(_ id:String) {
+        matrix.rooms[id]?.pendingHistory = nil
         cacheWrites.removeValue(forKey:id)?.cancel()
         if let account = session?.id { messageCache.remove(id,account:account) }
     }
@@ -584,6 +585,10 @@ struct QueuedDraft: Identifiable {
         for id in knownPrivateRooms where !canAccessRoom(id) { clearRoom(id,keepMembership:true) }
         for (id,history) in histories where cacheEligible(id) {
             matrix.rooms[id]?.restoreHistory(history)
+            if id == selected {
+                rebuild(id)
+                if matrix.rooms[id]?.pendingHistory != nil { Task { await self.loadState(id) } }
+            }
             cacheRoom(id,trim:id != selected)
         }
         for id in matrix.rooms.keys where histories[id] == nil { scheduleCacheWrite(id) }
@@ -830,12 +835,18 @@ struct QueuedDraft: Identifiable {
                       s.id == session?.id,event.event_id == ref,event.type == "m.room.message" else { continue }
                 matrix.rooms[id]?.ingest([event])
             }
-            if !missing.isEmpty { rebuild(id) }
+            if !missing.isEmpty { rebuild(id); scheduleCacheWrite(id) }
             guard !Task.isCancelled,s.id == session?.id,matrix.rooms[id] != nil,gaps[id] == nil else { return }
             hydrated.insert(id)
             roomLoadErrors[id] = nil
             reconcileStops(id)
             if queues[id]?.isEmpty == false { await drain(id) }
+            var seen = Set<String>()
+            while !Task.isCancelled, s.id == session?.id, selected == id, cacheEligible(id),
+                  matrix.rooms[id]?.pendingHistory != nil, historyRequests[id] == nil,
+                  let cursor = matrix.rooms[id]?.previousBatch, seen.insert(cursor).inserted {
+                if !(await older(id)) { break }
+            }
         }
     }
 
