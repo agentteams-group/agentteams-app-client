@@ -10,7 +10,7 @@
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSMicrophoneUsageDescription</key><string>仅在你选择语音输入时录制，用于生成可编辑的消息草稿。</string>
-<key>NSSpeechRecognitionUsageDescription</key><string>在本机将语音转换为文字，确认后再发送。</string>
+<key>NSMicrophoneUsageDescription</key><string>点击语音输入或语音导航后录音，用于生成消息草稿或打开指定页面。</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>在本机转写语音。导航时，复杂指令的文字会交给已登录的 Controller 解析。</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>
 </dict></plist>

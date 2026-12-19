@@ -105,6 +105,7 @@ struct RootView: View {
     @State private var layout = Layout.regular
     @State private var listHidden = false
     @State private var assistantOpen = true
+    @State private var navigating = false
     private var assistants:Bool { store.section == .assistant }
     private var narrow:Bool { !assistants && layout != .regular }
     private var compact:Bool { layout == .compact }
@@ -141,6 +142,12 @@ struct RootView: View {
             view.size.width < 906 ? .compact : view.size.width < 1030 ? .narrow : .regular
         } action: { layout = $0 }
         .background(Color.surface)
+        .overlay {
+            if navigating, let signed = store.signed {
+                NavigationBubble(store:store,signed:signed,presented:$navigating).id(signed.account.id)
+            }
+        }
+        .onChange(of:store.session?.id) { _,_ in navigating = false }
         .sheet(item:$store.preview) { file in FilePreview(store:store,file:file) }
         .alert("操作未完成",isPresented:Binding(get:{store.error != nil},set:{if !$0 { store.error = nil }})) {
             Button("知道了") { store.error = nil }
@@ -184,6 +191,13 @@ struct RootView: View {
                 }
             }
             Spacer()
+            Button { navigating = true } label: {
+                HStack(spacing:11) {
+                    Image(systemName:"mic").frame(width:19)
+                    if !narrow { Text("语音导航"); Spacer() }
+                }.padding(.horizontal,10).frame(height:36).contentShape(Rectangle())
+            }.buttonStyle(.plain).help("语音导航").accessibilityLabel("语音导航")
+                .accessibilityIdentifier("navigation.voice").disabled(navigating)
             if store.syncError != nil {
                 Button { store.syncRetry = UUID() } label: {
                     HStack {
