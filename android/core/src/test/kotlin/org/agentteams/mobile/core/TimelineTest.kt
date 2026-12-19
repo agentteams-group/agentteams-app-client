@@ -40,16 +40,42 @@ class TimelineTest {
         }
     })
 
+    @Test fun completedRunSurvivesSerializationAndGapRepair() {
+        val run = json.parseToJsonElement("""{"blocks":[{"type":"thinking","content":"分析"},
+            {"type":"tool_call","tool_name":"read","result":"结果"}]}""")
+        val last = edit(30, false).let { event ->
+            event.copy(content = JsonObject(event.content + ("m.new_content" to buildJsonObject {
+                put("body", "完成")
+                put("org.agentteams.run", run)
+            })))
+        }
+        val old = ChatRoom("room", previousBatch = "older").ingest(listOf(root, edit(20, true), last))
+        val history = json.decodeFromString<MessageHistory>(json.encodeToString(MessageHistory.serializer(), old.cachedHistory()!!))
+        assertEquals(setOf("root", "edit30"), history.events.keys)
+        val live = ChatRoom("room", previousBatch = "gap").ingest(listOf(root.copy(event_id = "new", origin_server_ts = 50)))
+            .restoreHistory(history)
+        assertNotNull(live.pendingHistory)
+        val middle = live.withHistory("gap", MessagePage(listOf(root.copy(event_id = "next", origin_server_ts = 40)), "middle"))
+        assertEquals(listOf("next", "new"), middle.messages.map { it.id })
+        val joined = middle.withHistory("middle", MessagePage(listOf(last), "overlap"))
+        assertNull(joined.pendingHistory)
+        assertEquals("older", joined.previousBatch)
+        assertEquals(listOf("root", "next", "new"), joined.messages.map { it.id })
+        assertEquals(run, joined.messages.first().content["org.agentteams.run"])
+        val removed = MatrixEvent("m.room.redaction", event_id = "delete", redacts = "root")
+        assertEquals(2, middle.withHistory("middle", MessagePage(listOf(removed, last))).messages.size)
+    }
+
     @Test fun cachedHistoryKeepsTheWindowAndRequiresMatchingLiveRoom() {
-        val events = (1..1002).map { index -> root.copy(event_id = "m$index", origin_server_ts = index.toLong()) }
+        val events = (1..2002).map { index -> root.copy(event_id = "m$index", origin_server_ts = index.toLong()) }
         val room = ChatRoom("room", previousBatch = "before-all")
             .ingest(events).copy(historyCursors = mapOf("m20" to "page-overlapping-window"))
         val history = assertNotNull(room.cachedHistory())
-        assertEquals(1000, history.events.size)
+        assertEquals(2000, history.events.size)
         assertEquals("page-overlapping-window", history.previous)
         assertEquals("m3", room.trimHistory(history).messages.first().id)
         val current = ChatRoom("room").ingest(events.takeLast(1))
-        assertEquals(1000, current.restoreHistory(history).messages.size)
+        assertEquals(2000, current.restoreHistory(history).messages.size)
         assertEquals("page-overlapping-window", current.restoreHistory(history).previousBatch)
         val unrelated = ChatRoom("room").ingest(listOf(root))
         assertEquals(unrelated, unrelated.restoreHistory(history))

@@ -548,6 +548,21 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     LaunchedEffect(room?.fullMembership) {
         if (ready && !archived && room?.fullMembership == false) prepare()
     }
+    LaunchedEffect(destination.id, ready, room?.pendingHistory?.latest, state.syncError) {
+        if (!ready || archived || state.syncError != null) return@LaunchedEffect
+        try {
+            val seen = mutableSetOf<String>()
+            while (true) {
+                val current = model.state.value.matrix.rooms[destination.id] ?: break
+                val cursor = current.previousBatch ?: break
+                if (current.pendingHistory == null || current.encrypted || !seen.add(cursor)) break
+                model.older(destination.id, limit = 100)
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            // Manual pagination can retry from the last successful page.
+        }
+    }
     LaunchedEffect(destination.id, ready, room?.missingRoots, state.syncError) {
         if (ready && room != null && room.missingRoots.isNotEmpty() && state.syncError == null && !room.encrypted) {
             try { model.recoverEdits(destination.id, room.missingRoots) }

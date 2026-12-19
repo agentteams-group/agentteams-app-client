@@ -315,6 +315,7 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
                 delay(1000)
                 if (!current(account) || !mutable.value.cacheEligible(id)) return@launch
                 val room = mutable.value.matrix.rooms[id] ?: return@launch
+                if (room.pendingHistory != null) return@launch
                 val history = room.cachedHistory()
                 if (history != null && mutable.value.selectedRoom?.id != id) updateFor(account) { state ->
                     state.copy(matrix = state.matrix.updateRoom(id) { if (it === room) it.trimHistory(history) else it })
@@ -328,6 +329,9 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
 
     private suspend fun discardHistory(account: AccountSession, id: String) {
         historyWrites.remove(id)?.cancelAndJoin()
+        updateFor(account) { state ->
+            state.copy(matrix = state.matrix.updateRoom(id) { it.copy(pendingHistory = null) })
+        }
         messageCache?.write(account.id, id, null)
     }
 
@@ -776,12 +780,15 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
         val s = activeSession()
         val room = mutable.value.matrix.rooms[id] ?: return
         // A limited sync can consist entirely of snapshots of an older message.
-        if (room.messages.isEmpty() && room.previousBatch != null) older(id)
+        if (room.pendingHistory == null && room.messages.isEmpty() && room.previousBatch != null) older(id)
         for (root in roots) {
             if (!current(s) || mutable.value.matrix.rooms[id]?.missingRoots?.contains(root) != true) continue
             val event = try { api.roomEvent(s, id, root) }
             catch (e: ApiException) { if (e.status == 404 || e.status == 403) continue else throw e }
-            if (event != null) updateFor(s) { it.copy(matrix = it.matrix.updateRoom(id) { room -> room.withRoot(event) }) }
+            if (event != null) {
+                updateFor(s) { it.copy(matrix = it.matrix.updateRoom(id) { room -> room.withRoot(event) }) }
+                scheduleHistoryWrite(id)
+            }
         }
     }
     suspend fun older(id: String, limit: Int = 50, skipInvisiblePages: Boolean = false, topic: String? = null) {

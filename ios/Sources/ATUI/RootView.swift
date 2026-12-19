@@ -534,7 +534,7 @@ private struct AccountView: View {
                             }
                         } message: { Text("保留登录状态和服务端消息，最近消息会重新同步。") }
                     if let cacheResult { Text(cacheResult).font(.meta).foregroundStyle(Color.muted) }
-                } footer: { Text("每个房间最多缓存最近 1,000 条消息。上滑可加载更早的消息。") }
+                } footer: { Text("每个房间最多缓存最近 2,000 条消息。上滑可加载更早的消息。") }
                 Section {
                     Button("退出登录", role: .destructive) { confirmLogout = true }
                 } footer: { Text("登录凭据保存在系统钥匙串，密码不会保存。") }

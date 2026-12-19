@@ -448,6 +448,7 @@ public final class AppStore {
     }
 
     private func discardHistory(_ id:String) {
+        matrix.rooms[id]?.pendingHistory = nil
         pendingHistory.removeValue(forKey:id)?.cancel()
         if let session { messageCache?.remove(id,account:session.id) }
     }
@@ -497,7 +498,13 @@ public final class AppStore {
                 let response = try await api.syncUpdates(s, since: since, wait: syncError == nil)
                 guard !Task.isCancelled, session?.id == s.id, syncRetry == generation else { return }
                 let joined = response.rooms?.join ?? [:]
-                let histories = since == nil ? await messageCache?.read(account:s.id,joined:Set(joined.keys)) : nil
+                var histories = since == nil ? await messageCache?.read(account:s.id,joined:Set(joined.keys)) ?? [:] : [:]
+                if since != nil {
+                    for (id, update) in joined where update.timeline?.limited == true {
+                        guard let room = matrix.rooms[id] else { continue }
+                        histories[id] = room.pendingHistory ?? room.cachedHistory()
+                    }
+                }
                 guard !Task.isCancelled, session?.id == s.id, syncRetry == generation else { return }
                 matrix.apply(response,userID:s.userID)
                 if response.avatarChanged(for:s.userID, current:profileAvatar) { avatarRevision = UUID() }
@@ -506,11 +513,11 @@ public final class AppStore {
                         discardHistory(id)
                         continue
                     }
-                    if let history = histories?[id] {
-                        matrix.rooms[id]?.restoreHistory(history)
+                    if let history = histories[id] {
+                        matrix.rooms[id]?.restoreHistory(history, timeline:update.timeline?.events ?? [])
                         matrix.rooms[id]?.trimHistory()
                     }
-                    if since != nil, update.timeline?.events?.isEmpty == false { scheduleHistory(id) }
+                    if update.timeline?.events?.isEmpty == false { scheduleHistory(id) }
                 }
                 if sending || !drafts.isEmpty || !queues.isEmpty {
                     for (room, joined) in response.rooms?.join ?? [:] {
@@ -865,8 +872,21 @@ public final class AppStore {
         return (combined,page.next)
     }
 
+    // Open the live room first. Repair only this room, stopping as soon as a
+    // contiguous page reaches the cache, the window fills or the server ends.
+    func reconnectHistory(_ id: String) async throws {
+        guard let account = session?.id else { return }
+        var seen = Set<String>()
+        while session?.id == account, !readOnly.contains(id), allowsRoom(id),
+              let room = matrix.rooms[id], !room.encrypted, room.pendingHistory != nil,
+              let cursor = room.previousBatch, seen.insert(cursor).inserted {
+            try await olderMessages(id)
+        }
+    }
+
     func loadTaskContext(_ id: String) async throws {
-        guard tasks.contains(where:{ $0.roomID == id }), !readOnly.contains(id) else { return }
+        guard matrix.rooms[id]?.pendingHistory == nil,
+              tasks.contains(where:{ $0.roomID == id }), !readOnly.contains(id) else { return }
         let agents = Set(allAssistants.compactMap(\.matrixUserID))
         try await olderMessages(id) { room in
             !self.readOnly.contains(id) && room.conversation(agents:agents).allSatisfy {

@@ -157,6 +157,7 @@ public struct ChatRoom: Identifiable, Sendable {
     public var highlights = 0
     public var previousBatch: String?
     package var historyExhausted = false
+    package var pendingHistory: CachedHistory?
     // A page may straddle the local history limit. Replay it from its opaque Matrix cursor.
     package var historyCursors = [String:String]()
 
@@ -172,6 +173,14 @@ public struct ChatRoom: Identifiable, Sendable {
         ingest(chunk.filter { $0.state_key == nil })
         previousBatch = end == cursor || chunk.isEmpty ? nil : end
         historyExhausted = previousBatch == nil
+        // A separately fetched /event root cannot prove timeline continuity.
+        if let history = pendingHistory {
+            if !encrypted, chunk.contains(where: { $0.event_id == history.latest }) {
+                restoreHistory(history)
+            } else if encrypted || historyExhausted || messages.count >= Self.cacheLimit {
+                pendingHistory = nil
+            }
+        }
     }
     package fileprivate(set) var hasMemberState = false
     package mutating func ingestRoomState(_ state: [MatrixEvent]) {
