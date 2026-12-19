@@ -316,16 +316,17 @@ struct ChatView: View {
             }
         }
         .onDisappear { visible = false; showMentions = false; restoreAnchor = nil }
-        .onChange(of:voiceAction?.wrappedValue) { _, action in
-            guard let action, visible,
+        .onChange(of:voiceAction?.wrappedValue, initial:true) { _, action in
+            guard let action,
                   case .room(let current) = store.path.last, current.id == destination.id else { return }
+            if case .roomSearch(let id,_) = action, id != destination.id { return }
             voiceAction?.wrappedValue = nil
             composerFocused = false
             switch action {
             case .tasks: shelf = .tasks
             case .files: shelf = .files
             case .context: context = true
-            case .search(let term):
+            case .search(let term), .roomSearch(_,let term):
                 searchSummary = nil
                 voiceSearchTerm = term
                 voiceSearchRevision = UUID()

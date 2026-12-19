@@ -41,6 +41,14 @@ struct TaskBoardView: View {
                     }.accessibilityLabel("刷新任务").disabled(store.loading)
                 }
             }.padding(.leading, 14)
+            if let constraint = store.board.constraint {
+                HStack {
+                    Text(constraint.title)
+                    if !store.taskIndexComplete { Text("仅显示已加载任务").font(.meta) }
+                    Spacer()
+                    Button("清除筛选") { store.board.constraint = nil }
+                }.padding(.horizontal, 14).frame(minHeight:44)
+            }
             if store.board.byProject {
                 toolbar {
                     Menu {
@@ -110,7 +118,8 @@ struct TaskBoardView: View {
                     }
                 }.padding(.horizontal, 14).padding(.bottom, 16)
             }.refreshable { await store.refresh() }.background(Color.canvas)
-        }.onChange(of:store.board.search) { _, _ in collapsed.removeAll() }
+        }.onChange(of:store.board.constraint) { _, _ in collapsed.removeAll() }
+        .onChange(of:store.board.search) { _, _ in collapsed.removeAll() }
         .onChange(of:store.board.byProject) { _, _ in collapsed.removeAll() }
         .onChange(of:store.board.selected) { _, _ in collapsed.removeAll() }
         .sheet(isPresented: $archives) { ArchiveList(store: store) }

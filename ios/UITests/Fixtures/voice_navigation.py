@@ -70,10 +70,11 @@ class Fixture(BaseHTTPRequestHandler):
                 {'name': 'end-team-leader', 'matrixUserID': ASSISTANT, 'leaderDMRoomID': ROOM},
             ]},
             '/api/v1/workers': {'workers': []},
-            '/api/v1/tasks': {'tasks': [TASK], 'complete': True},
+            '/api/v1/tasks': {'tasks': [TASK, {'task_id': 'audit', 'title': 'Audit', 'status': 'blocked', 'room_id': TEAM_ROOM, 'source_room_id': PLATFORM_ROOM, 'assigned_to': 'Alice'}], 'complete': True},
             '/api/v1/projects': {'projects': []},
             '/api/v1/task-rooms/archived': {'rooms': []},
             '/api/v1/humans/qa/files': {'entries': [{'name': 'release-notes.md', 'path': 'files/release-notes.md', 'type': 'file'}]},
+            '/api/v1/tasks/audit': {'task': {'id': 'audit', 'title': 'Audit'}},
             '/api/v1/tasks/release': {'task': TASK | {'id': 'release', 'team': 'end-team', 'nodes': [], 'artifacts': FILES}},
             '/api/v1/tasks/release/files': {'files': FILES},
         }
@@ -102,6 +103,9 @@ class Fixture(BaseHTTPRequestHandler):
         request = json.loads(content)
         print('navigation request', request, flush=True)
         expected = {
+            '打开 Audit 任务的来源消息': ('assistants', False, {'action': 'open_task_source', 'target': 'Audit'}),
+            '打开 Audit 任务的协作会话': ('workbench', False, {'action': 'open_task_chat', 'target': 'Audit'}),
+            '在 End Team 里搜同步': ('workbench', False, {'action': 'search_room', 'scope': 'End Team', 'target': '同步'}),
             '打开发布任务': ('chat', False, {'action': 'open_task', 'target': 'Release Task'}),
             '查看这个任务的产物': ('task', True, {'action': 'open_task_artifacts', 'scope': 'current_task'}),
             '打开 End Team 助手': ('artifacts', True, {'action': 'open_assistant', 'target': 'End Team'}),
@@ -109,8 +113,8 @@ class Fixture(BaseHTTPRequestHandler):
             '打开我的收藏': ('chat', False, {'action': 'open_bookmarks'}),
             '打开 End Team 团队': ('teams', False, {'action': 'open_team', 'target': 'End Team'}),
             '打开 End Team 群聊': ('team', False, {'action': 'open_team_chat', 'target': 'End Team'}),
-            '搜会话同步': ('chat', False, {'action': 'search', 'scope': 'current_chat', 'target': '同步'}),
-            '搜索任务 Release': ('chat', False, {'action': 'search', 'scope': 'tasks', 'target': 'Release'}),
+            '搜会话同步': ('chat', True, {'action': 'search', 'scope': 'current_chat', 'target': '同步'}),
+            '搜索任务 Release': ('chat', True, {'action': 'search', 'scope': 'tasks', 'target': 'Release'}),
             '看 Release Task 的拓扑': ('workbench', False, {'action': 'open_task_view', 'scope': 'topology', 'target': 'Release Task'}),
             '搜索我的文件 release': ('task', True, {'action': 'search', 'scope': 'files', 'target': 'release'}),
         }

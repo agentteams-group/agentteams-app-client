@@ -114,10 +114,14 @@ private struct InboxRows: View {
 }
 
 enum VoiceInboxFilter: Hashable {
-    case all, approvals, reminders, mentions
+    case all, approvals, reminders, mentions, questions, expiring, unread, failedMessages
 
     var title: String {
         switch self {
+        case .questions: "待回答"
+        case .expiring: "审批截止时间"
+        case .unread: "未读会话"
+        case .failedMessages: "发送失败的会话"
         case .all: "待处理与提醒"
         case .approvals: "待审批"
         case .reminders: "提醒"
@@ -127,6 +131,9 @@ enum VoiceInboxFilter: Hashable {
 
     func includes(_ item: InboxItem) -> Bool {
         switch self {
+        case .questions: item.id.hasPrefix("question/")
+        case .expiring: item.id.hasPrefix("approval/") && item.deadline != nil
+        case .unread, .failedMessages: false
         case .all: true
         case .approvals: item.id.hasPrefix("approval/")
         case .reminders: item.kind == .reminder
@@ -140,11 +147,49 @@ struct VoiceInboxView: View {
     let filter: VoiceInboxFilter
 
     var body: some View {
+        if filter == .unread || filter == .failedMessages {
+            let rooms = store.rooms.filter { room in
+                if filter == .unread { return room.unread > 0 }
+                return store.queues[room.id]?.contains(where: \.failed) == true ||
+                    store.drafts.contains { $0.key.hasPrefix(room.id + "|") && $0.value.failed }
+            }
+            List {
+                ForEach(rooms,id: \.id) { room in
+                    Button { store.openRoom(room.id) } label: {
+                        HStack {
+                            Text(room.name)
+                            Spacer()
+                            if filter == .unread { Text(String(room.unread)) }
+                        }
+                    }
+                }
+                if rooms.isEmpty { Text("暂无" + filter.title) }
+            }.detailBar(filter.title)
+        } else {
+            pendingItems
+        }
+    }
+
+    private var pendingItems: some View {
         let items = store.inboxItems.filter(filter.includes)
-        TimelineView(.explicit([.distantPast] + items.compactMap(\.deadline).sorted())) { _ in
+        return TimelineView(.explicit([.distantPast] + items.compactMap(\.deadline).sorted())) { _ in
             let visible = items.visible(at:.now)
             List {
-                InboxRows(store:store,items:visible)
+                if filter == .questions || filter == .expiring {
+                    Text("仅显示已同步消息中的请求").font(.meta)
+                }
+                if filter == .expiring {
+                    ForEach(visible.sorted { ($0.deadline ?? .distantFuture) < ($1.deadline ?? .distantFuture) }) { item in
+                        Button { store.openRoom(item.room,event:item.event) } label: {
+                            VStack(alignment:.leading) {
+                                Text(item.title)
+                                if let deadline = item.deadline { Text(deadline.formatted()).font(.meta) }
+                            }
+                        }
+                    }
+                } else {
+                    InboxRows(store:store,items:visible)
+                }
                 if visible.isEmpty { Text("暂无\(filter.title)").foregroundStyle(Color.muted) }
             }
         }.refreshable { await store.refresh() }.detailBar(filter.title)

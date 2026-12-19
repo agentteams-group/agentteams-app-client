@@ -23,6 +23,15 @@ struct TaskBoardFilterTests {
                                 projects:projects,rooms:[:],archived:archived)
     }
 
+    @Test func voiceStageFilterRespectsRoomVisibilityAndClears() throws {
+        var filter = TaskBoardFilter()
+        filter.constraint = .stage(.review)
+        #expect(try list(filter).groups.flatMap(\.rows).map(\.roomID) == ["!red:s"])
+        #expect(try list(filter, archived:["!red:s"]).groups.isEmpty)
+        filter.constraint = nil
+        #expect(try list(filter).groups.flatMap(\.rows).count == 3)
+    }
+
     @Test func dependencyLookupAlsoRequiresProjectWithinTeam() throws {
         let rows = try JSONDecoder().decode([TaskRecord].self,from:Data(records.utf8))
         let task = try #require(TaskRecord.merge(rows,workflow:[]).first)

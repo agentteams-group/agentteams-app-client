@@ -27,6 +27,26 @@ struct TaskBoardFilter {
         return error is URLError
     }
 
+    enum Constraint: Equatable {
+        case stage(TaskStage)
+        case owner(String)
+
+        var title: String {
+            switch self {
+            case .stage(let stage): stage.rawValue
+            case .owner(let name): "负责人 " + name
+            }
+        }
+
+        func matches(_ task: BoardTask) -> Bool {
+            switch self {
+            case .stage(let stage): task.stage == stage
+            case .owner(let name): task.assignee == name
+            }
+        }
+    }
+
+    var constraint: Constraint?
     var byProject = false
     var selected: String?
     var order = Order.newest
@@ -73,6 +93,7 @@ struct TaskBoardListing {
         }
         var statuses = [String:[BoardTask]]()
         for task in tasks where !archived.contains(task.roomID ?? "") {
+            guard filter.constraint?.matches(task) != false else { continue }
             let id = "\(task.teamID ?? "")/\(task.projectID)"
             if scopes[id] == nil {
                 scopes[id] = group(id,task.projectID.isEmpty ? "独立任务" : task.projectTitle,task.teamID)

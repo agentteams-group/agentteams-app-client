@@ -13,6 +13,12 @@ struct VoiceNavigationAction: Decodable, Equatable {
         case openTeam = "open_team"
         case openTeamChat = "open_team_chat"
         case openTaskView = "open_task_view"
+        case openRoom = "open_room"
+        case openTaskChat = "open_task_chat"
+        case openTaskSource = "open_task_source"
+        case filterTasks = "filter_tasks"
+        case searchRoom = "search_room"
+        case searchTeamFiles = "search_team_files"
         case search
         case clarifyTask = "clarify_task"
         case clarifyAssistant = "clarify_assistant"
@@ -47,6 +53,13 @@ struct VoiceNavigationAction: Decodable, Equatable {
         case "提醒", "查看提醒", "打开我的提醒": return page(.reminders)
         case "谁了我", "谁提到了我", "查看提到我的消息": return page(.mentions)
         case "已归档任务", "查看已归档任务", "打开归档任务", "已归档任务房间": return page(.archivedTasks)
+        case "查看未读消息", "哪些会话还有未读", "未读会话": return page(.unread)
+        case "有哪些问题等我回答", "查看待回答": return page(.questions)
+        case "哪些审批快过期", "哪些审批马上过期": return page(.expiring)
+        case "找刚才没发出去的消息", "查看发送失败的消息": return page(.failedMessages)
+        case "看看进行中的任务", "进行中的任务": return Self(action:.filterTasks,scope:"active")
+        case "哪些任务卡住了", "查看受阻任务": return Self(action:.filterTasks,scope:"blocked")
+        case "哪些任务待验收", "查看待验收任务": return Self(action:.filterTasks,scope:"review")
         case "会话任务", "查看会话任务", "查看这个会话的任务": return page(.chatTasks)
         case "会话文件", "查看会话文件", "查看这个会话的文件": return page(.chatFiles)
         case "会话上下文", "打开会话上下文": return page(.chatContext)
@@ -75,6 +88,8 @@ struct VoiceNavigationAction: Decodable, Equatable {
 
 enum VoiceNavigationPage: String {
     case assistants, teams, workbench, files, account, inbox, approvals, reminders, mentions
+    case questions, expiring, unread
+    case failedMessages = "failed_messages"
     case taskBoard = "task_board"
     case archivedTasks = "archived_tasks"
     case chatTasks = "chat_tasks"
@@ -100,11 +115,14 @@ enum VoiceTaskSection: String, Hashable {
 }
 
 enum VoiceChatAction: Equatable {
-    case tasks, files, context, search(String)
+    case tasks, files, context, search(String), roomSearch(String,String)
 }
 
 enum VoiceNavigationDestination {
     case route(Route)
+    case filteredTasks(TaskBoardFilter.Constraint)
+    case teamFiles(String,String)
+    case roomSearch(String,String)
     case page(VoiceNavigationPage)
     case search(VoiceSearchScope,String)
 }
@@ -154,6 +172,7 @@ struct VoiceNavigationBubble: View {
     @State private var transcript = ""
     @State private var command: String?
     @State private var message: String?
+    @State private var sourceTaskID: String?
     @State private var choices: [Choice] = []
     @State private var awaitingSystemRecognition = false
     private let speechScope = "voice-navigation"
@@ -161,15 +180,16 @@ struct VoiceNavigationBubble: View {
     private struct Choice: Identifiable {
         let id, title: String
         let subtitle: String?
-        let route: Route
+        let destination: VoiceNavigationDestination
+        var taskAction: VoiceNavigationAction.Kind? = nil
     }
 
     private var notice: String? { message ?? speech.draft.failure }
-    private var processing: Bool { command != nil || speech.draft.phase == .transcribing }
+    private var processing: Bool { command != nil || sourceTaskID != nil || speech.draft.phase == .transcribing }
     private var status: String {
         if let notice { return notice }
         if awaitingSystemRecognition { return "本机识别暂不可用" }
-        if command != nil { return "正在跳转…" }
+        if command != nil || sourceTaskID != nil { return "正在跳转…" }
         if speech.draft.phase == .transcribing { return "正在识别…" }
         if speech.draft.phase == .requesting { return "正在开启麦克风…" }
         return "正在听…"
@@ -199,7 +219,7 @@ struct VoiceNavigationBubble: View {
                 if !choices.isEmpty {
                     ScrollView {
                         ForEach(choices) { choice in
-                            Button { open(choice.route) } label: {
+                            Button { open(choice.destination,taskAction:choice.taskAction) } label: {
                                 VStack(alignment:.leading,spacing:3) {
                                     Text(choice.title)
                                     if let subtitle = choice.subtitle {
@@ -250,6 +270,23 @@ struct VoiceNavigationBubble: View {
             guard speech.draft.phase == .recording, !speech.draft.text.isEmpty else { return }
             try? await Task.sleep(for:.seconds(1.6))
             if !Task.isCancelled { speech.stop() }
+        }
+        .task(id:sourceTaskID) {
+            guard let id = sourceTaskID, let session = store.session else { return }
+            guard let task = store.tasks.first(where:{ $0.id == id }) else {
+                sourceTaskID = nil
+                message = "任务已不可访问。"
+                return
+            }
+            let snapshot = try? await store.api.detail(TaskSnapshot.self,session,task:task)
+            var source = taskRecord(task)?.source_room_id
+            if source?.isEmpty != false, !Task.isCancelled {
+                let metadata = try? await store.api.taskMetadata(session,task:task)
+                source = metadata?["source_room_id"]?.string
+            }
+            guard !Task.isCancelled, store.session?.id == session.id else { return }
+            let event = snapshot?.task.matches(task) == true ? snapshot?.task.originEventId : nil
+            openTaskRoom(task,roomID:source,event:event)
         }
         .task(id:command) {
             guard let command, let session = store.session else { return }
@@ -303,6 +340,7 @@ struct VoiceNavigationBubble: View {
         let value = value.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !value.isEmpty, command == nil else { return }
         choices = []
+        sourceTaskID = nil
         message = nil
         transcript = value
         if value.count <= 300 { command = value }
@@ -312,7 +350,7 @@ struct VoiceNavigationBubble: View {
     private func resolve(_ action: VoiceNavigationAction, currentTask: String?) {
         switch action.action {
         case .openTaskBoard: navigate(.page(.taskBoard))
-        case .openArtifacts: open(.voiceArtifacts(nil))
+        case .openArtifacts: open(.route(.voiceArtifacts(nil)))
         case .openPage:
             guard let page = VoiceNavigationPage(rawValue:action.target ?? "") else {
                 message = "当前版本暂不支持该项能力"
@@ -324,6 +362,32 @@ struct VoiceNavigationBubble: View {
             default: break
             }
             navigate(.page(page))
+        case .filterTasks:
+            switch action.scope {
+            case "active": navigate(.filteredTasks(.stage(.active)))
+            case "blocked": navigate(.filteredTasks(.stage(.blocked)))
+            case "review": navigate(.filteredTasks(.stage(.review)))
+            case "assignee":
+                let owners = Set(store.tasks.map(\.assignee)).sorted()
+                let matches = VoiceNavigationAction.matches(action.target ?? "",in:owners) { [$0] }
+                show(matches.map { Choice(id:$0,title:$0,subtitle:nil,destination:.filteredTasks(.owner($0))) },
+                     empty:"找不到对应负责人，请说出完整名称。")
+            default: message = "当前版本暂不支持该项能力"
+            }
+        case .openRoom, .searchRoom:
+            let query = action.action == .searchRoom ? action.target : nil
+            let name = action.action == .searchRoom ? action.scope : action.target
+            let rooms = VoiceNavigationAction.matches(name ?? "",in:store.rooms) { [$0.name,$0.id] }
+            show(rooms.map { room in
+                let route = Route.room(RoomDestination(id:room.id,name:room.name,target:nil))
+                let destination = query.map { VoiceNavigationDestination.roomSearch(room.id,$0) } ?? .route(route)
+                return Choice(id:room.id,title:room.name,subtitle:rooms.count > 1 ? room.id : nil,destination:destination)
+            },empty:"找不到可访问的会话，请说出完整名称。")
+        case .searchTeamFiles:
+            guard let query = action.target else { message = "请说出文件名。"; return }
+            let teams = VoiceNavigationAction.matches(action.scope ?? "",in:store.teams) { [$0.title,$0.name] }
+            show(teams.map { Choice(id:$0.id,title:$0.title,subtitle:$0.name,destination:.teamFiles($0.name,query)) },
+                 empty:"找不到可访问的团队，请说出完整团队名称。")
         case .openTeam, .openTeamChat:
             let visibleRooms = Set(store.rooms.map(\.id))
             let teams = store.teams.filter { visibleRooms.contains($0.teamRoomID ?? "") }
@@ -331,10 +395,10 @@ struct VoiceNavigationBubble: View {
             let routes = matches.compactMap { team -> Choice? in
                 guard let roomID = team.teamRoomID else { return nil }
                 let route = action.action == .openTeam ? Route.team(team.id) : .room(RoomDestination(id:roomID,name:team.title,target:nil))
-                return Choice(id:team.id,title:team.title,subtitle:nil,route:route)
+                return Choice(id:team.id,title:team.title,subtitle:nil,destination:.route(route))
             }
             show(routes,empty:"找不到可访问的团队，请试试完整团队名称。")
-        case .openTask, .openTaskArtifacts, .openTaskView:
+        case .openTask, .openTaskArtifacts, .openTaskView, .openTaskChat, .openTaskSource:
             let section = action.action == .openTaskView ? VoiceTaskSection(rawValue:action.scope ?? "") : nil
             if action.action == .openTaskView && section == nil {
                 message = "当前版本暂不支持该项能力"
@@ -351,8 +415,8 @@ struct VoiceNavigationBubble: View {
                 let subtitle = [$0.projectTitle, $0.teamID ?? "", $0.taskID].filter { !$0.isEmpty }.joined(separator:" · ")
                 let route: Route
                 if let section { route = .taskSection($0.id,section) }
-                else { route = action.action == .openTask ? .task($0.id) : .voiceArtifacts($0.id) }
-                return Choice(id:$0.id,title:$0.title,subtitle:subtitle,route:route)
+                else { route = action.action == .openTaskArtifacts ? .voiceArtifacts($0.id) : .task($0.id) }
+                return Choice(id:$0.id,title:$0.title,subtitle:subtitle,destination:.route(route),taskAction:action.action)
             }, empty:"找不到对应的任务，请试试完整任务名或 Run ID。")
         case .search:
             guard let scope = VoiceSearchScope(rawValue:action.scope ?? ""), let query = action.target, !query.isEmpty else {
@@ -365,7 +429,7 @@ struct VoiceNavigationBubble: View {
             let matches = VoiceNavigationAction.matches(action.target ?? "",in:store.assistantRooms) { room in
                 [room.name,room.name.hasSuffix("助手") ? String(room.name.dropLast(2)) : room.name,room.team ?? ""]
             }
-            show(matches.map { Choice(id:$0.id,title:$0.name,subtitle:$0.team,route:.room($0)) },
+            show(matches.map { Choice(id:$0.id,title:$0.name,subtitle:$0.team,destination:.route(.room($0))) },
                  empty:"找不到对应的助手，请试试完整助手或团队名称。")
         case .clarifyTask: message = "你想看哪一个任务？请说出任务名。"
         case .clarifyAssistant: message = "你想打开哪个助手？请说出助手或团队名称。"
@@ -388,14 +452,48 @@ struct VoiceNavigationBubble: View {
     }
 
     private func show(_ found: [Choice], empty: String) {
-        if let only = found.first, found.count == 1 { open(only.route) }
+        if let only = found.first, found.count == 1 { open(only.destination,taskAction:only.taskAction) }
         else {
             choices = found
             message = found.isEmpty ? empty : "找到多个匹配项，请选择要打开的位置。"
         }
     }
 
-    private func open(_ route: Route) {
+    private func taskRecord(_ task: BoardTask) -> TaskRecord? {
+        store.taskIndex.first { $0.task_id == task.taskID && task.belongsToSameProject(as:$0) }
+    }
+
+    private func openTaskRoom(_ task: BoardTask, roomID: String?, event: String?) {
+        guard store.tasks.contains(where:{ $0.id == task.id }) else {
+            message = "任务已不可访问。"
+            return
+        }
+        let raw = roomID ?? ""
+        let id = raw.hasPrefix("room:") ? String(raw.dropFirst(5)) : raw
+        guard let room = store.rooms.first(where:{ $0.id == id }) else {
+            navigate(.route(.task(task.id)))
+            return
+        }
+        navigate(.route(.room(RoomDestination(id:id,name:room.name,target:nil,event:event))))
+    }
+
+    private func open(_ destination: VoiceNavigationDestination, taskAction: VoiceNavigationAction.Kind? = nil) {
+        guard case .route(let route) = destination else {
+            navigate(destination)
+            return
+        }
+        if case .task(let id) = route, let task = store.tasks.first(where:{ $0.id == id }) {
+            if taskAction == .openTaskSource {
+                choices = []
+                message = nil
+                sourceTaskID = id
+                return
+            }
+            if taskAction == .openTaskChat {
+                openTaskRoom(task,roomID:taskRecord(task)?.room_id,event:nil)
+                return
+            }
+        }
         switch route {
         case .task(let id), .taskSection(let id,_), .voiceArtifacts(.some(let id)):
             guard store.tasks.contains(where:{ $0.id == id }) else { message = "任务已不可访问。"; return }

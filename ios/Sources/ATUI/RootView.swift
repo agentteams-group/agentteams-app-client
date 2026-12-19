@@ -194,13 +194,32 @@ public struct RootView: View {
     private func openVoiceNavigationDestination(_ destination: VoiceNavigationDestination) {
         closeVoiceNavigation()
         switch destination {
+        case .filteredTasks(let constraint):
+            store.board = TaskBoardFilter()
+            store.board.constraint = constraint
+            openRootTab(2,workspace:0)
+        case .teamFiles(let team,let query):
+            openVoiceFiles(search:query,team:team)
+        case .roomSearch(let id,let query):
+            guard let room = store.rooms.first(where:{ $0.id == id }) else {
+                store.error = "会话已不可访问。"
+                return
+            }
+            openVoiceRoute(.room(RoomDestination(id:id,name:room.name,target:nil)))
+            if !room.encrypted { voiceChatAction = .roomSearch(id,query) }
         case .route(let route): openVoiceRoute(route)
         case .page(let page):
             switch page {
             case .assistants: openRootTab(0)
             case .teams: openRootTab(1)
             case .workbench: openRootTab(2)
-            case .taskBoard: openRootTab(2,workspace:0)
+            case .taskBoard:
+                store.board.constraint = nil
+                openRootTab(2,workspace:0)
+            case .unread: openVoiceRoute(.voiceInbox(.unread))
+            case .questions: openVoiceRoute(.voiceInbox(.questions))
+            case .expiring: openVoiceRoute(.voiceInbox(.expiring))
+            case .failedMessages: openVoiceRoute(.voiceInbox(.failedMessages))
             case .files: openVoiceFiles(search:"")
             case .account: accountPresented = true
             case .inbox: openVoiceRoute(.voiceInbox(.all))
@@ -215,6 +234,7 @@ public struct RootView: View {
         case .search(let scope,let query):
             switch scope {
             case .tasks:
+                store.board.constraint = nil
                 store.board.selected = nil
                 store.board.search = query
                 openRootTab(2,workspace:0)
@@ -224,9 +244,9 @@ public struct RootView: View {
         }
     }
 
-    private func openVoiceFiles(search: String) {
-        store.fileTeam = ""
-        store.fileFolders[""] = []
+    private func openVoiceFiles(search: String, team: String = "") {
+        store.fileTeam = team
+        store.fileFolders[team] = []
         voiceFileSearch = search
         openRootTab(2,workspace:2)
     }
@@ -234,8 +254,8 @@ public struct RootView: View {
     private func openVoiceRoute(_ route: Route) {
         guard store.path.last != route else { return }
         if case .room(let room) = route {
-            if case .room(let current) = store.path.last, current.id == room.id { return }
-            store.openRoom(room.id,name:room.name)
+            if case .room(let current) = store.path.last, current.id == room.id, room.event == nil { return }
+            store.openRoom(room.id,name:room.name,event:room.event)
         } else if let id = route.taskDetailsID, store.path.last?.taskDetailsID == id {
             store.path[store.path.count - 1] = route
         } else { store.path.append(route) }

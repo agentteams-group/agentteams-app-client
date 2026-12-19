@@ -123,6 +123,38 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testVoiceNavigationFiltersAndFindsRooms() throws {
+        let commands = ["哪些任务卡住了", "打开 Audit 任务的协作会话", "查看待验收任务",
+                        "在 End Team 里搜同步", "有哪些问题等我回答", "查看未读消息", "打开 Audit 任务的来源消息"]
+        let app = try launchVoiceNavigation(commands)
+        func run() {
+            let voice = app.buttons["navigation.voice"]
+            XCTAssertTrue(voice.waitForExistence(timeout:8))
+            voice.tap()
+            let status = app.staticTexts["navigation.status"]
+            XCTAssertTrue(status.waitForExistence(timeout:4))
+            XCTAssertTrue(status.waitForNonExistence(timeout:8))
+        }
+        run()
+        XCTAssertTrue(app.buttons["清除筛选"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "Audit")).firstMatch.waitForExistence(timeout:5))
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "Release Task")).firstMatch.exists)
+        run()
+        XCTAssertTrue(app.staticTexts["chat.heading"].waitForExistence(timeout:5))
+        run()
+        XCTAssertTrue(app.staticTexts["待验收"].waitForExistence(timeout:5))
+        run()
+        XCTAssertTrue(app.textFields["搜索本会话消息"].waitForExistence(timeout:5))
+        XCTAssertEqual(app.textFields["搜索本会话消息"].value as? String,"同步")
+        run()
+        XCTAssertTrue(app.staticTexts["待回答"].waitForExistence(timeout:5))
+        run()
+        XCTAssertTrue(app.staticTexts["未读会话"].waitForExistence(timeout:5))
+        run()
+        XCTAssertTrue(app.staticTexts["你好，我是 AgentTeams 助手。"].waitForExistence(timeout:5))
+    }
+
+    @MainActor
     func testVoiceNavigationOpensNestedPagesAndPopulatesSearch() throws {
         let commands = ["打开我的团队", "打开 End Team 团队", "打开 End Team 群聊", "搜会话同步",
                         "搜索任务 Release", "看 Release Task 的拓扑", "搜索我的文件 release", "打开我的待办"]
