@@ -218,6 +218,7 @@ data class ChatRoom(
     val threadReceipts: Map<Pair<String, String>, String> = emptyMap(),
     val historyCursors: Map<String, String> = emptyMap(), val historyExhausted: Boolean = false,
     val memberAvatars: Map<String, String> = emptyMap(),
+    val pendingHistory: MessageHistory? = null,
 ) {
     val events get() = timeline.events
 
@@ -237,8 +238,16 @@ data class ChatRoom(
             if (event.event_id.isNotEmpty() && (event.isRedacted || event.event_id !in merged)) merged[event.event_id] = event
         }
         val previous = page.end.takeIf { page.chunk.isNotEmpty() && it != from }
-        return copy(timeline = timeline.copy(events = merged), previousBatch = previous,
+        val next = copy(timeline = timeline.copy(events = merged), previousBatch = previous,
             historyCursors = rememberCursor(from, page.chunk), historyExhausted = previous == null)
+        val pending = pendingHistory ?: return next
+        // Only a contiguous timeline page can close the gap, never a standalone /event.
+        return when {
+            encrypted -> next.copy(pendingHistory = null)
+            page.chunk.any { it.event_id == pending.latest && (it.room_id.isEmpty() || it.room_id == id) } -> next.restoreHistory(pending)
+            previous == null || next.messages.size >= MESSAGE_HISTORY_LIMIT -> next.copy(pendingHistory = null)
+            else -> next
+        }
     }
 
     internal fun rememberCursor(cursor: String?, chunk: List<MatrixEvent>): Map<String, String> {
@@ -460,11 +469,14 @@ data class MatrixState(
         }
         response.rooms.join.forEach { (id, joined) ->
             var room = nextRooms[id] ?: ChatRoom(id)
+            val history = if (joined.timeline.limited) room.pendingHistory ?: room.cachedHistory() else null
             room = if (joined.timeline.limited) room.copy(timeline = room.timeline.afterGap(), fullMembership = false,
                 previousBatch = joined.timeline.prev_batch, historyCursors = emptyMap(), historyExhausted = false)
                 else room.copy(previousBatch = if (room.historyExhausted) null else room.previousBatch ?: joined.timeline.prev_batch)
             room = room.copy(historyCursors = room.rememberCursor(joined.timeline.prev_batch, joined.timeline.events.asReversed()))
             room = room.ingest(joined.state.events + joined.timeline.events + joined.ephemeral.events + joined.account_data.events)
+            if (history != null && !room.encrypted) room = room.restoreHistory(history)
+            if (room.encrypted) room = room.copy(pendingHistory = null)
             joined.unread_notifications?.let { room = room.copy(unread = it.notification_count, highlights = it.highlight_count) }
             nextRooms[id] = room; nextInvites.remove(id)
         }

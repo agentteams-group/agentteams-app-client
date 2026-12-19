@@ -11,28 +11,68 @@ struct MessageCacheTests {
 
     @Test func cachedWindowKeepsEditsAndCanFetchBeyondTheCut() throws {
         var room = ChatRoom(id:"!a:s")
-        room.ingest((1001...1050).map(event))
-        room.previousBatch = "1000"
-        for start in stride(from:1000,through:50,by:-50) {
+        room.ingest((2001...2050).map(event))
+        room.previousBatch = "2000"
+        for start in stride(from:2000,through:50,by:-50) {
             room.prepend(((start-49)...start).reversed().map(event),end:start == 50 ? nil : "\(start-50)",from:"\(start)")
         }
-        let edit = MatrixEvent(event_id:"$edit",sender:"@a:s",type:"m.room.message",origin_server_ts:1051,
-                               state_key:nil,redacts:nil,content:ChatMessage.editContent(event:"$1050",text:"已改"))
-        room.ingest([edit,event(1052)])
+        let edit = MatrixEvent(event_id:"$edit",sender:"@a:s",type:"m.room.message",origin_server_ts:2051,
+                               state_key:nil,redacts:nil,content:ChatMessage.editContent(event:"$2050",text:"已改"))
+        room.ingest([edit,event(2052)])
         let snapshot = try #require(room.cachedHistory())
         var reopened = ChatRoom(id:room.id)
-        reopened.ingest([edit,event(1052),event(1053)])
+        reopened.ingest([edit,event(2052),event(2053)])
         reopened.restoreHistory(snapshot)
         #expect(reopened.messages.first?.id == "$52")
-        #expect(reopened.messages.count == 1001)
-        #expect(reopened.messages.first { $0.id == "$1050" }?.body == "已改")
+        #expect(reopened.messages.count == 2001)
+        #expect(reopened.messages.first { $0.id == "$2050" }?.body == "已改")
         #expect(reopened.previousBatch == "100")
         reopened.prepend((51...100).reversed().map(event),end:"50",from:"100")
         #expect(reopened.messages.first?.id == "$51")
-        #expect(reopened.messages.count == 1002)
+        #expect(reopened.messages.count == 2002)
         reopened.trimHistory()
-        #expect(reopened.messages.count == 1000)
+        #expect(reopened.messages.count == 2000)
         #expect(reopened.messages.first?.id == "$53")
+    }
+
+    @Test func completedRunSurvivesDiskAndAnEditOnlySyncGap() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let account = UUID()
+        let cache = MessageCache(directory:folder)
+        var old = ChatRoom(id:"!a:s")
+        old.previousBatch = "older"
+        let blocks: JSONValue = .array([
+            .object(["type":.string("thinking"),"content":.string("分析")]),
+            .object(["type":.string("tool_call"),"tool_name":.string("read"),"result":.string("结果")])
+        ])
+        func edit(_ n:Int, root:String) -> MatrixEvent {
+            var content = ChatMessage.editContent(event:root,text:"版本\(n)")
+            var body = content["m.new_content"]!.object!
+            body["org.agentteams.run"] = .object(["blocks":blocks])
+            content["m.new_content"] = .object(body)
+            return MatrixEvent(event_id:"$e\(n)",sender:"@a:s",type:"m.room.message",origin_server_ts:Double(n),
+                               state_key:nil,redacts:nil,content:content)
+        }
+        let last = edit(4,root:"$2")
+        old.ingest([event(1),event(2),edit(3,root:"$2"),last])
+        cache.save(old,account:account)
+        let saved = await cache.read(account:account,joined:[old.id])
+        let history = try #require(saved[old.id])
+        #expect(Set(history.events.keys) == ["$1","$2","$e4"])
+        var live = ChatRoom(id:old.id)
+        live.previousBatch = "gap"
+        live.ingest([edit(6,root:"$5")])
+        live.restoreHistory(history)
+        cache.save(live,account:account)
+        #expect(await cache.read(account:account,joined:[old.id])[old.id]?.latest == "$e4")
+        live.prepend([event(5)],end:"middle",from:"gap")
+        #expect(live.messages.map(\.id) == ["$5"])
+        live.prepend([last],end:"overlap",from:"middle")
+        #expect(live.pendingHistory == nil)
+        #expect(live.previousBatch == "older")
+        #expect(live.messages.map(\.body) == ["消息1","版本4","版本6"])
+        #expect(live.messages[1].content["org.agentteams.run"]?.object?["blocks"] == blocks)
     }
 
     @Test func freshSyncWinsAndGapsCannotReviveStaleContent() throws {
@@ -85,13 +125,13 @@ struct MessageCacheTests {
         let store = AppStore(session:account,api:APIClient(),messageCache:cache)
         var room = ChatRoom(id:"!a:s")
         room.previousBatch = "page"
-        room.prepend((1...1001).reversed().map(event),end:nil,from:"page")
+        room.prepend((1...2001).reversed().map(event),end:nil,from:"page")
         store.matrix.rooms[room.id] = room
         store.path = [.room(RoomDestination(id:room.id,name:"测试",target:nil))]
         store.drafts[room.id + "|"] = Draft(text:"未发送")
-        #expect(store.matrix.rooms[room.id]?.messages.count == 1001)
+        #expect(store.matrix.rooms[room.id]?.messages.count == 2001)
         store.path = []
-        #expect(store.matrix.rooms[room.id]?.messages.count == 1000)
+        #expect(store.matrix.rooms[room.id]?.messages.count == 2000)
         #expect(await cache.read(account:account.id,joined:[room.id]).count == 1)
         let retry = store.syncRetry
         try await store.clearMessageCache()

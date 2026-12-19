@@ -950,6 +950,31 @@ struct QueueTests {
         store.matrix.rooms[room]?.ingest([event])
     }
 
+    @Test func cachedContextReconnectsAcrossMoreThanEightPagesAndStopsAtOverlap() async throws {
+        let store = try setup()
+        store.matrix.rooms[room]?.previousBatch = "older"
+        try ingest(store,"completed","first",2)
+        let history = try #require(store.matrix.rooms[room]?.cachedHistory())
+        store.matrix.rooms[room]?.events = [:]
+        store.matrix.rooms[room]?.previousBatch = "start"
+        try ingest(store,"running","second",30)
+        store.matrix.rooms[room]?.restoreHistory(history)
+        var calls = 0
+        QueueProtocol.handle = { _ in
+            calls += 1
+            QueueProtocol.state = calls < 10
+                ? #"{"chunk":[{"type":"m.reaction","event_id":"$r\#(calls)","content":{}}],"end":"page\#(calls)"}"#
+                : #"{"chunk":[{"type":"m.room.message","event_id":"$2","origin_server_ts":2,"sender":"@a:s","content":{"body":"完成"}}],"end":"overlap"}"#
+            return 200
+        }
+        defer { QueueProtocol.handle = nil; QueueProtocol.state = nil }
+        try await store.reconnectHistory(room)
+        try await store.reconnectHistory(room)
+        #expect(calls == 10)
+        #expect(store.matrix.rooms[room]?.previousBatch == "older")
+        #expect(store.matrix.rooms[room]?.messages.map(\.id) == ["$1","$2","$30"])
+    }
+
     @Test func taskWithOnlyToolUpdatesRecoversControlsAndStopsAtContext() async throws {
         let store = try setup()
         let records = try JSONDecoder().decode([TaskRecord].self,from:Data(#"[{"task_id":"t","room_id":"!dm:s"}]"#.utf8))
