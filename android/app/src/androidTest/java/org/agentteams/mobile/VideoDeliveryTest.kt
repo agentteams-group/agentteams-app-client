@@ -12,10 +12,12 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.platform.app.InstrumentationRegistry
 import org.agentteams.mobile.core.FilePayload
 import org.junit.Assume.assumeTrue
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import java.io.File
@@ -48,6 +50,33 @@ class VideoDeliveryTest {
             }
             playing
         }
+    }
+
+    @Test fun videoMenuKeepsDestinationsUnderSave() {
+        val selected = mutableListOf<String>()
+        compose.setContent {
+            AppTheme {
+                VideoFileMenu("morning-window-light.mp4", enabled = true,
+                    download = { selected.add("download") },
+                    personalLabel = "个人文件", savePersonal = { selected.add("personal") },
+                    teams = listOf("视频小队" to { selected.add("team"); Unit }),
+                    share = { selected.add("share") })
+            }
+        }
+        val trigger = compose.onNodeWithContentDescription("morning-window-light.mp4 文件操作")
+        trigger.performClick()
+        compose.onNodeWithText("下载").assertIsDisplayed()
+        compose.onNodeWithText("分享").assertIsDisplayed()
+        compose.onNodeWithText("个人文件").assertDoesNotExist()
+        compose.onNodeWithText("保存").performClick()
+        compose.onNodeWithText("下载").assertDoesNotExist()
+        compose.onNodeWithText("个人文件").assertIsDisplayed()
+        compose.onNodeWithText("视频小队").performClick()
+        trigger.performClick()
+        compose.onNodeWithText("下载").performClick()
+        trigger.performClick()
+        compose.onNodeWithText("分享").performClick()
+        compose.runOnIdle { assertEquals(listOf("team", "download", "share"), selected) }
     }
 
     private fun player(view: View): VideoView? {

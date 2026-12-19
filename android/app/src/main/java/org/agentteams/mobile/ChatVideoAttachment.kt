@@ -10,15 +10,25 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -105,28 +115,28 @@ internal fun ChatVideoAttachment(
         if (size != null && size in 1L..(16L * 1024 * 1024) && !buffered && !loading) loadVideo()
     }
     val card = Modifier.widthIn(max = 268.dp).aspectRatio(16f / 9).clip(RoundedCornerShape(10.dp))
-    if (ready) {
-        AndroidView(
-            modifier = card.semantics { contentDescription = "播放 $name" },
-            factory = { ctx ->
-                VideoView(ctx).apply {
-                    val controls = MediaController(ctx)
-                    controls.setAnchorView(this)
-                    setMediaController(controls)
-                    setOnPreparedListener { start() }
-                    setOnErrorListener { _, _, _ ->
-                        error = "无法播放此视频，可尝试重新加载"
-                        ready = false
-                        true
+    Box(card.background(Color.Black)) {
+        if (ready) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize().semantics { contentDescription = "播放 $name" },
+                factory = { ctx ->
+                    VideoView(ctx).apply {
+                        val controls = MediaController(ctx)
+                        controls.setAnchorView(this)
+                        setMediaController(controls)
+                        setOnPreparedListener { start() }
+                        setOnErrorListener { _, _, _ ->
+                            error = "无法播放此视频，可尝试重新加载"
+                            ready = false
+                            true
+                        }
+                        setVideoPath(temporary.absolutePath)
                     }
-                    setVideoPath(temporary.absolutePath)
-                }
-            },
-            onRelease = { it.stopPlayback() },
-            update = {},
-        )
-    } else {
-        Box(card.background(Color.Black)) {
+                },
+                onRelease = { it.stopPlayback() },
+                update = {},
+            )
+        } else {
             Box(
                 Modifier.fillMaxSize().clickable(onClickLabel = "播放视频") {
                     requested = true
@@ -149,8 +159,51 @@ internal fun ChatVideoAttachment(
                         .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp), color = Color.White)
                 }
             }
-            Box(Modifier.align(Alignment.TopEnd)) { actions() }
         }
+        Box(Modifier.align(Alignment.TopEnd)) { actions() }
     }
     error?.let { ErrorBanner(it) }
+}
+
+private enum class VideoMenuPage { Actions, Destination }
+
+@Composable
+internal fun VideoFileMenu(
+    name: String,
+    enabled: Boolean,
+    download: () -> Unit,
+    personalLabel: String,
+    savePersonal: () -> Unit,
+    teams: List<Pair<String, () -> Unit>>,
+    share: () -> Unit,
+) {
+    var page by remember { mutableStateOf<VideoMenuPage?>(null) }
+    Box {
+        IconButton(enabled = enabled, onClick = { page = VideoMenuPage.Actions }) {
+            Icon(Icons.Outlined.MoreVert, "$name 文件操作", tint = Color.White,
+                modifier = Modifier.background(Color.Black.copy(alpha = 0.65f), CircleShape).padding(3.dp))
+        }
+        DropdownMenu(expanded = page != null, onDismissRequest = { page = null }) {
+            when (page) {
+                VideoMenuPage.Actions -> {
+                    DropdownMenuItem(text = { Text("下载") }, leadingIcon = { Icon(Icons.Outlined.Download, null) },
+                        onClick = { page = null; download() })
+                    DropdownMenuItem(text = { Text("保存") }, leadingIcon = { Icon(Icons.Outlined.Folder, null) },
+                        onClick = { page = VideoMenuPage.Destination })
+                    DropdownMenuItem(text = { Text("分享") }, leadingIcon = { Icon(Icons.Outlined.Share, null) },
+                        onClick = { page = null; share() })
+                }
+                VideoMenuPage.Destination -> {
+                    DropdownMenuItem(text = { Text("保存到") }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回文件操作") },
+                        onClick = { page = VideoMenuPage.Actions })
+                    HorizontalDivider()
+                    DropdownMenuItem(text = { Text(personalLabel) }, onClick = { page = null; savePersonal() })
+                    teams.forEach { (label, save) ->
+                        DropdownMenuItem(text = { Text(label) }, onClick = { page = null; save() })
+                    }
+                }
+                null -> Unit
+            }
+        }
+    }
 }

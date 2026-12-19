@@ -1668,7 +1668,7 @@ private struct MessageBubble: View {
     @ViewBuilder private func attachmentView(_ file: WorkspaceFile, imageURI: String?) -> some View {
         #if os(iOS)
         if file.isVideo {
-            ChatVideoAttachment(store:store,file:file,openFile:{ previewAttachment(file) })
+            ChatVideoAttachment(store:store,file:file)
                 .id(store.session?.id)
         } else {
             regularAttachmentView(file,imageURI:imageURI)
