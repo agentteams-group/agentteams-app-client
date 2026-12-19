@@ -10,6 +10,42 @@ import org.junit.Test
 class FilePreviewTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun powerPointPageSelectionAndTextUseTheOriginalSlide() {
+        val arguments = androidx.test.platform.app.InstrumentationRegistry.getArguments()
+        val fixture = arguments.getString("atSlides")
+        org.junit.Assume.assumeTrue("Requires a local multi-page PowerPoint fixture", fixture != null)
+        val original = java.io.File(requireNotNull(fixture)).readBytes()
+        val request = PreviewRequest("演示文稿.pptx", origin = "会话附件") {
+            FilePayload(original, "application/vnd.openxmlformats-officedocument.presentationml.presentation")
+        }
+        val count = arguments.getString("atSlideCount", "21")
+        val first = "第 1 / $count 页"
+        val second = "第 2 / $count 页"
+        compose.setContent { AppTheme { FilePreviewDialog(request) {} } }
+        compose.waitUntil(25000) { compose.onAllNodesWithText(first).fetchSemanticsNodes().isNotEmpty() }
+        if (arguments.getString("atWideSlides") == "1") {
+            val pages = compose.onNodeWithContentDescription("幻灯片页码")
+            pages.performScrollToNode(hasContentDescription("第 $count 页"))
+            compose.onNodeWithContentDescription("第 $count 页").performClick().assertIsSelected()
+            compose.onNodeWithText("第 $count / $count 页").assertExists()
+            pages.performScrollToNode(hasContentDescription("第 2 页"))
+            compose.onNodeWithContentDescription("第 2 页").performClick().assertIsSelected()
+        } else {
+            compose.onNodeWithText(first).performClick()
+            compose.onNode(hasText("下一页") and hasAnyAncestor(isPopup())).performClick()
+        }
+        compose.onNodeWithText(second).performClick()
+        compose.onNodeWithText("查看本页文字").performClick()
+        compose.waitUntil(8000) { compose.onAllNodesWithText("第 2 页文字").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("本页没有可读取的文字").assertDoesNotExist()
+        compose.onNodeWithText("完成").performClick()
+        compose.onNodeWithContentDescription("文件操作").performClick()
+        compose.onNodeWithText("会话附件").assertExists()
+        compose.onNodeWithText("下载原文件").assertIsEnabled()
+        compose.onNodeWithText("分享原文件").assertIsEnabled()
+        check(original.contentEquals(java.io.File(fixture).readBytes()))
+    }
+
     @Test fun longTitleUsesOneLineAndCanBeCopiedWithoutEllipsis() {
         val name = "meeting-".repeat(21) + ".md"
         val request = PreviewRequest("reports/$name") { FilePayload("预览正文".encodeToByteArray(), "text/markdown") }

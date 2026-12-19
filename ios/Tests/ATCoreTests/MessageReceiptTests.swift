@@ -2,6 +2,79 @@ import Testing
 @testable import ATCore
 
 struct MessageReceiptTests {
+    @Test func privateAddressIsPresentationOnlyAndRequiresExactRecipient() {
+        let message = ChatMessage(id:"$message",sender:"@me:x",timestamp:1,
+            body:"@bot 请继续，@helper",content:["m.mentions":.object(["user_ids":.array([.string("@bot:x"),.string("@helper:y")])])])
+        let peer = message.redundantAssistantRecipient(user:"@me:x",peer:"@bot:x")
+        #expect(message.hidingAssistantAddress(in:message.body,recipient:peer) == "请继续，@helper")
+        #expect(message.hidingAssistantAddress(in:message.body,recipient:nil) == message.body)
+        #expect(message.hidingAssistantAddress(in:message.body,recipient:"@bot:y") == message.body)
+        #expect(message.hidingAssistantAddress(in:"请问 @bot",recipient:peer) == "请问 @bot")
+        #expect(message.body == "@bot 请继续，@helper")
+    }
+
+    @Test func genericGroupRoomsKeepAllOriginalReadersAndWaitOnlyAfterAnAgentReads() throws {
+        let other = "@external:x"
+        var room = ChatRoom(id:"!group:x")
+        room.members = ["@me:x":"我","@bot:x":"助手"]
+        var matrix = MatrixState()
+        matrix.rooms[room.id] = room
+        #expect(matrix.usesGroupReadStatus(room:room.id,assistant:false))
+        #expect(!matrix.usesGroupReadStatus(room:room.id,assistant:true))
+        matrix.directRooms["@bot:x"] = [room.id]
+        #expect(!matrix.usesGroupReadStatus(room:room.id,assistant:false))
+        matrix.rooms[room.id]?.members[other] = "旁听者"
+        #expect(matrix.usesGroupReadStatus(room:room.id,assistant:false))
+        let outgoing = event("$p","m.room.message",["body":.string("检查进展"),"msgtype":.string("m.text"),
+            "com.agentteams.read_audience":audience("@bot:x","@me:x","@human:x")],at:5)
+        let receiptType = "com.agentteams.session_receipt"
+        func receipt(_ from: String) -> MatrixEvent {
+            event("$read" + from,receiptType,["status":.string("read"),"version":.number(1),
+                "m.relates_to":.object(["rel_type":.string(receiptType),"event_id":.string("$p")])],from:from,at:6)
+        }
+        room.ingest([outgoing,receipt("@human:x"),receipt(other)])
+        let message = try #require(room.messages.first)
+        let agents: Set<String> = ["@bot:x"]
+        let readers = room.readers(of:message,agents:agents,includeUnconfirmed:true)
+        #expect(readers.map(\.id) == ["@bot:x","@human:x"])
+        #expect(readers.map(\.read) == [false,true])
+        #expect(room.awaitingAssistantReply(in:room.messages,user:"@me:x",agents:agents) == nil)
+        room.ingest([receipt("@bot:x")])
+        #expect(room.awaitingAssistantReply(in:room.messages,user:"@me:x",agents:agents)?.id == "$p")
+        room.ingest([event("$preview","m.room.message",["msgtype":.string("m.notice"),"body":.string("首段"),
+            "org.agentteams.run":.object(["version":.string("1"),"blocks":.array([.object(["type":.string("text")])])])],
+            from:"@bot:x",at:8)])
+        #expect(room.awaitingAssistantReply(in:room.messages,user:"@me:x",agents:agents) == nil)
+    }
+
+    @Test func foldedReceiptEndsWaitingOnlyForItsOwnTurnAndAgent() throws {
+        var room = ChatRoom(id:"!r:x")
+        let agents: Set<String> = ["@bot:x"]
+        room.members = ["@me:x":"我","@bot:x":"助手"]
+        let type = "com.agentteams.session_receipt"
+        room.ingest([event("$turn","m.room.message",["body":.string("进度"),"msgtype":.string("m.text"),
+            "com.agentteams.read_audience":audience("@bot:x","@me:x")]),
+            event("$read",type,["status":.string("read"),"version":.number(1),
+                "m.relates_to":.object(["rel_type":.string(type),"event_id":.string("$turn")])],from:"@bot:x",at:2)])
+        let displayed = room.messages
+        func notice(_ run: String, _ sender: String) -> MatrixEvent {
+            event(run + sender,"m.room.message",["com.agentteams.execution":.object([
+                "status":.string("stopped"),"run_id":.string(run)])],from:sender,at:3)
+        }
+        room.ingest([notice("$previous","@bot:x"),notice("$turn","@other:x")])
+        #expect(room.awaitingAssistantReply(in:displayed,user:"@me:x",agents:agents)?.id == "$turn")
+        var active = room
+        active.ingest([event("$running","m.room.message",["com.agentteams.execution":.object([
+            "status":.string("running"),"run_id":.string("$turn")])],from:"@bot:x",at:4)])
+        #expect(active.awaitingAssistantReply(in:displayed,user:"@me:x",agents:agents) == nil)
+        var progress = room
+        progress.ingest([event("$progress","m.room.message",["msgtype":.string("m.notice"),
+            "org.agentteams.run_id":.string("qwenpaw:turn")],from:"@bot:x",at:4)])
+        #expect(progress.awaitingAssistantReply(in:progress.messages.filter { $0.execution == nil },user:"@me:x",agents:agents) == nil)
+        room.ingest([notice("$turn","@bot:x")])
+        #expect(room.awaitingAssistantReply(in:displayed,user:"@me:x",agents:agents) == nil)
+    }
+
     private func event(_ id: String, _ type: String, _ content: [String:JSONValue],
                        from sender: String = "@me:x", at time: Double = 1) -> MatrixEvent {
         MatrixEvent(event_id:id,sender:sender,type:type,origin_server_ts:time,state_key:nil,redacts:nil,content:content)

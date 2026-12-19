@@ -79,7 +79,7 @@ fun ChatExecution.pendingDecisions(roomId: String, messages: List<ChatMessage>, 
     }
     for (message in messages) {
         if (!appliesTo(message)) continue
-        if (message.blocks.any { it.text("type") in setOf("tool_call", "thinking", "text", "error") } ||
+        if (message.blocks.any { it.text("type") in setOf("tool_call", "thinking", "text", "error", "end") } ||
             (message.streaming && message.runId != null)) {
             progress = maxOf(progress, message.editedAt ?: message.timestamp)
         }
@@ -129,6 +129,21 @@ fun ChatRoom.groupExecution(user: String, agents: Set<String>, target: String, q
         ?: recovered?.takeIf { ended[it.runId] == "completed" }
 }
 
+private fun thoughtInterval(steps: List<JsonObject>, timestamp: Long): Long? {
+    fun JsonObject.fields() = obj("payload") ?: this
+    val last = steps.lastOrNull()?.takeIf { it.text("type") == "tool_call" }?.fields() ?: return null
+    val start = (last["started_at"] as? JsonPrimitive)?.longOrNull ?: return null
+    val end = (last["finished_at"] as? JsonPrimitive)?.longOrNull ?: return null
+    if (start <= 0 || end <= start || timestamp <= end) return null
+    for (prior in steps.subList(0, steps.lastIndex)) {
+        if (prior.text("type") != "tool_call") continue
+        val fields = prior.fields()
+        if (((fields["finished_at"] as? JsonPrimitive)?.longOrNull ?: 0) > start ||
+            fields.text("status") in setOf("running","in_progress","pending")) return null
+    }
+    return timestamp - end
+}
+
 private fun collapseSteps(group: List<ChatMessage>): ChatMessage {
     val first = group.first()
     val steps = mutableListOf<JsonObject>()
@@ -139,7 +154,9 @@ private fun collapseSteps(group: List<ChatMessage>): ChatMessage {
         val index = calls[id]
         if (index == null) {
             if (id != null) calls[id] = steps.size
-            steps += block
+            val gap = if (block.text("type") == "thinking" && message.blocks.size == 1 && data["started_at"] == null)
+                thoughtInterval(steps, message.timestamp) else null
+            steps += if (gap == null) block else JsonObject(block + ("step_interval_ms" to JsonPrimitive(gap)))
         } else {
             val prior = steps[index].obj("payload") ?: steps[index]
             if (prior.toolFinished && !data.toolFinished) continue
@@ -166,6 +183,9 @@ fun turnSeconds(rows: List<ChatMessage>, originals: List<ChatMessage>, agents: S
     }
     for (row in rows) {
         val key = row.key() ?: continue
+        row.runProcess?.timestamp?.takeIf { it > 0 }?.let { start ->
+            starts[key] = minOf(starts[key] ?: Long.MAX_VALUE, start)
+        }
         if (row.blocks.isNotEmpty() && row.blocks.all { it.text("type") in setOf("thinking", "tool_call") }) {
             if (row.timestamp > 0) starts[key] = minOf(starts[key] ?: Long.MAX_VALUE, row.timestamp)
             continue
@@ -197,6 +217,10 @@ private val ChatMessage.isAnswerText: Boolean
             blocks.none { it.text("type") != "text" }
     }
 
+private val ChatMessage.qwenAnswer: Boolean
+    get() = replacesQwenPlaceholder && isAnswerText && content.text("msgtype") == "m.text" &&
+        !hasFile && !streaming && !stopped && executionNotice == null && "org.agentteams.approval" !in content
+
 private fun List<ChatMessage>.liveAnswer(): ChatMessage {
     val latest = last()
     fun ChatMessage.segment() = content["org.agentteams.answer_segment"] == JsonPrimitive(true)
@@ -208,6 +232,28 @@ private fun List<ChatMessage>.liveAnswer(): ChatMessage {
     return latest.copy(body = text, content = JsonObject(latest.content +
         ("org.agentteams.run" to JsonObject(run + ("blocks" to blocks)))))
 }
+
+val JsonObject.runEndKind: String?
+    get() {
+        val type = text("type")
+        if (type != "end" && type != "error") return null
+        val kind = text("kind") ?: obj("payload")?.text("kind")
+        return when (kind) {
+            "completed" -> kind.takeIf { type == "end" }
+            "quiet", "cancelled", "failed" -> kind
+            else -> null
+        }
+    }
+
+internal val ChatMessage.silentRunEnd: Boolean
+    get() = when (blocks.singleOrNull()?.runEndKind) {
+        "quiet", "completed" -> !hasFile
+        else -> false
+    }
+
+fun JsonObject.hidesReasoningActivity(streaming: Boolean): Boolean =
+    text("type") == "thinking" && (text("content")?.trim() == "推理已结束" ||
+        this["activity_only"] == JsonPrimitive(true) && this["isStreaming"] != JsonPrimitive(true) && !streaming)
 
 fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet()): List<ChatMessage> {
     data class AnswerKey(val sender: String, val run: String?, val thread: String?, val supplement: String?)
@@ -253,23 +299,39 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
         if (steps.isEmpty()) return
         val row = collapseSteps(steps)
         val previous = display.lastOrNull()
-        if (previous != null && previous.sender in agents && previous.processMarker &&
-            !row.runId.isNullOrBlank() && previous.answerKey() == row.answerKey()) {
-            display[display.lastIndex] = row.copy(sourceIds = row.sourceIds + previous.id + previous.sourceIds)
+        if (previous != null && previous.sender in agents && !row.runId.isNullOrBlank() &&
+            previous.answerKey() == row.answerKey() && (previous.processMarker || previous.qwenAnswer)) {
+            // QwenPaw edits the placeholder into the answer in place, before its steps in timeline order.
+            val sources = row.sourceIds + row.id + row.revisionId + previous.id + previous.sourceIds
+            display[display.lastIndex] = if (previous.qwenAnswer) {
+                previous.copy(runProcess = row.copy(previewId = previous.id), sourceIds = sources, completed = true, ended = true)
+            } else row.copy(sourceIds = sources, previewId = previous.id)
         } else display += row
         steps.clear()
     }
     val stops = mutableMapOf<Pair<String, String>, ChatMessage>()
     val ended = mutableSetOf<Pair<String, String>>()
+    val endKinds = mutableMapOf<AnswerKey, String>()
+    val endMarkers = mutableMapOf<AnswerKey, ChatMessage>()
     val terminalMessages = mutableMapOf<String, MutableSet<String>>()
     for (event in messages) {
         if (event.id in hidden) continue
         val message = answers[event.id] ?: event
+        if (message.sender in agents && message.content["org.agentteams.progress_only"] == flag &&
+            message.blocks.isNotEmpty() && message.blocks.all { it.hidesReasoningActivity(message.streaming) }) continue
         val execution = message.executionNotice
         val preview = message.content["org.agentteams.answer_preview"] == flag
-        val ending = message.blocks.singleOrNull()?.takeIf { it.text("type") == "error" }?.let { (it.obj("payload") ?: it).text("kind") }
+        val ending = message.blocks.lastOrNull()?.runEndKind
+        val agentEnd = message.sender in agents && ending != null && !message.runId.isNullOrBlank()
+        if (agentEnd) {
+            ended += message.sender to message.runId
+            endKinds[message.answerKey()] = ending
+        }
+        if (message.silentRunEnd || (agentEnd && ending == "cancelled" && message.blocks.size == 1 && !message.hasFile)) {
+            if (agentEnd) endMarkers[message.answerKey()] = message
+            continue
+        }
         if (message.sender in agents) {
-            if (ending == "quiet" || ending == "cancelled" || ending == "failed") message.runId?.let { ended += message.sender to it }
             if (execution != null && execution.text("status") in setOf("completed", "stopped", "failed", "unavailable")) {
                 val run = execution.text("message_run_id")?.takeIf(String::isNotBlank)
                 if (run != null) ended += message.sender to run
@@ -286,8 +348,7 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
             stops.putIfAbsent(message.sender to id, message)
             continue
         }
-        if (ending == "quiet") continue
-        if ((preview && message.previewId == null) || ending == "cancelled") {
+        if (preview && message.previewId == null) {
             val final = finals[message.answerKey()]
             if (final != null) {
                 // Queued replies and search hits may point to a preview or one of its edits.
@@ -306,7 +367,7 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
         // QwenPaw threads thinking under its placeholder but posts tool calls in the room.
         val root = display.lastOrNull()
         val step = if (root != null && root.id == message.threadId && root.threadId == null &&
-            root.sender in agents && root.processMarker && root.runId?.startsWith("qwenpaw:") == true &&
+            root.sender in agents && (root.processMarker || root.qwenAnswer) && root.runId?.startsWith("qwenpaw:") == true &&
             root.answerKey() == message.answerKey().copy(thread = null) &&
             (previous == null || previous.answerKey() == root.answerKey())) {
             message.copy(id = root.id, relation = null, sourceIds = message.sourceIds + message.id)
@@ -337,10 +398,75 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
         val ack = stops[agent to run] ?: return@removeAll false
         control.text("action") == "stop" && item.timestamp <= ack.timestamp
     }
-    if (ended.isNotEmpty() || terminalMessages.isNotEmpty()) display.forEachIndexed { index, item ->
+    // End all live segments, but attach the marker and stop label only to the last output.
+    if (ended.isNotEmpty() || terminalMessages.isNotEmpty()) for (index in display.indices.reversed()) {
+        val item = display[index]
         val targets = terminalMessages[item.sender]
         val matched = targets != null && (item.id in targets || item.revisionId in targets || item.sourceIds.any { it in targets })
-        if (matched || item.sender to item.runId in ended) display[index] = item.copy(ended = true)
+        if (!matched && item.sender to item.runId !in ended) continue
+        val key = item.answerKey()
+        val marker = endMarkers.remove(key)
+        display[index] = item.copy(ended = true, completed = endKinds[key] == "completed",
+            stopped = item.stopped || (marker != null && endKinds[key] == "cancelled"),
+            sourceIds = if (marker == null) item.sourceIds else item.sourceIds + marker.sourceIds + marker.id + marker.revisionId)
+    }
+    for ((key, marker) in endMarkers) {
+        if (endKinds[key] != "cancelled") continue
+        val next = display.indexOfFirst { it.timestamp > marker.timestamp }
+        display.add(if (next < 0) display.size else next, marker.copy(body = "已停止", stopped = true, ended = true))
+    }
+    val processes = mutableMapOf<AnswerKey, MutableList<ChatMessage>>()
+    val joined = mutableSetOf<String>()
+    display.forEachIndexed { index, item ->
+        if (item.sender !in agents || item.runId.isNullOrBlank()) return@forEachIndexed
+        val key = item.answerKey()
+        if (item.content["org.agentteams.progress_only"] == flag && item.blocks.isNotEmpty() &&
+            item.blocks.all { it.text("type") in setOf("tool_call", "thinking") } && !item.hasFile) {
+            processes.getOrPut(key) { mutableListOf() }.add(item)
+            return@forEachIndexed
+        }
+        val previous = processes.remove(key) ?: return@forEachIndexed
+        val txn = item.content.text("org.agentteams.reply_txn").orEmpty()
+        if ((!txn.startsWith("task-reply:") && !txn.startsWith("matrix-reply:")) ||
+            !item.isAnswerText || item.streaming || item.stopped || item.hasFile || item.executionNotice != null ||
+            item.content.text("msgtype") != "m.text" || "org.agentteams.approval" in item.content) return@forEachIndexed
+        val process = collapseSteps(previous)
+        display[index] = item.copy(runProcess = process, previewId = item.previewId ?: process.id,
+            sourceIds = item.sourceIds + process.sourceIds + process.id + process.revisionId)
+        joined.addAll(previous.map { it.id })
+    }
+    // Legacy QwenPaw posted a threaded file URI just before the unthreaded upload.
+    val markers = mutableMapOf<Pair<String, String>, ChatMessage>()
+    display.forEachIndexed { index, item ->
+        if (item.sender !in agents) return@forEachIndexed
+        if (item.body.startsWith("[File: file:///") && item.body.endsWith("]") && '\n' !in item.body &&
+            item.runId != null && item.content.text("msgtype") == "m.text" && item.blocks.isEmpty()) {
+            val encoded = item.body.dropLast(1).substringAfterLast('/')
+            val name = runCatching { java.net.URLDecoder.decode(encoded.replace("+", "%2B"), "UTF-8") }.getOrNull()
+            if (name != null) markers[item.sender to name] = item
+        } else if (item.attachment != null) {
+            val marker = markers.remove(item.sender to (item.content.text("filename") ?: item.body)) ?: return@forEachIndexed
+            if (item.timestamp - marker.timestamp in 0..30_000) {
+                display[index] = item.copy(sourceIds = item.sourceIds + marker.sourceIds + marker.id + marker.revisionId)
+                joined.add(marker.id)
+            }
+        }
+    }
+    display.removeAll { it.id in joined }
+    val lastSupplement = mutableMapOf<AnswerKey, String>()
+    for (item in messages) {
+        val key = item.answerKey()
+        val supplement = key.supplement ?: continue
+        if (item.sender in agents && key.run != null) lastSupplement[key.copy(supplement = null)] = supplement
+    }
+    display.forEachIndexed { i, item ->
+        if (item.ended || item.stopped || item.sender !in agents) return@forEachIndexed
+        val key = item.answerKey()
+        val group = key.copy(supplement = null)
+        val latest = lastSupplement[group] ?: return@forEachIndexed
+        if (key.supplement != latest && finals.keys.none { it.copy(supplement = null) == group }) {
+            display[i] = item.copy(continuedToolActive = true)
+        }
     }
     return foldDecisionActivity(groupAttachments(display), agents)
 }

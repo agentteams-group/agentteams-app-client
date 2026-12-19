@@ -8,6 +8,26 @@ func sampleEvent(_ id: String,_ time: Int,_ data: Object,from: String = "@agent:
 }
 
 func checkFeed() throws {
+    do {
+        var history = ChatRoom(id:"!history:s")
+        let run = "qwenpaw:turn"
+        let anchor:Object = ["body":.string("等待"),"msgtype":.string("m.notice"),
+                             "org.agentteams.progress_only":.bool(true),"org.agentteams.run_id":.string(run)]
+        let answer:Object = ["body":.string("答复"),"msgtype":.string("m.text"),"org.agentteams.run_id":.string(run)]
+        let edit:Object = ["m.new_content":.object(answer),
+                           "m.relates_to":.object(["rel_type":.string("m.replace"),"event_id":.string("$root")])]
+        var step = anchor
+        step["org.agentteams.run"] = .object(["run_id":.string(run),"blocks":.array([.object(["type":.string("thinking")])])])
+        var threaded = step
+        threaded["m.relates_to"] = .object(["rel_type":.string("m.thread"),"event_id":.string("$root")])
+        history.ingest(try [sampleEvent("$root",100,anchor),sampleEvent("$room",200,step),
+                            sampleEvent("$thread",300,threaded),sampleEvent("$final",400,edit),
+                            sampleEvent("$other",500,threaded,from:"@other:s")])
+        let merged = RoomFeed(history,agents:["@agent:s","@other:s"])
+        precondition(merged.bubbles.count == 2 && merged.bubbles.first?.text == "答复")
+        precondition(merged.process["$root"]?.count == 2 && merged.process["$other"]?.count == 1)
+    }
+
     var linked = ChatRoom(id:"!linked:s")
     let relation:JSONValue = .object(["m.in_reply_to":.object(["event_id":.string("$question")])])
     let progress:Object = ["org.agentteams.progress_only":.bool(true),"body":.string("检查"),
@@ -17,13 +37,27 @@ func checkFeed() throws {
     linked.ingest(try [sampleEvent("$p",1000,progress),sampleEvent("$other",1100,linkedAnswer,from:"@other:s"),
                        sampleEvent("$a",1500,linkedAnswer),sampleEvent("$explicit",1700,["body":.string("> <@me:s> 你好\n\n答复"),"m.relates_to":relation])])
     let linkedFeed = RoomFeed(linked,agents:["@agent:s","@other:s"])
-    precondition(linkedFeed.elapsed == ["$a":0])
+    precondition(linkedFeed.elapsedLabel(for:"$a") == "用时不到 1 秒")
     precondition(linkedFeed.messages.first { $0.id == "$a" }?.visibleReply(agent:true) == nil)
     precondition(linkedFeed.messages.last?.visibleReply(agent:true) == "$question" && linkedFeed.messages.last?.body == "答复")
     precondition(linkedFeed.matchesTool("$p",query:"HELLO.md") && !linkedFeed.matchesTool("$a",query:"hello"))
     let run = Execution(id:"A",agent:"@agent:s",group:false,capabilities:["stop","steer"])
     precondition(linkedFeed.controlAnchor(run) == "$p")
     print("PASS · scoped run duration, explicit quotes, tool search and active controls")
+    var worker = ChatRoom(id:"!worker:s")
+    var published = linkedAnswer
+    published["org.agentteams.progress_only"] = .bool(true)
+    published["org.agentteams.reply_txn"] = .string("task-reply:one")
+    published["org.agentteams.run"] = .object(["version":.string("1"),"run_id":.string("A"),"blocks":.array([
+        .object(["type":.string("text"),"text":.string("完成")])])])
+    worker.ingest(try [sampleEvent("$p",1000,progress),sampleEvent("$other",1100,progress,from:"@other:s"),
+                       sampleEvent("$a",2500,published),sampleEvent("$handoff",2600,["body":.string("交接下一节点")])])
+    let combined = RoomFeed(worker,agents:["@agent:s","@other:s"])
+    precondition(combined.bubbles.map(\.id) == ["$other","$p","$handoff"])
+    precondition(combined.bubbles[1].message.id == "$a" && combined.bubbles[1].text == "完成")
+    precondition(combined.process["$a"]?.count == 1 && combined.elapsedLabel(for:"$a") == "用时 1 秒")
+    precondition(combined.root(for:"$a",in:worker) == "$p")
+    print("PASS · Worker reply keeps its process and durable message together")
     var room = ChatRoom(id:"!room:s")
     let agents: Set<String> = ["@agent:s","@second:s"]
     func feed() -> RoomFeed { RoomFeed(room,agents:agents) }
@@ -126,7 +160,71 @@ func checkFeed() throws {
     turns.ingest([try ending("failed")])
     precondition(!conversation().bubbles.contains { $0.id == "$p" } && conversation().process["$end"]?.count == 1)
     print("PASS · stable answer slot, segments, quiet terminal, failed turn, sender isolation and durable reply")
+    try checkRunEndings(progress,published)
+    var lateProcessRoom = ChatRoom(id:"!late:s")
+    let thought: Object = ["org.agentteams.progress_only":.bool(true),"body":.string("思考"),
+        "org.agentteams.run":.object(["run_id":.string("task"),"blocks":.array([
+            .object(["type":.string("thinking"),"content":.string("核对回复")])])])]
+    lateProcessRoom.ingest(try [firstPreview,sampleEvent("$thought",2,thought),
+                                sampleEvent("$foreign-thought",3,thought,from:"@second:s"),
+                                sampleEvent("$thought-next",4,thought),ending("quiet"),sampleEvent("$final",10,answer)])
+    let lateProcessFeed = RoomFeed(lateProcessRoom,agents:agents)
+    precondition(lateProcessFeed.bubbles.map(\.id) == ["$p","$foreign-thought"])
+    precondition(lateProcessFeed.bubbles.first?.message.id == "$final" && lateProcessFeed.process["$final"]?.count == 2)
+    precondition(lateProcessFeed.root(for:"$thought-next",in:lateProcessRoom) == "$p")
+    precondition(lateProcessFeed.process["$foreign-thought"]?.count == 1)
+    print("PASS · late thinking folds above the durable answer without moving the preview or another Agent's process")
     try checkConcurrentReplies()
+}
+
+private func checkRunEndings(_ progress:Object,_ published:Object) throws {
+    let agents:Set<String> = ["@agent:s"]
+    func terminal(_ type:String,_ kind:String,wrapped:Bool = false,progressOnly:Bool = true) throws -> MatrixEvent {
+        let payload:Object = ["kind":.string(kind),"title":.string("结束原因")]
+        var block:Object = wrapped ? ["payload":.object(payload)] : payload
+        block["type"] = .string(type)
+        return try sampleEvent("$end",3000,["body":.string("结束"),"msgtype":.string("m.notice"),
+            "org.agentteams.progress_only":.bool(progressOnly),"org.agentteams.run":.object([
+                "version":.string("1"),"run_id":.string("A"),"blocks":.array([.object(block)])])])
+    }
+    let start = try sampleEvent("$start",1000,progress)
+    let reply = try sampleEvent("$reply",2000,published)
+    for (type,kind) in [("end","completed"),("end","quiet"),("error","quiet")] {
+        var room = ChatRoom(id:"!team:s")
+        room.ingest([start,reply,try terminal(type,kind,wrapped:type == "end",progressOnly:false)])
+        let feed = RoomFeed(room,agents:agents)
+        precondition(feed.bubbles.map(\.id) == ["$start"] && feed.bubbles.first?.text == "完成")
+        precondition(feed.phases["$reply"] == .completed && feed.process["$reply"]?.count == 1)
+        precondition(feed.root(for:"$end",in:room) == "$start")
+        var silent = ChatRoom(id:room.id)
+        silent.ingest([try terminal(type,kind)])
+        precondition(RoomFeed(silent,agents:agents).bubbles.isEmpty)
+    }
+    var preview = ChatRoom(id:"!preview:s")
+    let partial = try sampleEvent("$preview",1500,["org.agentteams.streaming":.bool(true),
+        "org.agentteams.answer_preview":.bool(true),"org.agentteams.run_id":.string("A"),"body":.string("初稿")])
+    let other = try sampleEvent("$other",2500,progress,from:"@other:s")
+    preview.ingest([start,partial,reply,other,try terminal("end","completed")])
+    let merged = RoomFeed(preview,agents:["@agent:s","@other:s"])
+    precondition(merged.bubbles.map(\.id) == ["$preview","$other"] && merged.phases["$other"] == nil)
+    precondition(merged.root(for:"$end",in:preview) == "$preview" && merged.bubbles.first?.text == "完成")
+    for type in ["end","error"] {
+        var failed = ChatRoom(id:"!failed:s")
+        failed.ingest([start,try terminal(type,"failed",wrapped:true)])
+        let feed = RoomFeed(failed,agents:agents)
+        precondition(feed.phases["$start"] == .failed && feed.bubbles.count == 1)
+        let failure = ToolActivity(feed.process["$start"]!.last!,index:1)
+        precondition(failure.failed && failure.summary == "结束原因")
+        var cancelled = ChatRoom(id:"!cancelled:s")
+        cancelled.ingest([start,try terminal(type,"cancelled")])
+        let stopped = RoomFeed(cancelled,agents:agents)
+        precondition(stopped.phases["$start"] == .stopped && stopped.bubbles.count == 1 && stopped.process["$start"]?.count == 1)
+    }
+    var error = ChatRoom(id:"!error:s")
+    error.ingest([try terminal("error","model_error")])
+    let feed = RoomFeed(error,agents:agents)
+    precondition(feed.bubbles.count == 1 && ToolActivity(feed.process["$end"]!.first!,index:0).failed)
+    print("PASS · run end markers merge with replies, preserve real errors and stop without false failures")
 }
 
 private func checkConcurrentReplies() throws {

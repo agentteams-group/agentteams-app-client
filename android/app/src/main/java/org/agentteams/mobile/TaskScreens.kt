@@ -10,9 +10,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Chat
+import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.outlined.Forum
-import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -324,19 +324,23 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
     var page by rememberSaveable { mutableIntStateOf(0) }
     var nodeId by rememberSaveable { mutableStateOf(task.id) }
     val node = graph.flatten().firstOrNull { it.id == nodeId } ?: task
-    val collaboration = task.executionRoomId ?: meta?.executionRoomId ?: children.firstNotNullOfOrNull { it.executionRoomId }
-    val source = task.sourceRoomId?.takeIf { it in state.matrix.rooms }
+    val collaboration = task.executionRoomId ?: meta?.executionRoomId
+    val source = (task.sourceRoomId ?: meta?.originRoomId)
+        ?.takeIf { it in state.matrix.rooms && it !in state.deletedRooms && state.canAccessRoom(it) }
+    val origin = source?.let { meta?.originEvent(it) }
     val deletable = archiveIds.singleOrNull()?.takeIf { archived && archiveReady && state.deletionBlock(it) == null }
     var menu by remember { mutableStateOf(false) }
     var deleting by remember(deletable) { mutableStateOf(false) }
     TaskTabs(page, { page = it }) {
-        if (collaboration != null && state.writable(collaboration) && archives[collaboration]?.archived != true) {
+        if (collaboration != null && collaboration in state.matrix.rooms && collaboration !in state.deletedRooms && state.canAccessRoom(collaboration) &&
+            !state.archived(collaboration) && archives[collaboration]?.archived != true) {
             IconButton(onClick = { model.openRoom(collaboration, task.title) }) {
-                Icon(Icons.Outlined.Forum, "打开协作房间", Modifier.size(19.dp))
+                Icon(Icons.AutoMirrored.Outlined.Chat, "进入任务房间", Modifier.size(19.dp))
             }
         }
-        if (source != null) IconButton(onClick = { model.openRoom(source, eventId = meta?.originEvent(source)) }) {
-            Icon(Icons.Outlined.MyLocation, "定位来源消息", Modifier.size(19.dp))
+        if (source != null) IconButton(onClick = { model.openRoom(source, eventId = origin) }) {
+            val label = if (origin == null) "进入来源会话" else "进入来源会话并定位来源消息"
+            Icon(Icons.AutoMirrored.Outlined.Reply, label, Modifier.size(19.dp))
         }
         if (canCancel || (archiveReady && canArchive) || deletable != null) Box {
             IconButton(onClick = { menu = true }, enabled = !working) {
@@ -415,7 +419,7 @@ internal val BoardTask.projectLabel get() = listOf(teamId, projectTitle).filter 
                     }
                 }
                 1 -> {
-                    TaskGraph(graph, node.id) { nodeId = it }
+                    TaskGraph(graph, node.id, avatarFor = state::taskAvatar) { nodeId = it }
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         graph.flatten().map { it.stage }.distinct().forEach { stage ->
                             Text("● ", color = stage.color())

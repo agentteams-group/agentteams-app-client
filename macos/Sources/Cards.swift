@@ -109,10 +109,11 @@ extension Workspace {
         if data["sensitive"] == .bool(true) {
             guard !data.text("team").isEmpty else { return nil }
         } else {
-            guard data.text("kind") == "output",message.content.text("msgtype") == "m.file",
+            guard data.text("kind") == "output",["m.file","m.video"].contains(message.content.text("msgtype")),
                   message.media?.name == (data.text("name") as NSString).lastPathComponent else { return message.media }
         }
-        return WorkFile(source:.task(task,data),path:data.text("name"),size:data["size"]?.bytes ?? message.media?.size ?? 0)
+        return WorkFile(source:.task(task,data),path:data.text("name"),size:data["size"]?.bytes ?? message.media?.size ?? 0,
+                        videoMessage:message.media?.videoMessage == true)
     }
 
     func linkedTask(_ message: ChatMessage,in room: String) -> WorkItemRecord? {
@@ -163,7 +164,7 @@ struct QuestionView: View {
                             } label: {
                                 Label(option.label,systemImage:question.multiSelect ? (active ? "checkmark.square.fill" : "square") : (active ? "largecircle.fill.circle" : "circle"))
                                     .frame(maxWidth:.infinity,alignment:.leading).padding(6)
-                                    .background(active ? Color.lime.opacity(0.24) : Color.surface,in:RoundedRectangle(cornerRadius:7))
+                                    .background(active ? Color.actionPrimary.opacity(0.24) : Color.surface,in:RoundedRectangle(cornerRadius:7))
                             }.buttonStyle(.plain).accessibilityValue(active ? "已选中" : "未选中")
                         }
                     }

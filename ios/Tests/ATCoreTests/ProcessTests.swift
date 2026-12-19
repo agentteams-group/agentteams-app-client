@@ -20,6 +20,87 @@ struct ProcessTests {
     let start: [String: JSONValue] = ["type":.string("tool_call"), "tool_name":.string("execute_command"),
         "tool_call_id":.string("a"), "arguments":.object(["command":.string("pwd")]), "status":.string("running")]
 
+    @Test func deliveryReplyFoldsItsOwnRelatedMediaInOrder() throws {
+        var room = ChatRoom(id:"!room:s")
+        let reply = event(1,[],extra:["msgtype":.string("m.text"),"body":.string("图片和视频都做好了。")])
+        let image: [String:JSONValue] = ["msgtype":.string("m.image"),"body":.string("scene.png"),
+            "url":.string("mxc://server/image"),
+            "m.relates_to":.object(["rel_type":.string("com.agentteams.attachment"),"event_id":.string("$1")])]
+        var video = image
+        video["msgtype"] = .string("m.video")
+        video["body"] = .string("scene.mp4")
+        video["url"] = .string("mxc://server/video")
+        room.ingest([event(2,[],extra:image),event(3,[],extra:video),event(4,[],sender:"@other:s",extra:image)])
+        #expect(room.conversation(agents:[agent]).count == 3)
+        room.ingest([reply])
+        let rows = room.conversation(agents:[agent])
+        let final = try #require(rows.first)
+        #expect(final.message.body == "图片和视频都做好了。")
+        #expect(final.relatedAttachments.map(\.id) == ["$2","$3"])
+        #expect(final.eventIDs.isSuperset(of:["$1","$2","$3"]))
+        #expect(rows.map(\.id) == ["$1","$4"])
+        #expect(room.conversation(agents:[agent],thread:"$1").first?.relatedAttachments.count == 2)
+    }
+
+    @Test func localFileMarkerFoldsOnlyIntoMatchingAgentUpload() {
+        var room = ChatRoom(id:"!room:s")
+        let marker = event(1,[],extra:["msgtype":.string("m.text"),
+            "body":.string("[File: file:///root/nacos%E8%B0%83%E7%A0%94.pptx]"),
+            "org.agentteams.run_id":.string(run),
+            "m.relates_to":.object(["rel_type":.string("m.thread"),"event_id":.string("$root")])])
+        let file: [String:JSONValue] = ["msgtype":.string("m.file"),"body":.string("nacos调研.pptx"),
+            "url":.string("mxc://server/file")]
+        room.ingest([marker,event(2,[],sender:"@other:s",extra:file)])
+        #expect(room.conversation(agents:[agent]).count == 2)
+        room.ingest([event(3,[],extra:file)])
+        let rows = room.conversation(agents:[agent])
+        #expect(rows.map(\.id) == ["$2","$3"])
+        #expect(rows.last?.eventIDs.contains("$1") == true)
+        #expect(room.conversation(agents:[]).count == 3)
+    }
+
+    @Test func emptyReasoningIsHiddenWhilePublicProgressIsKept() {
+        var room = ChatRoom(id:"!room:s")
+        let old: [String:JSONValue] = ["type":.string("thinking"),"content":.string("推理已结束")]
+        let empty: [String:JSONValue] = ["type":.string("thinking"),"content":.string("进度结束"),"activity_only":.bool(true)]
+        room.ingest([event(1,[old]),event(2,[empty]),event(3,[thinking]),event(4,[start])])
+        let rows = room.conversation(agents:[agent])
+        #expect(rows.count == 1)
+        #expect(rows.first?.process?.steps.count == 2)
+        #expect(rows.first?.process?.steps.first?.data["content"] == thinking["content"])
+        #expect(room.messages.count == 4)
+    }
+
+    @Test func thoughtGapNeedsAnAdjacentFinishedToolInTheSameTurn() throws {
+        var done = start
+        done["status"] = .string("succeeded")
+        done["started_at"] = .number(100)
+        done["finished_at"] = .number(183)
+        var room = ChatRoom(id:"!room:s")
+        room.ingest([event(100,[done]),event(1875,[thinking]),event(2000,[thinking])])
+        let steps = try #require(room.conversation(agents:[agent]).first?.process?.steps)
+        #expect(steps[1].data["step_interval_ms"] == .number(1692))
+        #expect(steps[1].data["started_at"] == nil && steps[2].data["step_interval_ms"] == nil)
+        var other = start
+        other["tool_call_id"] = .string("parallel")
+        room.ingest([event(80,[other])])
+        #expect(room.conversation(agents:[agent]).first?.process?.steps[2].data["step_interval_ms"] == nil)
+    }
+
+    @Test func publishedWorkerReplyKeepsToolsInTheSameRow() {
+        var room = ChatRoom(id:"!room:s")
+        let text: [String:JSONValue] = ["type":.string("text"),"text":.string("正文")]
+        let reply: [String:JSONValue] = ["msgtype":.string("m.text"),"body":.string("正文"),
+                                         "org.agentteams.reply_txn":.string("task-reply:one")]
+        room.ingest([event(1,[start]),event(2,[start],sender:"@other:s"),
+                     event(3,[text],extra:reply),event(4,[],extra:["body":.string("交接下一节点")])])
+        let rows = room.conversation(agents:[agent,"@other:s"])
+        #expect(rows.map(\.id) == ["$2","$1","$4"])
+        #expect(rows[1].message.id == "$3")
+        #expect(rows[1].eventIDs == ["$1","$3"])
+        #expect(rows[1].process?.calls == 1)
+    }
+
     @Test func completionJoinsOnlyItsOwnVisibleAnswerAndRetainsTheAnchor() {
         var room = ChatRoom(id:"!room:s")
         let answer = event(1,[],extra:["msgtype":.string("m.text"),"body":.string("你好"),"org.agentteams.run_id":.string(run)])
@@ -192,6 +273,76 @@ struct ProcessTests {
         #expect(room.conversation(agents:[agent]).last?.eventIDs == ["$1","$3","$4","$5"])
     }
 
+    @Test func successfulEndClosesOnlyItsOwnProcessAndKeepsTheAnswer() {
+        for block: [String:JSONValue] in [
+            ["type":.string("end"),"kind":.string("completed")],
+            ["type":.string("end"),"payload":.object(["kind":.string("quiet")])],
+            ["type":.string("error"),"kind":.string("quiet")]
+        ] {
+            var room = ChatRoom(id:"!room:s")
+            room.ingest([event(1,[start]),event(2,[start],sender:"@other:s"),
+                         event(3,[["type":.string("text"),"text":.string("正文")]],extra:[
+                            "msgtype":.string("m.text"),"body":.string("正文"),"org.agentteams.reply_txn":.string("matrix-reply:a")]),
+                         event(4,[block],extra:["body":.string("执行过程")]),
+                         event(5,[],extra:["com.agentteams.execution":.object(["status":.string("running"),"run_id":.string("$origin")])])])
+            #expect(room.timeline.map(\.id) == ["$1","$2","$3","$5"])
+            let rows = room.conversation(agents:[agent,"@other:s"])
+            #expect(rows.map(\.id) == ["$2","$1"])
+            #expect(rows.first?.process?.status == nil)
+            #expect(rows.last?.message.body == "正文")
+            #expect(rows.last?.process?.status == "completed")
+            #expect(rows.last?.eventIDs == ["$1","$3","$4","$5"])
+        }
+    }
+
+    @Test func quietEndWithoutStepsDoesNotLeaveRunningNoticeBesideReply() {
+        var room = ChatRoom(id:"!room:s")
+        room.ingest([event(1,[],extra:["com.agentteams.execution":.object(["status":.string("running"),"run_id":.string("$origin")])]),
+                     event(2,[],extra:["org.agentteams.run_id":.string(run),"msgtype":.string("m.text"),"body":.string("你好")]),
+                     event(3,[["type":.string("end"),"kind":.string("quiet")]])])
+        let rows = room.conversation(agents:[agent])
+        #expect(rows.map(\.id) == ["$2"])
+        #expect(rows.first?.eventIDs == ["$1","$2","$3"])
+    }
+
+    @Test func failedAndCancelledEndKeepDetailsAndCloseProgress() {
+        for type in ["error","end"] {
+            for (kind,status) in [("failed","failed"),("cancelled","stopped")] {
+                var room = ChatRoom(id:"!room:s")
+                let block: [String:JSONValue] = ["type":.string(type),"payload":.object([
+                    "kind":.string(kind),"title":.string("原因")])]
+                room.ingest([event(1,[start]),event(2,[block])])
+                let rows = room.conversation(agents:[agent])
+                #expect(rows.map(\.id) == ["$1","$2"])
+                #expect(rows.first?.process?.status == status)
+                #expect(rows.last?.message.segments.first?.block == block)
+            }
+        }
+    }
+
+    @Test func embeddedEndKeepsOtherContentAndRealErrors() {
+        var room = ChatRoom(id:"!room:s")
+        let error: [String:JSONValue] = ["type":.string("error"),"message":.string("真实错误")]
+        room.ingest([event(1,[start,["type":.string("end"),"kind":.string("completed")]]),event(2,[error])])
+        let rows = room.conversation(agents:[agent])
+        #expect(rows.map(\.id) == ["$1","$2"])
+        #expect(rows.first?.process?.status == "completed")
+        #expect(rows.last?.message.segments.first?.block == error)
+    }
+
+    @Test func hermesQuietEndingNeverCreatesAnErrorRow() {
+        var room = ChatRoom(id:"!room:s")
+        let quiet = event(2,[["type":.string("error"), "kind":.string("quiet"), "title":.string("已处理")]],
+                          extra:["msgtype":.string("m.notice"), "body":.string("执行过程")])
+        room.ingest([quiet])
+        #expect(room.timeline.isEmpty)
+        room.ingest([event(1,[],extra:["org.agentteams.run_id":.string(run), "msgtype":.string("m.text"),
+                                       "body":.string("大家好")])])
+        #expect(room.timeline.map(\.id) == ["$1"])
+        room.ingest([event(3,[["type":.string("error"), "kind":.string("failed")]])])
+        #expect(room.timeline.map(\.id) == ["$1", "$3"])
+    }
+
     @Test func persistedTeamReplyEndsPreviewAndQuietMarkerInEitherOrder() {
         let preview = event(1,[["type":.string("text"),"text":.string("预览")]],extra:[
             "org.agentteams.answer_preview":.bool(true), "org.agentteams.streaming":.bool(true)])
@@ -241,5 +392,39 @@ struct ProcessTests {
         room.ingest([event(3,[],extra:["msgtype":.string("m.text"), "body":.string("任务已完成"),
                                        "org.agentteams.progress_only":.bool(true)])])
         #expect(room.lastDisplayMessage?.body == "任务已完成")
+    }
+}
+
+extension ProcessTests {
+    @Test func qwenEditedPlaceholderKeepsThreadThoughtsAndRoomCallsTogether() throws {
+        let key = JSONValue.string("qwenpaw:deploy")
+        var room = ChatRoom(id:"!room:s")
+        let root = event(1,[],extra:["msgtype":.string("m.notice"), "body":.string("处理中..."),
+            "org.agentteams.progress_only":.bool(true), "org.agentteams.run_id":key])
+        func progress(_ n: Int, thread: String? = nil) -> MatrixEvent {
+            var block = thread == nil ? start : thinking
+            if thread == nil { block["tool_call_id"] = .string("call-\(n)") }
+            var fields: [String:JSONValue] = ["org.agentteams.progress_only":.bool(true),
+                "org.agentteams.run":.object(["version":.string("1"),"run_id":key,"blocks":.array([.object(block)])])]
+            if let thread { fields["m.relates_to"] = .object(["rel_type":.string("m.thread"),"event_id":.string(thread)]) }
+            return event(n,[],extra:fields)
+        }
+        room.ingest([root,progress(2,thread:"$1"),progress(3),progress(4,thread:"$1"),progress(5)])
+        let live = room.conversation(agents:[agent])
+        #expect(live.map(\.id) == ["$1"])
+        #expect(live.first?.process?.steps.count == 4)
+        room.ingest([event(6,[],extra:["m.relates_to":.object(["rel_type":.string("m.replace"),"event_id":.string("$1")]),
+            "m.new_content":.object(["msgtype":.string("m.text"),"body":.string("部署完成"),"org.agentteams.run_id":key])])])
+        let rows = room.conversation(agents:[agent])
+        #expect(rows.map(\.id) == ["$1"])
+        let result = try #require(rows.first)
+        #expect(result.message.body == "部署完成" && result.processOrigin != nil)
+        #expect(result.process?.calls == 2 && result.process?.status == "completed")
+        #expect(result.eventIDs == ["$1","$2","$3","$4","$5","$6"])
+        room.ingest([event(7,[],extra:["msgtype":.string("m.notice"),"org.agentteams.progress_only":.bool(true),
+            "com.agentteams.execution":.object(["run_id":.string("$source"),"status":.string("completed")])])])
+        #expect(room.conversation(agents:[agent]).count == 1)
+        room.ingest([progress(8,thread:"$other")])
+        #expect(room.conversation(agents:[agent]).count == 2)
     }
 }

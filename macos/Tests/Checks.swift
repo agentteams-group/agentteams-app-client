@@ -92,6 +92,7 @@ import ATCore
         try await checkGroupControls()
         try await checkHistory()
         try await checkReadingPosition()
+        try checkChatHeading()
         checkToolLayout()
         try checkFeed()
         try checkTools()

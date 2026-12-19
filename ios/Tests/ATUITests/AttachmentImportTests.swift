@@ -15,6 +15,13 @@ struct AttachmentImportTests {
         return provider
     }
 
+    @Test func uploadsVideoAsNativeMediaAndDocumentsAsFiles() {
+        let movie = Attachment(name:"clip.mp4",mime:"video/mp4",data:Data(),mxc:"mxc://s/movie")
+        let document = Attachment(name:"report.pdf",mime:"application/pdf",data:Data(),mxc:"mxc://s/doc")
+        #expect(movie.content["msgtype"]?.string == "m.video")
+        #expect(document.content["msgtype"]?.string == "m.file")
+    }
+
     @Test func draftThumbnailLimitsTextAndNeverDecodesBinaryAsText() {
         let data = Data(String(repeating:"中文",count:1000).utf8)
         let note = Attachment(name:"说明.MD",mime:"application/octet-stream",data:data)

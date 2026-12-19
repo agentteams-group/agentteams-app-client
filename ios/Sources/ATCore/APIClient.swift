@@ -20,9 +20,14 @@ public enum APIError: LocalizedError {
 }
 
 // Never forward a login body or a bearer token through a redirect.
-private final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     let progress: (@Sendable (Int) -> Void)?
     init(progress: (@Sendable (Int) -> Void)? = nil) { self.progress = progress }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        LocalServerTrust.handle(challenge,completion:completionHandler)
+    }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
                     totalBytesSent: Int64, totalBytesExpectedToSend total: Int64) {
@@ -73,19 +78,26 @@ public final class APIClient: @unchecked Sendable {
 
     private func perform<T: Decodable>(_ type: T.Type, server: ServerAddress, path: [String],
                                        token: String?, method: String, query: [String:String],
-                                       body: [String:JSONValue]?, timeout: TimeInterval? = nil) async throws -> T {
+                                       body: [String:JSONValue]?, timeout: TimeInterval? = nil, noStore: Bool = false) async throws -> T {
         var request = URLRequest(url: server.url(path, query: query))
         if let timeout { request.timeoutInterval = timeout }
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if noStore {
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            request.httpShouldHandleCookies = false
+            request.setValue("no-store",forHTTPHeaderField:"Cache-Control")
+        }
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONEncoder().encode(body)
         }
         let (data, response) = try await transport.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+        guard let http = response as? HTTPURLResponse,
+              !noStore || (http.url == request.url && data.count <= 32 * 1024) else { throw APIError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
+            if noStore { throw APIError.http(http.statusCode,HTTPURLResponse.localizedString(forStatusCode:http.statusCode)) }
             let json = try? JSONDecoder().decode([String: JSONValue].self, from: data)
             if path.first == "_matrix", http.statusCode == 429 || json?["errcode"] == .string("M_LIMIT_EXCEEDED") {
                 throw RateLimit(milliseconds:json?["retry_after_ms"],header:http.value(forHTTPHeaderField:"Retry-After"))
@@ -93,6 +105,15 @@ public final class APIClient: @unchecked Sendable {
             throw APIError.http(http.statusCode, json?["error"]?.string ?? json?["message"]?.string ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode))
         }
         return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    package func chatContext(_ session: AccountSession, room: String, agent: String,
+                             action: ContextAction? = nil) async throws -> ChatContextUsage {
+        let ids = ["room_id":room, "agent_id":agent]
+        let path = ["api","v1","chat","context"] + (action.map { [$0.rawValue] } ?? [])
+        return try await perform(ChatContextUsage.self, server:session.controller, path:path,
+            token:session.accessToken, method:action == nil ? "GET" : "POST", query:action == nil ? ids : [:],
+            body:action == nil ? nil : ids.mapValues(JSONValue.string), noStore:true)
     }
 
     package func taskTraces(_ s: AccountSession, task: BoardTask, main: Bool) async throws -> JSONValue {
@@ -157,6 +178,13 @@ public final class APIClient: @unchecked Sendable {
         try await request(type, server: s.matrix, path: ["_matrix", "client", "v3"] + path,
                           token: s.accessToken, method: method, query: query, body: body)
     }
+    package func profileAvatar(_ s: AccountSession) async throws -> String? {
+        do {
+            let result = try await matrix([String:JSONValue].self, s, ["profile", s.userID, "avatar_url"])
+            return result["avatar_url"]?.string
+        } catch APIError.http(404, _) { return nil }
+    }
+
     public func sync(_ s: AccountSession, since: String?) async throws -> SyncResponse {
         try await sync(s, since: since, wait: true)
     }
@@ -238,6 +266,35 @@ public final class APIClient: @unchecked Sendable {
     package func joinedRooms(_ s: AccountSession) async throws -> [String] {
         struct Membership: Decodable { let joined_rooms: [String] }
         return try await matrix(Membership.self,s,["joined_rooms"]).joined_rooms
+    }
+
+    package func secureInput(_ s: AccountSession,id: String) async throws -> SecureInputTicket {
+        try await secureInput(s,id:id,action:nil,body:nil)
+    }
+
+    package func submitSecureInput(_ s: AccountSession,id: String,envelope: SecureInputEnvelope) async throws -> SecureInputTicket {
+        try await secureInput(s,id:id,action:"submit",body:["iv":.string(envelope.iv),
+            "ciphertext":.string(envelope.ciphertext),"wrappedKey":.string(envelope.wrappedKey)])
+    }
+
+    package func cancelSecureInput(_ s: AccountSession,id: String) async throws -> SecureInputTicket {
+        try await secureInput(s,id:id,action:"cancel",body:[:])
+    }
+
+    private func secureInput(_ s: AccountSession,id: String,action: String?,body: [String:JSONValue]?) async throws -> SecureInputTicket {
+        guard s.controller.acceptsSecureInput, SquadCatalog.matches(id,"[a-f0-9]{32}") else { throw APIError.invalidAddress }
+        let ticket = try await perform(SecureInputTicket.self,server:s.controller,
+            path:["api","v1","secure-inputs",id] + (action.map { [$0] } ?? []),token:s.accessToken,
+            method:action == nil ? "GET" : "POST",query:[:],body:body,noStore:true)
+        try ticket.check(id:id,recipient:s.userID)
+        return ticket
+    }
+
+    package func deploySquad(_ s: AccountSession,room: String,manager: String,prompt: String,requestID: UUID) async throws -> String {
+        let current = try await managers(s).managers?.first(where:{ $0.name == "default" })
+        guard current?.roomID == room, current?.matrixUserID == manager, current?.phase == "Running",
+              try await joinedRooms(s).contains(room) else { throw APIError.http(403,"默认 Manager 未就绪或当前账号未加入私聊") }
+        return try await send(s,room:room,body:prompt,transactionID:requestID.uuidString.lowercased(),mention:manager)
     }
 
     public func join(_ s: AccountSession, room: String) async throws {

@@ -7,6 +7,7 @@ import WebKit
 struct FileRow: View {
     let file: WorkFile
     var columns = false
+    var chat = false
     let action: ()->Void
 
     private var origin:String {
@@ -21,9 +22,14 @@ struct FileRow: View {
     var body: some View {
         Button(action:action) {
             HStack(spacing:9) {
-                Image(systemName:file.sensitive ? "exclamationmark.shield" : file.icon)
-                    .frame(width:columns ? 20 : 28,height:columns ? 20 : 28)
-                    .background(columns ? Color.clear : .canvas,in:RoundedRectangle(cornerRadius:6))
+                if chat && file.type == "pdf" && !file.sensitive {
+                    Text("PDF").font(.caption2.weight(.semibold)).foregroundStyle(Color.danger)
+                        .frame(width:34,height:34).background(Color.danger.opacity(0.12),in:RoundedRectangle(cornerRadius:6))
+                } else {
+                    Image(systemName:file.sensitive ? "exclamationmark.shield" : file.icon)
+                        .frame(width:columns ? 20 : 28,height:columns ? 20 : 28)
+                        .background(columns ? Color.clear : .canvas,in:RoundedRectangle(cornerRadius:6))
+                }
                 VStack(alignment:.leading,spacing:2) {
                     Text(file.displayName).lineLimit(1).truncationMode(.middle)
                     if !columns && !file.directory {
@@ -37,8 +43,10 @@ struct FileRow: View {
                         Text(file.directory ? "" : file.detail).frame(width:118,alignment:.trailing)
                     }.font(.system(size:12)).foregroundStyle(Color.muted).lineLimit(1)
                 }
-                Image(systemName:"chevron.right").font(.caption).foregroundStyle(Color.muted)
-            }.padding(.vertical,columns ? 0 : 4).frame(minHeight:32).contentShape(Rectangle())
+                Image(systemName:chat ? "ellipsis" : "chevron.right").font(.caption).foregroundStyle(Color.muted)
+            }.padding(.vertical,columns ? 0 : 4).padding(.horizontal,chat ? 8 : 0).frame(minHeight:chat ? 44 : 32)
+                .frame(maxWidth:chat ? 320 : .infinity,alignment:.leading)
+                .background(chat ? Color.canvas : .clear,in:RoundedRectangle(cornerRadius:8)).contentShape(Rectangle())
         }.buttonStyle(.plain).help(file.path)
             .accessibilityLabel([file.path,origin,file.date,file.directory ? "文件夹" : file.detail]
                 .filter { !$0.isEmpty }.joined(separator:"，"))
@@ -317,16 +325,37 @@ struct FilePreview: View {
     @State private var attempt = 0
     @State private var office: OfficePreview?
     @State private var loading = true
+    private var slides: Bool { ["pptx","ppt"].contains(file.type) }
     var body: some View {
         VStack(alignment:.leading,spacing:14) {
             HStack {
                 VStack(alignment:.leading) {
                     Text(file.displayName).fontWeight(.medium).lineLimit(1)
-                    Text(file.detail + " · " + file.origin).font(.caption).foregroundStyle(.secondary)
-                        .lineLimit(1).truncationMode(.middle).help(file.origin)
+                    if slides {
+                        Text(file.detail).font(.caption).foregroundStyle(.secondary)
+                        Text(file.origin).font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle).help(file.origin)
+                    } else {
+                        Text(file.detail + " · " + file.origin).font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle).help(file.origin)
+                    }
                 }
                 Spacer()
-                Button(file.sensitive ? "确认下载" : "下载原文件") { Task { await download() } }.disabled(loading || saving)
+                if slides && !file.sensitive {
+                    Menu {
+                        Button("下载原文件") { Task { await download() } }
+                        if let office { ShareLink(item:office.original,preview:SharePreview(file.displayName)) }
+                        if let data {
+                            Menu("保存副本") {
+                                Button("个人文件") { saveSlide(data,to:"") }
+                                ForEach(destinations,id:\.self) { team in Button(team) { saveSlide(data,to:team) } }
+                            }
+                        }
+                    } label: { Label("文件操作",systemImage:"ellipsis").labelStyle(.iconOnly) }
+                        .fixedSize().disabled(loading || saving)
+                } else {
+                    Button(file.sensitive ? "确认下载" : "下载原文件") { Task { await download() } }.disabled(loading || saving)
+                }
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)
             }
             Divider()
@@ -350,7 +379,7 @@ struct FilePreview: View {
                     if let copy { Button("在我的文件中查看") { store.showCopy(copy) } }
                 }
             }
-            if let data {
+            if let data,!slides {
                 HStack {
                     Picker("保存到",selection:$destination) {
                         Text("个人文件").tag("")
@@ -367,6 +396,11 @@ struct FilePreview: View {
             if file.sensitive { loading = false }
             else { await load() }
         }
+    }
+
+    private func saveSlide(_ data:Data,to place:String) {
+        destination = place
+        Task { await save(data) }
     }
     @ViewBuilder func content(_ data: Data) -> some View {
         if file.type == "pdf" {
@@ -407,7 +441,7 @@ struct FilePreview: View {
             try Task.checkCancellation()
             guard login.account.id == store.session?.id else { return }
             if ["pptx","ppt","docx","xlsx"].contains(file.type) {
-                let preview = try await OfficePreview(bytes,type:file.type)
+                let preview = try await OfficePreview(bytes,type:file.type,name:file.displayName)
                 try Task.checkCancellation()
                 guard login.account.id == store.session?.id else { return }
                 office = preview
@@ -421,23 +455,10 @@ struct FilePreview: View {
         #endif
     }
     func download() async {
-        guard let login = store.signed else { return }
         loading = true
         defer { loading = false }
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = file.displayName
-        guard await panel.begin() == .OK,let url = panel.url else { return }
         do {
-            guard login.account.id == store.session?.id else { return }
-            if let data { try data.write(to:url,options:.atomic) }
-            else {
-                let temp = try await Dashboard.download(file.request(login))
-                let manager = FileManager.default
-                defer { try? manager.removeItem(at:temp) }
-                guard login.account.id == store.session?.id else { return }
-                if manager.fileExists(atPath:url.path) { _ = try manager.replaceItemAt(url,withItemAt:temp) }
-                else { try manager.moveItem(at:temp,to:url) }
-            }
+            guard let url = try await store.downloadFile(file,cached:data) else { return }
             if data != nil { failure = nil }
             copy = nil
             saved = "已下载到 " + url.lastPathComponent
@@ -460,6 +481,25 @@ struct FilePreview: View {
             saved = "已保存至 " + (destination.isEmpty ? "个人文件" : destination) + " / " + result.parentDirectory + result.displayName
         } catch APIError.http(403,_) { failure = "当前账号没有此目录的写入权限。" }
         catch { failure = error.localizedDescription }
+    }
+}
+
+extension Workspace {
+    func downloadFile(_ file:WorkFile,cached:Data? = nil) async throws -> URL? {
+        guard let login = signed else { return nil }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = file.displayName
+        guard await panel.begin() == .OK,let url = panel.url,login.account.id == session?.id else { return nil }
+        if let cached { try cached.write(to:url,options:.atomic) }
+        else {
+            let temp = try await Dashboard.download(file.request(login))
+            let manager = FileManager.default
+            defer { try? manager.removeItem(at:temp) }
+            guard login.account.id == session?.id else { return nil }
+            if manager.fileExists(atPath:url.path) { _ = try manager.replaceItemAt(url,withItemAt:temp) }
+            else { try manager.moveItem(at:temp,to:url) }
+        }
+        return url
     }
 }
 
@@ -487,6 +527,19 @@ private struct ImageReader: View {
     }
 }
 
+struct MarkdownHeading {
+    let level: Int
+    let text: String
+
+    init?(_ line:String) {
+        let marks = line.prefix { $0 == "#" }.count
+        let tail = line.dropFirst(marks)
+        guard (1...6).contains(marks),tail.first == " " else { return nil }
+        level = marks
+        text = String(tail.dropFirst())
+    }
+}
+
 struct MarkdownDocument: View {
     let text: String
     var body: some View {
@@ -494,13 +547,12 @@ struct MarkdownDocument: View {
         LazyVStack(alignment:.leading,spacing:3) {
             ForEach(lines.indices,id:\.self) { index in
                 let line = lines[index]
-                let marks = line.prefix { $0 == "#" }.count
-                let heading = (1...6).contains(marks) && line.dropFirst(marks).first == " "
-                let content = heading ? String(line.dropFirst(marks + 1)) : line.hasPrefix("- ") ? "• " + line.dropFirst(2) : line
+                let heading = MarkdownHeading(line)
+                let content = heading?.text ?? (line.hasPrefix("- ") ? "• " + line.dropFirst(2) : line)
                 if line.isEmpty { Color.clear.frame(height:7) }
                 else {
                     Text((try? AttributedString(markdown:content,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(content))
-                        .font(.system(size:heading ? max(15,22 - CGFloat(marks) * 2) : 14,weight:heading ? .medium : .regular))
+                        .font(.system(size:heading.map { max(15,22 - CGFloat($0.level) * 2) } ?? 14,weight:heading == nil ? .regular : .medium))
                 }
             }
         }

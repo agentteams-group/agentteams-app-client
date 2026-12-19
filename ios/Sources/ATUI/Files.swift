@@ -30,33 +30,43 @@ struct FileRow: View {
     var body: some View {
         NavigationLink { FilePreview(store:store,file:file,origin:origin,target:target) } label: {
             if let imageURI {
-                VStack(alignment:.leading,spacing:4) {
-                    ImageThumbnail(source:.matrix(store,imageURI)).frame(width:174,height:138)
-                        .background(Color.canvas,in:RoundedRectangle(cornerRadius:10))
-                    Text(file.name).font(.meta).lineLimit(1).truncationMode(.middle).frame(maxWidth:174)
-                }.accessibilityElement(children:.combine).accessibilityLabel("查看原图 " + file.name)
+                ImageThumbnail(source:.matrix(store,imageURI))
+                    .frame(maxWidth:242,maxHeight:216)
+                    .clipShape(RoundedRectangle(cornerRadius:10))
+                    .contentShape(Rectangle())
+                    .accessibilityLabel("查看原图 " + file.name)
             } else { metadata(largeText:typeSize.isAccessibilitySize) }
         }.buttonStyle(.plain)
     }
 
-    func metadata(largeText: Bool) -> some View {
+    func metadata(largeText: Bool, chat: Bool = false) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: "doc.text").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width:26)
+            let ext = (file.name as NSString).pathExtension.uppercased()
+            if chat && !ext.isEmpty && ext.count <= 4 {
+                Text(ext).font(.caption2.weight(.semibold))
+                    .foregroundStyle(ext == "PDF" ? Color.danger : Color.ink)
+                    .frame(width:35,height:35)
+                    .background(ext == "PDF" ? Color.danger.opacity(0.12) : Color.line.opacity(0.45),in:RoundedRectangle(cornerRadius:7))
+                    .accessibilityHidden(true)
+            } else {
+                Image(systemName:"doc.text").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width:26)
+            }
             VStack(alignment: .leading, spacing: 2) {
-                Text(file.displayName).lineLimit(largeText ? nil : 2).truncationMode(.middle)
+                Text(file.displayName).fontWeight(chat ? .semibold : nil)
+                    .lineLimit(largeText ? nil : 2).truncationMode(.middle)
                 let layout = largeText ? AnyLayout(VStackLayout(alignment:.leading,spacing:2)) : AnyLayout(HStackLayout())
                 layout {
                     if case let .team(entry) = file { Text(entry.team).lineLimit(largeText ? nil : 1) }
                     if case let .workspace(entry) = file, entry.isResult { Text("结果文件") }
                     HStack {
-                        Text((file.name as NSString).pathExtension.uppercased())
+                        Text(ext)
                         if let size = file.size { Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)) }
                     }
                     if showOrigin, let origin { Text(origin).lineLimit(largeText ? nil : 1) }
                 }.foregroundStyle(Color.muted).font(.meta)
             }.multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:largeText)
             Spacer()
-            if !inList { Image(systemName: "chevron.right").font(.meta).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
+            if !inList { Image(systemName:chat ? "ellipsis" : "chevron.right").font(.meta).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
         }.frame(minHeight: 44).padding(.horizontal, 8).background(Color.canvas, in: RoundedRectangle(cornerRadius: 8))
     }
 }
@@ -353,7 +363,7 @@ private struct FilePreviewPage: View {
                                         .accessibilityLabel(saving ? "保存中…" : "保存到文件区")
                                         .foregroundStyle(Color.rgb(0x22252A))
                                         .padding(.horizontal,10).padding(.vertical,6)
-                                        .background(Color.lime,in:RoundedRectangle(cornerRadius:8))
+                                        .background(Color.actionPrimary,in:RoundedRectangle(cornerRadius:8))
                                         .frame(minHeight:44)
                                 }.disabled(saving)
                                 .confirmationDialog("保存后团队成员可见",isPresented:Binding(get:{ confirmTeam != nil },set:{ if !$0 { confirmTeam = nil } }),

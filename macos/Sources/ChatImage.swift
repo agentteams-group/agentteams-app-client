@@ -1,5 +1,6 @@
 import SwiftUI
 import ImageIO
+import AVKit
 import ATCore
 
 extension WorkFile {
@@ -60,12 +61,15 @@ struct ChatImage:View {
                     Label("查看原图",systemImage:"photo").padding(8)
                         .background(Color.canvas,in:RoundedRectangle(cornerRadius:8))
                 }
-                if !mine || image == nil {
+                if image == nil {
                     Text(file.name).lineLimit(1).truncationMode(.middle).font(.caption).foregroundStyle(.secondary)
                 }
             }
         }.buttonStyle(.plain).help(file.name + " · 查看原图")
         .accessibilityLabel("查看原图 " + file.name)
+        .overlay(alignment:.topTrailing) {
+            if image != nil { ChatMediaActions { store.preview = file } }
+        }
         .task(id:store.session?.id) {
             image = nil
             loading = true
@@ -74,5 +78,150 @@ struct ChatImage:View {
             image = result
             loading = false
         }
+    }
+}
+
+private struct ChatMediaActions:View {
+    let action: () -> Void
+    var body:some View {
+        Button(action:action) {
+            Image(systemName:"ellipsis").font(.system(size:14,weight:.semibold))
+                .foregroundStyle(.white).frame(width:28,height:28)
+                .background(.black.opacity(0.65),in:Circle()).padding(5)
+        }.buttonStyle(.plain).accessibilityLabel("文件操作").help("文件操作")
+    }
+}
+
+struct ChatVideo:View {
+    let store:Workspace
+    let file:WorkFile
+    @State private var player:AVPlayer?
+    @State private var source:URL?
+    @State private var poster:CGImage?
+    @State private var duration:Duration?
+    @State private var requested = false
+    @State private var failed = false
+    @State private var hovering = false
+    @State private var exporting = false
+    @State private var exportError:String?
+
+    var body:some View {
+        VStack(alignment:.leading,spacing:5) {
+            Group {
+                if let player {
+                    VideoPlayer(player:player).accessibilityLabel("播放 " + file.name)
+                } else {
+                    Button {
+                        if let source { startPlayback(source) }
+                        else { requested = true }
+                    } label: {
+                        ZStack {
+                            Color.black
+                            if let poster { Image(decorative:poster,scale:1).resizable().scaledToFit() }
+                            if requested { ProgressView().controlSize(.small).tint(.white) }
+                            else {
+                                Image(systemName:"play.circle.fill").foregroundStyle(.white)
+                                    .font(.system(size:34)).shadow(radius:4)
+                            }
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityLabel("播放视频 " + file.name)
+                }
+            }.aspectRatio(16/9,contentMode:.fit).frame(maxWidth:320)
+                .clipShape(RoundedRectangle(cornerRadius:10))
+                .overlay(alignment:.topTrailing) {
+                    Menu {
+                        Button("下载视频",systemImage:"arrow.down.to.line") {
+                            Task { await download() }
+                        }.disabled(exporting)
+                        Button("保存到文件区…",systemImage:"folder") { store.preview = file }
+                    } label: {
+                        Image(systemName:"ellipsis").font(.system(size:14,weight:.semibold))
+                            .foregroundStyle(.white).frame(width:28,height:28)
+                            .background(.black.opacity(0.65),in:Circle())
+                    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        .padding(5).accessibilityLabel("文件操作")
+                }
+                .overlay(alignment:.topLeading) {
+                    if hovering {
+                        HStack {
+                            Text(file.displayName).lineLimit(1).truncationMode(.middle)
+                                .font(.caption).foregroundStyle(.white)
+                                .padding(.horizontal,7).padding(.vertical,4)
+                                .background(.black.opacity(0.7),in:RoundedRectangle(cornerRadius:4))
+                            Spacer(minLength:40)
+                        }.padding(7).allowsHitTesting(false)
+                    }
+                }
+                .overlay(alignment:.bottomLeading) {
+                    if player == nil, let duration {
+                        Text(duration,format:.time(pattern:duration >= .seconds(3600) ? .hourMinuteSecond : .minuteSecond))
+                            .font(.caption2.monospacedDigit()).foregroundStyle(.white)
+                            .padding(.horizontal,5).padding(.vertical,2)
+                            .background(.black.opacity(0.65),in:RoundedRectangle(cornerRadius:4))
+                            .padding(6).allowsHitTesting(false)
+                    }
+                }
+                .onHover { hovering = $0 }
+            if failed { Text("视频加载失败，点按重试。").font(.caption).foregroundStyle(Color.danger) }
+            if let exportError { Text(exportError).font(.caption).foregroundStyle(Color.danger) }
+        }
+        .task(id:requested) {
+            if requested || (file.size > 0 && file.size <= 16 * 1024 * 1024) { await prepare() }
+        }
+        .onDisappear {
+            requested = false
+            player?.pause()
+            player = nil
+            poster = nil
+            duration = nil
+            if let source { try? FileManager.default.removeItem(at:source) }
+            source = nil
+        }
+    }
+
+    private func download() async {
+        guard !exporting else { return }
+        exporting = true
+        exportError = nil
+        defer { exporting = false }
+        do { _ = try await store.downloadFile(file) }
+        catch { exportError = error.localizedDescription }
+    }
+
+    private func prepare() async {
+        guard source == nil, let login = store.signed else { return }
+        failed = false
+        do {
+            let data = try await file.read(login,limit:WorkFile.previewLimit)
+            try Task.checkCancellation()
+            guard store.session?.id == login.account.id else { return }
+            let suffix = file.type.wholeMatch(of:#/[a-z0-9]{1,8}/#) == nil ? "mp4" : file.type
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("agentteams-video-" + UUID().uuidString)
+                .appendingPathExtension(suffix)
+            try data.write(to:url,options:.atomic)
+            source = url
+            let asset = AVURLAsset(url:url)
+            if requested { startPlayback(url) }
+            else {
+                let generator = AVAssetImageGenerator(asset:asset)
+                generator.appliesPreferredTrackTransform = true
+                generator.maximumSize = CGSize(width:640,height:360)
+                let frame = try? await generator.image(at:.zero).image
+                if !Task.isCancelled { poster = frame }
+            }
+            if let time = try? await asset.load(.duration), time.seconds.isFinite, time.seconds > 0, !Task.isCancelled {
+                duration = .seconds(time.seconds)
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            if !Task.isCancelled { failed = requested; requested = false }
+        }
+    }
+
+    private func startPlayback(_ url:URL) {
+        let video = AVPlayer(url:url)
+        player = video
+        video.play()
     }
 }

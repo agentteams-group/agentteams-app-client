@@ -120,7 +120,7 @@ struct ConversationTools: View {
     private func taskLabel(_ title:String, detail:String?) -> some View {
         HStack(spacing:7) {
             Image(systemName:"checklist").font(.bar).foregroundStyle(Color.rgb(0x22252A))
-                .frame(width:26,height:26).background(Color.lime,in:RoundedRectangle(cornerRadius:7))
+                .frame(width:26,height:26).background(Color.actionPrimary,in:RoundedRectangle(cornerRadius:7))
             VStack(alignment:.leading,spacing:2) {
                 if let detail { Text(detail).font(.copy.weight(.medium)) }
                 Text(title).font(detail == nil ? .copy : .meta).foregroundStyle(detail == nil ? Color.ink : Color.muted)

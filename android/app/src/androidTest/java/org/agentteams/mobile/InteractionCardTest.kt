@@ -23,6 +23,18 @@ import org.junit.Test
 class InteractionCardTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun chatCitationOpensInPlaceAndCloseReturnsToMessage() {
+        compose.setContent {
+            MarkdownText("[外语单词实验](https://doi.org/10.1126/science.1152408)", Modifier.testTag("citation"), onMessage = {})
+        }
+        compose.onNodeWithTag("citation").performTouchInput { click(androidx.compose.ui.geometry.Offset(20f, centerY)) }
+        compose.waitUntil(5000) { compose.onAllNodesWithText("doi.org").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("打开原文").assertIsDisplayed()
+        compose.onNodeWithContentDescription("关闭网页").performClick()
+        compose.onNodeWithText("打开原文").assertDoesNotExist()
+        compose.onNodeWithTag("citation").assertIsDisplayed()
+    }
+
     private fun offlineModel(): AppViewModel {
         val context = object : android.content.ContextWrapper(InstrumentationRegistry.getInstrumentation().targetContext) {
             override fun getApplicationContext() = this
@@ -119,14 +131,15 @@ class InteractionCardTest {
             putJsonObject("m.new_content") { put("msgtype", "m.text"); put("body", "改后") }
         }, "edit", user.userId, midnight + 1)
         val target = buildJsonObject { put("agent_id", agent.matrixUserID); put("run_id", "turn") }
-        val steer = MatrixEvent(GROUP_CONTROL_EVENT, buildJsonObject {
+        val origin = ChatRoom("r", fullMembership = true, members = mapOf(user.userId to "我", agent.matrixUserID to "Agent"))
+        val steer = MatrixEvent(GROUP_CONTROL_EVENT, origin.withAudience(buildJsonObject {
             put("version", 1); put("action", "steer"); put("body", "补充")
             put("targets", JsonArray(listOf(target)))
-        }, "request", user.userId, midnight)
+        }, setOf(agent.matrixUserID), setOf(user.userId)), "request", user.userId, midnight)
         val ack = MatrixEvent("com.agentteams.group_control_ack", buildJsonObject {
             put("version", 1); put("request_event_id", "request"); put("run_id", "turn"); put("status", "accepted")
         }, "ack", agent.matrixUserID, midnight + 2)
-        var room by mutableStateOf(ChatRoom("r").ingest(listOf(previous, steer, edit)))
+        var room by mutableStateOf(origin.ingest(listOf(previous, steer, edit)))
         compose.setContent {
             val state = AppState(session = user, selectedRoom = destination, workers = listOf(agent),
                 matrix = MatrixState(rooms = mapOf("r" to room)))
@@ -135,14 +148,15 @@ class InteractionCardTest {
         compose.onNodeWithText("改后").assertIsDisplayed()
         compose.onNodeWithText("昨天").assertIsDisplayed()
         compose.onNodeWithText("23:59", substring = true).assertIsDisplayed()
-        val accepted = compose.onNodeWithText("已补充至当前轮", substring = true)
+        val accepted = compose.onNodeWithText("已读 1")
         accepted.assertDoesNotExist()
+        compose.onNodeWithText("已读 0").assertIsDisplayed()
         compose.runOnIdle { room = room.ingest(listOf(ack, previous.copy(event_id = "older", origin_server_ts = midnight - 1000))) }
         compose.onAllNodesWithText("昨天").assertCountEquals(1)
         compose.onAllNodesWithText("今天").assertCountEquals(1)
         accepted.assertIsDisplayed()
         val multi = steer.copy(content = JsonObject(steer.content + ("targets" to JsonArray(listOf(target, target)))))
-        compose.runOnIdle { room = ChatRoom("r").ingest(listOf(multi, ack)) }
+        compose.runOnIdle { room = origin.ingest(listOf(multi, ack)) }
         accepted.assertDoesNotExist()
     }
 
@@ -181,6 +195,71 @@ class InteractionCardTest {
         compose.onNodeWithText("发送").assertIsNotEnabled()
         compose.onNodeWithText("取消").performClick()
         compose.onNodeWithText("引用 · 说明.md").assertDoesNotExist()
+    }
+
+    @Test fun focusedComposerExpandsThenKeepsDraftWhenCollapsed() {
+        val model = offlineModel()
+        val room = RoomDestination("r", "群聊")
+        val state = AppState(session = AccountSession("matrix", "controller", "", "@me:s"),
+            selectedRoom = room, matrix = MatrixState(rooms = mapOf(room.id to ChatRoom(room.id))))
+        lateinit var focus: androidx.compose.ui.focus.FocusManager
+        compose.setContent {
+            focus = androidx.compose.ui.platform.LocalFocusManager.current
+            AppTheme { ChatScreen(state, model, room) }
+        }
+        val field = compose.onNodeWithContentDescription("消息输入框")
+        val add = compose.onNodeWithContentDescription("添加附件")
+        val mention = compose.onNodeWithContentDescription("提及成员")
+        val voice = compose.onNodeWithContentDescription("语音")
+        val compact = field.fetchSemanticsNode().boundsInRoot
+        assertEquals(add.fetchSemanticsNode().boundsInRoot.center.y, compact.center.y, 2f)
+        field.performClick()
+        field.performTextInput("第一行")
+        val expanded = field.fetchSemanticsNode().boundsInRoot
+        assertTrue(expanded.width > compact.width)
+        assertTrue(expanded.bottom <= add.fetchSemanticsNode().boundsInRoot.top + 1f)
+        assertEquals(mention.fetchSemanticsNode().boundsInRoot.center.y, voice.fetchSemanticsNode().boundsInRoot.center.y, 2f)
+        field.performTextInput("\n下一行".repeat(6))
+        val maxHeight = field.fetchSemanticsNode().boundsInRoot.height
+        assertTrue(maxHeight > expanded.height)
+        field.performTextInput("\n更多内容")
+        assertEquals(maxHeight, field.fetchSemanticsNode().boundsInRoot.height, 1f)
+        compose.runOnIdle { focus.clearFocus() }
+        field.assertTextContains("更多内容", substring = true)
+        assertEquals(compact.height, field.fetchSemanticsNode().boundsInRoot.height, 1f)
+    }
+
+    @Test fun durationFollowsPressAndScrollWithoutTogglingTheTool() {
+        val tool = buildJsonObject {
+            put("type", "tool_call"); put("tool_name", "bash"); put("status", "succeeded")
+            put("started_at", 1700000000000L); put("finished_at", 1700000000218L)
+            put("timing_estimated", true); put("arguments", "cmd")
+        }
+        val list = androidx.compose.foundation.lazy.LazyListState()
+        compose.setContent {
+            AppTheme {
+                LazyColumn(Modifier.height(220.dp), state = list) {
+                    item { RunSteps(listOf(tool), false) }
+                    items(12) { Text("记录 $it", Modifier.height(50.dp)) }
+                }
+            }
+        }
+        compose.onNodeWithContentDescription("执行过程").performClick()
+        val timing = compose.onNodeWithContentDescription("218 毫秒（估算）", substring = true)
+        val tooltip = compose.onNodeWithText("218 毫秒", substring = true)
+        timing.assertTextContains("≈0.2s").performTouchInput { down(center) }
+        tooltip.assertIsDisplayed()
+        compose.onNodeWithText("关闭").assertDoesNotExist()
+        timing.performTouchInput { up() }
+        tooltip.assertDoesNotExist()
+        compose.onNodeWithText("参数").assertDoesNotExist()
+        timing.performTouchInput { down(center) }
+        tooltip.assertIsDisplayed()
+        timing.performTouchInput { moveBy(androidx.compose.ui.geometry.Offset(0f, -height.toFloat())) }
+        tooltip.assertDoesNotExist()
+        timing.performTouchInput { up() }
+        compose.runOnIdle { assertTrue(list.firstVisibleItemScrollOffset > 0 || list.firstVisibleItemIndex > 0) }
+        compose.onNodeWithText("参数").assertDoesNotExist()
     }
 
     @Test fun editingAnEarlierMessageKeepsUnsentTextAndFiles() {
@@ -246,6 +325,29 @@ class InteractionCardTest {
         compose.onNode(hasStateDescription("已展开")).assertIsDisplayed()
     }
 
+    @Test fun mentionJumpFadesAndDoesNotOfferToJumpPastTheLastMessage() {
+        val model = offlineModel()
+        val destination = RoomDestination("r", "会话", eventId = "ping", mention = true)
+        val user = AccountSession("matrix", "controller", "", "@me:s")
+        val ping = MatrixEvent("m.room.message", buildJsonObject {
+            put("msgtype", "m.text")
+            put("body", "请看这条消息")
+            putJsonObject("m.mentions") { putJsonArray("user_ids") { add(user.userId) } }
+        }, "ping", "@peer:s", 100)
+        val room = ChatRoom("r", fullMembership = true, highlights = 1, unread = 1).ingest(listOf(ping))
+        val state = AppState(session = user, selectedRoom = destination, matrix = MatrixState(rooms = mapOf("r" to room)))
+        compose.mainClock.autoAdvance = false
+        compose.setContent { AppTheme { ChatScreen(state, model, destination) } }
+        compose.mainClock.advanceTimeBy(600)
+        compose.onNodeWithText("请看这条消息").assertIsDisplayed()
+        compose.onNode(hasStateDescription("已定位到此消息"), useUnmergedTree = true).assertIsDisplayed()
+        compose.mainClock.advanceTimeBy(1800)
+        compose.onNode(hasStateDescription("已定位到此消息"), useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("请看这条消息").assertIsDisplayed()
+        compose.onNodeWithText("回到最新").assertDoesNotExist()
+        compose.onNodeWithText("新消息").assertDoesNotExist()
+    }
+
     @Test fun historyStaysInPlaceWhenExecutionControlsDisappear() {
         val running = mutableStateOf(true)
         compose.setContent {
@@ -272,18 +374,18 @@ class InteractionCardTest {
         compose.setContent {
             if (away.value) HistoryJump(rows.value, emptyMap(), unread.intValue) { away.value = false }
         }
-        compose.onNodeWithText("↓ 回到底部").assertIsDisplayed()
+        compose.onNodeWithText("回到最新").assertIsDisplayed()
         compose.runOnIdle { rows.value = listOf(message.copy(id = "old", revisionId = "old", timestamp = 5)) + rows.value }
-        compose.onNodeWithText("↓ 回到底部").assertIsDisplayed()
+        compose.onNodeWithText("回到最新").assertIsDisplayed()
         compose.runOnIdle {
             rows.value = listOf(message.copy(body = "终稿", revisionId = "edit", editedAt = 30), later)
         }
-        compose.onNodeWithText("↓ 新消息").assertIsDisplayed().performClick()
-        compose.onNodeWithText("↓ 新消息").assertDoesNotExist()
+        compose.onNodeWithText("新消息").assertIsDisplayed().performClick()
+        compose.onNodeWithText("新消息").assertDoesNotExist()
         compose.runOnIdle { away.value = true }
-        compose.onNodeWithText("↓ 回到底部").assertIsDisplayed()
+        compose.onNodeWithText("回到最新").assertIsDisplayed()
         compose.runOnIdle { unread.intValue = 1 }
-        compose.onNodeWithText("↓ 新消息").assertIsDisplayed()
+        compose.onNodeWithText("新消息").assertIsDisplayed()
     }
 
     @Test fun queueShowsOriginalTargetAndContextWhenAnotherAgentIsSelected() {
@@ -363,10 +465,12 @@ class InteractionCardTest {
     }
 
     @Test fun readDetailsSeparateIdenticalNamesAndKeepEvidenceWhenRefreshFails() {
-        val members = listOf(ReadMember("@sam:a", "Sam", true), ReadMember("@sam:b", "Sam", false))
+        val members = listOf(ReadMember("@sam:b", "Sam", false), ReadMember("@sam:a", "Sam", true))
         assertEquals("已读 1 · 未读 1", members.readSummary())
-        assertEquals("已读", members.take(1).readSummary())
-        assertEquals("未读", members.takeLast(1).readSummary())
+        assertEquals("已读 1", members.readSummary(group = true))
+        assertEquals("已读 0", members.take(1).readSummary(group = true))
+        assertEquals("已读", members.takeLast(1).readSummary())
+        assertEquals("未读", members.take(1).readSummary())
         var count = 0
         var closed = false
         compose.setContent {
@@ -378,6 +482,8 @@ class InteractionCardTest {
         }
         compose.onNodeWithText("未能刷新阅读状态").assertIsDisplayed()
         compose.onAllNodesWithText("Sam").assertCountEquals(2)
+        assertTrue(compose.onNodeWithText("@sam:a", useUnmergedTree = true).getUnclippedBoundsInRoot().top <
+            compose.onNodeWithText("@sam:b", useUnmergedTree = true).getUnclippedBoundsInRoot().top)
         compose.onNodeWithText("@sam:a").assertIsDisplayed()
         compose.onNodeWithText("@sam:b").assertIsDisplayed()
         compose.onNodeWithText("重试").performClick()
@@ -425,13 +531,14 @@ class InteractionCardTest {
             AppTheme { RunSteps(listOf(call), true, pendingLabel(pending.value) ?: "进行中") }
         }
         compose.onNodeWithText("等待答复").performClick()
-        compose.onAllNodesWithText("终端 · bash").assertCountEquals(2)
+        compose.onAllNodesWithText("运行命令").assertCountEquals(2)
         compose.runOnIdle { pending.value = listOf(PendingDecision("等待回执", System.currentTimeMillis() + 1200)) }
         compose.onNodeWithText("等待回执").assertExists()
         compose.waitUntil(4000) { compose.onAllNodesWithText("等待回执").fetchSemanticsNodes().isEmpty() }
-        compose.onAllNodesWithText("终端 · bash").assertCountEquals(2)
+        compose.onNodeWithText("1 步 · 1 次工具").assertIsDisplayed()
+        compose.onNodeWithText("运行命令").assertIsDisplayed()
         compose.onNodeWithText("进行中").assertExists()
-        compose.onNodeWithText("已完成").assertExists()
+        compose.onNodeWithContentDescription("已完成").assertExists()
         compose.onNodeWithText("已结束").assertDoesNotExist()
         compose.runOnIdle { pending.value = listOf(PendingDecision("等待执行更新", null)) }
         compose.onNodeWithText("等待执行更新").assertIsDisplayed()
@@ -458,8 +565,8 @@ class InteractionCardTest {
                 RunSteps(listOf(step), running)
             }
         }
-        compose.onNodeWithText("进行中").performClick()
-        compose.onNodeWithText("终端 · bash").performClick()
+        compose.onNodeWithText("1 步 · 1 次工具").performClick()
+        compose.onNodeWithText("echo").performClick()
         compose.onNodeWithText("复制参数").assertExists()
         compose.runOnIdle { running = false }
         compose.onNodeWithText("展开全文").performClick()
@@ -516,7 +623,7 @@ class InteractionCardTest {
         compose.onNodeWithText(output).assertHeightIsEqualTo(folded)
     }
 
-    @Test fun chatTextUsesFourteenSpOnBothSides() {
+    @Test fun chatTextUsesSixteenSpOnBothSides() {
         compose.setContent { AppTheme {
             androidx.compose.foundation.layout.Column {
                 MessageText("我的问题", true) {}
@@ -527,8 +634,26 @@ class InteractionCardTest {
             val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
             compose.onNodeWithText(text, useUnmergedTree = true)
                 .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
-            assertEquals(14f, layouts.single().layoutInput.style.fontSize.value)
+            assertEquals(16f, layouts.single().layoutInput.style.fontSize.value)
         }
+    }
+
+    @Test fun renderedMentionUsesTheExactMatrixIDAndLeavesLinksAndCodeAlone() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val message = ChatMessage("event", "@agent:s", 0, "", buildJsonObject {
+            putJsonObject("m.mentions") { putJsonArray("user_ids") { add(JsonPrimitive("@alex:one")) } }
+        })
+        val members = mapOf("@alex:one" to "甲同事", "@alex:two" to "乙同事")
+        var selected: String? = null
+        val mentions = MessageMentions(members, message) { selected = it }
+        val markdown = markdownRenderer(context, false).toMarkdown(
+            "请 @alex:two 和 @alex，保留 `@alex:two`、name@alex:two、[@alex:two](https://example.com)。"
+        )
+        val rendered = mentions.render(markdown, android.graphics.Color.BLUE)
+        assertEquals("请 @乙同事 和 @甲同事，保留 @alex:two、name@alex:two、@alex:two。", rendered.toString().replace("\u00a0", ""))
+        val span = rendered.getSpans(2, 6, android.text.style.ClickableSpan::class.java).first()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { span.onClick(android.view.View(context)) }
+        assertEquals("@alex:two", selected)
     }
 
     @Test fun draggingHandleDoesNotOpenOrClearTheTaskIndicator() {
@@ -605,13 +730,60 @@ class InteractionCardTest {
         } }
         compose.setContent { AppTheme { Box(Modifier.width(300.dp)) { RunSteps(calls, false) } } }
         compose.onNodeWithText("0 次失败", substring = true).assertDoesNotExist()
-        compose.onNodeWithText("执行过程").assertIsDisplayed()
-        compose.onNodeWithText("3 步 · 3 次工具调用").assertIsDisplayed()
+        compose.onNodeWithContentDescription("执行过程").assertIsDisplayed()
+        compose.onNodeWithText("3 步 · 3 次工具").assertIsDisplayed()
         compose.onNode(hasStateDescription("已收起")).assertHeightIsEqualTo(48.dp).performClick()
         compose.onAllNodes(hasStateDescription("详情已收起")).assertCountEquals(3)
     }
 
-    @Test fun mixedStepsOpenOnTheToolsAndKeepThinkingAvailableInOrder() {
+    @Test fun thoughtGapSharesTheToolTimeColumn() {
+        val tool = buildJsonObject {
+            put("type","tool_call"); put("tool_name","execute_command"); put("status","succeeded")
+            put("started_at",1000); put("finished_at",1083)
+        }
+        val thought = buildJsonObject { put("type","thinking"); put("content","检查状态"); put("step_interval_ms",1692) }
+        compose.setContent { AppTheme { RunSteps(listOf(tool, thought), false) } }
+        compose.onNodeWithContentDescription("执行过程").performClick()
+        compose.onNodeWithText("查看思考").assertDoesNotExist()
+        fun left(text: String) = compose.onNodeWithText(text, useUnmergedTree = true).getUnclippedBoundsInRoot().left
+        assertEquals(left("83ms"),left("1.7s"))
+        compose.onNodeWithContentDescription("距上一步结束 1692 毫秒", useUnmergedTree = true).assertExists()
+        val terminal = compose.onNodeWithContentDescription("终端", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(left("检查状态"), terminal.getUnclippedBoundsInRoot().left)
+    }
+
+    @Test fun liveThoughtAndCommandStaySeparateThroughCompletion() {
+        val thought = buildJsonObject {
+            put("type", "thinking")
+            putJsonObject("payload") { put("text", "检查模型配置\n核对支持的参数") }
+        }
+        var active by mutableStateOf(true)
+        compose.setContent {
+            val command = buildJsonObject {
+                put("type", "tool_call"); put("tool_name", "exec_command"); put("tool_call_id", "cmd")
+                put("status", if (active) "running" else "succeeded")
+                putJsonObject("arguments") { put("command", "agt gateway models list") }
+                if (!active) { put("started_at", 1000); put("finished_at", 1083) }
+            }
+            AppTheme { RunSteps(listOf(thought, command), active) }
+        }
+        compose.onNodeWithText("2 步 · 1 次工具").performClick()
+        val summary = compose.onNodeWithText("检查模型配置", useUnmergedTree = true)
+        val command = compose.onNodeWithText("agt gateway models list", useUnmergedTree = true)
+        val icon = compose.onNodeWithContentDescription("终端", useUnmergedTree = true)
+        assertTrue(summary.assertIsDisplayed().getUnclippedBoundsInRoot().bottom <= command.assertIsDisplayed().getUnclippedBoundsInRoot().top)
+        assertEquals(icon.getUnclippedBoundsInRoot().left, summary.getUnclippedBoundsInRoot().left)
+        summary.performClick()
+        compose.onNodeWithText("复制参数").assertDoesNotExist()
+        compose.runOnIdle { active = false }
+        val full = compose.onNodeWithText("检查模型配置\n核对支持的参数", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(icon.getUnclippedBoundsInRoot().left, full.getUnclippedBoundsInRoot().left)
+        command.performClick()
+        compose.onNodeWithText("复制参数").assertIsDisplayed()
+        full.assertIsDisplayed()
+    }
+
+    @Test fun mixedStepsShowThinkingInOrder() {
         val thought = buildJsonObject { put("type", "thinking"); put("content", "检查上下文") }
         val tool = buildJsonObject {
             put("type", "tool_call"); put("status", "failed"); put("tool_name", "teamharness.task")
@@ -619,18 +791,16 @@ class InteractionCardTest {
             put("error", "缺少任务标题")
         }
         compose.setContent { AppTheme { RunSteps(listOf(thought, tool), false) } }
-        compose.onNodeWithText("执行过程").performClick()
+        compose.onNodeWithContentDescription("执行过程").performClick()
         compose.onNodeWithText("缺少任务标题").assertDoesNotExist()
         compose.onNodeWithContentDescription("1 次工具调用失败").assertExists()
-        compose.onNodeWithText("检查上下文").assertDoesNotExist()
-        compose.onNodeWithText("查看思考").performClick()
+        compose.onNodeWithText("查看思考").assertDoesNotExist()
         val thinking = compose.onNodeWithText("检查上下文").assertIsDisplayed().getUnclippedBoundsInRoot()
         val step = compose.onNodeWithText("创建任务")
         assertTrue(thinking.bottom <= step.getUnclippedBoundsInRoot().top)
         step.performClick()
         compose.onNodeWithText("创建任务 · teamharness.task").assertIsDisplayed()
-        compose.onNodeWithText("收起思考").performClick()
-        compose.onNodeWithText("检查上下文").assertDoesNotExist()
+        compose.onNodeWithText("检查上下文").assertIsDisplayed()
         compose.onNodeWithText("复制参数").assertIsDisplayed()
     }
 
@@ -642,7 +812,7 @@ class InteractionCardTest {
         }
         compose.setContent { AppTheme { RunSteps(listOf(step), false) } }
         compose.onNode(hasStateDescription("已收起")).assertHeightIsEqualTo(48.dp).performClick()
-        compose.onNodeWithText("终端 · bash").assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNodeWithText("echo").assertHeightIsEqualTo(26.dp).performClick()
         for ((label, value) in listOf("参数" to """{"command":"echo"}""", "结果" to "ok")) {
             val copy = compose.onNodeWithText("复制$label").assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
             val text = compose.onNodeWithText(value).getUnclippedBoundsInRoot()
@@ -663,11 +833,11 @@ class InteractionCardTest {
         compose.onNodeWithText("搜索代码 · public API").assertExists()
         compose.onNode(hasStateDescription("已收起")).performClick()
         compose.onNodeWithContentDescription("1 次工具调用失败").assertExists()
-        compose.onNodeWithText("搜索代码 · github-dev-team.search_code").assertExists()
-        compose.onNodeWithText("失败", substring = false).assertExists()
-        compose.onAllNodesWithText("进行中").assertCountEquals(2)
+        compose.onNodeWithText("搜索代码 · public API").assertIsDisplayed()
+        compose.onNodeWithContentDescription("失败").assertExists()
+        compose.onNodeWithContentDescription("进行中").assertExists()
         compose.onNode(hasStateDescription("已展开")).performClick()
-        compose.onNodeWithText("终端 · bash").assertDoesNotExist()
+        compose.onNodeWithText("运行命令").assertDoesNotExist()
     }
 
     @Test fun expandedFailureNearTheBottomShowsItsReasonBeforeTheArguments() {
@@ -679,11 +849,169 @@ class InteractionCardTest {
         } }
         compose.setContent { AppTheme { RunSteps(steps, false) } }
         compose.onNode(hasStateDescription("已收起")).performClick()
-        compose.onNodeWithText("工具调用 · step4").performClick()
+        compose.onNodeWithText("工具调用 · file4").performClick()
         val summary = compose.onNodeWithText("找不到文件").assertIsDisplayed().getUnclippedBoundsInRoot()
         val args = compose.onNodeWithText("复制参数").assertIsDisplayed().getUnclippedBoundsInRoot()
         assertTrue(summary.bottom <= args.top)
         compose.onNodeWithText("复制结果").assertIsDisplayed()
+    }
+
+    @Test fun deploymentSummaryKeepsTheFullRequestAvailable() {
+        val prompt = "            请部署小队 debate-cup，持久记录请求 00000000-0000-4000-8000-000000000001。" +
+            "按官网清单 https://agentteams.cloud/skills/debate-squad/manifest.json 版本 1.0.1 的以下快照执行。\n\n- debate-cup-leader"
+        compose.setContent { AppTheme { MessageText(prompt, true, manager = true) {} } }
+        compose.onNodeWithText("debate-cup-leader", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("部署小队 · debate-cup").performClick()
+        compose.onNodeWithText("debate-cup-leader", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("关闭").performClick()
+        compose.onNodeWithText("部署小队 · debate-cup").assertIsDisplayed()
+    }
+
+    @Test fun myTeamsShowsOnlyGroupConversationEvenWithTaskAndSourceRooms() {
+        val team = Team("red", "红队", teamRoomID = "!group:s")
+        val task = BoardTask("red//t", "t", "", "red", "报告", "独立任务", "completed", "qa", "!task:s", null,
+            executionRoomId = "!task:s", sourceRoomId = "!source:s")
+        val rooms = listOf(ChatRoom("!group:s", "红队群"), ChatRoom("!task:s", "协作群"), ChatRoom("!source:s", "来源群"))
+        val state = AppState(teams = listOf(team), tasks = listOf(task), matrix = MatrixState(rooms = rooms.associateBy { it.id }))
+        val model = offlineModel()
+        compose.setContent { AppTheme { Dashboard(state.copy(selectedTab = 1), model) } }
+        compose.onNodeWithText("红队").performClick()
+        compose.onNodeWithText("团队群聊").assertIsDisplayed()
+        compose.onAllNodesWithText("红队").assertCountEquals(1)
+        compose.onNodeWithText("搜索团队或房间").assertDoesNotExist()
+        compose.onNodeWithText("成员与角色").assertDoesNotExist()
+        compose.onNodeWithText("工作台").assertDoesNotExist()
+        compose.onNodeWithText("任务协作房间").assertDoesNotExist()
+        compose.onNodeWithText("来源群").assertDoesNotExist()
+        compose.onNodeWithText("报告").assertDoesNotExist()
+        assertTrue(state.canAccessRoom("!task:s"))
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.onNodeWithText("工作台").assertIsDisplayed()
+        compose.onNodeWithText("团队群聊").assertDoesNotExist()
+    }
+
+    @Test fun teamPageShowsJoinedMembersAndRolesBelowGroupConversation() {
+        val team = Team("red", "红队", admin = Team.Member("admin", matrixUserId = "@me:s"),
+            teamRoomID = "!group:s", leaderName = "lead", description = "负责交付")
+        val room = ChatRoom("!group:s", "红队群", members = mapOf("@me:s" to "小王", "@lead:s" to "Lead", "@dev:s" to "Dev"))
+        val state = AppState(session = AccountSession("matrix", "controller", "", "@me:s"), selectedTab = 1,
+            teams = listOf(team), matrix = MatrixState(rooms = mapOf(room.id to room)), workers = listOf(
+                Assistant("lead", matrixUserID = "@lead:s"), Assistant("dev", matrixUserID = "@dev:s", runtime = "codex", skills = listOf("dev-squad-developer"))))
+        val model = offlineModel()
+        compose.setContent { AppTheme { Dashboard(state, model) } }
+        compose.onNodeWithText("红队").performClick()
+        compose.onNodeWithText("暂无消息").assertIsDisplayed()
+        assertEquals(listOf("dev", "lead", "me"), state.groupAvatars(team).map { it.name })
+        compose.onNode(hasText("小王") and hasText("团队管理员")).assertIsDisplayed()
+        compose.onNode(hasText("lead") and hasText("Leader")).assertIsDisplayed()
+        compose.onNodeWithText("负责交付").assertIsDisplayed()
+        compose.onNodeWithText("人类成员").assertIsDisplayed()
+        compose.onNode(hasText("dev") and hasText("Worker") and hasText("Codex") and hasText("负责功能开发和问题修复。")).assertIsDisplayed()
+        compose.onNode(hasText("团队群聊") and hasClickAction()).performClick()
+        compose.runOnIdle { assertEquals("!group:s", model.state.value.selectedRoom?.id) }
+    }
+
+    @Test fun parallelChildrenFollowFourRowsAndKeepDetailsAcrossSharedWait() {
+        val names = listOf("Avicenna", "Raman", "Herschel", "Helmholtz", "Halley")
+        var done by mutableStateOf(false)
+        compose.setContent {
+            val calls = names.mapIndexed { index, name -> buildJsonObject {
+                put("type", "tool_call"); put("tool_call_id", "spawn$index"); put("tool_name", "spawn_agent"); put("status", "succeeded")
+                putJsonArray("subagents") { addJsonObject {
+                    put("id", "id$index"); put("name", name); put("status", "running")
+                    put("task", "核对第${index + 1}份场地报价中的设备费和服务费")
+                } }
+            } }.toMutableList()
+            if (done) calls.add(buildJsonObject {
+                put("type", "tool_call"); put("tool_call_id", "wait"); put("tool_name", "wait_agent"); put("status", "succeeded")
+                putJsonArray("subagents") { names.indices.forEach { index ->
+                    addJsonObject { put("id", "id$index"); put("status", "completed") }
+                } }
+            })
+            AppTheme { Box(Modifier.width(288.dp)) { RunSteps(calls, !done, stop = {}) } }
+        }
+        compose.onNodeWithText(names.first()).assertIsNotDisplayed()
+        names.drop(1).forEach { compose.onNodeWithText(it).assertIsDisplayed().assertHeightIsEqualTo(26.dp) }
+        val header = compose.onNodeWithText("5 步 · 5 次工具 · 5 个子智能体工作中", useUnmergedTree = true)
+        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        header.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertFalse(layouts.single().isLineEllipsized(0))
+        compose.onNodeWithText("Raman").performClick()
+        compose.runOnIdle { done = true }
+        compose.onNodeWithText("6 步 · 6 次工具 · 5 个子智能体").assertIsDisplayed()
+        compose.onNode(hasText("Raman") and hasText("已完成") and hasStateDescription("已展开")).assertIsDisplayed()
+        compose.onNodeWithText("Raman").assertHeightIsEqualTo(22.dp)
+        for (title in listOf("创建子智能体", "等待子智能体")) {
+            val result = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            compose.onNodeWithText(title, useUnmergedTree = true)
+                .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(result) }
+            assertTrue(result.single().layoutInput.style.fontSize.value <= layouts.single().layoutInput.style.fontSize.value)
+        }
+        compose.onAllNodes(hasStateDescription("详情已收起")).assertCountEquals(2)
+    }
+
+    @Test fun childProgressStaysInOneOpenRowThroughCompletion() {
+        var done by mutableStateOf(false)
+        compose.setContent {
+            val calls = List(if (done) 2 else 1) { i -> buildJsonObject {
+                put("type", "tool_call"); put("tool_call_id", "child$i")
+                put("tool_name", if (i == 0) "spawn_agent" else "wait_agent")
+                putJsonArray("subagents") { addJsonObject {
+                    put("id", "one"); put("name", "Raman")
+                    if (i == 0) put("task", "核对报价")
+                    put("status", if (i == 0) "running" else "completed")
+                } }
+            } }
+            AppTheme { RunSteps(calls, !done) }
+        }
+        compose.onNodeWithText("1 步 · 1 次工具 · 1 个子智能体工作中").assertIsDisplayed()
+        compose.onNodeWithText("Raman").performClick()
+        compose.runOnIdle { done = true }
+        compose.onNodeWithText("2 步 · 2 次工具 · 1 个子智能体").assertIsDisplayed()
+        compose.onNode(hasText("Raman") and hasText("核对报价") and hasText("已完成") and
+            hasStateDescription("已展开")).assertIsDisplayed()
+        compose.onAllNodes(hasStateDescription("详情已收起")).assertCountEquals(2)
+    }
+
+    @Test fun liveToolWindowFollowsFourRowsAndPreservesExplicitExpansion() {
+        val model = offlineModel()
+        var size by mutableStateOf(5)
+        var active by mutableStateOf(true)
+        compose.setContent {
+            val calls = List(size) { i -> buildJsonObject {
+                put("type", "tool_call"); put("tool_call_id", "t$i"); put("tool_name", "tool$i")
+                put("status", if (active && i == size - 1) "running" else "succeeded")
+                put("result", "返回值$i")
+            } }
+            val process = ChatMessage("step", "@bot:test", 1, "", buildJsonObject {
+                putJsonObject("org.agentteams.run") { put("blocks", JsonArray(calls)) }
+            })
+            val message = if (active) process else ChatMessage("answer", "@bot:test", 2, "已交付", buildJsonObject {},
+                runProcess = process, previewId = "preview", completed = true)
+            AppTheme {
+                LazyColumn {
+                    item(key = message.timelineKey) {
+                        RunContent(message, AppState(), model, null, false, if (active) "执行中" else null, null, {}) {}
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("工具调用 · tool0").assertIsNotDisplayed()
+        for (i in 1..4) compose.onNodeWithText("工具调用 · tool$i").assertIsDisplayed()
+        compose.runOnIdle { size = 6 }
+        compose.onNodeWithText("工具调用 · tool1").assertIsNotDisplayed()
+        compose.onNodeWithText("工具调用 · tool5").assertIsDisplayed()
+        compose.onNode(hasStateDescription("已收起")).performClick()
+        compose.onNodeWithText("工具调用 · tool5").performClick()
+        compose.onNode(hasStateDescription("详情已展开")).assertIsDisplayed()
+        compose.runOnIdle { size = 7 }
+        compose.onNode(hasStateDescription("详情已展开")).assertIsDisplayed()
+        compose.onNodeWithText("返回值5").assertExists()
+        compose.onNode(hasStateDescription("已展开")).assertIsDisplayed()
+        compose.onNodeWithText("返回值5").assertIsDisplayed()
+        compose.runOnIdle { active = false }
+        compose.onNode(hasStateDescription("已展开")).assertIsDisplayed()
+        compose.onNodeWithText("返回值5").assertIsDisplayed()
     }
 
     @Test fun longToolListKeepsTheReplyVisibleAndCanReachEveryCall() {

@@ -50,6 +50,12 @@ fun List<ChatMessage>.topic(anchor: String): MessageTopic {
 @Serializable data class SyncResponse(
     val next_batch: String, val rooms: Rooms = Rooms(), val account_data: EventBatch = EventBatch(),
 ) {
+    fun avatarChanged(user: String, current: String?): Boolean {
+        fun changed(event: MatrixEvent) = event.type == "m.room.member" && event.state_key == user &&
+            event.content.text("membership") == "join" && event.content.text("avatar_url") != current
+        return rooms.join.values.any { it.state.events.any(::changed) || it.timeline.events.any(::changed) }
+    }
+
     @Serializable data class Rooms(
         val join: Map<String, JoinedRoom> = emptyMap(), val invite: Map<String, Invite> = emptyMap(),
         val leave: JsonObject = JsonObject(emptyMap()),
@@ -74,6 +80,10 @@ data class ChatMessage(val id: String, val sender: String, val timestamp: Long, 
     val executionNotice: JsonObject? = content.obj("com.agentteams.execution"),
     val previewId: String? = null,
     val decisionActivity: List<ChatMessage> = emptyList(),
+    val runProcess: ChatMessage? = null,
+    val completed: Boolean = false,
+    val continuedToolActive: Boolean = false,
+    internal val replacesQwenPlaceholder: Boolean = false,
 ) {
     val fileRefs by lazy { content.fileReferences(body) }
     val displayBody get() = withoutQuote(body).withoutReferenceSuffix(fileRefs)
@@ -143,6 +153,11 @@ data class RoomTimeline(val events: Map<String, MatrixEvent> = emptyMap(), priva
         return ChatMessage(event.event_id, event.sender, event.origin_server_ts, content.text("body") ?: "", content,
             sourceIds = revisions.map { it.event_id }.toSet(), revisionId = edited?.event_id ?: event.event_id, relation = event.content.obj("m.relates_to"),
             editedAt = edited?.origin_server_ts,
+            replacesQwenPlaceholder = edited != null && event.content.text("msgtype") == "m.notice" &&
+                event.content["org.agentteams.progress_only"] == JsonPrimitive(true) &&
+                event.content.text("org.agentteams.run_id")?.let {
+                    it.startsWith("qwenpaw:") && it == content.text("org.agentteams.run_id")
+                } == true,
             // Execution capabilities belong to the original Matrix notice, never an edited body or a group control.
             executionNotice = if (event.type == "m.room.message") event.content.obj("com.agentteams.execution") else null)
     }
@@ -201,6 +216,8 @@ data class ChatRoom(
     val previousBatch: String? = null, val timeline: RoomTimeline = RoomTimeline(),
     val powerLevels: JsonObject? = null, val fullMembership: Boolean = false,
     val threadReceipts: Map<Pair<String, String>, String> = emptyMap(),
+    val historyCursors: Map<String, String> = emptyMap(), val historyExhausted: Boolean = false,
+    val memberAvatars: Map<String, String> = emptyMap(),
 ) {
     val events get() = timeline.events
 
@@ -219,7 +236,15 @@ data class ChatRoom(
             if (event.room_id.isNotEmpty() && event.room_id != id) continue
             if (event.event_id.isNotEmpty() && (event.isRedacted || event.event_id !in merged)) merged[event.event_id] = event
         }
-        return copy(timeline = timeline.copy(events = merged), previousBatch = page.end.takeIf { page.chunk.isNotEmpty() && it != from })
+        val previous = page.end.takeIf { page.chunk.isNotEmpty() && it != from }
+        return copy(timeline = timeline.copy(events = merged), previousBatch = previous,
+            historyCursors = rememberCursor(from, page.chunk), historyExhausted = previous == null)
+    }
+
+    internal fun rememberCursor(cursor: String?, chunk: List<MatrixEvent>): Map<String, String> {
+        if (cursor == null) return historyCursors
+        val first = chunk.firstOrNull { it.type == "m.room.message" && it.replacementId == null && it.event_id.isNotEmpty() }
+        return if (first == null) historyCursors else historyCursors + (first.event_id to cursor)
     }
 
     fun ingest(incoming: List<MatrixEvent>): ChatRoom {
@@ -230,6 +255,7 @@ data class ChatRoom(
         val threads = threadReceipts.toMutableMap()
         var marker = fullyRead
         val people = members.toMutableMap()
+        val avatars = memberAvatars.toMutableMap()
         var changed: MutableMap<String, MatrixEvent>? = null
         incoming.forEach { event ->
             if (event.room_id.isNotEmpty() && event.room_id != id) return@forEach
@@ -245,8 +271,11 @@ data class ChatRoom(
                 "m.room.encryption", "m.room.encrypted" -> encryption = true
                 "m.room.power_levels" -> if (event.state_key == "") levels = event.content
                 "m.room.member" -> event.state_key?.let { user ->
-                    if (event.content.text("membership") == "join") people[user] = event.content.text("displayname") ?: user
-                    else people.remove(user)
+                    avatars.remove(user)
+                    if (event.content.text("membership") == "join") {
+                        people[user] = event.content.text("displayname") ?: user
+                        event.content.text("avatar_url")?.takeIf { it.startsWith("mxc://") }?.let { avatars[user] = it }
+                    } else people.remove(user)
                 }
             }
             val existing = (changed ?: events)[event.event_id]
@@ -255,7 +284,7 @@ data class ChatRoom(
                 updates[event.event_id] = event
             }
         }
-        return copy(powerLevels = levels, receipts = readers, threadReceipts = threads, fullyRead = marker, name = title, encrypted = encryption, members = people,
+        return copy(powerLevels = levels, receipts = readers, threadReceipts = threads, fullyRead = marker, name = title, encrypted = encryption, members = people, memberAvatars = avatars,
             timeline = changed?.let { timeline.updated(it, incoming) } ?: timeline)
     }
     private val redacted get() = timeline.redacted
@@ -286,7 +315,7 @@ data class ChatRoom(
 
     val lastContent: ChatMessage? by lazy {
         if (encrypted) null else messages.lastOrNull { message ->
-            message.body.isNotBlank() && message.executionNotice == null &&
+            message.body.isNotBlank() && message.executionNotice == null && !message.silentRunEnd &&
                 (message.isReminder || message.content["org.agentteams.progress_only"] != JsonPrimitive(true) ||
                     message.blocks.any { it.text("type") == "text" }) &&
                 (message.blocks.isEmpty() || message.blocks.any { it.text("type") !in setOf("tool_call", "thinking") })
@@ -309,10 +338,41 @@ data class ChatRoom(
             marker.text("title") != null && message.body.isNotBlank()
     }
 
-    fun lastMention(user: String) = unreadMessages().lastOrNull { message ->
-        message.sender != user && JsonPrimitive(user) in
-            (message.content.obj("m.mentions")?.get("user_ids") as? JsonArray).orEmpty()
-    }?.id
+    private fun mentionBoundary(user: String) = listOfNotNull(events[fullyRead], events[receipts[user]])
+        .maxByOrNull { it.origin_server_ts }
+
+    fun unreadMentions(user: String): List<ChatMessage> {
+        if (highlights <= 0 || user.isBlank()) return emptyList()
+        val boundary = mentionBoundary(user)
+        return messages.filter { message ->
+            val time = events[message.revisionId]?.origin_server_ts ?: message.timestamp
+            (boundary == null || time > boundary.origin_server_ts) &&
+                message.sender.isNotBlank() && message.sender != user && JsonPrimitive(user) in
+                (message.content.obj("m.mentions")?.get("user_ids") as? JsonArray).orEmpty()
+        }
+    }
+
+    fun mentionCount(user: String): Int {
+        if (highlights <= 0 || user.isBlank()) return 0
+        if (previousBatch != null && mentionBoundary(user) == null) return highlights
+        return minOf(highlights, unreadMentions(user).size)
+    }
+
+    fun lastMention(user: String) = unreadMentions(user).lastOrNull()?.id
+
+    fun receiptThrough(event: String): String? {
+        val target = events[event] ?: return null
+        if (target.content.obj("m.relates_to")?.text("rel_type") != "m.thread") return event
+        return messages.filter { it.threadId == null && (it.editedAt ?: it.timestamp) <= target.origin_server_ts }
+            .maxByOrNull { it.editedAt ?: it.timestamp }?.revisionId
+    }
+
+    fun afterRead(user: String, event: String, mention: Boolean): ChatRoom {
+        if (event == latestRevision) return copy(fullyRead = event, unread = 0, highlights = 0)
+        if (!mention || unreadMentions(user).none { it.revisionId == event }) return this
+        val advanced = copy(fullyRead = event)
+        return advanced.copy(highlights = advanced.unreadMentions(user).size)
+    }
 
     fun groupAck(requestId: String, agents: Set<String>): MatrixEvent? {
         val request = events[requestId] ?: return null
@@ -400,8 +460,10 @@ data class MatrixState(
         }
         response.rooms.join.forEach { (id, joined) ->
             var room = nextRooms[id] ?: ChatRoom(id)
-            room = if (joined.timeline.limited) room.copy(timeline = room.timeline.afterGap(), fullMembership = false, previousBatch = joined.timeline.prev_batch)
-                else room.copy(previousBatch = room.previousBatch ?: joined.timeline.prev_batch)
+            room = if (joined.timeline.limited) room.copy(timeline = room.timeline.afterGap(), fullMembership = false,
+                previousBatch = joined.timeline.prev_batch, historyCursors = emptyMap(), historyExhausted = false)
+                else room.copy(previousBatch = if (room.historyExhausted) null else room.previousBatch ?: joined.timeline.prev_batch)
+            room = room.copy(historyCursors = room.rememberCursor(joined.timeline.prev_batch, joined.timeline.events.asReversed()))
             room = room.ingest(joined.state.events + joined.timeline.events + joined.ephemeral.events + joined.account_data.events)
             joined.unread_notifications?.let { room = room.copy(unread = it.notification_count, highlights = it.highlight_count) }
             nextRooms[id] = room; nextInvites.remove(id)

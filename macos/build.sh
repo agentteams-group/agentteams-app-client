@@ -15,7 +15,9 @@ if [[ ! -f "$out/libATCore.a" || build.sh -nt "$out/libATCore.a" || -n "$(find .
 fi
 swift build --package-path ../ios --scratch-path "$out/packages" --disable-automatic-resolution --target ZIPFoundation
 zip="$out/packages/debug"
-flags+=(-package-name AgentTeams -I "$out" -L "$out" -lATCore -I "$zip" ../ios/Sources/ATUI/PresentationPreview.swift)
+flags+=(-package-name AgentTeams -I "$out" -L "$out" -lATCore -I "$zip"
+  ../ios/Sources/ATUI/PresentationPreview.swift ../ios/Sources/ATUI/MessageCache.swift ../ios/Sources/ATUI/MessageMentions.swift ../ios/Sources/ATUI/ManagerInputs.swift ../ios/Sources/ATUI/ContextMeter.swift ../ios/Sources/ATUI/ChatWebPreview.swift)
+flags+=(../ios/Sources/ATUI/SubagentDisclosure.swift ../ios/Sources/ATUI/JumpHighlight.swift)
 if [[ -f "$zip/ZIPFoundation.o" ]]; then
   flags+=("$zip/ZIPFoundation.o")
 else
@@ -26,11 +28,13 @@ if [[ "${1:-}" == test ]]; then
   exec "$out/Checks"
 fi
 if [[ "${1:-}" == snapshot ]]; then
+  cp WorkspaceNight.webp ../ios/Sources/ATUI/Brand/AgentTeamsBrand.png "$out/"
   swiftc "${flags[@]}" -D SNAPSHOT -D SAMPLE_AVATARS Sources/Core/*.swift Sources/*.swift Tests/Snapshot.swift -o "$out/Snapshot"
   exec "$out/Snapshot" "$out"
 fi
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp Info.plist "$app/Contents/"
+cp AgentTeams.icns WorkspaceNight.webp ../ios/Sources/ATUI/Brand/AgentTeamsBrand.png ../ios/Sources/ATUI/Avatars/childbot-*.png "$app/Contents/Resources/"
 swiftc "${flags[@]}" -module-name AgentTeams Sources/Core/*.swift Sources/*.swift -o "$app/Contents/MacOS/AgentTeams"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"

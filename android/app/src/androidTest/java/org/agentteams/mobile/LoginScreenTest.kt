@@ -1,6 +1,8 @@
 package org.agentteams.mobile
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -75,23 +77,31 @@ class LoginScreenTest {
     }
 
     @Test fun missingFieldsCannotSubmit() {
-        compose.setContent { MaterialTheme { LoginScreen(false) { _, _, _, _, _ -> error("Must not submit empty login") } } }
-        compose.onNodeWithText("登录").performScrollTo().assertIsNotEnabled()
+        compose.setContent { MaterialTheme { LoginScreen(false) { _, _, _, _ -> error("Must not submit empty login") } } }
+        compose.onNodeWithText("进入工作区").performScrollTo().assertIsNotEnabled()
+    }
+
+    @Test fun addressHelpOpensOnDemand() {
+        compose.setContent { LoginScreen(false) { _, _, _, _ -> error("Address help must not submit") } }
+        compose.onNodeWithText("地址说明").assertDoesNotExist()
+        compose.onNodeWithContentDescription("地址说明").performClick()
+        compose.onNodeWithText("地址说明").assertExists()
+        compose.onNodeWithText("知道了").performClick()
+        compose.onNodeWithText("地址说明").assertDoesNotExist()
     }
 
     @Test fun malformedAddressBlocksLoginUntilCorrected() {
-        compose.setContent { AppTheme { LoginScreen(false) { _, _, _, _, _ -> error("Invalid form") } } }
-        compose.onNodeWithText("Matrix 地址").performTextInput("https://bad.example?token=x")
-        compose.onNodeWithText("请填写有效的 Matrix 服务地址").assertExists()
-        compose.onNodeWithText("Controller 地址").performTextInput("https://at.example/v2")
-        compose.onNodeWithText("用户名或 Matrix ID").performTextInput("alice")
-        compose.onNodeWithText("密码").performScrollTo().performTextInput("pass")
-        compose.onNodeWithText("登录").performScrollTo().assertIsNotEnabled()
-        compose.onNodeWithText("Matrix 地址").performScrollTo().performTextReplacement("https:matrix.example")
-        compose.onNodeWithText("请填写有效的 Matrix 服务地址").assertExists()
-        compose.onNodeWithText("Matrix 地址").performScrollTo().performTextReplacement("https://matrix.example/prefix")
-        compose.onNodeWithText("请填写有效的 Matrix 服务地址").assertDoesNotExist()
-        compose.onNodeWithText("登录").performScrollTo().assertIsEnabled()
+        compose.setContent { AppTheme { LoginScreen(false) { _, _, _, _ -> error("Invalid form") } } }
+        compose.onNodeWithContentDescription("地址").performTextInput("https://bad.example?token=x")
+        compose.onNodeWithText("请输入有效的 HTTP 或 HTTPS 地址，检查主机名和端口。").assertExists()
+        compose.onNodeWithContentDescription("用户名或完整 Matrix ID").performTextInput("alice")
+        compose.onNodeWithContentDescription("密码").performScrollTo().performTextInput("pass")
+        compose.onNodeWithText("进入工作区").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithContentDescription("地址").performScrollTo().performTextReplacement("https:at.example")
+        compose.onNodeWithText("请输入有效的 HTTP 或 HTTPS 地址，检查主机名和端口。").assertExists()
+        compose.onNodeWithContentDescription("地址").performScrollTo().performTextReplacement("https://at.example/prefix")
+        compose.onNodeWithText("请输入有效的 HTTP 或 HTTPS 地址，检查主机名和端口。").assertDoesNotExist()
+        compose.onNodeWithText("进入工作区").performScrollTo().assertIsEnabled()
     }
 
     @Test fun throttledLoginKeepsFieldsValidAndRequiresManualRetry() {
@@ -99,34 +109,62 @@ class LoginScreenTest {
         val hint = "Matrix 请求过于频繁，请在 5 秒后重试"
         compose.setContent {
             AppTheme {
-                LoginScreen(false) { _, _, _, _, done ->
+                LoginScreen(false) { _, _, _, done ->
                     attempts++
                     done(LoginFailure(LoginField.RATE_LIMIT, hint, java.io.IOException()))
                 }
             }
         }
-        compose.onNodeWithText("Matrix 地址").performTextInput("https://matrix.example.com")
-        compose.onNodeWithText("Controller 地址").performTextInput("https://at.example.com")
-        compose.onNodeWithText("用户名或 Matrix ID").performTextInput("alice")
-        compose.onNodeWithText("密码").performScrollTo().performTextInput("pass")
-        compose.onNodeWithText("登录").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("地址").performTextInput("https://at.example.com")
+        compose.onNodeWithContentDescription("用户名或完整 Matrix ID").performTextInput("alice")
+        compose.onNodeWithContentDescription("密码").performScrollTo().performTextInput("pass")
+        compose.onNodeWithText("进入工作区").performScrollTo().performClick()
         compose.onNodeWithText(hint).performScrollTo().assertIsDisplayed()
         compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Error)).assertCountEquals(0)
         compose.mainClock.advanceTimeBy(6000)
         compose.runOnIdle { assertEquals(1, attempts) }
-        compose.onNodeWithText("登录").performScrollTo().assertIsEnabled().performClick()
+        compose.onNodeWithText("进入工作区").performScrollTo().assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(2, attempts) }
     }
 
-    @Test fun completeFormPassesPasswordUnmodified() {
+    @Test fun completeFormUsesOneAddressAndPassesPasswordUnmodified() {
         var result: List<String>? = null
-        compose.setContent { MaterialTheme { LoginScreen(false) { matrix, controller, user, password, _ -> result = listOf(matrix, controller, user, password) } } }
-        compose.onNodeWithText("Matrix 地址").performTextInput("https://matrix.example.com")
-        compose.onNodeWithText("Controller 地址").performTextInput("https://at.example.com")
-        compose.onNodeWithText("用户名或 Matrix ID").performTextInput("alice")
-        compose.onNodeWithText("密码").performScrollTo().performTextInput(" secret ")
+        compose.setContent { MaterialTheme { LoginScreen(false) { entry, user, password, _ -> result = listOf(entry.address, user, password) } } }
+        compose.onNodeWithText("Matrix 地址").assertDoesNotExist()
+        compose.onNodeWithText("Controller 地址").assertDoesNotExist()
+        compose.onNodeWithText("单独配置 Matrix").assertDoesNotExist()
+        compose.onNodeWithContentDescription("地址").performTextInput("https://at.example.com")
+        compose.onNodeWithContentDescription("用户名或完整 Matrix ID").performTextInput("alice")
+        compose.onNodeWithContentDescription("密码").performScrollTo().performTextInput(" secret ")
+        compose.onNodeWithText("密码").performScrollTo().assertIsDisplayed()
         assertNull(result)
-        compose.onNodeWithText("登录").performScrollTo().assertIsEnabled().performClick()
-        compose.runOnIdle { assertEquals(listOf("https://matrix.example.com", "https://at.example.com", "alice", " secret "), result) }
+        val action = compose.onNodeWithText("进入工作区").performScrollTo().assertIsEnabled()
+        val pixels = action.captureToImage().toPixelMap()
+        assertEquals(0xff1bc67b.toInt(), pixels[pixels.width / 6, pixels.height / 4].toArgb())
+        action.performClick()
+        compose.runOnIdle { assertEquals(listOf("https://at.example.com", "alice", " secret "), result) }
+    }
+
+    @Test fun httpWorkspaceShowsOneWarningAndStillAllowsLogin() {
+        var submittedAddress: String? = null
+        val warning = "HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。"
+        val httpAddress = "http://192.168.1.2:18080"
+        val httpsAddress = "https://at.example.com"
+        compose.setContent {
+            AppTheme {
+                LoginScreen(false) { entry, _, _, _ -> submittedAddress = entry.address }
+            }
+        }
+        val workspace = compose.onNodeWithContentDescription("地址")
+        workspace.performTextInput(httpsAddress)
+        compose.onNodeWithText(warning).assertDoesNotExist()
+
+        workspace.performTextReplacement(httpAddress)
+        compose.onAllNodesWithText(warning).assertCountEquals(1)
+
+        compose.onNodeWithContentDescription("用户名或完整 Matrix ID").performScrollTo().performTextInput("alice")
+        compose.onNodeWithContentDescription("密码").performScrollTo().performTextInput("pass")
+        compose.onNodeWithText("进入工作区").performScrollTo().assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(httpAddress, submittedAddress) }
     }
 }

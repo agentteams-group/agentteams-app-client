@@ -50,10 +50,29 @@ public struct RunProcess: Sendable {
 
     public private(set) var steps: [Step] = []
     public fileprivate(set) var status: String?
+    public fileprivate(set) var continued = false
     public var calls: Int { steps.lazy.filter { !$0.thinking }.count }
     public var failures: Int { steps.lazy.filter(\.failed).count }
     public var current: [String: JSONValue] {
         (steps.last(where: \.running) ?? steps.last)?.data ?? [:]
+    }
+
+    public static func hidesReasoningActivity(_ block: [String:JSONValue], streaming: Bool) -> Bool {
+        guard block["type"] == .string("thinking") else { return false }
+        if block["content"]?.string?.trimmingCharacters(in:.whitespacesAndNewlines) == "推理已结束" { return true }
+        return block["activity_only"] == .bool(true) && block["isStreaming"] != .bool(true) && !streaming
+    }
+
+    // This is the gap before a standalone thought, not model inference time.
+    public static func thoughtInterval(after steps: some BidirectionalCollection<[String:JSONValue]>, at timestamp: Double) -> JSONValue? {
+        guard let last = steps.last, last["type"] == .string("tool_call"),
+              case .number(let start) = last["started_at"], case .number(let end) = last["finished_at"],
+              start > 0, end > start, timestamp > end else { return nil }
+        for prior in steps.dropLast() where prior["type"] == .string("tool_call") {
+            if case .number(let finish) = prior["finished_at"], finish > start { return nil }
+            if ["running","in_progress","pending"].contains(prior["status"]?.string ?? "") { return nil }
+        }
+        return .number(timestamp - end)
     }
 
     private var indices: [String: Int] = [:]
@@ -103,6 +122,11 @@ extension ChatMessage {
     public var segments: [RunSegment] {
         var result = [RunSegment]()
         for (offset, block) in blocks.enumerated() {
+            if RunProcess.hidesReasoningActivity(block,streaming:streaming) { continue }
+            if let end = RunEnd(block) {
+                for index in result.indices { result[index].process?.status = end.status }
+                if end.status == "completed" { continue }
+            }
             let type = block["type"]?.string
             let payload = block["payload"]?.object
             if type == "thinking" || type == "tool_call" ||
@@ -125,9 +149,19 @@ extension ChatMessage {
 
 public struct ConversationRow: Identifiable, Sendable {
     public let message: ChatMessage
-    public var id: String { message.id }
+    public var id: String { processOrigin?.id ?? message.id }
     public fileprivate(set) var eventIDs: Set<String>
     public fileprivate(set) var process: RunProcess?
+    public fileprivate(set) var relatedAttachments: [ChatMessage] = []
+    package fileprivate(set) var processOrigin: ChatMessage?
+}
+
+private extension ChatMessage {
+    var attachmentParentID: String? {
+        guard attachment != nil, let relation = content["m.relates_to"]?.object,
+              ["com.agentteams.attachment", "org.agentteams.attachment"].contains(relation["rel_type"]?.string ?? "") else { return nil }
+        return relation["event_id"]?.string
+    }
 }
 
 extension ChatRoom {
@@ -136,18 +170,49 @@ extension ChatRoom {
         let thread: String?
     }
 
+    private struct ProcessScope: Hashable {
+        let turn: RunKey
+        let supplement: String?
+
+        init(_ message: ChatMessage, run: String) {
+            turn = RunKey(sender:message.sender,run:run,thread:message.threadID)
+            supplement = message.content["org.agentteams.run"]?.object?["supplement_event_id"]?.string
+        }
+    }
+
     public func conversation(agents: Set<String>, thread: String? = nil) -> [ConversationRow] {
         let (messages,sources) = visibleMessages(mergeTools: false)
         let visible = messages.filter { thread == nil || $0.id == thread || $0.threadID == thread }
+        let visibleSenders = Dictionary(uniqueKeysWithValues:visible.map { ($0.id,$0.sender) })
+        let scopedMessages = thread == nil ? visible : messages.filter {
+            visibleSenders[$0.id] != nil || $0.attachmentParentID.flatMap { visibleSenders[$0] } == $0.sender
+        }
         var rows = [ConversationRow]()
         var folds = [RunKey:[Int]]()
-        var owners = [RunKey:[String:Int]]()
+        var lastFold = [ProcessScope:Int]()
+        var owners = [ProcessScope:[String:Int]]()
         var notices = [ChatMessage]()
+        var endings = [ProcessScope:RunEnd]()
+        var endingIDs = [ProcessScope:Set<String>]()
+        var terminalRuns = [RunKey:RunEnd]()
+        var latestSupplement = [RunKey:String]()
         var approvals = [(Int, Approval)]()
         var questions = [(Int, QuestionRequest)]()
-        for message in visible {
+        for message in scopedMessages {
             var ids: Set = [message.id, message.latestID]
             if let segments = sources[message.id] { ids.formUnion(segments) }
+            if let run = message.runID, !run.isEmpty, agents.contains(message.sender) {
+                let scope = ProcessScope(message,run:run)
+                if let supplement = scope.supplement { latestSupplement[scope.turn] = supplement }
+                if let end = message.blocks.compactMap(RunEnd.init).last {
+                    endings[scope] = end
+                    terminalRuns[scope.turn] = end
+                    if end.status == "completed", message.blocks.count == 1, message.attachment == nil {
+                        endingIDs[scope,default:[]].formUnion(ids)
+                        continue
+                    }
+                }
+            }
             let plain = ConversationRow(message: message, eventIDs: ids)
             guard agents.contains(message.sender) else {
                 rows.append(plain)
@@ -186,25 +251,55 @@ extension ChatRoom {
                 continue
             }
             let segments = message.segments
+            if segments.isEmpty && message.content["org.agentteams.progress_only"] == .bool(true)
+                && message.blocks.first.map({ RunProcess.hidesReasoningActivity($0,streaming:message.streaming) }) == true { continue }
             guard segments.count == 1, let process = segments[0].process,
                   let run = message.runID, !run.isEmpty else {
                 rows.append(plain)
                 continue
             }
-            let key = RunKey(sender:message.sender,run:run,thread:message.threadID)
+            var scope = ProcessScope(message,run:run)
+            // QwenPaw threads thoughts under a notice, posts tool calls in the room
+            // and edits that same notice into the answer. Keep its original row ID.
+            if run.hasPrefix("qwenpaw:"), message.content["org.agentteams.progress_only"] == .bool(true),
+               let root = rows.last?.message, root.sender == message.sender, root.runID == run,
+               root.threadID == nil, message.threadID == nil || message.threadID == root.id,
+               root.attachment == nil, root.execution == nil, root.content["org.agentteams.approval"] == nil,
+               let original = events[root.id]?.content, original["msgtype"] == .string("m.notice"),
+               original["org.agentteams.progress_only"] == .bool(true), original["org.agentteams.run_id"] == .string(run),
+               root.blocks.allSatisfy({ $0["type"] == .string("text") }),
+               root.latestID == root.id || (root.content["msgtype"] == .string("m.text") && !root.streaming && !root.stopped && !root.body.isEmpty),
+               scope.supplement == ProcessScope(root,run:run).supplement {
+                scope = ProcessScope(root,run:run)
+                let index = rows.count - 1
+                if rows[index].process == nil {
+                    lastFold[scope] = index
+                    folds[scope.turn,default:[]].append(index)
+                    rows[index].process = RunProcess()
+                    if root.latestID != root.id {
+                        rows[index].processOrigin = root
+                        rows[index].process?.status = "completed"
+                    }
+                }
+            }
             // A receipt can follow a user reply or a different tool. Update its first visible card.
             var destination: Int?
-            for step in process.steps {
+            for var step in process.steps {
                 let index: Int
-                if let owner = owners[key]?[step.id] {
+                if let owner = owners[scope]?[step.id] {
                     index = owner
                 } else {
-                    if folds[key]?.last != rows.count - 1 {
-                        folds[key,default:[]].append(rows.count)
+                    if lastFold[scope] != rows.count - 1 {
+                        lastFold[scope] = rows.count
+                        folds[scope.turn,default:[]].append(rows.count)
                         rows.append(ConversationRow(message:message,eventIDs:ids,process:RunProcess()))
                     }
                     index = rows.count - 1
-                    owners[key,default:[:]][step.id] = index
+                    owners[scope,default:[:]][step.id] = index
+                }
+                if step.thinking, message.blocks.count == 1, step.data["started_at"] == nil,
+                   let previous = rows[index].process?.steps {
+                    step.data["step_interval_ms"] = RunProcess.thoughtInterval(after:previous.lazy.map(\.data),at:message.timestamp)
                 }
                 rows[index].process?.append(step)
                 destination = max(destination ?? index,index)
@@ -228,9 +323,77 @@ extension ChatRoom {
                       !rows[index].message.body.isEmpty, let answerRun = rows[index].message.runID,
                       candidates.contains(answerRun) {
                 rows[index].eventIDs.formUnion([notice.id,notice.latestID])
-            } else { continue }
+            } else if data["status"] == .string("running") || data["status"] == .string("stopping"),
+                      let scope = candidates.compactMap({ $0 }).map({ ProcessScope(notice,run:$0) }).first(where:{ endings[$0] != nil }) {
+                endingIDs[scope,default:[]].formUnion([notice.id,notice.latestID])
+            } else if data["status"] != .string("completed") || notice.content["org.agentteams.progress_only"] != .bool(true) ||
+                        notice.content["msgtype"] != .string("m.notice") || data["message_id"] != nil {
+                continue
+            }
             absorbed.insert(notice.id)
         }
-        return rows.filter { !absorbed.contains($0.id) }
+        rows.removeAll { absorbed.contains($0.id) }
+        var pending = [ProcessScope:[Int]]()
+        var joined = Set<Int>()
+        for index in rows.indices {
+            let message = rows[index].message
+            guard let run = message.runID, !run.isEmpty else { continue }
+            let scope = ProcessScope(message,run:run)
+            if let ids = endingIDs.removeValue(forKey:scope) { rows[index].eventIDs.formUnion(ids) }
+            let continued = latestSupplement[scope.turn].map { $0 != scope.supplement } ?? false
+            rows[index].process?.continued = continued
+            if let end = endings[scope] ?? terminalRuns[scope.turn], let process = rows[index].process,
+               process.status != "failed", process.status != "stopped" {
+                rows[index].process?.status = end.status
+            }
+            if rows[index].process != nil && message.content["org.agentteams.progress_only"] == .bool(true) {
+                pending[scope,default:[]].append(index)
+                continue
+            }
+            guard let matching = pending.removeValue(forKey:scope), message.publishedRunReply, let first = matching.first else { continue }
+            var process = RunProcess()
+            process.continued = continued
+            for source in matching {
+                guard let existing = rows[source].process else { continue }
+                for step in existing.steps { process.append(step) }
+                process.status = existing.status ?? process.status
+                rows[index].eventIDs.formUnion(rows[source].eventIDs)
+            }
+            rows[index].processOrigin = rows[first].message
+            rows[index].process = process
+            joined.formUnion(matching)
+        }
+        // Legacy QwenPaw posted a threaded file URI just before the unthreaded upload.
+        var markers = [String:Int]()
+        for index in rows.indices {
+            let item = rows[index].message
+            guard agents.contains(item.sender) else { continue }
+            if item.body.hasPrefix("[File: file:///"), item.body.hasSuffix("]"), !item.body.contains("\n"),
+               item.runID != nil, item.content["msgtype"] == .string("m.text"), item.blocks.isEmpty,
+               let name = item.body.dropLast().split(separator:"/").last?.removingPercentEncoding {
+                markers[item.sender + "/" + name] = index
+            } else if let file = item.attachment,
+                      let marker = markers.removeValue(forKey:item.sender + "/" + file.name),
+                      item.timestamp - rows[marker].message.timestamp <= 30_000 {
+                rows[index].eventIDs.formUnion(rows[marker].eventIDs)
+                joined.insert(marker)
+            }
+        }
+        var replyRows = [String:Int]()
+        for index in rows.indices where !joined.contains(index) {
+            let row = rows[index]
+            if row.message.attachment == nil, !row.message.body.isEmpty {
+                for id in row.eventIDs.union([row.message.id]) { replyRows[id] = index }
+            }
+        }
+        for index in rows.indices where !joined.contains(index) {
+            let attachment = rows[index].message
+            guard let target = attachment.attachmentParentID, let parent = replyRows[target],
+                  rows[parent].message.sender == attachment.sender else { continue }
+            rows[parent].relatedAttachments.append(attachment)
+            rows[parent].eventIDs.formUnion(rows[index].eventIDs)
+            joined.insert(index)
+        }
+        return rows.enumerated().compactMap { joined.contains($0.offset) ? nil : $0.element }
     }
 }

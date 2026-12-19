@@ -17,6 +17,7 @@ struct InboxEntry: Identifiable {
 struct InboxJump: Equatable {
     let room: String
     let event: String
+    var mention: Bool = false
 }
 
 extension Workspace {
@@ -45,7 +46,7 @@ extension Workspace {
                     add(.question(question),title:"请答复",detail:question.questions.map(\.text).joined(separator:" / "))
                 }
             }
-            if !requested,let notice = message.notice(for:user) {
+            if !requested,let notice = message.notice(for:user), notice.reminder != nil || unread.contains(message.id) {
                 notices.append(InboxEntry(room:id,message:message,decision:nil,unread:unread.contains(message.id),
                                           title:notice.title,detail:message.body))
             }
@@ -56,7 +57,8 @@ extension Workspace {
     func openInbox(_ entry:InboxEntry) {
         guard canAccessRoom(entry.room),matrix.rooms[entry.room]?.encrypted == false else { return }
         if selected != entry.room { openRoom(entry.room) }
-        inboxJump = InboxJump(room:entry.room,event:entry.message.id)
+        inboxJump = InboxJump(room:entry.room,event:entry.message.id,
+                              mention:entry.unread && entry.message.notice(for:user)?.isMention == true)
     }
 }
 

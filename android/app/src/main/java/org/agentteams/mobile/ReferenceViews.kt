@@ -62,7 +62,7 @@ internal val referenceSaver = Saver<List<FileReference>, String>(
             confirmButton = { TextButton(onClick = close) { Text("返回会话") } })
     } else {
         val request = remember(ref.key, team.name) {
-            PreviewRequest(ref.name) { model.workspaceFile(path, team.name) }
+            PreviewRequest(ref.name, origin = team.title) { model.workspaceFile(path, team.name) }
         }
         FilePreviewDialog(request, close = close)
     }

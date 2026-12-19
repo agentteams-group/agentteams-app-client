@@ -39,6 +39,8 @@ struct ChatView: View {
     @State private var searching = false
     @State private var voiceSearchTerm = ""
     @State private var voiceSearchRevision = UUID()
+    @State private var squadSent = false
+    @State private var squadTemplates = [SquadTemplate]()
     @State private var searchTarget: String?
     @State private var searchSummary: (event:String,step:String)?
     @State private var pendingToolJump = false
@@ -52,9 +54,12 @@ struct ChatView: View {
     @State private var previewFile: BrowserFile?
     @State private var previewAnchor: HistoryFrames.Anchor?
     @State private var following = true
+    @State private var bottomVisible = false
     @State private var newMessages = false
     @State private var scrollTarget: String?
-    @State private var highlighted: String?
+    @State private var jumpAnchor: String?
+    @State private var flash: UUID?
+    @State private var mentionTarget: String?
     @State private var locating = false
     @State private var retract: ChatMessage?
     @State private var readPosition = AppStore.ReadPosition.latest
@@ -66,7 +71,22 @@ struct ChatView: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var room: ChatRoom? { store.matrix.rooms[destination.id] }
+    private var managerInput: ManagerChatContext? {
+        guard !searching, thread == nil, let session = store.session, store.profile?.permissionLevel == 1,
+              let room, !room.encrypted, !store.readOnly.contains(room.id),
+              let manager = store.managers.first(where: { $0.name == "default" && $0.roomID == room.id }),
+              let target = manager.matrixUserID, target.hasPrefix("@"), target.contains(":"), target != session.userID else { return nil }
+        return ManagerChatContext(session:session,room:room.id,manager:target,api:store.api) {
+            store.session?.id == session.id && store.profile?.permissionLevel == 1 &&
+            store.matrix.rooms[room.id]?.encrypted == false && !store.readOnly.contains(room.id) &&
+            store.managers.contains { $0.name == "default" && $0.roomID == room.id && $0.matrixUserID == target }
+        }
+    }
+
     private var isAssistant: Bool { store.assistantRooms.contains { $0.id == destination.id } }
+    private var groupReadStatus: Bool {
+        store.matrix.usesGroupReadStatus(room:destination.id,assistant:isAssistant)
+    }
     private var runs: [Execution] { store.active(destination.id) }
     private var selectedRun: Execution? {
         let single = destination.team != nil || store.tasks.contains { $0.roomID == destination.id }
@@ -94,11 +114,11 @@ struct ChatView: View {
     }
 
     private var showsReturn: Bool {
-        readPosition == .unavailable || ((highlighted != nil || readPosition.target != nil) && !following && thread == nil)
+        readPosition == .unavailable || ((jumpAnchor != nil || readPosition.target != nil) && !following && thread == nil)
     }
 
     private var latestButton: some View {
-        Button(newMessages ? "↓ 新消息" : "↓ 回到最新") {
+        Button {
             thread = nil
             if readPosition == .unavailable {
                 readPosition = .latest
@@ -106,8 +126,15 @@ struct ChatView: View {
             }
             scrollTarget = "bottom"
             newMessages = false
-        }.buttonStyle(ActionStyle(primary:false))
-            .frame(maxWidth:.infinity,alignment:.trailing).padding(.trailing,12).background(Color.surface)
+        } label: {
+            Label(newMessages ? "新消息" : "回到最新",systemImage:"arrow.down")
+                .font(.subheadline.weight(.medium)).foregroundStyle(Color.primary)
+                .padding(.horizontal,12).frame(minHeight:44)
+                .background(Color.surface,in:Capsule())
+                .overlay { Capsule().strokeBorder(Color.line) }
+                .contentShape(Capsule())
+        }.buttonStyle(.plain).shadow(color:.black.opacity(0.12),radius:5,y:2)
+            .padding(.trailing,12).padding(.bottom,8)
     }
 
     private var showsConversationTools: Bool {
@@ -117,7 +144,11 @@ struct ChatView: View {
     private var conversation: some View {
         VStack(spacing: 0) {
             SyncFailure(store:store)
-            if let error = roomError {
+            if squadSent, managerInput != nil {
+                Text("部署请求已发送，等待 Manager 回报结果。").font(.footnote).foregroundStyle(Color.muted)
+                    .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,12)
+            }
+            if !store.reconnecting, let error = roomError {
                 HStack {
                     ErrorBanner(text: error)
                     Button("重试") {
@@ -126,8 +157,9 @@ struct ChatView: View {
                     }.buttonStyle(ActionStyle(primary: false))
                 }
             }
-            if let failedRead, failedRead == room?.latestEventID, failedRead != room?.fullyRead,
-               following, thread == nil, !searching, roomError == nil, !store.readOnly.contains(destination.id) {
+            if let failedRead, failedRead != room?.fullyRead,
+               (following && failedRead == room?.latestEventID || failedRead == mentionTarget),
+               !store.reconnecting, thread == nil, !searching, roomError == nil, !store.readOnly.contains(destination.id) {
                 HStack {
                     Label("已读状态未同步",systemImage:"exclamationmark.circle")
                         .font(.meta).foregroundStyle(Color.waiting)
@@ -141,9 +173,11 @@ struct ChatView: View {
                 if let thread, !searching {
                     Button("返回完整会话") { self.thread = nil; scrollTarget = threadOrigin ?? thread; threadOrigin = nil }.frame(minHeight: 44)
                 }
-                // Reserve space for an explicit jump. A live update must not resize the lazy list mid-edit.
-                timeline.safeAreaInset(edge:.bottom, spacing:0) {
-                    if !searching && newMessages && !showsReturn { latestButton }
+                timeline.overlay(alignment:.bottomTrailing) {
+                    if !searching && (!bottomVisible || readPosition == .unavailable || newMessages) && (showsReturn || (thread != nil && newMessages) ||
+                                      (ready && thread == nil && !following && !locating)) {
+                        latestButton
+                    }
                 }
                 .allowsHitTesting(!searching)
                 .accessibilityHidden(searching)
@@ -168,9 +202,10 @@ struct ChatView: View {
                         }.id(store.session?.id).id(voiceSearchRevision)
                     }
                 }
-                if !searching && showsReturn { latestButton }
                 if searchTarget != nil && loadingHistory { ProgressView("正在定位历史消息…").font(.meta) }
-                if !ready && roomError == nil && room?.messages.isEmpty != false { ProgressView("正在连接房间…").padding() }
+                if !store.reconnecting && !ready && roomError == nil && room?.messages.isEmpty != false {
+                    ProgressView("正在连接房间…").padding()
+                }
             }
         }
         .background(Color.surface)
@@ -191,6 +226,25 @@ struct ChatView: View {
 
     var body: some View {
         conversation
+        .overlayPreferenceValue(ElapsedTip.self) { tip in
+            if let tip {
+                GeometryReader { geometry in
+                    let rect = geometry[tip.bounds]
+                    let above = rect.midY > geometry.size.height / 2
+                    Text(verbatim:tip.text)
+                        .font(.meta.monospacedDigit()).foregroundStyle(Color.ink)
+                        .padding(.horizontal,12).padding(.vertical,8)
+                        .background(.regularMaterial,in:RoundedRectangle(cornerRadius:12))
+                        .shadow(color:.black.opacity(0.12),radius:6,y:2)
+                        .padding(.horizontal,12)
+                        .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:above ? .bottomLeading : .topLeading)
+                        .padding(.top,above ? 0 : max(0,rect.maxY + 6))
+                        .padding(.bottom,above ? max(0,geometry.size.height - rect.minY + 6) : 0)
+                        .accessibilityIdentifier("chat.tool.elapsed.tip")
+                }.allowsHitTesting(false)
+            }
+        }
+        .managerSquadCatalog(managerInput,templates:$squadTemplates,sent:$squadSent)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 let role = destination.target == nil ? "\(room?.members.count ?? 0) 位成员" : destination.team.map { "团队助手 · " + $0 } ?? "平台助手"
@@ -203,6 +257,11 @@ struct ChatView: View {
                             .accessibilityIdentifier("chat.heading")
                         Text(role).font(.meta).foregroundStyle(Color.muted).accessibilityHidden(true)
                     }
+                }
+            }
+            ToolbarItem {
+                if let managerInput, !squadTemplates.isEmpty {
+                    ManagerSquadEntry(context:managerInput,templates:squadTemplates,sent:$squadSent).id(managerInput.key)
                 }
             }
             ToolbarItem {
@@ -277,6 +336,11 @@ struct ChatView: View {
         .onChange(of:draft.edit) { showMentions = false; selection = nil }
         .onChange(of:phase) { _, active in if active == .active { acknowledge() } }
         .task { if !ready { await prepare() } }
+        .onChange(of:store.reconnecting) { wasReconnecting, reconnecting in
+            guard wasReconnecting, !reconnecting, visible else { return }
+            if !ready, roomError != nil { Task { await prepare() } }
+            else if failedRead != nil { acknowledge() }
+        }
         .onChange(of:timelineCovered) { _, covered in
             if !covered { acknowledge() }
         }
@@ -310,30 +374,32 @@ struct ChatView: View {
     private func receiptList(_ selected: ChatMessage) -> some View {
         let agents = Set(store.allAssistants.compactMap(\.matrixUserID))
         let current = room?.messages.first { $0.id == selected.id }
-        let readers = current.flatMap { room?.readers(of:$0,agents:agents,humans:store.humanIDs) } ?? []
+        let readers = current.flatMap { room?.readers(of:$0,agents:agents,humans:store.humanIDs,
+                                                     includeUnconfirmed:groupReadStatus) } ?? []
         let results = current.flatMap { room?.supplementReceipts(for:$0) } ?? []
-        let others = readers.filter { reader in !results.contains { $0.id == reader.id } }
+        let readersFirst = (readers.filter(\.read) + readers.filter { !$0.read }).map(\.id)
+        let supplementUsers = results.map(\.id)
+        let ids = groupReadStatus ? readersFirst + supplementUsers.filter { !readersFirst.contains($0) }
+            : supplementUsers + readersFirst.filter { !supplementUsers.contains($0) }
         return List {
-            ForEach(results) { result in
-                let reader = readers.first { $0.id == result.id }
-                let name = reader?.name ?? room?.members[result.id] ?? result.id
-                let read = reader.map { $0.read ? " · 已读" : " · 未读" } ?? ""
+            ForEach(ids,id:\.self) { id in
+                let reader = readers.first { $0.id == id }
+                let result = results.first { $0.id == id }
+                let name = reader?.name ?? room?.members[id] ?? id
                 HStack {
-                    Avatar(store:store,roomID:destination.id,userID:result.id,side:26)
+                    Avatar(store:store,roomID:destination.id,userID:id,side:26)
                     VStack(alignment:.leading,spacing:3) {
                         Text(name).font(.copy)
-                        if name != result.id {
-                            Text(result.id).font(.meta).foregroundStyle(Color.muted)
+                        if name != id && (groupReadStatus || result != nil) {
+                            Text(id).font(.meta).foregroundStyle(Color.muted)
                         }
-                        Text(result.detail + read).font(.meta)
-                            .foregroundStyle(result.status == .accepted ? Color.running : Color.waiting)
+                        if let result {
+                            Text(result.detail).font(.meta)
+                                .foregroundStyle(result.status == .accepted ? Color.running : Color.waiting)
+                        }
                     }
-                }
-            }
-            ForEach(others) { reader in
-                HStack {
-                    Avatar(store:store,roomID:destination.id,userID:reader.id,side:26)
-                    LabeledContent(reader.name,value:reader.read ? "已读" : "未读")
+                    Spacer()
+                    if let reader { Text(reader.read ? "已读" : "未读").font(.meta).foregroundStyle(Color.muted) }
                 }
             }
         }
@@ -410,6 +476,9 @@ struct ChatView: View {
         let agents = Set(store.allAssistants.compactMap(\.matrixUserID))
         let humans = store.humanIDs
         let messages = timelineCache.rows(in:room,agents:agents,thread:thread)
+        let pendingReply = store.session.flatMap { room?.awaitingAssistantReply(in:messages.map(\.message),user:$0.userID,agents:agents) }
+        let manager = managerInput
+        let markers = manager?.markers(in:messages.map(\.message)) ?? [:]
         let turnDurations = timelineCache.turnDurations
         let selected = thread == nil ? selectedRun : nil
         let actionRow = selected.flatMap { run in
@@ -465,8 +534,9 @@ struct ChatView: View {
                                 }
                             }
                             let match = searchSummary.flatMap { searchTarget == nil && row.eventIDs.contains($0.event) ? $0.step : nil }
-                            bubble(message, process: row.process, agents: agents, humans: humans,
-                                   searchSummary:match,elapsed:turnDurations[row.id],control:row.id == actionRow ? selected : nil)
+                            bubble(message, process: row.process, showsProcessBody:row.processOrigin != nil, relatedAttachments:row.relatedAttachments, agents: agents, humans: humans,
+                                   searchSummary:match,elapsed:turnDurations[row.id],control:row.id == actionRow ? selected : nil,
+                                   managerInput:manager,secureMarker:markers[message.id])
                                 .background {
                                     if index < 3 || draft.reply == message.id || message.content["url"]?.string?.hasPrefix("mxc://") == true {
                                         GeometryReader { geometry in
@@ -491,16 +561,37 @@ struct ChatView: View {
                                 }
                                 #endif
                                 .background {
-                                    if highlighted == row.id {
-                                        RoundedRectangle(cornerRadius:10)
-                                            .fill(Color.lime.opacity(0.14))
-                                            .overlay { RoundedRectangle(cornerRadius:10).stroke(Color.running,lineWidth:1) }
-                                            .padding(-3)
+                                    if let flash, jumpAnchor == row.id {
+                                        JumpHighlight(active:visible && ready && !locating && scrollTarget == nil &&
+                                            !timelineCovered && phase == .active && thread == nil &&
+                                            store.path.last == .room(destination)) {
+                                            guard self.flash == flash, let mentionTarget else { return }
+                                            acknowledge(mention:mentionTarget)
+                                        } finished: {
+                                            if self.flash == flash { self.flash = nil }
+                                        }
+                                        .id(flash)
                                     }
                                 }
+                            if pendingReply?.id == message.id, message.assistantWaitDeadline > .now {
+                                TimelineView(.explicit([.now, message.assistantWaitDeadline])) { _ in
+                                    if Date.now < message.assistantWaitDeadline {
+                                        ProgressView().controlSize(.small)
+                                            .frame(maxWidth:.infinity,alignment:.leading).padding(.leading,assistantWaitIndent)
+                                            .accessibilityLabel("助手已读，等待回复")
+                                            .accessibilityIdentifier("chat.awaitingReply")
+                                    }
+                                }
+                            }
                         }.id(row.id)
                     }
                     Color.clear.frame(height: 1).id("bottom")
+                        .onGeometryChange(for:Bool.self) { geometry in
+                            guard let viewport = geometry.bounds(of:.scrollView) else { return false }
+                            let bottom = geometry.frame(in:.scrollView).maxY
+                            return bottom > 0 && bottom <= viewport.height + 1
+                        } action: { bottomVisible = $0 }
+                        .onDisappear { bottomVisible = false }
                         .onAppear {
                             if #unavailable(iOS 18, macOS 15) {
                                 guard ready, !locating, readPosition != .unavailable else { return }
@@ -591,7 +682,9 @@ struct ChatView: View {
                 let anchor = messages.first { $0.eventIDs.contains(target) }?.id ?? target
                 following = target == "bottom"
                 let openingHistory = locating && readPosition.target == target
-                highlighted = following || openingHistory ? nil : anchor
+                jumpAnchor = following || openingHistory ? nil : anchor
+                flash = jumpAnchor == nil ? nil : UUID()
+                if !locating || following || openingHistory { mentionTarget = nil }
                 await Task.yield()
                 guard !Task.isCancelled, target == scrollTarget else { return }
                 let search = searchTarget != nil
@@ -605,11 +698,11 @@ struct ChatView: View {
                     // Once the tool appears it owns the final position, even for a very tall process.
                     guard !targetingTool else { return }
                     // Paging can replace lazy row height estimates during the first scroll.
-                    if alignTop, highlighted == anchor, !following {
+                    if alignTop, jumpAnchor == anchor, !following {
                         restoreAnchor = .init(id:anchor,screenY:frames.top + 5,alignment:0)
                         return
                     }
-                    guard search, highlighted == anchor, !following,
+                    guard search, jumpAnchor == anchor, !following,
                           frames.anchor([anchor],highlighted:anchor) == nil else { return }
                     proxy.scrollTo(anchor,anchor:alignment)
                 }
@@ -621,33 +714,45 @@ struct ChatView: View {
         }
     }
 
-    private func acknowledge() {
-        guard visible, ready, following, !timelineCovered, searchTarget == nil, scrollTarget == nil, !locating,
+    private var assistantWaitIndent: CGFloat { isAssistant ? 0 : 36 }
+
+    private func acknowledge(mention: String? = nil) {
+        let target = mention ?? (failedRead == mentionTarget ? failedRead : nil)
+        guard visible, ready, following || target != nil, !timelineCovered, searchTarget == nil, scrollTarget == nil, !locating,
               readPosition != .unavailable, phase == .active, thread == nil,
               store.path.last == .room(destination), !store.readOnly.contains(destination.id),
-              let event = room?.latestEventID, room?.fullyRead != event, marking == nil else { return }
+              let event = target ?? room?.latestEventID, room?.fullyRead != event, marking == nil else { return }
         marking = event
         Task {
             do {
-                try await store.markRead(destination.id,through:event)
+                try await store.markRead(destination.id,through:event,mention:target != nil)
                 failedRead = nil
             } catch { failedRead = event }
             marking = nil
-            if room?.latestEventID != event { acknowledge() }
+            if following, room?.latestEventID != event, target == nil || failedRead == nil { acknowledge() }
         }
     }
 
-    private func bubble(_ message: ChatMessage, process: RunProcess?, agents: Set<String>, humans: Set<String>,
-                        searchSummary: String?, elapsed: String?, control: Execution?) -> some View {
+    private func bubble(_ message: ChatMessage, process: RunProcess?, showsProcessBody: Bool, relatedAttachments: [ChatMessage], agents: Set<String>, humans: Set<String>,
+                        searchSummary: String?, elapsed: String?, control: Execution?, managerInput: ManagerChatContext?,
+                        secureMarker: SecureInputMarker?) -> some View {
         let mine = message.sender == store.session?.userID
-        let readers = mine ? room?.readers(of:message,agents:agents,humans:humans) ?? [] : []
+        let readers = mine ? room?.readers(of:message,agents:agents,humans:humans,includeUnconfirmed:groupReadStatus) ?? [] : []
         let results = mine ? room?.supplementReceipts(for:message) ?? [] : []
-        return MessageBubble(store: store, message: message, process: process, roomID: destination.id,
+        let peer = store.assistantRooms.first { $0.id == destination.id }.flatMap { assistant in
+            let candidates = room?.members.keys.filter { agents.contains($0) } ?? []
+            return assistant.target ?? (candidates.count == 1 ? candidates.first : nil)
+        }
+        return MessageBubble(store: store, message: message, process: process, showsProcessBody:showsProcessBody,
+                      relatedAttachments:relatedAttachments, roomID: destination.id,
                       searchSummary:searchSummary,elapsed:elapsed,
                       assistant:destination.target == message.sender,
+                      managerInput:managerInput,secureMarker:secureMarker,
+                      assistantPeer:peer,
                       progressive:following && ready && !loadingHistory && timelineCache.progressiveID == message.id,
                       actions:control.map { AnyView(executionActions($0)) },
-                      receipt:mine ? results.supplementSummary ?? readers.summary : nil,
+                      receipt:mine ? (results.supplementSummary ?? (groupReadStatus ? readers.groupSummary : readers.summary)) : nil,
+                      openReading:mine && groupReadStatus && !readers.isEmpty ? { reading = message } : nil,
                       dismissKeyboard:{ composerFocused = false },
                       previewAttachment:{ file in
                           // A rotation during preview can move a history card out of the viewport.
@@ -684,11 +789,14 @@ struct ChatView: View {
             }
             if !readers.isEmpty || !results.isEmpty { Button("阅读状态") { reading = message } }
         }
+        .modifier(ToolTimeTargets())
     }
 
+    @State private var composerSlot: CGRect = .zero
+
     private var composer: some View {
-        VStack(spacing: 0) {
-            Divider()
+        let expanded = composerFocused || showMentions
+        return VStack(spacing: 0) {
             let target = route
             let retryQueue = draft.failedQueue
             let permitted = retryQueue != nil ? writable : store.canPost(destination.id,event:target.eventType)
@@ -812,56 +920,76 @@ struct ChatView: View {
                 }
             }.id(key)
             #endif
-            if size.isAccessibilitySize {
-                messageField.disabled(!canCompose).allowsHitTesting(!recordingBar)
-                    .padding(.horizontal,10).background(Color.canvas,in:RoundedRectangle(cornerRadius:13))
-            }
-            HStack(spacing: 0) {
+            ZStack(alignment:.bottomLeading) {
                 HStack(spacing: 0) {
-                    if draft.edit == nil {
-                        AttachButton(store:store, picker:$attachmentPicker, target:destination.name, draftKey:key,
-                                     references:Binding(get:{ draft.references },set:{ draft.references = $0 }),
-                                     enqueue:queueAction).id(key).disabled(!canCompose || draft.busy || sending)
+                    HStack(spacing: 0) {
+                        if draft.edit == nil {
+                            AttachButton(store:store, picker:$attachmentPicker, target:destination.name, draftKey:key,
+                                         references:Binding(get:{ draft.references },set:{ draft.references = $0 }),
+                                         enqueue:queueAction).id(key).disabled(!canCompose || draft.busy || sending)
+                        }
+                        if !isAssistant {
+                            Button {
+                                showMentions.toggle()
+                            } label: {
+                                Image(systemName:"at").dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                                    .composerToolTarget()
+                            }.accessibilityLabel("提及成员")
+                                .disabled(!canCompose || draft.busy || sending)
+                        }
+                        if let session = store.session, let room, writable {
+                            ContextMeter(api:store.api,session:session,room:room,agents:Set(store.allAssistants.compactMap(\.matrixUserID)),
+                                         group:groupReadStatus,runs:runs) { id in
+                                Avatar(store:store,roomID:room.id,userID:id,side:24)
+                            }
+                        }
+                        Color.clear.frame(height:44)
+                            .onGeometryChange(for:CGRect.self) { $0.frame(in:.named("composer")) } action: { composerSlot = $0 }
+                        #if os(iOS)
+                        VoiceButton(voice:voice,scope:key)
+                            .id("voice/" + key).disabled(!voiceBusy && (!canCompose || !ready || draft.busy || sending || draft.edit != nil))
+                        #endif
                     }
-                    Button {
-                        showMentions.toggle()
-                    } label: {
-                        Image(systemName:"at").dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                            .padding(.trailing,draft.edit == nil ? 14 : 0)
-                            .frame(width:44,height:44).contentShape(Rectangle())
-                    }.accessibilityLabel("提及成员")
-                        .disabled(!canCompose || draft.busy || sending)
-                    if size.isAccessibilitySize { Spacer(minLength:0) } else { messageField.disabled(!canCompose) }
+                    .opacity(recordingBar ? 0 : 1).allowsHitTesting(!recordingBar).accessibilityHidden(recordingBar)
                     #if os(iOS)
-                    VoiceButton(voice:voice,scope:key)
-                        .id("voice/" + key).disabled(!voiceBusy && (!canCompose || !ready || draft.busy || sending || draft.edit != nil))
-                    #endif
-                }
-                .opacity(recordingBar ? 0 : 1).allowsHitTesting(!recordingBar).accessibilityHidden(recordingBar)
-                #if os(iOS)
-                .overlay {
-                    if recordingBar {
-                        RecordingControls(wave:voice.waveform,started:voice.started,local:voice.local,
-                                          transcript:voice.draft.text.isEmpty ? draft.text : voice.draft.text,
-                                          cancel:voice.reset,stop:{ voice.stop() })
-                    }
-                }
-                #endif
-                Button(sending ? "发送中" : retryQueue != nil ? "重试排队" : draft.failed ? "重试" : target == .message ? "发送" : "发送补充") {
-                    #if os(iOS)
-                    if canSendVoice {
-                        voice.stop(send:.init(route:target,transaction:store.drafts[key]?.transaction))
-                        return
+                    .overlay {
+                        if recordingBar {
+                            RecordingControls(wave:voice.waveform,started:voice.started,local:voice.local,
+                                              transcript:voice.draft.text.isEmpty ? draft.text : voice.draft.text,
+                                              cancel:voice.reset,stop:{ voice.stop() })
+                        }
                     }
                     #endif
-                    Task { await send(target,queue:retryQueue) }
-                }.buttonStyle(ActionStyle())
-                    .disabled(!permitted || !ready || changedTarget || draft.busy || sending ||
-                        (voiceBusy ? !canSendVoice || retryQueue != nil :
-                            draft.attachment == nil && draft.references.isEmpty && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-            }.padding(.trailing, 6).background(Color.canvas, in: RoundedRectangle(cornerRadius: 13))
-                .padding(.vertical, 6)
-        }.padding(.horizontal, 12).background(Color.surface)
+                    Button(sending ? "发送中" : retryQueue != nil ? "重试排队" : draft.failed ? "重试" : "发送") {
+                        #if os(iOS)
+                        if canSendVoice {
+                            voice.stop(send:.init(route:target,transaction:store.drafts[key]?.transaction))
+                            return
+                        }
+                        #endif
+                        Task { await send(target,queue:retryQueue) }
+                    }.buttonStyle(ActionStyle())
+                        .disabled(!permitted || !ready || changedTarget || draft.busy || sending ||
+                            (voiceBusy ? !canSendVoice || retryQueue != nil :
+                                draft.attachment == nil && draft.references.isEmpty && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                }.padding(.horizontal,6)
+                // Keep the same editor and selection while moving it above the tools.
+                messageField
+                    .disabled(!canCompose)
+                    .opacity(recordingBar ? 0 : 1)
+                    .allowsHitTesting(!recordingBar)
+                    .accessibilityHidden(recordingBar)
+                    .frame(width:expanded ? nil : composerSlot.width)
+                    .padding(.leading,expanded ? 15 : composerSlot.minX)
+                    .padding(.trailing,expanded ? 15 : 0)
+                    .padding(.bottom,expanded ? 44 : 0)
+            }
+            .coordinateSpace(name:"composer")
+            .background(Color.surface,in:RoundedRectangle(cornerRadius:22))
+            .overlay { RoundedRectangle(cornerRadius:22).strokeBorder(Color.line).allowsHitTesting(false) }
+            .shadow(color:.black.opacity(0.06),radius:5,y:1)
+            .padding(.vertical,6)
+        }.padding(.horizontal,12).background(Color.surface)
         .onDrop(of:[UTType.data],isTargeted:nil) { providers in
             guard ready, writable, draft.edit == nil, !draft.busy, !sending else { return false }
             let originalKey = key
@@ -888,7 +1016,7 @@ struct ChatView: View {
             }
         }
             .font(.chatBody)
-            .lineLimit(size.isAccessibilitySize ? 1...3 : 1...6).textFieldStyle(.plain).autocorrectionDisabled()
+            .lineLimit(1...(composerFocused ? (size.isAccessibilitySize ? 3 : 6) : 1)).textFieldStyle(.plain).autocorrectionDisabled()
             .focused($composerFocused)
             .frame(minHeight:44).contentShape(Rectangle())
             .onTapGesture { composerFocused = true }
@@ -1085,7 +1213,7 @@ struct ChatView: View {
             // The final spring-back layout can arrive after the idle phase. Read the
             // last visible position of the old rows before SwiftUI lays out the new page.
             guard key == scope, canPageBack, cursor != room?.previousBatch,
-                  let anchor = frames.anchor(firstIDs,highlighted:highlighted) else { return }
+                  let anchor = frames.anchor(firstIDs,highlighted:jumpAnchor) else { return }
             #if os(iOS)
             guard frames.stillReading else { return }
             frames.holdVisiblePage()
@@ -1114,7 +1242,7 @@ struct ChatView: View {
         guard let user = store.session?.userID else { return }
         var seen = Set<String>()
         while let room, !Task.isCancelled {
-            if let id = room.latestMention(for:user) { await locate(id); return }
+            if let id = room.latestMention(for:user) { await locate(id,mention:true); return }
             if let marker = room.fullyRead, room.events[marker] != nil { break }
             guard let cursor = room.previousBatch, seen.insert(cursor).inserted else { break }
             await older()
@@ -1124,7 +1252,8 @@ struct ChatView: View {
         if !Task.isCancelled && roomError == nil { roomError = "暂未找到提及你的原消息。" }
     }
 
-    private func locate(_ id: String) async {
+    private func locate(_ id: String, mention: Bool = false) async {
+        mentionTarget = nil
         locating = true; following = false; thread = nil
         if room?.events[id] == nil, room?.previousBatch != nil {
             loadingHistory = true
@@ -1135,6 +1264,7 @@ struct ChatView: View {
         guard !Task.isCancelled else { return }
         if let root = room?.canonicalID(id),
            let row = room?.conversation(agents:Set(store.allAssistants.compactMap(\.matrixUserID))).first(where:{ $0.eventIDs.contains(root) }) {
+            if mention { mentionTarget = room?.messages.first(where:{ $0.id == root })?.latestID }
             scrollTarget = row.id
         } else { locating = false; roomError = "原消息已撤回或暂不可读。" }
     }
@@ -1166,7 +1296,7 @@ struct ChatView: View {
             locating = destination.event != nil || destination.mention || readPosition != .latest
             following = !locating
             ready = true
-            if let id = destination.event { await locate(id) }
+            if let id = destination.event { await locate(id,mention:destination.mention) }
             else if destination.mention { await locateMention() }
             else if readPosition == .unavailable {
                 locating = false
@@ -1222,7 +1352,7 @@ final class TimelineCache {
            answer.content["msgtype"] == .string("m.text"), !answer.body.isEmpty,
            !prior.rows.contains(where:{ $0.message.sender == answer.sender && $0.message.runID == run && $0.message.streaming }) {
             progressiveID = answer.id
-        } else if progressiveID != rows.last?.id { progressiveID = nil }
+        } else if progressiveID != rows.last?.message.id { progressiveID = nil }
         snapshot = (room.id,revision,agents,thread,rows)
         return rows
     }
@@ -1245,10 +1375,11 @@ final class TimelineCache {
             guard let run = message.runID, !run.isEmpty else { continue }
             let key = Turn(sender:message.sender,run:run,thread:message.threadID)
             if let process = row.process {
-                if message.timestamp > 0, process.status == nil || process.status == "completed" {
-                    starts[key] = min(starts[key] ?? message.timestamp,message.timestamp)
+                let start = row.processOrigin?.timestamp ?? message.timestamp
+                if start > 0, process.status == nil || process.status == "completed" {
+                    starts[key] = min(starts[key] ?? start,start)
                 }
-                continue
+                if row.processOrigin == nil { continue }
             }
             guard let start = starts[key], message.updatedAt > start,
                   !message.streaming, !message.stopped, message.execution == nil,
@@ -1259,6 +1390,10 @@ final class TimelineCache {
                       message.blocks.contains(where:{ $0["type"] == .string("text") && $0["isStreaming"] != .bool(true) }),
                   let seconds = Int(exactly:((message.updatedAt - start) / 1000).rounded(.down)) else { continue }
             starts[key] = nil
+            if seconds == 0 {
+                labels[row.id] = "用时不到 1 秒"
+                continue
+            }
             var parts = [String]()
             if seconds >= 86400 { parts.append("\(seconds / 86400) 天") }
             if seconds >= 3600 { parts.append("\(seconds / 3600 % 24) 小时") }
@@ -1456,7 +1591,7 @@ private struct ChatScroll: ViewModifier {
 extension SupplementReceipt {
     var detail: String {
         switch status {
-        case .accepted: return "已接受补充"
+        case .accepted: return "已加入当前执行"
         case .unconfirmed: return "暂无补充回执"
         case .rejected("run_ended"): return "补充被拒绝 · 本轮已结束"
         case .rejected("run_ending"): return "补充被拒绝 · 本轮正在结束"
@@ -1471,7 +1606,7 @@ extension Array where Element == SupplementReceipt {
         guard let first else { return nil }
         if count == 1 {
             switch first.status {
-            case .accepted: return "已补充到当前轮"
+            case .accepted: return "已加入当前执行"
             case .unconfirmed: return "补充待确认"
             case .rejected: return "补充被拒绝"
             }
@@ -1483,10 +1618,12 @@ extension Array where Element == SupplementReceipt {
 }
 
 extension Array where Element == MessageReader {
+    var groupSummary: String { isEmpty ? "已发送" : "已读 \(filter(\.read).count)" }
+
     var summary: String {
         guard let first else { return "已发送" }
         if count == 1 {
-            if first.acceptedSupplement { return "已补充到当前轮" }
+            if first.acceptedSupplement { return "已加入当前执行" }
             return first.read ? "已读" : "未读"
         }
         let read = filter(\.read).count
@@ -1501,6 +1638,7 @@ struct MessageHeader: View {
     let receipt: String?
     var elapsed: String? = nil
     var hideName = false
+    var openReading: (() -> Void)? = nil
     @Environment(\.dynamicTypeSize) private var size
 
     private var date: Date { Date(timeIntervalSince1970:(elapsed == nil ? message.timestamp : message.updatedAt) / 1000) }
@@ -1521,8 +1659,20 @@ struct MessageHeader: View {
         let layout = size.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment:mine ? .trailing : .leading,spacing:2))
             : AnyLayout(HStackLayout(spacing:7))
-        layout {
-            if !mine && !hideName && elapsed == nil { Text(name).font(.bar) }
+        if let openReading, let status {
+            layout {
+                Text(date,style:.time).font(.meta).foregroundStyle(Color.muted).fixedSize()
+                    .accessibilityIdentifier("chat.time." + message.id)
+                Button(action:openReading) {
+                    Text(status).font(.meta).foregroundStyle(Color.muted)
+                        .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .accessibilityHint("查看已读和未读成员")
+                    .accessibilityIdentifier("chat.readers." + message.id)
+            }
+        } else {
+            layout {
+            if !mine && !hideName && elapsed == nil { Text(name).font(.copy.weight(.medium)) }
             if !mine, let status { Text(status).font(.meta).foregroundStyle(message.streaming ? Color.running : .muted) }
             Text(date,style:.time).font(.meta).foregroundStyle(Color.muted).fixedSize()
             if let elapsed { Text("· " + elapsed).font(.meta).monospacedDigit().foregroundStyle(Color.muted) }
@@ -1534,22 +1684,30 @@ struct MessageHeader: View {
         .accessibilityElement(children:.ignore)
         .accessibilityAddTraits(.isStaticText)
         .accessibilityLabel(spoken)
-        .accessibilityIdentifier((process ? "chat.process.time." : "chat.time.") + message.id)
+            .accessibilityIdentifier((process ? "chat.process.time." : "chat.time.") + message.id)
+        }
     }
 }
 
 private struct MessageBubble: View {
+    @State private var webLink: ChatWebLink?
     @State private var member: ChatMention?
     var store: AppStore
     let message: ChatMessage
     let process: RunProcess?
+    var showsProcessBody = false
+    let relatedAttachments: [ChatMessage]
     let roomID: String
     let searchSummary: String?
     let elapsed: String?
     let assistant: Bool
+    var managerInput: ManagerChatContext? = nil
+    var secureMarker: SecureInputMarker? = nil
+    var assistantPeer: String? = nil
     let progressive: Bool
     let actions: AnyView?
     let receipt: String?
+    var openReading: (() -> Void)? = nil
     let dismissKeyboard: () -> Void
     let previewAttachment: (WorkspaceFile) -> Void
     @Environment(\.dynamicTypeSize) private var size
@@ -1557,20 +1715,52 @@ private struct MessageBubble: View {
     let locate: (String) -> Void
     private var mine: Bool { message.sender == store.session?.userID }
     private var room: ChatRoom? { store.matrix.rooms[roomID] }
+    @ViewBuilder private func attachmentView(_ file: WorkspaceFile, imageURI: String?) -> some View {
+        #if os(iOS)
+        if file.isVideo {
+            ChatVideoAttachment(store:store,file:file)
+                .id(store.session?.id)
+        } else {
+            regularAttachmentView(file,imageURI:imageURI)
+        }
+        #else
+        regularAttachmentView(file,imageURI:imageURI)
+        #endif
+    }
+
+    @ViewBuilder private func regularAttachmentView(_ file: WorkspaceFile,imageURI: String?) -> some View {
+        if let imageURI {
+            FileRow(store:store,file:file,imageURI:imageURI)
+                #if os(iOS)
+                .overlay(alignment:.topTrailing) {
+                    ChatMediaActions { previewAttachment(file) }
+                }
+                #endif
+        } else {
+            Button { previewAttachment(file) } label: {
+                FileRow(store:store,file:file).metadata(largeText:size.isAccessibilitySize,chat:true)
+            }.buttonStyle(.plain)
+        }
+    }
+
     var body: some View {
         let name = mine ? "你" : room?.members[message.sender] ?? message.sender.components(separatedBy: ":").first ?? message.sender
-        let mentions = MessageMentions(members:room?.members ?? [:],explicit:message.mentionedUsers)
+        let recipient = message.redundantAssistantRecipient(user:store.session?.userID,peer:assistantPeer)
+        let mentions = MessageMentions(members:room?.members ?? [:],explicit:message.mentionedUsers.filter { $0 != recipient })
         HStack(alignment: .top, spacing: 8) {
             if mine { Spacer(minLength: 28) } else if !assistant { Avatar(store: store, roomID: roomID, userID: message.sender, side: 28) }
             VStack(alignment: mine ? .trailing : .leading, spacing: 3) {
                 if !assistant && elapsed != nil {
-                    Text(name).font(.bar)
+                    Text(name).font(.copy.weight(.medium))
                 } else if !assistant && !mine {
                     MessageHeader(message:message,name:name,process:process != nil,receipt:nil)
                 }
                 let agent = store.allAssistants.contains { $0.matrixUserID == message.sender }
-                if process == nil, let id = message.visibleQuoteID(isAgent:agent) {
-                    let quote = room?.quote(id,teams:store.teams) ?? "原消息尚未加载"
+                if process == nil || showsProcessBody, let id = message.visibleQuoteID(isAgent:agent) {
+                    let excerpt = room?.quote(id,teams:store.teams) ?? "原消息尚未加载"
+                    let original = room?.messages.first { $0.id == id || $0.latestID == id }
+                    let quote = original?.hidingAssistantAddress(in:excerpt,
+                        recipient:original?.redundantAssistantRecipient(user:store.session?.userID,peer:assistantPeer)) ?? excerpt
                     Button { locate(id) } label: {
                         Text(quote).lineLimit(2).fixedSize(horizontal:false,vertical:true)
                             .font(.meta).foregroundStyle(Color.muted).padding(.leading, 8)
@@ -1579,7 +1769,7 @@ private struct MessageBubble: View {
                     }.accessibilityLabel("引用，" + quote).accessibilityHint("定位原消息")
                         .disabled(room?.wasRedacted(id) == true)
                 }
-                if process == nil {
+                if process == nil || showsProcessBody {
                     let missing = mentions.missing(in:message.body)
                     if !missing.isEmpty {
                         Text(mentions.render(AttributedString(missing.joined(separator:"、")))).font(.chatBody)
@@ -1587,23 +1777,33 @@ private struct MessageBubble: View {
                 }
                 let references = TeamFile.references(in:message,teams:store.teams)
                 let gallery = chatGalleryImages(references,photo:message.imageURI == nil ? nil : message.attachment)
+                let approval = agent ? Approval(message:message,roomID:roomID) : nil
+                let prompt = approval?.codexPrompt(message.body)
+                let displayText = prompt == nil
+                    ? message.hidingAssistantAddress(in:TeamFile.displayBody(message.captionOrText, references:references),recipient:recipient) : ""
+                if let process {
+                    ProcessView(process:process,store:store,roomID:roomID,message:message,searchSummary:searchSummary,actions:actions)
+                }
+                if process == nil || showsProcessBody {
+                    if let secureMarker, let managerInput {
+                        if !secureMarker.message.isEmpty {
+                            AgentText(store:store,text:secureMarker.message,sender:name,streaming:false)
+                        }
+                        ManagerSecureInputCard(context:managerInput,marker:secureMarker).id(managerInput.key + secureMarker.id)
+                    } else if agent && (message.execution != nil || !message.blocks.isEmpty) {
+                        RunView(store: store, roomID: roomID, message: message, draft:$draft,searchSummary:searchSummary,
+                                actions:process == nil ? actions : nil,progressive:progressive,hiddenRecipient:recipient)
+                    } else if agent, let id = message.assignment, let task = store.tasks.first(where: { $0.taskID == id && $0.roomID == roomID }) {
+                        TaskCard(store: store, task: task, sender: name)
+                    } else if agent && !displayText.isEmpty {
+                        AgentText(store: store, text: displayText, sender: name,streaming:message.streaming,progressive:progressive)
+                    } else if !displayText.isEmpty {
+                        MessageText(text: displayText, mine: mine)
+                    }
+                }
                 if !gallery.isEmpty {
                     ChatImageGallery(store:store,files:gallery).id(store.session?.dashboardID)
                         .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
-                }
-                let approval = agent ? Approval(message:message,roomID:roomID) : nil
-                let prompt = approval?.codexPrompt(message.body)
-                let displayText = prompt == nil ? TeamFile.displayBody(message.captionOrText, references:references) : ""
-                if let process {
-                    ProcessView(process:process,store:store,roomID:roomID,message:message,searchSummary:searchSummary,actions:actions)
-                } else if agent && (message.execution != nil || !message.blocks.isEmpty) {
-                    RunView(store: store, roomID: roomID, message: message, draft:$draft,searchSummary:searchSummary,actions:actions,progressive:progressive)
-                } else if agent, let id = message.assignment, let task = store.tasks.first(where: { $0.taskID == id && $0.roomID == roomID }) {
-                    TaskCard(store: store, task: task, sender: name)
-                } else if agent && !displayText.isEmpty {
-                    AgentText(store: store, text: displayText, sender: name,streaming:message.streaming,progressive:progressive)
-                } else if !displayText.isEmpty {
-                    MessageText(text: displayText, mine: mine)
                 }
                 ForEach(Array(references.enumerated()),id:\.offset) { _, file in
                     if !gallery.contains(.team(file)) { FileRow(store:store,item:.team(file)) }
@@ -1611,13 +1811,7 @@ private struct MessageBubble: View {
                 if let file = message.attachment {
                     VStack(alignment:.leading,spacing:0) {
                         if !gallery.contains(.workspace(file)) {
-                            if let imageURI = message.imageURI {
-                                FileRow(store:store,file:file,imageURI:imageURI)
-                            } else {
-                                Button { previewAttachment(file) } label: {
-                                    FileRow(store:store,file:file).metadata(largeText:size.isAccessibilitySize)
-                                }.buttonStyle(.plain)
-                            }
+                            attachmentView(file,imageURI:message.imageURI)
                         }
                         if agent, let delivery = message.delivery {
                             if let source = delivery.resolve(room:roomID,index:store.taskIndex,tasks:store.tasks) {
@@ -1639,8 +1833,11 @@ private struct MessageBubble: View {
                         }
                     }
                 }
+                ForEach(relatedAttachments,id:\.id) { item in
+                    if let file = item.attachment { attachmentView(file,imageURI:item.imageURI) }
+                }
                 if mine || elapsed != nil || (assistant && process == nil && message.execution == nil) {
-                    MessageHeader(message:message,name:name,process:false,receipt:receipt,elapsed:elapsed,hideName:assistant)
+                    MessageHeader(message:message,name:name,process:false,receipt:receipt,elapsed:elapsed,hideName:assistant,openReading:openReading)
                 }
                 if let approval {
                     TimelineView(.explicit(decisionDates(approval.expiresAt))) { _ in
@@ -1653,11 +1850,16 @@ private struct MessageBubble: View {
         }
         .environment(\.messageMentions,mentions)
         .environment(\.openURL,OpenURLAction { url in
+            if let link = ChatWebLink(url) { webLink = link; return .handled }
             guard url.scheme == "agentteams-mention" else { return .systemAction }
             guard let person = mentions.member(url) else { return .discarded }
             member = person
             return .handled
         })
+        .sheet(item:$webLink) { link in
+            ChatWebPreview(link:link) { webLink = nil }
+                .environment(\.openURL,OpenURLAction { _ in .systemAction })
+        }
         .popover(item:$member) { person in
             HStack(spacing:10) {
                 Avatar(store:store,roomID:roomID,userID:person.id,side:34)

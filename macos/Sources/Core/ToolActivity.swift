@@ -18,7 +18,7 @@ struct ToolActivity:Identifiable {
     let target:String
     let summary:String
     let status:String
-    var failed:Bool { status == "失败" || block.text("type") == "error" }
+    var failed:Bool { status == "失败" || block.text("type") == "error" || RunEnd(block) == .failed }
     var running:Bool { status == "进行中" }
     var waiting:Bool { ["等待审批","等待确认"].contains(status) }
     var call:Bool { ["tool_call","tool_result"].contains(block.text("type")) }
@@ -28,12 +28,32 @@ struct ToolActivity:Identifiable {
             fields.contains { $0.value.formatted.localizedCaseInsensitiveContains(query) })
     }
 
-    var elapsed:String? {
-        guard case .number(let start) = block["started_at"],case .number(let end) = block["finished_at"],end > start else { return nil }
-        let prefix = block["timing_estimated"] == .bool(true) ? "约 " : ""
-        let ms = end - start
-        if ms < 1000 { return prefix + (ms < 1 ? "<1 毫秒" : String(format:"%.0f 毫秒",ms)) }
-        return prefix + String(format:"%.1f 秒",ms/1000)
+    private var timing: (start:Double, end:Double, estimated:Bool)? {
+        if case .number(let gap) = block["step_interval_ms"], gap > 0 { return (0,gap,false) }
+        guard case .number(let start) = block["started_at"], case .number(let end) = block["finished_at"],
+              end > start else { return nil }
+        return (start,end,block["timing_estimated"] == .bool(true))
+    }
+
+    var elapsed: String? {
+        guard let timing else { return nil }
+        let ms = timing.end - timing.start
+        let prefix = timing.estimated ? "≈" : ""
+        if ms < 1 { return prefix + "<1ms" }
+        if ms < 100 { return prefix + "\(Int(ms))ms" }
+        return prefix + String(format:"%.1fs",locale:Locale(identifier:"en_US_POSIX"),ms / 1000)
+    }
+
+    var elapsedHelp: String? {
+        guard let timing else { return nil }
+        let label = timing.estimated ? "估算耗时" : "耗时"
+        let ms = (timing.end - timing.start).formatted(.number.precision(.fractionLength(0...3)).grouping(.never))
+        if block["step_interval_ms"] != nil { return "距上一步结束 \(ms) ms" }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss.SSS"
+        let start = formatter.string(from:Date(timeIntervalSince1970:timing.start / 1000))
+        let end = formatter.string(from:Date(timeIntervalSince1970:timing.end / 1000))
+        return "\(label) \(ms) ms\n开始 \(start)\n结束 \(end)"
     }
 
     // A full replacement can drop timing fields. Use only the same call's
@@ -72,27 +92,34 @@ struct ToolActivity:Identifiable {
 
     init(_ block:Object,index:Int) {
         self.block = block
-        let type = block.text("type"), key = block.text("tool_call_id")
+        let type = RunEnd(block) == .failed ? "error" : block.text("type")
+        let key = block.text("tool_call_id")
         id = key.isEmpty ? "\(type)-\(index)" : "call-" + key
         name = block["tool_name"]?.string ?? block.text("name")
-        let tool = name.lowercased().replacingOccurrences(of:"-",with:"_")
         let args = (block["arguments"] ?? block["args"] ?? block["input"])?.record ?? [:]
+        let subagent = block.text("subagent_action")
+        let tool = ["spawn_agent","send_input","resume_agent","wait_agent","close_agent","subagent"].contains(subagent)
+            ? subagent : name.lowercased().replacingOccurrences(of:"-",with:"_")
         let result = block["result"] ?? block["output"]
         let outer = result?.record ?? [:]
         let taskTool = ["teamharness.task","mcp__teamharness__task"].contains(tool)
+        let artifactTool = ["teamharness.artifact","mcp__teamharness__artifact"].contains(tool)
+        let messageTool = ["teamharness.message","mcp__teamharness__message"].contains(tool)
+        let harness = taskTool || artifactTool || messageTool
         let action = args.text("action")
         let label = Self.action(tool:tool,type:type,task:taskTool,action:action)
         title = label.0.isEmpty ? (name.isEmpty ? "工具调用" : name) : label.0
         symbol = label.1
         let targets = taskTool ? ["taskId","artifactId","title"] :
             ["path","file_path","directory","query","command","cmd","url","taskId","name","target"]
-        target = Self.firstLine(targets.map { args.text($0) })
+        let privatePath = artifactTool || messageTool || (taskTool && ["files_list","files_read","files_get","files_put"].contains(action))
+        target = privatePath ? "" : Self.firstLine([block.text("subagent_target")] + targets.map { args.text($0) })
         let envelope = outer["truncated"] == .bool(false) ? outer["preview"]?.record ?? outer : outer
         let receipt = envelope["structuredContent"]?.record ??
             envelope.rows("content").first { $0.text("type") == "text" }?["text"]?.record ?? envelope
         let state = block.text("status")
         let failure = outer["isError"] == .bool(true) || envelope["isError"] == .bool(true) ||
-            (taskTool && receipt["ok"] == .bool(false)) || ["error","failed"].contains(state)
+            (harness && receipt["ok"] == .bool(false)) || ["error","failed"].contains(state)
         if type == "thinking" || type == "error" { status = "" }
         else if failure { status = "失败" }
         else if ["succeeded","success","completed"].contains(state) { status = "已完成" }
@@ -106,21 +133,38 @@ struct ToolActivity:Identifiable {
         else if type == "error" || failure {
             summary = Self.firstLine([receipt.text("message"),receipt["error"]?.object?.text("message") ?? "",
                                       receipt.text("error"),receipt.text("reason"),block.text("error"),block.text("message"),
-                                      result?.string ?? "",receipt.text("output"),block.text("note")])
-        } else if taskTool && status == "已完成" {
+                                      result?.string ?? "",receipt.text("output"),block.text("note"),block.text("title")])
+        } else if harness && status == "已完成" {
             let task = receipt["task"]?.object
             let review = receipt["review"]?.object ?? task?["review"]?.object
+            let matchesTask = taskTool && !args.text("taskId").isEmpty && args.text("taskId") == receipt.text("taskId")
             switch action {
+            case "publish_file" where artifactTool && receipt["ok"] == .bool(true):
+                let file = receipt["artifact"]?.object
+                summary = file?.text("status") == "published" && file?.text("eventId").hasPrefix("$") == true
+                    ? Self.filename(file?.text("filename") ?? "") : ""
+            case "send" where messageTool && receipt["ok"] == .bool(true) && receipt["dryRun"] != .bool(true):
+                summary = receipt.text("messageId").hasPrefix("$") ? "已发送到会话" : ""
+            case "files_list" where matchesTask:
+                if case .array(let files) = receipt["files"] { summary = "\(files.count) 个文件" }
+                else { summary = "" }
+            case "files_read", "files_get":
+                summary = matchesTask ? Self.filename(receipt.text("name")) : ""
             case "submit" where task?.text("status") == "submitted": summary = "已提交，待验收"
             case "accept" where review?["accepted"] == .bool(true): summary = "验收通过"
             case "reject" where review?["accepted"] == .bool(false):
                 summary = receipt.text("mainProjection") == "applied" && !receipt.text("replacementTaskId").isEmpty ? "待返工" : "已退回提交"
             case "complete" where task?.text("status") == "completed": summary = "主任务已完结"
             case "cancel" where task?.text("status") == "cancelled": summary = "任务已取消"
-            default: summary = Self.firstLine([receipt.text("message")])
+            default: summary = ""
             }
         } else if case .number(let code) = outer["exit_code"],let exit = Int(exactly:code) { summary = "退出码 \(exit)" }
         else { summary = Self.firstLine([receipt.text("summary"),receipt.text("message"),result?.string ?? "",block.text("note")]) }
+    }
+
+    private static func filename(_ path:String) -> String {
+        guard !path.contains(where:\.isNewline) else { return "" }
+        return String(path.split(whereSeparator:{ $0 == "/" || $0 == "\\" }).last?.prefix(512) ?? "")
     }
 
     private static func firstLine(_ values:[String]) -> String {
@@ -134,6 +178,9 @@ struct ToolActivity:Identifiable {
     private static func action(tool:String,type:String,task:Bool,action:String) -> (String,String) {
         if type == "thinking" { return ("思考摘要","text.alignleft") }
         if type == "error" { return ("执行异常","exclamationmark.triangle") }
+        if ["teamharness.artifact","mcp__teamharness__artifact"].contains(tool),action == "publish_file" {
+            return ("发布产物","square.and.arrow.up")
+        }
         if task {
             let actions = ["get":"获取任务上下文","create":"创建任务","plan":"制定执行计划","amend":"更新执行要求",
                            "begin":"开始执行任务","submit":"提交任务结果","accept":"验收任务结果","reject":"退回任务结果",
@@ -142,13 +189,20 @@ struct ToolActivity:Identifiable {
             return (actions[action] ?? "调用任务工具","briefcase")
         }
         switch tool {
+        case "context_compaction": return ("优化上下文","wand.and.rays")
         case "read","read_file": return ("读取文件","doc")
         case "write","write_file": return ("写入文件","pencil")
         case "edit","edit_file","apply_patch","applypatch": return ("编辑文件","pencil")
         case "list_directory","listdirectory","ls": return ("查看目录","folder")
         case "search","web_search","websearch","grep","file_search": return ("搜索","magnifyingglass")
         case "exec","execute_command","executecommand","execute_shell_command","shell","bash": return ("执行命令","terminal")
-        case "spawn","spawn_agent","sessions_spawn","delegate_task": return ("分派任务","person.2")
+        case "spawn","sessions_spawn","delegate_task": return ("分派任务","person.2")
+        case "spawn_agent": return ("创建子智能体","person.badge.plus")
+        case "send_input": return ("向子智能体发送消息","paperplane")
+        case "resume_agent": return ("恢复子智能体","arrow.clockwise")
+        case "wait_agent": return ("等待子智能体","person.2")
+        case "close_agent": return ("关闭子智能体","person.2")
+        case "subagent": return ("子智能体操作","person.2")
         case "teamharness.message","mcp__teamharness__message": return ("发送消息","bubble.left")
         default: return tool.contains(".") || tool.hasPrefix("mcp") ? ("外部工具","puzzlepiece") : ("","wrench")
         }

@@ -195,7 +195,7 @@ private struct GalleryShareButton: View {
     let file: BrowserFile
     let onUnavailable: () -> Void
     @State private var preparing = false
-    @State private var sheet: ImageShareSheet?
+    @State private var sheet: AttachmentShareSheet?
     @State private var failed = false
 
     var body: some View {
@@ -215,7 +215,7 @@ private struct GalleryShareButton: View {
                 guard let session = store.session else { return }
                 do {
                     guard let original = try await file.original(in:store,session:session) else { return }
-                    sheet = ImageShareSheet(original:original)
+                    sheet = AttachmentShareSheet(original:original)
                 } catch {
                     guard !Task.isCancelled, session.id == store.session?.id else { return }
                     if case APIError.http(let status,_) = error, [401,403,404].contains(status) {
@@ -229,7 +229,7 @@ private struct GalleryShareButton: View {
 }
 
 // Retain the temporary original until the system sheet closes.
-private struct ImageShareSheet: UIViewControllerRepresentable, Identifiable {
+struct AttachmentShareSheet: UIViewControllerRepresentable, Identifiable {
     let original: FileDownload
     var id: URL { original.url }
 

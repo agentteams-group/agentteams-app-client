@@ -49,6 +49,8 @@ struct ConversationTests {
         room.ingest([events[3]])
         #expect(room.latestEventID == "$reply")
         #expect(room.receiptEventID == "$edit")
+        #expect(room.receiptThrough("$reply") == "$edit")
+        #expect(room.receiptThrough("$other") == "$other")
         #expect(room.firstUnreadRow(agents:[]) == "$reply")
         room.fullyRead = "$missing"
         #expect(room.firstUnreadRow(agents:[]) == nil)
@@ -156,6 +158,19 @@ struct ConversationTests {
         for literal in ["> <@a:s> manual\nno blank","> Manual block\n\nbody","> <@a:s> quote\nnot a quote\n\nbody"] {
             room.ingest([message(literal,["m.in_reply_to":reply])])
             #expect(room.messages.first?.body == literal)
+        }
+    }
+
+    @Test func ownAvatarChangesOnMemberStateAndTimelineOnlyForExactAccount() throws {
+        for section in ["state", "timeline"] {
+            let data = Data(#"{"next_batch":"b","rooms":{"join":{"!r:s":{"\#(section)":{"events":[{"type":"m.room.member","state_key":"@me:s","content":{"membership":"join","avatar_url":"mxc://s/new"}}]}}}}}"#.utf8)
+            let response = try JSONDecoder().decode(SyncResponse.self, from:data)
+            #expect(response.avatarChanged(for:"@me:s", current:"mxc://s/old"))
+            #expect(!response.avatarChanged(for:"@me:s", current:"mxc://s/new"))
+            #expect(!response.avatarChanged(for:"@me:server", current:nil))
+            var state = MatrixState()
+            state.apply(response)
+            #expect(state.rooms["!r:s"]?.memberAvatars["@me:s"] == "mxc://s/new")
         }
     }
 

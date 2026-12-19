@@ -41,6 +41,9 @@ import Foundation
 }
 
 @MainActor func checkDecisions(_ store: Workspace) async throws {
+    let previousProfile = store.profile
+    defer { store.profile = previousProfile }
+    store.profile = try JSONDecoder().decode(Profile.self,from:Data(#"{"name":"me","permissionLevel":2}"#.utf8))
     let cmd = ApprovalSummary(tool:"exec",data:[
         "parameters":.string(#"{"command":"check-access --scope support","cwd":"/docs"}"#),
         "severity":.string("warn"),"risk_details":.string("检查发布权限"),
@@ -212,7 +215,11 @@ import Foundation
     let entries = store.inbox(roomID)
     precondition(entries.map(\.message.id) == ["$ask","$ping"] && entries.allSatisfy(\.unread))
     precondition(entries.filter(\.pending).count == 1)
+    store.matrix.rooms[roomID]?.receipts[store.user] = "$ping"
+    precondition(store.inbox(roomID).map(\.message.id) == ["$ask"])
+    store.matrix.rooms[roomID]?.receipts[store.user] = nil
     store.markers[roomID] = "$ping"
+    precondition(store.inbox(roomID).map(\.message.id) == ["$ask"])
     precondition(store.inbox(roomID).allSatisfy { !$0.unread } && store.inbox(roomID).first?.pending == true)
     store.openInbox(entries[0])
     precondition(store.section == .teams && store.selected == roomID && store.inboxJump?.event == "$ask")

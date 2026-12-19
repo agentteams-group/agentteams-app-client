@@ -49,25 +49,34 @@ internal fun ChatRoom.hasRead(user: String, message: ChatMessage): Boolean {
     return id == message.revisionId || message.revisionId == message.id && (events[id]?.origin_server_ts ?: -1) > message.timestamp
 }
 
-fun ChatRoom.readMembers(message: ChatMessage, agents: Set<String>, humans: Set<String> = emptySet()): List<ReadMember> {
+fun ChatRoom.readMembers(message: ChatMessage, agents: Set<String>, humans: Set<String> = emptySet(),
+    includeUnconfirmed: Boolean = false): List<ReadMember> {
     val root = events[message.id] ?: return emptyList()
     val snapshot = root.content.obj(READ_AUDIENCE) ?: return emptyList()
     if (snapshot["version"] != JsonPrimitive(1)) return emptyList()
     val audience = (snapshot["members"] as? JsonArray)?.filterIsInstance<JsonObject>() ?: return emptyList()
     val targets = message.targets(audience)
     val evidence = timeline.sessionReceipts[message.revisionId].orEmpty().groupBy { it.sender }
-    val accepted = if (root.groupSteer) groupAck(message.id, agents)?.takeIf { it.content.text("status") == "accepted" }?.sender else null
+    val groupTargets = (root.content["targets"] as? JsonArray).orEmpty()
+    val validTargets = groupTargets.mapNotNull { target ->
+        val record = target as? JsonObject ?: return@mapNotNull null
+        val agent = record.text("agent_id")?.takeIf { it.startsWith('@') && ':' in it && it != message.sender }
+        agent?.takeIf { !record.text("run_id").isNullOrBlank() }
+    }.toSet()
+    val accepted = if (root.groupSteer && message.revisionId == message.id && validTargets.size == groupTargets.size) {
+        validTargets.filterTo(mutableSetOf()) { it in agents && groupAck(message.id, setOf(it))?.content?.text("status") == "accepted" }
+    } else emptySet()
     val seen = mutableSetOf<String>()
     return audience.mapNotNull { member ->
         val user = member.text("user_id") ?: return@mapNotNull null
         if (user == message.sender || !seen.add(user) || targets.isNotEmpty() && user !in targets) return@mapNotNull null
         val receipts = evidence[user]
         val read = when {
-            accepted == user -> true
+            user in accepted -> true
             receipts != null -> receipts.any { it.content.text("status") == "read" }
-            user in agents || member.text("kind") == "agent" -> return@mapNotNull null
+            user in agents || member.text("kind") == "agent" -> if (includeUnconfirmed) false else return@mapNotNull null
             user in humans || member.text("kind") == "human" -> hasRead(user, message)
-            else -> return@mapNotNull null
+            else -> if (includeUnconfirmed) false else return@mapNotNull null
         }
         ReadMember(user, member.text("display_name")?.takeIf(String::isNotBlank) ?: user.removePrefix("@").substringBefore(':'), read)
     }

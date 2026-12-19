@@ -9,6 +9,7 @@ struct RunView: View {
     let searchSummary: String?
     var actions: AnyView?
     var progressive = false
+    var hiddenRecipient: String? = nil
     var body: some View {
         if let execution = message.execution {
             let reported = execution["status"]?.string ?? ""
@@ -31,7 +32,7 @@ struct RunView: View {
                 } else {
                     switch block["type"]?.string {
                     case "text":
-                        AgentText(store: store, text: block["text"]?.string ?? message.body,
+                        AgentText(store: store, text: message.hidingAssistantAddress(in:block["text"]?.string ?? message.body,recipient:hiddenRecipient),
                                   sender: store.matrix.rooms[roomID]?.members[message.sender] ?? message.sender,
                                   streaming:message.streaming,progressive:progressive)
                     case "review.report":
@@ -41,10 +42,17 @@ struct RunView: View {
                         } else {
                             MessageText(text:message.body,mine:false)
                         }
-                    case "error":
-                        DisclosureGroup(block["message"]?.string ?? "执行异常") {
-                            Text(block["payload"]?.display ?? message.body).textSelection(.enabled)
-                        }.foregroundStyle(Color.waiting).frame(minHeight: 44)
+                    case "error", "end":
+                        let payload = block["payload"]?.object
+                        let title = (block["title"] ?? payload?["title"])?.string
+                        let detail = (block["message"] ?? payload?["message"])?.string
+                        if RunEnd(block) == .cancelled {
+                            Text("已停止").font(.meta).foregroundStyle(Color.muted)
+                        } else {
+                            DisclosureGroup(title ?? detail ?? "执行异常") {
+                                Text(block["payload"]?.display ?? detail ?? message.body).textSelection(.enabled)
+                            }.foregroundStyle(Color.waiting).frame(minHeight: 44)
+                        }
                     case "confirmation":
                         if let question = requests.first(where:{ $0.blockIndex == segment.id }) {
                             TimelineView(.explicit(decisionDates(question.responseDeadline))) { _ in
@@ -83,14 +91,22 @@ private func toolArguments(_ data: [String:JSONValue]) -> [String:JSONValue] {
 }
 
 private let commandNames: Set<String> = ["execute_command","executecommand","execute_shell_command","bash","shell","exec","exec_command"]
+private let subagentToolNames: Set<String> = ["spawn_agent","send_input","resume_agent","wait_agent","close_agent","subagent"]
 
 private func normalizedToolName(_ name: String) -> String {
     name.lowercased().replacingOccurrences(of:"-",with:"_").replacingOccurrences(of:" ",with:"_")
 }
 
+private func subagentToolName(_ data: [String: JSONValue]) -> String? {
+    for candidate in [data["subagent_action"]?.string, data["tool_name"]?.string] {
+        if let candidate, subagentToolNames.contains(candidate) { return candidate }
+    }
+    return nil
+}
+
 func toolAction(_ data: [String: JSONValue]) -> (String, String) {
     let name = data["tool_name"]?.string ?? "工具调用"
-    let value = normalizedToolName(name)
+    let value = subagentToolName(data) ?? normalizedToolName(name)
     if ["teamharness.artifact","mcp__teamharness__artifact"].contains(value),
        toolArguments(data)["action"] == .string("publish_file") { return ("发布产物","square.and.arrow.up") }
     if ["teamharness.message","mcp__teamharness__message"].contains(value),
@@ -107,6 +123,7 @@ func toolAction(_ data: [String: JSONValue]) -> (String, String) {
         return (name,"network")
     }
     switch value {
+    case "context_compaction": return ("优化上下文","wand.and.rays")
     case "read", "read_file", "readfile": return ("读取文件","doc")
     case "write", "write_file", "writefile": return ("写入文件","square.and.pencil")
     case "edit", "edit_file", "editfile": return ("修改文件","pencil")
@@ -116,7 +133,13 @@ func toolAction(_ data: [String: JSONValue]) -> (String, String) {
     case "search", "search_files", "grep": return ("搜索","magnifyingglass")
     case _ where commandNames.contains(value):
         return ("运行命令","terminal")
-    case "task", "spawn_agent": return ("派发任务","arrow.triangle.branch")
+    case "task": return ("派发任务","arrow.triangle.branch")
+    case "spawn_agent": return ("创建子智能体","person.badge.plus")
+    case "send_input": return ("向子智能体发送消息","paperplane")
+    case "resume_agent": return ("恢复子智能体","arrow.clockwise")
+    case "wait_agent": return ("等待子智能体","person.2")
+    case "close_agent": return ("关闭子智能体","person.2")
+    case "subagent": return ("子智能体操作","person.2")
     default: return (name,"wrench.and.screwdriver")
     }
 }
@@ -134,13 +157,32 @@ extension RunProcess.Step {
         thinking ? data["content"]?.string ?? data["text"]?.string : nil
     }
 
-    var elapsedLabel: String? {
+    private var timing: (start:Double, end:Double, estimated:Bool)? {
+        if case .number(let gap) = data["step_interval_ms"], gap > 0 { return (0,gap,false) }
         guard case .number(let start) = data["started_at"], case .number(let end) = data["finished_at"],
               end > start else { return nil }
-        let ms = end - start
-        let duration = ms < 1 ? "不足 1 毫秒" : ms < 100 ? String(format:"%.0f 毫秒",ms.rounded(.down)) :
-            String(format:"%.1f 秒",ms / 1000)
-        return (data["timing_estimated"] == .bool(true) ? "约 " : "") + duration
+        return (start,end,data["timing_estimated"] == .bool(true))
+    }
+
+    var elapsedLabel: String? {
+        guard let timing else { return nil }
+        let ms = timing.end - timing.start
+        let prefix = timing.estimated ? "≈" : ""
+        if ms < 1 { return prefix + "<1ms" }
+        if ms < 100 { return prefix + "\(Int(ms))ms" }
+        return prefix + String(format:"%.1fs",locale:Locale(identifier:"en_US_POSIX"),ms / 1000)
+    }
+
+    var elapsedDetail: String? {
+        guard let timing else { return nil }
+        let label = timing.estimated ? "估算耗时" : "耗时"
+        let ms = (timing.end - timing.start).formatted(.number.precision(.fractionLength(0...3)).grouping(.never))
+        if data["step_interval_ms"] != nil { return "距上一步结束 \(ms) ms" }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss.SSS"
+        let start = formatter.string(from:Date(timeIntervalSince1970:timing.start / 1000))
+        let end = formatter.string(from:Date(timeIntervalSince1970:timing.end / 1000))
+        return "\(label) \(ms) ms\n开始 \(start)\n结束 \(end)"
     }
 
     private var resultText: String? {
@@ -180,10 +222,15 @@ extension RunProcess.Step {
     }
 
     var targetSummary: String? {
-        guard let name = data["tool_name"]?.string, !failed, !isCommand else { return nil }
+        guard let name = data["tool_name"]?.string else { return nil }
+        let args = toolArguments(data)
+        if subagentToolName(data) != nil {
+            return (data["subagent_target"] ?? args["target"])?.string?.prefix(512)
+                .split(whereSeparator:\.isNewline).first.map(String.init)
+        }
+        guard !failed, !isCommand else { return nil }
         let label = toolLabel(name)
         let action = normalizedToolName(label.operation)
-        let args = toolArguments(data)
         let target: String?
         if let source = label.source {
             if source == "teamharness" {
@@ -406,8 +453,7 @@ extension RunProcess {
     }
 
     var compactCounts: String {
-        let count = calls
-        return "\(steps.count) 步" + (count > 0 ? " · \(count) 次工具调用" : "")
+        SubagentGroup.counts(SubagentGroup.rows(steps.map(\.data)),steps:steps.count,tools:calls,live:active)
     }
 }
 
@@ -419,6 +465,9 @@ extension RunProcess.Step {
             return line.isEmpty ? "思考摘要" : line
         }
         let name = toolLabel(toolAction(data).0).operation
+        if subagentToolName(data) != nil, let target = targetSummary {
+            return name + " · " + target
+        }
         guard !failed else { return name }
         if let commandLine { return commandLine }
         guard let target = targetSummary else { return name }
@@ -448,7 +497,7 @@ struct ProcessView: View {
         let counts = process.compactCounts
         let active = process.active
         let wait = active ? store.runWait(message,room:roomID) : nil
-        let running = active && wait == nil
+        let running = active && wait == nil && !process.continued
         VStack(alignment:.leading,spacing:0) {
             HStack(spacing:4) {
                 if running {
@@ -468,16 +517,12 @@ struct ProcessView: View {
                                 TimelineView(.explicit(decisionDates(waiting.deadline))) { _ in
                                     Text(store.runWait(message,room:roomID)?.title ?? process.statusTitle).foregroundStyle(Color.waiting)
                                 }
-                            } else if active {
-                                Text(toolLabel(process.actionTitle).operation)
-                                    .lineLimit(size.isAccessibilitySize ? nil : 1).foregroundStyle(Color.running)
                             } else {
-                                Text("执行过程").font(.copy.weight(.medium)).foregroundStyle(Color.ink)
-                                    .fixedSize(horizontal:!size.isAccessibilitySize,vertical:true)
-                                Text(counts).lineLimit(size.isAccessibilitySize ? nil : 1).monospacedDigit()
+                                Text(counts).lineLimit(size.isAccessibilitySize ? nil : 1).minimumScaleFactor(0.8)
+                                    .monospacedDigit().foregroundStyle(active ? Color.running : Color.muted)
                                 if process.status == "completed" {
                                     Image(systemName:"checkmark").foregroundStyle(Color.success).accessibilityHidden(true)
-                                } else if process.status != nil && process.status != "failed" {
+                                } else if !active && process.status != nil && process.status != "failed" {
                                     Text(process.statusTitle)
                                 }
                             }
@@ -496,7 +541,7 @@ struct ProcessView: View {
                     .accessibilityLabel(["执行过程",counts,process.actionTitle,wait?.title ?? process.statusTitle,
                                          failures > 0 ? "\(failures) 次调用失败" : nil].compactMap { $0 }.joined(separator:"，"))
                     .accessibilityValue(expanded ? "已展开" : "已折叠")
-                if !running { actions }
+                if !running && !process.continued { actions }
             }
             .background {
                 if running {
@@ -505,19 +550,31 @@ struct ProcessView: View {
             }
             if expanded {
                 let rows = process.displaySteps(revealing:searchSummary)
-                ForEach(rows) { row in
-                    let match = searchSummary == row.id
-                    ToolView(step:row.step,narration:row.narration,
-                             ended:process.status.map { $0 != "running" && $0 != "stopping" } ?? false,
-                             largeTargets:voiceOver || searchSummary != nil,
-                             match:match,first:row.id == rows.first?.id,last:row.id == rows.last?.id)
-                        .overlay {
-                            if match {
-                                RoundedRectangle(cornerRadius:8).stroke(Color.running)
-                                    .allowsHitTesting(false).id(SearchToolAnchor.id)
-                                    .preference(key:SearchToolAnchor.self,value:true)
+                let timed = rows.contains { $0.step.elapsedLabel != nil || $0.narration?.elapsedLabel != nil }
+                ForEach(SubagentGroup.rows(rows.map { $0.step.data })) { group in
+                    SubagentDisclosure(group:group,reveal:group.indices.contains { rows[$0].id == searchSummary },
+                                       rowHeight:size.isAccessibilitySize || voiceOver || searchSummary != nil ? 44 : 22) {
+                        ForEach(group.indices,id:\.self) { index in
+                            let row = rows[index]
+                            let match = searchSummary == row.id
+                            if row.step.data["activity_only"] == .bool(true) {
+                                Text(row.step.lineTitle).font(.meta).foregroundStyle(Color.muted)
+                                    .frame(maxWidth:.infinity,alignment:.leading).padding(.leading,8)
+                            } else {
+                                ToolView(step:row.step,narration:row.narration,
+                                         ended:process.status.map { $0 != "running" && $0 != "stopping" } ?? false,
+                                         nested:!group.name.isEmpty,timed:timed,largeTargets:voiceOver || searchSummary != nil,
+                                         match:match,first:row.id == rows.first?.id,last:row.id == rows.last?.id)
+                                    .overlay {
+                                        if match {
+                                            RoundedRectangle(cornerRadius:8).stroke(Color.running)
+                                                .allowsHitTesting(false).id(SearchToolAnchor.id)
+                                                .preference(key:SearchToolAnchor.self,value:true)
+                                        }
+                                    }
                             }
                         }
+                    }
                 }
             }
         }.onChange(of:searchSummary,initial:true) { _, id in
@@ -531,6 +588,63 @@ struct ProcessView: View {
     }
 }
 
+private struct ElapsedAnchor: PreferenceKey {
+    struct Target {
+        let bounds: Anchor<CGRect>
+        let step: RunProcess.Step
+    }
+    static var defaultValue: [Target] { [] }
+    static func reduce(value: inout [Target], nextValue: () -> [Target]) { value += nextValue() }
+}
+
+// Place these targets above the message's context menu so a hold never opens Copy / Reply.
+struct ToolTimeTargets: ViewModifier {
+    func body(content: Content) -> some View {
+        content.overlayPreferenceValue(ElapsedAnchor.self) { targets in
+            if !targets.isEmpty {
+                GeometryReader { proxy in
+                    ForEach(targets.indices,id:\.self) { index in
+                        let target = targets[index]
+                        let rect = proxy[target.bounds]
+                        TimeTarget(step:target.step, size:rect.size)
+                            .position(x:rect.midX,y:rect.midY)
+                    }
+                }
+            }
+        }
+    }
+
+    private struct TimeTarget: View {
+        let step: RunProcess.Step
+        let size: CGSize
+        @GestureState private var pressing = false
+        @State private var hovering = false
+
+        var body: some View {
+            Color.clear.frame(width:size.width,height:size.height)
+                .contentShape(Rectangle())
+                .simultaneousGesture(DragGesture(minimumDistance:0).updating($pressing) { drag, inside, _ in
+                    inside = CGRect(origin:.zero,size:size).contains(drag.location)
+                })
+                .onHover { hovering = $0 }
+                .anchorPreference(key:ElapsedTip.self,value:.bounds) { bounds in
+                    guard pressing || hovering, let text = step.elapsedDetail else { return nil }
+                    return (bounds,text)
+                }
+                .accessibilityElement()
+                .accessibilityLabel(step.thinking ? "步骤间隔" : "执行耗时")
+                .accessibilityValue(Text(verbatim:step.elapsedDetail ?? ""))
+                .accessibilityIdentifier("chat.tool.elapsed")
+        }
+    }
+}
+
+struct ElapsedTip: PreferenceKey {
+    typealias Value = (bounds: Anchor<CGRect>, text: String)?
+    static var defaultValue: Value { nil }
+    static func reduce(value: inout Value, nextValue: () -> Value) { value = nextValue() ?? value }
+}
+
 private struct ToolView: View {
     @Environment(\.inspectingProcess) private var inspectingProcess
     @State private var showFailure = false
@@ -539,7 +653,8 @@ private struct ToolView: View {
     let step: RunProcess.Step
     let narration: RunProcess.Step?
     private var data: [String: JSONValue] { step.data }
-    let ended, largeTargets, match, first, last: Bool
+    @ScaledMetric(relativeTo:.caption) private var elapsedWidth: CGFloat = 38
+    let ended, nested, timed, largeTargets, match, first, last: Bool
     private var name: String { data["tool_name"]?.string ?? "工具" }
     private var action: (String, String) { toolAction(data) }
 
@@ -572,6 +687,7 @@ private struct ToolView: View {
                     if let narration {
                         HStack(spacing:5) {
                             marker("checkmark.circle",color:.ink)
+                            timeColumn(narration,height:22)
                             Text(verbatim:narration.lineTitle).foregroundStyle(Color.muted)
                                 .lineLimit(size.isAccessibilitySize ? 4 : 1)
                         }.frame(minHeight:22).background { connector(start:first,end:false) }
@@ -582,22 +698,21 @@ private struct ToolView: View {
                         } else { marker(status.icon,color:status.color) }
                         let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:3)) : AnyLayout(HStackLayout(spacing:5))
                         layout {
-                            if let elapsed {
-                                Label(elapsed,systemImage:"clock").font(.meta).monospacedDigit()
-                                    .foregroundStyle(Color.muted).fixedSize(horizontal:!size.isAccessibilitySize,vertical:true)
-                            }
+                            timeColumn(step,height:rowHeight)
                             HStack(spacing:4) {
-                                if !step.thinking { Image(systemName:action.1).font(.meta).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
-                                Text(verbatim:title).lineLimit(showingSummary ? nil : size.isAccessibilitySize ? 4 : 1)
+                                if name == "context_compaction" { ContextWand().accessibilityHidden(true) }
+                                else if !step.thinking { Image(systemName:action.1).font(nested ? .caption2 : .meta).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
+                                Text(verbatim:title).lineLimit(showingSummary ? nil : size.isAccessibilitySize ? 4 :
+                                    !nested && subagentToolName(data) != nil ? 2 : 1)
                                     .fixedSize(horizontal:false,vertical:showingSummary)
-                                    .foregroundStyle(step.thinking ? Color.muted : Color.ink)
+                                    .foregroundStyle(step.thinking || nested ? Color.muted : Color.ink)
                             }.frame(maxWidth:.infinity,alignment:.leading)
                         }
                         Image(systemName:expanded ? "chevron.down" : "chevron.right").font(.meta)
                             .dynamicTypeSize(...DynamicTypeSize.xxxLarge).foregroundStyle(Color.muted)
                     }.frame(minHeight:rowHeight)
                         .background { connector(start:first && narration == nil,end:last) }
-                }.font(.copy).padding(.trailing,6)
+                }.font(nested ? .caption2 : .copy).padding(.trailing,6)
                     .multilineTextAlignment(.leading).contentShape(Rectangle())
             }.buttonStyle(.plain)
                 .accessibilityIdentifier(step.thinking ? "chat.thinking." + step.id : match ? "chat.tool.match" : "chat.tool")
@@ -625,6 +740,18 @@ private struct ToolView: View {
                         }
                     }
             }
+        }
+    }
+
+    @ViewBuilder private func timeColumn(_ item: RunProcess.Step, height: CGFloat) -> some View {
+        if let label = item.elapsedLabel {
+            Text(verbatim:label).font(.meta).monospacedDigit().foregroundStyle(Color.muted)
+                .lineLimit(1).minimumScaleFactor(0.75)
+                .frame(width:size.isAccessibilitySize ? nil : elapsedWidth,alignment:.leading)
+                .frame(minHeight:height,alignment:.leading)
+                .anchorPreference(key:ElapsedAnchor.self,value:.bounds) { [.init(bounds:$0,step:item)] }
+        } else if timed && !size.isAccessibilitySize {
+            Color.clear.frame(width:elapsedWidth,height:1)
         }
     }
 

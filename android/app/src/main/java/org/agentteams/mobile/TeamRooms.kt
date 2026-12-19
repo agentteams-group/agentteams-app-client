@@ -10,33 +10,34 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
-import androidx.compose.material.icons.filled.Forum
-import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.agentteams.mobile.core.ArchivedRoom
-import org.agentteams.mobile.core.text
 import org.agentteams.mobile.core.AvatarKey
 import org.agentteams.mobile.core.Team
-import org.agentteams.mobile.core.roomTask
+import org.agentteams.mobile.core.TeamDirectory
+import org.agentteams.mobile.core.directory
 import org.agentteams.mobile.core.deletionTasks
 
-@Composable internal fun TeamRoomsScreen(state: AppState, model: AppViewModel) {
-    var selected by rememberSaveable { mutableStateOf<String?>(null) }
-    androidx.activity.compose.BackHandler(selected != null) { selected = null }
+@Composable internal fun TeamRoomsScreen(state: AppState, model: AppViewModel, select: (String) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     var archiveOpen by rememberSaveable { mutableStateOf(false) }
     var archiveError by remember { mutableStateOf<String?>(null) }
     var deletion by remember { mutableStateOf<ArchivedRoom?>(null) }
     var result by remember { mutableStateOf<String?>(null) }
     var archiveBusy by remember { mutableStateOf(false) }
-    var showRoles by rememberSaveable(selected) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     fun runArchive(action: suspend () -> String?) {
         archiveBusy = true
@@ -54,9 +55,6 @@ import org.agentteams.mobile.core.deletionTasks
     val archiveIds = state.archivedRooms.map { it.room_id }.toSet()
     val assistantIds = (state.teams.map { it.leaderDMRoomID } + state.managers.map { it.roomID }).toSet()
     val rooms = state.rooms.filter { it.id !in archiveIds && it.id !in assistantIds }
-    val byTeam = state.teams.associateWith { team ->
-        (state.tasks.filter { team.matches(it.teamId) }.flatMap { listOfNotNull(it.roomId, it.sourceRoomId) } + team.teamRoomID).toSet()
-    }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             SearchField(query, "搜索团队或房间", Modifier.weight(1f)) { query = it }
@@ -67,39 +65,16 @@ import org.agentteams.mobile.core.deletionTasks
         }
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 16.dp)) {
             if (rooms.isEmpty() && state.loading) item { LinearProgressIndicator() }
-            byTeam.forEach { (team, ids) ->
-                val visible = rooms.filter { it.id in ids && (team.title.contains(query, true) || it.name.contains(query, true)) }
-                if ((selected == null && visible.isEmpty()) || (selected != null && selected != team.name)) return@forEach
-                val avatars = state.groupAvatars(team)
-                if (selected == null) {
-                    val recent = visible.first()
-                    val role = if (team.isAdmin(state.profile, state.session?.userId)) "管理员" else "成员"
-                    item(key = team.name) {
-                        SummaryRow(team.title, "$role · ${visible.size} 个房间 · ${recent.preview}",
-                            recent.activityLabel, visible.sumOf { it.unread }, team.icon, avatars) { selected = team.name; query = "" }
-                    }
-                } else {
-                    item {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            TextButton(onClick = { selected = null }) { Text("返回团队列表") }
-                            SectionTitle(team.title)
-                            TextButton(onClick = { showRoles = true }) { Text("成员与角色") }
-                        }
-                    }
-                    if (visible.isEmpty()) item { Text("暂无匹配房间") }
-                    visible.groupBy { if (it.id == team.teamRoomID) "团队群聊" else "任务协作房间" }.forEach { (label, group) ->
-                        item { SectionTitle(label) }
-                        items(group, key = { it.id }) { room ->
-                            val title = team.roomTask(state.tasks, room.id)?.title ?: room.name
-                            val icon = state.roomAvatar(room.id)
-                            ConversationRow(title, room, icon, if (room.id == team.teamRoomID) avatars else emptyList()) { model.openRoom(room.id, title) }
-                        }
-                    }
+            state.teams.forEach { team ->
+                val room = rooms.firstOrNull { it.id == team.teamRoomID } ?: return@forEach
+                if (!team.title.contains(query, true) && !room.name.contains(query, true)) return@forEach
+                item(key = team.name) {
+                    ConversationRow(team.title, room, team.icon, state.groupAvatars(team)) { select(team.name) }
                 }
             }
-            if (selected == null && byTeam.isEmpty() && !state.loading) item { Text("暂无已加入的团队") }
-            if (state.matrix.invites.isNotEmpty()) item { SectionTitle("房间邀请") }
-            items(state.matrix.invites.entries.sortedBy { it.key }, key = { "invite:${it.key}" }) { (id, name) ->
+            if (state.teams.isEmpty() && !state.loading) item { Text("暂无已加入的团队") }
+            if (state.invites.isNotEmpty()) item { SectionTitle("房间邀请") }
+            items(state.invites.entries.sortedBy { it.key }, key = { "invite:${it.key}" }) { (id, name) ->
                 ListItem(headlineContent = { Text(name) }, supportingContent = {
                     Row {
                         TextButton(onClick = { model.join(id) }, enabled = !state.busy) { Text("加入") }
@@ -109,18 +84,10 @@ import org.agentteams.mobile.core.deletionTasks
             }
         }
     }
-    if (showRoles) state.teams.find { it.name == selected }?.let { team ->
-        AlertDialog(onDismissRequest = { showRoles = false }, title = { Text(team.title) }, text = {
-            TeamRoles(team)
-        }, confirmButton = { TextButton(onClick = { showRoles = false }) { Text("完成") } })
-    }
     if (archiveOpen) ModalBottomSheet(onDismissRequest = { if (!archiveBusy) archiveOpen = false }) {
-        val team = state.teams.find { it.name == selected }
-        val archived = state.archivedRooms.filter { room ->
-            team == null || team.matches(room.room_meta?.text("teamName")) || room.room_id in byTeam[team].orEmpty()
-        }
+        val archived = state.archivedRooms
         LazyColumn(contentPadding = PaddingValues(16.dp)) {
-            item { SectionTitle(team?.let { "${it.title} · 已归档房间" } ?: "已归档房间") }
+            item { SectionTitle("已归档房间") }
             if (archiveBusy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
             result?.let { item { Text(it) } }
             if (!archiveBusy && archived.isEmpty() && archiveError == null) item { Text("暂无已归档房间") }
@@ -159,30 +126,78 @@ import org.agentteams.mobile.core.deletionTasks
         }, dismissButton = { Action("取消") { dismiss() } })
 }
 
-@Composable internal fun TeamRoles(team: Team) {
-    val members = team.members.ifEmpty { team.workerMembers }
-    val humans = (team.humanMembers + members.filter { it.role == "human" })
-        .distinctBy { it.name }.filter { it.name != team.admin?.name }
-    Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        team.admin?.let { RoleRow(it.name, "管理员", "human") }
-        if (team.leaderName.isNotBlank()) RoleRow(team.leaderName, "Leader", "agent", 12)
-        members.filter { it.name != team.leaderName && it.role != "human" }.forEach {
-            RoleRow(it.name, "Worker", "agent", 24)
+@Composable internal fun TeamPage(state: AppState, model: AppViewModel, team: Team?, back: () -> Unit) {
+    androidx.activity.compose.BackHandler(onBack = back)
+    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
+            IconButton(onClick = back, modifier = Modifier.align(Alignment.CenterStart)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
+            }
+            Text("团队详情", style = MaterialTheme.typography.titleMedium, fontSize = 17.sp)
         }
-        if (humans.isNotEmpty()) {
-            HorizontalDivider()
-            humans.forEach { RoleRow(it.name, "成员", "human") }
+        val room = team?.let { state.matrix.rooms[it.teamRoomID] }
+        if (team == null || room == null || !state.canAccessRoom(room.id) || state.archived(room.id)) {
+            Text("团队已不可访问", Modifier.padding(16.dp))
+            return@Column
+        }
+        LaunchedEffect(room.id) {
+            try { model.loadRoom(room.id) }
+            catch (failure: CancellationException) { throw failure }
+            catch (_: Exception) { /* Keep the last synced roster available offline. */ }
+        }
+        val directory = team.directory(room.members, state.workers, state.session?.userId)
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp)) {
+            Text(team.title, style = MaterialTheme.typography.titleLarge)
+            Text(directory.summary, Modifier.padding(top = 5.dp, bottom = 12.dp), fontSize = 14.sp, lineHeight = 21.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 3.dp)) {
+                    ConversationRow("团队群聊", room, team.icon, state.groupAvatars(team)) { model.openRoom(room.id, team.title) }
+                }
+            }
+            TeamRoles(directory, room.memberAvatars)
         }
     }
 }
 
-@Composable private fun RoleRow(name: String, role: String, kind: String, indent: Int = 0) {
-    if (name.isBlank() || name == "." || name == "..") return
-    Row(Modifier.fillMaxWidth().padding(start = indent.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Avatar(name, small = true, account = AvatarKey(kind, name))
-        Text(name, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface)
-        Text(role, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+@Composable internal fun TeamRoles(directory: TeamDirectory, avatars: Map<String, String> = emptyMap()) {
+    Column {
+        MemberGroup("人类成员", directory.people, false, avatars)
+        HorizontalDivider(Modifier.padding(top = 10.dp))
+        MemberGroup("智能体", directory.agents, true, avatars)
+    }
+}
+
+@Composable private fun MemberGroup(title: String, members: List<TeamDirectory.Entry>, agents: Boolean, avatars: Map<String, String>) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.padding(top = 20.dp, bottom = 6.dp).semantics(mergeDescendants = true) { heading() },
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Text(members.size.toString(), fontSize = 13.sp, color = colors.onSurfaceVariant)
+    }
+    members.forEach { entry ->
+        Row(Modifier.fillMaxWidth().padding(vertical = 9.dp).semantics(mergeDescendants = true) {},
+            verticalAlignment = if (agents) Alignment.Top else Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+            val name = if (agents) entry.name else entry.userId?.removePrefix("@")?.substringBefore(':') ?: entry.name
+            val key = name.takeIf { it.isNotBlank() && it != "." && it != ".." }?.let { AvatarKey(if (agents) "agent" else "human", it, avatars[entry.userId]) }
+            Avatar(entry.name, account = key)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(entry.name, style = chatBody, fontWeight = FontWeight.Medium)
+                if (entry.role.isNotEmpty()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val accent = entry.role != "Worker"
+                        Surface(shape = RoundedCornerShape(5.dp),
+                            color = if (accent) actionPrimary.copy(alpha = .12f) else colors.surfaceContainer) {
+                            Text(entry.role, Modifier.padding(horizontal = 6.dp, vertical = 2.dp), fontSize = 12.sp,
+                                color = if (accent) colors.tertiary else colors.onSurfaceVariant)
+                        }
+                        if (agents) Text(entry.runtime, fontSize = 13.sp, color = colors.onSurfaceVariant)
+                    }
+                }
+                if (agents) Text(entry.intro, fontSize = 14.sp, lineHeight = 20.sp, color = colors.onSurfaceVariant)
+            }
+        }
     }
 }
 

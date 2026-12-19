@@ -9,15 +9,25 @@ import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.provider.OpenableColumns
 import android.util.LruCache
+import android.view.View
 import android.widget.TextView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.content.ReceiveContentListener
 import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -29,6 +39,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -46,16 +60,20 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import io.noties.markwon.Markwon
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.withContext
 import org.agentteams.mobile.core.*
 import java.text.DateFormat
@@ -136,7 +154,62 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
         } ?: 0L
     }
     val baseline = rememberSaveable { latest }
-    TextButton(onClick, modifier) { Text(if (unread > 0 || latest > baseline) "↓ 新消息" else "↓ 回到底部") }
+    ElevatedButton(onClick, modifier, contentPadding = PaddingValues(horizontal = 12.dp)) {
+        Icon(Icons.Outlined.ArrowDownward, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(if (unread > 0 || latest > baseline) "新消息" else "回到最新")
+    }
+}
+
+// Keep a single editor in the composition so changing rows preserves the IME and selection.
+@OptIn(ExperimentalLayoutApi::class)
+@Composable private fun ChatComposer(
+    draft: String, placeholder: String, onDraft: (String) -> Unit,
+    trailing: @Composable RowScope.() -> Unit, leading: @Composable RowScope.() -> Unit,
+) {
+    val focus = LocalFocusManager.current
+    var expanded by remember { mutableStateOf(false) }
+    val imeVisible = WindowInsets.isImeVisible
+    var seenIme by remember(expanded) { mutableStateOf(false) }
+    LaunchedEffect(expanded, imeVisible) {
+        if (expanded && imeVisible) seenIme = true
+        if (expanded && seenIme && !imeVisible) focus.clearFocus()
+    }
+    val lines = if (!expanded) 1 else if (LocalDensity.current.fontScale >= 1.3f) 3 else 6
+    Layout(content = {
+        Row(verticalAlignment = Alignment.CenterVertically, content = leading)
+        BasicTextField(draft, onDraft, Modifier.onFocusChanged { expanded = it.isFocused }
+            .semantics { contentDescription = "消息输入框" }
+            .onPreviewKeyEvent { event ->
+                if (event.key != Key.Tab || event.type != KeyEventType.KeyDown ||
+                    event.isCtrlPressed || event.isAltPressed || event.isMetaPressed) return@onPreviewKeyEvent false
+                focus.moveFocus(if (event.isShiftPressed) FocusDirection.Previous else FocusDirection.Next)
+            }, maxLines = lines, textStyle = chatBody.copy(color = MaterialTheme.colorScheme.onSurface),
+            decorationBox = { input ->
+                Box(Modifier.heightIn(min = if (expanded) 40.dp else 48.dp)
+                    .padding(horizontal = if (expanded) 10.dp else 4.dp, vertical = 6.dp), contentAlignment = Alignment.CenterStart) {
+                    if (draft.isEmpty()) Text(placeholder, style = chatBody, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    input()
+                }
+            })
+        Row(verticalAlignment = Alignment.CenterVertically, content = trailing)
+    }, modifier = Modifier.fillMaxWidth()) { children, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val left = children[0].measure(loose)
+        val right = children[2].measure(loose)
+        val width = constraints.maxWidth
+        val available = if (expanded) width else (width - left.width - right.width).coerceAtLeast(0)
+        val input = children[1].measure(loose.copy(minWidth = available, maxWidth = available))
+        val barHeight = maxOf(left.height, right.height, if (expanded) 0 else input.height)
+        val barTop = if (expanded) input.height else 0
+        layout(width, barTop + barHeight) {
+            left.placeRelative(0, barTop + (barHeight - left.height) / 2)
+            right.placeRelative(width - right.width, barTop + (barHeight - right.height) / 2)
+            if (expanded) input.placeRelative(0, 0)
+            else input.placeRelative(left.width, (barHeight - input.height) / 2)
+        }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -154,8 +227,28 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     val topic = remember(visible, topicAnchor) { topicAnchor?.let { visible.topic(it) } }
     val thread = topic?.root
     val messages = topic?.messages ?: visible
+    val pendingReply = remember(messages, room?.events, agents, state.session?.userId) {
+        state.session?.userId?.let { room?.awaitingAssistantReply(messages, it, agents) }
+    }
+    var pendingReplyVisible by remember(pendingReply?.id) {
+        mutableStateOf(pendingReply?.assistantWaitDeadline?.let { it > System.currentTimeMillis() } == true)
+    }
+    LaunchedEffect(pendingReply?.id) {
+        val end = pendingReply?.assistantWaitDeadline ?: return@LaunchedEffect
+        kotlinx.coroutines.delay((end - System.currentTimeMillis()).coerceAtLeast(0))
+        pendingReplyVisible = false
+    }
     val elapsed = remember(messages, timeline, agents) { turnSeconds(messages, timeline, agents) }
     var query by rememberSaveable { mutableStateOf<String?>(null) }
+    val managerInput = if (thread == null && query == null) state.managerInput(destination.id) else null
+    var squadSent by remember(managerInput) { mutableStateOf(false) }
+    val secureMarkers = remember(managerInput,messages) {
+        val seen = mutableSetOf<String>()
+        if (managerInput == null) emptyMap() else messages.mapNotNull { message ->
+            SecureInputMarker.parse(message,managerInput.manager,managerInput.session.userId)
+                ?.takeIf { seen.add(it.id) }?.let { message.id to it }
+        }.toMap()
+    }
     var contextOpen by remember { mutableStateOf(false) }
     var reply by rememberSaveable { mutableStateOf<String?>(null) }
     var priorDraft by rememberSaveable { mutableStateOf("") }
@@ -175,18 +268,56 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     var failedRoute by rememberSaveable(transaction) { mutableStateOf<List<String?>?>(null) }
     val failed = failedRoute != null
     var loadingHistory by remember { mutableStateOf(false) }
-    var seek by remember { mutableStateOf(destination.eventId) }
+    var historyError by remember(destination.id) { mutableStateOf(false) }
+    var seekingMention by remember { mutableStateOf(destination.mention) }
+    var seek by remember { mutableStateOf(destination.eventId ?: "".takeIf { destination.mention }) }
+    var mentionRevision by remember { mutableStateOf<String?>(null) }
+    val highlightAlpha = remember { Animatable(1f) }
     var seekError by remember { mutableStateOf<String?>(null) }
     var pagesLeft by remember { mutableIntStateOf(5) }
     var highlight by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val roomList = rememberLazyListState()
     val list = if (thread == null) roomList else key(thread) { rememberLazyListState() }
+    var pulledHistory by remember(list) { mutableStateOf(false) }
+    val historyScroll = remember(list) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && consumed.y + available.y > 0) pulledHistory = true
+                return Offset.Zero
+            }
+        }
+    }
     var follow by rememberSaveable { mutableStateOf(destination.eventId == null) }
     val context = LocalContext.current
     var filesOpen by rememberSaveable { mutableStateOf(false) }
     var referencePreview by remember(destination.id) { mutableStateOf<FileReference?>(null) }
     var referencesOpen by rememberSaveable { mutableStateOf(false) }
+    val enteredAt = remember(destination.id) { Instant.now() }
+    val noticedTasks = remember(destination.id) { mutableSetOf<String>() }
+    var newTasks by remember(destination.id) { mutableStateOf(emptyList<BoardTask>()) }
+    val assistantRoom = state.assistantRooms.firstOrNull { it.id == destination.id }
+    val assistant = assistantRoom != null
+    val assistantPeer = assistantRoom?.let { it.target?.takeIf(String::isNotBlank)
+        ?: members.keys.singleOrNull { id -> id in agents } }
+    val groupReadStatus = state.matrix.usesGroupReadStatus(destination.id, assistant)
+    LaunchedEffect(state.tasks, state.taskIndexComplete, assistant) {
+        if (!assistant || !state.taskIndexComplete) return@LaunchedEffect
+        val created = state.tasks.filter { task ->
+            task.sourceRoomId == destination.id && task.parentTaskId == null &&
+                (task.kind == "main" || task.mainTaskId == task.taskId) &&
+                !state.archived(task.executionRoomId.orEmpty()) &&
+                runCatching { Instant.parse(task.created) }.getOrNull()?.let { !it.isBefore(enteredAt) } == true &&
+                noticedTasks.add(task.id)
+        }
+        if (created.isNotEmpty() && thread == null && query == null) newTasks = created
+    }
+    LaunchedEffect(newTasks) {
+        if (newTasks.isNotEmpty()) {
+            kotlinx.coroutines.delay(6520)
+            newTasks = emptyList()
+        }
+    }
     val referenceTeam = remember(state.teams, state.tasks, destination.id) { state.referenceTeam(destination.id) }
     var refs by rememberSaveable(destination.id, stateSaver = referenceSaver) { mutableStateOf(emptyList<FileReference>()) }
     referencePreview?.let { ref ->
@@ -328,6 +459,8 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     }
     BackHandler { back() }
     fun locate(event: String) {
+        seekingMention = false
+        highlight = null
         follow = false
         query = null
         seekError = null
@@ -335,9 +468,33 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
         seek = event
     }
 
-    LaunchedEffect(seek, ready, room?.previousBatch, seekError, thread) {
-        val event = seek ?: return@LaunchedEffect
-        if (!ready || seekError != null) return@LaunchedEffect
+    fun loadOlder() {
+        if (!ready || loadingHistory || room?.previousBatch == null || query != null || seek != null) return
+        loadingHistory = true
+        historyError = false
+        follow = false
+        scope.launch {
+            try { model.older(destination.id, skipInvisiblePages = true, topic = topicAnchor) }
+            catch (error: Exception) {
+                if (error is CancellationException) throw error
+                historyError = true
+            } finally { loadingHistory = false }
+        }
+    }
+    val autoHistory by rememberUpdatedState { if (!historyError) loadOlder() }
+    LaunchedEffect(list) {
+        snapshotFlow { pulledHistory to list.isScrollInProgress }.collect { (pulled, moving) ->
+            if (pulled && !moving) {
+                pulledHistory = false
+                if (!list.canScrollForward) autoHistory()
+            }
+        }
+    }
+
+    LaunchedEffect(seek, ready, room?.previousBatch, seekError, thread, loadingHistory) {
+        val requested = seek ?: return@LaunchedEffect
+        val event = requested.ifEmpty { room?.lastMention(state.session?.userId.orEmpty()).orEmpty() }
+        if (!ready || loadingHistory || seekError != null) return@LaunchedEffect
         follow = false
         val match = visible.find { it.containsEvent(event) }
         if (match != null) {
@@ -352,6 +509,9 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
             }
             list.scrollToItem(messages.lastIndex - index + if (summaryId == null && runLabel != null && thread == null) 1 else 0)
             follow = !list.canScrollBackward
+            mentionRevision = if (seekingMention) room?.messages?.firstOrNull { it.id == event }?.revisionId else null
+            seekingMention = false
+            highlightAlpha.snapTo(1f)
             highlight = event
             seek = null
             return@LaunchedEffect
@@ -369,10 +529,6 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
             }
         }
     }
-    LaunchedEffect(highlight) {
-        if (highlight != null) { kotlinx.coroutines.delay(1800); highlight = null }
-    }
-
     suspend fun prepare() {
         ready = false; roomError = null
         try {
@@ -386,6 +542,9 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
         } catch (error: Exception) { if (error is CancellationException) throw error; roomError = error.localizedMessage }
     }
     LaunchedEffect(destination.id, archived) { prepare() }
+    LaunchedEffect(state.syncReady) {
+        if (state.syncReady && !ready && roomError != null) prepare()
+    }
     LaunchedEffect(room?.fullMembership) {
         if (ready && !archived && room?.fullMembership == false) prepare()
     }
@@ -409,8 +568,33 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     var panel by rememberSaveable { mutableStateOf<String?>(null) }
     val unobscured = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused &&
         !contextOpen && !filesOpen && !referencesOpen && panel == null && draftPreview == null && referencePreview == null
-    LaunchedEffect(receipt, atEnd, ready, thread, query, seek, unobscured, list.canScrollBackward, list.isScrollInProgress) {
-        if (ready && seek == null && atEnd && thread == null && query == null && messages.isNotEmpty()) {
+    val highlightedKey = highlight?.let { event -> messages.firstOrNull { it.containsEvent(event) }?.timelineKey }
+    val minVisiblePixels = with(LocalDensity.current) { 40.dp.roundToPx() }
+    val targetVisible by remember(list, highlightedKey, minVisiblePixels) {
+        derivedStateOf {
+            val layout = list.layoutInfo
+            highlightedKey != null && layout.visibleItemsInfo.any {
+                it.key == highlightedKey && minOf(it.offset + it.size, layout.viewportEndOffset) -
+                    maxOf(it.offset, layout.viewportStartOffset) >= minOf(it.size, minVisiblePixels)
+            }
+        }
+    }
+    LaunchedEffect(highlight, targetVisible, unobscured, query, seek) {
+        if (highlight == null || !targetVisible || !unobscured || query != null || seek != null) return@LaunchedEffect
+        kotlinx.coroutines.delay(300)
+        if (!archived) {
+            mentionRevision?.let { event -> scope.launch { model.markRead(destination.id, mention = event) } }
+        }
+        kotlinx.coroutines.delay(1000)
+        highlightAlpha.animateTo(0f, tween(550))
+        highlight = null
+    }
+    LaunchedEffect(list.isScrollInProgress, targetVisible, thread) {
+        if (list.isScrollInProgress && !targetVisible) highlight = null
+    }
+    val readingMention = highlight != null && mentionRevision != null
+    LaunchedEffect(receipt, atEnd, ready, thread, query, seek, unobscured, list.canScrollBackward, list.isScrollInProgress, readingMention) {
+        if (ready && !readingMention && seek == null && atEnd && thread == null && query == null && messages.isNotEmpty()) {
             if (list.canScrollBackward && !list.isScrollInProgress) list.requestScrollToItem(0)
             if (unobscured && !archived && !list.canScrollBackward && !list.isScrollInProgress && receipt != room?.fullyRead) model.markRead(destination.id)
         }
@@ -496,6 +680,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                 Text(if (thread != null) "话题" else if (destination.target != null) "助手" else "协作房间 · ${members.size + 1} 位成员",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            managerInput?.let { ManagerSquadEntry(it,model,onSent = { squadSent = it }) }
             IconButton(onClick = { query = if (query == null) "" else null }) { Icon(Icons.Outlined.Search, "搜索会话", Modifier.size(19.dp)) }
             IconButton(onClick = { contextOpen = true }) { Icon(Icons.Outlined.MoreHoriz, "会话上下文") }
         }
@@ -523,25 +708,17 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
             } else if (failed) ErrorBanner("发送失败，草稿已保留")
             inputError?.let { ErrorBanner(it) }
             val pickTarget = members.isNotEmpty() && (members.size > 1 || destination.target == null)
-            if ((pickTarget && target.isNotEmpty()) || !atEnd) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                if (pickTarget && target.isNotEmpty()) {
-                    var menu by remember { mutableStateOf(false) }
-                    Box(Modifier.weight(1f)) {
-                        TextButton(onClick = { menu = true }) { Text(members[target]?.let { "发送给 @$it" } ?: if (target.isEmpty()) "@ 提及成员" else "成员已离开，请重选") }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            (mapOf("" to "全房间") + members).forEach { (id, name) ->
-                                DropdownMenuItem(
-                                    text = { Text(name) },
-                                    leadingIcon = if (id.isBlank()) null else ({ Avatar(name, true, state.avatarKey(id)) }),
-                                    onClick = { target = id; transaction = UUID.randomUUID().toString(); menu = false })
-                            }
+            if (pickTarget && target.isNotEmpty()) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                var menu by remember { mutableStateOf(false) }
+                Box(Modifier.weight(1f)) {
+                    TextButton(onClick = { menu = true }) { Text(members[target]?.let { "发送给 @$it" } ?: "成员已离开，请重选") }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        (mapOf("" to "全房间") + members).forEach { (id, name) ->
+                            DropdownMenuItem(
+                                text = { Text(name) },
+                                leadingIcon = if (id.isBlank()) null else ({ Avatar(name, true, state.avatarKey(id)) }),
+                                onClick = { target = id; transaction = UUID.randomUUID().toString(); menu = false })
                         }
-                    }
-                } else Spacer(Modifier.weight(1f))
-                if (!atEnd) key(thread) {
-                    HistoryJump(messages, room?.events.orEmpty(), room?.unread ?: 0) {
-                        follow = true
-                        scope.launch { list.scrollToItem(0) }
                     }
                 }
             }
@@ -576,73 +753,73 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
             val progress = state.upload?.takeIf { it.first == destination.id }?.second
             if (progress != null) LinearProgressIndicator({ progress / 100f }, Modifier.fillMaxWidth())
             else if (sendingFile || (attachment != null && state.sending)) LinearProgressIndicator(Modifier.fillMaxWidth())
-            Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(13.dp))
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(13.dp)).padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.height(6.dp))
+            val capsule = RoundedCornerShape(24.dp)
+            Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, capsule)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, capsule).padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
                 key(destination.id, target, thread, reply, editing) {
                     SpeechInput(ready && writable && !state.sending && !sendingFile && !failed, model, transaction to execution, append = { text, send ->
                         draft = listOf(draft, text).filter { it.isNotBlank() }.joinToString(" ")
                         transaction = UUID.randomUUID().toString()
                         if (send) voiceSend = transaction
                     }, error = { inputError = it }) { mic ->
-                        Box {
-                            IconButton(onClick = { attachmentsOpen = true }, enabled = attachable) { Icon(Icons.Outlined.Add, "附件") }
-                            DropdownMenu(expanded = attachmentsOpen, onDismissRequest = { attachmentsOpen = false }) {
-                                if (running && valid && !failed && editing == null) {
-                                    DropdownMenuItem(text = { Text("排队发送") }, onClick = {
+                        ChatComposer(draft, if (canSteer) "补充当前任务…" else "输入消息…",
+                            onDraft = { draft = it; inputError = null; transaction = UUID.randomUUID().toString() },
+                            trailing = {
+                                mic()
+                                Action(if (state.sending) "发送中" else if (failed) "重试" else "发送", sendEnabled, primary = true) { submit() }
+                            }) {
+                            if (editing == null) Box {
+                                IconButton(onClick = { attachmentsOpen = true }, enabled = attachable, modifier = Modifier.size(36.dp, 48.dp)) {
+                                    Icon(Icons.Outlined.Add, "添加附件")
+                                }
+                                DropdownMenu(expanded = attachmentsOpen, onDismissRequest = { attachmentsOpen = false }) {
+                                    if (running && valid && !failed && editing == null) {
+                                        DropdownMenuItem(text = { Text("排队发送") }, onClick = {
+                                            attachmentsOpen = false
+                                            if (model.state.value.execution(destination.id, target) == execution) {
+                                                model.enqueue(destination.id, QueuedMessage(referenceBody(draft.trim(), refs), target.ifBlank { null }, transaction,
+                                                    execution, attachment, messageRelations(reply, thread).withReferences(refs)))
+                                                draft = ""; refs = emptyList(); reply = null; transaction = UUID.randomUUID().toString()
+                                                model.attach(destination.id, null)
+                                            } else inputError = "执行已变化，请确认发送目标"
+                                        })
+                                    }
+                                    if (referenceTeam != null) DropdownMenuItem(text = { Text("引用团队文件") },
+                                        onClick = { attachmentsOpen = false; referencesOpen = true })
+                                    DropdownMenuItem(text = { Text("从我的文件选择") }, onClick = { attachmentsOpen = false; filesOpen = true })
+                                    DropdownMenuItem(text = { Text("照片") }, onClick = { attachmentsOpen = false; document.launch(arrayOf("image/*")) })
+                                    DropdownMenuItem(text = { Text("上传设备文件") }, onClick = { attachmentsOpen = false; document.launch(arrayOf("*/*")) })
+                                    DropdownMenuItem(text = { Text("粘贴图片") }, onClick = {
                                         attachmentsOpen = false
-                                        if (model.state.value.execution(destination.id, target) == execution) {
-                                            model.enqueue(destination.id, QueuedMessage(referenceBody(draft.trim(), refs), target.ifBlank { null }, transaction,
-                                                execution, attachment, messageRelations(reply, thread).withReferences(refs)))
-                                            draft = ""; refs = emptyList(); reply = null; transaction = UUID.randomUUID().toString()
-                                            model.attach(destination.id, null)
-                                        } else inputError = "执行已变化，请确认发送目标"
+                                        val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                                        val uri = clipboard?.primaryClip?.takeIf { it.itemCount > 0 && it.description.hasMimeType("image/*") }
+                                            ?.getItemAt(0)?.uri?.takeIf { it.scheme == "content" }
+                                        if (uri != null) pickFile(uri) else inputError = "剪贴板里没有可读取的图片"
                                     })
                                 }
-                                if (referenceTeam != null) DropdownMenuItem(text = { Text("引用团队文件") },
-                                    onClick = { attachmentsOpen = false; referencesOpen = true })
-                                DropdownMenuItem(text = { Text("从我的文件选择") }, onClick = { attachmentsOpen = false; filesOpen = true })
-                                DropdownMenuItem(text = { Text("照片") }, onClick = { attachmentsOpen = false; document.launch(arrayOf("image/*")) })
-                                DropdownMenuItem(text = { Text("上传设备文件") }, onClick = { attachmentsOpen = false; document.launch(arrayOf("*/*")) })
-                                DropdownMenuItem(text = { Text("粘贴图片") }, onClick = {
-                                    attachmentsOpen = false
-                                    val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
-                                    val uri = clipboard?.primaryClip?.takeIf { it.itemCount > 0 && it.description.hasMimeType("image/*") }
-                                        ?.getItemAt(0)?.uri?.takeIf { it.scheme == "content" }
-                                    if (uri != null) pickFile(uri) else inputError = "剪贴板里没有可读取的图片"
-                                })
                             }
-                        }
-                        if (pickTarget && target.isEmpty()) {
-                            var menu by remember { mutableStateOf(false) }
-                            Box {
-                                IconButton(enabled = attachable, onClick = { menu = true }) {
-                                    Icon(Icons.Outlined.AlternateEmail, "提及成员", Modifier.size(18.dp))
+                            if (!assistant) Box {
+                                var menu by remember { mutableStateOf(false) }
+                                IconButton(enabled = members.isNotEmpty() && ready && writable && !state.sending && !sendingFile, onClick = { menu = true },
+                                    modifier = Modifier.size(36.dp, 48.dp)) {
+                                    Icon(Icons.Outlined.AlternateEmail, "提及成员",
+                                        Modifier.size(18.dp))
                                 }
                                 DropdownMenu(menu, { menu = false }) {
                                     members.forEach { (id, name) ->
                                         DropdownMenuItem(text = { Text(name) }, leadingIcon = { Avatar(name, true, state.avatarKey(id)) },
-                                            onClick = { target = id; transaction = UUID.randomUUID().toString(); menu = false })
+                                            trailingIcon = if (editing == null && target == id) ({ Icon(Icons.Outlined.Check, "已选择") }) else null,
+                                            onClick = {
+                                                if (editing == null) target = id else draft = "${draft.trimEnd()} $id".trimStart()
+                                                transaction = UUID.randomUUID().toString()
+                                                menu = false
+                                            })
                                     }
                                 }
                             }
-                        }
-                        BasicTextField(draft, { draft = it; inputError = null; transaction = UUID.randomUUID().toString() },
-                            Modifier.weight(1f).heightIn(min = 48.dp).semantics { contentDescription = "消息输入框" }
-                                .onPreviewKeyEvent { event ->
-                                    if (event.key != Key.Tab || event.type != KeyEventType.KeyDown ||
-                                        event.isCtrlPressed || event.isAltPressed || event.isMetaPressed) return@onPreviewKeyEvent false
-                                    focus.moveFocus(if (event.isShiftPressed) FocusDirection.Previous else FocusDirection.Next)
-                                }, maxLines = 6,
-                            textStyle = chatBody.copy(color = MaterialTheme.colorScheme.onSurface),
-                            decorationBox = { input ->
-                                Box(Modifier.heightIn(min = 48.dp).padding(vertical = 8.dp), contentAlignment = Alignment.CenterStart) {
-                                    if (draft.isEmpty()) Text(if (canSteer) "补充当前任务…" else "写消息…", style = chatBody, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    input()
-                                }
-                            })
-                        mic()
-                        Action(if (state.sending) "发送中" else if (failed) "重试" else if (canSteer) "发送补充" else "发送", sendEnabled, primary = true) {
-                            submit()
+                            if (ready && writable) ContextMeter(state, model.api, destination.id, groupReadStatus, timeline)
                         }
                     }
                 }
@@ -657,15 +834,17 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                         RoomSearchResults(room, term.trim(), model, state, ::locate)
                     }
                 }
-                state.syncError?.let { ErrorBanner("会话同步：$it") }
-                if (seek != null && ready) {
+                state.syncError?.let { SyncStatus(it) }
+                if (squadSent) Text("请求已发送，等待 Manager 回报结果",Modifier.padding(horizontal = 12.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,style = MaterialTheme.typography.bodySmall)
+                if (state.syncError == null && seek != null && ready) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(seekError ?: "正在定位原消息…", Modifier.weight(1f).padding(start = 12.dp))
                         if (seekError != null) Action("重试") { pagesLeft = 5; seekError = null }
                         Action("取消") { seek = null; seekError = null }
                     }
                 }
-                roomError?.let { error ->
+                roomError?.takeIf { state.syncError == null }?.let { error ->
                     ErrorBanner(error)
                     Row {
                         TextButton(onClick = { scope.launch { prepare() } }) { Text("重试") }
@@ -679,17 +858,20 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                         Text("请在支持加密的 Matrix 客户端中继续对话。")
                     }
                 } else {
-                    if (!ready && roomError == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (state.syncError == null && !ready && roomError == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                     val (today, zone) = rememberChatDay()
-                    LazyColumn(Modifier.fillMaxSize().historyAnchor(list, follow), state = list, reverseLayout = true, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                    LazyColumn(Modifier.fillMaxSize().historyAnchor(list, follow).nestedScroll(historyScroll)
+                        .pointerInput(focus) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false); focus.clearFocus() } },
+                        state = list,
+                        reverseLayout = true, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                         if (summaryId == null && runLabel != null && thread == null) item(key = "current-run") {
                             RunSteps(emptyList(), true, runLabel, stop = stop)
                         }
-                        itemsIndexed(messages.asReversed(), key = { _, message -> message.previewId ?: message.id },
+                        itemsIndexed(messages.asReversed(), key = { _, message -> message.timelineKey },
                             contentType = { _, message ->
                                 when {
                                     message.attachment != null -> "attachment"
-                                    message.blocks.isNotEmpty() -> "run"
+                                    message.blocks.isNotEmpty() || message.runProcess != null -> "run"
                                     else -> "message"
                                 }
                             }) { index, message ->
@@ -698,7 +880,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                             val focusedCall = hit?.let { id -> timeline.firstOrNull { it.containsEvent(id) } }
                                 ?.blocks?.firstOrNull { it.text("type") == "tool_call" }
                                 ?.let { (it.obj("payload") ?: it).text("tool_call_id") }
-                            val bg = if (hit != null && focusedCall == null) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent
+                            val bg = if (hit != null && focusedCall == null) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f * highlightAlpha.value) else androidx.compose.ui.graphics.Color.Transparent
                             fun ChatMessage.displayTime() = previewId?.let { room?.events?.get(it)?.origin_server_ts } ?: timestamp
                             val position = messages.lastIndex - index
                             val previous = messages.getOrNull(position - 1)
@@ -710,58 +892,77 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                                 } == true
                             val process = message.processOnly(agents)
                             val gap = if (process || previous?.processOnly(agents) == true) 0.dp else 9.dp
-                            TimelineEntry(message.displayTime(), previous?.displayTime(), today, zone, Modifier.padding(top = gap).background(bg).semantics { isTraversalGroup = true }) { time ->
+                            TimelineEntry(message.displayTime(), previous?.displayTime(), today, zone, Modifier.padding(top = gap).background(bg, RoundedCornerShape(10.dp)).semantics {
+                                isTraversalGroup = true
+                                if (hit != null) stateDescription = "已定位到此消息"
+                            }) { time ->
                                 val waitingForDecision = runLabel != null && execution?.appliesTo(message) == true
-                                MessageBubble(message, time, elapsed[message.id], state, model, thumbnails, previous, inlineReply, compactApproval, waitingForDecision, runLabel.takeIf { message.id == summaryId }, focusedCall, focusedActivity, stop, ::locate, preview = { referencePreview = it }, review = { text ->
-                                    if (!canReplaceDraft()) {
-                                        inputError = "请先处理当前草稿或引用，再选择审查问题"
-                                    } else {
-                                        inputError = null
-                                        draft = text
-                                        reply = message.id
-                                        target = message.sender
+                                Column {
+                                    MessageBubble(message, time, elapsed[message.id], state, model, thumbnails, previous, inlineReply, compactApproval, waitingForDecision, runLabel.takeIf { message.id == summaryId }, focusedCall, focusedActivity, stop, ::locate, assistantPeer, groupReadStatus, managerInput, secureMarkers[message.id], preview = { referencePreview = it }, review = { text ->
+                                        if (!canReplaceDraft()) {
+                                            inputError = "请先处理当前草稿或引用，再选择审查问题"
+                                        } else {
+                                            inputError = null
+                                            draft = text
+                                            reply = message.id
+                                            target = message.sender
+                                            transaction = UUID.randomUUID().toString()
+                                        }
+                                    }) { action ->
+                                        when (action) {
+                                            "取回草稿" -> return@MessageBubble recover(message)
+                                            "引用" -> { if (editing != null) restoreDraft(); reply = message.id; editing = null }
+                                            "话题" -> { topicAnchor = message.id; follow = false }
+                                            "编辑" -> {
+                                                if (attachment != null || editing != null || failed || sendingFile || state.sending) {
+                                                    inputError = "请先处理当前附件或编辑，再编辑消息"
+                                                    return@MessageBubble
+                                                }
+                                                inputError = null
+                                                priorDraft = draft
+                                                priorReply = reply
+                                                priorRefs = refs
+                                                reply = null
+                                                editing = message.id
+                                                draft = message.displayBody
+                                                refs = message.fileRefs
+                                            }
+                                            "撤回" -> redacting = message.id
+                                        }
                                         transaction = UUID.randomUUID().toString()
                                     }
-                                }) { action ->
-                                    when (action) {
-                                        "取回草稿" -> return@MessageBubble recover(message)
-                                        "引用" -> { if (editing != null) restoreDraft(); reply = message.id; editing = null }
-                                        "话题" -> { topicAnchor = message.id; follow = false }
-                                        "编辑" -> {
-                                            if (attachment != null || editing != null || failed || sendingFile || state.sending) {
-                                                inputError = "请先处理当前附件或编辑，再编辑消息"
-                                                return@MessageBubble
-                                            }
-                                            inputError = null
-                                            priorDraft = draft
-                                            priorReply = reply
-                                            priorRefs = refs
-                                            reply = null
-                                            editing = message.id
-                                            draft = message.displayBody
-                                            refs = message.fileRefs
-                                        }
-                                        "撤回" -> redacting = message.id
+                                    if (pendingReplyVisible && pendingReply?.id == message.id) {
+                                        CircularProgressIndicator(Modifier.padding(start = if (assistant) 0.dp else 36.dp, top = 6.dp)
+                                            .size(12.dp).semantics { contentDescription = "助手已读，等待回复" },
+                                            strokeWidth = 1.5.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    transaction = UUID.randomUUID().toString()
                                 }
                             }
                         }
-                        if (room?.previousBatch != null && seek == null) item {
-                            TextButton(onClick = {
-                                loadingHistory = true
-                                scope.launch {
-                                    try { model.older(destination.id) }
-                                    catch (error: Exception) { if (error is CancellationException) throw error; roomError = error.localizedMessage }
-                                    finally { loadingHistory = false }
-                                }
-                            }, enabled = !loadingHistory, modifier = Modifier.fillMaxWidth()) { Text(if (loadingHistory) "加载中…" else "加载更早消息") }
+                        if (room?.previousBatch != null && seek == null && query == null) item(key = "older-history") {
+                            val label = when {
+                                loadingHistory -> "加载中…"
+                                historyError -> "加载历史失败，点按重试"
+                                else -> "加载更早消息"
+                            }
+                            TextButton(onClick = ::loadOlder, enabled = ready && !loadingHistory,
+                                modifier = Modifier.fillMaxWidth()) { Text(label) }
                         }
                     }
                 }
             }
-            if (room != null && !room.encrypted && query == null && thread == null && state.assistantRooms.any { it.id == room.id }) {
-                ConversationHandle(room.id in state.roomProgress.pending) { panel = it }
+            if (ready && !atEnd && list.canScrollBackward && messages.isNotEmpty() && room?.encrypted != true && query == null && panel == null) key(thread) {
+                HistoryJump(messages, room?.events.orEmpty(), room?.unread ?: 0,
+                    Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 8.dp)) {
+                    follow = true
+                    scope.launch { list.scrollToItem(0) }
+                }
+            }
+            if (room != null && !room.encrypted && query == null && thread == null && assistant) {
+                ConversationHandle(room.id in state.roomProgress.pending, newTasks) {
+                    if (it == "任务") newTasks = emptyList()
+                    panel = it
+                }
                 panel?.let { kind ->
                     ConversationPanel(kind, room, visible, state, model, referenceTeam, { panel = null }, ::locate)
                 }
@@ -892,7 +1093,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
             val start = (hit.body.indexOf(term, ignoreCase = true) - 12).coerceAtLeast(0)
             val excerpt = (if (start > 0) "…" else "") + hit.body.drop(start).take(90).replace('\n', ' ')
             val date = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(hit.timestamp))
-            SummaryRow(excerpt, "${room.members[hit.sender] ?: hit.sender} · $date", account = state.avatarKey(hit.sender)) { locate(hit.id) }
+            SummaryRow(excerpt, "${room.members[hit.sender] ?: hit.sender} · $date", account = state.avatarKey(hit.sender, room)) { locate(hit.id) }
         }
     }
 }
@@ -930,16 +1131,37 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
     }
 }
 
-@Composable internal fun MessageText(body: String, mine: Boolean, plain: Boolean = false, openMenu: () -> Unit) {
+@Composable internal fun MessageText(body: String, mine: Boolean, plain: Boolean = false, manager: Boolean = false, openMenu: () -> Unit) {
+    val team = if (mine && manager) remember(body) { SquadCatalog.deploymentTeam(body) } else null
+    if (team != null) {
+        var details by rememberSaveable { mutableStateOf(false) }
+        Row(Modifier.background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(11.dp))
+            .combinedClickable(onLongClick = openMenu, onClick = { details = true })
+            .padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("部署小队 · $team", style = chatBody)
+            Icon(Icons.Outlined.ChevronRight, "查看部署指令", Modifier.size(18.dp))
+        }
+        if (details) AlertDialog(onDismissRequest = { details = false }, title = { Text("部署指令") },
+            text = { SelectionContainer {
+                Text(body.lines().joinToString("\n") { it.trimStart() }, Modifier.verticalScroll(rememberScrollState()))
+            } },
+            confirmButton = { TextButton(onClick = { details = false }) { Text("关闭") } })
+        return
+    }
     val shape = if (mine) RoundedCornerShape(11.dp, 0.dp, 11.dp, 11.dp) else RoundedCornerShape(0.dp, 11.dp, 11.dp, 11.dp)
     val bg = if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer
     Box((if (plain) Modifier.fillMaxWidth() else Modifier.widthIn(max = 310.dp).background(bg, shape))
         .combinedClickable(onClickLabel = "打开消息菜单", onLongClick = openMenu, onClick = openMenu)
         .then(if (plain) Modifier else Modifier.padding(horizontal = 9.dp, vertical = 6.dp))) {
-        if (body.contains(markdownToken) || hasTable(body)) MarkdownText(body, onMessage = openMenu)
+        if (body.contains(markdownToken) || hasTable(body) || LocalMessageMentions.current?.hasMention(body) == true)
+            MarkdownText(body, onMessage = openMenu)
         else Text(body, style = chatBody)
     }
 }
+
+// Keep the interactive process row when a streamed answer replaces its preview.
+internal val ChatMessage.timelineKey: String
+    get() = (runProcess ?: this).let { it.previewId ?: it.id }
 
 private fun ChatMessage.processOnly(agents: Set<String>) = sender in agents && !stopped && quoteId(true) == null &&
     blocks.isNotEmpty() && blocks.all { it.text("type") == "thinking" || it.text("type") == "tool_call" }
@@ -957,7 +1179,7 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
     return null
 }
 
-@Composable private fun MessageBubble(message: ChatMessage, time: String, elapsed: Long?, state: AppState, model: AppViewModel, thumbnails: ChatThumbnails, previous: ChatMessage?, inlineReply: String?, compactApproval: Boolean, waitingForDecision: Boolean, runLabel: String?, focusedCall: String?, focusedActivity: String?, stop: (() -> Unit)?, locate: (String) -> Unit, preview: (FileReference) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
+@Composable private fun MessageBubble(message: ChatMessage, time: String, elapsed: Long?, state: AppState, model: AppViewModel, thumbnails: ChatThumbnails, previous: ChatMessage?, inlineReply: String?, compactApproval: Boolean, waitingForDecision: Boolean, runLabel: String?, focusedCall: String?, focusedActivity: String?, stop: (() -> Unit)?, locate: (String) -> Unit, assistantPeer: String?, groupReadStatus: Boolean, managerInput: ManagerInputContext?, secureMarker: SecureInputMarker?, preview: (FileReference) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
     val mine = message.sender == state.session?.userId
     val room = state.matrix.rooms[state.selectedRoom?.id]
     val name = if (mine) "你" else room?.members?.get(message.sender)?.removePrefix("@")?.substringBefore(':') ?: message.sender
@@ -965,8 +1187,8 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
     val clipboard = LocalClipboardManager.current
     val tracked = mine && room?.events?.get(message.id)?.content?.obj(READ_AUDIENCE) != null
     val readers = if (!tracked) emptyList() else
-        remember(room.events, room.receipts, room.threadReceipts, state.agentIds, state.humanIds, message.revisionId) {
-            room.readMembers(message, state.agentIds, state.humanIds)
+        remember(room.events, room.receipts, room.threadReceipts, state.agentIds, state.humanIds, message.revisionId, groupReadStatus) {
+            room.readMembers(message, state.agentIds, state.humanIds, includeUnconfirmed = groupReadStatus)
         }
     val read = mine && !tracked && remember(room?.events, room?.receipts, room?.threadReceipts, room?.members, state.agentIds, message.revisionId) {
         room?.readBy(message, state.agentIds) == true
@@ -993,11 +1215,11 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (!direct && process && previous?.sender == message.sender) Spacer(Modifier.width(28.dp))
         else if (!mine && !direct) Box(if (process) Modifier.padding(top = 10.dp).semantics { contentDescription = "$name · $time" } else Modifier) {
-            Avatar(name, true, state.avatarKey(message.sender))
+            Avatar(name, true, state.avatarKey(message.sender, room))
         }
         Column(Modifier.weight(1f), horizontalAlignment = if (mine) Alignment.End else Alignment.Start, verticalArrangement = Arrangement.spacedBy(3.dp)) {
             if (!process && !mine && !direct) Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.labelMedium)
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 15.sp, lineHeight = 21.sp))
             rejected?.let { result ->
                 val reason = when {
                     result.replyId != null -> "收到拒绝回执，Agent 也已回复，请先核对"
@@ -1013,20 +1235,41 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
                 }
             }
             if (directReply == null) quote?.let { id ->
-                Text("↳ " + (room?.messages?.find { it.containsEvent(id) }?.quotedBody ?: "原消息已撤回或尚未加载"),
+                val original = room?.messages?.find { it.containsEvent(id) }
+                val excerpt = original?.let {
+                    it.hidingAssistantAddress(it.quotedBody, it.redundantAssistantRecipient(state.session?.userId, assistantPeer))
+                }
+                Text("↳ " + (excerpt ?: "原消息已撤回或尚未加载"),
                     Modifier.clickable { locate(id) }, maxLines = if (mine) 2 else 1, overflow = TextOverflow.Ellipsis,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
             val request = if (room != null && state.assistants.any { it.matrixUserID == message.sender })
                 Approval.parse(message, room.id) else null
-            val text = message.displayBody.ifBlank { if (message.fileRefs.isEmpty()) "" else "引用 ${message.fileRefs.size} 个工作空间文件" }
+            val recipient = message.redundantAssistantRecipient(state.session?.userId, assistantPeer)
+            val raw = message.displayBody.ifBlank { if (message.fileRefs.isEmpty()) "" else "引用 ${message.fileRefs.size} 个工作空间文件" }
+            val text = message.hidingAssistantAddress(raw, recipient)
             val link = remember(text) { taskLink(text) }
             val linkedTask = if (room != null) link?.resolve(room.id, state.tasks) else null
-            Box {
-                if (message.blocks.isNotEmpty()) RunContent(message, state, model, link, linkedTask != null, runLabel, focusedCall, review, focusedActivity, stop) { menu = true }
-                else if (request?.prompt == null && text.isNotBlank()) MessageText(answerText ?: text, mine, direct) { menu = true }
+            var member by remember(message.id) { mutableStateOf<String?>(null) }
+            val people = room?.members.orEmpty()
+            val mentions = remember(people, message.content) { MessageMentions(people, message) { member = it } }
+            member?.let { id ->
+                val label = people[id] ?: id.substringBefore(':').removePrefix("@")
+                AlertDialog(onDismissRequest = { member = null }, title = { Text(label) },
+                    text = { SelectionContainer { Text(id) } }, icon = { Avatar(label, account = state.avatarKey(id)) },
+                    confirmButton = { TextButton(onClick = { member = null }) { Text("关闭") } })
+            }
+            CompositionLocalProvider(LocalMessageMentions provides mentions) { Box {
+                if (managerInput != null && secureMarker != null) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (secureMarker.message.isNotBlank()) MessageText(secureMarker.message,false,direct) { menu = true }
+                    key(managerInput,secureMarker.id) { ManagerSecureInputCard(managerInput,secureMarker,model) }
+                }
+                else if (message.blocks.isNotEmpty() || message.runProcess != null) RunContent(message, state, model, link, linkedTask != null, runLabel, focusedCall, review, focusedActivity, stop, recipient) { menu = true }
+                else if (request?.prompt == null && text.isNotBlank()) MessageText(
+                    answerText?.let { message.hidingAssistantAddress(it, recipient) } ?: text, mine, direct, managerInput != null
+                ) { menu = true }
                 if (menu) DropdownMenu(expanded = true, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(text = { Text("复制") }, onClick = { clipboard.setText(AnnotatedString(text)); menu = false })
+                    DropdownMenuItem(text = { Text("复制") }, onClick = { clipboard.setText(AnnotatedString(raw)); menu = false })
                     if (tracked) DropdownMenuItem(text = { Text("阅读状态") }, onClick = { menu = false; showReaders = true })
                     val actions = mutableListOf("话题")
                     if (room != null && state.writable(room.id)) {
@@ -1036,7 +1279,7 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
                     if (mine && room != null && state.writable(room.id, "m.room.redaction")) actions.add("撤回")
                     actions.forEach { label -> DropdownMenuItem(text = { Text(label) }, onClick = { menu = false; action(label) }) }
                 }
-            }
+            } }
             val meta = message.content.obj("org.agentteams.coordination")?.obj("channel_meta")?.obj("teamharness_coordination")
             val taskId = meta?.text("task_id") ?: meta?.text("main_task_id")
             val task = linkedTask ?: if (taskId == null) null else state.tasks.singleOrNull { it.taskId == taskId && room != null && room.id in listOf(it.sourceRoomId, it.executionRoomId) }
@@ -1075,28 +1318,46 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
                 ApprovalCard(request, state.sending, status, message.decisionActivity, focusedActivity) { approve, txn -> model.answer(request, approve, txn) }
             }
             if (!process) Row(Modifier.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                val status = when {
-                    message.stopped -> "已停止"
-                    message.streaming && !waitingForDecision -> "正在输出…"
-                    accepted -> "$time 已补充至当前轮" + if (read) " · 已读" else ""
-                    elapsed != null -> "$time · 用时 " + if (elapsed < 60) "$elapsed 秒" else "${elapsed / 60} 分 ${elapsed % 60} 秒"
-                    readers.isNotEmpty() -> "$time ${readers.readSummary()}"
-                    read -> "$time 已读"
-                    mine -> "$time 已发送"
-                    else -> time
+                val muted = MaterialTheme.colorScheme.onSurfaceVariant
+                val style = MaterialTheme.typography.bodyMedium
+                if (mine && groupReadStatus) {
+                    Text(time, color = muted, style = style)
+                    Text(when {
+                        accepted -> "已加入当前执行"
+                        steer && rejected == null -> "补充待确认"
+                        else -> readers.readSummary(group = true)
+                    },
+                        if (readers.isNotEmpty()) Modifier.clickable(role = Role.Button, onClickLabel = "查看已读和未读成员") {
+                            showReaders = true
+                        }.padding(vertical = 3.dp) else Modifier,
+                        color = muted, style = style)
+                } else {
+                    val status = when {
+                        message.stopped -> "已停止"
+                        message.streaming && !waitingForDecision -> "正在输出…"
+                        accepted -> "$time 已加入当前执行" + if (read) " · 已读" else ""
+                        elapsed == 0L -> "$time · 用时不到 1 秒"
+                        elapsed != null -> "$time · 用时 " + if (elapsed < 60) "$elapsed 秒" else "${elapsed / 60} 分 ${elapsed % 60} 秒"
+                        readers.isNotEmpty() -> "$time ${readers.readSummary()}"
+                        read -> "$time 已读"
+                        mine -> "$time 已发送"
+                        else -> time
+                    }
+                    Text(status, if (tracked) Modifier.clickable(onClickLabel = "查看阅读状态") { showReaders = true } else Modifier,
+                        color = muted, style = style)
                 }
-                Text(status, if (tracked) Modifier.clickable(onClickLabel = "查看阅读状态") { showReaders = true } else Modifier,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                 if (!direct && directReply != null) Text("↳ 原消息", Modifier.clickable(onClickLabel = "定位原消息") { locate(directReply) },
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
         }
-        if (mine) Avatar("我", true, state.avatarKey(message.sender))
+        if (mine) Avatar("我", true, state.avatarKey(message.sender, room))
     }
 }
 
-internal fun List<ReadMember>.readSummary(): String {
+internal fun List<ReadMember>.readSummary(group: Boolean = false): String {
+    if (isEmpty()) return "已发送"
     val read = count { it.read }
+    if (group) return "已读 $read"
     return if (size == 1) { if (read == 1) "已读" else "未读" }
     else "已读 $read · 未读 ${size - read}"
 }
@@ -1119,7 +1380,7 @@ internal fun List<ReadMember>.readSummary(): String {
                 if (failed) ErrorBanner("未能刷新阅读状态")
                 if (readers.isEmpty() && !loading && !failed) Text("暂无可用的阅读回执")
                 LazyColumn(Modifier.heightIn(max = 320.dp)) {
-                    items(readers, key = { it.id }) { member ->
+                    items(readers.sortedByDescending(ReadMember::read), key = { it.id }) { member ->
                         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Avatar(member.name, true, state.avatarKey(member.id))
@@ -1158,7 +1419,7 @@ internal class ChatThumbnails {
 @Composable private fun ChatGallery(images: List<ChatMessage>, state: AppState, model: AppViewModel, thumbnails: ChatThumbnails) {
     var selected by rememberSaveable { mutableStateOf(images.first().id) }
     val current = images.find { it.id == selected } ?: images.first()
-    var viewing by remember { mutableStateOf(false) }
+    var viewing by rememberSaveable { mutableStateOf(false) }
     key(current.id) {
         ChatAttachment(current, state, model, thumbnails, viewing, { viewing = it }) { delta ->
             images.getOrNull(images.indexOf(current) + delta)?.let { selected = it.id }
@@ -1212,6 +1473,7 @@ internal class ChatThumbnails {
     }
     val url = message.attachment ?: return
     var file by remember(message.id, url) { mutableStateOf<PreviewRequest?>(null) }
+    var originalOpen by rememberSaveable(message.id, url) { mutableStateOf(false) }
     var saved by remember(message.id, message.attachment) { mutableStateOf<List<String>?>(null) }
     var working by remember(message.id) { mutableStateOf(false) }
     var error by remember(message.id) { mutableStateOf<String?>(null) }
@@ -1233,8 +1495,8 @@ internal class ChatThumbnails {
         team.humanMembers.any { it.name == state.profile?.name } }
     val savedTeams = remember(message.id, url) { mutableStateMapOf<String, List<String>>() }
     val personalLabel = if (saved == null) "保存到我的文件" else "已保存 · 打开个人文件"
-    val original = remember(message.id, url, filename) { PreviewRequest(filename) { model.attachment(url) } }
-    fun open() { error = null; if (view == null) file = original else view(true) }
+    val original = remember(message.id, url, filename) { PreviewRequest(filename, origin = "会话附件") { model.attachment(url) } }
+    fun open() { error = null; if (view == null) originalOpen = true else view(true) }
     fun personal(payload: FilePayload? = null) = attachmentAction {
         val path = saved
         if (path == null) saved = model.saveAttachment(message, original = payload)
@@ -1245,13 +1507,16 @@ internal class ChatThumbnails {
         if (path == null) savedTeams[team.name] = model.saveAttachment(message, team.name, payload)
         else file = PreviewRequest(path.last()) { model.workspaceFile(path, team.name) }
     }
-    @Composable fun FileMenu(payload: FilePayload?, enabled: Boolean, includeArtifact: Boolean = false) {
+    @Composable fun FileMenu(payload: FilePayload?, enabled: Boolean, includeArtifact: Boolean = false, overlay: Boolean = false) {
         var menu by remember { mutableStateOf(false) }
         Box {
             IconButton(enabled = enabled, onClick = { menu = true }) {
-                Icon(Icons.Outlined.MoreVert, if (includeArtifact) "$filename 文件操作" else "保存到团队文件区")
+                Icon(Icons.Outlined.MoreVert, if (includeArtifact) "$filename 文件操作" else "保存到团队文件区",
+                    modifier = if (overlay) Modifier.background(Color.Black.copy(alpha = 0.65f), CircleShape).padding(3.dp) else Modifier,
+                    tint = if (overlay) Color.White else LocalContentColor.current)
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                if (overlay) DropdownMenuItem(text = { Text("文件详情") }, onClick = { menu = false; open() })
                 if (includeArtifact) {
                     owner?.let { DropdownMenuItem(text = { Text("查看所属任务") }, onClick = { menu = false; model.openRoomTask(it.id) }) }
                     DropdownMenuItem(text = { Text(personalLabel) }, onClick = { menu = false; personal() })
@@ -1263,7 +1528,25 @@ internal class ChatThumbnails {
             }
         }
     }
-    if (artifact != null) {
+    if (message.videoAttachment) {
+        key(url) {
+            val context = LocalContext.current
+            ChatVideoAttachment(filename, size, actions = {
+                val exporting = remember { mutableStateOf(false) }
+                SaveDocument(safeFilename(filename), info?.text("mimetype") ?: "video/mp4", "下载",
+                    exporting, button = { _, enabled, launch ->
+                        VideoFileMenu(filename, !working && enabled, download = launch,
+                            personalLabel = if (saved == null) "个人文件" else "打开个人文件",
+                            savePersonal = { personal() },
+                            teams = teams.map { team ->
+                                val label = if (team.name in savedTeams) "打开 ${team.title}" else team.title
+                                label to { teamFile(team, null) }
+                            },
+                            share = { attachmentAction { openAttachment(context, filename, model.attachment(url), share = true) } })
+                    }) { output -> output.write(model.attachment(url).bytes) }
+            }) { model.attachment(url) }
+        }
+    } else if (artifact != null && !image) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) {
                 ArtifactRow(TaskFile(artifact.text("name") ?: filename, size = size), owner?.title ?: "任务暂不可访问", working) {
@@ -1273,27 +1556,53 @@ internal class ChatThumbnails {
             FileMenu(null, !working, includeArtifact = true)
         }
     } else {
-        if (image && (size == null || size <= 4 * 1024 * 1024)) {
-            val thumb = thumbnails.image(url) {
+        val thumb = if (image && (size == null || size <= 4 * 1024 * 1024)) {
+            thumbnails.image(url) {
                 withContext(Dispatchers.IO) { decodeImage(model.attachment(url, thumbnail = true).bytes, 600) }
             }
-            thumb?.let {
-                Image(it.asImageBitmap(), filename, Modifier.sizeIn(maxWidth = 196.dp, maxHeight = 160.dp)
+        } else null
+        if (thumb != null) {
+            Box {
+                Image(thumb.asImageBitmap(), "查看原图 $filename", Modifier.sizeIn(maxWidth = 242.dp, maxHeight = 216.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .clickable(enabled = !working) { open() })
+                Box(Modifier.align(Alignment.TopEnd)) { FileMenu(null, !working, includeArtifact = true, overlay = true) }
+            }
+        } else if (!image) {
+            val ext = filename.substringAfterLast('.', "").uppercase()
+            val formattedSize = size?.let { android.text.format.Formatter.formatShortFileSize(LocalContext.current, it) }
+            Row(Modifier.clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
+                verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f).heightIn(min = 56.dp).clickable(enabled = !working) { open() }.padding(horizontal = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    val colors = MaterialTheme.colorScheme
+                    Box(Modifier.size(36.dp).background(if (ext == "PDF") colors.errorContainer else colors.surface, RoundedCornerShape(7.dp)),
+                        contentAlignment = Alignment.Center) {
+                        if (ext.isEmpty() || ext.length > 4) Icon(Icons.Outlined.Description, null, Modifier.size(18.dp))
+                        else Text(ext, style = MaterialTheme.typography.labelSmall, color = if (ext == "PDF") colors.onErrorContainer else colors.onSurface)
+                    }
+                    Column {
+                        Text(filename, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
+                        Text(listOfNotNull(ext.takeIf { it.isNotEmpty() }, formattedSize).joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    }
+                }
+                FileMenu(null, !working, includeArtifact = true)
+            }
+        } else {
+            val details = listOfNotNull(filename.takeIf { it != message.body || message.attachmentTarget != null },
+                info?.text("mimetype"), size?.let { "$it B" })
+            if (details.isNotEmpty()) Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+            FlowRow {
+                Action(if (image) "查看图片" else "查看文件", !working) { open() }
+                TextButton(enabled = !working, onClick = { personal() }) { Text(personalLabel) }
+                if (teams.isNotEmpty()) FileMenu(null, !working)
             }
         }
-        val details = listOfNotNull(filename.takeIf { it != message.body || message.attachmentTarget != null },
-            info?.text("mimetype"), size?.let { "$it B" })
-        if (details.isNotEmpty()) Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
-        FlowRow {
-            Action(if (image) "查看图片" else "查看文件", !working) { open() }
-            TextButton(enabled = !working, onClick = { personal() }) { Text(personalLabel) }
-            if (teams.isNotEmpty()) FileMenu(null, !working)
-        }
     }
-    if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (working) LinearProgressIndicator()
     error?.let { ErrorBanner(it) }
-    (if (viewing) original else file)?.let { request ->
+    (file ?: original.takeIf { viewing || originalOpen })?.let { request ->
         FilePreviewDialog(request, switchImage = switchImage.takeIf { !working && viewing }, actions = if (request !== original) null else { payload, busy ->
             Column {
                 if (working) LinearProgressIndicator()
@@ -1303,7 +1612,10 @@ internal class ChatThumbnails {
                     if (teams.isNotEmpty()) FileMenu(payload, !working && !busy)
                 }
             }
-        }) { file = null; view?.invoke(false) }
+        }) {
+            if (file != null) file = null
+            else { originalOpen = false; view?.invoke(false) }
+        }
     }
 }
 
@@ -1542,8 +1854,17 @@ internal fun hasTable(body: String): Boolean {
     return table
 }
 
-internal fun markdownRenderer(context: android.content.Context, tables: Boolean): Markwon =
+internal fun markdownRenderer(context: android.content.Context, tables: Boolean, preview: ((ChatWebLink) -> Unit)? = null): Markwon =
     Markwon.builder(context).usePlugin(object : io.noties.markwon.AbstractMarkwonPlugin() {
+        override fun configureConfiguration(builder: io.noties.markwon.MarkwonConfiguration.Builder) {
+            if (preview != null) builder.linkResolver { view, value ->
+                val link = ChatWebLink.parse(value)
+                if (link != null) preview(link)
+                else if (value.startsWith("https://matrix.to/") || value.startsWith("mailto:")) {
+                    io.noties.markwon.LinkResolverDef().resolve(view, value)
+                }
+            }
+        }
         override fun configureTheme(builder: io.noties.markwon.core.MarkwonTheme.Builder) {
             builder.headingTextSizeMultipliers(floatArrayOf(1.2f, 1.15f, 1.1f, 1f, 1f, 1f))
         }
@@ -1554,9 +1875,20 @@ internal fun markdownRenderer(context: android.content.Context, tables: Boolean)
 @Composable fun MarkdownText(body: String, modifier: Modifier = Modifier, onMessage: (() -> Unit)? = null) {
     val context = LocalContext.current
     val tables = remember(body) { hasTable(body) }
-    val markwon = remember(context, tables) { markdownRenderer(context, tables) }
+    var webLink by remember { mutableStateOf<ChatWebLink?>(null) }
+    val chat = onMessage != null
+    val markwon = remember(context, tables, chat) {
+        if (chat) markdownRenderer(context, tables) { webLink = it } else markdownRenderer(context, tables)
+    }
+    webLink?.let { ChatWebPreview(it) { webLink = null } }
     val color = MaterialTheme.colorScheme.onSurface.toArgb()
     val linkColor = MaterialTheme.colorScheme.tertiary.toArgb()
+    val mentions = LocalMessageMentions.current
+    val blue = (if (isSystemInDarkTheme()) androidx.compose.ui.graphics.Color(0xff79b5ff)
+        else androidx.compose.ui.graphics.Color(0xff175ccd)).toArgb()
+    val rendered = remember(body, markwon, mentions, blue) {
+        if (mentions?.hasMention(body) == true) mentions.render(markwon.toMarkdown(body), blue) else null
+    }
     // TableRowSpan draws over non-breaking spaces, so expose the original cells to screen readers.
     val layout = if (tables) modifier.fillMaxWidth().semantics { contentDescription = body } else modifier
     AndroidView(modifier = layout, factory = { TextView(it).apply {
@@ -1568,12 +1900,13 @@ internal fun markdownRenderer(context: android.content.Context, tables: Boolean)
     } }, update = { view ->
         view.setTextColor(color)
         view.setLinkTextColor(linkColor)
-        if (view.tag != body) {
-            markwon.setMarkdown(view, body)
-            view.tag = body
+        val identity = rendered ?: body
+        if (view.tag != identity) {
+            if (rendered == null) markwon.setMarkdown(view, body) else markwon.setParsedMarkdown(view, rendered)
+            view.tag = identity
         }
         if (onMessage != null) {
-            view.setOnClickListener { onMessage() }
+            view.setOnClickListener(if (rendered == null) View.OnClickListener { onMessage() } else null)
             view.setOnLongClickListener { onMessage(); true }
         }
     })

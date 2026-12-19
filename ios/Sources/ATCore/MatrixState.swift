@@ -46,6 +46,16 @@ public struct MatrixEvent: Codable, Sendable {
 }
 
 public struct SyncResponse: Decodable, Sendable {
+    package func avatarChanged(for user: String, current: String?) -> Bool {
+        func changed(_ event: MatrixEvent) -> Bool {
+            event.type == "m.room.member" && event.state_key == user &&
+                event.content["membership"] == .string("join") && event.content["avatar_url"]?.string != current
+        }
+        return rooms?.join?.values.contains { room in
+            room.state?.events?.contains(where:changed) == true || room.timeline?.events?.contains(where:changed) == true
+        } == true
+    }
+
     public let next_batch: String
     public let rooms: Rooms?
     public let account_data: EventBatch?
@@ -330,6 +340,14 @@ public struct ChatRoom: Identifiable, Sendable {
 
     public var latestEventID: String? { messages.max { $0.updatedAt < $1.updatedAt }?.latestID }
     // A room receipt cannot point at an m.thread reply. The private marker can.
+    // Public room receipts must stay on the main timeline and never pass the jump target.
+    package func receiptThrough(_ event: String) -> String? {
+        guard let target = events[event] else { return nil }
+        guard target.content["m.relates_to"]?.object?["rel_type"]?.string == "m.thread" else { return event }
+        return messages.filter { $0.updatedAt <= target.timestamp && $0.threadID == nil }
+            .max { $0.updatedAt < $1.updatedAt }?.latestID
+    }
+
     public var receiptEventID: String? {
         messages.filter { $0.threadID == nil || $0.latestID != $0.id }
             .max { $0.updatedAt < $1.updatedAt }?.latestID ?? latestEventID
@@ -360,10 +378,30 @@ public struct ChatRoom: Identifiable, Sendable {
         }
     }
 
+    private func mentionBoundary(for user: String) -> Double? {
+        [fullyRead, receipts[user]].compactMap { $0.flatMap { events[$0]?.timestamp } }.max()
+    }
+
+    package func unreadMentions(for user: String) -> [ChatMessage] {
+        guard highlights > 0, !user.isEmpty else { return [] }
+        let boundary = mentionBoundary(for:user)
+        return messages.filter {
+            $0.sender != user && !$0.sender.isEmpty && $0.updatedAt > (boundary ?? -.infinity) &&
+                $0.content["m.mentions"]?.object?["user_ids"]?.strings.contains(user) == true
+        }
+    }
+
+    // Server highlights may outlive the read marker. Keep the server count only
+    // while older pages could still contain mentions we haven't loaded.
+    package func mentionSummary(for user: String) -> (count:Int, event:String?) {
+        guard highlights > 0, !user.isEmpty else { return (0,nil) }
+        let matches = unreadMentions(for:user)
+        let partial = previousBatch != nil && mentionBoundary(for:user) == nil
+        return (partial ? highlights : min(highlights,matches.count),matches.last?.id)
+    }
+
     public func latestMention(for user: String) -> String? {
-        messages.last {
-            $0.content["m.mentions"]?.object?["user_ids"]?.strings.contains(user) == true && isUnread($0,for:user)
-        }?.id
+        unreadMentions(for:user).last?.id
     }
 
     public var lastActivity: Double { messages.map(\.updatedAt).max() ?? 0 }

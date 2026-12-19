@@ -2,7 +2,7 @@ package org.agentteams.mobile.core
 
 import java.io.IOException
 
-data class AvatarKey(val kind: String, val name: String) {
+data class AvatarKey(val kind: String, val name: String, val mxc: String? = null) {
     init {
         require(kind in setOf("agent", "human") && name.isNotBlank() && name != "." && name != "..")
     }
@@ -27,6 +27,15 @@ fun Team.memberAvatar(name: String): AvatarKey? {
 }
 
 suspend fun ApiClient.avatar(s: AccountSession, key: AvatarKey, expired: () -> Unit = {}): ByteArray {
+    if (key.mxc?.startsWith("mxc://") == true) {
+        try {
+            return attachment(s, key.mxc, thumbnail = true).bytes
+        } catch (_: IOException) {
+            // Older servers may no longer have the media.
+        } catch (_: IllegalArgumentException) {
+            // Invalid media ID in a member event.
+        }
+    }
     val server = ServerAddress(s.controller)
     val view = s.dashboard
     if (view != null && view.userId == s.userId && view.controller == s.controller) {

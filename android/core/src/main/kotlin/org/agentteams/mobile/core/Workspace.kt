@@ -17,8 +17,10 @@ import java.text.Collator
     val humanMembers: List<Member> = emptyList(), val members: List<Member> = emptyList(),
     val workerMembers: List<Member> = emptyList(), val leaderName: String = "",
     val teamRoomID: String = "", val leaderDMRoomID: String = "",
+    val description: String = "", val leaderResponsibilities: String = "", val workerNames: List<String> = emptyList(),
 ) {
-    @Serializable data class Member(val name: String, val role: String? = null, val matrixUserID: String? = null, val matrixUserId: String? = null)
+    @Serializable data class Member(val name: String, val role: String? = null, val matrixUserID: String? = null, val matrixUserId: String? = null,
+        val runtime: String = "", val skills: List<String> = emptyList())
     val title: String get() = teamName?.takeIf(String::isNotEmpty) ?: name
     fun matches(teamId: String?) = teamId != null && (name == teamId || teamName == teamId)
     fun isAdmin(profile: Profile?, userId: String?): Boolean {
@@ -68,7 +70,8 @@ import java.text.Collator
     val reviewNote get() = task_review?.takeIf {
         !submission_id.isNullOrBlank() && it.text("submissionId") == submission_id && status != null && it.text("status") == status
     }?.text("note")?.takeIf(String::isNotBlank)
-    fun originEvent(room: String) = task_origin?.takeIf { matrixRoomId(it.text("room_id")) == room }
+    val originRoomId: String? get() = matrixRoomId(task_origin?.text("room_id"))
+    fun originEvent(room: String) = task_origin?.takeIf { originRoomId == room }
         ?.text("event_id")?.takeIf(String::isNotBlank)
     val executionRoomId: String? get() = matrixRoomId(room_id)
 }
@@ -193,6 +196,11 @@ fun displayFilename(filename: String): String {
 val ChatMessage.attachment: String? get() = content.text("url")?.takeIf {
     warning == null && it.startsWith("mxc://") && content.text("msgtype") in setOf("m.file", "m.image", "m.audio", "m.video")
 }
+
+val ChatMessage.videoAttachment: Boolean get() = attachment != null && (
+    content.text("msgtype") == "m.video" ||
+        (content.text("msgtype") == "m.file" && content.obj("info")?.text("mimetype")?.startsWith("video/", ignoreCase = true) == true)
+    )
 
 suspend fun ApiClient.teams(s: AccountSession): List<Team> =
     json.decodeFromString<TeamList>(controller(s, listOf("teams"))).teams

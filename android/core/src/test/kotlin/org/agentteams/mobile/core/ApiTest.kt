@@ -18,6 +18,43 @@ class ApiTest {
     private val api = ApiClient()
     private fun session() = AccountSession(server.url("/matrix/").toString(), server.url("/controller/").toString(), "test-token", "@alice:s")
     private fun enqueue(body: String, code: Int = 200) { server.enqueue(MockResponse().setResponseCode(code).setBody(body).addHeader("Content-Type", "application/json")) }
+    @Test fun chatContextIsScopedAndHonorsReadOnly() = runBlocking {
+        val ids = mapOf("room_id" to "!r+s:s", "agent_id" to "@agent:s")
+        enqueue("""{"status":"ready","used_tokens":65,"window_tokens":100,"read_only":true}""")
+        val usage = api.chatContext(session(), "!r+s:s", "@agent:s")
+        assertEquals(ContextBand.Orange, usage.band)
+        assertFalse(usage.canOptimize)
+        val get = server.takeRequest()
+        assertEquals("Bearer test-token", get.getHeader("Authorization"))
+        assertTrue("no-store" in get.getHeader("Cache-Control").orEmpty())
+        assertEquals("/controller/api/v1/chat/context", get.requestUrl!!.encodedPath)
+        ids.forEach { (key, value) -> assertEquals(value, get.requestUrl!!.queryParameter(key)) }
+        for (action in ContextAction.entries) {
+            enqueue("""{"status":"queued"}""")
+            val queued = api.chatContext(session(), "!r+s:s", "@agent:s", action)
+            assertTrue(queued.pending && !queued.canOptimize && queued.fraction == null)
+            val post = server.takeRequest()
+            assertEquals("POST", post.method)
+            assertEquals("/controller/api/v1/chat/context/" + action.path, post.path)
+            assertEquals(ids, json.decodeFromString<Map<String, String>>(post.body.readUtf8()))
+        }
+        assertEquals(listOf("Green","Green","Yellow","Yellow","Orange","Orange","Red","Red"),
+            listOf(0,49,50,64,65,79,80,120).map { ChatContextUsage("ready", it.toLong(), 100).band?.name })
+        assertNull(ChatContextUsage("ready", 20, 0).fraction)
+        assertEquals("优化上下文", ToolStep(buildJsonObject { put("tool_name", "context_compaction") }).action)
+    }
+
+    @Test fun chatContextShowsCompactCountsAndDistinguishesZeroFromMissing() {
+        assertEquals("21.1K / 1.05M · 2%", ChatContextUsage("ready", 21_147, 1_048_576, true).summary)
+        assertEquals("0 / 258.4K · 0%", ChatContextUsage("unavailable", 0, 258_400).summary)
+        assertNull(ChatContextUsage("unavailable").summary)
+        assertNull(ChatContextUsage("unavailable").band)
+        assertEquals(listOf(ContextBand.Green, ContextBand.Green, ContextBand.Yellow, ContextBand.Orange, ContextBand.Red),
+            listOf(0L, 49L, 50L, 65L, 80L).map { ChatContextUsage("ready", it, 100).band })
+        assertEquals("1 / 1M · <0.1%", ChatContextUsage("ready", 1, 1_000_000).summary)
+        assertEquals("120 / 100 · 120%", ChatContextUsage("ready", 120, 100).summary)
+    }
+
     @Test fun sessionReceiptsUseMatrixV1AndStopIfThePageCursorRepeats() = runBlocking {
         enqueue("""{"chunk":[{"event_id":"r1","type":"com.agentteams.session_receipt","content":{"version":1,"status":"read",
             "m.relates_to":{"rel_type":"com.agentteams.session_receipt","event_id":"edit"}}}],"next_batch":"a+b"}""")
@@ -285,6 +322,21 @@ class ApiTest {
         assertEquals(403, assertFailsWith<ApiException> { api.teamFiles(s, view, "blue", emptyList()) }.status)
         enqueue("{}", 401)
         assertEquals(401, assertFailsWith<ApiException> { api.workspaceFiles(s, "alice", emptyList()) }.status)
+    }
+
+    @Test fun ownAvatarUsesMatrixWithoutDashboard() = runBlocking {
+        val s = session()
+        enqueue("""{"avatar_url":"mxc://s/portrait"}""")
+        val key = AvatarKey("human", "alice", api.profileAvatar(s))
+        val profile = server.takeRequest()
+        assertEquals(listOf("profile", s.userId, "avatar_url"), profile.requestUrl!!.pathSegments.takeLast(3))
+        assertEquals("Bearer test-token", profile.getHeader("Authorization"))
+        enqueue("image")
+        assertEquals("image", api.avatar(s, key).decodeToString())
+        val image = server.takeRequest()
+        assertEquals("/matrix/_matrix/client/v1/media/download/s/portrait", image.path)
+        assertNull(image.getHeader("Cookie"))
+        assertEquals("Bearer test-token", image.getHeader("Authorization"))
     }
 
     @Test fun avatarUsesDashboardIdentityAndPublicPresetFallback() = runBlocking {

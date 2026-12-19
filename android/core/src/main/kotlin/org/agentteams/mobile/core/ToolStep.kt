@@ -11,6 +11,8 @@ private fun JsonElement?.record(): JsonObject? = when {
 
 private val successes = setOf("succeeded", "success", "completed")
 private val failures = setOf("failed", "error")
+private val commandTools = setOf("execute_command", "executecommand", "execute_shell_command", "bash", "exec", "shell", "exec_command")
+private val subagentTools = setOf("spawn_agent", "send_input", "resume_agent", "wait_agent", "close_agent", "subagent")
 internal val JsonObject.toolFinished get() = text("status") in successes || text("status") in failures
 
 private val taskActions = mapOf(
@@ -20,26 +22,109 @@ private val taskActions = mapOf(
     "files_get" to "下载产物到工作区", "files_put" to "发布任务产物",
 )
 
+data class SubagentRow(val key: String, val indices: MutableList<Int>, var name: String = "", var avatar: Int = 0,
+                       var task: String = "", var status: String = "")
+
+private fun ToolStep.children(): List<JsonObject> {
+    (data["subagents"] as? JsonArray)?.let { return it.filterIsInstance<JsonObject>() }
+    if ((data.text("subagent_action") ?: name) !in subagentTools) return emptyList()
+    val agents = data.obj("result")?.get("agents") as? JsonArray
+    if (!agents.isNullOrEmpty()) return agents.filterIsInstance<JsonObject>()
+    val label = target ?: return emptyList()
+    return listOf(buildJsonObject {
+        put("name", label.substringBefore(" · ", ""))
+        put("task", label.substringAfter(" · "))
+    })
+}
+
+fun subagentRows(calls: List<ToolStep?>): List<SubagentRow> {
+    val rows = mutableListOf<SubagentRow>()
+    val groups = mutableMapOf<String,SubagentRow>()
+    val avatars = mutableMapOf<String,Int>()
+    calls.forEachIndexed { index, call ->
+        val children = call?.children().orEmpty()
+        if (children.isEmpty()) rows.add(SubagentRow("step-$index", mutableListOf(index)))
+        children.forEachIndexed { offset, child ->
+            val name = child.text("name").orEmpty()
+            val id = child.text("id").orEmpty().ifBlank { name.ifBlank { "anonymous-$index-$offset" } }
+            val row = groups.getOrPut(id) {
+                SubagentRow("child-$id", mutableListOf()).also { rows.add(it) }
+            }
+            if (name.isNotBlank()) row.name = name
+            if (row.indices.lastOrNull() != index) row.indices.add(index)
+            if (row.task.isEmpty()) row.task = child.text("task").orEmpty()
+            row.status = when (child.text("status")) {
+                "creating", "pendingInit" -> "创建中"
+                "created" -> "已创建"
+                "running" -> "工作中"
+                "completed" -> "已完成"
+                "errored", "failed" -> "失败"
+                "stopped", "interrupted" -> "已停止"
+                "shutdown" -> "已关闭"
+                null -> if (call?.failed == true) "失败" else if (call?.running == true) "创建中" else "已创建"
+                else -> "结果未确认"
+            }
+        }
+    }
+    // A later wait event may be the first one to include the child's name.
+    groups.values.forEachIndexed { index, row ->
+        if (row.name.isEmpty()) row.name = "子智能体 ${index + 1}"
+        row.avatar = 1 + avatars.getOrPut(row.name) {
+            var value = row.name.encodeToByteArray().fold(0) { n, b -> (31 * n + (b.toInt() and 255)) % 6 }
+            if (avatars.size < 6) while (value in avatars.values) value = (value + 1) % 6
+            value
+        }
+    }
+    return rows
+}
+
+fun processCounts(rows: List<SubagentRow>, steps: Int, tools: Int, live: Boolean): String {
+    val total = rows.count { it.name.isNotEmpty() }
+    val working = if (live) rows.count { it.status == "工作中" || it.status == "创建中" } else 0
+    return buildList {
+        add("$steps 步")
+        if (tools > 0) add("$tools 次工具")
+        if (working > 0) add("$working 个子智能体工作中")
+        else if (total > 0) add("$total 个子智能体")
+    }.joinToString(" · ")
+}
+
 class ToolStep(val data: JsonObject) {
     val name = data.text("tool_name").orEmpty()
-    private val tool = name.lowercase().replace('-', '_').replace(' ', '_')
-    private val task = tool == "teamharness.task" || tool == "mcp__teamharness__task"
-    val shortName = name.takeUnless { task || it.isBlank() }
     val arguments = data["arguments"] ?: data["args"]
     private val args = arguments.record()
-    private val taskAction = if (task) args?.text("action") else null
+    val tool = data.text("subagent_action")?.takeIf { it in subagentTools }
+        ?: name.lowercase().replace('-', '_').replace(' ', '_')
+    val isCommand = tool in commandTools
+    private val task = tool == "teamharness.task" || tool == "mcp__teamharness__task"
+    private val artifact = tool == "teamharness.artifact" || tool == "mcp__teamharness__artifact"
+    private val message = tool == "teamharness.message" || tool == "mcp__teamharness__message"
+    private val harness = task || artifact || message
+    private val subagent = tool in subagentTools
+    val shortName = name.takeUnless { harness || subagent || tool == "context_compaction" || it.isBlank() }
+    private val taskAction = args?.text("action")
     private val github = if (tool.startsWith("github_")) tool.substringAfter('.', "") else ""
     val action = when (tool) {
-        "read", "read_file" -> "读取文件"
-        "write", "write_file", "edit" -> "写入文件"
-        "apply_patch", "applypatch" -> "应用补丁"
+        "context_compaction" -> "优化上下文"
+        "read", "read_file", "readfile" -> "读取文件"
+        "write", "write_file", "writefile" -> "写入文件"
+        "edit", "edit_file", "editfile" -> "修改文件"
+        "apply_patch", "applypatch", "patch" -> "应用补丁"
         "web_search", "websearch" -> "网页搜索"
-        "grep", "search" -> "搜索"
-        "execute_command", "executecommand", "execute_shell_command", "bash", "exec", "shell" -> "终端"
+        "grep", "search", "search_files" -> "搜索"
+        in commandTools -> "运行命令"
         "list_directory", "listdirectory" -> "列出目录"
         "task", "delegate" -> "派发任务"
+        "spawn_agent" -> "创建子智能体"
+        "send_input" -> "向子智能体发送消息"
+        "resume_agent" -> "恢复子智能体"
+        "wait_agent" -> "等待子智能体"
+        "close_agent" -> "关闭子智能体"
+        "subagent" -> "子智能体操作"
         else -> when {
             task -> taskActions[taskAction] ?: "任务操作"
+            artifact && taskAction == "publish_file" -> "发布产物"
+            message && taskAction == "send" -> "发送消息"
             github == "get_file_contents" -> if (args?.text("path") in setOf(".", "/")) "列出目录" else "读取文件"
             github == "push_files" -> "批量写入文件"
             github == "create_or_update_file" -> "写入文件"
@@ -49,15 +134,21 @@ class ToolStep(val data: JsonObject) {
             else -> "工具调用"
         }
     }
-    val target = listOf("title", "filePath", "file_path", "path", "file", "query", "command", "value")
-        .firstNotNullOfOrNull { args?.text(it)?.trim()?.takeIf(String::isNotBlank) }?.substringBefore('\n')
-        ?: if (task) args?.text("taskId") else null
+    val target = when {
+        isCommand -> (args?.text("command") ?: args?.text("value") ?: (arguments as? JsonPrimitive)
+            ?.takeIf { it.isString && args == null }?.content)?.take(512)?.lineSequence()?.firstOrNull { it.isNotBlank() }
+        subagent -> (data.text("subagent_target") ?: args?.text("target"))?.substringBefore('\n')?.takeIf(String::isNotBlank)
+        task && taskAction !in setOf("files_list", "files_read", "files_get", "files_put") -> args?.text("title") ?: args?.text("taskId")
+        harness -> null
+        else -> listOf("title", "filePath", "file_path", "path", "file", "query", "command", "value")
+            .firstNotNullOfOrNull { args?.text(it)?.trim()?.takeIf(String::isNotBlank) }?.substringBefore('\n')
+    }
 
     private val result = data["result"].record()
     private val envelope = if (result?.get("truncated") == JsonPrimitive(false)) result["preview"].record() ?: result else result
     private val text = (envelope?.get("content") as? JsonArray)?.filterIsInstance<JsonObject>()
         ?.firstOrNull { it.text("type") == "text" }?.text("text")
-    private val receipt = if (task) envelope?.get("structuredContent").record() ?: text?.let { JsonPrimitive(it).record() } ?: envelope else null
+    private val receipt = if (harness) envelope?.get("structuredContent").record() ?: text?.let { JsonPrimitive(it).record() } ?: envelope else null
     private val status = data.text("status")
     val failed = status in failures || result?.get("isError") == JsonPrimitive(true) ||
         envelope?.get("isError") == JsonPrimitive(true) || receipt?.get("ok") == JsonPrimitive(false)
@@ -68,10 +159,17 @@ class ToolStep(val data: JsonObject) {
         active && running -> "进行中"
         else -> "结果未确认"
     }
-    val durationMs: Long? get() {
-        val start = (data["started_at"] as? JsonPrimitive)?.longOrNull ?: return null
-        val end = (data["finished_at"] as? JsonPrimitive)?.longOrNull ?: return null
-        return (end - start).takeIf { it >= 0 }
+    val lineTitle = if (isCommand) {
+        if (failed) action else target ?: action
+    } else listOfNotNull(action, target ?: shortName).joinToString(" · ")
+    val startedAt = (data["started_at"] as? JsonPrimitive)?.longOrNull
+    val finishedAt = (data["finished_at"] as? JsonPrimitive)?.longOrNull
+    val timingEstimated = data["timing_estimated"] == JsonPrimitive(true)
+    val durationMs = if (startedAt != null && finishedAt != null && startedAt >= 0 && finishedAt > startedAt)
+        finishedAt - startedAt else null
+    val durationLabel = durationMs?.let {
+        val label = if (it < 100) "${it}ms" else "%.1fs".format(java.util.Locale.ROOT, it / 1000.0)
+        if (timingEstimated) "≈$label" else label
     }
     private fun resultLabel(): String? {
         if (failed) return null
@@ -86,10 +184,27 @@ class ToolStep(val data: JsonObject) {
             return "找到 $count 项" + if (response["incomplete_results"] == JsonPrimitive(true)) "，结果不完整" else ""
         }
         if (receipt == null || status !in successes) return null
+        fun filename(path: String?) = path?.takeUnless { '\n' in it || '\r' in it }
+            ?.substringAfterLast('/')?.substringAfterLast('\\')?.takeIf(String::isNotBlank)?.take(512)
+        if (artifact && taskAction == "publish_file") {
+            val file = receipt.obj("artifact")
+            return filename(file?.text("filename")).takeIf {
+                receipt["ok"] == JsonPrimitive(true) && file?.text("status") == "published" &&
+                    file.text("eventId")?.startsWith('$') == true
+            }
+        }
+        if (message && taskAction == "send") return "已发送到会话".takeIf {
+            receipt["ok"] == JsonPrimitive(true) && receipt["dryRun"] != JsonPrimitive(true) &&
+                receipt.text("messageId")?.startsWith('$') == true
+        }
         val item = receipt.obj("task")
         val review = receipt.obj("review") ?: item?.obj("review")
         return when (taskAction) {
-            "files_list" -> (receipt["files"] as? JsonArray)?.let { "收到 ${it.size} 份产物" }
+            "files_list" -> (receipt["files"] as? JsonArray)?.takeIf { receipt.text("taskId") == args?.text("taskId") && !args?.text("taskId").isNullOrBlank() }
+                ?.let { "${it.size} 个文件" }
+            "files_get", "files_read" -> filename(receipt.text("name")).takeIf {
+                receipt.text("taskId") == args?.text("taskId") && !args?.text("taskId").isNullOrBlank()
+            }
             "submit" -> when {
                 item?.text("status") == "submitted" -> "已提交，待验收"
                 item?.text("status") == "completed" && item.obj("handoff") != null -> "已提交并交接"
@@ -109,6 +224,7 @@ class ToolStep(val data: JsonObject) {
 
     val summary: String? by lazy {
         resultLabel()?.let { return@lazy it }
+        if (harness && !failed) return@lazy null
         val value = receipt ?: envelope
         sequenceOf(value?.text("message"), value?.obj("error")?.text("message"), value?.text("error"),
             value?.text("reason"), value?.obj("error")?.text("code"), data.text("error"), value?.text("output"),

@@ -35,13 +35,23 @@ struct ToolProcess:View {
     var search = ""
     var live:Execution?
     var stop:(() -> Void)?
+    var streaming = false
+    var continued = false
     @State private var dismissedSearch = ""
+    @State private var liveExpansion: Bool?
+    private var running: Bool {
+        if continued { return false }
+        if let phase { return phase == .running || phase == .stopping }
+        return live != nil || streaming || steps.contains(where:\.running)
+    }
     private var showing:Bool {
-        expanded || (!search.isEmpty && dismissedSearch != search && steps.contains { $0.matches(search) })
+        (running ? liveExpansion ?? true : expanded) ||
+            (!search.isEmpty && dismissedSearch != search && steps.contains { $0.matches(search) })
     }
     private func toggle() {
         let wasOpen = showing
         dismissedSearch = wasOpen ? search : ""
+        if running { liveExpansion = !wasOpen }
         expanded = !wasOpen
     }
 
@@ -64,11 +74,13 @@ struct ToolProcess:View {
 
     var body:some View {
         let calls = steps.filter(\.call)
+        let groups = SubagentGroup.rows(steps.map(\.block))
+        let counts = SubagentGroup.counts(groups,steps:steps.count,tools:calls.count,live:running)
         let failures = steps.filter(\.failed).count
         let pending = steps.last(where:\.waiting)
         let state = status
         VStack(alignment:.leading,spacing:3) {
-            if live != nil || phase == .stopping || phase == .running && steps.contains(where:\.running) {
+            if (live != nil && phase?.ended != true) || phase == .stopping || phase == .running && steps.contains(where:\.running) {
                 HStack(spacing:6) {
                     Button(action:toggle) {
                         HStack(spacing:5) {
@@ -82,10 +94,10 @@ struct ToolProcess:View {
                                 .frame(height:26).contentShape(Rectangle())
                         }.help("停止本轮执行")
                     }
-                    if let current = steps.last(where:{ $0.running || $0.waiting }) ?? steps.last {
+                    if !steps.isEmpty {
                         Button(action:toggle) {
                             HStack(spacing:4) {
-                                Text(current.title + (current.waiting ? " · " + current.status : "")).lineLimit(1)
+                                Text(counts).lineLimit(1)
                                 Image(systemName:"chevron.right").rotationEffect(.degrees(showing ? 90 : 0))
                             }.foregroundStyle(Color.muted).frame(height:26).contentShape(Rectangle())
                         }
@@ -95,16 +107,12 @@ struct ToolProcess:View {
             } else {
                 Button { toggle() } label: {
                     HStack(spacing:4) {
-                        Image(systemName:"list.bullet.indent").font(.system(size:11))
-                        Text(calls.isEmpty && failures == 0 ? "思考摘要" : "执行过程")
-                            .fontWeight(.medium).foregroundStyle(Color.primary).fixedSize()
-                        if !calls.isEmpty {
-                            ViewThatFits(in:.horizontal) {
-                                Text("\(steps.count)步 · \(calls.count)次工具调用")
-                                Text("\(steps.count)步 · \(calls.count)次")
-                                Text("\(calls.count) 次")
-                            }
+                        if phase == .completed && failures == 0 {
+                            Image(systemName:"checkmark").foregroundStyle(.green).accessibilityLabel("已完成")
+                        } else {
+                            Image(systemName:"list.bullet.indent").font(.system(size:11))
                         }
+                        Text(counts).monospacedDigit().accessibilityLabel("执行过程，" + counts)
                         if failures > 0 {
                             Image(systemName:"exclamationmark.circle.fill").foregroundStyle(Color.danger)
                                 .accessibilityLabel("\(failures) 次异常").help("\(failures) 次异常")
@@ -125,26 +133,66 @@ struct ToolProcess:View {
                     .help(showing ? "收起执行过程" : "展开执行过程")
                     .accessibilityValue(showing ? "已展开" : "已收起")
             }
-            if showing {
-                VStack(alignment:.leading,spacing:0) {
-                    ForEach(steps) { step in
-                        ToolStep(step:step,first:step.id == steps.first?.id,last:step.id == steps.last?.id)
-                            .background(step.matches(search) ? Color.lime.opacity(0.22) : .clear,in:RoundedRectangle(cornerRadius:5))
-                    }
-                }.frame(maxWidth:420,alignment:.leading)
+            if showing && !steps.isEmpty {
+                ToolProcessSteps(steps:steps,groups:groups,search:search,followingLive:running)
             }
-        }
+        }.onChange(of:running) { _,_ in liveExpansion = nil }
+    }
+}
+
+private struct ToolProcessSteps: View {
+    let steps: [ToolActivity]
+    let groups: [SubagentGroup]
+    let search: String
+    let followingLive: Bool
+    private struct Layout: Equatable {
+        var height: CGFloat = 0
+        var distanceToBottom: CGFloat = 0
+    }
+    @State private var layout = Layout()
+
+    var body: some View {
+        ScrollViewReader { scroll in
+            ScrollView {
+                VStack(alignment:.leading,spacing:0) {
+                    ForEach(groups) { group in
+                        SubagentDisclosure(group:group,reveal:group.indices.contains { steps[$0].matches(search) }) {
+                            ForEach(group.indices,id:\.self) { index in
+                                let step = steps[index]
+                                ToolStep(step:step,nested:!group.name.isEmpty,first:step.id == steps.first?.id,last:step.id == steps.last?.id)
+                                    .background(step.matches(search) ? Color.actionPrimary.opacity(0.22) : .clear,in:RoundedRectangle(cornerRadius:5))
+                                    .id(step.id)
+                            }
+                        }
+                    }
+                }.onGeometryChange(for:Layout.self) { content in
+                    Layout(height:content.size.height,
+                           distanceToBottom:content.size.height - (content.bounds(of:.scrollView)?.maxY ?? 0))
+                } action: { next in
+                    let shouldFollow = followingLive && layout.distanceToBottom <= 2 && next.height != layout.height
+                    layout = next
+                    if shouldFollow,next.distanceToBottom > 2,let last = steps.last { scroll.scrollTo(last.id,anchor:.bottom) }
+                }
+            }.frame(height:min(4 * ToolStep.rowHeight,max(layout.height,CGFloat(steps.count) * ToolStep.rowHeight)))
+                .onAppear {
+                    if followingLive,let last = steps.last { scroll.scrollTo(last.id,anchor:.bottom) }
+                }
+        }.frame(maxWidth:420,alignment:.leading)
     }
 }
 
 private struct ToolStep:View {
+    static let rowHeight: CGFloat = 26
+    private static let elapsedWidth: CGFloat = 32
     let step:ToolActivity
+    let nested:Bool
     let first:Bool
     let last:Bool
     @State private var expanded = false
 
     private var hasDetails:Bool {
-        !step.fields.isEmpty || !step.summary.isEmpty || (!step.name.isEmpty && step.name != step.title)
+        step.block["activity_only"] != .bool(true) &&
+            (!step.fields.isEmpty || !step.summary.isEmpty || (!step.name.isEmpty && step.name != step.title))
     }
 
     var body:some View {
@@ -156,7 +204,16 @@ private struct ToolStep:View {
                     .accessibilityValue(expanded ? "已展开" : "已收起")
                 if expanded { details }
             } else { row }
-        }.font(.system(size:13))
+        }.font(nested ? .caption2 : .system(size:13))
+            .overlay(alignment:.topLeading) {
+                if let time = step.elapsed,let detail = step.elapsedHelp {
+                    Text(time).font(.system(size:11)).monospacedDigit().foregroundStyle(Color.muted)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                        .frame(width:Self.elapsedWidth,height:Self.rowHeight,alignment:.leading)
+                        .contentShape(Rectangle()).help(detail).accessibilityLabel(detail)
+                        .padding(.leading,30)
+                }
+            }
             .background(alignment:.leading) {
                 if !last { Rectangle().fill(Color.secondary.opacity(0.25)).frame(width:1).padding(.leading,12).padding(.top,21) }
                 if !first { Rectangle().fill(Color.secondary.opacity(0.25)).frame(width:1,height:5).padding(.leading,12).frame(maxHeight:.infinity,alignment:.top) }
@@ -170,18 +227,15 @@ private struct ToolStep:View {
         let color:Color = step.failed ? .danger : step.waiting ? .pendingTool : step.running ? .running : .primary
         return VStack(alignment:.leading,spacing:0) {
             HStack(spacing:5) {
-                Image(systemName:icon).font(.system(size:14)).foregroundStyle(color).frame(width:25)
+                Image(systemName:icon).font(.system(size:nested ? 11 : 14)).foregroundStyle(color).frame(width:25)
                     .accessibilityLabel(step.status)
-                HStack(spacing:3) {
-                    if let time = step.elapsed {
-                        Image(systemName:"clock").font(.system(size:10))
-                        Text(time).monospacedDigit()
-                    }
-                }.font(.system(size:11)).foregroundStyle(Color.muted).frame(minWidth:61,alignment:.leading).fixedSize()
+                Color.clear.frame(width:Self.elapsedWidth,height:Self.rowHeight)
                 if thinking {
                     Text(step.summary.isEmpty ? step.title : step.summary).foregroundStyle(Color.muted)
                 } else {
-                    Image(systemName:step.symbol).foregroundStyle(color).accessibilityLabel(step.title)
+                    if step.name == "context_compaction" {
+                        ContextWand().foregroundStyle(color).accessibilityHidden(true)
+                    } else { Image(systemName:step.symbol).foregroundStyle(color).accessibilityLabel(step.title) }
                     if step.symbol == "terminal" && !step.target.isEmpty {
                         Text(verbatim:step.target).help(step.target)
                     } else {
@@ -197,10 +251,10 @@ private struct ToolStep:View {
                     Image(systemName:"chevron.right").font(.system(size:10,weight:.medium))
                         .foregroundStyle(Color.muted).rotationEffect(.degrees(expanded ? 90 : 0))
                 }
-            }.lineLimit(1).frame(height:26).padding(.trailing,6)
+            }.lineLimit(1).frame(height:Self.rowHeight).padding(.trailing,6)
             if expanded && step.failed && !step.summary.isEmpty {
                 Text(step.summary).font(.system(size:12)).textSelection(.enabled)
-                    .foregroundStyle(Color.danger).padding(.leading,96).padding(.bottom,4)
+                    .foregroundStyle(Color.danger).padding(.leading,Self.elapsedWidth + 35).padding(.bottom,4)
             }
         }.contentShape(Rectangle())
     }

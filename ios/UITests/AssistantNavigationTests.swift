@@ -165,6 +165,77 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testManagerSecureInputFixture() throws {
+        let environment = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(environment["AT_NATIVE_SECURE_FIXTURE"] == "http://127.0.0.1:19743",
+                          "Requires the isolated loopback fixture.")
+        let address = "http://127.0.0.1:19743"
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-controllerAddress",address]
+        app.launch()
+        let assistant = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "AgentTeams 助手")).firstMatch
+        let account = app.textFields["用户名或完整 Matrix ID"]
+        if account.waitForExistence(timeout:3) {
+            let password = app.secureTextFields["密码"]
+            for field in [account,password] {
+                for _ in 0..<5 where !field.isHittable { app.swipeUp(velocity:.slow) }
+                XCTAssertTrue(field.isHittable)
+                field.tap()
+                field.typeText("fixture\n")
+            }
+            let login = app.buttons["进入工作区"]
+            for _ in 0..<5 where !login.isHittable && !assistant.exists { app.swipeUp(velocity:.slow) }
+            if !assistant.exists { login.tap() }
+        }
+        XCTAssertTrue(assistant.waitForExistence(timeout:20))
+        assistant.tap()
+        let menu = app.navigationBars.buttons.matching(NSPredicate(format:"identifier == %@ OR label == %@",
+                                                                   "chat.squads.menu","部署模版")).firstMatch
+        let template = app.buttons["部署开发小队"]
+        let version = app.staticTexts.containing(NSPredicate(format:"label BEGINSWITH %@", "清单版本")).firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout:12))
+        XCTAssertFalse(template.exists)
+        XCTAssertFalse(version.exists)
+        menu.tap()
+        XCTAssertTrue(template.waitForExistence(timeout:6))
+        XCTAssertFalse(version.exists)
+        capture("squad-menu-ios")
+        template.tap()
+        XCTAssertTrue(version.waitForExistence(timeout:6))
+        capture("squad-form-ios")
+        app.buttons["关闭"].tap()
+        XCTAssertTrue(menu.waitForExistence(timeout:6))
+        XCTAssertFalse(template.exists)
+
+        let secure = app.secureTextFields["API Key"]
+        XCTAssertTrue(secure.waitForExistence(timeout:15))
+        let purpose = app.staticTexts["将凭证保存到此部署的模型连接。"]
+        let privacy = app.staticTexts["凭证加密提交，不会发到聊天，也不会作为模型输入。"]
+        XCTAssertTrue(purpose.exists)
+        XCTAssertTrue(privacy.exists)
+        XCTAssertLessThan(purpose.frame.maxY,secure.frame.minY)
+        XCTAssertGreaterThan(privacy.frame.minY,secure.frame.maxY)
+        XCTAssertFalse(app.staticTexts["https://api.openai.com/v1"].exists)
+        XCTAssertTrue(app.staticTexts["准备好了，请核对连接后输入凭证。"].exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "[secure_input:")).firstMatch.exists)
+        capture("secure-input-ios-pending")
+        app.buttons["连接详情"].tap()
+        XCTAssertTrue(app.staticTexts["https://api.openai.com/v1"].exists)
+        XCTAssertTrue(purpose.exists)
+        app.buttons["收起连接详情"].tap()
+        secure.tap()
+        secure.typeText("native-qa-fixture-only")
+        let submit = app.buttons["保存连接"]
+        for _ in 0..<3 where !submit.isHittable { app.swipeUp(velocity:.slow) }
+        XCTAssertTrue(submit.isHittable)
+        submit.tap()
+        XCTAssertTrue(app.staticTexts["已保存，待验证"].waitForExistence(timeout:15))
+        XCTAssertTrue(secure.waitForNonExistence(timeout:5))
+        capture("secure-input-ios-saved")
+    }
+
+    @MainActor
     func testLoginConnectionError() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LOGIN_UI"] == "1", "Requires a signed-out simulator with loopback port 1 closed.")
@@ -176,26 +247,40 @@ final class AssistantNavigationTests: XCTestCase {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName",size]
         }
         app.launch()
-        let matrix = app.textFields["Matrix 地址"]
-        XCTAssertTrue(matrix.waitForExistence(timeout:6))
-        XCTAssertEqual(matrix.value as? String,address)
+        let workspace = app.textFields["地址"]
+        XCTAssertTrue(workspace.waitForExistence(timeout:6))
+        XCTAssertEqual(workspace.value as? String,address)
+        app.buttons["地址说明"].tap()
+        let help = app.alerts["地址说明"]
+        XCTAssertTrue(help.waitForExistence(timeout:3))
+        help.buttons["知道了"].tap()
+        XCTAssertFalse(app.textFields["Matrix 地址"].exists)
+        XCTAssertFalse(app.buttons["单独配置 Matrix"].exists)
+        let warning = app.staticTexts["HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。"]
+        XCTAssertTrue(warning.exists)
         let account = app.textFields["用户名或完整 Matrix ID"]
         let password = app.secureTextFields["密码"]
-        let login = app.buttons["登录"]
+        let login = app.buttons["进入工作区"]
+        XCTAssertFalse(login.isEnabled)
         for field in [account,password,login] {
-            for _ in 0..<6 where !field.isHittable { app.swipeUp(velocity:.slow) }
+            for _ in 0..<6 where !field.isHittable { app.scrollViews.firstMatch.swipeUp(velocity:.slow) }
             XCTAssertTrue(field.isHittable)
+            if field == password { XCTAssertGreaterThan(password.frame.midY - account.frame.midY, 72) }
+            if field == login { XCTAssertTrue(login.isEnabled) }
             field.tap()
-            if field.elementType != .button { field.typeText("test") }
+            if field.elementType != .button { field.typeText(field == password ? "test\n" : "test") }
         }
         let error = app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "端口")).firstMatch
         let visible = error.wait(for:\.isHittable,toEqual:true,timeout:6)
+        let tagline = app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH %@", "随时随地")).firstMatch
+        XCTAssertTrue(tagline.exists)
+        XCTAssertGreaterThanOrEqual(tagline.frame.minY, login.frame.maxY)
         capture("connection")
         XCTAssertTrue(visible)
-        XCTAssertTrue(matrix.isHittable)
+        XCTAssertTrue(workspace.isHittable)
         XCTAssertEqual(account.value as? String,"test")
-        matrix.tap()
-        matrix.typeText("8")
+        workspace.tap()
+        workspace.typeText("8")
         XCTAssertTrue(error.waitForNonExistence(timeout:4))
         capture("correcting")
     }
@@ -229,9 +314,14 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(fields.count,2)
         XCTAssertFalse(fields[0].isEmpty)
         XCTAssertTrue(fields[1].contains(where:\.isNumber))
-        for name in ["添加附件","提及成员","语音输入"] {
+        let accessibilitySize = env["AT_IOS_AX_SIZE"]?.localizedCaseInsensitiveContains("accessibility") == true
+        XCTAssertFalse(app.buttons["提及成员"].exists)
+        for name in ["添加附件","语音输入"] {
             let button = app.buttons[name]
-            XCTAssertGreaterThanOrEqual(button.frame.width,43.99)
+            let minimumWidth: CGFloat = name == "语音输入"
+                ? (accessibilitySize ? 44 : 36)
+                : (accessibilitySize ? 36 : 30)
+            XCTAssertGreaterThanOrEqual(button.frame.width + 0.01, minimumWidth)
             XCTAssertGreaterThanOrEqual(button.frame.height,43.99)
         }
         if env["AT_IOS_OWN_MESSAGE_MENU"] == "1" {
@@ -239,7 +329,7 @@ final class AssistantNavigationTests: XCTestCase {
             for _ in 0..<5 where !own.exists || !own.isHittable { timeline.swipeDown() }
             XCTAssertTrue(own.isHittable)
             XCTAssertTrue(own.label.hasSuffix("、已读") || own.label.hasSuffix("、已发送") ||
-                          own.label.hasSuffix("、未读") || own.label.hasSuffix("、已补充到当前轮") || own.label.contains(" · 未读 "))
+                          own.label.hasSuffix("、未读") || own.label.hasSuffix("、已加入当前执行") || own.label.contains(" · 未读 "))
             capture("ownHeader")
             own.press(forDuration:0.8)
             XCTAssertTrue(app.buttons["引用回复"].waitForExistence(timeout:4))
@@ -292,6 +382,29 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testBottomNavigationHitTargets() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["AT_IOS_LIVE_UI"] == "1",
+                          "Requires an already signed-in simulator.")
+        let app = XCUIApplication()
+        app.launch()
+        let tabs = ["助手","我的团队","工作台"].map { app.buttons[$0] }
+        XCTAssertTrue(tabs[0].waitForExistence(timeout:12))
+        let frames = tabs.map(\.frame)
+        for index in tabs.indices {
+            let frame = frames[index]
+            XCTAssertEqual(frame.width,frames[0].width,accuracy:1)
+            XCTAssertEqual(frame.midY,frames[0].midY,accuracy:1)
+            XCTAssertGreaterThanOrEqual(frame.height,44)
+            XCTAssertGreaterThanOrEqual(frame.width,44)
+            if index > 0 { XCTAssertGreaterThanOrEqual(frame.minX,frames[index-1].maxX) }
+            tabs[index].coordinate(withNormalizedOffset:CGVector(dx:0.15,dy:0.5)).tap()
+            XCTAssertTrue(tabs[index].isSelected)
+            capture("bottom-tab-\(index)")
+        }
+        tabs[0].tap()
+    }
+
+    @MainActor
     func testNavigationAccessibility() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_TEAM"] != nil,
@@ -326,6 +439,8 @@ final class AssistantNavigationTests: XCTestCase {
         try audit("teams")
         row.tap()
         XCTAssertTrue(app.staticTexts["团队群聊"].waitForExistence(timeout:5))
+        XCTAssertFalse(app.staticTexts["任务协作房间"].exists)
+        XCTAssertTrue(app.staticTexts["成员"].firstMatch.exists)
         try audit("members")
         edgeBack(app)
         XCTAssertTrue(row.waitForExistence(timeout:5))
@@ -417,22 +532,17 @@ final class AssistantNavigationTests: XCTestCase {
         let room = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",name + "、")).firstMatch
         XCTAssertTrue(room.waitForExistence(timeout:15))
         room.tap()
-        let at = app.buttons["提及成员"]
-        XCTAssertTrue(at.wait(for:\.isEnabled,toEqual:true,timeout:10))
-        at.tap()
-        let choice = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@", "mention.@" + target + ":")).firstMatch
-        XCTAssertTrue(choice.wait(for:\.isHittable,toEqual:true,timeout:6))
-        XCTAssertTrue(choice.label.contains("@" + target + ":"))
-        XCTAssertGreaterThanOrEqual(choice.frame.height + 0.001,44)
-        capture("mentionList")
-        app.buttons["关闭成员选择"].tap()
-        XCTAssertTrue(choice.waitForNonExistence(timeout:3))
         let field = app.textFields["chat.composer"]
+        XCTAssertTrue(field.wait(for:\.isEnabled,toEqual:true,timeout:10))
+        XCTAssertFalse(app.buttons["提及成员"].exists)
+        let choice = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@", "mention.@" + target + ":")).firstMatch
         field.tap()
         field.typeText("hi @zzzz")
         XCTAssertTrue(app.staticTexts["没有匹配的成员"].waitForExistence(timeout:4))
         field.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:4) + String(target.prefix(4)))
         XCTAssertTrue(choice.wait(for:\.isHittable,toEqual:true,timeout:5))
+        XCTAssertTrue(choice.label.contains("@" + target + ":"))
+        XCTAssertGreaterThanOrEqual(choice.frame.height + 0.001,44)
         capture("mentionMatch")
         choice.tap()
         XCTAssertTrue(choice.waitForNonExistence(timeout:4))
@@ -468,6 +578,7 @@ final class AssistantNavigationTests: XCTestCase {
         row.tap()
         XCTAssertTrue(app.staticTexts["团队群聊"].waitForExistence(timeout:5))
         XCTAssertFalse(row.label.contains("条未读消息"))
+        XCTAssertFalse(app.staticTexts["任务协作房间"].exists)
         if showMembers { capture("members") }
         row.tap()
         return row
@@ -675,18 +786,15 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertFalse(id.isEmpty)
         capture("history")
         result.tap()
-        let header = app.staticTexts["chat.time." + id]
-        XCTAssertTrue(header.wait(for:\.isHittable,toEqual:true,timeout:15))
+        let details = app.buttons["chat.readers." + id]
+        XCTAssertTrue(details.wait(for:\.isHittable,toEqual:true,timeout:15))
         capture("located")
-        XCTAssertTrue(header.label.hasPrefix("你、"))
-        XCTAssertTrue(header.label.hasSuffix("、已补充到当前轮"))
-        header.press(forDuration:0.8)
-        let details = app.buttons["阅读状态"]
-        XCTAssertTrue(details.waitForExistence(timeout:5))
+        XCTAssertTrue(details.label.hasPrefix("已读 "))
+        XCTAssertFalse(details.label.contains("未读"))
         details.tap()
         XCTAssertTrue(app.buttons["返回会话"].waitForExistence(timeout:5))
-        let accepted = app.staticTexts.matching(NSPredicate(format:"label CONTAINS '已接受补充' AND label CONTAINS '已读'")).firstMatch
-        XCTAssertTrue(accepted.waitForExistence(timeout:5))
+        XCTAssertTrue(app.staticTexts["已加入当前执行"].firstMatch.waitForExistence(timeout:5))
+        XCTAssertTrue(app.staticTexts["已读"].firstMatch.exists)
         capture("readers")
         let back = app.buttons["返回会话"]
         back.tap()
@@ -698,6 +806,47 @@ final class AssistantNavigationTests: XCTestCase {
         file.tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH 'FILE_'")).firstMatch.waitForExistence(timeout:8))
         capture("attachment")
+    }
+
+    @MainActor
+    func testGroupReadCountOpensOrderedReaders() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_GROUP_READ_TEAM"] != nil,"Requires an already read group with an outgoing message.")
+        let team = try XCTUnwrap(env["AT_IOS_GROUP_READ_TEAM"])
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        app.launch()
+        openReadTeamRoom(app,team:team)
+        let receipts = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH 'chat.readers.'"))
+        XCTAssertTrue(receipts.firstMatch.waitForExistence(timeout:10))
+        let last = try XCTUnwrap(receipts.allElementsBoundByIndex.last { $0.isHittable })
+        XCTAssertTrue(last.label.hasPrefix("已读 "))
+        XCTAssertFalse(last.label.contains("未读"))
+        capture("groupReadCount")
+        last.tap()
+        XCTAssertTrue(app.buttons["返回会话"].waitForExistence(timeout:6))
+        let read = app.staticTexts["已读"].firstMatch
+        let unread = app.staticTexts["未读"].firstMatch
+        XCTAssertTrue(read.exists)
+        XCTAssertTrue(unread.exists)
+        XCTAssertLessThan(read.frame.minY,unread.frame.minY)
+        capture("groupReaders")
+    }
+
+    @MainActor
+    func testAssistantPrivateAddressIsHiddenInTheBubble() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_PRIVATE_ASSISTANT"] != nil,"Requires a signed-in assistant room with a stored addressed message.")
+        let name = try XCTUnwrap(env["AT_IOS_PRIVATE_ASSISTANT"])
+        let text = try XCTUnwrap(env["AT_IOS_PRIVATE_TEXT"])
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        app.launch()
+        try openAssistant(app,name:name,throughReminder:false)
+        let bubble = app.staticTexts[text].firstMatch
+        XCTAssertTrue(bubble.wait(for:\.isHittable,toEqual:true,timeout:10))
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH '@' AND label ENDSWITH %@", text)).firstMatch.exists)
+        capture("assistantPrivateAddress")
     }
 
     @MainActor
@@ -726,7 +875,7 @@ final class AssistantNavigationTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         try openAssistant(app,name:"AgentTeams 助手",throughReminder:false)
-        let matches = app.buttons.matching(NSPredicate(format:"identifier == 'chat.process' AND label CONTAINS '2 步' AND label CONTAINS '1 次工具调用'"))
+        let matches = app.buttons.matching(NSPredicate(format:"identifier == 'chat.process' AND label CONTAINS '2 步' AND label CONTAINS '1 次工具'"))
         XCTAssertTrue(matches.firstMatch.waitForExistence(timeout:10))
         let summary = try XCTUnwrap(matches.allElementsBoundByIndex.last { $0.isHittable && $0.frame.minY >= app.navigationBars.firstMatch.frame.maxY })
         XCTAssertEqual(summary.value as? String,"已折叠")
@@ -758,6 +907,23 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testContextUsagePanelShowsTokenCountsAndPercentage() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_CONTEXT_SAMPLE"] == "1", "Requires the local context sample.")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        try openAssistant(app,name:try XCTUnwrap(env["AT_IOS_SEARCH_ROOM"]),throughReminder:false)
+        let meter = app.buttons["chat.context"]
+        XCTAssertTrue(meter.waitForExistence(timeout:10))
+        meter.tap()
+        XCTAssertTrue(app.staticTexts["已用 / 总量 · 占用率"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.staticTexts["36.2K / 258.4K · 14%"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label ENDSWITH %@", "优化上下文")).firstMatch.exists)
+        capture("chatContextUsage")
+    }
+
+    @MainActor
     func testChatReadingAndMultilineDraft() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_HISTORY_DRAFT"] == "1",
@@ -773,8 +939,17 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(send.exists && !send.isEnabled)
         XCTAssertTrue(["","输入消息…"].contains(input.value as? String ?? ""))
         let attach = app.buttons["添加附件"]
-        let mention = app.buttons["提及成员"]
-        XCTAssertEqual(attach.frame.maxX,mention.frame.minX,accuracy:0.01)
+        let context = app.buttons["chat.context"]
+        XCTAssertFalse(app.buttons["提及成员"].exists)
+        XCTAssertEqual(attach.frame.maxX,context.frame.minX,accuracy:0.01)
+        if env["AT_IOS_AX_SIZE"] == nil {
+            for tool in [attach,context] {
+                XCTAssertEqual(tool.frame.width,30,accuracy:0.5)
+                XCTAssertGreaterThanOrEqual(tool.frame.height + 0.01,44)
+            }
+            XCTAssertEqual(app.buttons["语音输入"].frame.width,36,accuracy:0.5)
+        }
+        XCTAssertEqual(attach.frame.midY,input.frame.midY,accuracy:2)
         let header = app.staticTexts.matching(NSPredicate(format:"identifier BEGINSWITH 'chat.time.'")).firstMatch
         XCTAssertTrue(header.waitForExistence(timeout:5))
         capture("chatReading")
@@ -783,12 +958,9 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(files.waitForExistence(timeout:4))
         app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.25)).tap()
         XCTAssertTrue(files.waitForNonExistence(timeout:4))
-        mention.tap()
-        let close = app.buttons["关闭成员选择"]
-        XCTAssertTrue(close.waitForExistence(timeout:4))
-        close.tap()
         input.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout:5))
+        XCTAssertLessThan(input.frame.maxY,context.frame.minY)
         let sample = "AgentTeams\n12345"
         input.typeText(sample)
         XCTAssertEqual(input.value as? String,sample)
@@ -1095,7 +1267,7 @@ final class AssistantNavigationTests: XCTestCase {
         }
         capture("searchJump")
         if let tool = env["AT_IOS_FAILED_TOOL"], summary != nil {
-            let step = app.buttons.matching(NSPredicate(format:"label CONTAINS %@ AND label CONTAINS '失败' AND NOT (label CONTAINS '次工具调用')",tool)).firstMatch
+            let step = app.buttons.matching(NSPredicate(format:"label CONTAINS %@ AND label CONTAINS '失败' AND NOT (label CONTAINS '次工具')",tool)).firstMatch
             let large = env["AT_IOS_AX_SIZE"] != nil
             if large {
                 XCTAssertTrue(step.waitForExistence(timeout:5))
@@ -1234,7 +1406,7 @@ final class AssistantNavigationTests: XCTestCase {
         capture("approvalDetails")
         if let tool = env["AT_IOS_HISTORY_TOOL"], !tool.isEmpty {
             app.buttons["收起工具参数"].tap()
-            let process = app.buttons.matching(NSPredicate(format:"label CONTAINS %@ AND label CONTAINS '次工具调用'",tool)).firstMatch
+            let process = app.buttons.matching(NSPredicate(format:"label CONTAINS %@ AND label CONTAINS '次工具'",tool)).firstMatch
             XCTAssertTrue(process.waitForExistence(timeout:5))
             XCTAssertEqual(process.value as? String,"已折叠")
             XCTAssertGreaterThanOrEqual(process.frame.height,43.99)
@@ -1242,7 +1414,7 @@ final class AssistantNavigationTests: XCTestCase {
             capture("processSummary")
             process.tap()
             XCTAssertEqual(process.value as? String,"已展开")
-            let step = app.buttons.matching(NSPredicate(format:"label CONTAINS %@ AND NOT (label CONTAINS '次工具调用')",tool)).firstMatch
+            let step = app.buttons.matching(NSPredicate(format:"label CONTAINS %@ AND NOT (label CONTAINS '次工具')",tool)).firstMatch
             XCTAssertTrue(step.wait(for:\.isHittable,toEqual:true,timeout:5))
             XCTAssertGreaterThanOrEqual(step.frame.height,43.99)
             XCTAssertGreaterThanOrEqual(step.frame.minY,process.frame.maxY - 0.01)
@@ -2108,6 +2280,30 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testReturnToLatestAboveComposer() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_HISTORY_ROOM"] != nil,
+                          "Requires a signed-in assistant room with scrollable history.")
+        let name = try XCTUnwrap(env["AT_IOS_HISTORY_ROOM"])
+        let app = XCUIApplication()
+        app.launch()
+        let room = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",name + "、")).firstMatch
+        XCTAssertTrue(room.waitForExistence(timeout:15))
+        room.tap()
+        let timeline = app.scrollViews.firstMatch
+        let composer = app.textFields["chat.composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout:10))
+        let latest = app.buttons.matching(NSPredicate(format:"label IN %@",["回到最新","新消息"])).firstMatch
+        for _ in 0..<3 where !latest.isHittable { timeline.swipeDown(velocity:.fast) }
+        XCTAssertTrue(latest.isHittable)
+        XCTAssertLessThan(latest.frame.maxY,composer.frame.minY)
+        XCTAssertLessThan(composer.frame.minY - latest.frame.maxY,80)
+        XCTAssertGreaterThan(latest.frame.midX,timeline.frame.midX)
+        latest.tap()
+        XCTAssertTrue(latest.waitForNonExistence(timeout:5))
+    }
+
+    @MainActor
     func testHistoryReadingPosition() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_HISTORY_ROOM"] != nil && env["AT_IOS_LIVE_UI"] == "1",
@@ -2848,7 +3044,8 @@ final class AssistantNavigationTests: XCTestCase {
 
     private func tapComposer(_ app: XCUIApplication, offset: CGFloat) {
         let field = app.textFields["chat.composer"]
-        let controls = app.buttons["提及成员"].frame
+        let mention = app.buttons["提及成员"]
+        let controls = (mention.exists ? mention : app.buttons["chat.context"]).frame
         // The native multi-line editor occupies only part of the 44 pt input row.
         let centerY = abs(field.frame.midY - controls.midY) < 22 ? controls.midY : field.frame.midY
         field.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))

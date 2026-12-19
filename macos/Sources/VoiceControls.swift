@@ -135,7 +135,7 @@ struct VoicePreferences:View {
             Text(title)
                 .foregroundStyle(selected ? Color.ink : remote && access != .available ? Color.secondary : Color.primary)
                 .frame(maxWidth:.infinity,minHeight:26)
-                .background(selected ? Color.lime : Color.clear,in:RoundedRectangle(cornerRadius:6))
+                .background(selected ? Color.actionPrimary : Color.clear,in:RoundedRectangle(cornerRadius:6))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
     }

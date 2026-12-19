@@ -64,9 +64,10 @@ extension AppStore {
                 let title = InboxItem.reminderTitle(message)
                 items.append(InboxItem(id:"reminder/" + message.id,room:room.id,event:message.id,kind:.reminder,title:title))
             }
-            if room.highlights > 0 {
-                items.append(InboxItem(id:"mention/" + room.id,room:room.id,event:room.latestMention(for:user),kind:.mention,
-                                       title:"@我 · \(room.name) · \(room.highlights) 条",count:room.highlights))
+            let mentions = room.mentionSummary(for:user)
+            if mentions.count > 0 {
+                items.append(InboxItem(id:"mention/" + room.id,room:room.id,event:mentions.event,kind:.mention,
+                                       title:"@我 · \(room.name) · \(mentions.count) 条",count:mentions.count))
             }
         }
         for (index,work) in attention.enumerated() where !work.item.resolved {

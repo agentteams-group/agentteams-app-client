@@ -45,9 +45,9 @@ class TeamRolesTest {
         val roster = mutableStateOf(listOf(team))
         val matrix = MatrixState(rooms = mapOf("r" to ChatRoom("r")))
         val restore = StateRestorationTester(compose)
-        restore.setContent { TeamRoomsScreen(AppState(teams = roster.value, matrix = matrix), model) }
+        restore.setContent { Dashboard(AppState(teams = roster.value, matrix = matrix, selectedTab = 1), model) }
         compose.onNodeWithText("dev-team").performClick()
-        compose.onNodeWithText("成员与角色").performClick()
+        compose.onNodeWithText("团队群聊").assertIsDisplayed()
         compose.onNodeWithText("old-lead").assertIsDisplayed()
         restore.emulateSavedInstanceStateRestore()
         compose.onNodeWithText("old-lead").assertIsDisplayed()
@@ -153,9 +153,9 @@ class TeamRolesTest {
     @Test fun leaderIsListedOnceAndEmptyMemberSectionIsHidden() {
         val team = Team("team", leaderName = "lead", admin = Team.Member("admin"),
             workerMembers = listOf(Team.Member("lead", "team_leader"), Team.Member("dev", "worker")))
-        compose.setContent { AppTheme { TeamRoles(team) } }
+        compose.setContent { AppTheme { TeamRoles(team.directory(emptyMap(), emptyList())) } }
         compose.onAllNodesWithText("lead").assertCountEquals(1)
-        compose.onNodeWithText("管理员").assertExists()
+        compose.onNodeWithText("团队管理员").assertExists()
         compose.onNodeWithText("Leader").assertExists()
         compose.onNodeWithText("Worker").assertExists()
         compose.onNodeWithText("成员").assertDoesNotExist()

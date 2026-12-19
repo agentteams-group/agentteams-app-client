@@ -4,6 +4,42 @@ import Testing
 @testable import ATUI
 
 struct ToolPresentationTests {
+    @Test func childStepsAreGroupedByIdentityAcrossParallelCalls() {
+        let a: [String:JSONValue] = ["id":.string("1"),"name":.string("Hubble"),"status":.string("running")]
+        let b: [String:JSONValue] = ["id":.string("2"),"name":.string("Bacon"),"status":.string("running")]
+        var done = a
+        done["status"] = .string("completed")
+        let groups = SubagentGroup.rows([["subagents":.array([.object(a)])],[:],["subagents":.array([.object(b)])],
+                                         ["subagents":.array([.object(done),.object(b)])]])
+        #expect(groups.map(\.indices) == [[0,3],[1],[2,3]])
+        #expect(groups[0].status == "已完成")
+        #expect(groups[2].status == "工作中")
+        #expect(groups[0].avatar != groups[2].avatar)
+        #expect(SubagentGroup.counts(groups, steps:4, tools:3, live:true) == "4 步 · 3 次工具 · 1 个子智能体工作中")
+        #expect(SubagentGroup.counts(groups, steps:4, tools:3, live:false) == "4 步 · 3 次工具 · 2 个子智能体")
+    }
+    @Test func contextCompactionAppearsInTheCurrentProcess() {
+        let step = RunProcess.Step(id:"compact",data:["tool_name":.string("context_compaction"), "status":.string("running")])
+        #expect(step.running && step.lineTitle == "优化上下文")
+    }
+
+    @Test func subagentOperationsHaveDistinctExecutionLabels() {
+        let calls = [("spawn_agent","创建子智能体"),("wait_agent","等待子智能体"),("close_agent","关闭子智能体")]
+        for (tool,title) in calls {
+            let step = RunProcess.Step(id:tool,data:["tool_name":.string(tool), "status":.string("succeeded")])
+            #expect(step.lineTitle == title)
+        }
+        var step = RunProcess.Step(id:"spawn",data:["tool_name":.string("spawn_agent"),
+            "status":.string("running"),"arguments":.object(["target":.string("Laplace · 扫描目录")])])
+        #expect(step.lineTitle == "创建子智能体 · Laplace · 扫描目录")
+        step.data["status"] = .string("failed")
+        #expect(step.lineTitle == "创建子智能体 · Laplace · 扫描目录")
+        step.data["tool_name"] = .string("delegate_task")
+        step.data["subagent_action"] = .string("spawn_agent")
+        step.data["subagent_target"] = .string("检查测试")
+        #expect(step.lineTitle == "创建子智能体 · 检查测试")
+    }
+
     @Test func receiptSummariesKeepFileNamesButHidePathsAndMessageContents() {
         var step = RunProcess.Step(id:"file",data:["tool_name":.string("teamharness.artifact"),
             "arguments":.object(["action":.string("publish_file"),"path":.string("/private/draft")]),
@@ -63,7 +99,7 @@ struct ToolPresentationTests {
         #expect(rows[0].narration?.summaryText == "查一下团队")
         #expect(rows[1].narration == nil && rows[1].step.failed)
         #expect(rows[2].step.thinking)
-        #expect(process.compactCounts == "4 步 · 2 次工具调用")
+        #expect(process.compactCounts == "4 步 · 2 次工具")
         #expect(process.displaySteps(revealing:"event:$p:0").map(\.id) == process.steps.map(\.id))
         #expect(process.displaySteps(revealing:"call:a").map(\.id) == rows.map(\.id))
     }
@@ -80,7 +116,7 @@ struct ToolPresentationTests {
         var room = ChatRoom(id:"!r:s")
         room.ingest([event])
         let process = try #require(room.messages.first?.segments.first?.process)
-        #expect(process.compactCounts == "2 步 · 1 次工具调用")
+        #expect(process.compactCounts == "2 步 · 1 次工具")
         #expect(process.failures == 1)
         #expect(process.steps.first?.lineTitle == "查询团队")
         #expect(process.steps.last?.lineTitle == "运行命令")
@@ -180,15 +216,28 @@ struct ToolPresentationTests {
         }
     }
 
+    @Test func thoughtIntervalIsCompactAndIdentifiedInDetails() {
+        let step = RunProcess.Step(id:"note",data:["type":.string("thinking"),"step_interval_ms":.number(1692)])
+        #expect(step.elapsedLabel == "1.7s")
+        #expect(step.elapsedDetail == "距上一步结束 1692 ms")
+    }
+
     @Test func elapsedTimeDistinguishesEstimatesAndRejectsInvalidIntervals() {
         var step = RunProcess.Step(id:"a",data:["started_at":.number(100),"finished_at":.number(1800)])
-        #expect(step.elapsedLabel == "1.7 秒")
+        #expect(step.elapsedLabel == "1.7s")
+        #expect(step.elapsedDetail?.hasPrefix("耗时 1700 ms\n开始 ") == true)
+        #expect(step.elapsedDetail?.contains("\n结束 ") == true)
+        for (end,label) in [(100.5,"<1ms"), (104,"4ms"), (199.9,"99ms"), (200,"0.1s"), (318,"0.2s")] {
+            step.data["finished_at"] = .number(end)
+            #expect(step.elapsedLabel == label)
+        }
         step.data["timing_estimated"] = .bool(true)
-        #expect(step.elapsedLabel == "约 1.7 秒")
+        #expect(step.elapsedLabel == "≈0.2s")
+        #expect(step.elapsedDetail?.hasPrefix("估算耗时 218 ms") == true)
         step.data["finished_at"] = .number(126)
-        #expect(step.elapsedLabel == "约 26 毫秒")
+        #expect(step.elapsedLabel == "≈26ms")
         step.data["finished_at"] = .number(90)
-        #expect(step.elapsedLabel == nil)
+        #expect(step.elapsedLabel == nil && step.elapsedDetail == nil)
         step.data["finished_at"] = nil
         #expect(step.elapsedLabel == nil)
     }

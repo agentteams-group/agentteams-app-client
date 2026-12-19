@@ -24,13 +24,15 @@ data class QueuedMessage(
     val attachment: AttachmentDraft?, val extra: JsonObject, val failed: Boolean = false, val lastReleasedRun: String? = null,
 )
 
-data class RoomDestination(val id: String, val name: String, val target: String? = null, val eventId: String? = null)
+data class RoomDestination(val id: String, val name: String, val target: String? = null, val eventId: String? = null, val mention: Boolean = false)
 data class AppState(
     val session: AccountSession? = null, val loadingSession: Boolean = true, val profile: Profile? = null,
+    val profileAvatar: String? = null,
     val matrix: MatrixState = MatrixState(), val managers: List<Assistant> = emptyList(), val workers: List<Assistant> = emptyList(),
     val taskIndexComplete: Boolean = false,
     val tasks: List<BoardTask> = emptyList(), val attention: List<WorkItem> = emptyList(), val submitted: Set<String> = emptySet(),
     val loading: Boolean = false, val busy: Boolean = false, val sending: Boolean = false,
+    val trustPrompt: TrustPrompt? = null,
     val error: String? = null, val syncError: String? = null, val syncReady: Boolean = false, val resourceErrors: List<String> = emptyList(),
     val selectedRoom: RoomDestination? = null, val selectedTask: String? = null,
     val teams: List<Team> = emptyList(), val archivedRooms: List<ArchivedRoom> = emptyList(),
@@ -39,10 +41,32 @@ data class AppState(
     val attachments: Map<String, AttachmentDraft> = emptyMap(),
     val queues: Map<String, List<QueuedMessage>> = emptyMap(),
     val roomProgress: RoomProgress = RoomProgress(),
+    val knownPrivateRooms: Set<String> = emptySet(),
+    val historyReset: Int = 0,
     val roomBeforeTask: RoomDestination? = null,
     val selectedTab: Int = 0, val taskHistory: List<String> = emptyList(),
 ) {
     fun archived(room: String) = archivedRooms.any { it.room_id == room }
+    private fun Assistant.privateRooms() = (listOf(roomID, leaderDMRoomID) + matrix.directRooms[matrixUserID].orEmpty())
+        .filter(String::isNotBlank)
+
+    fun canAccessRoom(id: String): Boolean {
+        teams.firstOrNull { it.leaderDMRoomID == id }?.let { return it.isAdmin(profile, session?.userId) }
+        if (managers.any { id in it.privateRooms() }) return profile?.isPlatformAdmin == true
+        return id !in knownPrivateRooms
+    }
+
+    fun updatePrivateDirectories(managers: List<Assistant> = this.managers, teams: List<Team> = this.teams): AppState {
+        val known = knownPrivateRooms + this.managers.flatMap { it.privateRooms() } + managers.flatMap { it.privateRooms() } +
+            (this.teams + teams).map { it.leaderDMRoomID }.filter(String::isNotBlank)
+        val updated = copy(managers = managers, teams = teams, knownPrivateRooms = known)
+        return updated.copy(
+            selectedRoom = selectedRoom?.takeIf { updated.canAccessRoom(it.id) },
+            roomBeforeTask = roomBeforeTask?.takeIf { updated.canAccessRoom(it.id) },
+            attachments = attachments.filterKeys(updated::canAccessRoom),
+            queues = queues.filterKeys(updated::canAccessRoom),
+        )
+    }
     fun deletionBlock(id: String): String? = when {
         archivedRooms.none { it.room_id == id && it.can_delete } -> "房间状态或权限已变化，请刷新"
         !taskIndexComplete -> "任务列表尚未同步完整，请刷新后再删除"
@@ -53,7 +77,7 @@ data class AppState(
     fun writable(room: String, type: String = "m.room.message"): Boolean {
         val user = session?.userId ?: return false
         val chat = matrix.rooms[room] ?: return false
-        return room !in deletedRooms && !archived(room) && !chat.encrypted && chat.canSend(user, type)
+        return canAccessRoom(room) && room !in deletedRooms && !archived(room) && !chat.encrypted && chat.canSend(user, type)
     }
 
     fun referenceTeam(room: String): Team? {
@@ -94,7 +118,8 @@ data class AppState(
             }
         }
     }
-    val rooms: List<ChatRoom> get() = matrix.rooms.values.sortedByDescending { it.lastContent?.timestamp ?: 0 }
+    val rooms: List<ChatRoom> get() = matrix.rooms.values.filter { canAccessRoom(it.id) }.sortedByDescending { it.lastContent?.timestamp ?: 0 }
+    val invites: Map<String, String> get() = matrix.invites.filterKeys(::canAccessRoom)
     val reminders: List<Pair<String, ChatMessage>> get() = rooms.flatMap { room ->
         room.reminders(session?.userId.orEmpty()).map { room.id to it }
     }.sortedByDescending { it.second.timestamp }
@@ -110,7 +135,7 @@ data class AppState(
             if (!team.isAdmin(profile, session?.userId) || team.leaderDMRoomID !in matrix.rooms) null
             else RoomDestination(team.leaderDMRoomID, "${team.title}助手", assistants.firstOrNull { it.name == team.leaderName }?.matrixUserID)
         }
-        return (platform + leaders).distinctBy { it.id }
+        return (platform + leaders).filter { canAccessRoom(it.id) }.distinctBy { it.id }
     }
     val questions: List<QuestionRequest> get() = matrix.rooms.values.filter { writable(it.id) }.flatMap { room ->
         room.messages.asReversed().filter { it.sender != session?.userId && assistants.any { assistant -> assistant.matrixUserID == it.sender } }
@@ -120,7 +145,8 @@ data class AppState(
     }
 }
 
-class AppViewModel(private val vault: SessionVault, private val api: ApiClient = ApiClient()) : ViewModel() {
+class AppViewModel(private val vault: SessionVault, internal val api: ApiClient = ApiClient(vault.trustedRoots),
+    private val messageCache: MessageCache? = null) : ViewModel() {
     internal fun images(session: AccountSession) = AccountImages(session, api) {
         session.dashboard?.let(::expireStorage)
     }
@@ -128,6 +154,11 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
     val state: StateFlow<AppState> = mutable.asStateFlow()
     private val refreshLock = Mutex()
     private val archiveLock = Mutex()
+    private val historyRequests = mutableSetOf<Pair<String, String>>()
+    private val historyWrites = mutableMapOf<String, Job>()
+    private var restoredCache: String? = null
+    private var cacheGeneration = 0
+    private var clearingHistory = false
     private data class ReturnTo(val matrix: String, val controller: String, val user: String,
         val tab: Int, val room: RoomDestination?, val task: String?) {
         fun matches(s: AccountSession) = s.matrix == matrix && s.controller == controller && s.userId == user
@@ -150,13 +181,16 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
     private fun current(s: AccountSession) = mutable.value.session?.id == s.id
     private fun updateFor(s: AccountSession, update: (AppState) -> AppState) { if (current(s)) mutable.update(update) }
     fun dismissError() { mutable.update { it.copy(error = null) } }
-    fun openRoom(id: String, name: String? = null, eventId: String? = null) {
+    fun openRoom(id: String, name: String? = null, eventId: String? = null, mention: Boolean = false) {
         mutable.update { state ->
+            if (!state.canAccessRoom(id)) return@update state.copy(error = "当前账号无权访问此助手会话。")
             val destination = state.assistantRooms.find { it.id == id } ?: RoomDestination(id, name ?: state.matrix.rooms[id]?.name ?: "协作房间")
-            state.copy(selectedRoom = destination.copy(eventId = eventId))
+            state.copy(selectedRoom = destination.copy(eventId = eventId, mention = mention))
         }
     }
-    fun openConversation(room: RoomDestination) { mutable.update { it.copy(selectedRoom = room) } }
+    fun openConversation(room: RoomDestination) {
+        mutable.update { if (it.canAccessRoom(room.id)) it.copy(selectedRoom = room) else it }
+    }
     fun selectTab(index: Int) { mutable.update { it.copy(selectedTab = index) } }
     fun openTask(id: String) {
         mutable.update { it.copy(selectedTask = id, taskHistory = it.taskHistory + listOfNotNull(it.selectedTask)) }
@@ -168,6 +202,7 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
         mutable.update { it.copy(selectedTask = id, selectedRoom = null, roomBeforeTask = it.selectedRoom, taskHistory = emptyList()) }
     }
     fun back() {
+        val room = mutable.value.selectedRoom?.id
         mutable.update {
             when {
                 it.selectedRoom != null -> it.copy(selectedRoom = null)
@@ -175,14 +210,29 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
                 else -> it.copy(selectedTask = null, selectedRoom = it.roomBeforeTask, roomBeforeTask = null)
             }
         }
+        if (room != null) scheduleHistoryWrite(room)
     }
 
-    fun login(matrix: String, controller: String, username: String, password: String, completed: (LoginFailure?) -> Unit) {
+    private var trustAnswer: CompletableDeferred<Boolean>? = null
+
+    fun answerTrust(approved: Boolean) { trustAnswer?.complete(approved) }
+
+    private suspend fun confirmTrust(prompt: TrustPrompt): Boolean {
+        val answer = CompletableDeferred<Boolean>()
+        trustAnswer = answer
+        mutable.update { it.copy(trustPrompt = prompt) }
+        return try { answer.await() } finally {
+            trustAnswer = null
+            mutable.update { it.copy(trustPrompt = null) }
+        }
+    }
+
+    fun login(entry: LoginEntry, username: String, password: String, completed: (LoginFailure?) -> Unit) {
         if (mutable.value.busy) return
         mutable.update { it.copy(busy = true, error = null) }
         viewModelScope.launch {
             try {
-                val session = api.login(matrix, controller, username, password)
+                val session = api.login(entry.address, entry.address, username, password, entry.expectedRoot, ::confirmTrust)
                 try { vault.save(session) }
                 catch (error: Exception) {
                     withContext(NonCancellable) { withTimeoutOrNull(3000) { runCatching { api.logout(session) } } }
@@ -207,6 +257,7 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
         viewModelScope.launch {
             try {
                 vault.clear()
+                clearHistory(s.id)
                 returnTo = null
                 mutable.value = AppState(loadingSession = false)
                 try {
@@ -224,7 +275,80 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
     }
 
     fun disconnected() {
-        mutable.update { it.copy(syncReady = false, syncError = "网络连接中断，恢复后会自动同步") }
+        mutable.update { it.copy(syncReady = false, syncError = "正在重新连接…") }
+    }
+
+    private fun AppState.cacheEligible(room: String) =
+        archiveLoaded && profile != null && canAccessRoom(room) && !archived(room) &&
+            room !in deletedRooms && matrix.rooms[room]?.encrypted == false
+
+    private suspend fun restoreCache(account: AccountSession) {
+        val cache = messageCache ?: return
+        val snapshot = mutable.value
+        if (clearingHistory || !current(account) || snapshot.loading || !snapshot.archiveLoaded || snapshot.profile == null ||
+            snapshot.matrix.nextBatch == null || restoredCache == account.id) return
+        restoredCache = account.id
+        val revision = cacheGeneration
+        val values = cache.read(account.id, snapshot.matrix.rooms.keys.filter { snapshot.cacheEligible(it) }.toSet())
+        if (revision != cacheGeneration) return
+        updateFor(account) { state ->
+            val known = values.filter { it.requiresDirectory }.map { it.room }
+            val scoped = state.copy(knownPrivateRooms = state.knownPrivateRooms + known).updatePrivateDirectories()
+            var matrix = scoped.matrix
+            for (history in values) {
+                if (scoped.cacheEligible(history.room)) matrix = matrix.updateRoom(history.room) { it.restoreHistory(history) }
+            }
+            scoped.copy(matrix = matrix)
+        }
+        if (current(account)) {
+            for (history in values) if (!mutable.value.canAccessRoom(history.room)) discardHistory(account, history.room)
+            mutable.value.matrix.rooms.keys.forEach(::scheduleHistoryWrite)
+        }
+    }
+
+    private fun scheduleHistoryWrite(id: String) {
+        val cache = messageCache ?: return
+        val account = mutable.value.session ?: return
+        if (clearingHistory || restoredCache != account.id || !mutable.value.cacheEligible(id) || id in historyWrites) return
+        historyWrites[id] = viewModelScope.launch {
+            try {
+                delay(1000)
+                if (!current(account) || !mutable.value.cacheEligible(id)) return@launch
+                val room = mutable.value.matrix.rooms[id] ?: return@launch
+                val history = room.cachedHistory()
+                if (history != null && mutable.value.selectedRoom?.id != id) updateFor(account) { state ->
+                    state.copy(matrix = state.matrix.updateRoom(id) { if (it === room) it.trimHistory(history) else it })
+                }
+                cache.write(account.id, id, history?.copy(requiresDirectory = id in mutable.value.knownPrivateRooms))
+            } finally {
+                historyWrites.remove(id)
+            }
+        }
+    }
+
+    private suspend fun discardHistory(account: AccountSession, id: String) {
+        historyWrites.remove(id)?.cancelAndJoin()
+        messageCache?.write(account.id, id, null)
+    }
+
+    private suspend fun clearHistory(account: String? = null): Boolean {
+        clearingHistory = true
+        cacheGeneration++
+        if (account != null && restoredCache == account) restoredCache = null
+        val writes = historyWrites.values.toList()
+        writes.forEach(Job::cancel)
+        return try {
+            writes.joinAll()
+            messageCache?.clear(account) ?: true
+        } finally { clearingHistory = false }
+    }
+
+    fun clearMessageCache() = operation {
+        check(clearHistory()) { "无法清除本地消息缓存，请重试。" }
+        restoredCache = null
+        updateFor(it) { state ->
+            state.copy(matrix = MatrixState(), syncReady = false, historyReset = state.historyReset + 1)
+        }
     }
 
     private fun restorePosition(s: AccountSession) {
@@ -234,7 +358,7 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
         if (snapshot.profile == null) return
         returnTo = null
         if (snapshot.selectedRoom != null || snapshot.selectedTask != null || snapshot.selectedTab != saved.tab) return
-        val room = saved.room?.takeIf { it.id in snapshot.matrix.rooms || snapshot.archived(it.id) }
+        val room = saved.room?.takeIf { snapshot.canAccessRoom(it.id) && (it.id in snapshot.matrix.rooms || snapshot.archived(it.id)) }
         val task = saved.task?.takeIf { id -> snapshot.tasks.any { it.id == id } }
         mutable.update { it.copy(selectedRoom = room, selectedTask = task) }
     }
@@ -242,16 +366,29 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
     suspend fun runForeground(networkChanged: Boolean) {
         mutable.update { it.copy(syncReady = false) }
         if (networkChanged) api.networkChanged()
-        state.map { it.session }.distinctUntilChanged().collectLatest { s ->
+        state.map { it.session to it.historyReset }.distinctUntilChanged().collectLatest { (s, _) ->
             if (s != null) coroutineScope {
                 val dispatch = Channel<Unit>(Channel.CONFLATED)
+                val avatarUpdates = Channel<Unit>(Channel.CONFLATED)
+                avatarUpdates.trySend(Unit)
+                launch {
+                    for (update in avatarUpdates) {
+                        try {
+                            val avatar = api.profileAvatar(s)
+                            updateFor(s) { it.copy(profileAvatar = avatar) }
+                        } catch (failure: CancellationException) {
+                            throw failure
+                        } catch (_: Exception) { /* Keep the previous profile offline. */ }
+                    }
+                }
                 launch {
                     var catchUp = true
                     while (isActive && current(s)) {
                         try {
-                            withContext(Dispatchers.Default) {
+                            val response = withContext(Dispatchers.Default) {
                                 val cursor = mutable.value.matrix.nextBatch
                                 val response = api.sync(s, cursor, catchUp)
+                                if (response.avatarChanged(s.userId, mutable.value.profileAvatar)) avatarUpdates.trySend(Unit)
                                 if (cursor != null && response.hasTaskDispatch(mutable.value.agentIds)) {
                                     dispatch.trySend(Unit)
                                 }
@@ -266,7 +403,14 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
                                         snapshot.copy(matrix = matrix, syncReady = true, syncError = null)
                                     }
                                 }
+                                response
                             }
+                            restoreCache(s)
+                            for ((id, change) in response.rooms.join) {
+                                if (mutable.value.matrix.rooms[id]?.encrypted == true) discardHistory(s, id)
+                                else if (change.timeline.events.isNotEmpty()) scheduleHistoryWrite(id)
+                            }
+                            for (id in response.rooms.leave.keys) discardHistory(s, id)
                             catchUp = false
                             restorePosition(s)
                         } catch (error: Exception) {
@@ -279,6 +423,7 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
                                     updateFor(s) { it.copy(busy = true) }
                                     withContext(NonCancellable) {
                                         val cleared = runCatching { vault.clear() }.isSuccess
+                                        clearHistory(s.id)
                                         if (current(s)) mutable.value = AppState(loadingSession = false,
                                             error = if (cleared) "登录已过期，请重新登录。" else "登录已过期，本地凭据清除失败。")
                                     }
@@ -289,8 +434,7 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
                             val retry = (error as? ApiException)?.retryAfterMs
                             val reason = when {
                                 retry != null -> "同步请求过于频繁，${(retry + 999) / 1000} 秒后自动重试"
-                                error is ApiException -> error.localizedMessage
-                                else -> "网络连接中断，正在重试"
+                                else -> "正在重新连接…"
                             }
                             updateFor(s) { it.copy(syncReady = false, syncError = reason) }
                             delay(retry ?: 3000)
@@ -348,10 +492,22 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
         suspend fun <T> load(label: String, block: suspend () -> T): T? = try { block() }
             catch (error: Exception) { if (error is CancellationException) throw error; errors += refreshError(label, error); null }
         try {
-            load("账号") { api.me(s) }?.let { value -> updateFor(s) { it.copy(profile = value) } }
-            load("Manager") { api.managers(s) }?.let { value -> updateFor(s) { it.copy(managers = value) } }
+            load("账号") { api.me(s) }?.let { value ->
+                updateFor(s) { state ->
+                    state.copy(profile = value).updatePrivateDirectories(managers = if (value.isPlatformAdmin) state.managers else emptyList())
+                }
+            }
+            if (mutable.value.profile?.isPlatformAdmin == true) {
+                load("Manager") {
+                    try { api.managers(s) }
+                    catch (error: ApiException) { if (error.status == 403) emptyList() else throw error }
+                }?.let { value -> updateFor(s) { it.updatePrivateDirectories(managers = value) } }
+            }
             load("助手") { api.workers(s) }?.let { value -> updateFor(s) { it.copy(workers = value) } }
-            load("我的团队") { api.teams(s) }?.let { value -> updateFor(s) { it.copy(teams = value) } }
+            load("我的团队") {
+                try { api.teams(s) }
+                catch (error: ApiException) { if (error.status == 403) emptyList() else throw error }
+            }?.let { value -> updateFor(s) { it.updatePrivateDirectories(teams = value) } }
             load("归档房间") { loadArchived() }
             load("任务看板") { api.projects(s) }?.let { projects ->
                 val tasks = mutableListOf<BoardTask>()
@@ -389,6 +545,8 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
             updateFor(s) { it.copy(loading = false) }
             refreshLock.unlock()
         }
+        for (id in mutable.value.knownPrivateRooms.filterNot(mutable.value::canAccessRoom)) discardHistory(s, id)
+        restoreCache(s)
         restorePosition(s)
     }
 
@@ -416,7 +574,7 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
     suspend fun taskFiles(task: BoardTask) = api.taskFiles(activeSession(), task)
     internal fun taskPreview(task: BoardTask, file: TaskFile): PreviewRequest {
         val session = activeSession()
-        return PreviewRequest(file.name, { api.taskFileSensitive(session, task, file) }) {
+        return PreviewRequest(file.name, { api.taskFileSensitive(session, task, file) }, task.title) {
             check(current(session))
             api.taskFile(session, task, file)
         }
@@ -442,12 +600,14 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
         try {
             val rooms = api.archivedRooms(s)
             updateFor(s) { state -> state.copy(archivedRooms = rooms.filterNot { it.room_id in state.deletedRooms }, archiveLoaded = true) }
+            for (room in rooms) discardHistory(s, room.room_id)
         } finally { archiveLock.unlock() }
     }
     suspend fun deleteArchived(id: String): String {
         val s = activeSession()
         mutable.value.deletionBlock(id)?.let { error(it) }
         val missed = api.deleteArchived(s, id)
+        discardHistory(s, id)
         updateFor(s) { state ->
             val removed = state.tasks.deletionTasks(id).toSet()
             state.copy(
@@ -598,7 +758,7 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
         val events = api.roomState(s, id)
         updateFor(s) { state ->
             if (wasJoined && id !in state.matrix.rooms) return@updateFor state
-            val room = (state.matrix.rooms[id] ?: ChatRoom(id)).copy(members = emptyMap(), fullMembership = true).ingest(events)
+            val room = (state.matrix.rooms[id] ?: ChatRoom(id)).copy(members = emptyMap(), memberAvatars = emptyMap(), fullMembership = true).ingest(events)
             state.copy(matrix = state.matrix.copy(rooms = state.matrix.rooms + (id to room)))
         }
     }
@@ -624,13 +784,29 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
             if (event != null) updateFor(s) { it.copy(matrix = it.matrix.updateRoom(id) { room -> room.withRoot(event) }) }
         }
     }
-    suspend fun older(id: String, limit: Int = 50) {
+    suspend fun older(id: String, limit: Int = 50, skipInvisiblePages: Boolean = false, topic: String? = null) {
         val s = mutable.value.session ?: return
-        val from = mutable.value.matrix.rooms[id]?.previousBatch ?: return
-        val page = api.messages(s, id, from, limit)
-        updateFor(s) { state -> state.copy(matrix = state.matrix.updateRoom(id) {
-            it.withHistory(from, page)
-        }) }
+        val request = s.id to id
+        if (!historyRequests.add(request)) return
+        try {
+            fun visibleIds(state: AppState): Set<String> {
+                val messages = state.matrix.rooms[id]?.timeline?.visibleMessages(state.agentIds).orEmpty()
+                return (topic?.let { messages.topic(it).messages } ?: messages).mapTo(mutableSetOf()) { it.id }
+            }
+            val visible = if (skipInvisiblePages) visibleIds(mutable.value) else emptySet()
+            repeat(if (skipInvisiblePages) 8 else 1) {
+                if (!current(s) || !mutable.value.canAccessRoom(id)) return
+                val from = mutable.value.matrix.rooms[id]?.previousBatch ?: return
+                val page = api.messages(s, id, from, limit)
+                updateFor(s) { state ->
+                    if (state.canAccessRoom(id)) state.copy(matrix = state.matrix.updateRoom(id) { it.withHistory(from, page) }) else state
+                }
+                scheduleHistoryWrite(id)
+                if (skipInvisiblePages && visibleIds(mutable.value).any { it !in visible }) return
+            }
+        } finally {
+            historyRequests.remove(request)
+        }
     }
     suspend fun send(room: String, text: String, target: String?, transactionId: String, extra: JsonObject = buildJsonObject {},
                      attachment: AttachmentDraft? = null, controlRun: ChatExecution? = null): Boolean {
@@ -694,12 +870,23 @@ class AppViewModel(private val vault: SessionVault, private val api: ApiClient =
         api.redact(s, room, event, java.util.UUID.randomUUID().toString())
     }
 
-    suspend fun markRead(id: String) {
-        val s = mutable.value.session ?: return
-        val event = mutable.value.matrix.rooms[id]?.latestRevision ?: return
+    suspend fun markRead(id: String, mention: String? = null) {
+        val state = mutable.value
+        val s = state.session ?: return
+        val room = state.matrix.rooms[id] ?: return
+        if (state.selectedRoom?.id != id || !state.canAccessRoom(id) || room.encrypted) return
+        val event = if (mention != null) {
+            room.unreadMentions(s.userId).firstOrNull { it.revisionId == mention }?.revisionId
+        } else room.latestRevision
+        if (event == null || event == room.fullyRead) return
         try {
-            api.markRead(s, id, event)
-            updateFor(s) { it.copy(matrix = it.matrix.updateRoom(id) { room -> if (room.latestRevision == event) room.copy(unread = 0, highlights = 0, fullyRead = event) else room }) }
+            api.markRead(s, id, event, room.receiptThrough(event) ?: return)
+            updateFor(s) { current ->
+                current.copy(matrix = current.matrix.updateRoom(id) { updated ->
+                    if (updated.fullyRead != room.fullyRead) updated
+                    else updated.afterRead(s.userId, event, mention != null)
+                })
+            }
         } catch (error: Exception) { if (error is CancellationException) throw error }
     }
 }

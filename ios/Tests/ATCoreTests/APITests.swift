@@ -16,6 +16,47 @@ struct APITests {
                        accessToken: "test-token", userID: "@alice:example.com")
     }
 
+    @Test func contextUsageIsScopedAndDoesNotGuessUnknownWindows() async throws {
+        let session = try session()
+        let ids = ["room_id":"!r+s:s", "agent_id":"@agent:s"]
+        let api = client { request in
+            let url = try #require(request.url)
+            #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
+            #expect(request.value(forHTTPHeaderField:"Cache-Control") == "no-store")
+            if request.httpMethod == "GET" {
+                #expect(url.path == "/prefix/api/v1/chat/context")
+                #expect(url.query == "agent_id=@agent:s&room_id=!r%2Bs:s")
+                return (200,#"{"status":"ready","used_tokens":65,"window_tokens":100,"read_only":true}"#)
+            }
+            #expect(request.httpMethod == "POST" && url.query == nil)
+            #expect(try JSONDecoder().decode([String:String].self, from:request.bodyData) == ids)
+            if url.path == "/prefix/api/v1/chat/context/compact" { return (200,#"{"status":"queued"}"#) }
+            #expect(url.path == "/prefix/api/v1/chat/context/cancel")
+            return (200,#"{"status":"ready","window_tokens":0}"#)
+        }
+        let usage = try await api.chatContext(session,room:"!r+s:s",agent:"@agent:s")
+        #expect(usage.fraction == 0.65 && usage.band == .orange && !usage.canOptimize)
+        let queued = try await api.chatContext(session,room:"!r+s:s",agent:"@agent:s",action:.compact)
+        #expect(queued.pending && !queued.canOptimize && queued.fraction == nil)
+        let cancelled = try await api.chatContext(session,room:"!r+s:s",agent:"@agent:s",action:.cancel)
+        #expect(!cancelled.pending && cancelled.fraction == nil)
+        #expect([0,49,50,64,65,79,80,120].map {
+            ChatContextUsage(status:"ready",used_tokens:$0,window_tokens:100).band
+        } == [.green,.green,.yellow,.yellow,.orange,.orange,.red,.red])
+    }
+
+    @Test func contextUsageShowsCompactCountsAndDistinguishesZeroFromMissing() {
+        #expect(ChatContextUsage(status:"ready",used_tokens:21_147,window_tokens:1_048_576,read_only:true)
+            .summary == "21.1K / 1.05M · 2%")
+        #expect(ChatContextUsage(status:"unavailable",used_tokens:0,window_tokens:258_400).summary == "0 / 258.4K · 0%")
+        #expect(ChatContextUsage(status:"unavailable").summary == nil)
+        #expect(ChatContextUsage(status:"unavailable").band == nil)
+        let bands: [ContextBand] = [.green, .green, .yellow, .orange, .red]
+        #expect([0,49,50,65,80].compactMap { ChatContextUsage(status:"ready",used_tokens:$0,window_tokens:100).band } == bands)
+        #expect(ChatContextUsage(status:"ready",used_tokens:1,window_tokens:1_000_000).summary == "1 / 1M · <0.1%")
+        #expect(ChatContextUsage(status:"ready",used_tokens:120,window_tokens:100).summary == "120 / 100 · 120%")
+    }
+
     @Test func nodeOutputCatalogRespectsExecutionOwnerVersionAndPendingState() async throws {
         let task = BoardTask(id:"dev//root",taskID:"root",projectID:"",teamID:"dev",title:"Task",
                              projectTitle:"",status:"running",assignee:"",roomID:nil,summary:nil)
@@ -430,6 +471,22 @@ struct APITests {
                 Issue.record("Unsafe file path accepted")
             } catch APIError.invalidAddress {}
         }
+    }
+
+    @Test func ownAvatarUsesMatrixWithoutDashboard() async throws {
+        let s = try session()
+        let api = client { request in
+            #expect(request.url?.host == "matrix.example.com")
+            #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
+            #expect(request.value(forHTTPHeaderField:"Cookie") == nil)
+            if request.url?.path == "/_matrix/client/v3/profile/@alice:example.com/avatar_url" {
+                return (200, #"{"avatar_url":"mxc://example.com/portrait"}"#)
+            }
+            #expect(request.url?.path == "/_matrix/client/v1/media/download/example.com/portrait")
+            return (200, "image")
+        }
+        let mxc = try #require(try await api.profileAvatar(s))
+        #expect(try await api.download(s,mxc:mxc) == Data("image".utf8))
     }
 
     @Test func dashboardKeepsCookieSeparateAndVerifiesMatrixIdentity() async throws {

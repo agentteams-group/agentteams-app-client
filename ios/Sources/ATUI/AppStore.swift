@@ -77,6 +77,16 @@ public final class AppStore {
     public private(set) var session: AccountSession?
     var profile: Profile?
     var matrix = MatrixState()
+    private(set) var profileAvatar: String?
+    private(set) var avatarRevision = UUID()
+
+    func refreshProfileAvatar(_ s: AccountSession) async {
+        do {
+            let url = try await api.profileAvatar(s)
+            guard !Task.isCancelled, session?.id == s.id else { return }
+            profileAvatar = url
+        } catch { return }
+    }
     private(set) var respondingToInvites = Set<String>()
     private(set) var inviteErrors: [String:String] = [:]
     // Matrix may still list a private room after the Controller removes its directory entry.
@@ -101,6 +111,7 @@ public final class AppStore {
     var resourceErrors: [String] = []
     var syncError: String?
     private(set) var syncLimitedUntil: Date?
+    var reconnecting: Bool { syncError != nil || syncLimitedUntil != nil }
     var syncRetry = UUID()
     var error: String?
     var loading = false
@@ -276,13 +287,23 @@ public final class AppStore {
         }
     }
 
-    func login(matrix rawMatrix: String, controller rawController: String, username: String, password: String) async -> Bool {
+    func login(matrix rawMatrix: String, controller rawController: String, username: String, password: String,
+               expectedFingerprint: String? = nil,
+               confirmTrust: @MainActor (LocalTrustPrompt) async -> Bool = { _ in false }) async -> Bool {
         guard session == nil, !authenticating else { return false }
         authenticating = true; error = nil; loginIssue = nil
         defer { authenticating = false }
         do {
-            let s = try await api.loginHuman(matrix: ServerAddress(rawMatrix), controller: ServerAddress(rawController),
-                                        username: username.trimmingCharacters(in: .whitespacesAndNewlines), password: password)
+            let matrix = try ServerAddress(rawMatrix), controller = try ServerAddress(rawController)
+            for target in matrix == controller ? [matrix] : [matrix,controller] {
+                if let prompt = try await LocalServerTrust.check(target.base, expectedFingerprint: target == matrix ? expectedFingerprint : nil) {
+                    guard await confirmTrust(prompt), !Task.isCancelled else { return false }
+                    try LocalServerTrust.accept(prompt)
+                }
+            }
+            try Task.checkCancellation()
+            let s = try await api.loginHuman(matrix: matrix, controller: controller,
+                                             username: username.trimmingCharacters(in: .whitespacesAndNewlines), password: password)
             do { try vault.save(s) }
             catch { try? await api.logout(s); self.error = error.localizedDescription; return false }
             if let previous = expiredSession, previous.userID != s.userID || previous.controller != s.controller || previous.matrix != s.matrix {
@@ -337,6 +358,7 @@ public final class AppStore {
         thumbnails.removeAllObjects()
         session = nil
         profile = nil
+        profileAvatar = nil
         matrix = MatrixState()
         respondingToInvites = []; inviteErrors = [:]
         teams = []
@@ -481,6 +503,7 @@ public final class AppStore {
                 let histories = since == nil ? await messageCache?.read(account:s.id,joined:Set(joined.keys)) : nil
                 guard !Task.isCancelled, session?.id == s.id, syncRetry == generation else { return }
                 matrix.apply(response,userID:s.userID)
+                if response.avatarChanged(for:s.userID, current:profileAvatar) { avatarRevision = UUID() }
                 for (id,update) in joined {
                     guard allowsRoom(id), !readOnly.contains(id), matrix.rooms[id]?.encrypted == false else {
                         discardHistory(id)
@@ -1226,14 +1249,30 @@ public final class AppStore {
         return sent
     }
 
-    func markRead(_ id: String, through event: String) async throws {
+    func markRead(_ id: String, through event: String, mention: Bool = false) async throws {
         guard let s = session, allowsRoom(id), !readOnly.contains(id), let room = matrix.rooms[id],
-              !room.encrypted, room.latestEventID == event, let receipt = room.receiptEventID,
-              room.fullyRead != event else { return }
+              !room.encrypted, room.fullyRead != event else { return }
+        let receipt: String
+        if mention {
+            guard room.unreadMentions(for:s.userID).contains(where:{ $0.latestID == event }),
+                  let prior = room.receiptThrough(event) else { return }
+            receipt = prior
+        } else {
+            guard room.latestEventID == event, let latest = room.receiptEventID else { return }
+            receipt = latest
+        }
         try await api.markRead(s,room:id,event:event,receipt:receipt)
-        guard session?.id == s.id, matrix.rooms[id]?.latestEventID == event else { return }
-        matrix.rooms[id]?.fullyRead = event
-        matrix.rooms[id]?.unread = 0; matrix.rooms[id]?.highlights = 0
+        guard session?.id == s.id, var current = matrix.rooms[id],
+              current.fullyRead == room.fullyRead || current.fullyRead == event else { return }
+        if current.latestEventID == event {
+            current.fullyRead = event
+            current.unread = 0
+            current.highlights = 0
+        } else if mention, current.events[event] != nil {
+            current.fullyRead = event
+            current.highlights = current.unreadMentions(for:s.userID).count
+        } else { return }
+        matrix.rooms[id] = current
     }
 }
 

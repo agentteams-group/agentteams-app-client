@@ -29,7 +29,8 @@ public struct RootView: View {
             else {
                 NavigationStack(path: $store.path) {
                     VStack(spacing: 0) {
-                        HStack {
+                        HStack(spacing: 8) {
+                            AgentTeamsMark(size: 32)
                             Text(labels[store.selectedTab]).font(.heading).accessibilityAddTraits(.isHeader)
                             Spacer()
                             Button { accountPresented = true } label: {
@@ -38,7 +39,7 @@ public struct RootView: View {
                         }.padding(.horizontal, 16)
                         RoomDeletionNotice(store:store)
                         if store.initialConnectionError == nil { SyncFailure(store:store) }
-                        if !store.resourceErrors.isEmpty && store.profile != nil && store.matrix.nextBatch != nil {
+                        if !store.reconnecting && !store.resourceErrors.isEmpty && store.profile != nil && store.matrix.nextBatch != nil {
                             DisclosureGroup("部分数据暂不可用") {
                                 ForEach(store.resourceErrors, id: \.self) { Text($0) }
                                 Button("重试") { Task { await store.refresh() } }
@@ -76,12 +77,16 @@ public struct RootView: View {
                                     VStack(spacing: 4) {
                                         Image(systemName: icons[index]).font(.body).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                                         Text(labels[index])
-                                    }.frame(maxWidth: .infinity, minHeight: 51)
-                                        .background(index == store.selectedTab ? Color.selected : .clear, in: RoundedRectangle(cornerRadius: 8))
+                                    }.frame(maxWidth: .infinity, minHeight: 54)
+                                        .background {
+                                            if index == store.selectedTab {
+                                                RoundedRectangle(cornerRadius: 8).fill(Color.selected).aspectRatio(1, contentMode: .fit)
+                                            }
+                                        }
                                         .contentShape(Rectangle())
                                 }.buttonStyle(.plain).accessibilityAddTraits(store.selectedTab == index ? .isSelected : [])
                             }
-                        }.padding(.horizontal, 9).padding(.vertical, 4)
+                        }.padding(.horizontal, 27).padding(.top, 8)
                     }
                     .background(Color.surface)
                     #if os(iOS)
@@ -149,6 +154,9 @@ public struct RootView: View {
                 voiceArchivePresented = false
                 #endif
             }
+        }
+        .task(id: scenePhase == .active ? store.session.map { [$0.id, store.avatarRevision] } : nil) {
+            if scenePhase == .active, let session = store.session { await store.refreshProfileAvatar(session) }
         }
         .task(id: scenePhase == .active ? store.session?.id : nil) {
             if scenePhase == .active, let session = store.session { await store.refreshContinuously(session) }
@@ -290,6 +298,7 @@ private struct ConversationRow: View {
     let id: String
     let title: String
     var team: Team?
+    var roomTitle: String?
     var pending = 0
     @Environment(\.dynamicTypeSize) private var size
     var body: some View {
@@ -299,7 +308,7 @@ private struct ConversationRow: View {
         let details = size.isAccessibilitySize ? AnyLayout(HStackLayout()) : AnyLayout(VStackLayout(alignment:.trailing,spacing:3))
         Button {
             if let team { store.path.append(.team(team.id)) }
-            else { store.openRoom(id, name: title) }
+            else { store.openRoom(id, name: roomTitle ?? title) }
         } label: {
             HStack(spacing: 11) {
                 Avatar(store: store, roomID: id)
@@ -311,7 +320,7 @@ private struct ConversationRow: View {
                     details {
                         if let last { Text(Date(timeIntervalSince1970: last.updatedAt / 1000), style: .time).foregroundStyle(Color.muted) }
                         if pending > 0 { Text("待处理 \(pending)").foregroundStyle(Color.waiting) }
-                        if let highlights = room?.highlights, highlights > 0 {
+                        if let user = store.session?.userID, let highlights = room?.mentionSummary(for:user).count, highlights > 0 {
                             Text("@\(highlights)").foregroundStyle(Color.running).accessibilityLabel("\(highlights) 条提及")
                         }
                         if let count = room?.unread, count > 0 {
@@ -321,100 +330,268 @@ private struct ConversationRow: View {
                 }.multilineTextAlignment(.leading)
             }.padding(.vertical, 6).frame(minHeight: 54).contentShape(Rectangle())
         }.buttonStyle(.plain)
-        Divider()
+        if roomTitle == nil { Divider() }
     }
 }
 
 private struct TeamPage: View {
-    @Environment(\.dynamicTypeSize) private var size
     let store: AppStore
     let team: Team
+
     var body: some View {
+        let roomID = team.teamRoomID ?? ""
+        let room = store.matrix.rooms[roomID]
+        let directory = team.directory(room: room?.members ?? [:], workers: store.workers, userID: store.session?.userID)
         ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(store.isAdmin(team) ? "团队管理员" : "成员").foregroundStyle(Color.muted)
-                Text(team.title).font(.heading)
-                Text("团队群聊").font(.section).accessibilityAddTraits(.isHeader).padding(.top, 10)
-                if let id = team.teamRoomID, store.matrix.rooms[id] != nil {
-                    ConversationRow(store: store, id: id, title: team.title)
-                }
-                Text("任务协作房间").font(.section).accessibilityAddTraits(.isHeader).padding(.top, 10)
-                ForEach(store.tasks.filter { $0.teamID == team.id && $0.roomID != team.teamRoomID && !store.readOnly.contains($0.roomID ?? "") && store.matrix.rooms[$0.roomID ?? ""] != nil }) { task in
-                    if let id = task.roomID { ConversationRow(store: store, id: id, title: task.title) }
-                }
-                Text("成员").font(.section).accessibilityAddTraits(.isHeader).padding(.top, 10)
-                if let roomID = team.teamRoomID, let room = store.matrix.rooms[roomID] {
-                    ForEach(room.members.keys.sorted(), id: \.self) { id in
-                        let agent = store.allAssistants.first { $0.matrixUserID == id }
-                        HStack {
-                            Avatar(store: store, roomID: roomID, userID: id, side: 26)
-                            let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading)) : AnyLayout(HStackLayout())
-                            layout {
-                                Text(agent?.name ?? room.members[id] ?? id)
-                                if !size.isAccessibilitySize { Spacer() }
-                                Text(store.memberRole(id,room:roomID)).font(.meta).foregroundStyle(Color.muted)
+            VStack(alignment: .leading, spacing: 0) {
+                if room != nil {
+                    Text(team.title).font(.heading).accessibilityAddTraits(.isHeader)
+                    Text(directory.summary).font(.subheadline).foregroundStyle(Color.muted)
+                        .padding(.top, 5).padding(.bottom, 12)
+                    ConversationRow(store: store, id: roomID, title: "团队群聊", roomTitle: team.title)
+                        .padding(.horizontal, 12).padding(.vertical, 3)
+                        .background(Color.canvas, in: RoundedRectangle(cornerRadius: 14))
+                    group("人类成员", directory.people, agents: false)
+                    Divider().padding(.top, 10)
+                    group("智能体", directory.agents, agents: true)
+                } else { Text("团队已不可访问") }
+            }.padding(.horizontal, 18).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading)
+        }.background(Color.surface).detailBar("团队详情")
+            .task(id: roomID) { if room != nil { try? await store.loadRoom(roomID) } }
+    }
+
+    private func group(_ title: String, _ members: [TeamDirectory.Entry], agents: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text(title).font(.callout.weight(.semibold))
+                Text("\(members.count)").font(.copy).foregroundStyle(Color.muted)
+            }.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+                .padding(.top, 20).padding(.bottom, 6)
+            ForEach(members.indices, id: \.self) { index in
+                let entry = members[index]
+                HStack(alignment: agents ? .top : .center, spacing: 11) {
+                    Avatar(store: store, roomID: team.teamRoomID, userID: entry.userID ?? "@\(entry.name)",
+                           assignedAgent: agents ? entry.name : nil)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(entry.name).font(.callout.weight(.medium))
+                        if !entry.role.isEmpty {
+                            HStack(spacing: 8) {
+                                let accent = entry.role != "Worker"
+                                Text(entry.role).font(.meta).foregroundStyle(accent ? Color.running : Color.muted)
+                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                    .background(accent ? Color.actionPrimary.opacity(0.12) : Color.canvas,
+                                                in: RoundedRectangle(cornerRadius: 5))
+                                if agents { Text(entry.runtime).font(.copy).foregroundStyle(Color.muted) }
                             }
-                        }.accessibilityElement(children:.combine)
+                        }
+                        if agents { Text(entry.intro).font(.subheadline).foregroundStyle(Color.muted) }
                     }
-                }
-            }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        }.background(Color.surface).detailBar("我的团队").task { if let id = team.teamRoomID { try? await store.loadRoom(id) } }
+                }.padding(.vertical, 9).accessibilityElement(children: .combine)
+            }
+        }
+    }
+}
+
+private func brandImage(_ name: String, _ fileExtension: String) -> Image? {
+    guard let url = Bundle.module.url(forResource: name, withExtension: fileExtension) else { return nil }
+    #if os(iOS)
+    return UIImage(contentsOfFile: url.path).map { Image(uiImage: $0) }
+    #else
+    return NSImage(contentsOf: url).map { Image(nsImage: $0) }
+    #endif
+}
+
+private struct AgentTeamsMark: View {
+    let size: CGFloat
+    var whiteBackground = false
+
+    private static let logo = brandImage("AgentTeamsBrand", "png")
+    private static let loginLogo = brandImage("AgentTeamsLoginBrand", "png")
+
+    var body: some View {
+        if let logo = whiteBackground ? Self.loginLogo : Self.logo {
+            logo.resizable().scaledToFit().frame(width: size, height: size).accessibilityHidden(true)
+        }
     }
 }
 
 private struct LoginView: View {
+    private static let backdrop = brandImage("WorkspaceNight", "jpg")
+
     var store: AppStore
-    @State private var matrix = UserDefaults.standard.string(forKey:"matrixAddress") ?? ""
-    @State private var controller = UserDefaults.standard.string(forKey:"controllerAddress") ?? ""
+    @State private var workspace = UserDefaults.standard.string(forKey:"controllerAddress") ?? ""
     @State private var username = ""
     @State private var password = ""
+    @State private var showAddressHelp = false
+    @State private var scannedFingerprint: String?
+    @State private var trustPrompt: LocalTrustPrompt?
+    @State private var trustDecision: CheckedContinuation<Bool,Never>?
 
     var body: some View {
-        ScrollViewReader { proxy in
-            form.onChange(of:store.loginIssue?.field) { _, field in
-                if let field { proxy.scrollTo(field,anchor:.center) }
+        ZStack {
+            background.ignoresSafeArea()
+            ScrollViewReader { proxy in
+                form.onChange(of:store.loginIssue?.field) { _, field in
+                    if let field { proxy.scrollTo(field,anchor:.center) }
+                }
             }
         }
+        .preferredColorScheme(.dark)
+        .alert("地址说明", isPresented: $showAddressHelp) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text("填写打开 AgentTeams 工作区的网址，包含 HTTP 或 HTTPS。在同一局域网内，可以扫描 Dashboard 设置中「局域网连接」的二维码。")
+        }
+        .alert(trustPrompt?.changed == true ? "此实例的根证书已更换" : "信任此 AgentTeams 实例？",
+               isPresented: Binding(get: { trustPrompt != nil }, set: { if !$0 { trustPrompt = nil } }),
+               presenting: trustPrompt) { _ in
+            Button("取消", role: .cancel) { resolveTrust(false) }
+            Button("信任并登录") { resolveTrust(true) }
+        } message: { prompt in
+            let check = scannedFingerprint == prompt.fingerprint ? "已与二维码中的根证书指纹核对。" : "请与部署主机 Dashboard 中的根证书指纹核对。"
+            Text(verbatim: """
+            \(prompt.address)
+            AgentTeams Local Root CA
+
+            SHA-256
+            \(prompt.fingerprint)
+
+            \(check)信任仅在此 App 中生效。
+            """)
+        }
+        .onDisappear { resolveTrust(false) }
+    }
+
+    @MainActor private func confirmTrust(_ prompt: LocalTrustPrompt) async -> Bool {
+        await withCheckedContinuation { decision in
+            trustDecision = decision
+            trustPrompt = prompt
+        }
+    }
+
+    private func resolveTrust(_ trust: Bool) {
+        trustDecision?.resume(returning: trust)
+        trustDecision = nil
+        trustPrompt = nil
+    }
+
+    private var background: some View {
+        GeometryReader { geometry in
+            if let backdrop = Self.backdrop {
+                backdrop.resizable().scaledToFill()
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .clipped()
+            }
+        }
+        .overlay {
+                LinearGradient(colors: [Color.rgb(0x101E26).opacity(0.36), Color.rgb(0x101E26).opacity(0.56), Color.rgb(0x101E26).opacity(0.43)],
+                           startPoint: .top, endPoint: .bottom)
+        }
+        .background(Color.rgb(0x101E26))
+        .accessibilityHidden(true)
     }
 
     private var form: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Image(systemName: "bubble.left.and.bubble.right").font(.title3).padding(10)
-                    .foregroundStyle(Color.rgb(0x22252A)).background(Color.lime, in: RoundedRectangle(cornerRadius: 11))
-                Text("登录 AgentTeams").font(.heading)
-                Text("连接你的工作区").foregroundStyle(Color.muted)
-                address("Matrix 地址", $matrix, .matrix)
-                address("Controller 地址", $controller, .controller)
-                Text("账号").font(.section).padding(.top, 6)
-                TextField("用户名或完整 Matrix ID", text: $username).textContentType(.username).addressInput()
-                    .padding(.horizontal, 11).frame(minHeight: 44).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
-                SecureField("密码", text: $password).textContentType(.password)
-                    .padding(.horizontal, 11).frame(minHeight: 44).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
-                issue(.credentials)
-                if let error = store.error { ErrorBanner(text: error) }
-                HStack {
-                    Spacer()
-                    if store.authenticating { ProgressView() }
-                    Button("登录") {
-                        Task {
-                            if await store.login(matrix:matrix,controller:controller,username:username,password:password) {
-                                UserDefaults.standard.set(store.session?.matrix.base.absoluteString,forKey:"matrixAddress")
-                                UserDefaults.standard.set(store.session?.controller.base.absoluteString,forKey:"controllerAddress")
-                                password = ""
-                            }
-                        }
-                    }.buttonStyle(ActionStyle())
-                        .disabled(store.authenticating || (try? ServerAddress(matrix)) == nil || (try? ServerAddress(controller)) == nil ||
-                                  username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
+                VStack(spacing: 12) {
+                    AgentTeamsMark(size: 52, whiteBackground: true)
+                    Text("AgentTeams").font(.heading).accessibilityAddTraits(.isHeader)
                 }
-            }.textFieldStyle(.plain).padding(24).frame(maxWidth: 480)
-                .disabled(store.authenticating)
-                .onChange(of:matrix) { store.loginIssue = nil }
-                .onChange(of:controller) { store.loginIssue = nil }
-                .onChange(of:username) { store.loginIssue = nil }
-                .onChange(of:password) { store.loginIssue = nil }
-        }.frame(maxWidth: .infinity).background(Color.surface)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 16)
+                .padding(.bottom, 20)
+                loginCard
+                VStack(spacing: 6) {
+                    ViewThatFits(in: .horizontal) {
+                        Text(verbatim: "随时随地，连接你的7*24 Agent助手团队")
+                            .fixedSize(horizontal: true, vertical: false)
+                        Text(verbatim: "随时随地，连接你的\n7*24 Agent助手团队")
+                    }
+                    .font(.headline).foregroundStyle(.white)
+                    Text("人与Agent团队，协作进化")
+                        .font(.meta).foregroundStyle(Color.rgb(0xDDE9E9))
+                }
+                .multilineTextAlignment(.center)
+                .padding(.vertical, 14)
+                .frame(maxWidth: .infinity)
+            }
+            .padding(24).frame(maxWidth: 480)
+            .onChange(of:workspace) { store.loginIssue = nil }
+            .onChange(of:scannedFingerprint) { store.loginIssue = nil }
+            .onChange(of:username) { store.loginIssue = nil }
+            .onChange(of:password) { store.loginIssue = nil }
+        }
+        .scrollDismissesKeyboard(.immediately)
+        .frame(maxWidth: .infinity)
+    }
+
+    @ScaledMetric(relativeTo:.subheadline) private var labelSize:CGFloat = 14
+
+    private func loginField<Content:View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment:.leading, spacing:6) {
+            Text(title).font(.system(size:labelSize,weight:.medium)).accessibilityHidden(true)
+            content().font(.subheadline).padding(.horizontal,12).frame(minHeight:44)
+                .background(Color.canvas, in:RoundedRectangle(cornerRadius:10))
+        }
+    }
+
+    private var loginCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            addressField
+            if (try? ServerAddress(workspace))?.usesUnencryptedHTTP == true {
+                Text("HTTP 连接未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。")
+                    .font(.meta).foregroundStyle(Color.muted)
+                    .padding(12).frame(maxWidth:.infinity,alignment:.leading)
+                    .background(Color.canvas,in:RoundedRectangle(cornerRadius:9))
+            }
+            loginField("账号") {
+                TextField("用户名或完整 Matrix ID", text: $username,
+                          prompt: Text("用户名或完整 Matrix ID").foregroundColor(.muted))
+                    .textContentType(.username).addressInput()
+            }
+            loginField("密码") {
+                SecureField("密码", text: $password, prompt: Text("密码").foregroundColor(.muted))
+                    .textContentType(.password)
+            }
+            issue(.credentials)
+            if let error = store.error { ErrorBanner(text: error) }
+            Button {
+                Task {
+                    if await store.login(matrix:workspace,controller:workspace,username:username,password:password,
+                                         expectedFingerprint:scannedFingerprint,confirmTrust:confirmTrust) {
+                        UserDefaults.standard.set(store.session?.controller.base.absoluteString,forKey:"controllerAddress")
+                        password = ""
+                    }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    if store.authenticating { ProgressView().controlSize(.small) }
+                    Text(store.authenticating ? "正在进入…" : "进入工作区")
+                }
+                .frame(maxWidth: .infinity, minHeight: 46)
+            }
+            .buttonStyle(LoginButtonStyle())
+            .disabled((try? ServerAddress(workspace)) == nil ||
+                      username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
+        }
+        .textFieldStyle(.plain)
+        .foregroundStyle(Color.ink)
+        .padding(20)
+        .background(.white, in: RoundedRectangle(cornerRadius: 16))
+        .environment(\.colorScheme, .light)
+        .disabled(store.authenticating)
+    }
+
+    private struct LoginButtonStyle: ButtonStyle {
+        @Environment(\.isEnabled) private var enabled
+
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.font(.bar)
+                .foregroundStyle(enabled ? Color.ink : .muted)
+                .background(enabled ? (configuration.isPressed ? Color.actionPrimaryPressed : .actionPrimary) : .selected,
+                            in: RoundedRectangle(cornerRadius: 10))
+        }
     }
 
     @ViewBuilder private func issue(_ field: LoginIssue.Field) -> some View {
@@ -423,14 +600,31 @@ private struct LoginView: View {
         }
     }
 
-    private func address(_ label: String, _ value: Binding<String>, _ field: LoginIssue.Field) -> some View {
+    private var addressField: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(label).fontWeight(.medium)
-            TextField("https://", text: value).addressInput().accessibilityLabel(label)
+            HStack {
+                Text("地址").font(.section)
+                Button { showAddressHelp = true } label: {
+                    Image(systemName: "info.circle").foregroundStyle(Color.muted)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel("地址说明")
+                #if os(iOS)
+                Spacer()
+                AddressScanButton(address: $workspace, password: $password, fingerprint: $scannedFingerprint)
+                #endif
+            }
+            TextField("地址", text: Binding(get: { workspace }, set: { value in
+                if value != workspace { scannedFingerprint = nil }
+                workspace = value
+            }), prompt: Text(verbatim: "https://at.example.com").foregroundColor(.muted))
+                .addressInput().accessibilityLabel("地址")
                 .padding(.horizontal, 11).frame(minHeight: 44).background(Color.canvas, in: RoundedRectangle(cornerRadius: 9))
-            if !value.wrappedValue.isEmpty, (try? ServerAddress(value.wrappedValue)) == nil {
+            if !workspace.isEmpty, (try? ServerAddress(workspace)) == nil {
                 Text("请输入有效的 HTTP 或 HTTPS 地址，检查主机名和端口。").font(.meta).foregroundStyle(Color.danger)
-            } else { issue(field) }
+            } else {
+                issue(.controller)
+                issue(.matrix)
+            }
         }
     }
 }
@@ -511,11 +705,13 @@ struct SyncFailure: View {
                 let seconds = max(0,Int(ceil(until.timeIntervalSince(context.date))))
                 ErrorBanner(text:"同步请求过于频繁，\(seconds) 秒后自动重试。")
             }
-        } else if let error = store.syncError {
+        } else if store.syncError != nil {
             HStack {
-                ErrorBanner(text:"消息同步中断，正在重连。\n" + error)
+                Label("正在重新连接…",systemImage:"wifi.exclamationmark")
+                    .font(.meta).foregroundStyle(Color.muted)
+                Spacer()
                 Button("立即重试") { store.syncRetry = UUID() }.buttonStyle(ActionStyle(primary:false))
-            }.padding(.trailing,12)
+            }.padding(.horizontal,12).background(Color.canvas)
         }
     }
 }

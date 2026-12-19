@@ -8,12 +8,24 @@ func checkTools() throws {
     }
     let file = step("read_file",.string(#"{"path":"资料/验收说明.md"}"#),"in_progress")
     precondition(file.title == "读取文件" && file.target == "资料/验收说明.md" && file.running)
+    let child = ToolActivity(["type":.string("tool_call"),"tool_name":.string("Agent"),
+                              "subagent_action":.string("spawn_agent"),"subagent_target":.string("Reviewer · 扫描目录"),
+                              "status":.string("running")],index:0)
+    precondition(child.title == "创建子智能体" && child.target == "Reviewer · 扫描目录" && child.running)
     let task = step("teamharness.task",.object(["action":.string("submit"),"taskId":.string("T1")]),"succeeded",
                     .object(["structuredContent":.string(#"{"ok":true,"task":{"status":"submitted"}}"#)]))
     precondition(task.title == "提交任务结果" && task.target == "T1" && task.summary == "已提交，待验收")
     let refusal:JSONValue = .object(["truncated":.bool(false),"preview":.string(#"{"content":[{"type":"text","text":"{\"ok\":false,\"message\":\"需要补充材料\"}"}]}"#)])
     let failed = step("mcp__teamharness__task",.object(["action":.string("accept")]),"succeeded",refusal)
     precondition(failed.failed && failed.summary == "需要补充材料" && !failed.running)
+    let send:JSONValue = .object(["action":.string("send")])
+    precondition(step("teamharness.message",send,"succeeded",.object(["ok":.bool(false),"message":.string("投递失败")])).failed)
+    precondition(step("teamharness.message",send,"succeeded",.object(["ok":.bool(true),"dryRun":.bool(true),"messageId":.string("$preview")])).summary.isEmpty)
+    precondition(step("teamharness.message",send,"succeeded",.object(["ok":.bool(true),"messageId":.string("$sent")])).summary == "已发送到会话")
+    let uploaded = step("mcp__teamharness__artifact",.object(["action":.string("publish_file"),"path":.string("/workspace/private/deck.pptx")]),
+                        "succeeded",.object(["ok":.bool(true),"artifact":.object([
+                            "status":.string("published"),"eventId":.string("$upload"),"filename":.string("/workspace/private/deck.pptx")])]))
+    precondition(uploaded.target.isEmpty && uploaded.summary == "deck.pptx")
     let command = step("execute_command",.object(["command":.string("make test")]),"success",.object(["exit_code":.number(0),"output":.string("完毕")]))
     precondition(command.title == "执行命令" && command.target == "make test" && command.summary == "退出码 0")
     let plain = step("custom",.null,"",.string("已返回内容\n第二行"))
@@ -39,15 +51,23 @@ func checkTools() throws {
     room.ingest([edit,origin])
     let projected = RoomFeed(room,agents:["@agent:s"]).process["$a"]!.first!
     let timed = ToolActivity(projected,index:4)
-    precondition(timed.elapsed == "约 2.3 秒")
-    let fast = ToolActivity(["started_at":.number(1000),"finished_at":.number(1003)],index:0)
-    precondition(fast.elapsed == "3 毫秒", "Unexpected duration: \(fast.elapsed ?? "nil")")
+    precondition(timed.elapsed == "≈2.3s")
+    precondition(timed.elapsedHelp?.hasPrefix("估算耗时 2300 ms\n开始 ") == true)
+    for (milliseconds, label) in [(0.5,"<1ms"),(2.0,"2ms"),(4.0,"4ms"),(99.0,"99ms"),(99.9,"99ms"),(100.0,"0.1s"),
+                                  (207.0,"0.2s"),(800.0,"0.8s"),(1000.0,"1.0s"),(1300.0,"1.3s")] {
+        let sample = ToolActivity(["started_at":.number(1000),"finished_at":.number(1000 + milliseconds)],index:0)
+        precondition(sample.elapsed == label, "Unexpected duration: \(sample.elapsed ?? "nil")")
+    }
+    let precise = ToolActivity(["started_at":.number(1000),"finished_at":.number(2325)],index:0)
+    precondition(precise.elapsed == "1.3s" && precise.elapsedHelp?.hasPrefix("耗时 1325 ms\n开始 ") == true)
+    precondition(precise.elapsedHelp?.contains(":01.000\n结束 ") == true && precise.elapsedHelp?.hasSuffix(":02.325") == true)
     precondition(timed.id == ToolActivity(call,index:0).id)
     let different = try sampleEvent("$e",3300,["m.relates_to":.object(["rel_type":.string("m.replace"),"event_id":.string("$a")]),
                                               "m.new_content":.object(data([done],run:"other"))])
     room.ingest([different])
     let isolated = RoomFeed(room,agents:["@agent:s"]).process["$a"]!.first!
-    precondition(ToolActivity(isolated,index:4).elapsed == nil)
+    let unmeasured = ToolActivity(isolated,index:4)
+    precondition(unmeasured.elapsed == nil && unmeasured.elapsedHelp == nil)
     print("PASS · call identity survives position changes, estimated duration stays within the same run")
     var active = ChatRoom(id:"!s:s")
     func phase(_ id:String,_ ts:Int,_ status:String) throws -> MatrixEvent {

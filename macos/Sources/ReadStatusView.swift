@@ -6,18 +6,20 @@ struct ReadStatus: View {
     let room: ChatRoom
     let feed: RoomFeed
     let item: ChatMessage
+    var group = false
     @State private var open = false
     @State private var unavailable = false
     @State private var loading = false
     var target: String { feed.latestID[item.id] ?? item.id }
     var body: some View {
         let readers = feed.readers(item,in:room,positions:store.receipts[room.id] ?? [:],
-                                   agents:store.agentIDs,humans:store.humanIDs)
+                                   agents:store.agentIDs,humans:store.humanIDs,includeUnconfirmed:group)
         let count = readers.filter(\.read).count
         let status = feed.supplementStatus(item.id,in:room,agents:store.agentIDs)
-        let summary = status?.rawValue ?? (readers.isEmpty ? "已发送" : readers.count == 1 ? (count == 1 ? "已读" : "未读") : "已读 \(count)/\(readers.count)")
+        let summary = status?.rawValue ?? (group ? (readers.isEmpty ? "已发送" : "已读 \(count)")
+            : (readers.isEmpty ? "已发送" : readers.count == 1 ? (count == 1 ? "已读" : "未读") : "已读 \(count)/\(readers.count)"))
         let color:Color = status == .rejected || status == .ended ? .pendingTool : .secondary
-        if room.events[item.id]?.content["com.agentteams.read_audience"] == nil {
+        if group ? readers.isEmpty : room.events[item.id]?.content["com.agentteams.read_audience"] == nil {
             Text(summary).font(.caption).foregroundStyle(color)
         } else {
             Button(summary) { open = true }
@@ -33,7 +35,7 @@ struct ReadStatus: View {
                         if !readers.isEmpty {
                             ScrollView {
                                 VStack(spacing:8) {
-                                    ForEach(readers) { reader in
+                                    ForEach(readers.filter(\.read) + readers.filter { !$0.read }) { reader in
                                         HStack(spacing:8) {
                                             Avatar(store:store,name:reader.name,pictures:[store.portrait(reader.id,in:room)],size:24)
                                             Text(reader.name).lineLimit(1).help(reader.id)

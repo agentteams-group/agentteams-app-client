@@ -20,7 +20,7 @@ public struct TaskDelivery: Sendable {
 
 extension ChatMessage {
     public var delivery: TaskDelivery? {
-        guard let file = attachment, content["msgtype"] == .string("m.file"),
+        guard let file = attachment, content["msgtype"] == .string("m.file") || file.isVideo,
               let meta = content["org.agentteams.task_artifact"]?.object, meta["kind"] == .string("output"),
               let task = meta["taskId"]?.string, !task.isEmpty, let path = meta["name"]?.string,
               path.components(separatedBy:"/").last == file.name else { return nil }

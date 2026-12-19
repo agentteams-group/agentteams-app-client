@@ -1,18 +1,42 @@
 package org.agentteams.mobile
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.window.Popup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.HelpOutline
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material.icons.outlined.People
+import androidx.compose.material.icons.outlined.List
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.*
@@ -26,9 +50,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
 import kotlinx.serialization.json.*
 import kotlinx.coroutines.CancellationException
@@ -47,30 +76,35 @@ import org.agentteams.mobile.core.*
     return (pending.firstOrNull { it.label != "等待回执" } ?: pending.firstOrNull())?.label
 }
 
-@Composable internal fun RunContent(message: ChatMessage, state: AppState, model: AppViewModel, link: TaskLink?, linked: Boolean, runLabel: String?, focusedCall: String?, review: (String) -> Unit, focusedActivity: String? = null, stop: (() -> Unit)? = null, onMessage: () -> Unit) {
+@Composable internal fun RunContent(message: ChatMessage, state: AppState, model: AppViewModel, link: TaskLink?, linked: Boolean, runLabel: String?, focusedCall: String?, review: (String) -> Unit, focusedActivity: String? = null, stop: (() -> Unit)? = null, hiddenRecipient: String? = null, onMessage: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val room = state.selectedRoom?.id
-        val pending = mutableListOf<JsonObject>()
-        val blocks = message.blocks
-        val lastStep = blocks.indexOfLast { it.text("type") == "thinking" || it.text("type") == "tool_call" }
-        // Flush the final steps at the same Compose call site, even when a later edit appends text.
-        for (index in 0..blocks.size) {
-            val block = blocks.getOrNull(index)
-            val type = block?.text("type")
-            if (block != null && (type == "thinking" || type == "tool_call")) {
-                pending.add(block)
+        val answer = if (message.runProcess != null && message.blocks.isEmpty()) listOf(buildJsonObject {
+            put("type", "text"); put("text", message.body)
+        }) else message.blocks
+        val process = message.runProcess
+        val blocks = process?.blocks.orEmpty().filterNot { it.hidesReasoningActivity(process?.streaming == true) } +
+            answer.filterNot { it.hidesReasoningActivity(message.streaming) }
+        fun isStep(type: String?) = type == "thinking" || type == "tool_call"
+        val lastStep = blocks.indexOfLast { isStep(it.text("type")) }
+        // Compose one item per contiguous process, so added steps cannot move its saved state.
+        var index = 0
+        while (index < blocks.size) {
+            val start = index
+            val block = blocks[index++]
+            val type = block.text("type")
+            if (isStep(type)) {
+                while (index < blocks.size && isStep(blocks[index].text("type"))) index++
+                val label = runLabel.takeIf { index > lastStep }
+                RunSteps(blocks.subList(start, index), label != null, label, focusedCall, stop.takeIf { label != null },
+                    completed = message.completed && !message.stopped && index > lastStep,
+                    continuedToolActive = message.continuedToolActive)
                 continue
             }
-            if (pending.isNotEmpty()) {
-                val label = runLabel.takeIf { index > lastStep }
-                RunSteps(pending.toList(), label != null, label, focusedCall, stop.takeIf { label != null })
-                pending.clear()
-            }
-            if (block == null) break
             val data = block.obj("payload") ?: block
             when (type) {
                 "text" -> {
-                    val text = message.withoutQuote(data.text("text") ?: message.body)
+                    val text = message.hidingAssistantAddress(message.withoutQuote(data.text("text") ?: message.body), hiddenRecipient)
                     val label = when {
                         linked -> ""
                         link?.room in state.deletedRooms -> "（任务已删除）"
@@ -97,8 +131,12 @@ import org.agentteams.mobile.core.*
                         else -> message.body
                     })
                 }
-                "error" -> if (data.text("kind") == "failed") ErrorBanner(data.text("title") ?: message.body)
-                    else Text(data.text("title") ?: message.body, style = MaterialTheme.typography.bodySmall)
+                "error", "end" -> when (block.runEndKind) {
+                    "failed" -> ErrorBanner(data.text("title") ?: message.body)
+                    "quiet", "completed" -> Unit
+                    "cancelled" -> if (!message.stopped) Text("已停止", style = MaterialTheme.typography.bodySmall)
+                    else -> Text(data.text("title") ?: message.body, style = MaterialTheme.typography.bodySmall)
+                }
                 "review.report" -> {
                     val chatRoom = state.matrix.rooms[room]
                     val editable = chatRoom != null && state.writable(chatRoom.id) && !state.sending &&
@@ -187,8 +225,10 @@ import org.agentteams.mobile.core.*
     }
 }
 
-@Composable internal fun RunSteps(blocks: List<JsonObject>, streaming: Boolean, runLabel: String? = null, focusedCall: String? = null, stop: (() -> Unit)? = null) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
+@Composable internal fun RunSteps(blocks: List<JsonObject>, streaming: Boolean, runLabel: String? = null, focusedCall: String? = null, stop: (() -> Unit)? = null, completed: Boolean = false, continuedToolActive: Boolean = false) {
+    // A live preview follows new calls until the user explicitly opens or closes it.
+    var disclosure by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val expanded = disclosure == true
     val calls = remember(blocks) {
         blocks.map { if (it.text("type") == "tool_call") ToolStep(it.obj("payload") ?: it) else null }
     }
@@ -196,27 +236,28 @@ import org.agentteams.mobile.core.*
     val header = remember { BringIntoViewRequester() }
     val scope = rememberCoroutineScope()
     LaunchedEffect(focusedIndex) {
-        if (focusedIndex >= 0) expanded = true
+        if (focusedIndex >= 0) disclosure = true
     }
     val tools = calls.filterNotNull()
+    val groups = remember(calls) { subagentRows(calls) }
+    val counts = processCounts(groups, blocks.size, tools.size, streaming)
     val failed = tools.count { it.failed }
-    val mixed = tools.isNotEmpty() && tools.size < blocks.size
-    var showThinking by rememberSaveable { mutableStateOf(false) }
     val current = tools.lastOrNull { streaming && it.running } ?: tools.lastOrNull()
-    val title = if (blocks.isEmpty()) "等待进展" else if (current == null) "思考摘要" else listOfNotNull(current.action,
-        current.target ?: current.shortName).joinToString(" · ")
+    val title = if (blocks.isEmpty()) "等待进展" else if (current == null) "思考摘要" else current.lineTitle
     val status = runLabel ?: "进行中"
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().bringIntoViewRequester(header).semantics { stateDescription = if (expanded) "已展开" else "已收起" }
             .clickable(enabled = blocks.isNotEmpty(), role = Role.Button, onClickLabel = if (expanded) "收起执行过程" else "展开执行过程") {
-                expanded = !expanded
-                if (expanded) scope.launch {
+                disclosure = !expanded
+                if (!expanded) scope.launch {
                     withFrameNanos { }
                     header.bringIntoView()
                 }
             }
-            .heightIn(min = 48.dp),
+            .heightIn(min = 48.dp).padding(vertical = 7.dp)
+            .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(8.dp))
+            .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (streaming) {
                 val tint = when {
@@ -225,57 +266,132 @@ import org.agentteams.mobile.core.*
                     else -> MaterialTheme.colorScheme.tertiary
                 }
                 CircularProgressIndicator(Modifier.size(12.dp), color = tint, strokeWidth = 1.5.dp)
-                Text(status, style = MaterialTheme.typography.bodySmall, color = tint)
+                if (groups.none { it.name.isNotEmpty() } || status !in listOf("进行中", "执行中")) {
+                    Text(status, style = MaterialTheme.typography.bodySmall, color = tint)
+                }
                 if (stop != null) Row(Modifier.clickable(role = Role.Button, onClick = stop)
-                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    .sizeIn(minWidth = 48.dp, minHeight = 34.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.Stop, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
                     Text("停止", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
-                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
-                    color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (tools.isNotEmpty() && runLabel?.startsWith("等待") != true) counts else title, Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             } else {
-                Text("执行过程", style = MaterialTheme.typography.bodyMedium, color = muted)
-                Text("${blocks.size} 步 · ${tools.size} 次工具调用", Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodySmall, color = muted)
+                Icon(Icons.Outlined.List, "执行过程", Modifier.size(16.dp), tint = muted)
+                Text(counts, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                    color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            if (completed) Icon(Icons.Filled.Check, "已完成", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.tertiary)
             if (failed > 0) Icon(Icons.Outlined.ErrorOutline, "$failed 次工具调用失败",
                 Modifier.size(15.dp), tint = MaterialTheme.colorScheme.error)
-            if (blocks.isNotEmpty()) Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+            if (blocks.isNotEmpty()) Icon(if (expanded) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
                 null, Modifier.size(16.dp), tint = muted)
         }
-        if (expanded) {
-            if (mixed) Action(if (showThinking) "收起思考" else "查看思考") { showThinking = !showThinking }
-            val indices = blocks.indices.filter { !mixed || showThinking || calls[it] != null }
+        val preview = streaming && disclosure == null && tools.isNotEmpty()
+        if (expanded || preview) {
+            val rows = if (preview) groups.filter { calls[it.indices.first()] != null } else groups
+            val accessibility = LocalContext.current.getSystemService(android.view.accessibility.AccessibilityManager::class.java)
+            val largeRows = LocalDensity.current.fontScale >= 1.3f || accessibility?.isTouchExplorationEnabled == true || focusedIndex >= 0
+            val rowHeight = with(LocalDensity.current) { (if (largeRows) 48.dp else 26.dp).roundToPx().toDp() }
+            val timed = tools.any { it.durationLabel != null } || blocks.any { it["step_interval_ms"] != null }
             fun stepKey(index: Int): Any = calls[index]?.data?.text("tool_call_id")?.takeIf { it.isNotBlank() } ?: index
-            @Composable fun Step(index: Int, reveal: (() -> Unit)? = null) {
+            @Composable fun Step(index: Int, reveal: (() -> Unit)? = null, nested: Boolean = false) {
                 val step = calls[index]
-                if (step != null) ToolDetails(step, streaming, index == focusedIndex, reveal)
+                val paired = !preview && !largeRows && if (step == null) calls.getOrNull(index + 1) != null
+                    else index > 0 && calls[index - 1] == null && !nested
+                val height = if (paired) 22.dp else rowHeight
+                if (step != null) ToolDetails(step, streaming || continuedToolActive, index == focusedIndex, reveal, height, nested, timed)
                 else {
                     val block = blocks[index]
-                    val text = (block.obj("payload") ?: block).text("content").orEmpty()
-                    SelectionContainer { Text(text, Modifier.padding(9.dp)) }
+                    val data = block.obj("payload") ?: block
+                    val text = data.text("content") ?: data.text("text") ?: "思考摘要"
+                    val gap = (block["step_interval_ms"] as? JsonPrimitive)?.longOrNull
+                    if (data["activity_only"] == JsonPrimitive(true)) {
+                        Text(text, Modifier.padding(start = 6.dp).heightIn(min = height),
+                            style = MaterialTheme.typography.bodyMedium, color = muted)
+                        return
+                    }
+                    var open by rememberSaveable { mutableStateOf(false) }
+                    Row(Modifier.fillMaxWidth().clickable(role = Role.Button,
+                        onClickLabel = if (open) "收起思考" else "展开思考") { open = !open }
+                        .padding(end = 4.dp).heightIn(min = height), verticalAlignment = Alignment.CenterVertically) {
+                        StepMarker(if (streaming && data["isStreaming"] == JsonPrimitive(true)) "进行中" else "已完成")
+                        if (timed) TimeColumn(gap = gap, height = height)
+                        val title = text.lineSequence().firstOrNull { it.isNotBlank() }?.trim() ?: "思考摘要"
+                        if (open) SelectionContainer(Modifier.weight(1f)) {
+                            Text(text, style = MaterialTheme.typography.bodyMedium, color = muted)
+                        } else Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+                            color = muted, maxLines = if (largeRows) 4 else 1, overflow = TextOverflow.Ellipsis)
+                        if (!paired || open) Icon(if (open) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
+                            null, Modifier.padding(start = 4.dp).size(16.dp), tint = muted)
+                    }
                 }
             }
-            if (tools.size <= 6) {
-                for (index in indices) key(stepKey(index)) { Step(index) }
-            } else {
-                val start = if (focusedIndex >= 0) focusedIndex else calls.indexOfLast { streaming && it?.running == true }
-                val list = rememberLazyListState(indices.indexOf(start).coerceAtLeast(0))
-                LaunchedEffect(focusedIndex) {
-                    if (focusedIndex >= 0) list.scrollToItem(indices.indexOf(focusedIndex))
+            @Composable fun Group(row: SubagentRow, reveal: (() -> Unit)? = null) {
+                if (row.name.isEmpty()) {
+                    Step(row.indices.first(), reveal)
+                    return
                 }
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 288.dp).drawWithContent {
+                var open by rememberSaveable { mutableStateOf(false) }
+                LaunchedEffect(focusedIndex) { if (focusedIndex in row.indices) open = true }
+                val robots = intArrayOf(R.drawable.childbot_1,R.drawable.childbot_2,R.drawable.childbot_3,
+                    R.drawable.childbot_4,R.drawable.childbot_5,R.drawable.childbot_6)
+                Row(Modifier.fillMaxWidth().semantics { stateDescription = if (open) "已展开" else "已折叠" }
+                    .clickable(role = Role.Button) {
+                        open = !open
+                        if (open) reveal?.invoke()
+                    }.heightIn(min = if (preview || largeRows) rowHeight else 22.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Image(painterResource(robots[row.avatar - 1]),null,Modifier.size(18.dp))
+                    Text(row.name,Modifier.widthIn(max = 120.dp),style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,overflow = TextOverflow.Ellipsis)
+                    Text(row.task,Modifier.weight(1f),style = MaterialTheme.typography.bodySmall,color = muted,
+                        maxLines = 1,overflow = TextOverflow.Ellipsis)
+                    Text(row.status,style = MaterialTheme.typography.labelSmall,
+                        color = when (row.status) {
+                            "失败" -> MaterialTheme.colorScheme.error
+                            "已完成" -> MaterialTheme.colorScheme.tertiary
+                            else -> muted
+                        })
+                    Icon(if (open) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,null,Modifier.size(16.dp))
+                }
+                if (open) Column(Modifier.padding(start = 12.dp)) {
+                    for (index in row.indices) key(stepKey(index)) { Step(index, reveal, nested = true) }
+                }
+            }
+            if (tools.isEmpty()) {
+                for (row in rows) key(row.key) { Group(row) }
+            } else {
+                val list = rememberLazyListState()
+                LaunchedEffect(list) {
+                    list.interactionSource.interactions.collect {
+                        if (it is DragInteraction.Start && disclosure == null) disclosure = true
+                    }
+                }
+                LaunchedEffect(focusedIndex, if (preview) rows.size else 0) {
+                    if (focusedIndex >= 0) {
+                        val match = rows.indexOfFirst { focusedIndex in it.indices }
+                        if (match >= 0) list.scrollToItem(match)
+                    } else if (preview) list.scrollToItem(rows.lastIndex)
+                }
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = if (preview) rowHeight * 4 else 260.dp).drawWithContent {
                     drawContent()
                     val info = list.layoutInfo
-                    if (info.totalItemsCount > 0) {
+                    if (info.totalItemsCount > 0 && (list.canScrollBackward || list.canScrollForward)) {
                         val unit = size.height / info.totalItemsCount
                         val width = 2.dp.toPx()
                         drawRect(muted.copy(alpha = 0.5f), Offset(size.width - width, list.firstVisibleItemIndex * unit),
                             Size(width, info.visibleItemsInfo.size * unit))
                     }
                 }, state = list) {
-                    items(indices.size, key = { "${indices[it]}:${stepKey(indices[it])}" }) { position ->
-                        Step(indices[position]) { list.requestScrollToItem(position) }
+                    items(rows.size, key = { rows[it].key }) { index ->
+                        Group(rows[index]) {
+                            disclosure = true
+                            scope.launch {
+                                withFrameNanos { }
+                                list.scrollToItem(index)
+                            }
+                        }
                     }
                 }
             }
@@ -283,7 +399,72 @@ import org.agentteams.mobile.core.*
     }
 }
 
-@Composable private fun ToolDetails(step: ToolStep, active: Boolean, focused: Boolean, reveal: (() -> Unit)?) {
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable private fun TimeColumn(step: ToolStep? = null, gap: Long? = null, height: Dp) {
+    val label = if (gap == null) step?.durationLabel else if (gap < 100) "${gap}ms" else "%.1fs".format(java.util.Locale.ROOT, gap / 1000.0)
+    val width = with(LocalDensity.current) { 42.dp * fontScale }
+    if (label == null) {
+        Spacer(Modifier.width(width))
+        return
+    }
+    val detail = if (step == null) "距上一步结束 $gap 毫秒" else remember(step.startedAt, step.finishedAt, step.timingEstimated) {
+        val format = DateTimeFormatter.ofPattern("HH:mm:ss.SSS").withZone(ZoneId.systemDefault())
+        buildString {
+            append("${step.durationMs} 毫秒")
+            if (step.timingEstimated) append("（估算）")
+            step.startedAt?.let { append("\n开始  " + format.format(Instant.ofEpochMilli(it))) }
+            step.finishedAt?.let { append("\n结束  " + format.format(Instant.ofEpochMilli(it))) }
+        }
+    }
+    var held by remember(detail) { mutableStateOf(false) }
+    Box(Modifier.semantics(mergeDescendants = true) { contentDescription = if (step == null) detail else "工具耗时 $detail" }
+        .onFocusChanged { if (!it.hasFocus) held = false }
+        .onKeyEvent {
+            if (it.key != Key.Enter && it.key != Key.DirectionCenter && it.key != Key.Spacebar) return@onKeyEvent false
+            held = it.type == KeyEventType.KeyDown
+            true
+        }.focusable()
+        .pointerInput(detail) {
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                down.consume()
+                held = true
+                try {
+                    while (true) {
+                        val change = awaitPointerEvent().changes.singleOrNull() ?: break
+                        if (!change.pressed) {
+                            change.consume()
+                            break
+                        }
+                        val p = change.position
+                        if (change.isConsumed || p.x < 0 || p.y < 0 || p.x >= size.width || p.y >= size.height ||
+                            (p - down.position).getDistance() > viewConfiguration.touchSlop) break
+                    }
+                } finally { held = false }
+            }
+        }.width(width).heightIn(min = height), contentAlignment = Alignment.CenterStart) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (held) Popup(popupPositionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider()) {
+            Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.inverseSurface,
+                contentColor = MaterialTheme.colorScheme.inverseOnSurface) {
+                Text(detail, Modifier.padding(horizontal = 10.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+@Composable private fun StepMarker(status: String) {
+    val marker = Modifier.padding(end = 5.dp).size(16.dp)
+    when (status) {
+        "进行中" -> CircularProgressIndicator(marker.semantics { contentDescription = status },
+            color = MaterialTheme.colorScheme.tertiary, strokeWidth = 1.5.dp)
+        "失败" -> Icon(Icons.Outlined.ErrorOutline, status, marker, tint = MaterialTheme.colorScheme.error)
+        "已完成" -> Icon(Icons.Outlined.CheckCircle, status, marker)
+        else -> Icon(Icons.Outlined.HelpOutline, status, marker, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable private fun ToolDetails(step: ToolStep, active: Boolean, focused: Boolean, reveal: (() -> Unit)?, rowHeight: Dp, nested: Boolean, timed: Boolean) {
     val row = remember { BringIntoViewRequester() }
     LaunchedEffect(focused) {
         if (focused) row.bringIntoView()
@@ -309,23 +490,35 @@ import org.agentteams.mobile.core.*
                 }
             }
         }
-        .drawWithContent {
-            drawLine(muted.copy(alpha = 0.25f), Offset(6.dp.toPx(), 0f), Offset(6.dp.toPx(), size.height))
-            drawCircle(tint, 2.5.dp.toPx(), Offset(6.dp.toPx(), size.height / 2))
-            drawContent()
-        }.heightIn(min = 48.dp).padding(start = 16.dp, end = 4.dp), verticalArrangement = Arrangement.Center) {
+        .heightIn(min = rowHeight).padding(end = 4.dp), verticalArrangement = Arrangement.Center) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Outlined.Build, null, Modifier.padding(end = 4.dp).size(12.dp), tint = muted)
-            Text(listOfNotNull(step.action, if (details) step.name.takeIf { it.isNotBlank() } else step.shortName).joinToString(" · "),
-                Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
-                color = if (active && step.running) tint else LocalContentColor.current)
-            Text(step.statusLabel(active) + (step.durationMs?.let { " · $it ms" } ?: ""),
-                style = MaterialTheme.typography.bodySmall, color = tint)
-            Icon(if (details) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+            StepMarker(step.statusLabel(active))
+            if (timed) TimeColumn(step, height = rowHeight)
+            if (step.name == "context_compaction") ContextWand()
+            else {
+                val icon = when (step.tool) {
+                    "read", "read_file", "readfile" -> Icons.Outlined.Description
+                    "write", "write_file", "writefile", "edit", "edit_file", "editfile", "patch", "apply_patch", "applypatch" -> Icons.Outlined.Edit
+                    "list_directory", "listdirectory" -> Icons.Outlined.Folder
+                    "search", "search_files", "grep", "web_search", "websearch" -> Icons.Outlined.Search
+                    "spawn_agent" -> Icons.Outlined.PersonAdd
+                    "wait_agent", "close_agent", "subagent" -> Icons.Outlined.People
+                    else -> if (step.isCommand) Icons.Outlined.Terminal else Icons.Outlined.Build
+                }
+                Icon(icon, if (step.isCommand) "终端" else null, Modifier.padding(end = 4.dp).size(if (nested) 12.dp else 15.dp),
+                    tint = if (nested) muted else LocalContentColor.current)
+            }
+            val title = if (details && !step.isCommand) listOfNotNull(step.action, step.name.takeIf { it.isNotBlank() })
+                .joinToString(" · ") else step.lineTitle
+            Text(title,
+                Modifier.weight(1f), maxLines = if (rowHeight >= 48.dp) 4 else 1, overflow = TextOverflow.Ellipsis,
+                color = if (active && step.running) tint else if (nested) muted else LocalContentColor.current,
+                style = if (nested) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium)
+            Icon(if (details) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
                 null, Modifier.padding(start = 4.dp).size(16.dp), tint = muted)
         }
-        step.target?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-        if ((details && step.failed) || (!step.failed && !details && step.target == null)) step.summary?.let {
+        if (details && !step.isCommand) step.target?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        if (details && step.failed) step.summary?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = tint, maxLines = if (step.failed) 2 else 1, overflow = TextOverflow.Ellipsis)
         }
     }

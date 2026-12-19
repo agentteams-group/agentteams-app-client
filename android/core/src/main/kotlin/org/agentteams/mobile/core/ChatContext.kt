@@ -1,0 +1,64 @@
+package org.agentteams.mobile.core
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.*
+import java.math.RoundingMode
+import java.text.NumberFormat
+import java.util.Locale
+
+enum class ContextAction(val path: String) { Compact("compact"), Cancel("cancel") }
+enum class ContextBand { Green, Yellow, Orange, Red }
+
+@Serializable data class ChatContextUsage(
+    val status: String,
+    val used_tokens: Long? = null,
+    val window_tokens: Long? = null,
+    val read_only: Boolean = false,
+) {
+    val pending get() = status == "queued" || status == "compacting"
+    val canOptimize get() = !read_only && status in setOf("ready", "busy", "failed")
+    val fraction: Double? get() {
+        if (status == "unsupported" || used_tokens == null || used_tokens < 0 || window_tokens == null || window_tokens <= 0) return null
+        return used_tokens.toDouble() / window_tokens
+    }
+    val summary: String? get() {
+        val usage = fraction ?: return null
+        val used = used_tokens ?: return null
+        val window = window_tokens ?: return null
+        fun count(tokens: Long): String = when {
+            tokens >= 1_000_000 -> NumberFormat.getNumberInstance(Locale.US).apply {
+                maximumFractionDigits = 2
+                roundingMode = RoundingMode.HALF_UP
+            }.format(tokens / 1_000_000.0) + "M"
+            tokens >= 1_000 -> NumberFormat.getNumberInstance(Locale.US).apply {
+                maximumFractionDigits = 1
+                roundingMode = RoundingMode.HALF_UP
+            }.format(tokens / 1_000.0) + "K"
+            else -> tokens.toString()
+        }
+        val percent = if (usage > 0 && usage < 0.001) "<0.1%" else
+            NumberFormat.getPercentInstance(Locale.US).apply {
+                maximumFractionDigits = 1
+                roundingMode = RoundingMode.HALF_UP
+            }.format(usage)
+        return "${count(used)} / ${count(window)} · $percent"
+    }
+    val band: ContextBand? get() {
+        val usage = fraction ?: return null
+        return when {
+            usage < .5 -> ContextBand.Green
+            usage < .65 -> ContextBand.Yellow
+            usage < .8 -> ContextBand.Orange
+            else -> ContextBand.Red
+        }
+    }
+}
+
+suspend fun ApiClient.chatContext(session: AccountSession, room: String, agent: String,
+                                  action: ContextAction? = null): ChatContextUsage {
+    val ids = mapOf("room_id" to room, "agent_id" to agent)
+    val path = listOf("api", "v1", "chat", "context") + listOfNotNull(action?.path)
+    return json.decodeFromString(request(ServerAddress(session.controller), path, session.accessToken,
+        method = if (action == null) "GET" else "POST", query = if (action == null) ids else emptyMap(),
+        body = action?.let { JsonObject(ids.mapValues { JsonPrimitive(it.value) }) }, noStore = true))
+}

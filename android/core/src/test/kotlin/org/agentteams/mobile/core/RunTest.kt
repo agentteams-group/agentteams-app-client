@@ -5,6 +5,112 @@ import org.junit.Test
 import kotlin.test.*
 
 class RunTest {
+    @Test fun localFileMarkerFoldsOnlyIntoMatchingAgentUpload() {
+        val marker = ChatMessage("note", "@agent:s", 1, "[File: file:///root/nacos%E8%B0%83%E7%A0%94.pptx]", buildJsonObject {
+            put("msgtype", "m.text"); put("org.agentteams.run_id", "run")
+            putJsonObject("m.relates_to") { put("rel_type", "m.thread"); put("event_id", "root") }
+        })
+        val file = ChatMessage("file", marker.sender, 3, "nacos调研.pptx", buildJsonObject {
+            put("msgtype", "m.file"); put("url", "mxc://server/file")
+        })
+        val other = file.copy(id = "other", sender = "@other:s", timestamp = 2)
+        val agents = setOf(marker.sender)
+        assertEquals(2, visibleTimeline(listOf(marker, other), agents).size)
+        val messages = listOf(marker, other, file)
+        val rows = visibleTimeline(messages, agents)
+        assertEquals(listOf("other", "file"), rows.map { it.id })
+        assertTrue(rows.last().containsEvent(marker.id))
+        assertEquals(3, visibleTimeline(messages).size)
+    }
+
+    @Test fun childCanReportItsNameAfterCreation() {
+        fun call(name: String, status: String) = ToolStep(buildJsonObject {
+            putJsonArray("subagents") { addJsonObject {
+                put("id", "one"); put("name", name); put("status", status)
+            } }
+        })
+        val created = call("", "created")
+        val running = call("Raman", "running")
+        assertEquals("已创建", subagentRows(listOf(created)).single().status)
+        val row = subagentRows(listOf(created, running)).single()
+        assertEquals("Raman", row.name)
+        assertEquals(subagentRows(listOf(running)).single().avatar, row.avatar)
+        assertEquals("工作中", row.status)
+    }
+
+    @Test fun sharedWaitGroupsByChildIdentity() {
+        fun child(name: String, status: String = "running") = buildJsonObject {
+            put("id", name); put("name", name); put("status", status)
+        }
+        fun call(vararg children: JsonObject) = ToolStep(buildJsonObject { put("subagents", JsonArray(children.toList())) })
+        val groups = subagentRows(listOf(call(child("Hubble")), null, call(child("Bacon")),
+            call(child("Hubble","completed"),child("Bacon"))))
+        assertEquals(listOf(listOf(0,3),listOf(1),listOf(2,3)),groups.map { it.indices })
+        assertEquals("已完成",groups.first().status)
+        assertEquals("工作中",groups.last().status)
+        assertNotEquals(groups.first().avatar,groups.last().avatar)
+        assertEquals("4 步 · 3 次工具 · 1 个子智能体工作中", processCounts(groups, 4, 3, true))
+        assertEquals("4 步 · 3 次工具 · 2 个子智能体", processCounts(groups, 4, 3, false))
+    }
+    @Test fun namedSubagentProgressUsesTheSharedActionAndTarget() {
+        val call = ToolStep(buildJsonObject {
+            put("tool_name", "Agent")
+            put("subagent_action", "spawn_agent")
+            put("subagent_target", "Reviewer · 扫描目录")
+            put("status", "running")
+        })
+        assertEquals("创建子智能体", call.action)
+        assertEquals("Reviewer · 扫描目录", call.target)
+        assertTrue(call.running)
+    }
+    @Test fun compactTimingKeepsPrecisionAndEstimationForDetails() {
+        fun call(ms: Long, estimated: Boolean = false) = ToolStep(buildJsonObject {
+            put("started_at", 1600000000000L); put("finished_at", 1600000000000L + ms)
+            put("timing_estimated", estimated)
+        })
+        assertNull(call(-1).durationLabel)
+        assertNull(call(0).durationLabel)
+        assertEquals("≈4ms", call(4, true).durationLabel)
+        assertEquals("≈0.2s", call(201, true).durationLabel)
+        assertEquals("4ms", call(4).durationLabel)
+        assertEquals("99ms", call(99).durationLabel)
+        assertEquals("0.1s", call(100).durationLabel)
+        assertEquals("0.2s", call(150).durationLabel)
+        assertEquals("1.0s", call(997).durationLabel)
+        assertTrue(call(997, true).timingEstimated)
+        assertEquals(997L, call(997).durationMs)
+    }
+
+    @Test fun publishedWorkerReplyKeepsToolsInTheSameRow() {
+        fun message(id: String, sender: String, type: String) = ChatMessage(id, sender, id.toLong(), "正文", buildJsonObject {
+            put("msgtype", "m.text")
+            put("org.agentteams.progress_only", true)
+            if (type == "text") put("org.agentteams.reply_txn", "task-reply:one")
+            putJsonObject("org.agentteams.run") {
+                put("version", "1"); put("run_id", "task:example:1")
+                putJsonArray("blocks") { addJsonObject {
+                    put("type", type)
+                    if (type == "end") put("kind", "completed") else put("text", "正文")
+                } }
+            }
+        })
+        val tool = message("1", "@a:s", "tool_call")
+        val other = message("2", "@b:s", "tool_call")
+        val reply = message("3", "@a:s", "text")
+        val handoff = ChatMessage("4", "@a:s", 4, "交接下一节点", JsonObject(emptyMap()))
+        val rows = visibleTimeline(listOf(tool, other, reply, handoff), setOf(tool.sender, other.sender))
+        assertEquals(listOf("2", "3", "4"), rows.map { it.id })
+        assertEquals("1", rows[1].previewId)
+        assertTrue(rows[1].containsEvent(tool.id))
+        assertEquals("正文", rows[1].body)
+
+        val end = message("5", "@a:s", "end")
+        val joined = visibleTimeline(listOf(tool, end, reply), setOf(tool.sender)).single()
+        assertTrue(joined.completed)
+        assertTrue(joined.containsEvent(end.id))
+        assertEquals(tool.id, joined.runProcess?.id)
+    }
+
     private fun delivery(id: String, target: String, uri: String) =
         ChatMessage(id, "@leader:s", 2, "testing.md", buildJsonObject {
             put("msgtype", "m.file"); put("url", uri); put("filename", "testing.md")
@@ -87,6 +193,22 @@ class RunTest {
         assertEquals("invalid input", call.summary)
     }
 
+    @Test fun shellRowsShowTheFirstCommandWithoutAToolPrefix() {
+        for (name in listOf("Bash", "exec", "exec_command", "execute-command", "executeCommand", "execute_shell_command", "shell")) {
+            val step = ToolStep(buildJsonObject {
+                put("tool_name", name)
+                putJsonObject("args") { put("command", "echo ok\necho more"); put("title", "summary") }
+            })
+            assertTrue(step.isCommand)
+            assertEquals("echo ok", step.lineTitle)
+        }
+        assertEquals("pwd", ToolStep(buildJsonObject { put("tool_name", "bash"); put("arguments", "pwd") }).lineTitle)
+        assertEquals("运行命令", ToolStep(buildJsonObject {
+            put("tool_name", "bash"); put("arguments", "pwd"); put("status", "failed")
+        }).lineTitle)
+        assertFalse(ToolStep(buildJsonObject { put("tool_name", "mcp__example__shell") }).isCommand)
+    }
+
     @Test fun toolStatusDoesNotInferCompletionFromOutput() {
         val step = ToolStep(buildJsonObject {
             put("tool_name", "bash")
@@ -95,7 +217,7 @@ class RunTest {
             putJsonObject("result") { put("output", "ok\nmore details") }
             put("status", "in_progress")
         })
-        assertEquals("终端", step.action)
+        assertEquals("运行命令", step.action)
         assertEquals("echo ok", step.target)
         assertEquals("ok", step.summary)
         assertEquals(298L, step.durationMs)
@@ -160,9 +282,28 @@ class RunTest {
         assertEquals("验收通过", step("accept", """{"review":{"accepted":true}}""").summary)
         assertEquals("待返工", step("reject", """{"review":{"accepted":false},"mainProjection":"applied","replacementTaskId":"new"}""").summary)
         assertEquals("主任务已完结", step("complete", """{"task":{"status":"completed"}}""").summary)
-        assertEquals("收到 2 份产物", step("files_list", """{"files":[{},{}]}""").summary)
+        assertEquals("2 个文件", step("files_list", """{"taskId":"task-1","files":[{},{}]}""").summary)
+        assertNull(step("files_list", """{"taskId":"other","files":[{},{}]}""").summary)
         assertEquals("bad", step("accept", """{"ok":false,"message":"bad","review":{"accepted":true}}""").summary)
         assertNull(step("accept", """{}""").summary)
+    }
+
+    @Test fun harnessDeliveryRequiresAReceiptAndDoesNotExposeWorkspacePaths() {
+        fun step(tool: String, action: String, receipt: String) = ToolStep(buildJsonObject {
+            put("tool_name", "mcp__teamharness__${tool}")
+            put("status", "succeeded")
+            putJsonObject("arguments") { put("action", action); put("path", "/workspace/private/deck.pptx") }
+            putJsonObject("result") { put("structuredContent", json.parseToJsonElement(receipt)) }
+        })
+        val failed = step("message", "send", """{"ok":false,"message":"投递失败"}""")
+        assertTrue(failed.failed)
+        assertEquals("投递失败", failed.summary)
+        assertNull(step("message", "send", """{"ok":true,"dryRun":true,"messageId":"${'$'}fake"}""").summary)
+        assertNull(step("message", "send", """{"ok":true}""").summary)
+        assertEquals("已发送到会话", step("message", "send", """{"ok":true,"messageId":"${'$'}event"}""").summary)
+        val file = step("artifact", "publish_file", """{"ok":true,"artifact":{"status":"published","eventId":"${'$'}file","filename":"/workspace/private/deck.pptx"}}""")
+        assertNull(file.target)
+        assertEquals("deck.pptx", file.summary)
     }
 
     @Test fun reviewDraftKeepsSelectedIssueOrderAndOriginalEvent() {
@@ -277,6 +418,50 @@ class RunTest {
             assertEquals(2, visibleTimeline(listOf(other, step), agents).size)
         }
         assertEquals(2, visibleTimeline(listOf(root, step)).size)
+    }
+
+    @Test fun qwenEditedAnswerKeepsThreadThoughtsAndRoomToolsInTheSameProcess() {
+        fun event(id: String, body: JsonObjectBuilder.() -> Unit) =
+            MatrixEvent("m.room.message", buildJsonObject(body), id, "@bot:a", id.toLong() * 1000)
+        val run = "qwenpaw:deploy"
+        val root = event("1") {
+            put("msgtype","m.notice"); put("body","处理中..."); put("org.agentteams.run_id",run)
+            put("org.agentteams.progress_only",true)
+        }
+        fun step(id: String, thread: String? = null) = event(id) {
+            put("msgtype","m.notice"); put("org.agentteams.progress_only",true)
+            if (thread != null) putJsonObject("m.relates_to") { put("rel_type","m.thread"); put("event_id",thread) }
+            putJsonObject("org.agentteams.run") {
+                put("run_id",run)
+                putJsonArray("blocks") { addJsonObject {
+                    put("type",if (thread == null) "tool_call" else "thinking")
+                    put("tool_call_id",id)
+                    if (id == "3") { put("started_at", 3000); put("finished_at", 3083); put("status", "succeeded") }
+                } }
+            }
+        }
+        val final = event("6") {
+            putJsonObject("m.relates_to") { put("rel_type","m.replace"); put("event_id","1") }
+            putJsonObject("m.new_content") {
+                put("msgtype","m.text"); put("body","小队部署完成"); put("org.agentteams.run_id",run)
+                put("org.agentteams.progress_only",false)
+            }
+        }
+        val agents = setOf(root.sender)
+        fun rows(vararg entries: MatrixEvent) = RoomTimeline(entries.associateBy { it.event_id }).visibleMessages(agents)
+        val progress = listOf(root,step("2","1"),step("3"),step("4","1"),step("5"))
+        val live = rows(*progress.toTypedArray()).single()
+        val result = rows(*progress.toTypedArray(), final).single()
+        assertEquals("小队部署完成", result.body)
+        assertEquals(live.previewId ?: live.id, result.previewId ?: result.id)
+        assertEquals(4, result.runProcess?.blocks?.size)
+        assertEquals(live.blocks, result.runProcess?.blocks)
+        assertNull(live.blocks[0]["step_interval_ms"])
+        assertEquals(JsonPrimitive(917), live.blocks[2]["step_interval_ms"])
+        for (id in 1..6) assertTrue(result.containsEvent(id.toString()))
+        assertEquals(2,rows(root,step("2","other"),final).size)
+        assertEquals(2,rows(root,step("2","1").copy(sender="@peer:a"),final).size)
+        assertEquals(2,rows(root,step("2","1"),event("3") { put("body","新消息") },final).size)
     }
 
     @Test fun qwenThinkingOnThePlaceholderThreadAndMainTimelineToolShareOneRow() {
@@ -460,6 +645,24 @@ class RunTest {
         assertEquals("first", completed.single { it.containsEvent("first") }.id)
     }
 
+    @Test fun emptyReasoningIsHiddenWithoutDroppingPublicSummaries() {
+        fun thought(id: String, text: String, marker: Boolean = false) = message(id) {
+            put("org.agentteams.progress_only", true)
+            putJsonObject("org.agentteams.run") {
+                put("run_id", "turn")
+                putJsonArray("blocks") { addJsonObject {
+                    put("type", "thinking")
+                    put("content", text)
+                    if (marker) put("activity_only", true)
+                } }
+            }
+        }
+        val summary = thought("real", "已核实音轨")
+        val rows = visibleTimeline(listOf(thought("old", "推理已结束"), thought("empty", "已结束", true), summary), setOf(summary.sender))
+        assertEquals(listOf("real"), rows.map { it.id })
+        assertEquals("已核实音轨", rows.single().blocks.single().text("content"))
+    }
+
     private fun step(event: String, status: String) = message(event) {
         putJsonObject("org.agentteams.run") {
             put("run_id", "turn")
@@ -510,6 +713,59 @@ class RunTest {
             }
         }
         assertFalse(visibleTimeline(listOf(first, end), setOf("@bot:a")).single().streaming)
+    }
+
+    private fun ending(type: String, kind: String, wrapped: Boolean = false) = message("end") {
+        putJsonObject("org.agentteams.run") {
+            put("version", "1"); put("run_id", "turn")
+            putJsonArray("blocks") { addJsonObject {
+                put("type", type)
+                if (wrapped) putJsonObject("payload") { put("kind", kind); put("title", "详情") }
+                else { put("kind", kind); put("title", "详情") }
+            } }
+        }
+    }
+
+    @Test fun runEndClosesOnlyTheSendersProgressAndKeepsTheReply() {
+        val process = step("step", "succeeded")
+        val other = process.copy(id = "other", sender = "@bot:b")
+        val reply = message("reply") {
+            put("msgtype", "m.text"); put("org.agentteams.run_id", "turn")
+        }
+        val agents = setOf(process.sender, other.sender)
+        val completed = ending("end", "completed")
+        for (end in listOf(completed, ending("end", "quiet", true), ending("error", "quiet"))) {
+            val rows = visibleTimeline(listOf(process, other, reply, end), agents)
+            assertEquals(listOf("step", "other", "reply"), rows.map { it.id })
+            assertTrue(rows.first().ended)
+            assertEquals(end == completed, rows.first().completed)
+            assertFalse(rows[1].ended)
+            assertEquals("reply", rows.last().body)
+            assertTrue(rows.last().containsEvent("end"))
+            val room = ChatRoom("room").ingest(listOf(reply, end).mapIndexed { index, row ->
+                MatrixEvent("m.room.message", JsonObject(row.content + ("body" to JsonPrimitive(row.body))),
+                    row.id, row.sender, index.toLong())
+            })
+            assertEquals("reply", room.lastContent?.id)
+        }
+    }
+
+    @Test fun cancellationMarksTheExistingOutputWhileFailureRemainsVisible() {
+        val live = message("answer") { put("m.streaming", true); put("org.agentteams.run_id", "turn") }
+        val agents = setOf(live.sender)
+        for (type in listOf("end", "error")) {
+            val stopped = visibleTimeline(listOf(live, ending(type, "cancelled")), agents).single()
+            assertTrue(stopped.stopped)
+            assertFalse(stopped.streaming)
+            val failed = visibleTimeline(listOf(live, ending(type, "failed", true)), agents)
+            assertTrue(failed.first().ended)
+            assertEquals("详情", failed.last().blocks.single().obj("payload")?.text("title"))
+        }
+        val cancelled = visibleTimeline(listOf(ending("end", "cancelled", true)), agents).single()
+        assertEquals("已停止", cancelled.body)
+        assertTrue(cancelled.stopped)
+        val error = ending("error", "runtime")
+        assertEquals(error, visibleTimeline(listOf(error), agents).single())
     }
 
     @Test fun unavailableStopsOnlyTheReferencedOutputAndNeverClaimsAToolResult() {

@@ -2,10 +2,28 @@ package org.agentteams.mobile
 
 import android.annotation.SuppressLint
 import android.webkit.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import java.io.InputStream
@@ -19,24 +37,75 @@ private const val slidesPage = """<!doctype html><meta name="viewport" content="
 <div id="slides"></div><script type="module" src="/viewer.js"></script>"""
 
 @SuppressLint("SetJavaScriptEnabled")
-@Composable internal fun DocumentView(file: PreviewFile, slides: Boolean) {
-    var page by remember { mutableIntStateOf(0) }
+@Composable internal fun DocumentView(file: PreviewFile, slides: Boolean, modifier: Modifier = Modifier) {
+    var page by rememberSaveable(file.name) { mutableIntStateOf(0) }
     var count by remember { mutableIntStateOf(0) }
-    var zoom by remember { mutableIntStateOf(0) }
+    var zoom by rememberSaveable(file.name) { mutableIntStateOf(0) }
+    var readText by remember { mutableStateOf(false) }
+    var pageText by remember { mutableStateOf<String?>(null) }
     if (slides && count < 0) {
-        Text("无法预览幻灯片，可下载原文件")
+        Box(modifier) { Text("无法预览幻灯片，可下载原文件") }
         return
     }
-    if (slides && count > 0) {
-        Text("第 ${page + 1} / $count 页")
-        Row {
-            Action("上一页", page > 0) { page-- }
-            Action("下一页", page < count - 1) { page++ }
-            Action("适配") { zoom = 0 }
-            Action("放大", zoom < 200) { zoom += 50 }
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val wide = slides && maxWidth > maxHeight
+        Column {
+            if (slides && count > 0) Row(Modifier.padding(end = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                var controls by remember { mutableStateOf(false) }
+                Box {
+                    Action("第 ${page + 1} / $count 页") { controls = true }
+                    DropdownMenu(controls, { controls = false }) {
+                        DropdownMenuItem(text = { Text("上一页") }, enabled = page > 0, onClick = { page--; controls = false })
+                        DropdownMenuItem(text = { Text("下一页") }, enabled = page < count - 1, onClick = { page++; controls = false })
+                        DropdownMenuItem(text = { Text("放大") }, enabled = zoom < 200,
+                            onClick = { zoom = if (zoom == 0) 125 else zoom + 25; controls = false })
+                        DropdownMenuItem(text = { Text("缩小") }, enabled = zoom > 50,
+                            onClick = { zoom -= 25; controls = false })
+                        DropdownMenuItem(text = { Text("适配页面") }, onClick = { zoom = 0; controls = false })
+                        DropdownMenuItem(text = { Text("查看本页文字") }, onClick = { controls = false; readText = true })
+                    }
+                }
+                if (!wide) {
+                    Action("上一页", page > 0) { page-- }
+                    Action("下一页", page < count - 1) { page++ }
+                }
+            }
+            Row(Modifier.fillMaxWidth()) {
+                val pane = if (slides) Modifier.weight(1f).fillMaxHeight() else Modifier.fillMaxWidth().height(460.dp)
+                DocumentPane(file, slides, pane, page, count, zoom, readText, onText = {
+                    readText = false
+                    pageText = it.ifBlank { "本页没有可读取的文字" }
+                }, onCount = {
+                    count = it
+                    if (it > 0 && page >= it) page = it - 1
+                })
+                if (wide && count > 1) LazyColumn(Modifier.width(48.dp).fillMaxHeight()
+                    .semantics { contentDescription = "幻灯片页码" },
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    items((0 until count).toList()) { index ->
+                        val selected = index == page
+                        Box(Modifier.size(48.dp).selectable(selected, role = Role.Tab) { page = index }
+                            .semantics { contentDescription = "第 ${index + 1} 页" }, contentAlignment = Alignment.Center) {
+                            Box(Modifier.size(if (selected) 8.dp else 4.dp)
+                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = if (selected) 1f else .45f), CircleShape))
+                        }
+                    }
+                }
+            }
         }
     }
-    AndroidView(modifier = Modifier.fillMaxWidth().height(if (slides) 340.dp else 460.dp), factory = { context ->
+    pageText?.let { text ->
+        AlertDialog(onDismissRequest = { pageText = null }, title = { Text("第 ${page + 1} 页文字") },
+            text = { SelectionContainer { Text(text, Modifier.verticalScroll(rememberScrollState())) } },
+            confirmButton = { TextButton(onClick = { pageText = null }) { Text("完成") } })
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable private fun DocumentPane(file: PreviewFile, slides: Boolean, modifier: Modifier,
+    page: Int, count: Int, zoom: Int, readText: Boolean, onText: (String) -> Unit, onCount: (Int) -> Unit) {
+    val received by rememberUpdatedState(onCount)
+    AndroidView(modifier = modifier, factory = { context ->
         WebView(context).apply {
             settings.apply {
                 allowFileAccess = false
@@ -48,7 +117,7 @@ private const val slidesPage = """<!doctype html><meta name="viewport" content="
             }
             if (slides) webChromeClient = object : WebChromeClient() {
                 override fun onReceivedTitle(view: WebView, title: String?) {
-                    if (title == "error") count = -1 else title?.toIntOrNull()?.let { count = it }
+                    if (title == "error") received(-1) else title?.toIntOrNull()?.let(received)
                 }
             }
             webViewClient = object : WebViewClient() {
@@ -74,6 +143,11 @@ private const val slidesPage = """<!doctype html><meta name="viewport" content="
             loadUrl("$origin/")
         }
     }, onRelease = { it.destroy() }, update = {
-        if (slides && count > 0) it.evaluateJavascript("window.showPage($page,$zoom)", null)
+        if (slides && count > 0) {
+            it.evaluateJavascript("window.showPage($page,$zoom)", null)
+            if (readText) it.evaluateJavascript("window.readSlideText($page)") { value ->
+                onText(runCatching { org.json.JSONTokener(value).nextValue() as? String }.getOrNull().orEmpty())
+            }
+        }
     })
 }

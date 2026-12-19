@@ -3,12 +3,83 @@ import PhotosUI
 import UniformTypeIdentifiers
 import ATCore
 
-private extension View {
-    @ViewBuilder func chatAlignment() -> some View {
-        if #available(macOS 15,*) {
-            defaultScrollAnchor(.bottom,for:.initialOffset).defaultScrollAnchor(.top,for:.alignment)
-        } else { defaultScrollAnchor(.bottom) }
+private enum ChatEnd { case bottom }
+
+@available(macOS 15,*)
+private struct ChatTail: ViewModifier {
+    let scroll: ScrollViewProxy
+    let request: UUID
+    let following: Bool
+
+    func body(content: Content) -> some View {
+        content.onChange(of:request) { _,_ in scroll.scrollTo(ChatEnd.bottom,anchor:.bottom) }
+            .onScrollGeometryChange(for:CGFloat.self) { geometry in
+                let end = geometry.contentSize.height + geometry.contentInsets.bottom
+                guard end + geometry.contentInsets.top > geometry.containerSize.height else { return 0 }
+                return (end - geometry.visibleRect.maxY).rounded()
+            } action: { _,distance in
+                if following && distance > 1 { scroll.scrollTo(ChatEnd.bottom,anchor:.bottom) }
+            }
     }
+}
+
+private extension View {
+    @ViewBuilder func chatAlignment(atLatest:Bool) -> some View {
+        if #available(macOS 15,*) {
+            defaultScrollAnchor(atLatest ? .bottom : .top,for:.initialOffset).defaultScrollAnchor(.top,for:.alignment)
+        } else { defaultScrollAnchor(atLatest ? .bottom : .top) }
+    }
+
+    @ViewBuilder func onUserScroll(_ action: @escaping (Bool) -> Void) -> some View {
+        if #available(macOS 15,*) {
+            onScrollPhaseChange { previous,next in
+                if next == .interacting { action(true) }
+                if next == .idle && (previous == .interacting || previous == .decelerating) { action(false) }
+            }
+        } else {
+            background { LegacyHistoryScroll(onScroll:action).allowsHitTesting(false) }
+        }
+    }
+}
+
+private struct LegacyHistoryScroll: NSViewRepresentable {
+    let onScroll: (Bool) -> Void
+
+    final class Listener: NSView {
+        var onScroll: ((Bool) -> Void)?
+        private var monitor: Any?
+        private var settled: DispatchWorkItem?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            settled?.cancel()
+            monitor = nil
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching:.scrollWheel) { [weak self] event in
+                if let self,event.window == self.window,event.scrollingDeltaY != 0,
+                   self.bounds.contains(self.convert(event.locationInWindow,from:nil)) {
+                    if self.settled == nil { self.onScroll?(true) }
+                    self.settled?.cancel()
+                    let work = DispatchWorkItem { [weak self] in
+                        self?.settled = nil
+                        self?.onScroll?(false)
+                    }
+                    self.settled = work
+                    DispatchQueue.main.asyncAfter(deadline:.now() + .milliseconds(200),execute:work)
+                }
+                return event
+            }
+        }
+
+        deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            settled?.cancel()
+        }
+    }
+
+    func makeNSView(context:Context) -> Listener { Listener() }
+    func updateNSView(_ view:Listener,context:Context) { view.onScroll = onScroll }
 }
 
 struct ReadingSpot: Equatable {
@@ -30,13 +101,17 @@ struct Timeline: View {
     @State private var roomsOpen = false
     @State private var search = ""
     @State private var searching = false
+    @State private var squadSent = false
+    @State private var squadTemplates = [SquadTemplate]()
     @FocusState private var searchFocused:Bool
     @FocusState private var composerFocused:Bool
     @State private var appendOnFocus = false
     @State private var searchOrigin:String?
     @State private var matches: [MatrixEvent] = []
     @State private var hint = ""
-    @State private var anchor: String?
+    @State private var jumpCue: (id: UUID, row: String, mention: String?)?
+    @State private var jumpRequest: UUID?
+    @State private var webLink: ChatWebLink?
     @State private var members = false
     @State private var infoTab = "成员"
     @State private var destination: String?
@@ -47,83 +122,91 @@ struct Timeline: View {
     @State private var atEdge = true
     @State private var lastVisible = false
     private var bottom: Bool { atEdge || lastVisible }
+    @State private var followingTail = false
+    @State private var tailRequest = UUID()
+    @State private var userScrolling = false
     @State private var newContent = false
     @State private var older = false
+    @State private var olderFailed = false
+    @State private var historyAtTop = false
+    @State private var readingTarget = UUID()
+    @State private var previewAnchor: (ReadingSpot, UUID)?
+    @State private var enteredAt = Date()
+    @State private var noticedTasks = Set<String>()
+    @State private var newTasks: [String] = []
     @State private var retract: ChatMessage?
     @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var draft: Draft { store.drafts[room.id] ?? Draft() }
     var title: String { row.title }
 
+    private var canFollowTail: Bool {
+        store.selected == room.id && !userScrolling && !searching && draft.thread == nil && store.preview == nil
+    }
+
+    private var latestButton: some View {
+        Button {
+            destination = "end"
+        } label: {
+            Label(newContent ? "新消息" : "回到最新",systemImage:"arrow.down")
+                .font(.system(size:13,weight:.medium)).padding(.horizontal,12).frame(minHeight:34)
+                .background(Color.surface,in:Capsule())
+                .overlay { Capsule().strokeBorder(Color.muted.opacity(0.25)) }
+                .contentShape(Capsule())
+        }.buttonStyle(.plain).shadow(color:.black.opacity(0.12),radius:5,x:0,y:2)
+            .padding(.trailing,16).padding(.bottom,10)
+            .frame(maxWidth:960,alignment:.trailing).frame(maxWidth:.infinity)
+    }
+
+    private var managerInput: ManagerChatContext? {
+        guard !searching, draft.thread == nil, !room.encrypted, store.selected == room.id,
+              let session = store.session, store.profile?.isControllerAdmin == true,
+              let manager = store.managers.first(where: { $0.text("name") == "default" && $0.text("roomID") == room.id }),
+              let target = manager["matrixUserID"]?.string, target.hasPrefix("@"), target.contains(":"), target != session.userID else { return nil }
+        return ManagerChatContext(session:session,room:room.id,manager:target,api:store.api) {
+            store.session?.id == session.id && store.profile?.isControllerAdmin == true && store.selected == room.id &&
+            store.matrix.rooms[room.id]?.encrypted == false &&
+            store.managers.contains { $0.text("name") == "default" && $0.text("roomID") == room.id && $0.text("matrixUserID") == target }
+        }
+    }
+
     var body: some View {
+        HStack(spacing:0) {
+            conversation
+            if let webLink {
+                Divider()
+                ChatWebPreview(link:webLink) { self.webLink = nil }.id(webLink.id)
+                    .frame(minWidth:300,idealWidth:420,maxWidth:520)
+            }
+        }
+    }
+
+    private var conversation: some View {
         let feed = store.feeds[room.id] ?? RoomFeed(room,agents:store.agentIDs)
         let writable = store.canPost(room.id)
         let canRedact = writable && store.canPost(room.id,event:"m.room.redaction")
         let active = writable && store.hydrated.contains(room.id) ? Execution.active(room,user:store.user,agents:store.agentIDs)
             .filter { !$0.group || store.canPost(room.id,event:"com.agentteams.group_control") } : []
         let controls = active.map { (run:$0,anchor:feed.controlAnchor($0)) }
-        let canRead = bottom && phase == .active && !searching && !members && store.preview == nil &&
-            draft.thread == nil && !room.encrypted && !store.missingHistory(room.id)
+        let viewing = phase == .active && !searching && !members && store.preview == nil &&
+            !room.encrypted && !store.missingHistory(room.id)
+        let canRead = bottom && viewing && draft.thread == nil && store.inboxJump == nil &&
+            destination == nil && jumpRequest == nil && jumpCue == nil && retry == nil
         let visible = feed.bubbles.filter { bubble in
             let item = bubble.message
             if let root = draft.thread, item.id != root && (item.content.thread ?? room.events[item.id]?.content.thread) != root { return false }
             return search.isEmpty || bubble.text.localizedCaseInsensitiveContains(search) || feed.matchesTool(item.id,query:search)
         }
+        let manager = managerInput
+        let markers = manager?.markers(in:visible.map(\.message)) ?? [:]
         let receipt = feed.receipt
-        VStack(spacing:0) {
-            HStack {
-                ReturnButton(store:store)
-                if !row.assistant && compact {
-                    Button { roomsOpen.toggle() } label: { Image(systemName:"sidebar.left") }
-                        .help("选择会话").accessibilityLabel("选择会话")
-                        .popover(isPresented:$roomsOpen) {
-                            RoomList(store:store,rooms:store.conversations.filter { $0.assistant == row.assistant }) {
-                                roomsOpen = false
-                            }.frame(width:285,height:395)
-                        }
-                } else if !row.assistant {
-                    let label = listHidden ? "显示会话列表" : "隐藏会话列表"
-                    Button { listHidden.toggle() } label: { Image(systemName:"sidebar.left") }
-                        .help(label).accessibilityLabel(label)
-                }
-                Avatar(store:store,name:title,pictures:store.pictures(room))
-                VStack(alignment:.leading,spacing:3) {
-                    Text(title).font(.system(size:15,weight:.medium)).lineLimit(1).help(title)
-                    Text(row.subtitle).font(.system(size:12)).foregroundStyle(Color.muted).lineLimit(1)
-                }
-                Spacer()
-                if !room.encrypted {
-                    if let boundary,search.isEmpty,draft.thread == nil {
-                        Button("上次读到这里",systemImage:"arrow.up.to.line") {
-                            self.boundary = nil
-                            destination = boundary
-                        }.labelStyle(.iconOnly).help("上次读到这里")
-                    }
-                    if !bottom && search.isEmpty && draft.thread == nil {
-                        Button(newContent ? "新消息" : "回到最新",systemImage:"arrow.down.to.line") {
-                            destination = "end"
-                        }.buttonStyle(Primary()).controlSize(.small).fixedSize()
-                    }
-                    InboxButton(store:store,rooms:[row],aggregate:false)
-                }
-                if !room.encrypted {
-                    Button {
-                        if searching { searchFocused = true }
-                        else { searchOrigin = bottom ? "end" : tracker.top?.id; searching = true }
-                    } label: { Image(systemName:"magnifyingglass") }
-                        .keyboardShortcut("f").help("搜索当前房间").accessibilityLabel("搜索当前房间")
-                }
-                if row.assistant && !room.encrypted {
-                    Button { infoTab = "任务"; members = true } label: {
-                        Image(systemName:"checklist").overlay(alignment:.topTrailing) {
-                            if store.taskUpdates.pending[room.id] != nil { Circle().fill(Color.danger).frame(width:6,height:6).offset(x:3,y:-2) }
-                        }
-                    }.help("会话任务").accessibilityLabel(store.taskUpdates.pending[room.id] == nil ? "会话任务" : "会话任务有更新")
-                    Button { infoTab = "文件"; members = true } label: { Image(systemName:"folder") }
-                        .help("会话文件").accessibilityLabel("会话文件")
-                }
-                Button { infoTab = "成员"; members.toggle() } label: { Image(systemName:"ellipsis.circle") }
-                    .help("会话详情").accessibilityLabel("会话详情").popover(isPresented:$members) { context }
-            }.buttonStyle(.plain).padding(.horizontal,16).frame(height:54)
+        let pendingReply = room.awaitingAssistantReply(in:visible.map(\.message),user:store.user,agents:store.agentIDs)
+        return VStack(spacing:0) {
+            header
+            if squadSent, manager != nil {
+                Text("部署请求已发送，等待 Manager 回报结果。").font(.footnote).foregroundStyle(Color.muted)
+                    .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,16)
+            }
             if searching {
                 HStack {
                     TextField("搜索当前房间",text:$search).textFieldStyle(.roundedBorder)
@@ -153,16 +236,17 @@ struct Timeline: View {
                 ContentUnavailableView("加密房间",systemImage:"lock",description:Text("当前版本无法读取或发送加密消息。"))
             } else {
                 ScrollViewReader { proxy in
-                    if store.missingHistory(room.id) {
+                    if store.syncError == nil && (store.missingHistory(room.id) || store.roomLoadErrors[room.id] != nil) {
                         HStack {
                             if store.hydrating.contains(room.id) { ProgressView("正在补齐历史消息…").controlSize(.small) }
                             else {
-                                Text("有一段消息尚未同步")
+                                Text(store.roomLoadErrors[room.id] == nil ? "有一段消息尚未同步" : "会话加载失败")
+                                    .help(store.roomLoadErrors[room.id] ?? "")
                                 Button("重新同步") { Task { await store.loadState(room.id) } }
                             }
                         }.font(.caption).padding(6)
                     }
-                    if let retry {
+                    if store.syncError == nil, let retry {
                         HStack {
                             Text("原消息已撤回或暂时不可用")
                             Button("重试") { jump(retry,proxy:proxy) }
@@ -172,18 +256,19 @@ struct Timeline: View {
                     if searching && !search.isEmpty {
                         searchResults(proxy)
                     }
-                    ScrollView {
-                        LazyVStack(alignment:.leading,spacing:0) {
-                            if room.previousBatch != nil {
-                                Button(older ? "加载中…" : "加载更早消息") {
-                                    Task {
-                                        older = true
-                                        let anchor = visible.first?.id
-                                        await store.older(room.id)
-                                        older = false
-                                        if let anchor { proxy.scrollTo(anchor,anchor:.top) }
-                                    }
-                                }.disabled(older).buttonStyle(.plain).foregroundStyle(.secondary).frame(maxWidth:.infinity)
+                    let scroll = ScrollView {
+                        let messages = LazyVStack(alignment:.leading,spacing:0) {
+                            if room.previousBatch != nil && !searching {
+                                Button(older ? "加载中…" : olderFailed ? "加载历史失败，点按重试" : "加载更早消息") {
+                                    loadOlder(proxy)
+                                }.disabled(older).buttonStyle(.plain).foregroundStyle(.secondary)
+                                    .frame(maxWidth:.infinity,minHeight:26)
+                                    .contentShape(Rectangle())
+                                    .onGeometryChange(for:Bool.self) { marker in
+                                        guard let viewport = marker.bounds(of:.scrollView) else { return false }
+                                        return viewport.minY >= -1 && viewport.minY < marker.size.height
+                                    } action: { historyAtTop = $0 }
+                                    .onDisappear { historyAtTop = false }
                             }
                             if visible.isEmpty && (controls.isEmpty || !search.isEmpty || draft.thread != nil) {
                                 Text(search.isEmpty ? "暂无消息" : "未找到匹配消息").foregroundStyle(.secondary).frame(maxWidth:.infinity)
@@ -192,7 +277,8 @@ struct Timeline: View {
                                 let grouped = !searching && index > 0 && feed.groups(item,after:visible[index-1],user:store.user)
                                 let more = !item.message.runKey.isEmpty && !searching && index+1 < visible.count && feed.groups(visible[index+1],after:item,user:store.user)
                                 bubble(item,grouped:grouped,more:more,feed:feed,proxy:proxy,canWrite:writable,canRedact:canRedact,
-                                       live:controls.first { $0.anchor == item.id }?.run)
+                                       live:controls.first { $0.anchor == item.id }?.run,awaitingReply:pendingReply?.id == item.message.id,
+                                       managerInput:manager,secureMarker:markers[item.message.id])
                                     .padding(.top,grouped ? 5 : 10)
                                     .onGeometryChange(for:CGFloat?.self) { row in
                                         guard let viewport = row.bounds(of:.scrollView),
@@ -203,17 +289,23 @@ struct Timeline: View {
                                     } action: { fraction in
                                         if let fraction { tracker.top = ReadingSpot(id:item.id,anchor:fraction) }
                                     }
-                                    .background(anchor == item.id ? Color.lime.opacity(0.14) : .clear,in:RoundedRectangle(cornerRadius:9))
+                                    .background {
+                                        if let cue = jumpCue, cue.row == item.id {
+                                            JumpHighlight(active:viewing && store.selected == room.id) {
+                                                guard jumpCue?.id == cue.id,let event = cue.mention else { return }
+                                                Task { await store.markRead(room.id,event:event,mention:true) }
+                                            } finished: {
+                                                if jumpCue?.id == cue.id { jumpCue = nil }
+                                            }.id(cue.id)
+                                        }
+                                    }
                                     .background(alignment:.bottom) {
                                         if item.id == visible.last?.id {
-                                            // The final bubble can be visible even when a lazy stack has discarded its footer.
                                             Color.clear.frame(height:1)
                                                 .onGeometryChange(for:Bool.self) { marker in
                                                     guard let viewport = marker.bounds(of:.scrollView) else { return false }
                                                     return viewport.maxY >= -1
-                                                } action: { visible in
-                                                    lastVisible = visible
-                                                }
+                                                } action: { lastVisible = $0 }
                                                 .onDisappear { lastVisible = false }
                                         }
                                     }
@@ -227,30 +319,46 @@ struct Timeline: View {
                                     }.padding(.top,8)
                                 }
                             }
-                        }.padding(.horizontal,16).padding(.bottom,10).frame(maxWidth:960)
-                        .frame(maxWidth:.infinity)
-                        .onGeometryChange(for:Bool.self) { stack in
-                            guard let viewport = stack.bounds(of:.scrollView) else { return false }
-                            // A recycled last row may not issue a second visibility change.
-                            return viewport.maxY >= stack.size.height - 15
-                        } action: { visible in
-                            atEdge = visible
+                        }.padding(.horizontal,16).padding(.bottom,10).frame(maxWidth:960).frame(maxWidth:.infinity)
+                            .background(alignment:.bottom) { Color.clear.frame(height:1).id(ChatEnd.bottom) }
+                            .onGeometryChange(for:Bool.self) { stack in
+                                guard let viewport = stack.bounds(of:.scrollView) else { return false }
+                                return viewport.maxY >= stack.size.height - 15
+                            } action: { atEdge = $0 }
+                        legacyTailGeometry(messages,proxy:proxy)
+                    }
+                    let tracked = tailScroll(scroll,proxy:proxy)
+                    let anchored = tracked.onUserScroll { scrolling in
+                        userScrolling = scrolling
+                        if scrolling { followingTail = false; jumpCue = nil }
+                        else if historyAtTop && !olderFailed { loadOlder(proxy) }
+                    }
+                    .simultaneousGesture(TapGesture().onEnded { composerFocused = false })
+                    .onChange(of:bottom) { _,visible in if visible { newContent = false } }
+                    .onChange(of:store.preview?.id) { previous,next in
+                        if previous == nil,next != nil,!bottom,!searching,let spot = tracker.top {
+                            previewAnchor = (spot,readingTarget)
+                        } else if next == nil,let (spot,target) = previewAnchor {
+                            previewAnchor = nil
+                            if readingTarget == target,store.selected == room.id,!searching {
+                                proxy.scrollTo(spot.id,anchor:UnitPoint(x:0.5,y:spot.anchor))
+                            }
                         }
                     }
-                    .onChange(of:bottom) { _,visible in if visible { newContent = false } }
-                    .chatAlignment()
+                    let savedReading = store.reading[room.id]?[draft.thread ?? ""]
+                    let restored = anchored.chatAlignment(atLatest:savedReading == nil)
                     .onChange(of:searching) { _,open in
                         guard !open,let saved = searchOrigin else { return }
                         searchOrigin = nil
                         if saved == "end" {
-                            if let last = visible.last { proxy.scrollTo(last.id,anchor:.bottom) }
+                            tailRequest = UUID()
                         } else { proxy.scrollTo(saved,anchor:.top) }
                     }
                     .onAppear {
                         if room.unread > 0 { boundary = store.markers[room.id] }
                     }
                     .task {
-                        guard let saved = store.reading[room.id]?[draft.thread ?? ""],
+                        guard let saved = savedReading,
                               store.inboxJump == nil,visible.contains(where:{ $0.id == saved.id }) else { return }
                         await Task.yield()
                         guard !Task.isCancelled else { return }
@@ -261,23 +369,36 @@ struct Timeline: View {
                             store.reading[room.id,default:[:]][draft.thread ?? ""] = bottom ? nil : tracker.top
                         }
                     }
-                    .onChange(of:store.inboxJump,initial:true) { _,jump in
+                    restored.overlay(alignment:.bottomTrailing) {
+                        if !bottom && !searching && draft.thread == nil { latestButton }
+                    }.onChange(of:store.inboxJump,initial:true) { _,jump in
                         guard let jump,jump.room == room.id else { return }
                         store.inboxJump = nil
-                        destination = jump.event
+                        readingTarget = UUID()
+                        followingTail = false
+                        self.jump(jump.event,proxy:proxy,mention:jump.mention)
                     }
                     .onChange(of:destination) { _,target in
                         guard let target else { return }
+                        readingTarget = UUID()
                         destination = nil
                         if target == "end" {
+                            jumpRequest = nil; jumpCue = nil
                             boundary = nil
-                            if let last = visible.last { proxy.scrollTo(last.id,anchor:.bottom) }
-                        } else { jump(target,proxy:proxy) }
+                            followingTail = true
+                            tailRequest = UUID()
+                        } else {
+                            followingTail = false
+                            jump(target,proxy:proxy)
+                        }
                     }
                     .onChange(of:draft.thread) { _,thread in
+                        readingTarget = UUID()
+                        olderFailed = false
+                        followingTail = false
                         if let thread { proxy.scrollTo(thread,anchor:.top) }
                         else if let saved = returnID { proxy.scrollTo(saved,anchor:.top); returnID = nil }
-                        else if let last = visible.last { proxy.scrollTo(last.id,anchor:.bottom) }
+                        else { tailRequest = UUID() }
                     }
                     .onChange(of:draft.file?.name) { _,_ in
                         guard search.isEmpty,let last = visible.last else { return }
@@ -290,13 +411,11 @@ struct Timeline: View {
                         }
                     }
                     .onChange(of:receipt) { _,_ in
-                        if bottom && search.isEmpty && draft.thread == nil,let last = visible.last {
-                            Task { @MainActor in
-                                await Task.yield()
-                                guard store.selected == room.id,search.isEmpty,draft.thread == nil else { return }
-                                proxy.scrollTo(last.id,anchor:.bottom)
-                            }
-                        } else { newContent = true }
+                        if (bottom || followingTail) && canFollowTail {
+                            followingTail = true
+                            tailRequest = UUID()
+                        }
+                        else { newContent = true }
                     }
                 }
                 Divider()
@@ -304,10 +423,31 @@ struct Timeline: View {
                     Text("已归档 · 恢复后可继续协作").foregroundStyle(.secondary).padding(12)
                 } else if !writable {
                     Text("只读会话 · 当前账号没有发送权限").foregroundStyle(.secondary).padding(12)
-                } else { Composer(store:store,room:room,focused:$composerFocused,focusDraft:focusDraft,active:active).id(draft.thread) }
+                } else { Composer(store:store,room:room,focused:$composerFocused,focusDraft:focusDraft,onSend:{
+                                  guard draft.thread == nil else { return }
+                                  destination = "end"
+                              },active:active,assistant:row.assistant,
+                                  group:store.matrix.usesGroupReadStatus(room:room.id,assistant:row.assistant)).id(draft.thread) }
             }
         }
+        .managerSquadCatalog(manager,templates:$squadTemplates,sent:$squadSent)
         .task(id:room.id) { await store.loadState(room.id) }
+        .onChange(of:store.tasks) { _,_ in
+            guard row.assistant,store.taskIndexComplete,store.selected == room.id else { return }
+            let fresh = store.records.filter { task in
+                guard task.main,task.parent.isEmpty,task.sourceRoom == room.id,!store.isArchived(task.room),
+                      let date = TaskEvent.date(task.raw["created_at"]),date >= enteredAt else { return false }
+                return noticedTasks.insert(task.id).inserted
+            }
+            guard !fresh.isEmpty,draft.thread == nil,!searching else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration:0.52)) { newTasks = fresh.map(\.title) }
+        }
+        .task(id:newTasks) {
+            guard !newTasks.isEmpty else { return }
+            do { try await Task.sleep(for:.seconds(6)) } catch { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration:0.15)) { newTasks = [] }
+        }
+        .onDisappear { store.cacheRoom(room.id,trim:true) }
         .onChange(of:composerFocused) { _,focused in
             guard focused,appendOnFocus else { return }
             appendOnFocus = false
@@ -329,6 +469,107 @@ struct Timeline: View {
                     guard item.sender == store.user,store.canPost(room.id),store.canPost(room.id,event:"m.room.redaction") else { return }
                     _ = try await store.api.matrixJSON(s,["rooms",room.id,"redact",item.id,UUID().uuidString],method:"PUT",body:[:])
                 }}
+            }
+        }
+    }
+
+    private var header: some View {
+        HStack {
+            ReturnButton(store:store)
+            if !row.assistant && compact {
+                Button { roomsOpen.toggle() } label: { Image(systemName:"sidebar.left") }
+                    .help("选择会话").accessibilityLabel("选择会话")
+                    .popover(isPresented:$roomsOpen) {
+                        RoomList(store:store,rooms:store.conversations.filter { $0.assistant == row.assistant }) {
+                            roomsOpen = false
+                        }.frame(width:285,height:395)
+                    }
+            } else if !row.assistant {
+                let label = listHidden ? "显示会话列表" : "隐藏会话列表"
+                Button { listHidden.toggle() } label: { Image(systemName:"sidebar.left") }
+                    .help(label).accessibilityLabel(label)
+            }
+            Avatar(store:store,name:title,pictures:store.pictures(room))
+            VStack(alignment:.leading,spacing:3) {
+                Text(title).font(.system(size:15,weight:.medium)).lineLimit(1).help(title)
+                Text(row.subtitle).font(.system(size:12)).foregroundStyle(Color.muted).lineLimit(1)
+            }
+            Spacer()
+            if let manager = managerInput, !squadTemplates.isEmpty {
+                ManagerSquadEntry(context:manager,templates:squadTemplates,sent:$squadSent).id(manager.key)
+            }
+            if !room.encrypted {
+                if let boundary,search.isEmpty,draft.thread == nil {
+                    Button("上次读到这里",systemImage:"arrow.up.to.line") {
+                        self.boundary = nil
+                        destination = boundary
+                    }.labelStyle(.iconOnly).help("上次读到这里")
+                }
+                InboxButton(store:store,rooms:[row],aggregate:false)
+            }
+            if !room.encrypted {
+                Button {
+                    if searching { searchFocused = true }
+                    else { searchOrigin = bottom ? "end" : tracker.top?.id; searching = true }
+                } label: { Image(systemName:"magnifyingglass") }
+                    .keyboardShortcut("f").help("搜索当前房间").accessibilityLabel("搜索当前房间")
+            }
+            if !room.encrypted,store.teamForGroup(room.id) != nil {
+                Button { infoTab = "任务"; members = true } label: { Image(systemName:"checklist") }
+                    .help("团队关联任务").accessibilityLabel("团队关联任务")
+            }
+            if row.assistant && !room.encrypted {
+                if let title = newTasks.first {
+                    Button { newTasks = []; infoTab = "任务"; members = true } label: {
+                        Label(newTasks.count > 1 ? "\(newTasks.count) 个任务已创建" : "任务已创建",systemImage:"checklist")
+                            .font(.caption).padding(6).background(Color.actionPrimary.opacity(0.24),in:RoundedRectangle(cornerRadius:6))
+                    }.help(title).transition(.move(edge:.trailing).combined(with:.opacity))
+                }
+                Button { newTasks = []; infoTab = "任务"; members = true } label: {
+                    Image(systemName:"checklist").overlay(alignment:.topTrailing) {
+                        if store.taskUpdates.pending[room.id] != nil { Circle().fill(Color.danger).frame(width:6,height:6).offset(x:3,y:-2) }
+                    }
+                }.help("会话任务").accessibilityLabel(store.taskUpdates.pending[room.id] == nil ? "会话任务" : "会话任务有更新")
+                Button { infoTab = "文件"; members = true } label: { Image(systemName:"folder") }
+                    .help("会话文件").accessibilityLabel("会话文件")
+            }
+            Button { infoTab = "成员"; members.toggle() } label: { Image(systemName:"ellipsis.circle") }
+                .help("会话详情").accessibilityLabel("会话详情").popover(isPresented:$members) { context }
+        }.buttonStyle(.plain).padding(.horizontal,16).frame(height:54)
+    }
+
+    private func loadOlder(_ proxy: ScrollViewProxy) {
+        guard !older,!searching,store.hydrated.contains(room.id),!store.missingHistory(room.id),
+              store.matrix.rooms[room.id]?.previousBatch != nil else { return }
+        older = true
+        olderFailed = false
+        let saved = tracker.top
+        let target = readingTarget
+        let thread = draft.thread
+        Task {
+            let loaded = await store.older(room.id,thread:thread,skipInvisiblePages:true)
+            older = false
+            guard store.selected == room.id,readingTarget == target,!searching else { return }
+            olderFailed = !loaded
+            if let saved {
+                proxy.scrollTo(saved.id,anchor:UnitPoint(x:0.5,y:saved.anchor))
+            }
+        }
+    }
+
+    @ViewBuilder private func tailScroll<Content:View>(_ scroll:Content,proxy:ScrollViewProxy) -> some View {
+        if #available(macOS 15,*) {
+            scroll.modifier(ChatTail(scroll:proxy,request:tailRequest,following:followingTail && canFollowTail))
+        } else {
+            scroll.onChange(of:tailRequest) { _,_ in proxy.scrollTo(ChatEnd.bottom,anchor:.bottom) }
+        }
+    }
+
+    @ViewBuilder private func legacyTailGeometry<Content:View>(_ content:Content,proxy:ScrollViewProxy) -> some View {
+        if #available(macOS 15,*) { content }
+        else {
+            content.onGeometryChange(for:CGFloat.self) { $0.size.height } action: { _ in
+                if followingTail && canFollowTail { proxy.scrollTo(ChatEnd.bottom,anchor:.bottom) }
             }
         }
     }
@@ -368,19 +609,26 @@ struct Timeline: View {
         }.padding(10)
     }
 
-    func jump(_ id: String,proxy: ScrollViewProxy) {
+    func jump(_ id: String,proxy: ScrollViewProxy,mention: Bool = false) {
+        let request = UUID()
+        jumpRequest = request
+        jumpCue = nil
         Task {
+            guard jumpRequest == request else { return }
+            defer { if jumpRequest == request { jumpRequest = nil } }
             retry = nil
             let located = await store.locate(room.id,event:id)
-            guard store.selected == room.id,let current = store.room else { return }
+            guard jumpRequest == request,store.selected == room.id,let current = store.room else { return }
             guard located,let target = store.feeds[room.id]?.root(for:id,in:current) else { retry = id; return }
             searchOrigin = nil
             search = ""; searching = false
+            followingTail = false
             if let thread = draft.thread,target != thread,current.events[target]?.content.thread != thread {
                 store.switchThread(in:room.id,to:nil)
             }
-            anchor = target
+            jumpCue = (request,target,mention ? (store.feeds[room.id]?.latestID[id] ?? id) : nil)
             await Task.yield()
+            guard request == jumpRequest else { return }
             proxy.scrollTo(target,anchor:.center)
         }
     }
@@ -389,40 +637,66 @@ struct Timeline: View {
         RoomInfo(store:store,room:room,row:row,open:$members,destination:$destination,tab:$infoTab)
     }
 
-    private func process(_ tools:[Object],id:String,phase:RunPhase?,live:Execution?) -> some View {
+    private func process(_ tools:[Object],id:String,phase:RunPhase?,live:Execution?,streaming:Bool = false,continued:Bool = false) -> some View {
         let stopping = live.map { store.isStopping($0,in:room.id) } == true
         var stop:(() -> Void)?
-        if let live,live.stop,!stopping,!store.sending.contains(room.id),!store.missingHistory(room.id) {
+        if let live,live.stop,!continued,!stopping,!store.sending.contains(room.id),!store.missingHistory(room.id) {
             stop = { Task { await store.send(room.id,run:live,stop:true) } }
         }
         return ToolProcess(steps:tools.enumerated().map { ToolActivity($0.element,index:$0.offset) },
                            phase:stopping ? .stopping : phase,expanded:Binding(get:{
                                store.expandedTools[room.id]?.contains(id) == true
                            },set:{ open in
-                               if open { store.expandedTools[room.id,default:[]].insert(id) }
+                               if open {
+                                   followingTail = false
+                                   store.expandedTools[room.id,default:[]].insert(id)
+                               }
                                else { store.expandedTools[room.id]?.remove(id) }
-                           }),search:search,live:live,stop:stop)
+                           }),search:search,live:live,stop:stop,streaming:streaming,continued:continued)
     }
 
-    func bubble(_ entry: ChatBubble, grouped:Bool, more:Bool, feed: RoomFeed, proxy: ScrollViewProxy,canWrite:Bool,canRedact:Bool,live:Execution?) -> some View {
+    @ViewBuilder private func chatMedia(_ media:WorkFile,mine:Bool) -> some View {
+        if media.imageMessage {
+            ChatImage(store:store,file:media,mine:mine).id(media.id)
+        } else {
+            if media.videoMessage && !media.tooLargeToPreview {
+                ChatVideo(store:store,file:media).id(media.id)
+            } else {
+                FileRow(file:media,chat:true) { store.preview = media }
+            }
+            if let task = media.task {
+                Button { store.openTask(task) } label: {
+                    Label(task.title,systemImage:"briefcase").lineLimit(1)
+                }.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary).help("查看所属任务")
+            }
+        }
+    }
+
+    func bubble(_ entry: ChatBubble, grouped:Bool, more:Bool, feed: RoomFeed, proxy: ScrollViewProxy,canWrite:Bool,canRedact:Bool,
+                live:Execution?,awaitingReply:Bool = false,managerInput:ManagerChatContext?,
+                secureMarker:SecureInputMarker?) -> some View {
         let item = entry.message
         let file = store.chatFile(item,in:room.id)
         let all = feed.messages
         let mine = item.sender == store.user
+        let peer = row.assistant ? store.assistantPeer(in:room) : nil
+        let recipient = item.redundantAssistantRecipient(user:store.user,peer:peer)
+        let visibleText = secureMarker?.message ?? item.hidingAssistantAddress(in:entry.text,recipient:recipient)
+        let groupReadStatus = store.matrix.usesGroupReadStatus(room:room.id,assistant:row.assistant)
         let direct = !mine && row.assistant && store.agentIDs.contains(item.sender) &&
             room.members.keys.allSatisfy { $0 == store.user || $0 == item.sender }
         let name = mine ? "你" : room.members[item.sender] ?? item.sender
         let hasStatus = entry.streaming || item.notice(for:store.user) != nil || feed.stopped.contains(item.id) ||
             feed.stopped.contains(entry.id) || feed.phases[item.id] == .unavailable
         let time = Date(timeIntervalSince1970:item.timestamp/1000)
-        return HStack(alignment:.top,spacing:9) {
+        let content = HStack(alignment:.top,spacing:9) {
             if mine { Spacer(minLength:32) }
             else if !direct && grouped { Color.clear.frame(width:30,height:1) }
             else if !direct { Avatar(store:store,name:name,pictures:[store.portrait(item.sender,in:room)],size:30) }
             VStack(alignment:mine ? .trailing : .leading,spacing:4) {
                 if !mine && !grouped && (!direct || hasStatus) {
                     HStack(spacing:9) {
-                        if !mine && !direct { Text(name).fontWeight(.medium) }
+                        if !mine && !direct { Text(name).font(.system(size:13,weight:.medium)) }
                         Text(time,format:.dateTime.hour().minute()).font(.system(size:12)).foregroundStyle(Color.muted)
                             .help(time.formatted())
                         if feed.stopped.contains(item.id) || feed.stopped.contains(entry.id) { Text("已停止").foregroundStyle(.secondary) }
@@ -437,28 +711,22 @@ struct Timeline: View {
                     }.font(.system(size:13))
                 }
                 if let ref = item.visibleReply(agent:store.agentIDs.contains(item.sender)) {
-                    Button("↪ " + (all.first { $0.id == ref }?.body ?? "原消息暂不可用")) {
+                    let original = all.first { $0.id == ref }
+                    let quote = original.map { source in
+                        source.hidingAssistantAddress(in:source.body,recipient:source.redundantAssistantRecipient(user:store.user,peer:peer))
+                    }
+                    Button("↪ " + (quote ?? "原消息暂不可用")) {
                         jump(ref,proxy:proxy)
                     }.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
-                if let media = file {
-                    if media.imageMessage {
-                        ChatImage(store:store,file:media,mine:mine).id(media.id)
-                    } else {
-                        FileRow(file:media) { store.preview = media }
-                        if let task = media.task {
-                            Button { store.openTask(task) } label: {
-                                Label(task.title,systemImage:"briefcase").lineLimit(1)
-                            }.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary).help("查看所属任务")
-                        }
-                    }
-                }
+                if let media = file, !media.videoMessage && !media.imageMessage { chatMedia(media,mine:mine) }
                 if !mine && store.agentIDs.contains(item.sender) && (live != nil || feed.process[item.id] != nil) {
-                    process(feed.process[item.id] ?? [],id:item.id,phase:feed.phases[item.id],live:live)
+                    process(feed.process[item.id] ?? [],id:entry.id,phase:feed.phases[item.id],live:live,
+                            streaming:entry.streaming,continued:feed.continued.contains(item.id))
                 }
-                if !entry.text.isEmpty && file?.name != entry.text && file?.path != entry.text && !(item.processOnly && feed.process[item.id] != nil)
+                if !visibleText.isEmpty && file?.name != entry.text && file?.path != entry.text && !(item.processOnly && feed.process[item.id] != nil)
                     && item.content["com.agentteams.execution"] == nil {
-                    Text((try? AttributedString(markdown:entry.text,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(entry.text)).textSelection(.enabled).lineSpacing(4)
+                    ChatMemberText(store:store,room:room,message:item,text:visibleText,hiddenRecipient:recipient).lineSpacing(4)
                         .font(.system(size:14)).fixedSize(horizontal:false,vertical:true).padding(.horizontal,direct ? 0 : 10).padding(.vertical,direct ? 2 : 6)
                         .help(time.formatted())
                         .background(direct ? Color.clear : mine ? Color.chosen : Color.canvas,in:RoundedRectangle(cornerRadius:11))
@@ -468,8 +736,19 @@ struct Timeline: View {
                                 else { store.error = "暂时找不到该任务的协作房间，请刷新后重试。" }
                                 return .handled
                             }
+                            if !NSEvent.modifierFlags.contains(.command), let link = ChatWebLink(url) {
+                                webLink = link
+                                return .handled
+                            }
                             return ["https","http","mailto"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
                         })
+                }
+                if let media = file, media.videoMessage || media.imageMessage { chatMedia(media,mine:mine) }
+                ForEach(entry.relatedAttachments,id:\.id) { attachment in
+                    if let media = store.chatFile(attachment,in:room.id) { chatMedia(media,mine:mine) }
+                }
+                if let secureMarker, let managerInput {
+                    ManagerSecureInputCard(context:managerInput,marker:secureMarker).id(managerInput.key + secureMarker.id)
                 }
                 if !mine && store.agentIDs.contains(item.sender) {
                     AgentCards(store:store,room:room,message:item)
@@ -477,9 +756,9 @@ struct Timeline: View {
                 if mine || (direct && !more && !hasStatus && !item.processOnly && live == nil && !entry.text.isEmpty) {
                     HStack(spacing:6) {
                         Text(Date(timeIntervalSince1970:max(item.timestamp,item.updatedAt)/1000),format:.dateTime.hour().minute())
-                        if mine { ReadStatus(store:store,room:room,feed:feed,item:item) }
-                        else if let seconds = feed.elapsed[item.id] { Text("· 用时 \(seconds) 秒") }
-                    }.font(.system(size:11)).foregroundStyle(Color.muted)
+                        if mine { ReadStatus(store:store,room:room,feed:feed,item:item,group:groupReadStatus) }
+                        else if let elapsed = feed.elapsedLabel(for:item.id) { Text("· " + elapsed) }
+                    }.font(.system(size:12)).foregroundStyle(Color.muted)
                 }
             }
             if mine { Avatar(store:store,name:"我",pictures:[store.portrait(item.sender,in:room)],size:30) }
@@ -514,6 +793,17 @@ struct Timeline: View {
                 if canRedact { Button("撤回",role:.destructive) { retract = item } }
             }
         }
+        return VStack(alignment:.leading,spacing:5) {
+            content
+            if awaitingReply, item.assistantWaitDeadline > .now {
+                TimelineView(.explicit([.now, item.assistantWaitDeadline])) { _ in
+                    if Date.now < item.assistantWaitDeadline {
+                        ProgressView().controlSize(.small).accessibilityLabel("助手已读，等待回复")
+                            .padding(.leading,row.assistant ? 0 : 38)
+                    }
+                }
+            }
+        }
     }
 
     private func focusDraft() {
@@ -538,12 +828,47 @@ private struct UploadStyle: ProgressViewStyle {
     }
 }
 
+// Reposition the same editor and controls to preserve the insertion point and open menus.
+struct ComposerLayout: Layout {
+    let expanded: Bool
+    private let gap:CGFloat = 6
+
+    private func widths(_ width:CGFloat,_ views:Subviews) -> (left:CGFloat,editor:CGFloat,right:CGFloat) {
+        let right = views[2].sizeThatFits(.unspecified).width
+        let left = views[0].sizeThatFits(.init(width:width * 0.42,height:nil)).width
+        return (left,expanded ? width : max(0,width - left - right - 2 * gap),right)
+    }
+
+    func sizeThatFits(proposal:ProposedViewSize,subviews:Subviews,cache:inout ()) -> CGSize {
+        let width = min(proposal.width ?? 960,960)
+        let sizes = widths(width,subviews)
+        let tools = max(subviews[0].sizeThatFits(.init(width:sizes.left,height:nil)).height,
+                        subviews[2].sizeThatFits(.unspecified).height)
+        let editor = subviews[1].sizeThatFits(.init(width:sizes.editor,height:nil)).height
+        return CGSize(width:width,height:expanded ? editor + gap + tools : max(editor,tools))
+    }
+
+    func placeSubviews(in bounds:CGRect,proposal:ProposedViewSize,subviews:Subviews,cache:inout ()) {
+        let sizes = widths(bounds.width,subviews)
+        let y = expanded ? bounds.maxY : bounds.midY
+        subviews[0].place(at:CGPoint(x:bounds.minX,y:y),anchor:expanded ? .bottomLeading : .leading,
+                          proposal:.init(width:sizes.left,height:nil))
+        subviews[1].place(at:expanded ? bounds.origin : CGPoint(x:bounds.minX + sizes.left + gap,y:bounds.midY),
+                          anchor:expanded ? .topLeading : .leading,proposal:.init(width:sizes.editor,height:nil))
+        subviews[2].place(at:CGPoint(x:bounds.maxX,y:y),anchor:expanded ? .bottomTrailing : .trailing,
+                          proposal:.init(width:sizes.right,height:nil))
+    }
+}
+
 struct Composer: View {
     @Bindable var store: Workspace
     let room: ChatRoom
     @FocusState.Binding var focused:Bool
     let focusDraft: () -> Void
+    let onSend: () -> Void
     let active:[Execution]
+    let assistant:Bool
+    let group:Bool
     @State private var voice = VoiceInput()
     @Environment(\.scenePhase) private var phase
     @State private var recordingTarget:(account:UUID,transaction:String,run:Execution?)?
@@ -568,6 +893,7 @@ struct Composer: View {
         Task {
             guard store.session?.id == account,store.selected == room.id,
                   store.drafts[room.id]?.transaction == transaction else { return }
+            if draft.edit == nil { onSend() }
             await store.send(room.id,run:current)
         }
     }
@@ -582,35 +908,53 @@ struct Composer: View {
     }
 
     private var inputBar:some View {
-        HStack(spacing:9) {
-            Menu {
-                Group {
-                    Button("照片图库") { choosingPhoto = true }
-                    Button("本机文件或图片") { pick() }
-                    Button("我的文件") { selecting = true }
-                }.disabled(draft.file != nil)
-                if let run,canSend,draft.attempt == nil {
-                    Divider()
-                    Button("排队发送") { store.enqueue(room.id,run:run); queueOpen = true }
+        ComposerLayout(expanded:focused) {
+            HStack(spacing:5) {
+                Menu {
+                    Group {
+                        Button("照片图库") { choosingPhoto = true }
+                        Button("本机文件或图片") { pick() }
+                        Button("我的文件") { selecting = true }
+                    }.disabled(draft.file != nil)
+                    if let run,canSend,draft.attempt == nil {
+                        Divider()
+                        Button("排队发送") { store.enqueue(room.id,run:run); queueOpen = true }
+                    }
+                } label: {
+                    Label("添加附件",systemImage:"plus").labelStyle(.iconOnly)
+                        .frame(width:26,height:26).contentShape(Rectangle())
+                }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).help("附件与排队发送")
+                    .disabled(busy || draft.edit != nil)
+                if !assistant {
+                    Menu {
+                        Button("取消指定") { store.drafts[room.id]?.target = ""; store.drafts[room.id]?.transaction = UUID().uuidString }
+                        ForEach(room.members.keys.filter { $0 != store.user }.sorted(),id:\.self) { member in
+                            Button(room.members[member] ?? member) {
+                                store.drafts[room.id, default:Draft()].target = member
+                                store.drafts[room.id]?.transaction = UUID().uuidString
+                            }
+                        }
+                    } label: {
+                        Label("提及成员",systemImage:"at").labelStyle(.iconOnly)
+                            .frame(width:26,height:26).contentShape(Rectangle())
+                    }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).help("提及成员")
+                        .disabled(busy || draft.edit != nil)
                 }
-            } label: { Label("添加附件",systemImage:"plus").labelStyle(.iconOnly) }.menuStyle(.borderlessButton).fixedSize().help("附件与排队发送")
-                .disabled(busy || draft.edit != nil)
-            Menu {
-                Button("取消指定") { store.drafts[room.id]?.target = ""; store.drafts[room.id]?.transaction = UUID().uuidString }
-                ForEach(room.members.keys.filter { $0 != store.user }.sorted(),id:\.self) { member in
-                    Button(room.members[member] ?? member) {
-                        store.drafts[room.id, default:Draft()].target = member
-                        store.drafts[room.id]?.transaction = UUID().uuidString
+                if let session = store.session {
+                    ContextMeter(api:store.api,session:session,room:room,agents:store.agentIDs,
+                                 group:group,runs:active) { id in
+                        Avatar(store:store,name:room.members[id] ?? id,pictures:[store.portrait(id,in:room)],size:22)
                     }
                 }
-            } label: { Label("提及成员",systemImage:"at").labelStyle(.iconOnly) }.menuStyle(.borderlessButton).fixedSize().help("提及成员")
-                .disabled(busy || draft.edit != nil)
-            if !draft.target.isEmpty { Text(room.members[draft.target] ?? draft.target).lineLimit(1).font(.caption) }
-            TextField(run?.steer == true ? "补充当前任务…" : "写消息…",text:Binding(get:{draft.text},set:{ value in
+                if !draft.target.isEmpty {
+                    Text(room.members[draft.target] ?? draft.target).lineLimit(1).font(.caption)
+                }
+            }
+            TextField(run?.steer == true ? "补充当前任务…" : "输入消息…",text:Binding(get:{draft.text},set:{ value in
                 store.drafts[room.id,default:Draft()].text = value
                 store.drafts[room.id]?.transaction = UUID().uuidString
             }),axis:.vertical)
-                .font(.system(size:14)).lineLimit(1...6).textFieldStyle(.plain).focused($focused)
+                .font(.system(size:14)).lineLimit(1...(focused ? 6 : 1)).textFieldStyle(.plain).focused($focused)
                 .onPasteCommand(of:[.image]) { providers in
                     guard let item = providers.first else { return }
                     Task { await readAttachment { _ in try await Attachment.pasted(item) } }
@@ -618,14 +962,16 @@ struct Composer: View {
                 .onKeyPress(keys:[.return],phases:.down) { key in
                     Self.handleReturn(in:NSApp.keyWindow?.firstResponder as? NSTextView,modifiers:key.modifiers,submit:submit)
                 }
-            if let signed = store.signed {
-                VoiceControls(store:store,voice:voice,signed:signed) {
-                    if store.drafts[room.id] == nil { store.drafts[room.id] = Draft() }
-                    recordingTarget = (signed.account.id,draft.transaction,destination)
-                }.disabled(voice.session.holdsSend || busy)
+            HStack(spacing:9) {
+                if let signed = store.signed {
+                    VoiceControls(store:store,voice:voice,signed:signed) {
+                        if store.drafts[room.id] == nil { store.drafts[room.id] = Draft() }
+                        recordingTarget = (signed.account.id,draft.transaction,destination)
+                    }.disabled(voice.session.holdsSend || busy)
+                }
+                Button(!busy && draft.attempt != nil ? "重试" : draft.edit != nil ? "更新" : "发送") { submit() }
+                    .buttonStyle(Primary()).disabled(!canSend)
             }
-            Button(!busy && draft.attempt != nil ? "重试" : draft.edit != nil ? "更新" : run?.steer == true ? "发送补充" : "发送") { submit() }
-                .buttonStyle(Primary()).disabled(!canSend)
         }
     }
 
@@ -703,8 +1049,9 @@ struct Composer: View {
                     VoicePanel(state:voice.session,levels:voice.levels,cancel:voice.cancel,
                                stop:{ voice.stop() },send:{ voice.stop(send:true) },insert:acceptVoice)
                 } else { inputBar }
-            }.padding(6).background(Color.canvas,in:RoundedRectangle(cornerRadius:10))
-        }.padding(.horizontal,16).padding(.vertical,8).frame(maxWidth:960).frame(maxWidth:.infinity)
+            }.padding(.horizontal,10).padding(.vertical,6)
+                .background(Color.canvas,in:RoundedRectangle(cornerRadius:focused ? 14 : 20))
+        }.padding(.horizontal,16).padding(.top,6).padding(.bottom,8).frame(maxWidth:960).frame(maxWidth:.infinity)
         .photosPicker(isPresented:$choosingPhoto,selection:$photo,matching:.images,preferredItemEncoding:.current)
         .onChange(of:photo) { _,item in
             guard let item else { return }
