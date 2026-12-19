@@ -1,5 +1,6 @@
 package org.agentteams.mobile
 
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -350,18 +351,7 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
         scope.launch {
             busy = true
             try {
-                val saved = withContext(Dispatchers.IO) {
-                    val directory = File(context.cacheDir, "previews/${UUID.randomUUID()}")
-                    check(directory.mkdirs()) { "无法创建预览目录" }
-                    File(directory, safe).apply { writeBytes(file.payload.bytes) }
-                }
-                val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", saved)
-                val intent = if (share) {
-                    val send = Intent(Intent.ACTION_SEND).setType(mime)
-                        .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    Intent.createChooser(send, "分享原文件")
-                } else Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                context.startActivity(intent)
+                openAttachment(context, safe, file.payload, share)
             } catch (failure: Exception) {
                 if (failure is CancellationException) throw failure
                 status = if (failure is android.content.ActivityNotFoundException) "设备没有可打开此文件的应用，可以先导出文件。" else failure.localizedMessage
@@ -439,6 +429,22 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
             actions?.invoke(file.payload, busy)
         }
     }
+}
+
+internal suspend fun openAttachment(context: Context, name: String, payload: FilePayload, share: Boolean) {
+    val saved = withContext(Dispatchers.IO) {
+        val directory = File(context.cacheDir, "previews/${UUID.randomUUID()}")
+        check(directory.mkdirs()) { "无法创建预览目录" }
+        File(directory, safeFilename(name)).apply { writeBytes(payload.bytes) }
+    }
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", saved)
+    val mime = payload.mime.substringBefore(';')
+    val intent = if (share) {
+        val send = Intent(Intent.ACTION_SEND).setType(mime)
+            .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        Intent.createChooser(send, "分享原文件")
+    } else Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    context.startActivity(intent)
 }
 
 @Composable internal fun SaveDocument(name: String, mime: String, label: String, processing: MutableState<Boolean>,

@@ -1495,8 +1495,20 @@ internal class ChatThumbnails {
     }
     if (message.videoAttachment) {
         key(url) {
+            val context = LocalContext.current
             ChatVideoAttachment(filename, size, actions = {
-                FileMenu(null, !working, includeArtifact = true, overlay = true)
+                val exporting = remember { mutableStateOf(false) }
+                SaveDocument(safeFilename(filename), info?.text("mimetype") ?: "video/mp4", "下载",
+                    exporting, button = { _, enabled, launch ->
+                        VideoFileMenu(filename, !working && enabled, download = launch,
+                            personalLabel = if (saved == null) "个人文件" else "打开个人文件",
+                            savePersonal = { personal() },
+                            teams = teams.map { team ->
+                                val label = if (team.name in savedTeams) "打开 ${team.title}" else team.title
+                                label to { teamFile(team, null) }
+                            },
+                            share = { attachmentAction { openAttachment(context, filename, model.attachment(url), share = true) } })
+                    }) { output -> output.write(model.attachment(url).bytes) }
             }) { model.attachment(url) }
         }
     } else if (artifact != null && !image) {
