@@ -148,9 +148,9 @@ class InteractionCardTest {
         compose.onNodeWithText("改后").assertIsDisplayed()
         compose.onNodeWithText("昨天").assertIsDisplayed()
         compose.onNodeWithText("23:59", substring = true).assertIsDisplayed()
-        val accepted = compose.onNodeWithText("已读 1")
+        val accepted = compose.onNodeWithText("已加入当前执行")
         accepted.assertDoesNotExist()
-        compose.onNodeWithText("已读 0").assertIsDisplayed()
+        compose.onNodeWithText("补充待确认").assertIsDisplayed()
         compose.runOnIdle { room = room.ingest(listOf(ack, previous.copy(event_id = "older", origin_server_ts = midnight - 1000))) }
         compose.onAllNodesWithText("昨天").assertCountEquals(1)
         compose.onAllNodesWithText("今天").assertCountEquals(1)
