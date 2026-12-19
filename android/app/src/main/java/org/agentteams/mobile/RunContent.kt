@@ -82,7 +82,9 @@ import org.agentteams.mobile.core.*
         val answer = if (message.runProcess != null && message.blocks.isEmpty()) listOf(buildJsonObject {
             put("type", "text"); put("text", message.body)
         }) else message.blocks
-        val blocks = message.runProcess?.blocks.orEmpty() + answer
+        val process = message.runProcess
+        val blocks = process?.blocks.orEmpty().filterNot { it.hidesReasoningActivity(process?.streaming == true) } +
+            answer.filterNot { it.hidesReasoningActivity(message.streaming) }
         fun isStep(type: String?) = type == "thinking" || type == "tool_call"
         val lastStep = blocks.indexOfLast { isStep(it.text("type")) }
         // Compose one item per contiguous process, so added steps cannot move its saved state.
@@ -95,7 +97,8 @@ import org.agentteams.mobile.core.*
                 while (index < blocks.size && isStep(blocks[index].text("type"))) index++
                 val label = runLabel.takeIf { index > lastStep }
                 RunSteps(blocks.subList(start, index), label != null, label, focusedCall, stop.takeIf { label != null },
-                    completed = message.completed && !message.stopped && index > lastStep)
+                    completed = message.completed && !message.stopped && index > lastStep,
+                    continuedToolActive = message.continuedToolActive)
                 continue
             }
             val data = block.obj("payload") ?: block
@@ -222,7 +225,7 @@ import org.agentteams.mobile.core.*
     }
 }
 
-@Composable internal fun RunSteps(blocks: List<JsonObject>, streaming: Boolean, runLabel: String? = null, focusedCall: String? = null, stop: (() -> Unit)? = null, completed: Boolean = false) {
+@Composable internal fun RunSteps(blocks: List<JsonObject>, streaming: Boolean, runLabel: String? = null, focusedCall: String? = null, stop: (() -> Unit)? = null, completed: Boolean = false, continuedToolActive: Boolean = false) {
     // A live preview follows new calls until the user explicitly opens or closes it.
     var disclosure by rememberSaveable { mutableStateOf<Boolean?>(null) }
     val expanded = disclosure == true
@@ -297,12 +300,17 @@ import org.agentteams.mobile.core.*
                 val paired = !preview && !largeRows && if (step == null) calls.getOrNull(index + 1) != null
                     else index > 0 && calls[index - 1] == null && !nested
                 val height = if (paired) 22.dp else rowHeight
-                if (step != null) ToolDetails(step, streaming, index == focusedIndex, reveal, height, nested, timed)
+                if (step != null) ToolDetails(step, streaming || continuedToolActive, index == focusedIndex, reveal, height, nested, timed)
                 else {
                     val block = blocks[index]
                     val data = block.obj("payload") ?: block
                     val text = data.text("content") ?: data.text("text") ?: "思考摘要"
                     val gap = (block["step_interval_ms"] as? JsonPrimitive)?.longOrNull
+                    if (data["activity_only"] == JsonPrimitive(true)) {
+                        Text(text, Modifier.padding(start = 6.dp).heightIn(min = height),
+                            style = MaterialTheme.typography.bodyMedium, color = muted)
+                        return
+                    }
                     var open by rememberSaveable { mutableStateOf(false) }
                     Row(Modifier.fillMaxWidth().clickable(role = Role.Button,
                         onClickLabel = if (open) "收起思考" else "展开思考") { open = !open }

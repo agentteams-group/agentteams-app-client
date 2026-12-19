@@ -251,6 +251,10 @@ internal val ChatMessage.silentRunEnd: Boolean
         else -> false
     }
 
+fun JsonObject.hidesReasoningActivity(streaming: Boolean): Boolean =
+    text("type") == "thinking" && (text("content")?.trim() == "推理已结束" ||
+        this["activity_only"] == JsonPrimitive(true) && this["isStreaming"] != JsonPrimitive(true) && !streaming)
+
 fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet()): List<ChatMessage> {
     data class AnswerKey(val sender: String, val run: String?, val thread: String?, val supplement: String?)
     fun ChatMessage.answerKey() = AnswerKey(sender, runId, threadId, content.obj("org.agentteams.run")?.text("supplement_event_id"))
@@ -313,6 +317,8 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
     for (event in messages) {
         if (event.id in hidden) continue
         val message = answers[event.id] ?: event
+        if (message.sender in agents && message.content["org.agentteams.progress_only"] == flag &&
+            message.blocks.isNotEmpty() && message.blocks.all { it.hidesReasoningActivity(message.streaming) }) continue
         val execution = message.executionNotice
         val preview = message.content["org.agentteams.answer_preview"] == flag
         val ending = message.blocks.lastOrNull()?.runEndKind
@@ -447,6 +453,21 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
         }
     }
     display.removeAll { it.id in joined }
+    val lastSupplement = mutableMapOf<AnswerKey, String>()
+    for (item in messages) {
+        val key = item.answerKey()
+        val supplement = key.supplement ?: continue
+        if (item.sender in agents && key.run != null) lastSupplement[key.copy(supplement = null)] = supplement
+    }
+    display.forEachIndexed { i, item ->
+        if (item.ended || item.stopped || item.sender !in agents) return@forEachIndexed
+        val key = item.answerKey()
+        val group = key.copy(supplement = null)
+        val latest = lastSupplement[group] ?: return@forEachIndexed
+        if (key.supplement != latest && finals.keys.none { it.copy(supplement = null) == group }) {
+            display[i] = item.copy(continuedToolActive = true)
+        }
+    }
     return foldDecisionActivity(groupAttachments(display), agents)
 }
 

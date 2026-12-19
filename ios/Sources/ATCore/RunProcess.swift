@@ -50,10 +50,17 @@ public struct RunProcess: Sendable {
 
     public private(set) var steps: [Step] = []
     public fileprivate(set) var status: String?
+    public fileprivate(set) var continued = false
     public var calls: Int { steps.lazy.filter { !$0.thinking }.count }
     public var failures: Int { steps.lazy.filter(\.failed).count }
     public var current: [String: JSONValue] {
         (steps.last(where: \.running) ?? steps.last)?.data ?? [:]
+    }
+
+    public static func hidesReasoningActivity(_ block: [String:JSONValue], streaming: Bool) -> Bool {
+        guard block["type"] == .string("thinking") else { return false }
+        if block["content"]?.string?.trimmingCharacters(in:.whitespacesAndNewlines) == "推理已结束" { return true }
+        return block["activity_only"] == .bool(true) && block["isStreaming"] != .bool(true) && !streaming
     }
 
     // This is the gap before a standalone thought, not model inference time.
@@ -115,6 +122,7 @@ extension ChatMessage {
     public var segments: [RunSegment] {
         var result = [RunSegment]()
         for (offset, block) in blocks.enumerated() {
+            if RunProcess.hidesReasoningActivity(block,streaming:streaming) { continue }
             if let end = RunEnd(block) {
                 for index in result.indices { result[index].process?.status = end.status }
                 if end.status == "completed" { continue }
@@ -173,17 +181,23 @@ extension ChatRoom {
         var notices = [ChatMessage]()
         var endings = [ProcessScope:RunEnd]()
         var endingIDs = [ProcessScope:Set<String>]()
+        var terminalRuns = [RunKey:RunEnd]()
+        var latestSupplement = [RunKey:String]()
         var approvals = [(Int, Approval)]()
         var questions = [(Int, QuestionRequest)]()
         for message in visible {
             var ids: Set = [message.id, message.latestID]
             if let segments = sources[message.id] { ids.formUnion(segments) }
-            if let run = message.runID, !run.isEmpty, let end = message.blocks.compactMap(RunEnd.init).last {
+            if let run = message.runID, !run.isEmpty, agents.contains(message.sender) {
                 let scope = ProcessScope(message,run:run)
-                endings[scope] = end
-                if end.status == "completed", message.blocks.count == 1, message.attachment == nil {
-                    endingIDs[scope,default:[]].formUnion(ids)
-                    continue
+                if let supplement = scope.supplement { latestSupplement[scope.turn] = supplement }
+                if let end = message.blocks.compactMap(RunEnd.init).last {
+                    endings[scope] = end
+                    terminalRuns[scope.turn] = end
+                    if end.status == "completed", message.blocks.count == 1, message.attachment == nil {
+                        endingIDs[scope,default:[]].formUnion(ids)
+                        continue
+                    }
                 }
             }
             let plain = ConversationRow(message: message, eventIDs: ids)
@@ -224,6 +238,8 @@ extension ChatRoom {
                 continue
             }
             let segments = message.segments
+            if segments.isEmpty && message.content["org.agentteams.progress_only"] == .bool(true)
+                && message.blocks.first.map({ RunProcess.hidesReasoningActivity($0,streaming:message.streaming) }) == true { continue }
             guard segments.count == 1, let process = segments[0].process,
                   let run = message.runID, !run.isEmpty else {
                 rows.append(plain)
@@ -311,7 +327,9 @@ extension ChatRoom {
             guard let run = message.runID, !run.isEmpty else { continue }
             let scope = ProcessScope(message,run:run)
             if let ids = endingIDs.removeValue(forKey:scope) { rows[index].eventIDs.formUnion(ids) }
-            if let end = endings[scope], let process = rows[index].process,
+            let continued = latestSupplement[scope.turn].map { $0 != scope.supplement } ?? false
+            rows[index].process?.continued = continued
+            if let end = endings[scope] ?? terminalRuns[scope.turn], let process = rows[index].process,
                process.status != "failed", process.status != "stopped" {
                 rows[index].process?.status = end.status
             }
@@ -321,6 +339,7 @@ extension ChatRoom {
             }
             guard let matching = pending.removeValue(forKey:scope), message.publishedRunReply, let first = matching.first else { continue }
             var process = RunProcess()
+            process.continued = continued
             for source in matching {
                 guard let existing = rows[source].process else { continue }
                 for step in existing.steps { process.append(step) }

@@ -26,6 +26,7 @@ private struct RunKey: Hashable {
     let run: String
     let thread: String?
     let supplement: String?
+    var wholeRun: Self { .init(sender:sender,run:run,thread:thread,supplement:nil) }
 }
 
 extension MatrixEvent {
@@ -98,6 +99,7 @@ struct RoomFeed {
     private(set) var bubbles: [ChatBubble] = []
     private(set) var stopped: Set<String> = []
     private(set) var phases:[String:RunPhase] = [:]
+    private(set) var continued = Set<String>()
     private var elapsed:[String:Int] = [:]
     func elapsedLabel(for id:String) -> String? {
         guard let seconds = elapsed[id] else { return nil }
@@ -213,6 +215,8 @@ struct RoomFeed {
         receipt = latest?.event_id
         lastActivity = latest?.timestamp ?? 0
         messages.removeAll { item in
+            if agents.contains(item.sender), item.processOnly, !item.blocks.isEmpty,
+               item.blocks.allSatisfy({ RunProcess.hidesReasoningActivity($0,streaming:item.streaming) }) { return true }
             if let targets = stopEvents[item.id] { return matched[item.sender]?.isDisjoint(with:targets) == false }
             if let control = room.events[item.id]?.content["com.agentteams.control"]?.object,
                control.text("action") == "stop",
@@ -250,6 +254,7 @@ struct RoomFeed {
             let tools = item.blocks.filter {
                 if let end = RunEnd($0) { return end == .failed }
                 return ["tool_call","tool_result","thinking","error"].contains($0.text("type"))
+                    && !RunProcess.hidesReasoningActivity($0,streaming:item.streaming)
             }
             guard !tools.isEmpty else { continue }
             var parent = item.id
@@ -288,7 +293,20 @@ struct RoomFeed {
         var answers: [String:ChatBubble] = [:]
         var hidden: Set<String> = []
         var ended = Set(phases.keys.filter { phases[$0]?.ended == true })
-        for entries in turns.values {
+        let terminalRuns = turns.reduce(into: [RunKey:ChatMessage]()) { result, turn in
+            guard let end = turn.value.last(where:{ $0.ending != nil }),
+                  (result[turn.key.wholeRun]?.updatedAt ?? 0) <= end.updatedAt else { return }
+            result[turn.key.wholeRun] = end
+        }
+        let latestSupplements = turns.reduce(into: [RunKey:(String,Double)]()) { result, turn in
+            guard let id = turn.key.supplement, let first = turn.value.first,
+                  (result[turn.key.wholeRun]?.1 ?? 0) <= first.timestamp else { return }
+            result[turn.key.wholeRun] = (id,first.timestamp)
+        }
+        for (key, entries) in turns {
+            if let latest = latestSupplements[key.wholeRun], key.supplement != latest.0 {
+                continued.formUnion(entries.map(\.id))
+            }
             if let start = entries.first(where:{ $0.processOnly || $0.answerPreview }),
                let answer = entries.last(where:{ !$0.streaming && !$0.processOnly && !$0.answerPreview &&
                    $0.content.text("msgtype") == "m.text" && !$0.body.isEmpty && $0.content["org.agentteams.approval"] == nil }),
@@ -296,7 +314,7 @@ struct RoomFeed {
                let seconds = Int(exactly:floor((answer.updatedAt - start.timestamp)/1000)) {
                 elapsed[answer.id] = seconds
             }
-            let terminal = entries.last { $0.ending != nil }
+            let terminal = entries.last { $0.ending != nil } ?? terminalRuns[key.wholeRun]
             if let end = terminal?.ending {
                 let anchor = entries.first { process[$0.id] != nil }
                 for row in entries {

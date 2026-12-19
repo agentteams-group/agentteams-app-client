@@ -1,5 +1,6 @@
 import SwiftUI
 import ImageIO
+import AVKit
 import ATCore
 
 extension WorkFile {
@@ -74,5 +75,62 @@ struct ChatImage:View {
             image = result
             loading = false
         }
+    }
+}
+
+struct ChatVideo:View {
+    let store:Workspace
+    let file:WorkFile
+    @State private var player:AVPlayer?
+    @State private var source:URL?
+    @State private var requested = false
+    @State private var failed = false
+
+    var body:some View {
+        VStack(alignment:.leading,spacing:5) {
+            if let player {
+                VideoPlayer(player:player).frame(width:320,height:180)
+                    .accessibilityLabel("播放 " + file.name)
+            } else if requested {
+                ProgressView("正在加载视频").controlSize(.small)
+            } else {
+                Button { requested = true } label: {
+                    Label(failed ? "重试播放" : "播放视频",systemImage:"play.circle")
+                }
+            }
+            if failed { Text("视频加载失败").font(.caption).foregroundStyle(Color.danger) }
+            Text(file.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        }
+        .task(id:requested) { if requested { await load() } }
+        .onDisappear {
+            requested = false
+            player?.pause()
+            player = nil
+            if let source { try? FileManager.default.removeItem(at:source) }
+            source = nil
+        }
+    }
+
+    private func load() async {
+        guard let login = store.signed else { requested = false; return }
+        failed = false
+        do {
+            let data = try await file.read(login,limit:WorkFile.previewLimit)
+            try Task.checkCancellation()
+            guard store.session?.id == login.account.id else { requested = false; return }
+            let suffix = file.type.wholeMatch(of:#/[a-z0-9]{1,8}/#) == nil ? "mp4" : file.type
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("agentteams-video-" + UUID().uuidString)
+                .appendingPathExtension(suffix)
+            try data.write(to:url,options:.atomic)
+            source = url
+            let video = AVPlayer(url:url)
+            player = video
+            video.play()
+        } catch is CancellationError {
+            return
+        } catch {
+            failed = true
+        }
+        requested = false
     }
 }

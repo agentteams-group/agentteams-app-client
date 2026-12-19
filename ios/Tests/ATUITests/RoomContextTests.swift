@@ -9,7 +9,7 @@ struct RoomContextTests {
         let no = SupplementReceipt(id:"@b:x",status:.rejected("run_ended"),receiptID:"$no")
         let unknown = SupplementReceipt(id:"@c:x",status:.unconfirmed,receiptID:nil)
         #expect([SupplementReceipt]().supplementSummary == nil)
-        #expect([yes].supplementSummary == "已补充到当前轮")
+        #expect([yes].supplementSummary == "已加入当前执行")
         #expect([no].supplementSummary == "补充被拒绝")
         #expect([unknown].supplementSummary == "补充待确认")
         #expect([yes,unknown].supplementSummary == "已接受 1/2")
@@ -29,7 +29,7 @@ struct RoomContextTests {
         #expect([unread].summary == "未读")
         var accepted = read
         accepted.acceptedSupplement = true
-        #expect([accepted].summary == "已补充到当前轮")
+        #expect([accepted].summary == "已加入当前执行")
         #expect([accepted,unread].summary == "已读 1 · 未读 1")
         #expect([read,unread].summary == "已读 1 · 未读 1")
         #expect([unread,read].groupSummary == "已读 1")

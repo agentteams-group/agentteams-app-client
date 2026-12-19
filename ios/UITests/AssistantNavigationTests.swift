@@ -167,7 +167,7 @@ final class AssistantNavigationTests: XCTestCase {
             for _ in 0..<5 where !own.exists || !own.isHittable { timeline.swipeDown() }
             XCTAssertTrue(own.isHittable)
             XCTAssertTrue(own.label.hasSuffix("、已读") || own.label.hasSuffix("、已发送") ||
-                          own.label.hasSuffix("、未读") || own.label.hasSuffix("、已补充到当前轮") || own.label.contains(" · 未读 "))
+                          own.label.hasSuffix("、未读") || own.label.hasSuffix("、已加入当前执行") || own.label.contains(" · 未读 "))
             capture("ownHeader")
             own.press(forDuration:0.8)
             XCTAssertTrue(app.buttons["引用回复"].waitForExistence(timeout:4))
@@ -631,7 +631,7 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertFalse(details.label.contains("未读"))
         details.tap()
         XCTAssertTrue(app.buttons["返回会话"].waitForExistence(timeout:5))
-        XCTAssertTrue(app.staticTexts["已接受补充"].firstMatch.waitForExistence(timeout:5))
+        XCTAssertTrue(app.staticTexts["已加入当前执行"].firstMatch.waitForExistence(timeout:5))
         XCTAssertTrue(app.staticTexts["已读"].firstMatch.exists)
         capture("readers")
         let back = app.buttons["返回会话"]

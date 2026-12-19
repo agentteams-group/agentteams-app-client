@@ -197,6 +197,11 @@ val ChatMessage.attachment: String? get() = content.text("url")?.takeIf {
     warning == null && it.startsWith("mxc://") && content.text("msgtype") in setOf("m.file", "m.image", "m.audio", "m.video")
 }
 
+val ChatMessage.videoAttachment: Boolean get() = attachment != null && (
+    content.text("msgtype") == "m.video" ||
+        (content.text("msgtype") == "m.file" && content.obj("info")?.text("mimetype")?.startsWith("video/", ignoreCase = true) == true)
+    )
+
 suspend fun ApiClient.teams(s: AccountSession): List<Team> =
     json.decodeFromString<TeamList>(controller(s, listOf("teams"))).teams
         .sortedWith(compareBy(Collator.getInstance(), Team::title).thenBy(Team::name))

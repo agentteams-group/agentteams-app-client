@@ -645,6 +645,24 @@ class RunTest {
         assertEquals("first", completed.single { it.containsEvent("first") }.id)
     }
 
+    @Test fun emptyReasoningIsHiddenWithoutDroppingPublicSummaries() {
+        fun thought(id: String, text: String, marker: Boolean = false) = message(id) {
+            put("org.agentteams.progress_only", true)
+            putJsonObject("org.agentteams.run") {
+                put("run_id", "turn")
+                putJsonArray("blocks") { addJsonObject {
+                    put("type", "thinking")
+                    put("content", text)
+                    if (marker) put("activity_only", true)
+                } }
+            }
+        }
+        val summary = thought("real", "已核实音轨")
+        val rows = visibleTimeline(listOf(thought("old", "推理已结束"), thought("empty", "已结束", true), summary), setOf(summary.sender))
+        assertEquals(listOf("real"), rows.map { it.id })
+        assertEquals("已核实音轨", rows.single().blocks.single().text("content"))
+    }
+
     private fun step(event: String, status: String) = message(event) {
         putJsonObject("org.agentteams.run") {
             put("run_id", "turn")

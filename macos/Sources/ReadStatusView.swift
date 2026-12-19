@@ -16,8 +16,8 @@ struct ReadStatus: View {
                                    agents:store.agentIDs,humans:store.humanIDs,includeUnconfirmed:group)
         let count = readers.filter(\.read).count
         let status = feed.supplementStatus(item.id,in:room,agents:store.agentIDs)
-        let summary = group ? (readers.isEmpty ? "已发送" : "已读 \(count)")
-            : status?.rawValue ?? (readers.isEmpty ? "已发送" : readers.count == 1 ? (count == 1 ? "已读" : "未读") : "已读 \(count)/\(readers.count)")
+        let summary = status?.rawValue ?? (group ? (readers.isEmpty ? "已发送" : "已读 \(count)")
+            : (readers.isEmpty ? "已发送" : readers.count == 1 ? (count == 1 ? "已读" : "未读") : "已读 \(count)/\(readers.count)"))
         let color:Color = status == .rejected || status == .ended ? .pendingTool : .secondary
         if group ? readers.isEmpty : room.events[item.id]?.content["com.agentteams.read_audience"] == nil {
             Text(summary).font(.caption).foregroundStyle(color)

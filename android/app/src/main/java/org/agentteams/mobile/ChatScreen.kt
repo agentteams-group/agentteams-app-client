@@ -1284,7 +1284,11 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
                 val style = MaterialTheme.typography.bodyMedium
                 if (mine && groupReadStatus) {
                     Text(time, color = muted, style = style)
-                    Text(readers.readSummary(group = true),
+                    Text(when {
+                        accepted -> "已加入当前执行"
+                        steer && rejected == null -> "补充待确认"
+                        else -> readers.readSummary(group = true)
+                    },
                         if (readers.isNotEmpty()) Modifier.clickable(role = Role.Button, onClickLabel = "查看已读和未读成员") {
                             showReaders = true
                         }.padding(vertical = 3.dp) else Modifier,
@@ -1293,7 +1297,7 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
                     val status = when {
                         message.stopped -> "已停止"
                         message.streaming && !waitingForDecision -> "正在输出…"
-                        accepted -> "$time 已补充至当前轮" + if (read) " · 已读" else ""
+                        accepted -> "$time 已加入当前执行" + if (read) " · 已读" else ""
                         elapsed == 0L -> "$time · 用时不到 1 秒"
                         elapsed != null -> "$time · 用时 " + if (elapsed < 60) "$elapsed 秒" else "${elapsed / 60} 分 ${elapsed % 60} 秒"
                         readers.isNotEmpty() -> "$time ${readers.readSummary()}"
@@ -1483,7 +1487,13 @@ internal class ChatThumbnails {
             }
         }
     }
-    if (artifact != null) {
+    if (message.videoAttachment) {
+        ChatVideoAttachment(filename) { model.attachment(url) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(filename, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+            FileMenu(null, !working, includeArtifact = true)
+        }
+    } else if (artifact != null) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) {
                 ArtifactRow(TaskFile(artifact.text("name") ?: filename, size = size), owner?.title ?: "任务暂不可访问", working) {

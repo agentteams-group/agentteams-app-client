@@ -497,7 +497,7 @@ struct ProcessView: View {
         let counts = process.compactCounts
         let active = process.active
         let wait = active ? store.runWait(message,room:roomID) : nil
-        let running = active && wait == nil
+        let running = active && wait == nil && !process.continued
         VStack(alignment:.leading,spacing:0) {
             HStack(spacing:4) {
                 if running {
@@ -541,7 +541,7 @@ struct ProcessView: View {
                     .accessibilityLabel(["执行过程",counts,process.actionTitle,wait?.title ?? process.statusTitle,
                                          failures > 0 ? "\(failures) 次调用失败" : nil].compactMap { $0 }.joined(separator:"，"))
                     .accessibilityValue(expanded ? "已展开" : "已折叠")
-                if !running { actions }
+                if !running && !process.continued { actions }
             }
             .background {
                 if running {
@@ -557,17 +557,22 @@ struct ProcessView: View {
                         ForEach(group.indices,id:\.self) { index in
                             let row = rows[index]
                             let match = searchSummary == row.id
-                            ToolView(step:row.step,narration:row.narration,
-                                     ended:process.status.map { $0 != "running" && $0 != "stopping" } ?? false,
-                                     nested:!group.name.isEmpty,timed:timed,largeTargets:voiceOver || searchSummary != nil,
-                                     match:match,first:row.id == rows.first?.id,last:row.id == rows.last?.id)
-                                .overlay {
-                                    if match {
-                                        RoundedRectangle(cornerRadius:8).stroke(Color.running)
-                                            .allowsHitTesting(false).id(SearchToolAnchor.id)
-                                            .preference(key:SearchToolAnchor.self,value:true)
+                            if row.step.data["activity_only"] == .bool(true) {
+                                Text(row.step.lineTitle).font(.meta).foregroundStyle(Color.muted)
+                                    .frame(maxWidth:.infinity,alignment:.leading).padding(.leading,8)
+                            } else {
+                                ToolView(step:row.step,narration:row.narration,
+                                         ended:process.status.map { $0 != "running" && $0 != "stopping" } ?? false,
+                                         nested:!group.name.isEmpty,timed:timed,largeTargets:voiceOver || searchSummary != nil,
+                                         match:match,first:row.id == rows.first?.id,last:row.id == rows.last?.id)
+                                    .overlay {
+                                        if match {
+                                            RoundedRectangle(cornerRadius:8).stroke(Color.running)
+                                                .allowsHitTesting(false).id(SearchToolAnchor.id)
+                                                .preference(key:SearchToolAnchor.self,value:true)
+                                        }
                                     }
-                                }
+                            }
                         }
                     }
                 }

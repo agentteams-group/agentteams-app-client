@@ -37,6 +37,18 @@ struct ProcessTests {
         #expect(room.conversation(agents:[]).count == 3)
     }
 
+    @Test func emptyReasoningIsHiddenWhilePublicProgressIsKept() {
+        var room = ChatRoom(id:"!room:s")
+        let old: [String:JSONValue] = ["type":.string("thinking"),"content":.string("推理已结束")]
+        let empty: [String:JSONValue] = ["type":.string("thinking"),"content":.string("进度结束"),"activity_only":.bool(true)]
+        room.ingest([event(1,[old]),event(2,[empty]),event(3,[thinking]),event(4,[start])])
+        let rows = room.conversation(agents:[agent])
+        #expect(rows.count == 1)
+        #expect(rows.first?.process?.steps.count == 2)
+        #expect(rows.first?.process?.steps.first?.data["content"] == thinking["content"])
+        #expect(room.messages.count == 4)
+    }
+
     @Test func thoughtGapNeedsAnAdjacentFinishedToolInTheSameTurn() throws {
         var done = start
         done["status"] = .string("succeeded")
