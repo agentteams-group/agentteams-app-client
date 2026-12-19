@@ -174,7 +174,8 @@ struct ChatVideoAttachment: View {
                             }
                         }.frame(maxHeight:min(CGFloat(writableTeams.count) * 44,220))
                     }
-                }.frame(width:actionPage == .main ? 112 : 166)
+                }.frame(width:actionPage == .main ? nil : 166)
+                    .fixedSize(horizontal:actionPage == .main,vertical:false)
                     .padding(4).presentationCompactAdaptation(.popover)
                     .onDisappear(perform:performPendingAction)
             }
@@ -187,7 +188,7 @@ struct ChatVideoAttachment: View {
                 Text(title).lineLimit(1)
                 if !centered { Spacer(minLength:0) }
                 if next { Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary) }
-            }.padding(.horizontal,9).frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+            }.padding(.horizontal,centered ? 6 : 9).frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
         }.buttonStyle(.plain).font(.subheadline)
     }
 
