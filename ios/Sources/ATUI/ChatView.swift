@@ -6,6 +6,7 @@ struct ChatView: View {
     @Bindable var store: AppStore
     let destination: RoomDestination
     var voiceNavigation: (() -> Void)? = nil
+    var voiceAction: Binding<VoiceChatAction?>? = nil
     @FocusState private var composerFocused: Bool
     #if os(iOS)
     @State private var visibleReply: String?
@@ -36,6 +37,8 @@ struct ChatView: View {
     @State private var timelineCache = TimelineCache()
     @State private var restoreAnchor: HistoryFrames.Anchor?
     @State private var searching = false
+    @State private var voiceSearchTerm = ""
+    @State private var voiceSearchRevision = UUID()
     @State private var searchTarget: String?
     @State private var searchSummary: (event:String,step:String)?
     @State private var pendingToolJump = false
@@ -157,12 +160,12 @@ struct ChatView: View {
                 }
                 .overlay(alignment:.top) {
                     if searching, let room {
-                        RoomSearchView(store:store,room:room,loadingHistory:loadingHistory,older:older) { id, step in
+                        RoomSearchView(store:store,room:room,loadingHistory:loadingHistory,older:older,initialTerm:voiceSearchTerm) { id, step in
                             searchSummary = step.map { (id,$0.id) }
                             pendingToolJump = step.map { !$0.thinking || size.isAccessibilitySize } ?? false
                             searching = false
                             searchTarget = id
-                        }.id(store.session?.id)
+                        }.id(store.session?.id).id(voiceSearchRevision)
                     }
                 }
                 if !searching && showsReturn { latestButton }
@@ -204,7 +207,7 @@ struct ChatView: View {
             }
             ToolbarItem {
                 Button {
-                    if !searching { searchSummary = nil }
+                    if !searching { searchSummary = nil; voiceSearchTerm = "" }
                     searching.toggle()
                 } label: {
                     Image(systemName:searching ? "xmark" : "magnifyingglass")
@@ -254,6 +257,22 @@ struct ChatView: View {
             }
         }
         .onDisappear { visible = false; showMentions = false; restoreAnchor = nil }
+        .onChange(of:voiceAction?.wrappedValue) { _, action in
+            guard let action, visible,
+                  case .room(let current) = store.path.last, current.id == destination.id else { return }
+            voiceAction?.wrappedValue = nil
+            composerFocused = false
+            switch action {
+            case .tasks: shelf = .tasks
+            case .files: shelf = .files
+            case .context: context = true
+            case .search(let term):
+                searchSummary = nil
+                voiceSearchTerm = term
+                voiceSearchRevision = UUID()
+                searching = true
+            }
+        }
         .onChange(of:key) { showMentions = false; selection = nil; restoreAnchor = nil; previewAnchor = nil; legacyPull = nil }
         .onChange(of:draft.edit) { showMentions = false; selection = nil }
         .onChange(of:phase) { _, active in if active == .active { acknowledge() } }

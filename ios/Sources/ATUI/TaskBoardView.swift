@@ -168,6 +168,14 @@ struct TaskDetailView: View {
     @State private var refresh = 0
     @State private var trace = TaskTraceLoad()
     @State private var loading = true
+
+    init(store: AppStore, task: BoardTask, entry: ArtifactTarget? = nil, section: VoiceTaskSection = .overview) {
+        self.store = store
+        self.task = task
+        self.entry = entry
+        _tab = State(initialValue:section.tab)
+    }
+
     private var revision: [String] {
         let records = store.taskIndex.filter { task.belongsToSameProject(as:$0) && $0.main_task_id == task.taskID }
         return [String(refresh),task.status] + records.map { $0.task_id + "/" + ($0.status ?? "") }.sorted()

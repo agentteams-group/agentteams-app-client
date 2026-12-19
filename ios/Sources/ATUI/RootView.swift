@@ -7,9 +7,12 @@ public struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var accountPresented = false
     @State private var voiceArtifactTask: String?
+    @State private var voiceFileSearch: String?
     #if os(iOS)
     @State private var speech = SpeechInput()
     @State private var voiceNavigationPresented = false
+    @State private var voiceArchivePresented = false
+    @State private var voiceChatAction: VoiceChatAction?
     @State private var testVoiceTranscript: String?
     #if DEBUG && targetEnvironment(simulator)
     @State private var testVoiceCommandIndex = 0
@@ -89,7 +92,7 @@ public struct RootView: View {
                             switch route {
                             case .room(let room):
                                 #if os(iOS)
-                                ChatView(store:store,destination:room,voiceNavigation:presentVoiceNavigation)
+                                ChatView(store:store,destination:room,voiceNavigation:presentVoiceNavigation,voiceAction:$voiceChatAction)
                                 #else
                                 ChatView(store:store,destination:room)
                                 #endif
@@ -101,9 +104,14 @@ public struct RootView: View {
                                 if let task = store.tasks.first(where: { $0.id == id }) {
                                     TaskDetailView(store: store, task: task)
                                 } else { Text("任务已不可访问") }
+                            case .taskSection(let id,let section):
+                                if let task = store.tasks.first(where:{ $0.id == id }) {
+                                    TaskDetailView(store:store,task:task,section:section)
+                                } else { Text("任务已不可访问") }
                             case .voiceArtifacts(let id):
                                 if let id, !store.tasks.contains(where:{ $0.id == id }) { Text("任务已不可访问") }
                                 else { VoiceArtifactPage(store:store,taskID:id) { voiceArtifactTask = $0 } }
+                            case .voiceInbox(let filter): VoiceInboxView(store:store,filter:filter)
                             }
                         }
                     }
@@ -117,12 +125,12 @@ public struct RootView: View {
                     if voiceNavigationPresented {
                         VoiceNavigationBubble(store:store,speech:speech,artifactTask:voiceArtifactTask,
                                               testTranscript:testVoiceTranscript,close:closeVoiceNavigation,
-                                              openTaskBoard:openVoiceTaskBoard,
-                                              navigate:openVoiceNavigationRoute)
+                                              navigate:openVoiceNavigationDestination)
                             .transition(.opacity)
                     }
                 }
                 .environment(speech)
+                .sheet(isPresented:$voiceArchivePresented) { ArchiveList(store:store) }
                 #endif
                 .sheet(isPresented: $accountPresented) { AccountView(store: store) }
                 .alert("操作未完成", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
@@ -134,8 +142,11 @@ public struct RootView: View {
         .onChange(of:store.session?.id) { _, id in
             if id == nil {
                 accountPresented = false
+                voiceFileSearch = nil
                 #if os(iOS)
                 closeVoiceNavigation()
+                voiceChatAction = nil
+                voiceArchivePresented = false
                 #endif
             }
         }
@@ -166,19 +177,60 @@ public struct RootView: View {
         testVoiceTranscript = nil
     }
 
-    private func openVoiceTaskBoard() {
-        closeVoiceNavigation()
-        store.selectedTab = 2
-        store.workspace = 0
+    private func openRootTab(_ index: Int, workspace: Int? = nil) {
+        store.selectedTab = index
+        if let workspace { store.workspace = workspace }
         store.path.removeAll()
     }
 
-    private func openVoiceNavigationRoute(_ route: Route) {
+    private func openVoiceNavigationDestination(_ destination: VoiceNavigationDestination) {
         closeVoiceNavigation()
+        switch destination {
+        case .route(let route): openVoiceRoute(route)
+        case .page(let page):
+            switch page {
+            case .assistants: openRootTab(0)
+            case .teams: openRootTab(1)
+            case .workbench: openRootTab(2)
+            case .taskBoard: openRootTab(2,workspace:0)
+            case .files: openVoiceFiles(search:"")
+            case .account: accountPresented = true
+            case .inbox: openVoiceRoute(.voiceInbox(.all))
+            case .approvals: openVoiceRoute(.voiceInbox(.approvals))
+            case .reminders: openVoiceRoute(.voiceInbox(.reminders))
+            case .mentions: openVoiceRoute(.voiceInbox(.mentions))
+            case .archivedTasks: voiceArchivePresented = true
+            case .chatTasks: voiceChatAction = .tasks
+            case .chatFiles: voiceChatAction = .files
+            case .chatContext: voiceChatAction = .context
+            }
+        case .search(let scope,let query):
+            switch scope {
+            case .tasks:
+                store.board.selected = nil
+                store.board.search = query
+                openRootTab(2,workspace:0)
+            case .files: openVoiceFiles(search:query)
+            case .currentChat: voiceChatAction = .search(query)
+            }
+        }
+    }
+
+    private func openVoiceFiles(search: String) {
+        store.fileTeam = ""
+        store.fileFolders[""] = []
+        voiceFileSearch = search
+        openRootTab(2,workspace:2)
+    }
+
+    private func openVoiceRoute(_ route: Route) {
+        guard store.path.last != route else { return }
         if case .room(let room) = route {
             if case .room(let current) = store.path.last, current.id == room.id { return }
             store.openRoom(room.id,name:room.name)
-        } else if store.path.last != route { store.path.append(route) }
+        } else if let id = route.taskDetailsID, store.path.last?.taskDetailsID == id {
+            store.path[store.path.count - 1] = route
+        } else { store.path.append(route) }
     }
     #endif
 
@@ -188,7 +240,7 @@ public struct RootView: View {
                 Tabs(labels: ["任务看板", "产物", "我的文件"], selected: $store.workspace).padding(.horizontal, 16)
                 if store.workspace == 0 { TaskBoardView(store: store, items: items) }
                 else if store.workspace == 1 { Artifacts(store:store,selection:$store.artifacts) }
-                else { FileBrowser(store: store) }
+                else { FileBrowser(store:store,voiceSearch:$voiceFileSearch) }
             }
         } else if index != 2 {
             ScrollView {

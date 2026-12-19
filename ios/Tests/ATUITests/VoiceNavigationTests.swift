@@ -7,6 +7,8 @@ final class VoiceNavigationTests: XCTestCase {
         XCTAssertEqual(VoiceNavigationAction.local("打开我的产物"), .init(action:.openArtifacts))
         XCTAssertEqual(VoiceNavigationAction.local("打开任务首页"), .init(action:.openTaskBoard))
         XCTAssertEqual(VoiceNavigationAction.local("打开 Agent Teams 助手"), .init(action:.openAssistant,target:"AgentTeams 助手"))
+        XCTAssertEqual(VoiceNavigationAction.local("打开我的待办"), .init(action:.openPage,target:"inbox"))
+        XCTAssertEqual(VoiceNavigationAction.local("谁@了我？"), .init(action:.openPage,target:"mentions"))
         XCTAssertNil(VoiceNavigationAction.local("打开端侧项目的产物"))
     }
 

@@ -107,7 +107,7 @@ final class AssistantNavigationTests: XCTestCase {
 
     @MainActor
     func testVoiceNavigationKeepsCurrentRoomForUnknownControllerAction() throws {
-        let app = try launchVoiceNavigation(["打开我的待办"])
+        let app = try launchVoiceNavigation(["打开我的收藏"])
         let entry = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "AgentTeams 助手")).firstMatch
         XCTAssertTrue(entry.waitForExistence(timeout:8))
         entry.tap()
@@ -120,6 +120,48 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(status.wait(for:\.label,toEqual:"当前版本暂不支持该项能力",timeout:8))
         XCTAssertTrue(status.waitForNonExistence(timeout:6))
         XCTAssertEqual(heading.label,title)
+    }
+
+    @MainActor
+    func testVoiceNavigationOpensNestedPagesAndPopulatesSearch() throws {
+        let commands = ["打开我的团队", "打开 End Team 团队", "打开 End Team 群聊", "搜会话同步",
+                        "搜索任务 Release", "看 Release Task 的拓扑", "搜索我的文件 release", "打开我的待办"]
+        let app = try launchVoiceNavigation(commands)
+        let voice = app.buttons["navigation.voice"]
+        let status = app.staticTexts["navigation.status"]
+
+        func run(_ index: Int) {
+            XCTAssertTrue(voice.waitForExistence(timeout:8))
+            voice.tap()
+            XCTAssertTrue(app.staticTexts["navigation.transcript"].wait(for:\.label,toEqual:commands[index],timeout:3))
+            XCTAssertTrue(status.waitForNonExistence(timeout:8))
+        }
+
+        func expectSearch(_ id: String, value: String) {
+            let field = app.textFields[id]
+            let expectation = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@",value), object:field)
+            XCTAssertEqual(XCTWaiter.wait(for:[expectation],timeout:5),.completed)
+        }
+
+        run(0)
+        let team = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "End Team")).firstMatch
+        XCTAssertTrue(team.waitForExistence(timeout:5))
+        run(1)
+        XCTAssertTrue(app.staticTexts["团队群聊"].waitForExistence(timeout:5))
+        run(2)
+        XCTAssertTrue(app.staticTexts["chat.heading"].waitForExistence(timeout:5))
+        run(3)
+        expectSearch("搜索本会话消息",value:"同步")
+        XCTAssertTrue(app.scrollViews["search.results"].waitForExistence(timeout:5))
+        run(4)
+        expectSearch("board.search",value:"Release")
+        run(5)
+        XCTAssertTrue(app.buttons["拓扑"].wait(for:\.isSelected,toEqual:true,timeout:5))
+        run(6)
+        expectSearch("搜索文件名或路径",value:"release")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "release-notes.md")).firstMatch.waitForExistence(timeout:5))
+        run(7)
+        XCTAssertTrue(app.staticTexts["待处理与提醒"].waitForExistence(timeout:5))
     }
 
     @MainActor

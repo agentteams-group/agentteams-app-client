@@ -53,6 +53,7 @@ enum BrowserFile: Hashable, Identifiable {
 
 struct FileBrowser: View {
     let store: AppStore
+    var voiceSearch: Binding<String?>? = nil
     var pick: ((BrowserFile) -> Void)?
     @State private var pickerTeam = ""
     @State private var pickerFolders: [String:[String]] = [:]
@@ -86,7 +87,7 @@ struct FileBrowser: View {
                     (pick == nil ? store.fileFolders : pickerFolders)[scope] ?? []
                 }, set:{
                     if pick == nil { store.fileFolders[scope] = $0 } else { pickerFolders[scope] = $0 }
-                })).id([scope, team?.title ?? "", store.session?.dashboardID?.uuidString ?? ""])
+                }),voiceSearch:voiceSearch).id([scope, team?.title ?? "", store.session?.dashboardID?.uuidString ?? ""])
             }
         }.frame(maxHeight:.infinity,alignment:.topLeading).padding(.horizontal,14).font(.copy)
     }
@@ -102,6 +103,7 @@ private struct FileListing: View {
     let team: Team?
     let pick: ((BrowserFile) -> Void)?
     @Binding var folder: [String]
+    var voiceSearch: Binding<String?>?
     @State private var tree = false
     @State private var grid = false
     @State private var expanded = Set<[String]>()
@@ -167,6 +169,10 @@ private struct FileListing: View {
                     }
                 }
             }.scrollDismissesKeyboard(.immediately).refreshable { await load() }
+        }.onChange(of:voiceSearch?.wrappedValue,initial:true) { _, query in
+            guard let query else { return }
+            search = query
+            voiceSearch?.wrappedValue = nil
         }.task(id:listing) {
             guard loaded != listing else { return }
             expanded = []

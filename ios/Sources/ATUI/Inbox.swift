@@ -87,18 +87,65 @@ struct InboxPanel: View {
     var body: some View {
         if !items.isEmpty {
             DisclosureGroup {
-                ForEach(items) { item in
-                    Button {
-                        store.openRoom(item.room,event:item.event,mention:item.kind == .mention)
-                    } label: {
-                        Label(item.title,systemImage:item.kind == .mention ? "at" : "bell")
-                            .lineLimit(2).multilineTextAlignment(.leading)
-                            .frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
-                    }.accessibilityIdentifier("inbox." + item.id)
-                }
+                InboxRows(store:store,items:items)
             } label: {
                 Text("待处理与提醒 · \(items.total)").font(.copy).frame(minHeight:44)
             }
         }
+    }
+}
+
+private struct InboxRows: View {
+    let store: AppStore
+    let items: [InboxItem]
+
+    var body: some View {
+        ForEach(items) { item in
+            Button {
+                store.openRoom(item.room,event:item.event,mention:item.kind == .mention)
+            } label: {
+                Label(item.title,systemImage:item.kind == .mention ? "at" : "bell")
+                    .lineLimit(2).multilineTextAlignment(.leading)
+                    .frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+            }.accessibilityIdentifier("inbox." + item.id)
+        }
+    }
+}
+
+enum VoiceInboxFilter: Hashable {
+    case all, approvals, reminders, mentions
+
+    var title: String {
+        switch self {
+        case .all: "待处理与提醒"
+        case .approvals: "待审批"
+        case .reminders: "提醒"
+        case .mentions: "提到我的消息"
+        }
+    }
+
+    func includes(_ item: InboxItem) -> Bool {
+        switch self {
+        case .all: true
+        case .approvals: item.id.hasPrefix("approval/")
+        case .reminders: item.kind == .reminder
+        case .mentions: item.kind == .mention
+        }
+    }
+}
+
+struct VoiceInboxView: View {
+    let store: AppStore
+    let filter: VoiceInboxFilter
+
+    var body: some View {
+        let items = store.inboxItems.filter(filter.includes)
+        TimelineView(.explicit([.distantPast] + items.compactMap(\.deadline).sorted())) { _ in
+            let visible = items.visible(at:.now)
+            List {
+                InboxRows(store:store,items:visible)
+                if visible.isEmpty { Text("暂无\(filter.title)").foregroundStyle(Color.muted) }
+            }
+        }.refreshable { await store.refresh() }.detailBar(filter.title)
     }
 }

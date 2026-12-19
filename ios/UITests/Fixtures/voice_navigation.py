@@ -9,6 +9,7 @@ ASSISTANT = '@end-team:test.local'
 ROOM = '!end-team:test.local'
 PLATFORM_USER = '@manager:test.local'
 PLATFORM_ROOM = '!agentteams:test.local'
+TEAM_ROOM = '!end-team-group:test.local'
 TASK = {'task_id': 'release', 'title': 'Release Task', 'status': 'completed', 'team_id': 'end-team'}
 FILES = [
     {'name': 'release-notes.md', 'artifactId': 'release-notes', 'size': 2580},
@@ -24,6 +25,7 @@ def room_state(name, assistant):
 
 STATE = room_state('End Team助手', ASSISTANT)
 PLATFORM_STATE = room_state('AgentTeams 助手', PLATFORM_USER)
+TEAM_STATE = room_state('End Team', ASSISTANT)
 WELCOME = {
     'type': 'm.room.message', 'event_id': '$qa-welcome', 'sender': ASSISTANT,
     'origin_server_ts': int(time.time() * 1000),
@@ -32,6 +34,10 @@ WELCOME = {
 PLATFORM_WELCOME = WELCOME | {
     'event_id': '$qa-platform-welcome', 'sender': PLATFORM_USER,
     'content': {'msgtype': 'm.text', 'body': '你好，我是 AgentTeams 助手。'},
+}
+TEAM_MESSAGE = WELCOME | {
+    'event_id': '$qa-team-message',
+    'content': {'msgtype': 'm.text', 'body': '本周同步纪要'},
 }
 
 
@@ -53,11 +59,12 @@ class Fixture(BaseHTTPRequestHandler):
             return self.reply({'next_batch': 'sync', 'rooms': {'join': {
                 ROOM: {'state': {'events': STATE}, 'timeline': {'events': [WELCOME]}},
                 PLATFORM_ROOM: {'state': {'events': PLATFORM_STATE}, 'timeline': {'events': [PLATFORM_WELCOME]}},
+                TEAM_ROOM: {'state': {'events': TEAM_STATE}, 'timeline': {'events': [TEAM_MESSAGE]}},
             }}})
         responses = {
             '/api/v1/me': {'name': 'qa', 'permissionLevel': 1, 'accessibleTeams': ['end-team']},
             '/api/v1/teams': {'teams': [{'name': 'end-team', 'teamName': 'End Team', 'admin': {'name': 'qa', 'matrixUserId': USER},
-                                        'leaderName': 'end-team-leader', 'leaderDMRoomID': ROOM}]},
+                                        'leaderName': 'end-team-leader', 'leaderDMRoomID': ROOM, 'teamRoomID': TEAM_ROOM}]},
             '/api/v1/managers': {'managers': [
                 {'name': 'default', 'matrixUserID': PLATFORM_USER, 'roomID': PLATFORM_ROOM},
                 {'name': 'end-team-leader', 'matrixUserID': ASSISTANT, 'leaderDMRoomID': ROOM},
@@ -66,10 +73,15 @@ class Fixture(BaseHTTPRequestHandler):
             '/api/v1/tasks': {'tasks': [TASK], 'complete': True},
             '/api/v1/projects': {'projects': []},
             '/api/v1/task-rooms/archived': {'rooms': []},
+            '/api/v1/humans/qa/files': {'entries': [{'name': 'release-notes.md', 'path': 'files/release-notes.md', 'type': 'file'}]},
             '/api/v1/tasks/release': {'task': TASK | {'id': 'release', 'team': 'end-team', 'nodes': [], 'artifacts': FILES}},
             '/api/v1/tasks/release/files': {'files': FILES},
         }
-        state = PLATFORM_STATE if '/rooms/' + PLATFORM_ROOM + '/' in unquote(url.path) else STATE
+        state = STATE
+        for room_id, room_events in [(PLATFORM_ROOM, PLATFORM_STATE), (TEAM_ROOM, TEAM_STATE)]:
+            if '/rooms/' + room_id + '/' in unquote(url.path):
+                state = room_events
+                break
         if url.path.endswith('/members'):
             return self.reply({'chunk': state[1:]})
         if url.path.endswith('/state'):
@@ -83,6 +95,8 @@ class Fixture(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path.endswith('/login'):
             return self.reply({'access_token': 'qa-fixture', 'user_id': USER})
+        if url.path == '/_matrix/client/v3/search':
+            return self.reply({'search_categories': {'room_events': {'results': [{'result': TEAM_MESSAGE}]}}})
         if url.path != '/api/v1/navigation/resolve':
             return self.reply({})
         request = json.loads(content)
@@ -92,7 +106,13 @@ class Fixture(BaseHTTPRequestHandler):
             '查看这个任务的产物': ('task', True, {'action': 'open_task_artifacts', 'scope': 'current_task'}),
             '打开 End Team 助手': ('artifacts', True, {'action': 'open_assistant', 'target': 'End Team'}),
             '导航到发布任务': ('workbench', False, {'action': 'open_task', 'target': 'Release Task'}),
-            '打开我的待办': ('chat', False, {'action': 'open_inbox', 'target': 'me', 'scope': 'personal'}),
+            '打开我的收藏': ('chat', False, {'action': 'open_bookmarks'}),
+            '打开 End Team 团队': ('teams', False, {'action': 'open_team', 'target': 'End Team'}),
+            '打开 End Team 群聊': ('team', False, {'action': 'open_team_chat', 'target': 'End Team'}),
+            '搜会话同步': ('chat', False, {'action': 'search', 'scope': 'current_chat', 'target': '同步'}),
+            '搜索任务 Release': ('chat', False, {'action': 'search', 'scope': 'tasks', 'target': 'Release'}),
+            '看 Release Task 的拓扑': ('workbench', False, {'action': 'open_task_view', 'scope': 'topology', 'target': 'Release Task'}),
+            '搜索我的文件 release': ('task', True, {'action': 'search', 'scope': 'files', 'target': 'release'}),
         }
         if request['text'] not in expected:
             return self.reply({'error': 'unexpected navigation request'}, 400)
