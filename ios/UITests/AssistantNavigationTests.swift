@@ -10,6 +10,8 @@ final class AssistantNavigationTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-matrixAddress",address,"-controllerAddress",address]
+        let commands = ["打开发布任务", "查看这个任务的产物", "打开 End Team 助手"]
+        app.launchEnvironment["AT_UI_TEST_VOICE_TRANSCRIPTS"] = ([commands[0]] + commands).joined(separator:"\n")
         app.launch()
         let voice = app.buttons["navigation.voice"]
         if !voice.waitForExistence(timeout:4) {
@@ -23,23 +25,40 @@ final class AssistantNavigationTests: XCTestCase {
             app.buttons["登录"].tap()
         }
 
-        func run(_ command: String) {
+        let entry = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "End Team助手")).firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout:8))
+        entry.tap()
+        let lamp = app.buttons["chat.tools"]
+        let assistant = app.staticTexts["chat.heading"]
+        XCTAssertTrue(lamp.waitForExistence(timeout:8))
+        XCTAssertEqual(voice.frame.midX,lamp.frame.midX,accuracy:2)
+        XCTAssertEqual(voice.frame.midY - lamp.frame.midY,44,accuracy:2)
+        capture("voice-navigation-dock")
+
+        let bubble = app.staticTexts["navigation.status"]
+        func start(_ command: String) {
             XCTAssertTrue(voice.waitForExistence(timeout:10))
             voice.tap()
-            let field = app.textFields["navigation.command"]
-            XCTAssertTrue(field.waitForExistence(timeout:5))
-            field.tap()
-            field.typeText(command + "\n")
-            XCTAssertTrue(field.waitForNonExistence(timeout:8))
+            XCTAssertTrue(bubble.waitForExistence(timeout:3))
+            XCTAssertEqual(bubble.label,"正在听…")
+            XCTAssertEqual(app.staticTexts["navigation.transcript"].label,command)
         }
 
-        run("open the release task")
+        start(commands[0])
+        capture("voice-navigation-bubble")
+        app.coordinate(withNormalizedOffset:CGVector(dx:0.13,dy:0.28)).tap()
+        XCTAssertTrue(bubble.waitForNonExistence(timeout:3))
+        XCTAssertTrue(assistant.exists)
+
+        start(commands[0])
+        XCTAssertTrue(bubble.waitForNonExistence(timeout:8))
         XCTAssertTrue(app.staticTexts["Release Task"].waitForExistence(timeout:5))
-        run("show this task's artifacts")
+        start(commands[1])
+        XCTAssertTrue(bubble.waitForNonExistence(timeout:8))
         XCTAssertTrue(app.staticTexts["产物"].waitForExistence(timeout:5))
         XCTAssertTrue(app.staticTexts["Release Task"].exists)
-        run("open End Team assistant")
-        let assistant = app.staticTexts["chat.heading"]
+        start(commands[2])
+        XCTAssertTrue(bubble.waitForNonExistence(timeout:8))
         XCTAssertTrue(assistant.waitForExistence(timeout:5))
         XCTAssertTrue(assistant.label.contains("End Team"))
         XCTAssertTrue(app.staticTexts["Voice navigation test room"].waitForExistence(timeout:5))

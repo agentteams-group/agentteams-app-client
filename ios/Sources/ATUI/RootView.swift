@@ -10,6 +10,10 @@ public struct RootView: View {
     #if os(iOS)
     @State private var speech = SpeechInput()
     @State private var voiceNavigationPresented = false
+    @State private var testVoiceTranscript: String?
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var testVoiceCommandIndex = 0
+    #endif
     #endif
     private let labels = ["助手", "我的团队", "工作台"]
     private let icons = ["bubble.left", "person.2", "briefcase"]
@@ -25,9 +29,6 @@ public struct RootView: View {
                         HStack {
                             Text(labels[store.selectedTab]).font(.heading).accessibilityAddTraits(.isHeader)
                             Spacer()
-                            #if os(iOS)
-                            voiceNavigationButton
-                            #endif
                             Button { accountPresented = true } label: {
                                 Avatar(store: store, userID: store.session?.userID, side: 28).frame(width: 44, height: 44).contentShape(Rectangle())
                             }.accessibilityLabel("账号与连接")
@@ -86,7 +87,12 @@ public struct RootView: View {
                     .navigationDestination(for: Route.self) { route in
                         Group {
                             switch route {
-                            case .room(let room): ChatView(store: store, destination: room)
+                            case .room(let room):
+                                #if os(iOS)
+                                ChatView(store:store,destination:room,voiceNavigation:presentVoiceNavigation)
+                                #else
+                                ChatView(store:store,destination:room)
+                                #endif
                             case .team(let name):
                                 if let team = store.teams.first(where: { $0.name == name }) {
                                     TeamPage(store: store, team: team)
@@ -100,21 +106,22 @@ public struct RootView: View {
                                 else { VoiceArtifactPage(store:store,taskID:id) { voiceArtifactTask = $0 } }
                             }
                         }
-                        #if os(iOS)
-                        .toolbar { ToolbarItem(placement:.topBarTrailing) { voiceNavigationButton } }
-                        #endif
                     }
                 }
                 #if os(iOS)
-                .environment(speech)
-                .sheet(isPresented:$voiceNavigationPresented) {
-                    VoiceNavigationSheet(store:store,speech:speech,artifactTask:voiceArtifactTask) { route in
-                        if case .room(let room) = route {
-                            if case .room(let current) = store.path.last, current.id == room.id { return }
-                            store.openRoom(room.id,name:room.name)
-                        } else if store.path.last != route { store.path.append(route) }
+                .overlay {
+                    if case .room = store.path.last {} else { VoiceNavigationDock(action:presentVoiceNavigation) }
+                }
+                .accessibilityHidden(voiceNavigationPresented)
+                .overlay {
+                    if voiceNavigationPresented {
+                        VoiceNavigationBubble(store:store,speech:speech,artifactTask:voiceArtifactTask,
+                                              testTranscript:testVoiceTranscript,close:closeVoiceNavigation,
+                                              navigate:openVoiceNavigationRoute)
+                            .transition(.opacity)
                     }
                 }
+                .environment(speech)
                 #endif
                 .sheet(isPresented: $accountPresented) { AccountView(store: store) }
                 .alert("操作未完成", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
@@ -123,7 +130,14 @@ public struct RootView: View {
             }
         }
         .font(.copy).foregroundStyle(Color.ink).tint(.ink)
-        .onChange(of:store.session?.id) { _, id in if id == nil { accountPresented = false } }
+        .onChange(of:store.session?.id) { _, id in
+            if id == nil {
+                accountPresented = false
+                #if os(iOS)
+                closeVoiceNavigation()
+                #endif
+            }
+        }
         .task(id: scenePhase == .active ? store.session?.id : nil) {
             if scenePhase == .active, let session = store.session { await store.refreshContinuously(session) }
         }
@@ -133,12 +147,30 @@ public struct RootView: View {
     }
 
     #if os(iOS)
-    private var voiceNavigationButton: some View {
-        Button { voiceNavigationPresented = true } label: {
-            Image(systemName:"mic.circle").font(.title3)
-                .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
-        }.accessibilityLabel("语音导航").accessibilityIdentifier("navigation.voice")
-            .disabled(speech.draft.busy)
+    private func presentVoiceNavigation() {
+        guard !voiceNavigationPresented, !speech.draft.busy else { return }
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)
+        #if DEBUG && targetEnvironment(simulator)
+        let samples = ProcessInfo.processInfo.environment["AT_UI_TEST_VOICE_TRANSCRIPTS"]?.components(separatedBy:"\n") ?? []
+        if samples.indices.contains(testVoiceCommandIndex) {
+            testVoiceTranscript = samples[testVoiceCommandIndex]
+            testVoiceCommandIndex += 1
+        }
+        #endif
+        voiceNavigationPresented = true
+    }
+
+    private func closeVoiceNavigation() {
+        voiceNavigationPresented = false
+        testVoiceTranscript = nil
+    }
+
+    private func openVoiceNavigationRoute(_ route: Route) {
+        closeVoiceNavigation()
+        if case .room(let room) = route {
+            if case .room(let current) = store.path.last, current.id == room.id { return }
+            store.openRoom(room.id,name:room.name)
+        } else if store.path.last != route { store.path.append(route) }
     }
     #endif
 

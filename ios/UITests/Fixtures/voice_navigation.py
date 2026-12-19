@@ -8,6 +8,10 @@ USER = '@qa:test.local'
 ASSISTANT = '@end-team:test.local'
 ROOM = '!end-team:test.local'
 TASK = {'task_id': 'release', 'title': 'Release Task', 'status': 'completed', 'team_id': 'end-team'}
+FILES = [
+    {'name': 'release-notes.md', 'artifactId': 'release-notes', 'size': 2580},
+    {'name': 'verification-report.pdf', 'artifactId': 'verification-report', 'size': 128400},
+]
 STATE = [
     {'type': 'm.room.name', 'state_key': '', 'content': {'name': 'End Team助手'}},
     *[{'type': 'm.room.member', 'state_key': x, 'sender': x, 'content': {'membership': 'join'}}
@@ -46,8 +50,9 @@ class Fixture(BaseHTTPRequestHandler):
             '/api/v1/workers': {'workers': []},
             '/api/v1/tasks': {'tasks': [TASK], 'complete': True},
             '/api/v1/projects': {'projects': []},
-            '/api/v1/tasks/release': {'task': TASK | {'nodes': [], 'artifacts': []}},
-            '/api/v1/tasks/release/files': {'files': []},
+            '/api/v1/task-rooms/archived': {'rooms': []},
+            '/api/v1/tasks/release': {'task': TASK | {'id': 'release', 'team': 'end-team', 'nodes': [], 'artifacts': FILES}},
+            '/api/v1/tasks/release/files': {'files': FILES},
         }
         if url.path.endswith('/members'):
             return self.reply({'chunk': STATE[1:]})
@@ -67,9 +72,9 @@ class Fixture(BaseHTTPRequestHandler):
         request = json.loads(content)
         print('navigation request', request, flush=True)
         expected = {
-            'open the release task': ('assistants', False, {'action': 'open_task', 'target': 'Release Task'}),
-            "show this task's artifacts": ('task', True, {'action': 'open_task_artifacts', 'scope': 'current_task'}),
-            'open End Team assistant': ('artifacts', True, {'action': 'open_assistant', 'target': 'End Team'}),
+            '打开发布任务': ('chat', False, {'action': 'open_task', 'target': 'Release Task'}),
+            '查看这个任务的产物': ('task', True, {'action': 'open_task_artifacts', 'scope': 'current_task'}),
+            '打开 End Team 助手': ('artifacts', True, {'action': 'open_assistant', 'target': 'End Team'}),
         }
         page, has_task, response = expected[request['text']]
         if request['page'] != page or request['hasCurrentTask'] != has_task:

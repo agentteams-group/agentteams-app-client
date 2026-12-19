@@ -41,18 +41,52 @@ struct VoiceNavigationAction: Decodable, Equatable {
 }
 
 #if os(iOS)
-struct VoiceNavigationSheet: View {
+import AVFoundation
+
+struct VoiceNavigationButton: View {
+    @Environment(SpeechInput.self) private var speech
+    let action: () -> Void
+
+    var body: some View {
+        Button(action:action) {
+            Image(systemName:"mic").font(.system(size:16,weight:.medium))
+                .frame(width:44,height:44).contentShape(Rectangle())
+        }.buttonStyle(.plain).foregroundStyle(Color.ink)
+            .accessibilityLabel("语音导航").accessibilityIdentifier("navigation.voice")
+            .disabled(speech.draft.busy)
+    }
+}
+
+struct VoiceNavigationDock: View {
+    let action: () -> Void
+
+    var body: some View {
+        GeometryReader { geometry in
+            VoiceNavigationButton(action:action)
+                .background {
+                    Capsule().fill(.regularMaterial).overlay(Capsule().stroke(Color.line))
+                        .shadow(color:.black.opacity(0.09),radius:4,y:2).padding(7)
+                }
+                .frame(maxWidth:.infinity,alignment:.trailing)
+                .offset(y:6 + max(0,geometry.size.height - 144) * 0.25)
+        }
+    }
+}
+
+struct VoiceNavigationBubble: View {
     let store: AppStore
     let speech: SpeechInput
     let artifactTask: String?
+    let testTranscript: String?
+    let close: () -> Void
     let navigate: (Route) -> Void
     @AppStorage("speech.language") private var language = SpeechLanguage.chinese
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scene
-    @State private var text = ""
+    @State private var transcript = ""
     @State private var command: String?
     @State private var message: String?
     @State private var choices: [Choice] = []
+    @State private var awaitingSystemRecognition = false
     private let speechScope = "voice-navigation"
 
     private struct Choice: Identifiable {
@@ -61,73 +95,78 @@ struct VoiceNavigationSheet: View {
         let route: Route
     }
 
+    private var notice: String? { message ?? speech.draft.failure }
+    private var processing: Bool { command != nil || speech.draft.phase == .transcribing }
+    private var status: String {
+        if let notice { return notice }
+        if awaitingSystemRecognition { return "本机识别暂不可用" }
+        if command != nil { return "正在跳转…" }
+        if speech.draft.phase == .transcribing { return "正在识别…" }
+        if speech.draft.phase == .requesting { return "正在开启麦克风…" }
+        return "正在听…"
+    }
+
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment:.leading,spacing:14) {
-                    Text("说出要打开的页面，例如“打开产物”或“打开 End Team 助手”。")
-                        .foregroundStyle(Color.muted)
-                    Text("需要模型理解的指令会以文字发送给 AgentTeams 服务。").font(.meta).foregroundStyle(Color.muted)
-                    if speech.draft.showsRecordingBar {
-                        RecordingControls(wave:speech.waveform,started:speech.started,local:speech.local,
-                                          transcript:speech.draft.text,cancel:resetSpeech,stop:{ speech.stop() })
-                    } else if speech.draft.phase == .requesting {
-                        ProgressView("正在确认录音权限…")
-                    } else {
-                        if let failure = speech.draft.failure { ErrorBanner(text:failure) }
-                        if speech.showSettings, let url = URL(string:UIApplication.openSettingsURLString) {
-                            Link("前往设置",destination:url).buttonStyle(ActionStyle(primary:false))
-                        } else {
-                            let local = speech.local
-                            if !local {
-                                Text("系统识别可能会将音频发送至 Apple。").font(.meta).foregroundStyle(Color.muted)
-                            }
-                            Button(local ? "开始录音" : "使用系统识别录音") {
-                                resetSpeech()
-                                let prompt = speech.draft.id
-                                Task { await speech.start(localOnly:local,prompt:prompt) }
-                            }.buttonStyle(ActionStyle(primary:false)).disabled(command != nil)
+        ZStack {
+            Color.black.opacity(0.1).ignoresSafeArea().onTapGesture(perform:close).accessibilityHidden(true)
+            VStack(spacing:10) {
+                if processing { ProgressView().tint(.white).accessibilityHidden(true) }
+                else { Image(systemName:"waveform").font(.system(size:23,weight:.medium)).accessibilityHidden(true) }
+                Text(status).font(.headline).accessibilityIdentifier("navigation.status")
+                let words = transcript.isEmpty ? speech.draft.text : transcript
+                if !words.isEmpty {
+                    Text(words).font(.subheadline).foregroundStyle(.white.opacity(0.8)).lineLimit(3)
+                        .accessibilityIdentifier("navigation.transcript")
+                }
+                if awaitingSystemRecognition {
+                    Text("系统识别可能将音频发送至 Apple。")
+                        .font(.caption).foregroundStyle(.white.opacity(0.8))
+                    Button("使用系统识别") {
+                        awaitingSystemRecognition = false
+                        let prompt = speech.draft.id
+                        Task { await speech.start(localOnly:false,prompt:prompt) }
+                    }.frame(minHeight:44)
+                }
+                if !choices.isEmpty {
+                    ScrollView {
+                        ForEach(choices) { choice in
+                            Button { open(choice.route) } label: {
+                                VStack(alignment:.leading,spacing:3) {
+                                    Text(choice.title)
+                                    if let subtitle = choice.subtitle {
+                                        Text(subtitle).font(.caption).foregroundStyle(.white.opacity(0.8))
+                                    }
+                                }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+                            }.buttonStyle(.plain)
                         }
-                    }
-                    if let message { Text(message).accessibilityIdentifier("navigation.feedback") }
-                    ForEach(choices) { choice in
-                        Button {
-                            open(choice.route)
-                        } label: {
-                            VStack(alignment:.leading,spacing:4) {
-                                Text(choice.title)
-                                if let subtitle = choice.subtitle { Text(subtitle).font(.meta).foregroundStyle(Color.muted) }
-                            }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
-                        }.buttonStyle(.plain)
-                    }
-                    TextField("也可以输入跳转指令",text:$text)
-                        .textFieldStyle(.roundedBorder).submitLabel(.go)
-                        .accessibilityIdentifier("navigation.command").onSubmit { submit(text) }
-                        .disabled(command != nil || speech.draft.showsRecordingBar || speech.draft.phase == .requesting)
-                    if command != nil { ProgressView("正在解析指令…") }
-                    else {
-                        Button("跳转") { submit(text) }.buttonStyle(ActionStyle())
-                            .disabled(text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || speech.draft.showsRecordingBar || speech.draft.phase == .requesting)
-                    }
-                }.font(.copy).padding(16)
-            }.background(Color.surface).detailBar("语音导航")
-                .toolbar { Button("关闭") { dismiss() } }
+                    }.frame(maxHeight:170)
+                }
+            }
+            .foregroundStyle(.white).multilineTextAlignment(.center)
+            .padding(.horizontal,24).padding(.vertical,20).frame(minWidth:176,maxWidth:280)
+            .background(Color.rgb(0x222428),in:RoundedRectangle(cornerRadius:22))
+            .shadow(color:.black.opacity(0.2),radius:18,y:6).padding(.horizontal,24)
+            .accessibilityElement(children:.contain).accessibilityIdentifier("navigation.bubble")
+            .accessibilityAddTraits(.isModal).accessibilityAction(.escape,close)
         }
-        .task {
-            speech.prepare(language,scope:speechScope)
-            if speech.authorized && speech.local { await speech.start(localOnly:true,prompt:speech.draft.id) }
-        }
-        .onDisappear { speech.reset() }
-        .onChange(of:scene) { _, phase in
-            if phase == .background { speech.reset(); command = nil }
-            if phase == .active && (speech.showSettings || speech.draft.scope.isEmpty) { resetSpeech() }
+        .task { await startListening() }
+        .onDisappear { if speech.draft.scope == speechScope { speech.reset() } }
+        .onChange(of:scene) { _, phase in if phase == .background { close() } }
+        .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.interruptionNotification)) { note in
+            if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
+                speech.interrupt()
+            }
         }
         .onChange(of:speech.draft.phase) { _, phase in
             guard phase == .editing, speech.draft.scope == speechScope, speech.draft.failure == nil,
-                  let transcript = speech.draft.accepted else { return }
-            resetSpeech()
-            text = transcript
-            submit(transcript)
+                  let words = speech.draft.accepted else { return }
+            speech.reset()
+            submit(words)
+        }
+        .task(id:notice) {
+            guard notice != nil, choices.isEmpty else { return }
+            try? await Task.sleep(for:.seconds(3))
+            if !Task.isCancelled { close() }
         }
         .task(id:speech.draft.phase) {
             if speech.draft.phase == .recording {
@@ -163,9 +202,17 @@ struct VoiceNavigationSheet: View {
         }
     }
 
-    private func resetSpeech() {
-        speech.reset()
+    private func startListening() async {
+        if let testTranscript {
+            transcript = testTranscript
+            try? await Task.sleep(for:.seconds(2.5))
+            if !Task.isCancelled { submit(testTranscript) }
+            return
+        }
         speech.prepare(language,scope:speechScope)
+        guard speech.draft.failure == nil else { return }
+        if speech.local { await speech.start(localOnly:true,prompt:speech.draft.id) }
+        else { awaitingSystemRecognition = true }
     }
 
     private var currentContext: (page: String, task: String?) {
@@ -187,6 +234,7 @@ struct VoiceNavigationSheet: View {
         guard !value.isEmpty, command == nil else { return }
         choices = []
         message = nil
+        transcript = value
         if value.count <= 300 { command = value }
         else { message = "请将指令缩短到 300 字以内。" }
     }
@@ -233,9 +281,7 @@ struct VoiceNavigationSheet: View {
             guard store.assistantRooms.contains(where:{ $0.id == room.id }) else { message = "助手已不可访问。"; return }
         default: break
         }
-        speech.reset()
         navigate(route)
-        dismiss()
     }
 }
 #endif

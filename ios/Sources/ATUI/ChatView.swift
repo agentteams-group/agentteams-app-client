@@ -5,6 +5,7 @@ import ATCore
 struct ChatView: View {
     @Bindable var store: AppStore
     let destination: RoomDestination
+    var voiceNavigation: (() -> Void)? = nil
     @FocusState private var composerFocused: Bool
     #if os(iOS)
     @State private var visibleReply: String?
@@ -106,6 +107,10 @@ struct ChatView: View {
             .frame(maxWidth:.infinity,alignment:.trailing).padding(.trailing,12).background(Color.surface)
     }
 
+    private var showsConversationTools: Bool {
+        ready && isAssistant && !searching && thread == nil && room?.encrypted != true
+    }
+
     private var conversation: some View {
         VStack(spacing: 0) {
             SyncFailure(store:store)
@@ -140,10 +145,11 @@ struct ChatView: View {
                 .allowsHitTesting(!searching)
                 .accessibilityHidden(searching)
                 .overlay(alignment:.trailing) {
-                    if ready, isAssistant, !searching, thread == nil {
+                    if showsConversationTools {
                         ConversationTools(unread:store.conversationTasks.unread.contains(destination.id),
                                           creations:store.conversationTasks.creations[destination.id] ?? [],
-                                          active:visible && phase == .active && !timelineCovered) { item in
+                                          active:visible && phase == .active && !timelineCovered,
+                                          voiceNavigation:voiceNavigation) { item in
                             composerFocused = false
                             shelf = item
                         }.id(destination.id)
@@ -165,6 +171,11 @@ struct ChatView: View {
             }
         }
         .background(Color.surface)
+        #if os(iOS)
+        .overlay {
+            if !showsConversationTools, let voiceNavigation { VoiceNavigationDock(action:voiceNavigation) }
+        }
+        #endif
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if store.readOnly.contains(destination.id) {
                 Label("已归档 · 只读",systemImage:"archivebox")
