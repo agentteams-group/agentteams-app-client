@@ -8,10 +8,10 @@ struct ChatView: View {
     @FocusState private var composerFocused: Bool
     #if os(iOS)
     @State private var visibleReply: String?
-    @State private var voice = SpeechInput()
+    @Environment(SpeechInput.self) private var voice
     @State private var previewDraft: UUID?
-    private var voiceBusy: Bool { voice.draft.busy }
-    private var recordingBar: Bool { voice.draft.showsRecordingBar }
+    private var voiceBusy: Bool { voice.draft.scope == key && voice.draft.busy }
+    private var recordingBar: Bool { voice.draft.scope == key && voice.draft.showsRecordingBar }
     private var canSendVoice: Bool { voice.draft.phase == .recording && voice.draft.scope == key }
     #else
     private var voiceBusy: Bool { false }

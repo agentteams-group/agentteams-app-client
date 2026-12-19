@@ -404,6 +404,8 @@ public final class AppStore {
                 guard let room = teams.first(where:{ $0.name == id })?.teamRoomID, matrix.rooms[room] != nil else { return }
             case .task(let id):
                 guard tasks.contains(where: { $0.id == id }) else { return }
+            case .voiceArtifacts(let id):
+                if let id, !tasks.contains(where:{ $0.id == id }) { return }
             }
             path.append(item)
         }
@@ -1238,6 +1240,7 @@ enum Route: Hashable {
     case room(RoomDestination)
     case team(String)
     case task(String)
+    case voiceArtifacts(String?)
 }
 
 enum SendRoute: Equatable {

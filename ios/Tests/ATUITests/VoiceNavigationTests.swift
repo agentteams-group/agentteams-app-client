@@ -1,0 +1,15 @@
+import XCTest
+@testable import ATUI
+
+final class VoiceNavigationTests: XCTestCase {
+    func testFixedDestinationsResolveLocally() {
+        XCTAssertEqual(VoiceNavigationAction.local("  打开产物。 "), .init(action:.openArtifacts))
+        XCTAssertNil(VoiceNavigationAction.local("打开端侧项目的产物"))
+    }
+
+    func testNamesPreferExactMatchAndKeepAmbiguousResults() {
+        let labels = ["End Team助手", "End Team · 运维助手", "End Team 助手"]
+        let matched = VoiceNavigationAction.matches("end team", in:labels) { [$0.replacingOccurrences(of:"助手",with:"")] }
+        XCTAssertEqual(matched, [labels[0],labels[2]])
+    }
+}

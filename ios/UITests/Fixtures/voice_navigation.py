@@ -1,0 +1,80 @@
+# Local fixture for the iOS voice navigation UI test. Run with Python 3.9+.
+import json
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
+
+USER = '@qa:test.local'
+ASSISTANT = '@end-team:test.local'
+ROOM = '!end-team:test.local'
+TASK = {'task_id': 'release', 'title': 'Release Task', 'status': 'completed', 'team_id': 'end-team'}
+STATE = [
+    {'type': 'm.room.name', 'state_key': '', 'content': {'name': 'End Team助手'}},
+    *[{'type': 'm.room.member', 'state_key': x, 'sender': x, 'content': {'membership': 'join'}}
+      for x in [USER, ASSISTANT]],
+]
+WELCOME = {
+    'type': 'm.room.message', 'event_id': '$qa-welcome', 'sender': ASSISTANT,
+    'origin_server_ts': int(time.time() * 1000),
+    'content': {'msgtype': 'm.text', 'body': 'Voice navigation test room'},
+}
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def reply(self, body, status=200):
+        data = json.dumps(body, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        if url.path.endswith('/sync'):
+            if 'since=' in url.query:
+                time.sleep(1)
+                return self.reply({'next_batch': 'sync'})
+            return self.reply({'next_batch': 'sync', 'rooms': {'join': {ROOM: {
+                'state': {'events': STATE}, 'timeline': {'events': [WELCOME]},
+            }}}})
+        responses = {
+            '/api/v1/me': {'name': 'qa', 'permissionLevel': 1, 'accessibleTeams': ['end-team']},
+            '/api/v1/teams': {'teams': [{'name': 'end-team', 'teamName': 'End Team', 'admin': {'name': 'qa', 'matrixUserId': USER},
+                                        'leaderName': 'end-team-leader', 'leaderDMRoomID': ROOM}]},
+            '/api/v1/managers': {'managers': [{'name': 'end-team-leader', 'matrixUserID': ASSISTANT, 'leaderDMRoomID': ROOM}]},
+            '/api/v1/workers': {'workers': []},
+            '/api/v1/tasks': {'tasks': [TASK], 'complete': True},
+            '/api/v1/projects': {'projects': []},
+            '/api/v1/tasks/release': {'task': TASK | {'nodes': [], 'artifacts': []}},
+            '/api/v1/tasks/release/files': {'files': []},
+        }
+        if url.path.endswith('/members'):
+            return self.reply({'chunk': STATE[1:]})
+        if url.path.endswith('/state'):
+            return self.reply(STATE)
+        if url.path.endswith('/messages'):
+            return self.reply({'chunk': []})
+        return self.reply(responses.get(url.path, {}))
+
+    def do_POST(self):
+        content = self.rfile.read(int(self.headers.get('Content-Length', 0)))
+        url = urlsplit(self.path)
+        if url.path.endswith('/login'):
+            return self.reply({'access_token': 'qa-fixture', 'user_id': USER})
+        if url.path != '/api/v1/navigation/resolve':
+            return self.reply({})
+        request = json.loads(content)
+        print('navigation request', request, flush=True)
+        expected = {
+            'open the release task': ('assistants', False, {'action': 'open_task', 'target': 'Release Task'}),
+            "show this task's artifacts": ('task', True, {'action': 'open_task_artifacts', 'scope': 'current_task'}),
+            'open End Team assistant': ('artifacts', True, {'action': 'open_assistant', 'target': 'End Team'}),
+        }
+        page, has_task, response = expected[request['text']]
+        if request['page'] != page or request['hasCurrentTask'] != has_task:
+            return self.reply({'error': 'incorrect page context'}, 400)
+        return self.reply(response)
+
+
+ThreadingHTTPServer(('127.0.0.1', 19653), Fixture).serve_forever()

@@ -6,6 +6,11 @@ public struct RootView: View {
     @State private var store = AppStore()
     @Environment(\.scenePhase) private var scenePhase
     @State private var accountPresented = false
+    @State private var voiceArtifactTask: String?
+    #if os(iOS)
+    @State private var speech = SpeechInput()
+    @State private var voiceNavigationPresented = false
+    #endif
     private let labels = ["助手", "我的团队", "工作台"]
     private let icons = ["bubble.left", "person.2", "briefcase"]
 
@@ -20,6 +25,9 @@ public struct RootView: View {
                         HStack {
                             Text(labels[store.selectedTab]).font(.heading).accessibilityAddTraits(.isHeader)
                             Spacer()
+                            #if os(iOS)
+                            voiceNavigationButton
+                            #endif
                             Button { accountPresented = true } label: {
                                 Avatar(store: store, userID: store.session?.userID, side: 28).frame(width: 44, height: 44).contentShape(Rectangle())
                             }.accessibilityLabel("账号与连接")
@@ -76,19 +84,38 @@ public struct RootView: View {
                     .toolbar(.hidden, for: .navigationBar)
                     #endif
                     .navigationDestination(for: Route.self) { route in
-                        switch route {
-                        case .room(let room): ChatView(store: store, destination: room)
-                        case .team(let name):
-                            if let team = store.teams.first(where: { $0.name == name }) {
-                                TeamPage(store: store, team: team)
-                            } else { Text("团队已不可访问") }
-                        case .task(let id):
-                            if let task = store.tasks.first(where: { $0.id == id }) {
-                                TaskDetailView(store: store, task: task)
-                            } else { Text("任务已不可访问") }
+                        Group {
+                            switch route {
+                            case .room(let room): ChatView(store: store, destination: room)
+                            case .team(let name):
+                                if let team = store.teams.first(where: { $0.name == name }) {
+                                    TeamPage(store: store, team: team)
+                                } else { Text("团队已不可访问") }
+                            case .task(let id):
+                                if let task = store.tasks.first(where: { $0.id == id }) {
+                                    TaskDetailView(store: store, task: task)
+                                } else { Text("任务已不可访问") }
+                            case .voiceArtifacts(let id):
+                                if let id, !store.tasks.contains(where:{ $0.id == id }) { Text("任务已不可访问") }
+                                else { VoiceArtifactPage(store:store,taskID:id) { voiceArtifactTask = $0 } }
+                            }
                         }
+                        #if os(iOS)
+                        .toolbar { ToolbarItem(placement:.topBarTrailing) { voiceNavigationButton } }
+                        #endif
                     }
                 }
+                #if os(iOS)
+                .environment(speech)
+                .sheet(isPresented:$voiceNavigationPresented) {
+                    VoiceNavigationSheet(store:store,speech:speech,artifactTask:voiceArtifactTask) { route in
+                        if case .room(let room) = route {
+                            if case .room(let current) = store.path.last, current.id == room.id { return }
+                            store.openRoom(room.id,name:room.name)
+                        } else if store.path.last != route { store.path.append(route) }
+                    }
+                }
+                #endif
                 .sheet(isPresented: $accountPresented) { AccountView(store: store) }
                 .alert("操作未完成", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
                     Button("知道了", role: .cancel) { store.error = nil }
@@ -105,12 +132,22 @@ public struct RootView: View {
         }
     }
 
+    #if os(iOS)
+    private var voiceNavigationButton: some View {
+        Button { voiceNavigationPresented = true } label: {
+            Image(systemName:"mic.circle").font(.title3)
+                .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+        }.accessibilityLabel("语音导航").accessibilityIdentifier("navigation.voice")
+            .disabled(speech.draft.busy)
+    }
+    #endif
+
     @ViewBuilder private func page(_ index: Int, items: [InboxItem]) -> some View {
         if index == 2 && index == store.selectedTab {
             VStack(spacing: 0) {
                 Tabs(labels: ["任务看板", "产物", "我的文件"], selected: $store.workspace).padding(.horizontal, 16)
                 if store.workspace == 0 { TaskBoardView(store: store, items: items) }
-                else if store.workspace == 1 { Artifacts(store: store) }
+                else if store.workspace == 1 { Artifacts(store:store,selection:$store.artifacts) }
                 else { FileBrowser(store: store) }
             }
         } else if index != 2 {

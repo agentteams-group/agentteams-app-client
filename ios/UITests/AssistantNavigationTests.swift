@@ -3,6 +3,50 @@ import XCTest
 final class AssistantNavigationTests: XCTestCase {
     #if targetEnvironment(simulator)
     @MainActor
+    func testVoiceNavigationFromTaskThroughArtifactsToAssistant() throws {
+        guard let address = ProcessInfo.processInfo.environment["AT_IOS_VOICE_NAVIGATION_FIXTURE"] else {
+            throw XCTSkip("Run UITests/Fixtures/voice_navigation.py and set AT_IOS_VOICE_NAVIGATION_FIXTURE.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-matrixAddress",address,"-controllerAddress",address]
+        app.launch()
+        let voice = app.buttons["navigation.voice"]
+        if !voice.waitForExistence(timeout:4) {
+            let account = app.textFields["用户名或完整 Matrix ID"]
+            XCTAssertTrue(account.waitForExistence(timeout:6))
+            account.tap()
+            account.typeText("qa")
+            let password = app.secureTextFields["密码"]
+            password.tap()
+            password.typeText("qa")
+            app.buttons["登录"].tap()
+        }
+
+        func run(_ command: String) {
+            XCTAssertTrue(voice.waitForExistence(timeout:10))
+            voice.tap()
+            let field = app.textFields["navigation.command"]
+            XCTAssertTrue(field.waitForExistence(timeout:5))
+            field.tap()
+            field.typeText(command + "\n")
+            XCTAssertTrue(field.waitForNonExistence(timeout:8))
+        }
+
+        run("open the release task")
+        XCTAssertTrue(app.staticTexts["Release Task"].waitForExistence(timeout:5))
+        run("show this task's artifacts")
+        XCTAssertTrue(app.staticTexts["产物"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.staticTexts["Release Task"].exists)
+        run("open End Team assistant")
+        let assistant = app.staticTexts["chat.heading"]
+        XCTAssertTrue(assistant.waitForExistence(timeout:5))
+        XCTAssertTrue(assistant.label.contains("End Team"))
+        XCTAssertTrue(app.staticTexts["Voice navigation test room"].waitForExistence(timeout:5))
+        capture("voice-navigation-assistant")
+    }
+
+    @MainActor
     func testLoginConnectionError() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LOGIN_UI"] == "1", "Requires a signed-out simulator with loopback port 1 closed.")
