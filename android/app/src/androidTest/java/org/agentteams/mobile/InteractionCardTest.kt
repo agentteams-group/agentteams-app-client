@@ -325,6 +325,29 @@ class InteractionCardTest {
         compose.onNode(hasStateDescription("已展开")).assertIsDisplayed()
     }
 
+    @Test fun mentionJumpFadesAndDoesNotOfferToJumpPastTheLastMessage() {
+        val model = offlineModel()
+        val destination = RoomDestination("r", "会话", eventId = "ping", mention = true)
+        val user = AccountSession("matrix", "controller", "", "@me:s")
+        val ping = MatrixEvent("m.room.message", buildJsonObject {
+            put("msgtype", "m.text")
+            put("body", "请看这条消息")
+            putJsonObject("m.mentions") { putJsonArray("user_ids") { add(user.userId) } }
+        }, "ping", "@peer:s", 100)
+        val room = ChatRoom("r", fullMembership = true, highlights = 1, unread = 1).ingest(listOf(ping))
+        val state = AppState(session = user, selectedRoom = destination, matrix = MatrixState(rooms = mapOf("r" to room)))
+        compose.mainClock.autoAdvance = false
+        compose.setContent { AppTheme { ChatScreen(state, model, destination) } }
+        compose.mainClock.advanceTimeBy(600)
+        compose.onNodeWithText("请看这条消息").assertIsDisplayed()
+        compose.onNode(hasStateDescription("已定位到此消息"), useUnmergedTree = true).assertIsDisplayed()
+        compose.mainClock.advanceTimeBy(1800)
+        compose.onNode(hasStateDescription("已定位到此消息"), useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("请看这条消息").assertIsDisplayed()
+        compose.onNodeWithText("回到最新").assertDoesNotExist()
+        compose.onNodeWithText("新消息").assertDoesNotExist()
+    }
+
     @Test fun historyStaysInPlaceWhenExecutionControlsDisappear() {
         val running = mutableStateOf(true)
         compose.setContent {

@@ -434,7 +434,6 @@ struct RoomList: View {
                             if !room.encrypted {
                                 if unread.contains(where:{ $0.reminder != nil }) { Image(systemName:"bell.fill").accessibilityLabel("未读提醒") }
                                 if unread.contains(where:\.isMention) { Text("@你") }
-                                else if room.highlights > 0 { Image(systemName:"bell.badge").accessibilityLabel("有重点通知") }
                             }
                             Text(room.encrypted ? "加密房间" : preview ?? item.subtitle).lineLimit(1)
                             Spacer(minLength:0)

@@ -191,7 +191,7 @@ private struct ConversationRow: View {
                     details {
                         if let last { Text(Date(timeIntervalSince1970: last.updatedAt / 1000), style: .time).foregroundStyle(Color.muted) }
                         if pending > 0 { Text("待处理 \(pending)").foregroundStyle(Color.waiting) }
-                        if let highlights = room?.highlights, highlights > 0 {
+                        if let user = store.session?.userID, let highlights = room?.mentionSummary(for:user).count, highlights > 0 {
                             Text("@\(highlights)").foregroundStyle(Color.running).accessibilityLabel("\(highlights) 条提及")
                         }
                         if let count = room?.unread, count > 0 {

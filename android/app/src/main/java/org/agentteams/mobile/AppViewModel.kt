@@ -24,7 +24,7 @@ data class QueuedMessage(
     val attachment: AttachmentDraft?, val extra: JsonObject, val failed: Boolean = false, val lastReleasedRun: String? = null,
 )
 
-data class RoomDestination(val id: String, val name: String, val target: String? = null, val eventId: String? = null)
+data class RoomDestination(val id: String, val name: String, val target: String? = null, val eventId: String? = null, val mention: Boolean = false)
 data class AppState(
     val session: AccountSession? = null, val loadingSession: Boolean = true, val profile: Profile? = null,
     val profileAvatar: String? = null,
@@ -181,11 +181,11 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
     private fun current(s: AccountSession) = mutable.value.session?.id == s.id
     private fun updateFor(s: AccountSession, update: (AppState) -> AppState) { if (current(s)) mutable.update(update) }
     fun dismissError() { mutable.update { it.copy(error = null) } }
-    fun openRoom(id: String, name: String? = null, eventId: String? = null) {
+    fun openRoom(id: String, name: String? = null, eventId: String? = null, mention: Boolean = false) {
         mutable.update { state ->
             if (!state.canAccessRoom(id)) return@update state.copy(error = "当前账号无权访问此助手会话。")
             val destination = state.assistantRooms.find { it.id == id } ?: RoomDestination(id, name ?: state.matrix.rooms[id]?.name ?: "协作房间")
-            state.copy(selectedRoom = destination.copy(eventId = eventId))
+            state.copy(selectedRoom = destination.copy(eventId = eventId, mention = mention))
         }
     }
     fun openConversation(room: RoomDestination) {
@@ -870,12 +870,23 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
         api.redact(s, room, event, java.util.UUID.randomUUID().toString())
     }
 
-    suspend fun markRead(id: String) {
-        val s = mutable.value.session ?: return
-        val event = mutable.value.matrix.rooms[id]?.latestRevision ?: return
+    suspend fun markRead(id: String, mention: String? = null) {
+        val state = mutable.value
+        val s = state.session ?: return
+        val room = state.matrix.rooms[id] ?: return
+        if (state.selectedRoom?.id != id || !state.canAccessRoom(id) || room.encrypted) return
+        val event = if (mention != null) {
+            room.unreadMentions(s.userId).firstOrNull { it.revisionId == mention }?.revisionId
+        } else room.latestRevision
+        if (event == null || event == room.fullyRead) return
         try {
-            api.markRead(s, id, event)
-            updateFor(s) { it.copy(matrix = it.matrix.updateRoom(id) { room -> if (room.latestRevision == event) room.copy(unread = 0, highlights = 0, fullyRead = event) else room }) }
+            api.markRead(s, id, event, room.receiptThrough(event) ?: return)
+            updateFor(s) { current ->
+                current.copy(matrix = current.matrix.updateRoom(id) { updated ->
+                    if (updated.fullyRead != room.fullyRead) updated
+                    else updated.afterRead(s.userId, event, mention != null)
+                })
+            }
         } catch (error: Exception) { if (error is CancellationException) throw error }
     }
 }

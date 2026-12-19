@@ -50,9 +50,12 @@ struct ChatView: View {
     @State private var previewFile: BrowserFile?
     @State private var previewAnchor: HistoryFrames.Anchor?
     @State private var following = true
+    @State private var bottomVisible = false
     @State private var newMessages = false
     @State private var scrollTarget: String?
-    @State private var highlighted: String?
+    @State private var jumpAnchor: String?
+    @State private var flash: UUID?
+    @State private var mentionTarget: String?
     @State private var locating = false
     @State private var retract: ChatMessage?
     @State private var readPosition = AppStore.ReadPosition.latest
@@ -107,7 +110,7 @@ struct ChatView: View {
     }
 
     private var showsReturn: Bool {
-        readPosition == .unavailable || ((highlighted != nil || readPosition.target != nil) && !following && thread == nil)
+        readPosition == .unavailable || ((jumpAnchor != nil || readPosition.target != nil) && !following && thread == nil)
     }
 
     private var latestButton: some View {
@@ -146,8 +149,9 @@ struct ChatView: View {
                     }.buttonStyle(ActionStyle(primary: false))
                 }
             }
-            if let failedRead, failedRead == room?.latestEventID, failedRead != room?.fullyRead,
-               !store.reconnecting, following, thread == nil, !searching, roomError == nil, !store.readOnly.contains(destination.id) {
+            if let failedRead, failedRead != room?.fullyRead,
+               (following && failedRead == room?.latestEventID || failedRead == mentionTarget),
+               !store.reconnecting, thread == nil, !searching, roomError == nil, !store.readOnly.contains(destination.id) {
                 HStack {
                     Label("已读状态未同步",systemImage:"exclamationmark.circle")
                         .font(.meta).foregroundStyle(Color.waiting)
@@ -162,7 +166,7 @@ struct ChatView: View {
                     Button("返回完整会话") { self.thread = nil; scrollTarget = threadOrigin ?? thread; threadOrigin = nil }.frame(minHeight: 44)
                 }
                 timeline.overlay(alignment:.bottomTrailing) {
-                    if !searching && (showsReturn || (thread != nil && newMessages) ||
+                    if !searching && (!bottomVisible || readPosition == .unavailable || newMessages) && (showsReturn || (thread != nil && newMessages) ||
                                       (ready && thread == nil && !following && !locating)) {
                         latestButton
                     }
@@ -527,11 +531,16 @@ struct ChatView: View {
                                 }
                                 #endif
                                 .background {
-                                    if highlighted == row.id {
-                                        RoundedRectangle(cornerRadius:10)
-                                            .fill(Color.actionPrimary.opacity(0.14))
-                                            .overlay { RoundedRectangle(cornerRadius:10).stroke(Color.running,lineWidth:1) }
-                                            .padding(-3)
+                                    if let flash, jumpAnchor == row.id {
+                                        JumpHighlight(active:visible && ready && !locating && scrollTarget == nil &&
+                                            !timelineCovered && phase == .active && thread == nil &&
+                                            store.path.last == .room(destination)) {
+                                            guard self.flash == flash, let mentionTarget else { return }
+                                            acknowledge(mention:mentionTarget)
+                                        } finished: {
+                                            if self.flash == flash { self.flash = nil }
+                                        }
+                                        .id(flash)
                                     }
                                 }
                             if pendingReply?.id == message.id, message.assistantWaitDeadline > .now {
@@ -547,6 +556,12 @@ struct ChatView: View {
                         }.id(row.id)
                     }
                     Color.clear.frame(height: 1).id("bottom")
+                        .onGeometryChange(for:Bool.self) { geometry in
+                            guard let viewport = geometry.bounds(of:.scrollView) else { return false }
+                            let bottom = geometry.frame(in:.scrollView).maxY
+                            return bottom > 0 && bottom <= viewport.height + 1
+                        } action: { bottomVisible = $0 }
+                        .onDisappear { bottomVisible = false }
                         .onAppear {
                             if #unavailable(iOS 18, macOS 15) {
                                 guard ready, !locating, readPosition != .unavailable else { return }
@@ -637,7 +652,9 @@ struct ChatView: View {
                 let anchor = messages.first { $0.eventIDs.contains(target) }?.id ?? target
                 following = target == "bottom"
                 let openingHistory = locating && readPosition.target == target
-                highlighted = following || openingHistory ? nil : anchor
+                jumpAnchor = following || openingHistory ? nil : anchor
+                flash = jumpAnchor == nil ? nil : UUID()
+                if !locating || following || openingHistory { mentionTarget = nil }
                 await Task.yield()
                 guard !Task.isCancelled, target == scrollTarget else { return }
                 let search = searchTarget != nil
@@ -651,11 +668,11 @@ struct ChatView: View {
                     // Once the tool appears it owns the final position, even for a very tall process.
                     guard !targetingTool else { return }
                     // Paging can replace lazy row height estimates during the first scroll.
-                    if alignTop, highlighted == anchor, !following {
+                    if alignTop, jumpAnchor == anchor, !following {
                         restoreAnchor = .init(id:anchor,screenY:frames.top + 5,alignment:0)
                         return
                     }
-                    guard search, highlighted == anchor, !following,
+                    guard search, jumpAnchor == anchor, !following,
                           frames.anchor([anchor],highlighted:anchor) == nil else { return }
                     proxy.scrollTo(anchor,anchor:alignment)
                 }
@@ -669,19 +686,20 @@ struct ChatView: View {
 
     private var assistantWaitIndent: CGFloat { isAssistant ? 0 : 36 }
 
-    private func acknowledge() {
-        guard visible, ready, following, !timelineCovered, searchTarget == nil, scrollTarget == nil, !locating,
+    private func acknowledge(mention: String? = nil) {
+        let target = mention ?? (failedRead == mentionTarget ? failedRead : nil)
+        guard visible, ready, following || target != nil, !timelineCovered, searchTarget == nil, scrollTarget == nil, !locating,
               readPosition != .unavailable, phase == .active, thread == nil,
               store.path.last == .room(destination), !store.readOnly.contains(destination.id),
-              let event = room?.latestEventID, room?.fullyRead != event, marking == nil else { return }
+              let event = target ?? room?.latestEventID, room?.fullyRead != event, marking == nil else { return }
         marking = event
         Task {
             do {
-                try await store.markRead(destination.id,through:event)
+                try await store.markRead(destination.id,through:event,mention:target != nil)
                 failedRead = nil
             } catch { failedRead = event }
             marking = nil
-            if room?.latestEventID != event { acknowledge() }
+            if following, room?.latestEventID != event, target == nil || failedRead == nil { acknowledge() }
         }
     }
 
@@ -1165,7 +1183,7 @@ struct ChatView: View {
             // The final spring-back layout can arrive after the idle phase. Read the
             // last visible position of the old rows before SwiftUI lays out the new page.
             guard key == scope, canPageBack, cursor != room?.previousBatch,
-                  let anchor = frames.anchor(firstIDs,highlighted:highlighted) else { return }
+                  let anchor = frames.anchor(firstIDs,highlighted:jumpAnchor) else { return }
             #if os(iOS)
             guard frames.stillReading else { return }
             frames.holdVisiblePage()
@@ -1194,7 +1212,7 @@ struct ChatView: View {
         guard let user = store.session?.userID else { return }
         var seen = Set<String>()
         while let room, !Task.isCancelled {
-            if let id = room.latestMention(for:user) { await locate(id); return }
+            if let id = room.latestMention(for:user) { await locate(id,mention:true); return }
             if let marker = room.fullyRead, room.events[marker] != nil { break }
             guard let cursor = room.previousBatch, seen.insert(cursor).inserted else { break }
             await older()
@@ -1204,7 +1222,8 @@ struct ChatView: View {
         if !Task.isCancelled && roomError == nil { roomError = "暂未找到提及你的原消息。" }
     }
 
-    private func locate(_ id: String) async {
+    private func locate(_ id: String, mention: Bool = false) async {
+        mentionTarget = nil
         locating = true; following = false; thread = nil
         if room?.events[id] == nil, room?.previousBatch != nil {
             loadingHistory = true
@@ -1215,6 +1234,7 @@ struct ChatView: View {
         guard !Task.isCancelled else { return }
         if let root = room?.canonicalID(id),
            let row = room?.conversation(agents:Set(store.allAssistants.compactMap(\.matrixUserID))).first(where:{ $0.eventIDs.contains(root) }) {
+            if mention { mentionTarget = room?.messages.first(where:{ $0.id == root })?.latestID }
             scrollTarget = row.id
         } else { locating = false; roomError = "原消息已撤回或暂不可读。" }
     }
@@ -1246,7 +1266,7 @@ struct ChatView: View {
             locating = destination.event != nil || destination.mention || readPosition != .latest
             following = !locating
             ready = true
-            if let id = destination.event { await locate(id) }
+            if let id = destination.event { await locate(id,mention:destination.mention) }
             else if destination.mention { await locateMention() }
             else if readPosition == .unavailable {
                 locating = false

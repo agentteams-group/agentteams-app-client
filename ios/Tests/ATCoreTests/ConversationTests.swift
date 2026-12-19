@@ -49,6 +49,8 @@ struct ConversationTests {
         room.ingest([events[3]])
         #expect(room.latestEventID == "$reply")
         #expect(room.receiptEventID == "$edit")
+        #expect(room.receiptThrough("$reply") == "$edit")
+        #expect(room.receiptThrough("$other") == "$other")
         #expect(room.firstUnreadRow(agents:[]) == "$reply")
         room.fullyRead = "$missing"
         #expect(room.firstUnreadRow(agents:[]) == nil)

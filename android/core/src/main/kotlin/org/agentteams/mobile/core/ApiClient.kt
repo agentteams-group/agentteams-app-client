@@ -325,8 +325,8 @@ class ApiClient(rootFile: java.io.File? = null) {
         matrix(s, listOf("rooms", room, "redact", event, transactionId), "PUT", body = buildJsonObject {})
     }
 
-    suspend fun markRead(s: AccountSession, room: String, event: String) {
-        matrix(s, listOf("rooms", room, "read_markers"), "POST", body = buildJsonObject { put("m.fully_read", event); put("m.read", event) })
+    suspend fun markRead(s: AccountSession, room: String, event: String, receipt: String = event) {
+        matrix(s, listOf("rooms", room, "read_markers"), "POST", body = buildJsonObject { put("m.fully_read", event); put("m.read", receipt) })
     }
     suspend fun logout(s: AccountSession) { matrix(s, listOf("logout"), "POST", body = buildJsonObject {}) }
 }
