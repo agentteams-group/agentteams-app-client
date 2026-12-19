@@ -215,7 +215,11 @@ import Foundation
     let entries = store.inbox(roomID)
     precondition(entries.map(\.message.id) == ["$ask","$ping"] && entries.allSatisfy(\.unread))
     precondition(entries.filter(\.pending).count == 1)
+    store.matrix.rooms[roomID]?.receipts[store.user] = "$ping"
+    precondition(store.inbox(roomID).map(\.message.id) == ["$ask"])
+    store.matrix.rooms[roomID]?.receipts[store.user] = nil
     store.markers[roomID] = "$ping"
+    precondition(store.inbox(roomID).map(\.message.id) == ["$ask"])
     precondition(store.inbox(roomID).allSatisfy { !$0.unread } && store.inbox(roomID).first?.pending == true)
     store.openInbox(entries[0])
     precondition(store.section == .teams && store.selected == roomID && store.inboxJump?.event == "$ask")

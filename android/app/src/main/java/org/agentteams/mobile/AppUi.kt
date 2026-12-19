@@ -382,7 +382,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                 Text(if (pending) "待我处理" else titles[tab], Modifier.weight(1f).semantics { heading() },
                     style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (!pending && tab != 2) {
-                    val count = state.reminders.size + state.questions.size + state.approvals.size + state.attention.size + state.invites.size + state.rooms.sumOf { it.highlights }
+                    val count = state.reminders.size + state.questions.size + state.approvals.size + state.attention.size + state.invites.size + state.rooms.sumOf { it.mentionCount(state.session?.userId.orEmpty()) }
                     IconButton(onClick = { pending = true }) {
                         BadgedBox(badge = { if (count > 0) Badge { Text("$count") } }) { Icon(Icons.Outlined.Notifications, "待我处理") }
                     }
@@ -477,7 +477,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 }
 
 @Composable private fun WorkbenchScreen(state: AppState, model: AppViewModel) {
-    val mentions = state.rooms.filter { it.highlights > 0 }
+    val userId = state.session?.userId.orEmpty()
+    val mentions = state.rooms.filter { it.mentionCount(userId) > 0 }
     val approvals = state.approvals
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { SectionTitle("待处理干预 · ${state.questions.size}") }
@@ -533,8 +534,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
         item { SectionTitle("@我的提醒") }
         if (mentions.isEmpty()) item { EmptyRow("没有未读的 @提醒") }
         items(mentions, key = { it.id }) { room ->
-            ListItem(headlineContent = { Text(room.name) }, trailingContent = { Badge { Text("${room.highlights}") } },
-                modifier = Modifier.clickable { model.openRoom(room.id, eventId = room.lastMention(state.session?.userId.orEmpty())) })
+            ListItem(headlineContent = { Text(room.name) }, trailingContent = { Badge { Text("${room.mentionCount(userId)}") } },
+                modifier = Modifier.clickable { model.openRoom(room.id, eventId = room.lastMention(userId), mention = true) })
         }
     }
 }

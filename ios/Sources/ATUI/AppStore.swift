@@ -1246,14 +1246,30 @@ public final class AppStore {
         return sent
     }
 
-    func markRead(_ id: String, through event: String) async throws {
+    func markRead(_ id: String, through event: String, mention: Bool = false) async throws {
         guard let s = session, allowsRoom(id), !readOnly.contains(id), let room = matrix.rooms[id],
-              !room.encrypted, room.latestEventID == event, let receipt = room.receiptEventID,
-              room.fullyRead != event else { return }
+              !room.encrypted, room.fullyRead != event else { return }
+        let receipt: String
+        if mention {
+            guard room.unreadMentions(for:s.userID).contains(where:{ $0.latestID == event }),
+                  let prior = room.receiptThrough(event) else { return }
+            receipt = prior
+        } else {
+            guard room.latestEventID == event, let latest = room.receiptEventID else { return }
+            receipt = latest
+        }
         try await api.markRead(s,room:id,event:event,receipt:receipt)
-        guard session?.id == s.id, matrix.rooms[id]?.latestEventID == event else { return }
-        matrix.rooms[id]?.fullyRead = event
-        matrix.rooms[id]?.unread = 0; matrix.rooms[id]?.highlights = 0
+        guard session?.id == s.id, var current = matrix.rooms[id],
+              current.fullyRead == room.fullyRead || current.fullyRead == event else { return }
+        if current.latestEventID == event {
+            current.fullyRead = event
+            current.unread = 0
+            current.highlights = 0
+        } else if mention, current.events[event] != nil {
+            current.fullyRead = event
+            current.highlights = current.unreadMentions(for:s.userID).count
+        } else { return }
+        matrix.rooms[id] = current
     }
 }
 

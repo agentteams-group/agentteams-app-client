@@ -874,14 +874,30 @@ struct QueuedDraft: Identifiable {
         }
     }
 
-    func markRead(_ id: String, event: String) async {
+    func markRead(_ id: String, event: String, mention: Bool = false) async {
         guard let s = session, selected == id, gaps[id] == nil,canAccessRoom(id), NSApp.isActive, NSApp.keyWindow != nil,
               markers[id] != event || (matrix.rooms[id]?.unread ?? 0) > 0 else { return }
+        guard let room = matrix.rooms[id],let feed = feeds[id] else { return }
+        let prior = markers[id]
+        if mention {
+            guard feed.unreadNotices(for:user,after:prior,in:room).contains(where:{
+                $0.isMention && (feed.latestID[$0.id] ?? $0.id) == event
+            }) else { return }
+        } else if feed.receipt != event { return }
         do {
-            try await api.markRead(s,room:id,event:event)
-            guard session?.id == s.id,feeds[id]?.receipt == event else { return }
+            guard let receipt = room.receiptThrough(event) else { return }
+            try await api.markRead(s,room:id,event:event,receipt:receipt)
+            guard session?.id == s.id,let current = feeds[id],var updated = matrix.rooms[id],
+                  markers[id] == prior || markers[id] == event else { return }
+            if current.receipt == event {
+                updated.unread = 0
+                updated.highlights = 0
+            } else if mention, updated.events[event] != nil {
+                updated.highlights = current.unreadNotices(for:user,after:event,in:updated).filter(\.isMention).count
+            } else { return }
             markers[id] = event
-            matrix.rooms[id]?.unread = 0; matrix.rooms[id]?.highlights = 0
+            updated.fullyRead = event
+            matrix.rooms[id] = updated
         } catch { /* Preserve unread state until a successful receipt. */ }
     }
 

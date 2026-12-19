@@ -414,18 +414,80 @@ struct QueueTests {
         #expect(store.inboxItems.isEmpty)
     }
 
+    private func ping(_ id: String, _ time: Double) -> MatrixEvent {
+        MatrixEvent(event_id:id,sender:"@a:s",type:"m.room.message",origin_server_ts:time,
+                    state_key:nil,redacts:nil,content:["body":.string("ping"),
+                        "m.mentions":.object(["user_ids":.array([.string("@u:s")])])])
+    }
+
+    @Test func mentionJumpOnlyAcknowledgesTheVisibleTargetAndKeepsNewPings() async throws {
+        let store = try setup()
+        store.matrix.rooms[room]?.ingest([ping("$ping",2)])
+        try ingest(store,"running","later",3)
+        store.matrix.rooms[room]?.unread = 2
+        store.matrix.rooms[room]?.highlights = 1
+        var calls = 0
+        QueueProtocol.handle = { request in
+            calls += 1
+            #expect(request.url?.lastPathComponent == "read_markers")
+            var data = request.httpBody ?? Data()
+            if let stream = request.httpBodyStream {
+                stream.open()
+                defer { stream.close() }
+                data = (try? JSONSerialization.data(withJSONObject:JSONSerialization.jsonObject(with:stream))) ?? Data()
+            }
+            let fields = try? JSONDecoder().decode([String:String].self,from:data)
+            #expect(fields == ["m.read":"$ping","m.fully_read":"$ping"])
+            if calls == 1 { return 503 }
+            store.matrix.rooms[room]?.ingest([ping("$new",4)])
+            store.matrix.rooms[room]?.highlights = 2
+            return 200
+        }
+        defer { QueueProtocol.handle = nil }
+        try await store.markRead(room,through:"$3",mention:true)
+        #expect(calls == 0)
+        await #expect(throws:APIError.self) { try await store.markRead(room,through:"$ping",mention:true) }
+        #expect(store.inboxItems.first?.event == "$ping")
+        try await store.markRead(room,through:"$ping",mention:true)
+        #expect(store.matrix.rooms[room]?.fullyRead == "$ping")
+        #expect(store.matrix.rooms[room]?.unread != 0)
+        #expect(store.inboxItems.total == 1 && store.inboxItems.first?.event == "$new")
+        try await store.markRead(room,through:"$ping",mention:true)
+        #expect(calls == 2)
+    }
+
+    @Test func mentionJumpClearsOnlyReadMentionsDespiteStaleServerCounts() async throws {
+        let store = try setup()
+        store.matrix.rooms[room]?.ingest([ping("$ping",2)])
+        try ingest(store,"running","later",3)
+        store.matrix.rooms[room]?.unread = 2
+        store.matrix.rooms[room]?.highlights = 1
+        QueueProtocol.handle = { _ in 200 }
+        defer { QueueProtocol.handle = nil }
+        try await store.markRead(room,through:"$ping",mention:true)
+        #expect(store.inboxItems.isEmpty)
+        store.matrix.rooms[room]?.highlights = 1
+        #expect(store.inboxItems.isEmpty)
+        store.matrix.rooms[room]?.ingest([ping("$next",4)])
+        #expect(store.inboxItems.first?.event == "$next")
+        store.matrix.rooms[room]?.receipts["@u:s"] = "$next"
+        #expect(store.inboxItems.isEmpty)
+    }
+
     @Test func teamInboxUsesJoinedRoomsAndRoutesMentionsToTheOriginalEvent() throws {
         let store = try setup()
         let team = try JSONDecoder().decode(Team.self,from:Data(#"{"name":"team","teamRoomID":"!group:s","leaderDMRoomID":"!private:s"}"#.utf8))
         store.teams = [team]
         var chat = ChatRoom(id:"!group:s")
         chat.highlights = 3
+        chat.previousBatch = "older"
         chat.ingest([MatrixEvent(event_id:"$ping",sender:"@a:s",type:"m.room.message",origin_server_ts:2,
             state_key:nil,redacts:nil,content:["body":.string("@u"),"m.mentions":.object(["user_ids":.array([.string("@u:s")])])])])
         store.matrix.rooms[chat.id] = chat
         store.matrix.rooms["!private:s"] = ChatRoom(id:"!private:s")
         store.matrix.rooms["!private:s"]?.highlights = 4
         store.matrix.rooms[room]?.highlights = 2
+        store.matrix.rooms[room]?.previousBatch = "older"
         let items = store.inboxItems.visible(at:.now)
         #expect(items.total == 5)
         let group = items.filter { store.teamRoomIDs(team).contains($0.room) }

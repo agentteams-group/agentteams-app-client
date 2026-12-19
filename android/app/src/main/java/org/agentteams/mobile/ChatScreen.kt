@@ -14,6 +14,8 @@ import android.widget.TextView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -267,7 +269,10 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     val failed = failedRoute != null
     var loadingHistory by remember { mutableStateOf(false) }
     var historyError by remember(destination.id) { mutableStateOf(false) }
-    var seek by remember { mutableStateOf(destination.eventId) }
+    var seekingMention by remember { mutableStateOf(destination.mention) }
+    var seek by remember { mutableStateOf(destination.eventId ?: "".takeIf { destination.mention }) }
+    var mentionRevision by remember { mutableStateOf<String?>(null) }
+    val highlightAlpha = remember { Animatable(1f) }
     var seekError by remember { mutableStateOf<String?>(null) }
     var pagesLeft by remember { mutableIntStateOf(5) }
     var highlight by remember { mutableStateOf<String?>(null) }
@@ -454,6 +459,8 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     }
     BackHandler { back() }
     fun locate(event: String) {
+        seekingMention = false
+        highlight = null
         follow = false
         query = null
         seekError = null
@@ -485,7 +492,8 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     }
 
     LaunchedEffect(seek, ready, room?.previousBatch, seekError, thread, loadingHistory) {
-        val event = seek ?: return@LaunchedEffect
+        val requested = seek ?: return@LaunchedEffect
+        val event = requested.ifEmpty { room?.lastMention(state.session?.userId.orEmpty()).orEmpty() }
         if (!ready || loadingHistory || seekError != null) return@LaunchedEffect
         follow = false
         val match = visible.find { it.containsEvent(event) }
@@ -501,6 +509,9 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
             }
             list.scrollToItem(messages.lastIndex - index + if (summaryId == null && runLabel != null && thread == null) 1 else 0)
             follow = !list.canScrollBackward
+            mentionRevision = if (seekingMention) room?.messages?.firstOrNull { it.id == event }?.revisionId else null
+            seekingMention = false
+            highlightAlpha.snapTo(1f)
             highlight = event
             seek = null
             return@LaunchedEffect
@@ -518,10 +529,6 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
             }
         }
     }
-    LaunchedEffect(highlight) {
-        if (highlight != null) { kotlinx.coroutines.delay(1800); highlight = null }
-    }
-
     suspend fun prepare() {
         ready = false; roomError = null
         try {
@@ -561,8 +568,33 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     var panel by rememberSaveable { mutableStateOf<String?>(null) }
     val unobscured = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused &&
         !contextOpen && !filesOpen && !referencesOpen && panel == null && draftPreview == null && referencePreview == null
-    LaunchedEffect(receipt, atEnd, ready, thread, query, seek, unobscured, list.canScrollBackward, list.isScrollInProgress) {
-        if (ready && seek == null && atEnd && thread == null && query == null && messages.isNotEmpty()) {
+    val highlightedKey = highlight?.let { event -> messages.firstOrNull { it.containsEvent(event) }?.timelineKey }
+    val minVisiblePixels = with(LocalDensity.current) { 40.dp.roundToPx() }
+    val targetVisible by remember(list, highlightedKey, minVisiblePixels) {
+        derivedStateOf {
+            val layout = list.layoutInfo
+            highlightedKey != null && layout.visibleItemsInfo.any {
+                it.key == highlightedKey && minOf(it.offset + it.size, layout.viewportEndOffset) -
+                    maxOf(it.offset, layout.viewportStartOffset) >= minOf(it.size, minVisiblePixels)
+            }
+        }
+    }
+    LaunchedEffect(highlight, targetVisible, unobscured, query, seek) {
+        if (highlight == null || !targetVisible || !unobscured || query != null || seek != null) return@LaunchedEffect
+        kotlinx.coroutines.delay(300)
+        if (!archived) {
+            mentionRevision?.let { event -> scope.launch { model.markRead(destination.id, mention = event) } }
+        }
+        kotlinx.coroutines.delay(1000)
+        highlightAlpha.animateTo(0f, tween(550))
+        highlight = null
+    }
+    LaunchedEffect(list.isScrollInProgress, targetVisible, thread) {
+        if (list.isScrollInProgress && !targetVisible) highlight = null
+    }
+    val readingMention = highlight != null && mentionRevision != null
+    LaunchedEffect(receipt, atEnd, ready, thread, query, seek, unobscured, list.canScrollBackward, list.isScrollInProgress, readingMention) {
+        if (ready && !readingMention && seek == null && atEnd && thread == null && query == null && messages.isNotEmpty()) {
             if (list.canScrollBackward && !list.isScrollInProgress) list.requestScrollToItem(0)
             if (unobscured && !archived && !list.canScrollBackward && !list.isScrollInProgress && receipt != room?.fullyRead) model.markRead(destination.id)
         }
@@ -848,7 +880,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                             val focusedCall = hit?.let { id -> timeline.firstOrNull { it.containsEvent(id) } }
                                 ?.blocks?.firstOrNull { it.text("type") == "tool_call" }
                                 ?.let { (it.obj("payload") ?: it).text("tool_call_id") }
-                            val bg = if (hit != null && focusedCall == null) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent
+                            val bg = if (hit != null && focusedCall == null) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f * highlightAlpha.value) else androidx.compose.ui.graphics.Color.Transparent
                             fun ChatMessage.displayTime() = previewId?.let { room?.events?.get(it)?.origin_server_ts } ?: timestamp
                             val position = messages.lastIndex - index
                             val previous = messages.getOrNull(position - 1)
@@ -860,7 +892,10 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                                 } == true
                             val process = message.processOnly(agents)
                             val gap = if (process || previous?.processOnly(agents) == true) 0.dp else 9.dp
-                            TimelineEntry(message.displayTime(), previous?.displayTime(), today, zone, Modifier.padding(top = gap).background(bg).semantics { isTraversalGroup = true }) { time ->
+                            TimelineEntry(message.displayTime(), previous?.displayTime(), today, zone, Modifier.padding(top = gap).background(bg, RoundedCornerShape(10.dp)).semantics {
+                                isTraversalGroup = true
+                                if (hit != null) stateDescription = "已定位到此消息"
+                            }) { time ->
                                 val waitingForDecision = runLabel != null && execution?.appliesTo(message) == true
                                 Column {
                                     MessageBubble(message, time, elapsed[message.id], state, model, thumbnails, previous, inlineReply, compactApproval, waitingForDecision, runLabel.takeIf { message.id == summaryId }, focusedCall, focusedActivity, stop, ::locate, assistantPeer, groupReadStatus, managerInput, secureMarkers[message.id], preview = { referencePreview = it }, review = { text ->
@@ -916,7 +951,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                     }
                 }
             }
-            if (ready && !atEnd && messages.isNotEmpty() && room?.encrypted != true && query == null && panel == null) key(thread) {
+            if (ready && !atEnd && list.canScrollBackward && messages.isNotEmpty() && room?.encrypted != true && query == null && panel == null) key(thread) {
                 HistoryJump(messages, room?.events.orEmpty(), room?.unread ?: 0,
                     Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 8.dp)) {
                     follow = true

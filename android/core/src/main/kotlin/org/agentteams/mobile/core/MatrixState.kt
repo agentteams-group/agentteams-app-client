@@ -338,10 +338,41 @@ data class ChatRoom(
             marker.text("title") != null && message.body.isNotBlank()
     }
 
-    fun lastMention(user: String) = unreadMessages().lastOrNull { message ->
-        message.sender != user && JsonPrimitive(user) in
-            (message.content.obj("m.mentions")?.get("user_ids") as? JsonArray).orEmpty()
-    }?.id
+    private fun mentionBoundary(user: String) = listOfNotNull(events[fullyRead], events[receipts[user]])
+        .maxByOrNull { it.origin_server_ts }
+
+    fun unreadMentions(user: String): List<ChatMessage> {
+        if (highlights <= 0 || user.isBlank()) return emptyList()
+        val boundary = mentionBoundary(user)
+        return messages.filter { message ->
+            val time = events[message.revisionId]?.origin_server_ts ?: message.timestamp
+            (boundary == null || time > boundary.origin_server_ts) &&
+                message.sender.isNotBlank() && message.sender != user && JsonPrimitive(user) in
+                (message.content.obj("m.mentions")?.get("user_ids") as? JsonArray).orEmpty()
+        }
+    }
+
+    fun mentionCount(user: String): Int {
+        if (highlights <= 0 || user.isBlank()) return 0
+        if (previousBatch != null && mentionBoundary(user) == null) return highlights
+        return minOf(highlights, unreadMentions(user).size)
+    }
+
+    fun lastMention(user: String) = unreadMentions(user).lastOrNull()?.id
+
+    fun receiptThrough(event: String): String? {
+        val target = events[event] ?: return null
+        if (target.content.obj("m.relates_to")?.text("rel_type") != "m.thread") return event
+        return messages.filter { it.threadId == null && (it.editedAt ?: it.timestamp) <= target.origin_server_ts }
+            .maxByOrNull { it.editedAt ?: it.timestamp }?.revisionId
+    }
+
+    fun afterRead(user: String, event: String, mention: Boolean): ChatRoom {
+        if (event == latestRevision) return copy(fullyRead = event, unread = 0, highlights = 0)
+        if (!mention || unreadMentions(user).none { it.revisionId == event }) return this
+        val advanced = copy(fullyRead = event)
+        return advanced.copy(highlights = advanced.unreadMentions(user).size)
+    }
 
     fun groupAck(requestId: String, agents: Set<String>): MatrixEvent? {
         val request = events[requestId] ?: return null

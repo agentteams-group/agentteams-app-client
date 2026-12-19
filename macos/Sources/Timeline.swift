@@ -109,7 +109,8 @@ struct Timeline: View {
     @State private var searchOrigin:String?
     @State private var matches: [MatrixEvent] = []
     @State private var hint = ""
-    @State private var anchor: String?
+    @State private var jumpCue: (id: UUID, row: String, mention: String?)?
+    @State private var jumpRequest: UUID?
     @State private var webLink: ChatWebLink?
     @State private var members = false
     @State private var infoTab = "成员"
@@ -187,8 +188,10 @@ struct Timeline: View {
         let active = writable && store.hydrated.contains(room.id) ? Execution.active(room,user:store.user,agents:store.agentIDs)
             .filter { !$0.group || store.canPost(room.id,event:"com.agentteams.group_control") } : []
         let controls = active.map { (run:$0,anchor:feed.controlAnchor($0)) }
-        let canRead = bottom && phase == .active && !searching && !members && store.preview == nil &&
-            draft.thread == nil && !room.encrypted && !store.missingHistory(room.id)
+        let viewing = phase == .active && !searching && !members && store.preview == nil &&
+            !room.encrypted && !store.missingHistory(room.id)
+        let canRead = bottom && viewing && draft.thread == nil && store.inboxJump == nil &&
+            destination == nil && jumpRequest == nil && jumpCue == nil && retry == nil
         let visible = feed.bubbles.filter { bubble in
             let item = bubble.message
             if let root = draft.thread, item.id != root && (item.content.thread ?? room.events[item.id]?.content.thread) != root { return false }
@@ -286,7 +289,16 @@ struct Timeline: View {
                                     } action: { fraction in
                                         if let fraction { tracker.top = ReadingSpot(id:item.id,anchor:fraction) }
                                     }
-                                    .background(anchor == item.id ? Color.actionPrimary.opacity(0.14) : .clear,in:RoundedRectangle(cornerRadius:9))
+                                    .background {
+                                        if let cue = jumpCue, cue.row == item.id {
+                                            JumpHighlight(active:viewing && store.selected == room.id) {
+                                                guard jumpCue?.id == cue.id,let event = cue.mention else { return }
+                                                Task { await store.markRead(room.id,event:event,mention:true) }
+                                            } finished: {
+                                                if jumpCue?.id == cue.id { jumpCue = nil }
+                                            }.id(cue.id)
+                                        }
+                                    }
                                     .background(alignment:.bottom) {
                                         if item.id == visible.last?.id {
                                             Color.clear.frame(height:1)
@@ -318,7 +330,7 @@ struct Timeline: View {
                     let tracked = tailScroll(scroll,proxy:proxy)
                     let anchored = tracked.onUserScroll { scrolling in
                         userScrolling = scrolling
-                        if scrolling { followingTail = false }
+                        if scrolling { followingTail = false; jumpCue = nil }
                         else if historyAtTop && !olderFailed { loadOlder(proxy) }
                     }
                     .simultaneousGesture(TapGesture().onEnded { composerFocused = false })
@@ -362,13 +374,16 @@ struct Timeline: View {
                     }.onChange(of:store.inboxJump,initial:true) { _,jump in
                         guard let jump,jump.room == room.id else { return }
                         store.inboxJump = nil
-                        destination = jump.event
+                        readingTarget = UUID()
+                        followingTail = false
+                        self.jump(jump.event,proxy:proxy,mention:jump.mention)
                     }
                     .onChange(of:destination) { _,target in
                         guard let target else { return }
                         readingTarget = UUID()
                         destination = nil
                         if target == "end" {
+                            jumpRequest = nil; jumpCue = nil
                             boundary = nil
                             followingTail = true
                             tailRequest = UUID()
@@ -594,11 +609,16 @@ struct Timeline: View {
         }.padding(10)
     }
 
-    func jump(_ id: String,proxy: ScrollViewProxy) {
+    func jump(_ id: String,proxy: ScrollViewProxy,mention: Bool = false) {
+        let request = UUID()
+        jumpRequest = request
+        jumpCue = nil
         Task {
+            guard jumpRequest == request else { return }
+            defer { if jumpRequest == request { jumpRequest = nil } }
             retry = nil
             let located = await store.locate(room.id,event:id)
-            guard store.selected == room.id,let current = store.room else { return }
+            guard jumpRequest == request,store.selected == room.id,let current = store.room else { return }
             guard located,let target = store.feeds[room.id]?.root(for:id,in:current) else { retry = id; return }
             searchOrigin = nil
             search = ""; searching = false
@@ -606,8 +626,9 @@ struct Timeline: View {
             if let thread = draft.thread,target != thread,current.events[target]?.content.thread != thread {
                 store.switchThread(in:room.id,to:nil)
             }
-            anchor = target
+            jumpCue = (request,target,mention ? (store.feeds[room.id]?.latestID[id] ?? id) : nil)
             await Task.yield()
+            guard request == jumpRequest else { return }
             proxy.scrollTo(target,anchor:.center)
         }
     }

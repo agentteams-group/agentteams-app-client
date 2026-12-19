@@ -24,10 +24,15 @@ extension RoomFeed {
         bubbles.reversed().compactMap { $0.message.notice(for:user) }
     }
     func unreadNotices(for user: String,after marker: String?,in room: ChatRoom) -> [RoomNotice] {
-        guard let marker,let boundary = room.events[marker] else { return [] }
+        let boundary = [marker,room.fullyRead,room.receipts[user]].compactMap { id in
+            id.flatMap { room.events[$0]?.timestamp }
+        }.max()
+        guard let boundary else {
+            return Array(notices(for:user).filter(\.isMention).prefix(room.highlights))
+        }
         return notices(for:user).filter { notice in
             guard let event = room.events[latestID[notice.id] ?? notice.id] else { return false }
-            return event.timestamp > boundary.timestamp
+            return event.timestamp > boundary
         }
     }
 

@@ -349,6 +349,37 @@ class TimelineTest {
         assertNull(read.lastMention("@me:a"))
     }
 
+    @Test fun threadJumpDoesNotMarkLaterMessagesRead() {
+        val reply = root.copy(event_id = "reply", origin_server_ts = 11, content = buildJsonObject {
+            put("body", "reply")
+            putJsonObject("m.relates_to") { put("rel_type", "m.thread"); put("event_id", "root") }
+        })
+        val room = ChatRoom("room").ingest(listOf(root, reply, root.copy(event_id = "new", origin_server_ts = 12)))
+        assertEquals("root", room.receiptThrough("reply"))
+        assertEquals("new", room.receiptThrough("new"))
+    }
+
+    @Test fun mentionJumpPreservesNewerNotificationsAndHonorsOtherDeviceReads() {
+        val ping = root.copy(content = buildJsonObject {
+            put("body", "ping")
+            putJsonObject("m.mentions") { putJsonArray("user_ids") { add("@me:a") } }
+        })
+        val user = "@me:a"
+        val room = ChatRoom("room", unread = 3, highlights = 2).ingest(listOf(
+            ping, root.copy(event_id = "ordinary", origin_server_ts = 11),
+            ping.copy(event_id = "new", origin_server_ts = 12)))
+        val partial = room.afterRead(user, "root", mention = true)
+        assertEquals("root", partial.fullyRead)
+        assertEquals(1, partial.mentionCount(user))
+        assertEquals("new", partial.lastMention(user))
+        assertTrue(partial.unread > 0)
+        assertEquals(0, partial.copy(receipts = mapOf(user to "new")).mentionCount(user))
+        val complete = partial.afterRead(user, "new", mention = true).copy(highlights = 2)
+        assertEquals(0, complete.mentionCount(user))
+        assertNull(complete.lastMention(user))
+        assertEquals(complete, complete.afterRead(user, "root", mention = true))
+    }
+
     @Test fun remindersMatchFullRecipientAndRespectReadMarker() {
         val prompt = root.copy(content = buildJsonObject {
             put("body", "待查看")
