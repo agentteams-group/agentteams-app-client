@@ -15,4 +15,13 @@ final class VoiceNavigationTests: XCTestCase {
         let matched = VoiceNavigationAction.matches("end team", in:labels) { [$0.replacingOccurrences(of:"助手",with:"")] }
         XCTAssertEqual(matched, [labels[0],labels[2]])
     }
+
+    func testUnknownControllerActionKeepsTheResponseDecodable() throws {
+        let decoder = JSONDecoder()
+        let response = Data(#"{"action":"open_inbox","target":"me","scope":"personal"}"#.utf8)
+        let action = try decoder.decode(VoiceNavigationAction.self,from:response)
+        XCTAssertEqual(action,.init(action:.unrecognized,target:"me",scope:"personal"))
+        let unsupported = try decoder.decode(VoiceNavigationAction.self,from:Data(#"{"action":"unsupported"}"#.utf8))
+        XCTAssertEqual(unsupported.action,.unsupported)
+    }
 }

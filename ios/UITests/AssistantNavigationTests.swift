@@ -106,6 +106,23 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testVoiceNavigationKeepsCurrentRoomForUnknownControllerAction() throws {
+        let app = try launchVoiceNavigation(["打开我的待办"])
+        let entry = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "AgentTeams 助手")).firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout:8))
+        entry.tap()
+
+        let heading = app.staticTexts["chat.heading"]
+        XCTAssertTrue(heading.waitForExistence(timeout:5))
+        let title = heading.label
+        app.buttons["navigation.voice"].tap()
+        let status = app.staticTexts["navigation.status"]
+        XCTAssertTrue(status.wait(for:\.label,toEqual:"当前版本暂不支持该项能力",timeout:8))
+        XCTAssertTrue(status.waitForNonExistence(timeout:6))
+        XCTAssertEqual(heading.label,title)
+    }
+
+    @MainActor
     func testLoginConnectionError() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_LOGIN_UI"] == "1", "Requires a signed-out simulator with loopback port 1 closed.")

@@ -12,6 +12,12 @@ struct VoiceNavigationAction: Decodable, Equatable {
         case clarifyTask = "clarify_task"
         case clarifyAssistant = "clarify_assistant"
         case unsupported
+        case unrecognized
+
+        init(from decoder: Decoder) throws {
+            let action = try decoder.singleValueContainer().decode(String.self)
+            self = Self(rawValue:action) ?? .unrecognized
+        }
     }
 
     let action: Kind
@@ -269,6 +275,7 @@ struct VoiceNavigationBubble: View {
         case .clarifyTask: message = "你想看哪一个任务？请说出任务名。"
         case .clarifyAssistant: message = "你想打开哪个助手？请说出助手或团队名称。"
         case .unsupported: message = "可以用语音打开任务、助手会话或产物。"
+        case .unrecognized: message = "当前版本暂不支持该项能力"
         }
     }
 

@@ -92,6 +92,7 @@ class Fixture(BaseHTTPRequestHandler):
             '查看这个任务的产物': ('task', True, {'action': 'open_task_artifacts', 'scope': 'current_task'}),
             '打开 End Team 助手': ('artifacts', True, {'action': 'open_assistant', 'target': 'End Team'}),
             '导航到发布任务': ('workbench', False, {'action': 'open_task', 'target': 'Release Task'}),
+            '打开我的待办': ('chat', False, {'action': 'open_inbox', 'target': 'me', 'scope': 'personal'}),
         }
         if request['text'] not in expected:
             return self.reply({'error': 'unexpected navigation request'}, 400)
