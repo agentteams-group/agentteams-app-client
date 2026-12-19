@@ -73,9 +73,10 @@ class Fixture(BaseHTTPRequestHandler):
             '/api/v1/tasks': {'tasks': [TASK, {'task_id': 'audit', 'title': 'Audit', 'status': 'blocked', 'room_id': TEAM_ROOM, 'source_room_id': PLATFORM_ROOM, 'assigned_to': 'Alice'}], 'complete': True},
             '/api/v1/projects': {'projects': []},
             '/api/v1/task-rooms/archived': {'rooms': []},
+            '/api/v1/humans/qa/files/release-notes.md': {'message': 'Voice preview fixture'},
             '/api/v1/humans/qa/files': {'entries': [{'name': 'release-notes.md', 'path': 'files/release-notes.md', 'type': 'file'}]},
             '/api/v1/tasks/audit': {'task': {'id': 'audit', 'title': 'Audit'}},
-            '/api/v1/tasks/release': {'task': TASK | {'id': 'release', 'team': 'end-team', 'nodes': [], 'artifacts': FILES}},
+            '/api/v1/tasks/release': {'task': TASK | {'id': 'release', 'team': 'end-team', 'nodes': [{'id': 'check', 'taskId': 'check', 'title': '回归测试'}], 'artifacts': FILES}},
             '/api/v1/tasks/release/files': {'files': FILES},
         }
         state = STATE
@@ -103,6 +104,10 @@ class Fixture(BaseHTTPRequestHandler):
         request = json.loads(content)
         print('navigation request', request, flush=True)
         expected = {
+            '打开 End Team 文件区': ('assistants', False, {'action': 'open_team_files', 'target': 'End Team'}),
+            '打开发布任务下的回归测试': ('workbench', False, {'action': 'open_subtask', 'scope': 'Release Task', 'target': '回归测试'}),
+            '预览 release-notes.md': ('assistants', False, {'action': 'preview_file', 'target': 'release-notes.md'}),
+            '查看 End Team 的消息已读状态': ('assistants', False, {'action': 'open_room', 'target': 'End Team'}),
             '打开 Audit 任务的来源消息': ('assistants', False, {'action': 'open_task_source', 'target': 'Audit'}),
             '打开 Audit 任务的协作会话': ('workbench', False, {'action': 'open_task_chat', 'target': 'Audit'}),
             '在 End Team 里搜同步': ('workbench', False, {'action': 'search_room', 'scope': 'End Team', 'target': '同步'}),

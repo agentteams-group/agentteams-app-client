@@ -320,9 +320,13 @@ struct ChatView: View {
             guard let action,
                   case .room(let current) = store.path.last, current.id == destination.id else { return }
             if case .roomSearch(let id,_) = action, id != destination.id { return }
+            if case .roomPanel(let id,_) = action, id != destination.id { return }
             voiceAction?.wrappedValue = nil
             composerFocused = false
             switch action {
+            case .roomPanel(_,let panel):
+                if panel == .chatFiles { shelf = .files }
+                else { context = true }
             case .tasks: shelf = .tasks
             case .files: shelf = .files
             case .context: context = true

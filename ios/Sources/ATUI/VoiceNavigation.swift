@@ -13,6 +13,9 @@ struct VoiceNavigationAction: Decodable, Equatable {
         case openTeam = "open_team"
         case openTeamChat = "open_team_chat"
         case openTaskView = "open_task_view"
+        case openSubtask = "open_subtask"
+        case previewFile = "preview_file"
+        case openTeamFiles = "open_team_files"
         case openRoom = "open_room"
         case openTaskChat = "open_task_chat"
         case openTaskSource = "open_task_source"
@@ -60,6 +63,10 @@ struct VoiceNavigationAction: Decodable, Equatable {
         case "看看进行中的任务", "进行中的任务": return Self(action:.filterTasks,scope:"active")
         case "哪些任务卡住了", "查看受阻任务": return Self(action:.filterTasks,scope:"blocked")
         case "哪些任务待验收", "查看待验收任务": return Self(action:.filterTasks,scope:"review")
+        case "查看会话成员", "查看本群成员": return page(.chatContext)
+        case "查看会话照片", "打开会话相册": return page(.chatFiles)
+        case "查看会话活动", "查看线程回复", "查看消息已读状态", "查看待发送消息":
+            return Self(action:.openRoom)
         case "会话任务", "查看会话任务", "查看这个会话的任务": return page(.chatTasks)
         case "会话文件", "查看会话文件", "查看这个会话的文件": return page(.chatFiles)
         case "会话上下文", "打开会话上下文": return page(.chatContext)
@@ -102,26 +109,36 @@ enum VoiceSearchScope: String {
     case currentChat = "current_chat"
 }
 
-enum VoiceTaskSection: String, Hashable {
-    case overview, topology, events
+enum VoiceTaskSection: Hashable {
+    case overview, topology, events, subtask(String)
+
+    init?(rawValue: String) {
+        switch rawValue {
+        case "overview": self = .overview
+        case "topology": self = .topology
+        case "events": self = .events
+        default: return nil
+        }
+    }
 
     var tab: Int {
         switch self {
         case .overview: 0
-        case .topology: 1
+        case .topology, .subtask: 1
         case .events: 2
         }
     }
 }
 
 enum VoiceChatAction: Equatable {
-    case tasks, files, context, search(String), roomSearch(String,String)
+    case tasks, files, context, search(String), roomSearch(String,String), roomPanel(String,VoiceNavigationPage)
 }
 
 enum VoiceNavigationDestination {
     case route(Route)
     case filteredTasks(TaskBoardFilter.Constraint)
-    case teamFiles(String,String)
+    case files(VoiceFileRequest)
+    case roomPanel(String,VoiceNavigationPage)
     case roomSearch(String,String)
     case page(VoiceNavigationPage)
     case search(VoiceSearchScope,String)
@@ -377,16 +394,38 @@ struct VoiceNavigationBubble: View {
         case .openRoom, .searchRoom:
             let query = action.action == .searchRoom ? action.target : nil
             let name = action.action == .searchRoom ? action.scope : action.target
+            if action.action == .openRoom, name == nil {
+                guard case .room(let room) = store.path.last else { message = "请说出会话名称。"; return }
+                if action.scope == "files" || action.scope == "context" {
+                    navigate(.roomPanel(room.id,action.scope == "files" ? .chatFiles : .chatContext))
+                } else {
+                    navigate(.route(.room(room)))
+                }
+                return
+            }
             let rooms = VoiceNavigationAction.matches(name ?? "",in:store.rooms) { [$0.name,$0.id] }
             show(rooms.map { room in
                 let route = Route.room(RoomDestination(id:room.id,name:room.name,target:nil))
-                let destination = query.map { VoiceNavigationDestination.roomSearch(room.id,$0) } ?? .route(route)
+                let destination: VoiceNavigationDestination
+                if let query { destination = .roomSearch(room.id,query) }
+                else if action.scope == "files" { destination = .roomPanel(room.id,.chatFiles) }
+                else if action.scope == "context" { destination = .roomPanel(room.id,.chatContext) }
+                else { destination = .route(route) }
                 return Choice(id:room.id,title:room.name,subtitle:rooms.count > 1 ? room.id : nil,destination:destination)
             },empty:"找不到可访问的会话，请说出完整名称。")
-        case .searchTeamFiles:
-            guard let query = action.target else { message = "请说出文件名。"; return }
-            let teams = VoiceNavigationAction.matches(action.scope ?? "",in:store.teams) { [$0.title,$0.name] }
-            show(teams.map { Choice(id:$0.id,title:$0.title,subtitle:$0.name,destination:.teamFiles($0.name,query)) },
+        case .searchTeamFiles, .openTeamFiles, .previewFile:
+            let preview = action.action == .previewFile
+            let teamName = action.action == .openTeamFiles ? action.target : action.scope
+            let query = action.action == .openTeamFiles ? "" : action.target ?? ""
+            if preview && teamName == nil {
+                navigate(.files(VoiceFileRequest(query:query,preview:true)))
+                return
+            }
+            let teams = VoiceNavigationAction.matches(teamName ?? "",in:store.teams) { [$0.title,$0.name] }
+            show(teams.map {
+                let request = VoiceFileRequest(team:$0.name,query:query,preview:preview)
+                return Choice(id:$0.id,title:$0.title,subtitle:$0.name,destination:.files(request))
+            },
                  empty:"找不到可访问的团队，请说出完整团队名称。")
         case .openTeam, .openTeamChat:
             let visibleRooms = Set(store.rooms.map(\.id))
@@ -398,18 +437,24 @@ struct VoiceNavigationBubble: View {
                 return Choice(id:team.id,title:team.title,subtitle:nil,destination:.route(route))
             }
             show(routes,empty:"找不到可访问的团队，请试试完整团队名称。")
-        case .openTask, .openTaskArtifacts, .openTaskView, .openTaskChat, .openTaskSource:
-            let section = action.action == .openTaskView ? VoiceTaskSection(rawValue:action.scope ?? "") : nil
+        case .openTask, .openTaskArtifacts, .openTaskView, .openTaskChat, .openTaskSource, .openSubtask:
+            var section = action.action == .openTaskView ? VoiceTaskSection(rawValue:action.scope ?? "") : nil
+            var parent = action.target
+            if action.action == .openSubtask {
+                guard let child = action.target else { message = "请说出子任务名称。"; return }
+                section = .subtask(child)
+                parent = action.scope
+            }
             if action.action == .openTaskView && section == nil {
                 message = "当前版本暂不支持该项能力"
                 return
             }
             let matches: [BoardTask]
-            if action.scope == "current_task" || (section != nil && action.target == nil) {
+            if (section == nil && action.scope == "current_task") || (section != nil && parent == nil) {
                 matches = store.tasks.filter { $0.id == currentTask }
             }
             else {
-                matches = VoiceNavigationAction.matches(action.target ?? "",in:store.tasks) { [$0.title,$0.taskID,$0.id] }
+                matches = VoiceNavigationAction.matches(parent ?? "",in:store.tasks) { [$0.title,$0.taskID,$0.id] }
             }
             show(matches.map {
                 let subtitle = [$0.projectTitle, $0.teamID ?? "", $0.taskID].filter { !$0.isEmpty }.joined(separator:" · ")

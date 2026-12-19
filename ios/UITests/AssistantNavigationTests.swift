@@ -123,6 +123,35 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testVoiceNavigationTeamFilesAndSubtask() throws {
+        let app = try launchVoiceNavigation(["打开 End Team 文件区","打开发布任务下的回归测试"])
+        let voice = app.buttons["navigation.voice"]
+        voice.tap()
+        XCTAssertTrue(app.staticTexts["连接 Dashboard"].waitForExistence(timeout:10))
+        XCTAssertTrue(app.buttons["End Team"].exists)
+        voice.tap()
+        XCTAssertTrue(app.staticTexts["节点详情"].waitForExistence(timeout:10))
+        XCTAssertTrue(app.buttons["子任务概要"].exists)
+    }
+
+    @MainActor
+    func testVoiceNavigationFilePreview() throws {
+        let app = try launchVoiceNavigation(["预览 release-notes.md"])
+        app.buttons["navigation.voice"].tap()
+        XCTAssertTrue(app.staticTexts["release-notes.md"].waitForExistence(timeout:10))
+        let body = app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "Voice preview fixture"))
+        XCTAssertTrue(body.firstMatch.waitForExistence(timeout:6))
+    }
+
+    @MainActor
+    func testVoiceNavigationReadStatusFallsBackToRoom() throws {
+        let app = try launchVoiceNavigation(["查看 End Team 的消息已读状态"])
+        app.buttons["navigation.voice"].tap()
+        XCTAssertTrue(app.staticTexts["chat.heading"].waitForExistence(timeout:10))
+        XCTAssertTrue(app.staticTexts["本周同步纪要"].waitForExistence(timeout:5))
+    }
+
+    @MainActor
     func testVoiceNavigationFiltersAndFindsRooms() throws {
         let commands = ["哪些任务卡住了", "打开 Audit 任务的协作会话", "查看待验收任务",
                         "在 End Team 里搜同步", "有哪些问题等我回答", "查看未读消息", "打开 Audit 任务的来源消息"]

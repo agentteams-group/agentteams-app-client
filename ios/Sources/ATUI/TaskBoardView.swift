@@ -161,6 +161,7 @@ struct TaskDetailView: View {
     var store: AppStore
     let task: BoardTask
     var entry: ArtifactTarget?
+    private let section: VoiceTaskSection
     @State private var openedEntry = false
     @State private var tab = 0
     @State private var snapshot: TaskSnapshot.Detail?
@@ -182,6 +183,7 @@ struct TaskDetailView: View {
         self.store = store
         self.task = task
         self.entry = entry
+        self.section = section
         _tab = State(initialValue:section.tab)
     }
 
@@ -477,6 +479,12 @@ struct TaskDetailView: View {
             guard !Task.isCancelled, store.session?.id == s.id else { return }
             guard value.matches(task) else { throw APIError.invalidResponse }
             snapshot = value
+            if !openedEntry, case .subtask(let name) = section {
+                openedEntry = true
+                let matches = VoiceNavigationAction.matches(name,in:nodes) { [$0.title ?? "",$0.taskId,$0.id] }
+                if matches.count == 1 { selected = matches.first }
+                else { failures.append(matches.isEmpty ? "未找到子任务，请在拓扑中查看。" : "有多个匹配的子任务，请在拓扑中选择。") }
+            }
             if !openedEntry, let entry, let node = entry.node(in:nodes) {
                 openedEntry = true
                 tab = 1

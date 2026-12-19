@@ -1,6 +1,20 @@
 import SwiftUI
 import ATCore
 
+struct VoiceFileRequest: Equatable {
+    var team = ""
+    let query: String
+    var preview = false
+
+    static func uniqueFile(_ query: String, in files: [BrowserFile]) -> BrowserFile? {
+        guard !query.isEmpty else { return nil }
+        let candidates = files.filter { $0.path.joined(separator:"/").localizedCaseInsensitiveContains(query) }
+        let exact = candidates.filter { $0.name.localizedCaseInsensitiveCompare(query) == .orderedSame }
+        if exact.count == 1 { return exact.first }
+        return candidates.count == 1 ? candidates.first : nil
+    }
+}
+
 enum BrowserFile: Hashable, Identifiable {
     case workspace(WorkspaceFile)
     case team(TeamFile)
@@ -53,7 +67,7 @@ enum BrowserFile: Hashable, Identifiable {
 
 struct FileBrowser: View {
     let store: AppStore
-    var voiceSearch: Binding<String?>? = nil
+    var voiceSearch: Binding<VoiceFileRequest?>? = nil
     var pick: ((BrowserFile) -> Void)?
     @State private var pickerTeam = ""
     @State private var pickerFolders: [String:[String]] = [:]
@@ -103,11 +117,13 @@ private struct FileListing: View {
     let team: Team?
     let pick: ((BrowserFile) -> Void)?
     @Binding var folder: [String]
-    var voiceSearch: Binding<String?>?
+    var voiceSearch: Binding<VoiceFileRequest?>?
     @State private var tree = false
     @State private var grid = false
     @State private var expanded = Set<[String]>()
     @State private var entries: [[String]:[Entry]] = [:]
+    @State private var previewQuery: String?
+    @State private var previewFile: BrowserFile?
     @State private var matches: [BrowserFile] = []
     @State private var search = ""
     @FocusState private var searchFocused: Bool
@@ -170,9 +186,17 @@ private struct FileListing: View {
                 }
             }.scrollDismissesKeyboard(.immediately).refreshable { await load() }
         }.onChange(of:voiceSearch?.wrappedValue,initial:true) { _, query in
-            guard let query else { return }
-            search = query
+            guard let query, query.team == (team?.name ?? "") else { return }
+            search = query.query
+            previewQuery = query.preview ? query.query : nil
             voiceSearch?.wrappedValue = nil
+            presentMatchingFile()
+        }.onChange(of:loaded) { _, _ in
+            presentMatchingFile()
+        }.onChange(of:search) { _, value in
+            if previewQuery != value { previewQuery = nil }
+        }.navigationDestination(item:$previewFile) { file in
+            FilePreview(store:store,file:file)
         }.task(id:listing) {
             guard loaded != listing else { return }
             expanded = []
@@ -221,6 +245,12 @@ private struct FileListing: View {
                 }
             }
         })
+    }
+
+    private func presentMatchingFile() {
+        guard let query = previewQuery, !query.isEmpty, search == query, loaded == listing else { return }
+        previewQuery = nil
+        previewFile = VoiceFileRequest.uniqueFile(query,in:matches)
     }
 
     private func show(_ error: Error) {

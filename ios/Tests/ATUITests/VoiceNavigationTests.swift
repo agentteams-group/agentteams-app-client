@@ -1,4 +1,5 @@
 import XCTest
+import ATCore
 @testable import ATUI
 
 final class VoiceNavigationTests: XCTestCase {
@@ -16,6 +17,18 @@ final class VoiceNavigationTests: XCTestCase {
         let labels = ["End Team助手", "End Team · 运维助手", "End Team 助手"]
         let matched = VoiceNavigationAction.matches("end team", in:labels) { [$0.replacingOccurrences(of:"助手",with:"")] }
         XCTAssertEqual(matched, [labels[0],labels[2]])
+    }
+
+    func testPreviewOnlyOpensUniqueFiles() {
+        func file(_ name: String, _ folder: String) -> BrowserFile {
+            .workspace(WorkspaceFile(name:name,source:.personal(owner:"qa",folder:[folder])))
+        }
+        let current = file("周报.pdf","本周")
+        let old = file("周报.pdf","上周")
+        XCTAssertNil(VoiceFileRequest.uniqueFile("周报.pdf",in:[current,old]))
+        XCTAssertEqual(VoiceFileRequest.uniqueFile("本周/周报",in:[current,old]),current)
+        XCTAssertEqual(VoiceFileRequest.uniqueFile("周报.pdf",in:[current,file("旧周报.pdf","存档")]),current)
+        XCTAssertNil(VoiceFileRequest.uniqueFile("月报",in:[current]))
     }
 
     func testUnknownControllerActionKeepsTheResponseDecodable() throws {

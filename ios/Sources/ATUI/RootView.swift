@@ -7,7 +7,7 @@ public struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var accountPresented = false
     @State private var voiceArtifactTask: String?
-    @State private var voiceFileSearch: String?
+    @State private var voiceFileSearch: VoiceFileRequest?
     #if os(iOS)
     @State private var speech = SpeechInput()
     @State private var voiceNavigationPresented = false
@@ -111,7 +111,7 @@ public struct RootView: View {
                                 } else { Text("任务已不可访问") }
                             case .taskSection(let id,let section):
                                 if let task = store.tasks.first(where:{ $0.id == id }) {
-                                    TaskDetailView(store:store,task:task,section:section)
+                                    TaskDetailView(store:store,task:task,section:section).id(section)
                                 } else { Text("任务已不可访问") }
                             case .voiceArtifacts(let id):
                                 if let id, !store.tasks.contains(where:{ $0.id == id }) { Text("任务已不可访问") }
@@ -198,8 +198,15 @@ public struct RootView: View {
             store.board = TaskBoardFilter()
             store.board.constraint = constraint
             openRootTab(2,workspace:0)
-        case .teamFiles(let team,let query):
-            openVoiceFiles(search:query,team:team)
+        case .files(let request):
+            openVoiceFiles(request)
+        case .roomPanel(let id,let panel):
+            guard let room = store.rooms.first(where:{ $0.id == id }) else {
+                store.error = "会话已不可访问。"
+                return
+            }
+            openVoiceRoute(.room(RoomDestination(id:id,name:room.name,target:nil)))
+            if panel != .chatFiles || !room.encrypted { voiceChatAction = .roomPanel(id,panel) }
         case .roomSearch(let id,let query):
             guard let room = store.rooms.first(where:{ $0.id == id }) else {
                 store.error = "会话已不可访问。"
@@ -220,7 +227,7 @@ public struct RootView: View {
             case .questions: openVoiceRoute(.voiceInbox(.questions))
             case .expiring: openVoiceRoute(.voiceInbox(.expiring))
             case .failedMessages: openVoiceRoute(.voiceInbox(.failedMessages))
-            case .files: openVoiceFiles(search:"")
+            case .files: openVoiceFiles(VoiceFileRequest(query:""))
             case .account: accountPresented = true
             case .inbox: openVoiceRoute(.voiceInbox(.all))
             case .approvals: openVoiceRoute(.voiceInbox(.approvals))
@@ -238,16 +245,16 @@ public struct RootView: View {
                 store.board.selected = nil
                 store.board.search = query
                 openRootTab(2,workspace:0)
-            case .files: openVoiceFiles(search:query)
+            case .files: openVoiceFiles(VoiceFileRequest(query:query))
             case .currentChat: voiceChatAction = .search(query)
             }
         }
     }
 
-    private func openVoiceFiles(search: String, team: String = "") {
-        store.fileTeam = team
-        store.fileFolders[team] = []
-        voiceFileSearch = search
+    private func openVoiceFiles(_ request: VoiceFileRequest) {
+        store.fileTeam = request.team
+        store.fileFolders[request.team] = []
+        voiceFileSearch = request
         openRootTab(2,workspace:2)
     }
 
