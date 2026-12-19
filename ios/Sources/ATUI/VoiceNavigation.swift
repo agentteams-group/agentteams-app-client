@@ -4,6 +4,7 @@ import ATCore
 
 struct VoiceNavigationAction: Decodable, Equatable {
     enum Kind: String, Decodable {
+        case openTaskBoard = "open_task_board"
         case openTask = "open_task"
         case openAssistant = "open_assistant"
         case openArtifacts = "open_artifacts"
@@ -19,7 +20,11 @@ struct VoiceNavigationAction: Decodable, Equatable {
 
     static func local(_ text: String) -> Self? {
         switch normalized(text) {
-        case "产物", "打开产物", "打开产物页面", "跳转到产物界面", "查看产物", "看一下产物", "openartifacts":
+        case "打开agentteams助手", "agentteams助手":
+            return Self(action:.openAssistant,target:"AgentTeams 助手")
+        case "任务首页", "打开任务首页", "任务看板", "打开任务看板", "查看任务列表", "opentaskboard":
+            return Self(action:.openTaskBoard)
+        case "产物", "打开产物", "打开产物页面", "跳转到产物界面", "查看产物", "看一下产物", "我的产物", "打开我的产物", "openartifacts":
             return Self(action:.openArtifacts)
         default: return nil
         }
@@ -79,6 +84,7 @@ struct VoiceNavigationBubble: View {
     let artifactTask: String?
     let testTranscript: String?
     let close: () -> Void
+    let openTaskBoard: () -> Void
     let navigate: (Route) -> Void
     @AppStorage("speech.language") private var language = SpeechLanguage.chinese
     @Environment(\.scenePhase) private var scene
@@ -241,6 +247,7 @@ struct VoiceNavigationBubble: View {
 
     private func resolve(_ action: VoiceNavigationAction, currentTask: String?) {
         switch action.action {
+        case .openTaskBoard: openTaskBoard()
         case .openArtifacts: open(.voiceArtifacts(nil))
         case .openTask, .openTaskArtifacts:
             let matches: [BoardTask]

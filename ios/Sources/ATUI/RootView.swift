@@ -117,6 +117,7 @@ public struct RootView: View {
                     if voiceNavigationPresented {
                         VoiceNavigationBubble(store:store,speech:speech,artifactTask:voiceArtifactTask,
                                               testTranscript:testVoiceTranscript,close:closeVoiceNavigation,
+                                              openTaskBoard:openVoiceTaskBoard,
                                               navigate:openVoiceNavigationRoute)
                             .transition(.opacity)
                     }
@@ -163,6 +164,13 @@ public struct RootView: View {
     private func closeVoiceNavigation() {
         voiceNavigationPresented = false
         testVoiceTranscript = nil
+    }
+
+    private func openVoiceTaskBoard() {
+        closeVoiceNavigation()
+        store.selectedTab = 2
+        store.workspace = 0
+        store.path.removeAll()
     }
 
     private func openVoiceNavigationRoute(_ route: Route) {

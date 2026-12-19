@@ -3,15 +3,14 @@ import XCTest
 final class AssistantNavigationTests: XCTestCase {
     #if targetEnvironment(simulator)
     @MainActor
-    func testVoiceNavigationFromTaskThroughArtifactsToAssistant() throws {
+    private func launchVoiceNavigation(_ commands: [String]) throws -> XCUIApplication {
         guard let address = ProcessInfo.processInfo.environment["AT_IOS_VOICE_NAVIGATION_FIXTURE"] else {
             throw XCTSkip("Run UITests/Fixtures/voice_navigation.py and set AT_IOS_VOICE_NAVIGATION_FIXTURE.")
         }
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-matrixAddress",address,"-controllerAddress",address]
-        let commands = ["打开发布任务", "查看这个任务的产物", "打开 End Team 助手"]
-        app.launchEnvironment["AT_UI_TEST_VOICE_TRANSCRIPTS"] = ([commands[0]] + commands).joined(separator:"\n")
+        app.launchEnvironment["AT_UI_TEST_VOICE_TRANSCRIPTS"] = commands.joined(separator:"\n")
         app.launch()
         let voice = app.buttons["navigation.voice"]
         if !voice.waitForExistence(timeout:4) {
@@ -25,6 +24,14 @@ final class AssistantNavigationTests: XCTestCase {
             app.buttons["登录"].tap()
         }
 
+        return app
+    }
+
+    @MainActor
+    func testVoiceNavigationFromTaskThroughArtifactsToAssistant() throws {
+        let commands = ["打开发布任务", "查看这个任务的产物", "打开 End Team 助手"]
+        let app = try launchVoiceNavigation([commands[0]] + commands)
+        let voice = app.buttons["navigation.voice"]
         let entry = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "End Team助手")).firstMatch
         XCTAssertTrue(entry.waitForExistence(timeout:8))
         entry.tap()
@@ -63,6 +70,39 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(assistant.label.contains("End Team"))
         XCTAssertTrue(app.staticTexts["Voice navigation test room"].waitForExistence(timeout:5))
         capture("voice-navigation-assistant")
+    }
+
+    @MainActor
+    func testVoiceNavigationMainDestinations() throws {
+        let commands = ["打开 Agent Teams 助手", "打开任务首页", "导航到发布任务", "打开我的产物"]
+        let app = try launchVoiceNavigation(commands)
+        let voice = app.buttons["navigation.voice"]
+        let status = app.staticTexts["navigation.status"]
+
+        func run(_ command: String) {
+            XCTAssertTrue(voice.waitForExistence(timeout:8))
+            voice.tap()
+            XCTAssertTrue(status.waitForExistence(timeout:3))
+            XCTAssertEqual(app.staticTexts["navigation.transcript"].label,command)
+            XCTAssertTrue(status.waitForNonExistence(timeout:8))
+        }
+
+        run(commands[0])
+        XCTAssertTrue(app.staticTexts["你好，我是 AgentTeams 助手。"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.buttons["chat.tools"].waitForExistence(timeout:5))
+        capture("voice-navigation-platform-assistant")
+        run(commands[1])
+        XCTAssertTrue(app.textFields["board.search"].waitForExistence(timeout:5))
+        capture("voice-navigation-task-home")
+        run(commands[2])
+        XCTAssertTrue(app.staticTexts["任务详情"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.staticTexts["Release Task"].exists)
+        capture("voice-navigation-task-detail")
+        run(commands[3])
+        XCTAssertTrue(app.staticTexts["产物"].waitForExistence(timeout:5))
+        let artifacts = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "独立任务")).firstMatch
+        XCTAssertTrue(artifacts.waitForExistence(timeout:5))
+        capture("voice-navigation-my-artifacts")
     }
 
     @MainActor
