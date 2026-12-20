@@ -527,6 +527,15 @@ extension Workspace {
         panel.nameFieldStringValue = file.displayName
         guard await panel.begin() == .OK,let url = panel.url,login.account.id == session?.id else { return nil }
         if let cached { try cached.write(to:url,options:.atomic) }
+        else if case .media = file.source {
+            let original = try await file.originalMedia(login)
+            guard login.account.id == session?.id else { return nil }
+            try withExtendedLifetime(original) {
+                let manager = FileManager.default
+                if manager.fileExists(atPath:url.path) { _ = try manager.replaceItemAt(url,withItemAt:original.url) }
+                else { try manager.moveItem(at:original.url,to:url) }
+            }
+        }
         else {
             let temp = try await Dashboard.download(file.request(login))
             let manager = FileManager.default

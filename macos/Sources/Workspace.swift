@@ -459,6 +459,7 @@ struct QueuedDraft: Identifiable {
             profile = me
             cancelCacheWrites()
             messageCache.removeAccount(old.account.id)
+            Task { await ChatMediaCache.shared.clear(old.account.id) }
             cacheLoaded = false
             signed = fresh
         } catch {
@@ -478,6 +479,7 @@ struct QueuedDraft: Identifiable {
         signed = nil
         cancelCacheWrites()
         messageCache.removeAccount(previous.account.id)
+        Task { await ChatMediaCache.shared.clear(previous.account.id) }
         cacheLoaded = false
         archiveLoaded = false
         portraits.clear()
@@ -626,6 +628,7 @@ struct QueuedDraft: Identifiable {
         for task in cacheWrites.values { task.cancel() }
         cacheWrites.removeAll()
         do {
+            try await ChatMediaCache.shared.clearAll()
             try await messageCache.clear()
             guard session?.id == account else { return }
             cancelCacheWrites()

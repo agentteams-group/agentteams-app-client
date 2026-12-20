@@ -201,7 +201,24 @@ struct WorkFile: Identifiable {
         return request
     }
 
+    func originalMedia(_ login: LoginSession,limit: Int? = nil) async throws -> FileDownload {
+        guard case .media(let raw) = source else { throw APIError.invalidAddress }
+        let req = try request(login)
+        return try await ChatMediaCache.shared.original(login.account,mxc:raw,name:"original",limit:limit) {
+            if let limit {
+                return try await FileDownload(previewing:Dashboard.preview(req,limit:limit),name:"original")
+            }
+            let temp = try await Dashboard.download(req)
+            defer { try? FileManager.default.removeItem(at:temp) }
+            return try FileDownload(temporary:temp,name:"original")
+        }
+    }
+
     func read(_ login: LoginSession,limit: Int? = nil) async throws -> Data {
+        if case .media = source {
+            let file = try await originalMedia(login,limit:limit)
+            return try withExtendedLifetime(file) { try Data(contentsOf:file.url,options:.mappedIfSafe) }
+        }
         if let limit { return try await Dashboard.preview(request(login),limit:limit) }
         let location = try await Dashboard.download(request(login))
         defer { try? FileManager.default.removeItem(at:location) }

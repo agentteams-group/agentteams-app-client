@@ -45,7 +45,7 @@ private final class PreviewRead: NoRedirect, URLSessionDataDelegate, @unchecked 
     func urlSession(_ session:URLSession,dataTask:URLSessionDataTask,didReceive response:URLResponse,
                     completionHandler:@escaping (URLSession.ResponseDisposition)->Void) {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if !(200..<300).contains(status) {
+        if status != 200 {
             failure = APIError.http(status,HTTPURLResponse.localizedString(forStatusCode:status))
         } else if response.expectedContentLength > limit {
             failure = CocoaError(.fileReadTooLarge)
@@ -107,7 +107,7 @@ enum Dashboard {
 
     static func download(_ request: URLRequest) async throws -> URL {
         let (url,response) = try await transport.download(for:request)
-        guard let http = response as? HTTPURLResponse,(200..<300).contains(http.statusCode) else {
+        guard let http = response as? HTTPURLResponse,http.statusCode == 200 else {
             try? FileManager.default.removeItem(at:url)
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             throw APIError.http(code,HTTPURLResponse.localizedString(forStatusCode:code))

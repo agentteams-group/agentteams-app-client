@@ -17,6 +17,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 class SessionVault(context: Context) {
+    val mediaCache = org.agentteams.mobile.core.ChatMediaCache(java.io.File(context.cacheDir, "chat-originals"))
     internal val trustedRoots = context.applicationContext.noBackupFilesDir.resolve("lan-roots.json")
     private val file = AtomicFile(context.applicationContext.noBackupFilesDir.resolve("account.enc"))
     private val alias = "org.agentteams.mobile.session"

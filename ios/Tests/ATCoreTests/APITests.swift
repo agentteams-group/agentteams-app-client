@@ -419,6 +419,10 @@ struct APITests {
             #expect(file.url.deletingLastPathComponent().deletingLastPathComponent() == FileDownload.previewDirectory)
             paths.append(file.url)
         }
+        let offline = client { _ in Issue.record("Unexpected second download"); return (503,"offline") }
+        let reopened = try await offline.localFile(s,file:chat)
+        #expect(try Data(contentsOf:reopened.url) == Data("payload".utf8))
+        await ChatMediaCache.shared.clear(s.id)
         #expect(Set(paths).count == 4)
         #expect(paths.allSatisfy { !FileManager.default.fileExists(atPath:$0.path) })
     }

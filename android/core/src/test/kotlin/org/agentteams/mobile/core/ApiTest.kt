@@ -14,6 +14,28 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.*
 
 class ApiTest {
+    @Test fun replayOriginalWithoutNetwork() = runBlocking {
+        val folder = kotlin.io.path.createTempDirectory().toFile()
+        try {
+            val account = session()
+            val url = "mxc://test/video"
+            server.enqueue(MockResponse().setBody("media").addHeader("Content-Type", "video/mp4"))
+            val first = ChatMediaCache(folder).attachment(api, account, url)
+            val cache = ChatMediaCache(folder)
+            val replay = withTimeout(3000) { cache.attachment(api, account, url) }
+            assertContentEquals(first.bytes, replay.bytes)
+            assertEquals("video/mp4", replay.mime)
+            assertEquals(1, server.requestCount)
+            enqueue("other")
+            assertEquals("other", cache.attachment(api, session(), url).bytes.decodeToString())
+            assertTrue(cache.clear(account.id))
+            enqueue("partial", 206)
+            assertFailsWith<java.io.IOException> { cache.attachment(api, account, url) }
+            enqueue("new")
+            assertEquals("new", cache.attachment(api, account, url).bytes.decodeToString())
+        } finally { folder.deleteRecursively() }
+    }
+
     private val server = MockWebServer().apply { start() }
     private val api = ApiClient()
     private fun session() = AccountSession(server.url("/matrix/").toString(), server.url("/controller/").toString(), "test-token", "@alice:s")

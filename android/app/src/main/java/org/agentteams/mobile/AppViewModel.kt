@@ -385,7 +385,8 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
         writes.forEach(Job::cancel)
         return try {
             writes.joinAll()
-            messageCache?.clear(account) ?: true
+            val cleared = vault.mediaCache.clear(account)
+            (messageCache?.clear(account) ?: true) && cleared
         } finally { clearingHistory = false }
     }
 
@@ -733,14 +734,14 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
     }
     suspend fun saveAttachment(message: ChatMessage, team: String? = null, original: FilePayload? = null): List<String> {
         val s = activeSession()
-        return if (team == null) api.saveAttachment(s, humanName(s), message, original)
+        val file = original ?: vault.mediaCache.attachment(api, s, requireNotNull(message.attachment))
+        return if (team == null) api.saveAttachment(s, humanName(s), message, file)
         else {
-            val file = original ?: api.attachment(s, requireNotNull(message.attachment))
             val name = message.content.text("filename") ?: message.body
             storage(s) { api.saveTeamFile(s, it, team, AttachmentDraftFile(name, file)) }
         }
     }
-    suspend fun attachment(url: String, thumbnail: Boolean = false) = api.attachment(activeSession(), url, thumbnail)
+    suspend fun attachment(url: String, thumbnail: Boolean = false) = vault.mediaCache.attachment(api, activeSession(), url, thumbnail)
     fun attach(room: String, file: AttachmentDraft?) {
         mutable.update { it.copy(attachments = if (file == null) it.attachments - room else it.attachments + (room to file)) }
     }
