@@ -28,13 +28,13 @@ if [[ "${1:-}" == test ]]; then
   exec "$out/Checks"
 fi
 if [[ "${1:-}" == snapshot ]]; then
-  cp WorkspaceNight.webp ../ios/Sources/ATUI/Brand/AgentTeamsBrand.png "$out/"
+  cp ../ios/Sources/ATUI/Brand/Tool*.png ../ios/Sources/ATUI/Avatars/childbot-*.png WorkspaceNight.webp ../ios/Sources/ATUI/Brand/AgentTeamsBrand.png "$out/"
   swiftc "${flags[@]}" -D SNAPSHOT -D SAMPLE_AVATARS Sources/Core/*.swift Sources/*.swift Tests/Snapshot.swift -o "$out/Snapshot"
   exec "$out/Snapshot" "$out"
 fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp Info.plist "$app/Contents/"
-cp AgentTeams.icns WorkspaceNight.webp ../ios/Sources/ATUI/Brand/AgentTeamsBrand.png ../ios/Sources/ATUI/Avatars/childbot-*.png "$app/Contents/Resources/"
+cp ../ios/Sources/ATUI/Brand/Tool*.png AgentTeams.icns WorkspaceNight.webp ../ios/Sources/ATUI/Brand/AgentTeamsBrand.png ../ios/Sources/ATUI/Avatars/childbot-*.png "$app/Contents/Resources/"
 swiftc "${flags[@]}" -module-name AgentTeams Sources/Core/*.swift Sources/*.swift -o "$app/Contents/MacOS/AgentTeams"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"

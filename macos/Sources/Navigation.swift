@@ -137,8 +137,9 @@ extension Workspace {
         case .openTask, .openTaskView, .openSubtask, .openTaskChat, .openTaskSource, .openTaskArtifacts:
             let name = command.action == .openSubtask ? scope : target
             let items = records
-            let parents = name.isEmpty ? items.filter { $0.id == navigationContext.task } :
+            let literal = name.isEmpty ? items.filter { $0.id == navigationContext.task } :
                 VoiceNavigationAction.matches(name,in:items) { [$0.title,$0.key,$0.id] }
+            let parents = literal.isEmpty && !name.isEmpty ? VoiceNavigationAction.taskMatches(name,in:items) { $0.title } : literal
             return try parents.flatMap { task -> [MacChoice] in
                 let title = task.title + " · " + task.id
                 switch command.action {

@@ -359,8 +359,16 @@ struct RoomFeed {
                     if ended.contains(origin.id) { ended.insert(final.id) }
                 }
             } else if last.content["org.agentteams.answer_segment"] == .bool(true) {
-                text = previews.filter { $0.content["org.agentteams.answer_segment"] == .bool(true) }
-                    .map(\.body).joined(separator:"\n").trimmingCharacters(in:.whitespacesAndNewlines)
+                text = ChatMessage.previewText(previews.filter { $0.content["org.agentteams.answer_segment"] == .bool(true) }.map(\.body))
+                // The preview owns the visible slot, while tool lookup uses the latest message.
+                for origin in entries where origin.processOnly && origin.id != last.id {
+                    guard let steps = process.removeValue(forKey:origin.id) else { continue }
+                    process[last.id,default:[]].append(contentsOf:steps)
+                    owner[origin.id] = first.id
+                    for entry in entries where owner[entry.id] == origin.id { owner[entry.id] = first.id }
+                    if phases[last.id] == nil { phases[last.id] = phases[origin.id] }
+                    if ended.contains(origin.id) { ended.insert(last.id) }
+                }
             } else { text = last.body }
             answers[first.id] = ChatBubble(id:first.id,message:final ?? last,text:text,streaming:final == nil && !ended.contains(last.id))
         }
@@ -386,6 +394,26 @@ struct RoomFeed {
             process[reply.id,default:[]].insert(contentsOf:steps,at:0)
             if phases[reply.id] == nil { phases[reply.id] = phases[origin] }
             if ended.contains(origin) { ended.insert(reply.id) }
+        }
+        // Keep the latest slot for continued work, without reordering anyone's text.
+        if !latestSupplements.isEmpty {
+            var groups = [RunKey:[ChatMessage]]()
+            for item in messages where process[item.id] != nil && !hidden.contains(item.id) {
+                let key = RunKey(sender:item.sender,run:item.runKey,thread:item.content.thread,supplement:nil)
+                if latestSupplements[key] != nil { groups[key,default:[]].append(item) }
+            }
+            for entries in groups.values where entries.count > 1 {
+                guard let target = entries.last else { continue }
+                let anchor = owner[target.id] ?? target.id
+                var steps = [Object]()
+                for row in entries.dropLast() where row.processOnly {
+                    guard let earlier = process.removeValue(forKey:row.id) else { continue }
+                    steps += earlier
+                    owner[row.id] = anchor
+                    hidden.insert(row.id)
+                }
+                process[target.id,default:[]].insert(contentsOf:steps,at:0)
+            }
         }
         // A stopped turn need not send a result for every outstanding call.
         // Keep observed outcomes and let missing ones use the unconfirmed label.

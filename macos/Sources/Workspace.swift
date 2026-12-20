@@ -963,7 +963,7 @@ struct QueuedDraft: Identifiable {
         }
     }
 
-    func send(_ id: String, run: Execution? = nil, stop: Bool = false,queued: QueuedDraft? = nil) async {
+    func send(_ id: String, run: Execution? = nil, stop: Bool = false,queued: QueuedDraft? = nil, spoken: Draft? = nil, delivered: (() -> Void)? = nil) async {
         guard !stop || run != nil else { return }
         if let queued,queues[id]?.contains(where:{ $0.id == queued.id }) != true { return }
         guard canAccessRoom(id) else { error = "仅该团队的管理员能使用团队助手私聊。"; return }
@@ -972,7 +972,7 @@ struct QueuedDraft: Identifiable {
         guard canPost(id,event:event) else { error = "当前账号没有发送权限。"; return }
         guard let room = matrix.rooms[id], !room.encrypted, let s = session, sending.insert(id).inserted else { return }
         defer { sending.remove(id) }
-        let draft = queued?.draft ?? drafts[id] ?? Draft()
+        let draft = spoken ?? queued?.draft ?? drafts[id] ?? Draft()
         if !stop && draft.changesTarget(run) {
             error = "运行已变化，请先确认草稿，再重新发送。"
             return
@@ -1011,7 +1011,7 @@ struct QueuedDraft: Identifiable {
             }
             if !relation.isEmpty { extra["m.relates_to"] = .object(relation) }
         }
-        if !stop && queued == nil {
+        if !stop && queued == nil && spoken == nil {
             drafts[id]?.attempt = run.map(Draft.Attempt.supplement) ?? .message
         }
         var sent = false
@@ -1060,6 +1060,8 @@ struct QueuedDraft: Identifiable {
             guard !response.text("event_id").isEmpty else { throw APIError.invalidResponse }
             guard session?.id == s.id else { return }
             sent = true
+            delivered?()
+            if spoken != nil { return }
             if stop,let run {
                 stopping[id,default:[]].append((run,response.text("event_id")))
                 // Sync may have already delivered the Agent's acknowledgement during the PUT.

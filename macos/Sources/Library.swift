@@ -313,6 +313,16 @@ private struct FileBrowser: View {
     }
 }
 
+private struct SharedPreviewFile: Transferable {
+    let name: String
+    let bytes: Data
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .data) { item in item.bytes }
+            .suggestedFileName { $0.name }
+    }
+}
+
 struct FilePreview: View {
     @Bindable var store: Workspace
     let file: WorkFile
@@ -328,6 +338,7 @@ struct FilePreview: View {
         return store.copyTeams
     }
     @State private var destination = ""
+    @State private var confirmingTeam = false
     @State private var saved: String?
     @State private var copy: WorkFile?
     @State private var copyID = UUID().uuidString
@@ -357,13 +368,19 @@ struct FilePreview: View {
                         if let office { ShareLink(item:office.original,preview:SharePreview(file.displayName)) }
                         if let data {
                             Menu("保存副本") {
-                                Button("个人文件") { saveSlide(data,to:"") }
-                                ForEach(destinations,id:\.self) { team in Button(team) { saveSlide(data,to:team) } }
+                                Button("个人文件") { requestCopy(data,to:"") }
+                                ForEach(destinations,id:\.self) { team in Button(team) { requestCopy(data,to:team) } }
                             }
                         }
                     } label: { Label("文件操作",systemImage:"ellipsis").labelStyle(.iconOnly) }
                         .fixedSize().disabled(loading || saving)
                 } else {
+                    if let data, !file.sensitive {
+                        ShareLink(item: SharedPreviewFile(name:file.displayName, bytes:data),
+                                  preview:SharePreview(file.displayName)) {
+                            Label("分享原文件",systemImage:"square.and.arrow.up")
+                        }.disabled(loading || saving)
+                    }
                     Button(file.sensitive ? "确认下载" : "下载原文件") { Task { await download() } }.disabled(loading || saving)
                 }
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)
@@ -397,19 +414,28 @@ struct FilePreview: View {
                     }.frame(maxWidth:240).disabled(saving)
                     if !file.copyDirectory.isEmpty { Text(file.copyDirectory).font(.caption).foregroundStyle(.secondary) }
                     Spacer()
-                    Button("保存副本") { Task { await save(data) } }.buttonStyle(Primary()).disabled(saving || loading)
+                    Button("保存副本") { requestCopy(data,to:destination) }.buttonStyle(Primary()).disabled(saving || loading)
                 }
             }
         }.padding(20).frame(minWidth:570,idealWidth:760,minHeight:460,idealHeight:620)
         .interactiveDismissDisabled(saving)
+        .alert("保存到“\(destination)”？",isPresented:$confirmingTeam) {
+            Button("取消",role:.cancel) {}
+            Button("保存到团队") {
+                if let data, !destination.isEmpty { Task { await save(data) } }
+            }
+        } message: {
+            Text("保存后团队成员可查看“\(file.name)”。")
+        }
         .task(id:attempt) {
             if file.sensitive { loading = false }
             else { await load() }
         }
     }
 
-    private func saveSlide(_ data:Data,to place:String) {
+    private func requestCopy(_ data:Data,to place:String) {
         destination = place
+        guard place.isEmpty else { confirmingTeam = true; return }
         Task { await save(data) }
     }
     @ViewBuilder func content(_ data: Data) -> some View {

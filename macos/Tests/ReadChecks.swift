@@ -103,5 +103,15 @@ func checkReads() throws {
     precondition(view.root(for:"$missing",in:chat) == nil)
     precondition(view.unreadNotices(for:me,after:"$two",in:chat).map(\.id) == ["$one"])
     precondition(view.unreadNotices(for:me,after:"$edit",in:chat).isEmpty)
+    let mention: Object = ["body":.string("新消息"),"m.mentions":.object(["user_ids":.array([.string(me)])])]
+    chat.ingest([try sampleEvent("$next",6,mention),try sampleEvent("$later",7,mention)])
+    chat.highlights = 3
+    chat.fullyRead = "$next"
+    let updated = RoomFeed(chat,agents:["@agent:s"])
+    precondition(updated.unreadNotices(for:me,after:"$two",in:chat).map(\.id) == ["$later"])
+    precondition(updated.root(for:"$later",in:chat) == "$later")
+    chat.receipts[me] = "$later"
+    precondition(updated.unreadNotices(for:me,after:"$next",in:chat).isEmpty)
+    print("PASS · later mention survives older read, remote receipt clears stale highlights")
     print("PASS · exact reminder recipient, mention, original anchor and edited reminder boundary")
 }

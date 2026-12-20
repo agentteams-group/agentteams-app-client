@@ -8,6 +8,7 @@ struct RoomInfo: View {
     @Binding var open: Bool
     @Binding var destination: String?
     @Binding var tab:String
+    @State private var taskStage = "全部"
 
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
@@ -71,9 +72,18 @@ struct RoomInfo: View {
 
     @ViewBuilder var tasks: some View {
         let records = store.records
-        let items = store.roomTasks(room.id)
+        Picker("任务状态",selection:$taskStage) {
+            ForEach(["全部","进行中","待验收","已完成"],id:\.self) { Text($0) }
+        }.labelsHidden().pickerStyle(.segmented)
+        let children = Dictionary(grouping:records.filter { !$0.parent.isEmpty }) { $0.group + "/" + $0.parent }
+        let items = store.roomTasks(room.id).map { item in
+            let progress = AssignmentProgress(task:item,records:children[item.id] ?? [],complete:store.taskIndexComplete)
+            return (item:item,progress:progress,stage:progress.awaitingReview ? "待验收" : item.stage)
+        }.filter { taskStage == "全部" || $0.stage == taskStage }
         if items.isEmpty { Text("暂无关联任务").foregroundStyle(.secondary) }
-        ForEach(items) { item in
+        ForEach(items,id:\.item.id) { row in
+            let item = row.item
+            let progress = row.progress
             Button {
                 open = false
                 store.openTask(item)
@@ -82,9 +92,10 @@ struct RoomInfo: View {
                     HStack {
                         Label(item.title,systemImage:item.parent.isEmpty ? "briefcase" : "arrow.turn.down.right").lineLimit(2)
                         Spacer()
-                        Text(item.stage).font(.caption).foregroundStyle(.secondary)
+                        if row.stage == "已完成" { Image(systemName:"checkmark.circle").foregroundStyle(Color(red:0.16,green:0.79,blue:0.40)) }
+                        if row.stage == "进行中" { ProgressView().controlSize(.small) }
+                        Text(row.stage).font(.caption).foregroundStyle(.secondary)
                     }
-                    let progress = AssignmentProgress(task:item,records:records,complete:store.taskIndexComplete)
                     HStack {
                         Text([item.owner,item.team].filter { !$0.isEmpty }.joined(separator:" · "))
                         Spacer()

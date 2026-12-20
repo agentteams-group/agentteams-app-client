@@ -112,6 +112,9 @@ struct Timeline: View {
     @State private var jumpCue: (id: UUID, row: String, mention: String?)?
     @State private var jumpRequest: UUID?
     @State private var webLink: ChatWebLink?
+    var startNavigation: ((Bool) -> Void)? = nil
+    @State private var showTools = true
+    @State private var hoverIdentity = false
     @State private var members = false
     @State private var infoTab = "成员"
     @State private var destination: String?
@@ -178,6 +181,16 @@ struct Timeline: View {
                 ChatWebPreview(link:webLink) { self.webLink = nil }.id(webLink.id)
                     .frame(minWidth:300,idealWidth:420,maxWidth:520)
             }
+        }
+    }
+
+    // Keep short histories measured across section changes. A lazy estimate can
+    // shift the restored first visible message as older rows are laid out.
+    @ViewBuilder private func messageStack<Content: View>(_ count:Int, @ViewBuilder content:() -> Content) -> some View {
+        if count <= 100 {
+            VStack(alignment:.leading,spacing:0,content:content)
+        } else {
+            LazyVStack(alignment:.leading,spacing:0,content:content)
         }
     }
 
@@ -257,7 +270,7 @@ struct Timeline: View {
                         searchResults(proxy)
                     }
                     let scroll = ScrollView {
-                        let messages = LazyVStack(alignment:.leading,spacing:0) {
+                        let messages = messageStack(visible.count) {
                             if room.previousBatch != nil && !searching {
                                 Button(older ? "加载中…" : olderFailed ? "加载历史失败，点按重试" : "加载更早消息") {
                                     loadOlder(proxy)
@@ -497,15 +510,14 @@ struct Timeline: View {
                 Button { listHidden.toggle() } label: { Image(systemName:"sidebar.left") }
                     .help(label).accessibilityLabel(label)
             }
-            Avatar(store:store,name:title,pictures:store.pictures(room))
-            VStack(alignment:.leading,spacing:3) {
-                Text(title).font(.system(size:15,weight:.medium)).lineLimit(1).help(title)
-                Text(row.subtitle).font(.system(size:12)).foregroundStyle(Color.muted).lineLimit(1)
+            if !row.assistant {
+                Avatar(store:store,name:title,pictures:store.pictures(room))
+                VStack(alignment:.leading,spacing:3) {
+                    Text(title).font(.system(size:15,weight:.medium)).lineLimit(1).help(title)
+                    Text(row.subtitle).font(.system(size:12)).foregroundStyle(Color.muted).lineLimit(1)
+                }
             }
             Spacer()
-            if let manager = managerInput, !squadTemplates.isEmpty {
-                ManagerSquadEntry(context:manager,templates:squadTemplates,sent:$squadSent).id(manager.key)
-            }
             if !room.encrypted {
                 if let boundary,search.isEmpty,draft.thread == nil {
                     Button("上次读到这里",systemImage:"arrow.up.to.line") {
@@ -526,7 +538,12 @@ struct Timeline: View {
                 Button { infoTab = "任务"; members = true } label: { Image(systemName:"checklist") }
                     .help("团队关联任务").accessibilityLabel("团队关联任务")
             }
-            if row.assistant && !room.encrypted {
+            if !room.encrypted && showTools, let startNavigation {
+                Button { startNavigation(false) } label: { Image(systemName:"mic") }
+                    .help("语音导航 · 右键开启持续语音").accessibilityLabel("语音导航")
+                    .contextMenu { Button("持续语音") { startNavigation(true) } }
+            }
+            if row.assistant && !room.encrypted && showTools {
                 if let title = newTasks.first {
                     Button { newTasks = []; infoTab = "任务"; members = true } label: {
                         Label(newTasks.count > 1 ? "\(newTasks.count) 个任务已创建" : "任务已创建",systemImage:"checklist")
@@ -541,9 +558,48 @@ struct Timeline: View {
                 Button { infoTab = "文件"; members = true } label: { Image(systemName:"folder") }
                     .help("会话文件").accessibilityLabel("会话文件")
             }
+            if !room.encrypted {
+                Button { showTools.toggle() } label: {
+                    Image(systemName:showTools ? "chevron.right" : "chevron.left")
+                        .overlay(alignment:.topTrailing) {
+                            if !showTools,store.taskUpdates.pending[room.id] != nil { Circle().fill(Color.danger).frame(width:6,height:6) }
+                        }
+                }.help(showTools ? "收起右侧工具栏" : "展开右侧工具栏")
+            }
             Button { infoTab = "成员"; members.toggle() } label: { Image(systemName:"ellipsis.circle") }
                 .help("会话详情").accessibilityLabel("会话详情").popover(isPresented:$members) { context }
         }.buttonStyle(.plain).padding(.horizontal,16).frame(height:54)
+            .overlay { if row.assistant { assistantIdentity } }
+    }
+
+    private var assistantIdentity: some View {
+        let peer = store.assistantPeer(in:room)
+        let agent = (store.managers + store.workers).first { $0.text("matrixUserID") == peer }
+        let online = agent?.text("phase") == "Running" && !["Stopped","Sleeping"].contains(agent?.text("state") ?? "")
+        let still = reduceMotion || !online
+        let identityHint = agent != nil && !online ? row.subtitle + " · 助手不在线" : row.subtitle
+        return VStack(spacing:2) {
+            TimelineView(.animation(minimumInterval:1/24,paused:still)) { clock in
+                let phase = still ? 0 : clock.date.timeIntervalSinceReferenceDate * .pi / 4
+                Avatar(store:store,name:title,pictures:store.pictures(room),size:32,playFrames:!still)
+                    .rotation3DEffect(.degrees(13 * sin(phase)),axis:(x:0,y:1,z:0))
+                    .rotation3DEffect(.degrees(hoverIdentity && !still ? -16 : 5 * sin(phase * 2)),axis:(x:1,y:0,z:0))
+            }
+            .frame(width:32,height:32).padding(4).drawingGroup().padding(-4)
+            Text(title).font(.caption.weight(.medium)).lineLimit(1).frame(maxWidth:140)
+        }
+        .frame(width:150,height:54)
+        .overlay(alignment:.leading) {
+            if let manager = managerInput {
+                ManagerSquadEntry(context:manager,templates:$squadTemplates,sent:$squadSent).id(manager.key)
+                    .opacity(hoverIdentity ? 1 : 0).allowsHitTesting(hoverIdentity)
+            }
+        }
+        .overlay(alignment:.trailing) {
+            Button { infoTab = "成员"; members = true } label: { Image(systemName:"wrench") }
+                .buttonStyle(.plain).accessibilityLabel("提醒设置").help("提醒设置").opacity(hoverIdentity ? 1 : 0).allowsHitTesting(hoverIdentity)
+        }
+        .contentShape(Rectangle()).onHover { hoverIdentity = $0 }.help(identityHint)
     }
 
     private func loadOlder(_ proxy: ScrollViewProxy) {

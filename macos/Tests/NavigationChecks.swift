@@ -67,6 +67,19 @@ private final class NavigationEndpoint: URLProtocol {
     precondition(store.work.files.team == "red" && store.work.files.previewQuery == "周报")
     try await say("打开我的产物")
     precondition(store.work.page == .outputs && store.work.outputs.task.isEmpty)
+    store.tasks = [
+        ["task_id":.string("lake-a"),"title":.string("剪辑南湖十景短片")],
+        ["task_id":.string("lake-b"),"title":.string("南湖十景原声配乐")]
+    ]
+    let lake = VoiceNavigationAction.quickNavigation("打开南湖市井的任务",titles:store.records.map(\.title),assistants:[])
+    guard let lake else { preconditionFailure("spoken task title") }
+    let candidates = try store.navigationChoices(lake)
+    let names = candidates.map(\.title)
+    precondition(names.count == 2 && VoiceNavigationAction.taskChoice("南湖十景",titles:names) == nil)
+    precondition(VoiceNavigationAction.taskChoice("第二个",titles:names) == 1)
+    precondition(VoiceNavigationAction.taskChoice("配乐那个",titles:names) == 1)
+    precondition(VoiceNavigationAction.taskChoice("第五个",titles:names) == nil)
+    print("PASS · spoken Mandarin task title, ambiguity, follow-up keyword and ordinal")
     let unknown = try JSONDecoder().decode(VoiceNavigationAction.self,from:Data(#"{"action":"future"}"#.utf8))
     do { try apply(unknown); preconditionFailure("unknown action") }
     catch NavigationFailure.unsupported { precondition(store.work.page == .outputs) }
