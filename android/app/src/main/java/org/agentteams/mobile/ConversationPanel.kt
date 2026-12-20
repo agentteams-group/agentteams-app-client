@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -37,11 +38,11 @@ import java.util.Date
 import kotlin.math.roundToInt
 
 @Composable internal fun ConversationHandle(unread: Boolean, newTasks: List<BoardTask> = emptyList(), navigation: @Composable () -> Unit = {}, open: (String) -> Unit) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(true) }
     var position by rememberSaveable { mutableFloatStateOf(.45f) }
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopEnd) {
-        val travel = with(LocalDensity.current) { (maxHeight - 144.dp).toPx().coerceAtLeast(1f) }
-        AnimatedVisibility(newTasks.isNotEmpty(),
+        val travel = with(LocalDensity.current) { (maxHeight - 192.dp).toPx().coerceAtLeast(1f) }
+        AnimatedVisibility(expanded && newTasks.isNotEmpty(),
             modifier = Modifier.offset { IntOffset(0, (travel * position).roundToInt()) }.padding(end = 54.dp),
             enter = slideInHorizontally(tween(520)) { -it / 2 } + fadeIn(tween(520))) {
             Surface(onClick = { open("任务") }, shape = RoundedCornerShape(9.dp),
@@ -55,22 +56,22 @@ import kotlin.math.roundToInt
         }
         Column(Modifier.offset { IntOffset(0, (travel * position).roundToInt()) }
             .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp))) {
-            IconButton(modifier = Modifier.draggable(rememberDraggableState { delta ->
-                position = (position + delta / travel).coerceIn(0f, 1f)
-            }, Orientation.Vertical), onClick = { expanded = !expanded }) {
-                BadgedBox(badge = { if (unread && !expanded) Badge() }) {
-                    Icon(if (expanded) Icons.Outlined.ChevronRight else Icons.Outlined.Lightbulb,
-                        if (expanded) "收起会话工具" else if (unread) "会话工具，有任务更新" else "会话工具", Modifier.size(18.dp))
-                }
-            }
-            navigation()
             if (expanded) {
+                navigation()
                 IconButton(onClick = { open("任务") }) {
                     BadgedBox(badge = { if (unread) Badge() }) {
                         Icon(Icons.AutoMirrored.Outlined.Assignment, if (unread) "会话任务，有更新" else "会话任务", Modifier.size(18.dp))
                     }
                 }
                 IconButton(onClick = { open("文件") }) { Icon(Icons.Outlined.FolderOpen, "会话文件", Modifier.size(18.dp)) }
+            }
+            IconButton(modifier = Modifier.draggable(rememberDraggableState { delta ->
+                position = (position + delta / travel).coerceIn(0f, 1f)
+            }, Orientation.Vertical), onClick = { expanded = !expanded }) {
+                BadgedBox(badge = { if (unread && !expanded) Badge() }) {
+                    Icon(if (expanded) Icons.Outlined.ChevronRight else Icons.Outlined.ChevronLeft,
+                        if (expanded) "收起会话工具" else if (unread) "会话工具，有任务更新" else "会话工具", Modifier.size(18.dp))
+                }
             }
         }
     }
@@ -97,12 +98,31 @@ import kotlin.math.roundToInt
                 LaunchedEffect(room.id, state.roomProgress) {
                     if (room.id in state.roomProgress.pending) model.seeRoomTasks(room.id)
                 }
+                var filter by rememberSaveable(room.id) { mutableStateOf<TaskStage?>(null) }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(listOf(null, TaskStage.ACTIVE, TaskStage.REVIEW, TaskStage.COMPLETED)) { stage ->
+                        FilterChip(selected = filter == stage, onClick = { filter = stage },
+                            label = { Text(stage?.label ?: "全部") })
+                    }
+                }
+                fun stageOf(task: BoardTask): TaskStage {
+                    val steps = rows.getValue(task)
+                    return if (state.taskIndexComplete && task.stage == TaskStage.ACTIVE &&
+                        steps.isNotEmpty() && steps.all { it.stage == TaskStage.COMPLETED }
+                    ) TaskStage.REVIEW else task.stage
+                }
+                val shown = tasks.filter { filter == null || stageOf(it) == filter }
                 LazyColumn {
-                    if (tasks.isEmpty()) item { Text(if (state.loading) "正在刷新…" else "暂无关联任务") }
-                    items(tasks, key = { it.id }) { task ->
+                    if (shown.isEmpty()) item { Text(if (state.loading) "正在刷新…" else "暂无关联任务") }
+                    items(shown, key = { it.id }) { task ->
+                        val stage = stageOf(task)
                         Column(Modifier.fillMaxWidth().clickable { model.openRoomTask(task.id) }.padding(vertical = 10.dp)) {
-                            Text(task.title, style = MaterialTheme.typography.labelMedium)
-                            Text("${task.assignee} · ${task.stage.label}", style = MaterialTheme.typography.bodySmall, color = task.stage.color())
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (stage == TaskStage.COMPLETED) Icon(Icons.Outlined.CheckCircle, null, Modifier.size(16.dp), androidx.compose.ui.graphics.Color(0xff29ca65))
+                                if (stage == TaskStage.ACTIVE) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                                Text(task.title, style = MaterialTheme.typography.labelMedium, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            }
+                            Text("${task.assignee} · ${stage.label}", style = MaterialTheme.typography.bodySmall, color = stage.color())
                             val steps = rows.getValue(task)
                             if (steps.isNotEmpty()) StepProgress(steps, state.taskIndexComplete)
                         }

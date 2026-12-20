@@ -10,6 +10,23 @@ import org.junit.Test
 class FilePreviewTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun imageZoomAndExportKeepTheOriginalAvailable() {
+        val bitmap = android.graphics.Bitmap.createBitmap(128, 80, android.graphics.Bitmap.Config.ARGB_8888)
+        val image = java.io.ByteArrayOutputStream().use { bytes ->
+            bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, bytes)
+            bytes.toByteArray()
+        }
+        val request = PreviewRequest("sample.png", origin = "会话附件") { FilePayload(image, "image/png") }
+        compose.setContent { AppTheme { FilePreviewDialog(request) {} } }
+        compose.waitUntil(8000) { compose.onAllNodesWithText("放大").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("适配").assertIsNotEnabled()
+        compose.onNodeWithText("放大").performClick()
+        compose.onNodeWithText("适配").assertIsEnabled().performClick()
+        compose.onNodeWithText("缩小").assertIsNotEnabled()
+        compose.onNodeWithText("下载原文件").assertIsEnabled()
+        compose.onNodeWithText("分享原文件").assertIsEnabled()
+    }
+
     @Test fun powerPointPageSelectionAndTextUseTheOriginalSlide() {
         val arguments = androidx.test.platform.app.InstrumentationRegistry.getArguments()
         val fixture = arguments.getString("atSlides")

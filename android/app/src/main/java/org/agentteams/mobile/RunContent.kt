@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -256,8 +257,7 @@ import org.agentteams.mobile.core.*
                 }
             }
             .heightIn(min = 48.dp).padding(vertical = 7.dp)
-            .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(8.dp))
-            .padding(horizontal = 8.dp),
+            .padding(horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (streaming) {
                 val tint = when {
@@ -277,11 +277,13 @@ import org.agentteams.mobile.core.*
                 Text(if (tools.isNotEmpty() && runLabel?.startsWith("等待") != true) counts else title, Modifier.weight(1f),
                     style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             } else {
-                Icon(Icons.Outlined.List, "执行过程", Modifier.size(16.dp), tint = muted)
+                if (completed) {
+                    Icon(Icons.Outlined.CheckCircle, "执行过程", Modifier.size(16.dp), tint = androidx.compose.ui.graphics.Color(0xff29ca65))
+                    Text("已完成", style = MaterialTheme.typography.bodySmall)
+                } else Icon(Icons.Outlined.List, "执行过程", Modifier.size(16.dp), tint = muted)
                 Text(counts, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
                     color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (completed) Icon(Icons.Filled.Check, "已完成", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.tertiary)
             if (failed > 0) Icon(Icons.Outlined.ErrorOutline, "$failed 次工具调用失败",
                 Modifier.size(15.dp), tint = MaterialTheme.colorScheme.error)
             if (blocks.isNotEmpty()) Icon(if (expanded) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
@@ -289,7 +291,7 @@ import org.agentteams.mobile.core.*
         }
         val preview = streaming && disclosure == null && tools.isNotEmpty()
         if (expanded || preview) {
-            val rows = if (preview) groups.filter { calls[it.indices.first()] != null } else groups
+            val rows = groups
             val accessibility = LocalContext.current.getSystemService(android.view.accessibility.AccessibilityManager::class.java)
             val largeRows = LocalDensity.current.fontScale >= 1.3f || accessibility?.isTouchExplorationEnabled == true || focusedIndex >= 0
             val rowHeight = with(LocalDensity.current) { (if (largeRows) 48.dp else 26.dp).roundToPx().toDp() }
@@ -317,6 +319,7 @@ import org.agentteams.mobile.core.*
                         .padding(end = 4.dp).heightIn(min = height), verticalAlignment = Alignment.CenterVertically) {
                         StepMarker(if (streaming && data["isStreaming"] == JsonPrimitive(true)) "进行中" else "已完成")
                         if (timed) TimeColumn(gap = gap, height = height)
+                        Icon(Icons.Outlined.Lightbulb, "思考", Modifier.padding(end = 4.dp).size(15.dp))
                         val title = text.lineSequence().firstOrNull { it.isNotBlank() }?.trim() ?: "思考摘要"
                         if (open) SelectionContainer(Modifier.weight(1f)) {
                             Text(text, style = MaterialTheme.typography.bodyMedium, color = muted)
@@ -359,7 +362,7 @@ import org.agentteams.mobile.core.*
                     for (index in row.indices) key(stepKey(index)) { Step(index, reveal, nested = true) }
                 }
             }
-            if (tools.isEmpty()) {
+            if (tools.isEmpty() && rows.size <= 4) {
                 for (row in rows) key(row.key) { Group(row) }
             } else {
                 val list = rememberLazyListState()
@@ -459,7 +462,7 @@ import org.agentteams.mobile.core.*
         "进行中" -> CircularProgressIndicator(marker.semantics { contentDescription = status },
             color = MaterialTheme.colorScheme.tertiary, strokeWidth = 1.5.dp)
         "失败" -> Icon(Icons.Outlined.ErrorOutline, status, marker, tint = MaterialTheme.colorScheme.error)
-        "已完成" -> Icon(Icons.Outlined.CheckCircle, status, marker)
+        "已完成" -> Icon(Icons.Outlined.CheckCircle, status, marker, tint = androidx.compose.ui.graphics.Color(0xff29ca65))
         else -> Icon(Icons.Outlined.HelpOutline, status, marker, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
@@ -505,7 +508,16 @@ import org.agentteams.mobile.core.*
                     "wait_agent", "close_agent", "subagent" -> Icons.Outlined.People
                     else -> if (step.isCommand) Icons.Outlined.Terminal else Icons.Outlined.Build
                 }
-                Icon(icon, if (step.isCommand) "终端" else null, Modifier.padding(end = 4.dp).size(if (nested) 12.dp else 15.dp),
+                val product = when (step.product) {
+                    ToolProduct.BOT -> R.drawable.tool_bot
+                    ToolProduct.GITHUB -> R.drawable.tool_gh
+                    ToolProduct.A2A -> R.drawable.tool_a2a
+                    ToolProduct.HARNESS -> R.drawable.agentteams_brand
+                    ToolProduct.MCP -> R.drawable.tool_mcp
+                    null -> null
+                }
+                if (product != null) Image(painterResource(product),null,Modifier.padding(end = 4.dp).size(if (nested) 12.dp else 15.dp))
+                else Icon(icon, if (step.isCommand) "终端" else null, Modifier.padding(end = 4.dp).size(if (nested) 12.dp else 15.dp),
                     tint = if (nested) muted else LocalContentColor.current)
             }
             val title = if (details && !step.isCommand) listOfNotNull(step.action, step.name.takeIf { it.isNotBlank() })

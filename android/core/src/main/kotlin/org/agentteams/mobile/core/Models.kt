@@ -62,6 +62,7 @@ class ServerAddress(raw: String) {
     val role: String = "",
     val leaderDMRoomID: String = "",
     val team: String? = null, val skills: List<String> = emptyList(),
+    val state: String? = null,
 ) { val id: String get() = matrixUserID.ifEmpty { name } }
 @Serializable data class ManagerList(val managers: List<Assistant> = emptyList())
 @Serializable data class WorkerList(val workers: List<Assistant> = emptyList())

@@ -19,6 +19,8 @@ import androidx.compose.material.icons.outlined.MicNone
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.activity.compose.BackHandler
@@ -30,10 +32,48 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.agentteams.mobile.core.ChatExecution
 
+// Only use a speculative transcript after the full silence window. A resumed
+// phrase invalidates it even when the decoder has already finished.
+internal class LocalSpeechWindow(
+    private val scope: CoroutineScope,
+    private val continuous: Boolean,
+    private val recognize: suspend (ShortArray) -> String,
+) {
+    private val inference = Mutex()
+    private var heard = false
+    private var quiet = 0
+    private var prediction: Deferred<Result<String>>? = null
+    val finished get() = quiet >= if (continuous) 16000 else 11200
+
+    fun append(samples: ShortArray, end: Int, read: Int, peak: Float) {
+        if (peak > 0.025f) {
+            heard = true
+            quiet = 0
+            prediction?.cancel()
+            prediction = null
+        } else if (heard) {
+            quiet += read
+            if (quiet >= 5600 && prediction == null) {
+                val snapshot = samples.copyOf(end)
+                prediction = scope.async(Dispatchers.Default) {
+                    inference.withLock {
+                        runCatching { recognize(snapshot) }
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun transcript(audio: ShortArray): String =
+        prediction?.await()?.getOrThrow() ?: inference.withLock { recognize(audio) }
+}
+
 @SuppressLint("MissingPermission") // Only called after the RECORD_AUDIO permission result.
-private suspend fun recordAudio(volume: (Float) -> Unit, finished: () -> Boolean) = withContext(Dispatchers.IO) {
+private suspend fun recordAudio(window: LocalSpeechWindow?, volume: (Float) -> Unit, finished: () -> Boolean) = withContext(Dispatchers.IO) {
     val size = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
     check(size > 0) { "设备无法使用麦克风" }
     val recorder = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000,
@@ -43,14 +83,16 @@ private suspend fun recordAudio(volume: (Float) -> Unit, finished: () -> Boolean
         check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "无法启动录音" }
         val samples = ShortArray(16000 * 60)
         var count = 0
-        while (!finished() && count < samples.size) {
+        while (!finished() && window?.finished != true && count < samples.size) {
             ensureActive()
             val read = recorder.read(samples, count, minOf(1600, samples.size - count))
             check(read > 0) { "录音中断，请重试" }
             var peak = 0
             for (i in count until count + read) peak = maxOf(peak, kotlin.math.abs(samples[i].toInt()))
-            volume((peak / 8000f).coerceAtMost(1f))
             count += read
+            val level = (peak / 8000f).coerceAtMost(1f)
+            volume(level)
+            window?.append(samples, count, read, level)
         }
         samples.copyOf(count)
     } finally {
@@ -60,7 +102,9 @@ private suspend fun recordAudio(volume: (Float) -> Unit, finished: () -> Boolean
 }
 
 @Composable internal fun RowScope.SpeechInput(enabled: Boolean, model: AppViewModel, route: Pair<String, ChatExecution?>, append: (String, Boolean) -> Unit,
-    error: (String?) -> Unit, navigation: Boolean = false, normal: @Composable RowScope.(@Composable () -> Unit) -> Unit) {
+    error: (String?) -> Unit, navigation: Boolean = false,
+    continuous: Boolean = false, feedback: (String) -> Unit = {}, longPress: (() -> Unit)? = null,
+    normal: @Composable RowScope.(@Composable () -> Unit) -> Unit) {
     val context = LocalContext.current
     val latestRoute by rememberUpdatedState(route)
     var recordedRoute by remember { mutableStateOf<Pair<String, ChatExecution?>?>(null) }
@@ -103,7 +147,7 @@ private suspend fun recordAudio(volume: (Float) -> Unit, finished: () -> Boolean
     LaunchedEffect(busy, status == null) {
         if (!busy || status != null) return@LaunchedEffect
         seconds = 0
-        while (seconds < (if (navigation) 12 else 60)) { delay(1000); seconds++ }
+        while (seconds < (if (navigation && !continuous) 12 else 60)) { delay(1000); seconds++ }
         finish()
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
@@ -117,23 +161,31 @@ private suspend fun recordAudio(volume: (Float) -> Unit, finished: () -> Boolean
             recording = scope.launch {
                 val current = coroutineContext.job
                 try {
-                    var silence = 0
-                    var heardVoice = false
-                    val audio = recordAudio({ peak ->
+                    val dir = context.cacheDir.resolve("whisper-ff41770")
+                    val prepared by lazy { async {
+                        runCatching {
+                            model.prepareSpeech(dir) { index ->
+                                if (current.isActive && status != null) status = "正在下载本地模型（$index/4）"
+                            }
+                        }
+                    } }
+                    suspend fun recognize(samples: ShortArray): String {
+                        prepared.await().getOrThrow()
+                        return transcribe(dir, samples)
+                    }
+                    val window = if (navigation) LocalSpeechWindow(this,continuous,::recognize) else null
+                    val audio = recordAudio(window, { peak ->
                         if (current.isActive) level(peak)
-                        if (peak > 0.025f) { heardVoice = true; silence = 0 } else silence++
-                    }) { status != null || (navigation && heardVoice && silence >= 15) }
+                        if (navigation && peak > 0.025f) prepared.start()
+                    }) { status != null }
                     if (audio.none { it > 128 || it < -128 }) {
                         error("未听到语音，请检查麦克风后重试")
                         return@launch
                     }
-                    val dir = context.cacheDir.resolve("whisper-ff41770")
                     status = "正在准备本地转写…"
-                    model.prepareSpeech(dir) { index ->
-                        if (current.isActive) status = "正在下载本地模型（$index/4）"
-                    }
+                    prepared.await().getOrThrow()
                     status = "正在本地转写…"
-                    val text = transcribe(dir, audio)
+                    val text = window?.transcript(audio) ?: recognize(audio)
                     if (text.isBlank()) error("未识别到文字，请重试") else if (latestRoute == recordedRoute) onResult(text, sendAfter)
                 } catch (failure: Exception) {
                     if (failure is CancellationException) throw failure
@@ -166,7 +218,7 @@ private suspend fun recordAudio(volume: (Float) -> Unit, finished: () -> Boolean
                 override fun onError(code: Int) {
                     if (active !== recognizer) return
                     close()
-                    error("语音识别失败（$code），可重新录音")
+                    error(if (continuous && (code == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || code == SpeechRecognizer.ERROR_NO_MATCH)) "未听到语音" else "语音识别失败（$code），可重新录音")
                 }
                 override fun onResults(results: Bundle?) {
                     if (active !== recognizer) return
@@ -178,14 +230,30 @@ private suspend fun recordAudio(volume: (Float) -> Unit, finished: () -> Boolean
             recognizer.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                .apply { if (continuous) putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L) }
                 .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true))
         } catch (_: RuntimeException) {
             close()
             error("无法启动录音，请检查系统语音服务")
         }
     }
+    if (continuous) {
+        LaunchedEffect(Unit) {
+            recordedRoute = route
+            permission.launch(Manifest.permission.RECORD_AUDIO)
+        }
+        LaunchedEffect(status,partial) { feedback(status ?: partial) }
+        return
+    }
     if (!busy) normal {
-        IconButton(modifier = Modifier.size(if (navigation) 48.dp else 36.dp, 48.dp), enabled = enabled, onClick = { error(null); recordedRoute = route; permission.launch(Manifest.permission.RECORD_AUDIO) }) {
+        val start = { error(null); recordedRoute = route; permission.launch(Manifest.permission.RECORD_AUDIO) }
+        if (navigation && longPress != null) {
+            Box(Modifier.size(48.dp).combinedClickable(enabled = enabled, onClick = start,
+                onLongClickLabel = "持续语音，停顿一秒后自动发送", onLongClick = longPress),
+                contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.MicNone, "语音导航", Modifier.size(19.dp))
+            }
+        } else IconButton(modifier = Modifier.size(if (navigation) 48.dp else 36.dp, 48.dp), enabled = enabled, onClick = start) {
             Icon(Icons.Outlined.MicNone, if (navigation) "语音导航" else "语音", Modifier.size(19.dp))
         }
     } else if (navigation) {
