@@ -115,6 +115,9 @@ class ApiClient(rootFile: java.io.File? = null) {
             })
         }
         response.use {
+            if (file && it.isSuccessful && it.code != 200 && path.take(4) == listOf("_matrix", "client", "v1", "media")) {
+                throw IOException("附件下载不完整")
+            }
             if (!it.isSuccessful) {
                 if (noStore) throw ApiException(it.code,"安全输入请求失败")
                 val raw = it.peekBody(8192).string()

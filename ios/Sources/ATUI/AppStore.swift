@@ -350,7 +350,10 @@ public final class AppStore {
 
     private func reset() {
         cancelHistoryWrites()
-        if let session { messageCache?.removeAccount(session.id) }
+        if let session {
+            messageCache?.removeAccount(session.id)
+            Task { await ChatMediaCache.shared.clear(session.id) }
+        }
         refreshing = nil; refreshed = false; loading = false
         fileFolders = [:]; fileTeam = ""; artifacts = ArtifactSelection()
         board = TaskBoardFilter(); projects = []; boardError = nil; reversed = false
@@ -482,6 +485,7 @@ public final class AppStore {
         executionSnapshot = nil
         matrix = MatrixState()
         syncRetry = UUID()
+        try await ChatMediaCache.shared.clearAll()
         try await messageCache?.clear()
     }
 
