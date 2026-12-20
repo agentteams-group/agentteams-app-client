@@ -918,6 +918,26 @@ struct APITests {
         }
     }
 
+    @Test func taskCardDecisionsGoToController() async throws {
+        let event = try JSONDecoder().decode(MatrixEvent.self, from: Data("""
+        {"event_id":"$card","sender":"@leader:s","type":"m.room.message","content":{"body":"Review","org.agentteams.approval":{"version":1,"runtime":"task","reply_format":"task_review","task_id":"exec-1","status":"pending","request_id":"task-review-v1:abc","context_id":"sub-1","tool_name":"Review"}}}
+        """.utf8))
+        var room = ChatRoom(id: "!r:s")
+        room.ingest([event])
+        let card = try #require(Approval(message: room.messages[0], roomID: room.id))
+        for allow in [true, false] {
+            let api = client { request in
+                #expect(request.url?.path == "/prefix/api/v1/tasks/exec-1/review-decision")
+                #expect(request.httpMethod == "POST")
+                #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-token")
+                let body = try JSONDecoder().decode([String:String].self, from: request.bodyData)
+                #expect(body == ["requestId":"task-review-v1:abc","eventId":"$card","submissionId":"sub-1","decision":allow ? "approved" : "rejected"])
+                return (202, #"{"status":"submitted"}"#)
+            }
+            try await api.decideTask(session(), approval: card, allow: allow)
+        }
+    }
+
     @Test func approvalCommandsTargetEachRuntimeAndRejectInvalidIDs() throws {
         for runtime in ["openclaw", "qwenpaw", "hermes", "deepseek-harness", "openhuman", "codex"] {
             let event = try JSONDecoder().decode(MatrixEvent.self, from: Data("""

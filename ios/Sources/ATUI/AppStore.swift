@@ -1276,6 +1276,17 @@ public final class AppStore {
         guard approvals.contains(approval) else { error = "审批已更新或结束，请重新核对请求。"; return false }
         sendingDecisions.insert(approval.id)
         defer { if session?.id == s.id { sendingDecisions.remove(approval.id) } }
+        if approval.taskID != nil {
+            do {
+                try await api.decideTask(s, approval: approval, allow: approve)
+                guard session?.id == s.id else { return false }
+                submittedApprovals.insert(approval.id)
+                return true
+            } catch {
+                if session?.id == s.id { self.error = error.localizedDescription }
+                return false
+            }
+        }
         let sent = await send(room: approval.roomID, text: approval.command(approve: approve), target: approval.sender,
                               transactionID: transactionID, extra: approval.answerContent(approve: approve, actor: s.userID))
         if sent { submittedApprovals.insert(approval.id) }

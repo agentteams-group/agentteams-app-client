@@ -28,7 +28,7 @@ enum Decision {
         let target = message.reply ?? (relation?.text("rel_type") == "m.reference" ? relation?.text("event_id") : nil)
         switch self {
         case .approval(let a):
-            guard target == a.eventID,id == a.requestID,["approved","rejected"].contains(value.text("answer")),
+            guard a.taskID == nil, target == a.eventID,id == a.requestID,["approved","rejected"].contains(value.text("answer")),
                   value["agent_id"] == nil || value.text("agent_id") == a.sender else { return false }
             return !a.structuredReply || (value.text("kind") == "tool_approval" &&
                 value.text("agent_id") == a.sender && value.text("context_id") == a.contextID)
@@ -132,11 +132,20 @@ extension Workspace {
         return attempts[item.key] != nil ? .retry : .pending
     }
 
-    func submit(_ decision: Decision,source: ChatMessage,sessionID: UUID,body: String,data: Object) async {
+    func submit(_ decision: Decision,source: ChatMessage,sessionID: UUID,body: String,data: Object,taskChoice: Bool? = nil) async {
         let key = decision.key
         guard let s = session,s.id == sessionID,status(decision,source:source).actionable,
               submitting.insert(key).inserted else { return }
         defer { if session?.id == sessionID { submitting.remove(key) } }
+        if case .approval(let card) = decision, card.taskID != nil {
+            guard let choice = taskChoice else { return }
+            await perform { _ in
+                try await api.decideTask(s, approval: card, allow: choice)
+                guard session?.id == sessionID else { return }
+                submitted[key] = (source.id, source.id, [:])
+            }
+            return
+        }
         let transaction = attempts[key].flatMap { $0.0 == data ? $0.1 : nil } ?? UUID().uuidString
         attempts[key] = (data,transaction)
         await perform { _ in
@@ -323,7 +332,12 @@ struct DecisionCard: View {
     }
 
     func answer(_ a: Approval,_ allow: Bool) {
-        submit(a.command(approve:allow),a.answerContent(approve:allow,actor:store.user))
+        if a.taskID != nil {
+            guard let id = store.session?.id else { return }
+            Task { await store.submit(decision,source:message,sessionID:id,body:"",data:[:],taskChoice:allow) }
+        } else {
+            submit(a.command(approve:allow),a.answerContent(approve:allow,actor:store.user))
+        }
     }
     func submit(_ body: String,_ data: Object) {
         guard let id = store.session?.id else { return }
