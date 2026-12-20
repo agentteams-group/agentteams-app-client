@@ -25,11 +25,13 @@ struct ChatMediaActions: View {
 struct ChatVideoAttachment: View {
     let store: AppStore
     let file: WorkspaceFile
+    var sourceTask: BoardTask?
     @State private var download: FileDownload?
     @State private var downloadSession: UUID?
     @State private var poster: CGImage?
     @State private var player: AVPlayer?
     @State private var duration: Duration?
+    @State private var fullscreen = false
     @State private var requested = false
     @State private var failed = false
     @State private var retry = 0
@@ -56,7 +58,7 @@ struct ChatVideoAttachment: View {
         VStack(alignment:.leading,spacing:4) {
             Group {
                 if let player {
-                    VideoPlayer(player:player)
+                    ChatPlayback(player:player,fullscreen:$fullscreen)
                         .accessibilityIdentifier("chat.video.player")
                 } else {
                     Button(action:play) {
@@ -76,8 +78,8 @@ struct ChatVideoAttachment: View {
                         .accessibilityValue(poster == nil ? "" : "预览已加载")
                 }
             }.aspectRatio(16/9,contentMode:.fit)
-                .frame(maxWidth:242)
-                .clipShape(RoundedRectangle(cornerRadius:10))
+                .frame(maxWidth:512)
+                .clipShape(RoundedRectangle(cornerRadius:12))
                 .overlay(alignment:.bottomLeading) {
                     if player == nil, let duration {
                         Text(duration,format:.time(pattern:duration >= .seconds(3600) ? .hourMinuteSecond : .minuteSecond))
@@ -88,21 +90,43 @@ struct ChatVideoAttachment: View {
                     }
                 }
                 .overlay(alignment:.topTrailing) {
-                    fileActions
+                    if !fullscreen { fileActions }
                 }
             if failed && requested {
                 Text("无法加载视频，点按重试。").font(.meta).foregroundStyle(Color.muted)
             }
             if let fileStatus { Text(fileStatus).font(.meta).foregroundStyle(Color.muted) }
         }
-        .sheet(item:$export) { item in
+        .fullScreenCover(isPresented:$fullscreen) {
+            if let player {
+                ChatPlayback(player:player,fullscreen:$fullscreen)
+                    .background(Color.black.ignoresSafeArea())
+                    .overlay(alignment:.topTrailing) { fileActions.padding(8) }
+                    .overlay(alignment:.top) {
+                        if let fileStatus { Text(fileStatus).font(.meta).foregroundStyle(.white).padding(8).background(.black.opacity(0.7),in:Capsule()).padding(.horizontal,60) }
+                    }
+                    .sheet(item:$export) { item in
+                        switch item {
+                        case .download(let file): VideoDownloadPicker(file:file)
+                        case .share(let file): AttachmentShareSheet(original:file).presentationDetents([.medium,.large])
+                        }
+                    }
+                    .alert("保存后团队成员可见",isPresented:Binding(get:{ confirmTeam != nil },
+                        set:{ if !$0 { confirmTeam = nil } }),presenting:confirmTeam) { team in
+                            Button("保存到 " + team.title) { Task { await save(to:team) } }
+                            Button("取消",role:.cancel) {}
+                        }
+
+            }
+        }
+        .sheet(item:fullscreen ? .constant(nil) : $export) { item in
             switch item {
             case .download(let file): VideoDownloadPicker(file:file)
             case .share(let file): AttachmentShareSheet(original:file).presentationDetents([.medium,.large])
             }
         }
-        .confirmationDialog("保存后团队成员可见",isPresented:Binding(get:{ confirmTeam != nil },
-            set:{ if !$0 { confirmTeam = nil } }),titleVisibility:.visible,presenting:confirmTeam) { team in
+        .alert("保存后团队成员可见",isPresented:Binding(get:{ !fullscreen && confirmTeam != nil },
+            set:{ if !$0 { confirmTeam = nil } }),presenting:confirmTeam) { team in
                 Button("保存到 " + team.title) { Task { await save(to:team) } }
                 Button("取消",role:.cancel) {}
             }
@@ -131,6 +155,7 @@ struct ChatVideoAttachment: View {
             }
         }
         .onDisappear {
+            guard !fullscreen else { return }
             player?.pause()
             player = nil
             requested = false
@@ -154,6 +179,9 @@ struct ChatVideoAttachment: View {
                 VStack(alignment:.leading,spacing:0) {
                     switch actionPage {
                     case .main:
+                        if sourceTask != nil {
+                            menuRow("来源任务",icon:"checklist",centered:true) { choose(.source) }
+                        }
                         menuRow("下载",icon:"arrow.down.to.line",centered:true) { choose(.download) }
                         menuRow("保存",icon:"folder",centered:true) { actionPage = .save }
                             .disabled(store.profile == nil || BrowserFile.workspace(file).destination == nil)
@@ -201,6 +229,9 @@ struct ChatVideoAttachment: View {
         guard let action = pendingAction else { return }
         pendingAction = nil
         switch action {
+        case .source:
+            fullscreen = false
+            if let sourceTask { store.path.append(.task(sourceTask.id)) }
         case .download: Task { await withOriginal { file,_ in export = .download(file) } }
         case .share: Task { await withOriginal { file,_ in export = .share(file) } }
         case .personal: Task { await save() }
@@ -259,7 +290,7 @@ struct ChatVideoAttachment: View {
 }
 
 private enum VideoActionPage { case main, save, teams }
-private enum VideoFileAction { case download, share, personal, team(Team) }
+private enum VideoFileAction { case source, download, share, personal, team(Team) }
 
 private enum VideoExport: Identifiable {
     case download(FileDownload)

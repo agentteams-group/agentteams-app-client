@@ -7,6 +7,11 @@ struct ChatView: View {
     let destination: RoomDestination
     var voiceNavigation: (() -> Void)? = nil
     var voiceAction: Binding<VoiceChatAction?>? = nil
+    var listening: Binding<Bool>? = nil
+    var navigating = false
+    @AppStorage("navigation.toolsCollapsed") private var toolsCollapsed = false
+    private var continuous: Bool { listening?.wrappedValue == true }
+    @Environment(\.colorScheme) private var appearance
     @FocusState private var composerFocused: Bool
     #if os(iOS)
     @State private var visibleReply: String?
@@ -39,6 +44,8 @@ struct ChatView: View {
     @State private var searching = false
     @State private var voiceSearchTerm = ""
     @State private var voiceSearchRevision = UUID()
+    @State private var assistantActions = false
+    @State private var assistantSettings = false
     @State private var squadSent = false
     @State private var squadTemplates = [SquadTemplate]()
     @State private var searchTarget: String?
@@ -186,7 +193,10 @@ struct ChatView: View {
                         ConversationTools(unread:store.conversationTasks.unread.contains(destination.id),
                                           creations:store.conversationTasks.creations[destination.id] ?? [],
                                           active:visible && phase == .active && !timelineCovered,
-                                          voiceNavigation:voiceNavigation) { item in
+                                          voiceNavigation:voiceNavigation,continuous:writable ? {
+                                              composerFocused = false
+                                              listening?.wrappedValue.toggle()
+                                          } : nil) { item in
                             composerFocused = false
                             shelf = item
                         }.id(destination.id)
@@ -220,7 +230,9 @@ struct ChatView: View {
                     .frame(maxWidth:.infinity,minHeight:44).background(Color.surface)
                     .overlay(alignment:.top) { Divider() }
             }
-            else if room?.encrypted != true && !searching { composer }
+            else if room?.encrypted != true && !searching {
+                composer
+            }
         }
     }
 
@@ -244,24 +256,60 @@ struct ChatView: View {
                 }.allowsHitTesting(false)
             }
         }
+        .safeAreaInset(edge:.top,spacing:0) {
+            if isAssistant && !searching && !size.isAccessibilitySize {
+                Color.clear.frame(height:24)
+                    .background(alignment:.bottom) {
+                        LinearGradient(stops:[.init(color:.surface,location:0.87),.init(color:.surface.opacity(0),location:1)],
+                                       startPoint:.top,endPoint:.bottom)
+                            .frame(height:180)
+                    }.allowsHitTesting(false)
+            }
+        }
         .managerSquadCatalog(managerInput,templates:$squadTemplates,sent:$squadSent)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                let role = destination.target == nil ? "\(room?.members.count ?? 0) 位成员" : destination.team.map { "团队助手 · " + $0 } ?? "平台助手"
-                HStack(spacing: 8) {
-                    Avatar(store: store, roomID: destination.id, side: 30)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(destination.name).font(.bar).lineLimit(1)
-                            .accessibilityLabel(destination.name + "、" + role)
-                            .accessibilityAddTraits(.isHeader)
-                            .accessibilityIdentifier("chat.heading")
-                        Text(role).font(.meta).foregroundStyle(Color.muted).accessibilityHidden(true)
+                if isAssistant && !searching {
+                    let identity = store.assistantRooms.first { $0.id == destination.id }
+                    let online = identity?.target.flatMap { target in
+                        store.allAssistants.first { $0.matrixUserID == target }?.isOnline
                     }
-                }
-            }
-            ToolbarItem {
-                if let managerInput, !squadTemplates.isEmpty {
-                    ManagerSquadEntry(context:managerInput,templates:squadTemplates,sent:$squadSent).id(managerInput.key)
+                    let role = identity?.team.map { "团队助手 · " + $0 } ?? "平台助手"
+                    AssistantIdentity(store:store,roomID:destination.id,name:destination.name,role:role,online:online) {
+                        assistantActions = true
+                    }.popover(isPresented:$assistantActions) {
+                        VStack(alignment:.leading,spacing:0) {
+                            Text(online == false ? role + " · 助手不在线" : role)
+                                .font(.meta).foregroundStyle(Color.muted).padding(.vertical,8)
+                            Divider()
+                            if let managerInput {
+                                ManagerSquadEntry(context:managerInput,templates:$squadTemplates,sent:$squadSent).id(managerInput.key)
+                                Divider()
+                            }
+                            Button { assistantSettings = true } label: {
+                                Label("提醒设置",systemImage:"wrench").frame(minHeight:44)
+                            }
+                        }.font(.callout).buttonStyle(.plain).padding(.horizontal,16).padding(.vertical,4)
+                            .fixedSize().presentationCompactAdaptation(.popover)
+                            .sheet(isPresented:$assistantSettings) {
+                                NavigationStack {
+                                    List { ReminderSettings(store:store,destination:destination) }
+                                        .detailBar("提醒设置").toolbar { Button("完成") { assistantSettings = false } }
+                                }
+                            }
+                    }
+                } else {
+                    let role = destination.target == nil ? "\(room?.members.count ?? 0) 位成员" : destination.team.map { "团队助手 · " + $0 } ?? "平台助手"
+                    HStack(spacing: 8) {
+                        Avatar(store: store, roomID: destination.id, side: 30)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(destination.name).font(.bar).lineLimit(1)
+                                .accessibilityLabel(destination.name + "、" + role)
+                                .accessibilityAddTraits(.isHeader)
+                                .accessibilityIdentifier("chat.heading")
+                            Text(role).font(.meta).foregroundStyle(Color.muted).accessibilityHidden(true)
+                        }
+                    }
                 }
             }
             ToolbarItem {
@@ -279,8 +327,9 @@ struct ChatView: View {
         }
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Color.surface, for: .navigationBar)
+        .toolbarBackground(appearance == .dark ? Color.rgb(0x22252B) : Color.white, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarColorScheme(appearance,for:.navigationBar)
         .navigationDestination(item:$previewDraft) { id in
             if let file = draft.attachment, file.id == id { DraftPreview(file:file) }
         }
@@ -291,9 +340,19 @@ struct ChatView: View {
         .onChange(of:store.queues[destination.id]?.isEmpty != false) { _, empty in
             if empty { showQueue = false }
         }
-        .sheet(isPresented: $context) { roomContext }
+        .sheet(isPresented: $context) {
+            roomContext.presentationDetents(isAssistant ? [.medium,.large] : [.large])
+        }
+        .onChange(of:navigating) { _, active in
+            if active { shelf = nil; context = false }
+        }
         .sheet(item:$shelf) { item in
             ConversationPanel(store:store,roomID:destination.id,item:item)
+                #if os(iOS)
+                .overlay(alignment:.trailing) {
+                    if continuous { VoiceNavigationButton(action:{}).background(.regularMaterial,in:Circle()) }
+                }
+                #endif
         }
         .sheet(item:$reading) { selected in
             NavigationStack {
@@ -432,6 +491,9 @@ struct ChatView: View {
             : store.tasks.filter { $0.roomID == destination.id }
         return NavigationStack {
             List {
+                if !tasks.isEmpty {
+                    ConversationTaskSection(store:store,tasks:tasks,roomID:destination.id,context:$context)
+                }
                 if isAssistant {
                     ReminderSettings(store: store, destination: destination)
                 }
@@ -440,13 +502,6 @@ struct ChatView: View {
                         HStack {
                             Avatar(store: store, roomID: destination.id, userID: id, side: 26)
                             LabeledContent(room?.members[id] ?? id, value: store.memberRole(id,room:destination.id))
-                        }
-                    }
-                }
-                if !tasks.isEmpty {
-                    Section("关联任务") {
-                        ForEach(tasks) { task in
-                            Button(task.title) { context = false; store.path.append(.task(task.id)) }
                         }
                     }
                 }
@@ -481,22 +536,45 @@ struct ChatView: View {
     }
 
     // A short page of mixed-height replies can make LazyVStack oscillate between
-    // height estimates after a prepend. Measure up to one Matrix page directly.
+    // height estimates after a prepend. Measure two Matrix pages directly so the first prepend stays in the same stack.
     @ViewBuilder private func timelineStack<Content: View>(count: Int, @ViewBuilder content: () -> Content) -> some View {
-        if #available(iOS 18, macOS 15, *), count <= 50 {
+        if #available(iOS 18, macOS 15, *), count <= 100 {
             VStack(spacing:7,content:content)
         } else {
             LazyVStack(spacing:7,content:content)
         }
     }
 
+    // The stack already supplies 7 pt. Keep media with its caption, and
+    // use more space between independent replies without repeating the sender.
+    private func replyInset(_ rows: [ConversationRow], at index: Int, assistant: Bool) -> CGFloat {
+        guard assistant, index > 0 else { return 0 }
+        let current = rows[index].message
+        let previous = rows[index-1].message
+        guard current.sender == destination.target else { return 0 }
+        guard previous.sender == current.sender else { return 5 }
+        if current.runID != nil && current.runID == previous.runID { return 0 }
+        let nearby = abs(current.timestamp - previous.timestamp) <= 300_000
+        if nearby && (current.attachment != nil || previous.attachment != nil) { return 1 }
+        return nearby && current.runID == previous.runID ? 7 : 15
+    }
+
     private var timeline: some View {
         let agents = Set(store.allAssistants.compactMap(\.matrixUserID))
         let humans = store.humanIDs
-        let messages = timelineCache.rows(in:room,agents:agents,thread:thread)
-        let pendingReply = store.session.flatMap { room?.awaitingAssistantReply(in:messages.map(\.message),user:$0.userID,agents:agents) }
+        // Resolve the room directory once per timeline, not once per bubble.
+        let assistant = store.assistantRooms.first { $0.id == destination.id }
+        let peer = assistant.flatMap { assistant in
+            if let target = assistant.target { return target }
+            let candidates = room?.members.keys.filter { agents.contains($0) } ?? []
+            return candidates.count == 1 ? candidates.first : nil
+        }
+        let showGroupReads = store.matrix.usesGroupReadStatus(room:destination.id,assistant:assistant != nil)
+        let messages = timelineCache.rows(in:room,agents:agents,thread:thread,assistant:assistant != nil)
+        let chatMessages = messages.map(\.message)
+        let pendingReply = store.session.flatMap { room?.awaitingAssistantReply(in:chatMessages,user:$0.userID,agents:agents) }
         let manager = managerInput
-        let markers = manager?.markers(in:messages.map(\.message)) ?? [:]
+        let markers = manager?.markers(in:chatMessages) ?? [:]
         let turnDurations = timelineCache.turnDurations
         let selected = thread == nil ? selectedRun : nil
         let actionRow = selected.flatMap { run in
@@ -554,21 +632,25 @@ struct ChatView: View {
                             let match = searchSummary.flatMap { searchTarget == nil && row.eventIDs.contains($0.event) ? $0.step : nil }
                             bubble(message, process: row.process, showsProcessBody:row.processOrigin != nil, relatedAttachments:row.relatedAttachments, agents: agents, humans: humans,
                                    searchSummary:match,elapsed:turnDurations[row.id],control:row.id == actionRow ? selected : nil,
-                                   managerInput:manager,secureMarker:markers[message.id])
+                                   managerInput:manager,secureMarker:markers[message.id],peer:peer,groupReadStatus:showGroupReads)
+                                .padding(.top,replyInset(messages,at:index,assistant:assistant != nil))
                                 .background {
                                     if index < 3 || draft.reply == message.id || message.content["url"]?.string?.hasPrefix("mxc://") == true {
-                                        GeometryReader { geometry in
+                                        Color.clear.onGeometryChange(for:HistoryFrames.Anchor?.self) { geometry in
                                             let rect = geometry.frame(in:.scrollView)
-                                            Color.clear.onChange(of:rect,initial:true) { _, frame in
-                                                let y = geometry.frame(in:.global).minY
-                                                frames.record(row.id,frame:frame,viewport:geometry.bounds(of:.scrollView)?.height ?? 0,screenY:y)
-                                                if visible, !following, scrollTarget == nil, let saved = previewAnchor,
-                                                   saved.id == row.id, abs(saved.correction(at:y)) > 1 {
-                                                    previewAnchor = nil
-                                                    restoreAnchor = saved
-                                                }
-                                            }.onDisappear { frames.remove(row.id) }
-                                        }
+                                            guard rect.minY >= 0, let height = geometry.bounds(of:.scrollView)?.height,
+                                                  rect.minY < height else { return nil }
+                                            return HistoryFrames.Anchor.visible(row.id,frame:rect,viewport:height,
+                                                                                screenY:geometry.frame(in:.global).minY)
+                                        } action: { anchor in
+                                            guard let anchor else { frames.remove(row.id); return }
+                                            frames.record(anchor)
+                                            if visible, !following, scrollTarget == nil, let saved = previewAnchor,
+                                               saved.id == row.id, abs(saved.correction(at:anchor.screenY)) > 1 {
+                                                previewAnchor = nil
+                                                restoreAnchor = saved
+                                            }
+                                        }.onDisappear { frames.remove(row.id) }
                                     }
                                 }
                                 #if os(iOS)
@@ -618,6 +700,12 @@ struct ChatView: View {
                         }
                         .onDisappear { if #unavailable(iOS 18, macOS 15) { following = false } }
                 }.padding(.horizontal, 12).padding(.vertical, 7)
+                #if os(iOS)
+                // Assistant prose stays full-width. Its process buttons must clear the floating rail.
+                .environment(\.processDockInset,isAssistant && (showsConversationTools || voiceNavigation != nil)
+                             ? (toolsCollapsed ? 12 : 36) : 0)
+                .padding(.trailing,voiceNavigation != nil && !isAssistant ? (toolsCollapsed ? 12 : 36) : 0)
+                #endif
                 .onGeometryChange(for:Int.self) { Int($0.size.height.rounded()) } action: { _ in
                     if #available(iOS 18, macOS 15, *) { return }
                     guard following, ready, !loadingHistory, !locating, thread == nil, scrollTarget == nil,
@@ -625,6 +713,7 @@ struct ChatView: View {
                     proxy.scrollTo("bottom",anchor:.bottom)
                 }
             }
+            .accessibilityIdentifier("chat.timeline")
             .accessibilityValue("已加载 \(messages.count) 条消息")
             .onGeometryChange(for:CGFloat.self) { $0.frame(in:.global).minY + $0.safeAreaInsets.top } action: { frames.top = $0 }
             .scrollDismissesKeyboard(.interactively)
@@ -753,14 +842,10 @@ struct ChatView: View {
 
     private func bubble(_ message: ChatMessage, process: RunProcess?, showsProcessBody: Bool, relatedAttachments: [ChatMessage], agents: Set<String>, humans: Set<String>,
                         searchSummary: String?, elapsed: String?, control: Execution?, managerInput: ManagerChatContext?,
-                        secureMarker: SecureInputMarker?) -> some View {
+                        secureMarker: SecureInputMarker?, peer: String?, groupReadStatus: Bool) -> some View {
         let mine = message.sender == store.session?.userID
         let readers = mine ? room?.readers(of:message,agents:agents,humans:humans,includeUnconfirmed:groupReadStatus) ?? [] : []
         let results = mine ? room?.supplementReceipts(for:message) ?? [] : []
-        let peer = store.assistantRooms.first { $0.id == destination.id }.flatMap { assistant in
-            let candidates = room?.members.keys.filter { agents.contains($0) } ?? []
-            return assistant.target ?? (candidates.count == 1 ? candidates.first : nil)
-        }
         return MessageBubble(store: store, message: message, process: process, showsProcessBody:showsProcessBody,
                       relatedAttachments:relatedAttachments, roomID: destination.id,
                       searchSummary:searchSummary,elapsed:elapsed,
@@ -965,7 +1050,7 @@ struct ChatView: View {
                             .onGeometryChange(for:CGRect.self) { $0.frame(in:.named("composer")) } action: { composerSlot = $0 }
                         #if os(iOS)
                         VoiceButton(voice:voice,scope:key)
-                            .id("voice/" + key).disabled(!voiceBusy && (!canCompose || !ready || draft.busy || sending || draft.edit != nil))
+                            .id("voice/" + key).disabled(continuous || !voiceBusy && (!canCompose || !ready || draft.busy || sending || draft.edit != nil))
                         #endif
                     }
                     .opacity(recordingBar ? 0 : 1).allowsHitTesting(!recordingBar).accessibilityHidden(recordingBar)
@@ -1034,7 +1119,7 @@ struct ChatView: View {
             }
         }
             .font(.chatBody)
-            .lineLimit(1...(composerFocused ? (size.isAccessibilitySize ? 3 : 6) : 1)).textFieldStyle(.plain).autocorrectionDisabled()
+            .lineLimit(1...(composerFocused ? (size.isAccessibilitySize ? 3 : 5) : 1)).textFieldStyle(.plain).autocorrectionDisabled()
             .focused($composerFocused)
             .frame(minHeight:44).contentShape(Rectangle())
             .onTapGesture { composerFocused = true }
@@ -1201,6 +1286,7 @@ struct ChatView: View {
         guard sessionID == store.session?.id, store.drafts[originalKey]?.transaction == outgoing.transaction else { return }
         if success {
             store.drafts[originalKey] = outgoing.restoredDraft
+            if visible && key == originalKey && outgoing.restoredDraft == nil { composerFocused = false }
             showMentions = false
             if !following || thread != nil { scrollTarget = "bottom" }
         }
@@ -1346,21 +1432,21 @@ extension ChatRoom {
 
 // A composer edit can redraw ChatView without changing any timeline inputs.
 final class TimelineCache {
-    private var snapshot: (room:String, revision:UUID, agents:Set<String>, thread:String?, rows:[ConversationRow])?
+    private var snapshot: (room:String, revision:UUID, agents:Set<String>, thread:String?, assistant:Bool, rows:[ConversationRow])?
     private(set) var turnDurations: [String:String] = [:]
     private(set) var progressiveID: String?
 
-    func rows(in room: ChatRoom?, agents: Set<String>, thread: String?) -> [ConversationRow] {
+    func rows(in room: ChatRoom?, agents: Set<String>, thread: String?, assistant: Bool = false) -> [ConversationRow] {
         guard let room, let revision = room.messageRevision else {
             snapshot = nil
             progressiveID = nil
             turnDurations = [:]
-            return room?.conversation(agents:agents,thread:thread) ?? []
+            return room?.conversation(agents:agents,thread:thread,combineSupplements:assistant) ?? []
         }
-        if let snapshot, snapshot.revision == revision, snapshot.agents == agents, snapshot.thread == thread {
+        if let snapshot, snapshot.revision == revision, snapshot.agents == agents, snapshot.thread == thread, snapshot.assistant == assistant {
             return snapshot.rows
         }
-        let rows = room.conversation(agents:agents,thread:thread)
+        let rows = room.conversation(agents:agents,thread:thread,combineSupplements:assistant)
         turnDurations = Self.durations(in:rows,messages:room.messages)
         // A single sync can include both preview and final. Never replay an observed stream or history.
         if let prior = snapshot, prior.room == room.id, prior.thread == thread, prior.agents == agents,
@@ -1371,7 +1457,7 @@ final class TimelineCache {
            !prior.rows.contains(where:{ $0.message.sender == answer.sender && $0.message.runID == run && $0.message.streaming }) {
             progressiveID = answer.id
         } else if progressiveID != rows.last?.message.id { progressiveID = nil }
-        snapshot = (room.id,revision,agents,thread,rows)
+        snapshot = (room.id,revision,agents,thread,assistant,rows)
         return rows
     }
 
@@ -1393,7 +1479,7 @@ final class TimelineCache {
             guard let run = message.runID, !run.isEmpty else { continue }
             let key = Turn(sender:message.sender,run:run,thread:message.threadID)
             if let process = row.process {
-                let start = row.processOrigin?.timestamp ?? message.timestamp
+                let start = row.progressStart?.timestamp ?? row.processOrigin?.timestamp ?? message.timestamp
                 if start > 0, process.status == nil || process.status == "completed" {
                     starts[key] = min(starts[key] ?? start,start)
                 }
@@ -1471,13 +1557,19 @@ final class HistoryFrames {
         let screenY, alignment: CGFloat
 
         func correction(at y: CGFloat) -> CGFloat { y - screenY }
+
+        static func visible(_ id:String,frame:CGRect,viewport:CGFloat,screenY:CGFloat) -> Self? {
+            guard frame.minY >= 0, frame.minY < viewport else { return nil }
+            let space = viewport - frame.height
+            return Self(id:id,screenY:screenY,alignment:space > 0 ? min(1,frame.minY / space) : 0.5)
+        }
     }
     private var visible = [String:Anchor]()
 
+    func record(_ anchor: Anchor) { visible[anchor.id] = anchor }
+
     func record(_ id: String, frame: CGRect, viewport: CGFloat, screenY: CGFloat) {
-        guard frame.minY >= 0, frame.minY < viewport else { remove(id); return }
-        let space = viewport - frame.height
-        visible[id] = Anchor(id:id,screenY:screenY,alignment:space > 0 ? min(1,frame.minY / space) : 0.5)
+        visible[id] = Anchor.visible(id,frame:frame,viewport:viewport,screenY:screenY)
     }
 
     func remove(_ id: String) { visible[id] = nil }
@@ -1545,6 +1637,7 @@ private struct BottomEdge: ViewModifier {
                 if requested { position.scrollTo(edge:.bottom) }
             }
             .onScrollGeometryChange(for:CGFloat.self) { geometry in
+                guard track else { return 0 }
                 let end = geometry.contentSize.height + geometry.contentInsets.bottom
                 guard end + geometry.contentInsets.top > geometry.containerSize.height else { return 0 }
                 return (end - geometry.visibleRect.maxY).rounded()
@@ -1733,10 +1826,10 @@ private struct MessageBubble: View {
     let locate: (String) -> Void
     private var mine: Bool { message.sender == store.session?.userID }
     private var room: ChatRoom? { store.matrix.rooms[roomID] }
-    @ViewBuilder private func attachmentView(_ file: WorkspaceFile, imageURI: String?) -> some View {
+    @ViewBuilder private func attachmentView(_ file: WorkspaceFile, imageURI: String?, delivery: TaskDelivery?) -> some View {
         #if os(iOS)
         if file.isVideo {
-            ChatVideoAttachment(store:store,file:file)
+            ChatVideoAttachment(store:store,file:file,sourceTask:delivery?.resolve(room:roomID,index:store.taskIndex,tasks:store.tasks)?.task)
                 .id(store.session?.id)
         } else {
             regularAttachmentView(file,imageURI:imageURI)
@@ -1767,7 +1860,7 @@ private struct MessageBubble: View {
         let mentions = MessageMentions(members:room?.members ?? [:],explicit:message.mentionedUsers.filter { $0 != recipient })
         HStack(alignment: .top, spacing: 8) {
             if mine { Spacer(minLength: 28) } else if !assistant { Avatar(store: store, roomID: roomID, userID: message.sender, side: 28) }
-            VStack(alignment: mine ? .trailing : .leading, spacing: 3) {
+            VStack(alignment: mine ? .trailing : .leading, spacing: assistant ? 2 : 3) {
                 if !assistant && elapsed != nil {
                     Text(name).font(.copy.weight(.medium))
                 } else if !assistant && !mine {
@@ -1829,9 +1922,9 @@ private struct MessageBubble: View {
                 if let file = message.attachment {
                     VStack(alignment:.leading,spacing:0) {
                         if !gallery.contains(.workspace(file)) {
-                            attachmentView(file,imageURI:message.imageURI)
+                            attachmentView(file,imageURI:message.imageURI,delivery:agent ? message.delivery : nil)
                         }
-                        if agent, let delivery = message.delivery {
+                        if agent, !file.isVideo, let delivery = message.delivery {
                             if let source = delivery.resolve(room:roomID,index:store.taskIndex,tasks:store.tasks) {
                                 Button { store.path.append(.task(source.task.id)) } label: {
                                     HStack(spacing:6) {
@@ -1849,10 +1942,10 @@ private struct MessageBubble: View {
                                     .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                             }
                         }
-                    }
+                    }.padding(.top,assistant && !displayText.isEmpty ? 6 : 0)
                 }
                 ForEach(relatedAttachments,id:\.id) { item in
-                    if let file = item.attachment { attachmentView(file,imageURI:item.imageURI) }
+                    if let file = item.attachment { attachmentView(file,imageURI:item.imageURI,delivery:agent ? item.delivery : nil).padding(.top,assistant ? 6 : 0) }
                 }
                 if mine || elapsed != nil || (assistant && process == nil && message.execution == nil) {
                     MessageHeader(message:message,name:name,process:false,receipt:receipt,elapsed:elapsed,hideName:assistant,openReading:openReading)

@@ -15,7 +15,7 @@ struct TaskActivity {
     }
 }
 
-struct ConversationTasks {
+struct ConversationTasks: Equatable {
     private(set) var creations = [String:[TaskActivity.Creation]]()
     private struct Progress: Equatable {
         let status: String

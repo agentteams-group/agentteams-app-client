@@ -13,6 +13,12 @@ public struct RootView: View {
     @State private var voiceNavigationPresented = false
     @State private var voiceArchivePresented = false
     @State private var voiceChatAction: VoiceChatAction?
+    @State private var continuous = false
+    @State private var railState = VoiceRailState()
+    @State private var voiceWords = ""
+    @State private var voiceJump: UUID?
+    @State private var voiceAnswer: String?
+    @State private var resolvedVoice: VoiceNavigationAction?
     @State private var testVoiceTranscript: String?
     #if DEBUG && targetEnvironment(simulator)
     @State private var testVoiceCommandIndex = 0
@@ -97,7 +103,7 @@ public struct RootView: View {
                             switch route {
                             case .room(let room):
                                 #if os(iOS)
-                                ChatView(store:store,destination:room,voiceNavigation:presentVoiceNavigation,voiceAction:$voiceChatAction)
+                                ChatView(store:store,destination:room,voiceNavigation:presentVoiceNavigation,voiceAction:$voiceChatAction,listening:$continuous,navigating:resolvedVoice != nil)
                                 #else
                                 ChatView(store:store,destination:room)
                                 #endif
@@ -125,13 +131,33 @@ public struct RootView: View {
                 .overlay {
                     if case .room = store.path.last {} else { VoiceNavigationDock(action:presentVoiceNavigation) }
                 }
-                .accessibilityHidden(voiceNavigationPresented)
+                .environment(continuous ? railState : nil)
+                .onChange(of:continuous) { _, active in
+                    if !active { railState = VoiceRailState() }
+                }
                 .overlay {
+                    if continuous {
+                        ContinuousSpeech(controls:railState,store:store,answer:voiceNavigationPresented ? { voiceAnswer = $0 } : nil,destination:voiceRoom,run:voiceRun,finish:{ continuous = false },
+                            navigate:{ voiceJump = nil; voiceWords = $1; resolvedVoice = $0; voiceNavigationPresented = true },submit:submitVoice)
+                            .id(store.session?.id)
+                    }
+                }
+                .accessibilityHidden(voiceNavigationPresented)
+                .overlay(alignment:.top) {
                     if voiceNavigationPresented {
                         VoiceNavigationBubble(store:store,speech:speech,artifactTask:voiceArtifactTask,
-                                              testTranscript:testVoiceTranscript,close:closeVoiceNavigation,
-                                              navigate:openVoiceNavigationDestination)
+                                              resolved:resolvedVoice,answer:$voiceAnswer,testTranscript:testVoiceTranscript,close:closeVoiceNavigation,
+                                              navigate:openVoiceNavigationDestination,transcript:$voiceWords)
                             .transition(.opacity)
+                    } else if let jump = voiceJump {
+                        VoiceFeedback(status:"正在跳转…",words:voiceWords,spinning:true) {}
+                            .allowsHitTesting(false)
+                            .task(id:jump) {
+                                try? await Task.sleep(for:.milliseconds(650))
+                                if !Task.isCancelled && voiceJump == jump { voiceJump = nil; voiceWords = "" }
+                            }
+                    } else if continuous {
+                        ContinuousFeedback(state:railState).allowsHitTesting(false)
                     }
                 }
                 .environment(speech)
@@ -149,6 +175,7 @@ public struct RootView: View {
                 accountPresented = false
                 voiceFileSearch = nil
                 #if os(iOS)
+                continuous = false
                 closeVoiceNavigation()
                 voiceChatAction = nil
                 voiceArchivePresented = false
@@ -167,7 +194,43 @@ public struct RootView: View {
     }
 
     #if os(iOS)
+    private var voiceRoom: RoomDestination? {
+        guard case .room(let room) = store.path.last,
+              store.assistantRooms.contains(where:{ $0.id == room.id }),
+              store.matrix.rooms[room.id]?.encrypted == false, store.canPost(room.id) else { return nil }
+        return room
+    }
+
+    private var voiceRun: Execution? {
+        guard let room = voiceRoom else { return nil }
+        return store.matrix.rooms[room.id]?.controlTarget(store.active(room.id),mention:nil,reply:nil,
+            single:room.team != nil || store.tasks.contains { $0.roomID == room.id })
+    }
+
+    private func submitVoice(_ words: String, _ intent: String, _ run: Execution?) async -> Bool {
+        guard let destination = voiceRoom, continuous, run == voiceRun, !voiceNavigationPresented,
+              let room = store.matrix.rooms[destination.id], let user = store.session?.userID,
+              !store.sending(in:destination.id) else { return false }
+        let id = UUID().uuidString
+        var text = words
+        var extra: [String:JSONValue] = [:]
+        let outgoing = Draft(text:words)
+        outgoing.address(&text,extra:&extra,room:room,user:user,leader:destination.team != nil ? destination.target : nil)
+        if let run {
+            guard !store.stopping(run,room:destination.id) else { return false }
+            if intent == "queue", store.canQueue(run,room:destination.id) {
+                store.queues[destination.id,default:[]].append(QueuedMessage(id:id,waitingFor:run,text:text,mention:nil,extra:extra))
+                return true
+            }
+            guard intent == "supplement" || intent == "stop" else { return false }
+            return await store.control(run,room:destination.id,stop:intent == "stop",text:text,transaction:id,extra:extra)
+        }
+        guard intent == "send" else { return false }
+        return await store.send(room:destination.id,text:text,target:nil,transactionID:id,extra:extra)
+    }
+
     private func presentVoiceNavigation() {
+        if continuous { continuous = false; return }
         guard !voiceNavigationPresented, !speech.draft.busy else { return }
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)
         #if DEBUG && targetEnvironment(simulator)
@@ -177,11 +240,17 @@ public struct RootView: View {
             testVoiceCommandIndex += 1
         }
         #endif
+        voiceJump = nil
+        voiceWords = ""
         voiceNavigationPresented = true
     }
 
     private func closeVoiceNavigation() {
+        voiceJump = nil
+        voiceWords = ""
         voiceNavigationPresented = false
+        voiceAnswer = nil
+        resolvedVoice = nil
         testVoiceTranscript = nil
     }
 
@@ -192,7 +261,10 @@ public struct RootView: View {
     }
 
     private func openVoiceNavigationDestination(_ destination: VoiceNavigationDestination) {
+        let words = voiceWords
         closeVoiceNavigation()
+        voiceWords = words
+        voiceJump = UUID()
         switch destination {
         case .filteredTasks(let constraint):
             store.board = TaskBoardFilter()

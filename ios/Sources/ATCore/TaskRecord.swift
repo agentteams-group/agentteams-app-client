@@ -5,7 +5,7 @@ public struct TaskIndex: Decodable, Sendable {
     public let tasks: [TaskRecord]?
 }
 
-public struct TaskRecord: Decodable, Sendable {
+public struct TaskRecord: Decodable, Sendable, Equatable {
     public let task_id: String
     public let parent_task_id, main_task_id, task_kind: String?
     public let title, status, assigned_to: String?

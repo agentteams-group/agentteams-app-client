@@ -4,6 +4,24 @@ import Testing
 @testable import ATUI
 
 struct ToolPresentationTests {
+    @Test func qualifiedToolProducts() {
+        for name in ["github-dev-team.issue_read","mcp__github_agentteams_team__search_code",
+                     "release-github.find_case_pr","mcp__github-mcp-server__get_issue"] {
+            #expect(ToolProduct.identify(name,subagent:false) == .github)
+        }
+        #expect(ToolProduct.identify("mcp__docs__search",subagent:false) == .mcp)
+        #expect(ToolProduct.identify("mcp__notgithub__get",subagent:false) == .mcp)
+        #expect(ToolProduct.identify("spawn_agent",subagent:true) == .bot)
+        #expect(ToolProduct.identify("execute_command",subagent:false) == nil)
+        #expect(toolAction(["tool_name":.string("execute_command")]).1 == "terminal")
+        for name in ["mcp__teamharness__a2a","a2a.invoke","a2a_invoke"] {
+            let step = RunProcess.Step(id:"test",data:["tool_name":.string(name),
+                "arguments":.object(["action":.string("invoke"),"target":.string("reviewer")])])
+            #expect(ToolProduct.identify(name,subagent:false) == .a2a)
+            #expect(step.lineTitle == "A2A · 调用智能体 reviewer")
+        }
+    }
+
     @Test func childStepsAreGroupedByIdentityAcrossParallelCalls() {
         let a: [String:JSONValue] = ["id":.string("1"),"name":.string("Hubble"),"status":.string("running")]
         let b: [String:JSONValue] = ["id":.string("2"),"name":.string("Bacon"),"status":.string("running")]
@@ -81,7 +99,7 @@ struct ToolPresentationTests {
         #expect(step.lineTitle == "下载产物")
     }
 
-    @Test func narrationSharesATapTargetOnlyWithTheFollowingTool() throws {
+    @Test func thinkingAndToolsKeepIndependentRowIdentities() throws {
         let event = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"""
         {"type":"m.room.message","event_id":"$p","sender":"@a:s","content":{
           "body":"progress","org.agentteams.run":{"version":"1","run_id":"r","blocks":[
@@ -94,14 +112,11 @@ struct ToolPresentationTests {
         var room = ChatRoom(id:"!r:s")
         room.ingest([event])
         let process = try #require(room.messages.first?.segments.first?.process)
-        let rows = process.displaySteps()
-        #expect(rows.map(\.id) == ["call:a","call:b","event:$p:3"])
-        #expect(rows[0].narration?.summaryText == "查一下团队")
-        #expect(rows[1].narration == nil && rows[1].step.failed)
-        #expect(rows[2].step.thinking)
+        let rows = process.steps
+        #expect(rows.map(\.id) == ["event:$p:0","call:a","call:b","event:$p:3"])
+        #expect(rows[0].summaryText == "查一下团队")
+        #expect(rows[2].failed && rows[3].thinking)
         #expect(process.compactCounts == "4 步 · 2 次工具")
-        #expect(process.displaySteps(revealing:"event:$p:0").map(\.id) == process.steps.map(\.id))
-        #expect(process.displaySteps(revealing:"call:a").map(\.id) == rows.map(\.id))
     }
 
     @Test func compactProcessCountsVisibleStepsAndDeduplicatesToolReceipts() throws {
