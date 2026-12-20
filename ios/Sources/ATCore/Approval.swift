@@ -31,18 +31,28 @@ public struct Approval: Identifiable, Sendable, Equatable {
     public let contextID: String
     public let expiresAt: Double?
     public let structuredReply: Bool
+    public let taskID: String?
 
     public init?(message: ChatMessage, roomID: String) {
         guard let data = message.content["org.agentteams.approval"]?.object,
               data["version"] == .number(1), data["status"]?.string == "pending",
               let runtime = data["runtime"]?.string, !runtime.isEmpty,
-              (data["reply_format"]?.string == "com.agentteams.answer" || ["openclaw", "qwenpaw", "hermes", "deepseek-harness", "openhuman", "codex"].contains(runtime)),
+              (runtime == "task" || data["reply_format"]?.string == "com.agentteams.answer" || ["openclaw", "qwenpaw", "hermes", "deepseek-harness", "openhuman", "codex"].contains(runtime)),
               let requestID = data["request_id"]?.string, Self.valid(requestID, colon: true),
               let tool = data["tool_name"]?.string, !tool.isEmpty else { return nil }
         let context = data["context_id"]?.string ?? ""
         if data["reply_format"]?.string == "com.agentteams.answer", !Self.valid(context, colon: true) { return nil }
         if data["reply_format"]?.string != "com.agentteams.answer", ["hermes", "deepseek-harness", "openhuman", "codex"].contains(runtime),
            !Self.valid(context, colon: runtime == "codex") { return nil }
+        if runtime == "task" {
+            guard data["reply_format"] == .string("task_review"), requestID.hasPrefix("task-review-v1:"),
+                  let task = data["task_id"]?.string, Self.valid(task, colon: false), task != ".", task != "..",
+                  Self.valid(context, colon: false) else { return nil }
+            taskID = task
+        } else {
+            guard !requestID.hasPrefix("task-review-v1:") else { return nil }
+            taskID = nil
+        }
         self.id = "\(roomID)/\(message.sender)/\(runtime)/\(context)/\(requestID)"
         sourceVersion = message.latestID
         self.eventID = message.id; self.roomID = roomID; sender = message.sender
@@ -68,6 +78,7 @@ public struct Approval: Identifiable, Sendable, Equatable {
             return status
         }
         if expired { return .expired }
+        if taskID != nil { return submitted ? .submitted : .pending }
         let sent = submitted || messages.contains { message in
             guard let answer = message.submittedAnswer(user: user, request: requestID, event: eventID, agent: sender),
                   ["approved","rejected"].contains(answer["answer"]?.string ?? "") else { return false }
@@ -97,5 +108,17 @@ public struct Approval: Identifiable, Sendable, Equatable {
         }
         return ["m.relates_to": .object(["m.in_reply_to": .object(["event_id": .string(eventID)])]),
                 "com.agentteams.answer": .object(answer)]
+    }
+}
+
+
+extension APIClient {
+    public func decideTask(_ session: AccountSession, approval: Approval, allow: Bool) async throws {
+        guard let task = approval.taskID else { throw APIError.invalidResponse }
+        let result = try await request([String: JSONValue].self, server: session.controller,
+            path: ["api", "v1", "tasks", task, "review-decision"], token: session.accessToken, method: "POST",
+            body: ["submissionId": .string(approval.contextID), "requestId": .string(approval.requestID),
+                   "eventId": .string(approval.eventID), "decision": .string(allow ? "approved" : "rejected")])
+        guard result["status"] == .string("submitted") else { throw APIError.invalidResponse }
     }
 }

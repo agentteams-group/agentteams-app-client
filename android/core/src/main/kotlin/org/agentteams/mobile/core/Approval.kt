@@ -10,6 +10,7 @@ data class Approval(
     val prompt: String? = null,
     val severity: String? = null,
     val riskDetails: String? = null,
+    val taskId: String? = null,
 ) {
     val scopeLabel: String? get() {
         val params = runCatching { json.parseToJsonElement(parameters) as? JsonObject }.getOrNull() ?: return null
@@ -30,7 +31,7 @@ data class Approval(
                 it in setOf("approved", "rejected", "cancelled", "expired")
         }
     }
-    fun sentBy(user: String, messages: List<ChatMessage>) = messages.any { other ->
+    fun sentBy(user: String, messages: List<ChatMessage>) = taskId == null && messages.any { other ->
         val answer = other.content.obj("com.agentteams.answer")
         other.sender == user && other.decisionTarget == eventId && answer?.text("confirmation_id") == requestId &&
             (!structuredReply || (answer.text("kind") == "tool_approval" && answer.text("answer") in setOf("approved", "rejected") &&
@@ -60,9 +61,17 @@ data class Approval(
             if (data["version"] != JsonPrimitive(1) || data.text("status") != "pending") return null
             val runtime = data.text("runtime")?.takeIf(String::isNotBlank) ?: return null
             val structured = data.text("reply_format") == "com.agentteams.answer"
-            if (!structured && runtime !in listOf("openclaw", "qwenpaw", "hermes", "deepseek-harness", "openhuman", "codex")) return null
+            if (runtime != "task" && !structured && runtime !in listOf("openclaw", "qwenpaw", "hermes", "deepseek-harness", "openhuman", "codex")) return null
             val request = data.text("request_id")?.takeIf { it.matches(Regex("[A-Za-z0-9_.:-]+")) } ?: return null
             val context = data.text("context_id") ?: ""
+            val task = if (runtime == "task") {
+                if (data.text("reply_format") != "task_review" || !request.startsWith("task-review-v1:") ||
+                    !context.matches(Regex("[A-Za-z0-9_.-]+"))) return null
+                data.text("task_id")?.takeIf { it.matches(Regex("[A-Za-z0-9_.-]+")) && it != "." && it != ".." } ?: return null
+            } else {
+                if (request.startsWith("task-review-v1:")) return null
+                null
+            }
             if (structured && !context.matches(Regex("[A-Za-z0-9_.:-]+"))) return null
             if (!structured && runtime in listOf("hermes", "deepseek-harness", "openhuman", "codex") &&
                 !context.matches(Regex(if (runtime == "codex") "[A-Za-z0-9_.:-]+" else "[A-Za-z0-9_.-]+"))) return null
@@ -81,7 +90,7 @@ data class Approval(
                 !(runtime == "qwenpaw" && message.body == "$it\n\nRequest ID: `$request`") }
             return Approval(roomId, message.id, message.sender, runtime, request, context, tool,
                 data.text("parameters") ?: "", (data["expires_at"] as? JsonPrimitive)?.longOrNull,
-                structured, prompt, severity, risk)
+                structured, prompt, severity, risk, task)
         }
     }
 }

@@ -14,6 +14,26 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.*
 
 class ApiTest {
+    @Test fun taskReviewUsesController() = runBlocking {
+        val content = Json.parseToJsonElement("""{"org.agentteams.approval":{
+            "version":1,"runtime":"task","reply_format":"task_review","status":"pending","task_id":"exec-1",
+            "request_id":"task-review-v1:abc","context_id":"sub-1","tool_name":"Review"}}""").jsonObject
+        val card = assertNotNull(Approval.parse(ChatMessage("\$card", "@leader:s", 1, "Review", content), "!r:s"))
+        for (allow in listOf(true, false)) {
+            enqueue("""{"status":"submitted"}""", 202)
+            api.decideTask(session(), card, allow)
+            val req = server.takeRequest()
+            assertEquals("/controller/api/v1/tasks/exec-1/review-decision", req.path)
+            assertEquals("POST", req.method)
+            assertEquals("Bearer test-token", req.getHeader("Authorization"))
+            val body = Json.parseToJsonElement(req.body.readUtf8()).jsonObject
+            assertEquals(card.eventId, body.text("eventId"))
+            assertEquals(card.requestId, body.text("requestId"))
+            assertEquals(card.contextId, body.text("submissionId"))
+            assertEquals(if (allow) "approved" else "rejected", body.text("decision"))
+        }
+    }
+
     @Test fun replayOriginalWithoutNetwork() = runBlocking {
         val folder = kotlin.io.path.createTempDirectory().toFile()
         try {

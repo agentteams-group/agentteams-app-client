@@ -910,6 +910,17 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
             return false
         }
         if (approval.expired()) { updateFor(s) { it.copy(error = "这个审批请求已超时，请刷新房间。") }; return false }
+        if (approval.taskId != null) {
+            try {
+                api.decideTask(s, approval, approve)
+                updateFor(s) { it.copy(submitted = it.submitted + approval.id) }
+                return true
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                updateFor(s) { it.copy(error = "未确认审批结果，请刷新任务后重试。") }
+                return false
+            }
+        }
         val sent = send(approval.roomId, approval.command(approve), approval.sender, transactionId, approval.answerContent(approve, s.userId))
         if (sent) updateFor(s) { it.copy(submitted = it.submitted + approval.id) }
         return sent

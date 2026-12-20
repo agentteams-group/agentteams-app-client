@@ -198,6 +198,18 @@ class ApiClient(rootFile: java.io.File? = null) {
         if (error.status == 404) null else throw error
     }
 
+    suspend fun decideTask(s: AccountSession, card: Approval, allow: Boolean) {
+        val task = requireNotNull(card.taskId)
+        require(card.runtime == "task" && task.matches(Regex("[A-Za-z0-9_.-]+")) && task != "." && task != "..")
+        val result = controller(s, listOf("tasks", task, "review-decision"), method = "POST", body = buildJsonObject {
+            put("submissionId", card.contextId)
+            put("requestId", card.requestId)
+            put("eventId", card.eventId)
+            put("decision", if (allow) "approved" else "rejected")
+        })
+        check(json.parseToJsonElement(result).jsonObject.text("status") == "submitted")
+    }
+
     suspend fun me(s: AccountSession): Profile = json.decodeFromString(controller(s, listOf("me")))
     // Scoped Humans can join their teams without permission to enumerate platform Managers.
     suspend fun managers(s: AccountSession): List<Assistant> = try {
