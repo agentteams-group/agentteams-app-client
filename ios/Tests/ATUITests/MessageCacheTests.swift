@@ -9,7 +9,7 @@ struct MessageCacheTests {
                     state_key:nil,redacts:nil,content:["body":.string("消息\(n)")])
     }
 
-    @Test func cachedWindowKeepsEditsAndCanFetchBeyondTheCut() throws {
+    @Test func cachedWindowKeepsEditsAndCanFetchBeyondTheCut() async throws {
         var room = ChatRoom(id:"!a:s")
         room.ingest((2001...2050).map(event))
         room.previousBatch = "2000"
@@ -19,7 +19,16 @@ struct MessageCacheTests {
         let edit = MatrixEvent(event_id:"$edit",sender:"@a:s",type:"m.room.message",origin_server_ts:2051,
                                state_key:nil,redacts:nil,content:ChatMessage.editContent(event:"$2050",text:"已改"))
         room.ingest([edit,event(2052)])
-        let snapshot = try #require(room.cachedHistory())
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let account = UUID()
+        let cache = MessageCache(directory:folder)
+        cache.save(room,account:account)
+        let written = await cache.read(account:account,joined:[room.id])
+        #expect(written[room.id] != nil)
+        let disk = MessageCache(directory:folder)
+        let loaded = await disk.read(account:account,joined:[room.id])
+        let snapshot = try #require(loaded[room.id])
         var reopened = ChatRoom(id:room.id)
         reopened.ingest([edit,event(2052),event(2053)])
         reopened.restoreHistory(snapshot)

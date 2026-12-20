@@ -92,6 +92,41 @@ private struct ChatMediaActions:View {
     }
 }
 
+// Put file actions on AVKit's own controls so they travel with the
+// player into its full-screen window.
+struct ChatMoviePlayer: NSViewRepresentable {
+    let player: AVPlayer
+    let download: () -> Void
+    let save: () -> Void
+
+    @MainActor final class Coordinator: NSObject {
+        var parent: ChatMoviePlayer
+        init(_ parent: ChatMoviePlayer) { self.parent = parent }
+        @objc func downloadVideo() { parent.download() }
+        @objc func saveVideo() { parent.save() }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.controlsStyle = .floating
+        view.showsFullScreenToggleButton = true
+        view.showsSharingServiceButton = true
+        let menu = NSMenu()
+        menu.addItem(withTitle:"下载视频",action:#selector(Coordinator.downloadVideo),keyEquivalent:"").target = context.coordinator
+        menu.addItem(withTitle:"保存到文件区…",action:#selector(Coordinator.saveVideo),keyEquivalent:"").target = context.coordinator
+        view.actionPopUpButtonMenu = menu
+        view.player = player
+        return view
+    }
+
+    func updateNSView(_ view:AVPlayerView,context:Context) {
+        context.coordinator.parent = self
+        if view.player !== player { view.player = player }
+    }
+}
+
 struct ChatVideo:View {
     let store:Workspace
     let file:WorkFile
@@ -109,7 +144,8 @@ struct ChatVideo:View {
         VStack(alignment:.leading,spacing:5) {
             Group {
                 if let player {
-                    VideoPlayer(player:player).accessibilityLabel("播放 " + file.name)
+                    ChatMoviePlayer(player:player,download:{ Task { await download() } },save:{ store.preview = file })
+                        .accessibilityLabel("播放 " + file.name)
                 } else {
                     Button {
                         if let source { startPlayback(source) }

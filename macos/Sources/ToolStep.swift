@@ -108,7 +108,7 @@ struct ToolProcess:View {
                 Button { toggle() } label: {
                     HStack(spacing:4) {
                         if phase == .completed && failures == 0 {
-                            Image(systemName:"checkmark").foregroundStyle(.green).accessibilityLabel("已完成")
+                            Image(systemName:"checkmark.circle").foregroundStyle(Color.running).accessibilityLabel("已完成")
                         } else {
                             Image(systemName:"list.bullet.indent").font(.system(size:11))
                         }
@@ -205,15 +205,6 @@ private struct ToolStep:View {
                 if expanded { details }
             } else { row }
         }.font(nested ? .caption2 : .system(size:13))
-            .overlay(alignment:.topLeading) {
-                if let time = step.elapsed,let detail = step.elapsedHelp {
-                    Text(time).font(.system(size:11)).monospacedDigit().foregroundStyle(Color.muted)
-                        .lineLimit(1).minimumScaleFactor(0.8)
-                        .frame(width:Self.elapsedWidth,height:Self.rowHeight,alignment:.leading)
-                        .contentShape(Rectangle()).help(detail).accessibilityLabel(detail)
-                        .padding(.leading,30)
-                }
-            }
             .background(alignment:.leading) {
                 if !last { Rectangle().fill(Color.secondary.opacity(0.25)).frame(width:1).padding(.leading,12).padding(.top,21) }
                 if !first { Rectangle().fill(Color.secondary.opacity(0.25)).frame(width:1,height:5).padding(.leading,12).frame(maxHeight:.infinity,alignment:.top) }
@@ -227,14 +218,17 @@ private struct ToolStep:View {
         let color:Color = step.failed ? .danger : step.waiting ? .pendingTool : step.running ? .running : .primary
         return VStack(alignment:.leading,spacing:0) {
             HStack(spacing:5) {
-                Image(systemName:icon).font(.system(size:nested ? 11 : 14)).foregroundStyle(color).frame(width:25)
+                Image(systemName:icon).font(.system(size:nested ? 11 : 14)).foregroundStyle(complete && !step.failed ? Color.running : color).frame(width:25)
                     .accessibilityLabel(step.status)
-                Color.clear.frame(width:Self.elapsedWidth,height:Self.rowHeight)
                 if thinking {
+                    Image(systemName:"lightbulb").foregroundStyle(Color.muted)
+                    Text("思考").fixedSize()
                     Text(step.summary.isEmpty ? step.title : step.summary).foregroundStyle(Color.muted)
                 } else {
                     if step.name == "context_compaction" {
                         ContextWand().foregroundStyle(color).accessibilityHidden(true)
+                    } else if let name = step.productImage, let image = Bundle.main.image(forResource:name) {
+                        Image(nsImage:image).resizable().scaledToFit().frame(width:15,height:15).accessibilityLabel(step.title)
                     } else { Image(systemName:step.symbol).foregroundStyle(color).accessibilityLabel(step.title) }
                     if step.symbol == "terminal" && !step.target.isEmpty {
                         Text(verbatim:step.target).help(step.target)
@@ -247,6 +241,12 @@ private struct ToolStep:View {
                 }
                 Spacer(minLength:0)
                 if !complete && !step.status.isEmpty { Text(step.status).font(.system(size:12)).foregroundStyle(color).fixedSize() }
+                if let time = step.elapsed,let detail = step.elapsedHelp {
+                    Text(time).font(.system(size:11)).monospacedDigit().foregroundStyle(Color.muted)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                        .frame(width:Self.elapsedWidth,height:Self.rowHeight,alignment:.trailing)
+                        .contentShape(Rectangle()).help(detail).accessibilityLabel(detail)
+                }
                 if hasDetails {
                     Image(systemName:"chevron.right").font(.system(size:10,weight:.medium))
                         .foregroundStyle(Color.muted).rotationEffect(.degrees(expanded ? 90 : 0))
@@ -254,7 +254,7 @@ private struct ToolStep:View {
             }.lineLimit(1).frame(height:Self.rowHeight).padding(.trailing,6)
             if expanded && step.failed && !step.summary.isEmpty {
                 Text(step.summary).font(.system(size:12)).textSelection(.enabled)
-                    .foregroundStyle(Color.danger).padding(.leading,Self.elapsedWidth + 35).padding(.bottom,4)
+                    .foregroundStyle(Color.danger).padding(.leading,30).padding(.bottom,4)
             }
         }.contentShape(Rectangle())
     }

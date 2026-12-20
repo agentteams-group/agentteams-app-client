@@ -20,6 +20,50 @@ struct ProcessTests {
     let start: [String: JSONValue] = ["type":.string("tool_call"), "tool_name":.string("execute_command"),
         "tool_call_id":.string("a"), "arguments":.object(["command":.string("pwd")]), "status":.string("running")]
 
+    @Test func assistantCombinesOnlySupplementSteps() {
+        var room = ChatRoom(id:"!room:s")
+        let meta: JSONValue = .object(["version":.string("1"),"run_id":.string(run),
+            "supplement_event_id":.string("$2"),"blocks":.array([.object(thinking)])])
+        room.ingest([event(1,[start]),event(2,[],sender:"@me:s",extra:["body":.string("补充")]),
+                     event(3,[],extra:["org.agentteams.progress_only":.bool(true),"org.agentteams.run":meta])])
+        let rows = room.conversation(agents:[agent],combineSupplements:true)
+        #expect(rows.map(\.id) == ["$1","$2"])
+        #expect(rows.first?.process?.steps.count == 2)
+        #expect(rows.first?.eventIDs.contains("$3") == true)
+    }
+
+    @Test func groupSupplementKeepsOneProgressCardAtLatestActivity() throws {
+        var room = ChatRoom(id:"!room:s")
+        func progress(_ index: Int, threaded: Bool = false) -> MatrixEvent {
+            var data: [String:JSONValue] = ["org.agentteams.progress_only":.bool(true),
+                "org.agentteams.run":.object(["version":.string("1"),"run_id":.string(run),
+                    "supplement_event_id":.string("$2"),"blocks":.array([.object(thinking)])])]
+            if threaded {
+                data["m.relates_to"] = .object(["rel_type":.string("m.thread"),"event_id":.string("$2")])
+            }
+            return event(index,[],extra:data)
+        }
+        room.ingest([event(1,[start]),event(2,[],sender:"@me:s",extra:["body":.string("补充")]),
+                     progress(3),event(4,[],sender:"@me:s",extra:["body":.string("问一下 Leader")]),
+                     progress(5),event(6,[start],sender:"@leader:s"),progress(7,threaded:true),
+                     event(8,[],sender:"@leader:s",extra:["body":.string("正在核实")]),progress(9)])
+        let agents: Set<String> = [agent,"@leader:s"]
+        let rows = room.conversation(agents:agents)
+        #expect(rows.map(\.message.id) == ["$2","$4","$6","$7","$8","$9"])
+        let card = try #require(rows.last)
+        #expect(card.id == "$1")
+        #expect(card.eventIDs == ["$1","$3","$5","$9"])
+        #expect(card.process?.steps.count == 4)
+        #expect(card.process?.calls == 1)
+        #expect(card.process?.continued == false)
+        room.ingest([event(10,[["type":.string("end"),"kind":.string("completed")]])])
+        let finished = room.conversation(agents:agents)
+        #expect(finished.last?.process?.status == "completed")
+        #expect(finished.last?.eventIDs.contains("$10") == true)
+        #expect(finished.first(where:{ $0.id == "$6" })?.process?.status == nil)
+        #expect(finished.first(where:{ $0.id == "$7" })?.process?.status == nil)
+    }
+
     @Test func deliveryReplyFoldsItsOwnRelatedMediaInOrder() throws {
         var room = ChatRoom(id:"!room:s")
         let reply = event(1,[],extra:["msgtype":.string("m.text"),"body":.string("图片和视频都做好了。")])
@@ -240,16 +284,36 @@ struct ProcessTests {
                                         "m.new_content":.object(preview(2,"第一段\n").content)])
         room.ingest([preview(1,"收到",segment:false),preview(2,"第一"),revision,event(4,[start]),preview(5,"第二段")])
         let rows = room.conversation(agents:[agent])
-        #expect(rows.map(\.id) == ["$4","$5"])
+        #expect(rows.map(\.id) == ["$4"])
         #expect(rows.first?.process?.calls == 1)
         let answer = try #require(rows.last)
         #expect(answer.message.body == "第一段\n\n第二段")
         #expect(answer.message.blocks.first?["text"] == .string(answer.message.body))
-        #expect(answer.eventIDs == ["$2","$3","$5"])
+        #expect(answer.eventIDs == ["$2","$3","$4","$5"])
         #expect(room.messages.last?.body == "第二段")
         room.ingest([event(6,[],extra:["body":.string("最终修订"),"msgtype":.string("m.text"),"org.agentteams.run_id":.string(run)])])
         #expect(room.timeline.map(\.id) == ["$4","$6"])
         #expect(room.timeline.last?.body == "最终修订")
+    }
+
+    @Test func streamingStepsAcrossSpeakersShareOneCardAndKeepMarkdown() throws {
+        let code = "正文\n\n\n    code\n\n"
+        func part(_ i:Int,_ text:String) -> MatrixEvent {
+            event(i,[["type":.string("text"),"text":.string(text)]],extra:[
+                "body":.string(text),"org.agentteams.streaming":.bool(true),
+                "org.agentteams.answer_preview":.bool(true),"org.agentteams.answer_segment":.bool(true)])
+        }
+        var room = ChatRoom(id:"!room:s")
+        room.ingest([event(1,[thinking]),part(2,code),event(3,[start],sender:"@other:s"),
+                     part(4,"\n    next"),event(5,[start])])
+        for assistant in [false,true] {
+            let rows = room.conversation(agents:[agent,"@other:s"],combineSupplements:assistant)
+            #expect(rows.map(\.id) == ["$3","$1"])
+            let card = try #require(rows.last)
+            #expect(card.process?.steps.count == 2)
+            #expect(card.eventIDs == ["$1","$2","$4","$5"])
+            #expect(card.message.body == code + "    next")
+        }
     }
 
     @Test func answerSegmentsAreScopedToThreadAndSupplement() {

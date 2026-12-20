@@ -50,6 +50,41 @@ import AVFoundation
     if case .success = await next.result { preconditionFailure("Cancelled recording produced a final") }
     print("PASS · on-device dictation handles immediate stop and cancellation without a microphone")
 }
+// Optional Mandarin audio fixture saying “打开任务看板”. Feed PCM at
+// playback speed, then measure from the final input buffer to navigation.
+@available(macOS 26.0,*)
+@MainActor func checkNavigationAudio(_ path:String) async throws {
+    let store = Workspace(restore:false)
+    let file = try AVAudioFile(forReading:URL(filePath:path))
+    guard let speech = await LocalSpeech(format:file.processingFormat) else {
+        preconditionFailure("Missing Mandarin speech assets")
+    }
+    var partial = ""
+    let recognition = Task {
+        try await speech.transcribe { partial = $0 }
+    }
+    while file.framePosition < file.length {
+        let buffer = AVAudioPCMBuffer(pcmFormat:file.processingFormat,frameCapacity:1024)!
+        try file.read(into:buffer)
+        speech.append(buffer)
+        try await Task.sleep(for:.seconds(Double(buffer.frameLength)/buffer.format.sampleRate))
+    }
+    let end = ContinuousClock.now
+    try await Task.sleep(for:.milliseconds(600))
+    if VoiceNavigationAction.quickNavigation(partial,titles:[],assistants:[]) == nil {
+        try await Task.sleep(for:.milliseconds(400))
+    }
+    speech.finish()
+    let words = try await recognition.value
+    guard let action = VoiceNavigationAction.quickNavigation(words,titles:[],assistants:[]) else {
+        preconditionFailure("Speech fixture did not resolve to a local destination")
+    }
+    let choices = try store.navigationChoices(action)
+    precondition(choices.count == 1)
+    try store.navigate(choices[0].destination)
+    precondition(store.section == .work && store.work.page == .tasks)
+    print("PASS · Mandarin recording to task board state, from end of audio: \(end.duration(to:.now))")
+}
 #endif
 
 @MainActor func checkComposerReturn() {

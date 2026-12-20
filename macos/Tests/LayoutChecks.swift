@@ -18,6 +18,20 @@ import ATCore
 }
 
 @MainActor func checkToolLayout() {
+    for (name,asset) in [("github-dev-team.issue_read","Toolgh"),("mcp__github_agentteams_team__search_code","Toolgh"),
+                         ("release-github.find_case_pr","Toolgh"),("mcp__docs__search","Toolmcp"),
+                         ("mcp__notgithub__get","Toolmcp"),("spawn_agent","ToolBot"),("mcp__teamharness__a2a","Toola2a")] {
+        let item = ToolActivity(["type":.string("tool_call"),"tool_name":.string(name),
+                                 "arguments":.object(["action":.string("invoke"),"target":.string("reviewer")])],index:0)
+        precondition(item.productImage == asset)
+        if asset == "Toola2a" { precondition(item.title == "A2A · 调用智能体" && item.target == "reviewer") }
+        if asset == "Toolgh" { precondition(item.title.hasPrefix("GitHub · ")) }
+    }
+    for alias in ["terminal","exec_command","execute_command","Bash"] {
+        precondition(ToolActivity(["type":.string("tool_call"),"tool_name":.string(alias)],index:0).symbol == "terminal")
+    }
+    print("PASS · GitHub aliases, generic MCP, child bot and A2A invocation with recipient")
+
     let context = ToolActivity(["type":.string("tool_call"),"tool_name":.string("context_compaction"),
                                 "status":.string("running")],index:0)
     precondition(context.title == "优化上下文" && context.running)

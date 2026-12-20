@@ -43,7 +43,50 @@ package struct VoiceNavigationAction: Decodable, Equatable {
     }
 
     package static func local(_ text: String) -> Self? {
-        switch normalized(text) {
+        let key = normalized(text)
+        if let action = fixed(key) { return action }
+        guard let target = spokenTarget(key) else { return nil }
+        if let action = fixed("打开" + target) ?? fixed(target) { return action }
+        if ["会话文件","当前会话文件","本会话文件","这个会话的文件"].contains(target) { return page(.chatFiles) }
+        if ["会话任务","当前会话任务","本会话任务","这个会话的任务"].contains(target) { return page(.chatTasks) }
+        return nil
+    }
+
+    private static func spokenTarget(_ text: String) -> String? {
+        var key = text
+        for prefix in ["麻烦你","麻烦","请你","请"] where key.hasPrefix(prefix) {
+            key.removeFirst(prefix.count)
+            break
+        }
+        if key.hasPrefix("帮我") { key.removeFirst(2) }
+        guard let verb = ["打开","进入","进一下","跳转到","切换到","查看","去看","看看","进"].first(where:{ key.hasPrefix($0) }) else { return nil }
+        key.removeFirst(verb.count)
+        if key.hasPrefix("一下") { key.removeFirst(2) }
+        if key.hasSuffix("吧") { key.removeLast() }
+        return key.isEmpty ? nil : key
+    }
+
+    // Only bypass the classifier for an explicit, read-only destination
+    // that is present in this account's current index.
+    package static func quickNavigation(_ text:String, tasks:[BoardTask], assistants:[String]) -> Self? {
+        quickNavigation(text, titles:tasks.map(\.title), assistants:assistants)
+    }
+
+    package static func quickNavigation(_ text:String, titles:[String], assistants:[String]) -> Self? {
+        if let action = local(text) { return action }
+        guard var name = spokenTarget(normalized(text)), name.count <= 48 else { return nil }
+        if name.hasSuffix("助手"), assistants.contains(where:{ normalized($0) == name }) {
+            return Self(action:.openAssistant,target:name)
+        }
+        guard let suffix = ["的任务详情","任务详情","的任务","任务"].first(where:{ name.hasSuffix($0) }) else { return nil }
+        name.removeLast(suffix.count)
+        guard name.count >= 2, !["当前","这个","上一个","最近","今天","昨天","所有","全部","我的","正在进行","未完成","已完成"].contains(name),
+              !taskMatches(name,in:titles,title:{ $0 }).isEmpty else { return nil }
+        return Self(action:.openTask,target:name)
+    }
+
+    private static func fixed(_ key:String) -> Self? {
+        switch key {
         case "打开agentteams助手", "agentteams助手":
             return Self(action:.openAssistant,target:"AgentTeams 助手")
         case "任务首页", "打开任务首页", "任务看板", "打开任务看板", "查看任务列表", "opentaskboard":
@@ -91,6 +134,45 @@ package struct VoiceNavigationAction: Decodable, Equatable {
         return candidates.filter { $0.1.contains { $0.contains(query) } }.map(\.0)
     }
 
+    // Prefer literal titles. Only fall back to complete Mandarin syllables,
+    // so "市井" can find "十景" without treating partial syllables as words.
+    package static func taskMatches<T>(_ spoken: String, in values: [T], title: (T) -> String) -> [T] {
+        var query = normalized(spoken)
+        for suffix in ["这个任务","那个任务","的任务","任务","那个","这个","的"] where query.count > suffix.count && query.hasSuffix(suffix) {
+            query.removeLast(suffix.count)
+            break
+        }
+        guard !query.isEmpty else { return [] }
+        let literal = matches(query,in:values) { [title($0)] }
+        guard literal.isEmpty, query.count >= 2, query.range(of:"[一-龥]",options:.regularExpression) != nil else { return literal }
+        func syllables(_ text:String) -> String {
+            let latin = normalized(text).applyingTransform(.mandarinToLatin,reverse:false) ?? ""
+            let plain = latin.folding(options:[.caseInsensitive,.diacriticInsensitive],locale:Locale(identifier:"zh_CN"))
+            return " " + plain.split(whereSeparator:{ $0.isWhitespace }).joined(separator:" ") + " "
+        }
+        let key = syllables(query)
+        guard key.count > 2 else { return [] }
+        return values.filter { syllables(title($0)).contains(key) }
+    }
+
+    package static func taskChoice(_ spoken:String, titles:[String]) -> Int? {
+        var query = normalized(spoken)
+        for prefix in ["帮我打开","我要看","打开","选择","我要","选"] where query.hasPrefix(prefix) {
+            query.removeFirst(prefix.count)
+            break
+        }
+        let digits = ["一","二","三","四","五","六","七","八","九","十"]
+        for index in titles.indices {
+            let numbers = [String(index+1)] + (index < digits.count ? [digits[index]] : [])
+            for number in numbers {
+                if [number,"第"+number,"第"+number+"个","第"+number+"项",number+"号"].contains(query) { return index }
+            }
+        }
+        if query.hasPrefix("第") { return nil }
+        let found = taskMatches(query,in:Array(titles.indices)) { titles[$0] }
+        return found.count == 1 ? found.first : nil
+    }
+
     private static func normalized(_ text: String) -> String {
         text.folding(options:[.caseInsensitive,.diacriticInsensitive,.widthInsensitive],locale:.current)
             .filter { $0.isLetter || $0.isNumber }
@@ -120,5 +202,23 @@ extension APIClient {
         return try await request(VoiceNavigationAction.self, server: session.controller,
             path: ["api", "v1", "navigation", "resolve"], token: session.accessToken, method: "POST",
             body: ["text": .string(command), "page": .string(page), "hasCurrentTask": .bool(hasCurrentTask)])
+    }
+}
+
+package struct VoiceIntent: Decodable {
+    package let action: String
+    package let target, scope: String?
+    package var navigation: VoiceNavigationAction? {
+        guard let kind = VoiceNavigationAction.Kind(rawValue:action),
+              kind != .unsupported, kind != .unrecognized else { return nil }
+        return .init(action:kind,target:target,scope:scope)
+    }
+}
+
+extension APIClient {
+    package func classifySpeech(_ text: String, running: Bool, session: AccountSession) async throws -> VoiceIntent {
+        try await request(VoiceIntent.self, server:session.controller,
+            path:["api","v1","navigation","resolve"], token:session.accessToken, method:"POST",
+            body:["text":.string(text),"page":.string("chat"),"mode":.string("continuous"),"running":.bool(running)])
     }
 }

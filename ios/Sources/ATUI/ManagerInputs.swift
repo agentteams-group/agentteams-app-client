@@ -24,14 +24,18 @@ struct ManagerChatContext {
 
 struct ManagerSquadEntry: View {
     let context: ManagerChatContext
-    let templates: [SquadTemplate]
+    @Binding var templates: [SquadTemplate]
     @State private var selection: SquadTemplate?
     @Binding var sent: Bool
     @State private var draft = SquadDeploymentDraft()
     @State private var draftTemplate: String?
     #if os(iOS)
     @State private var choosingTemplate = false
+    @State private var loading = false
+    @State private var failed = false
     @State private var pendingTemplate: SquadTemplate?
+    #else
+    @State private var retrying = false
     #endif
 
     private func open(_ template: SquadTemplate) {
@@ -46,12 +50,25 @@ struct ManagerSquadEntry: View {
 
     var body: some View {
         Group {
-            if !templates.isEmpty {
-                #if os(iOS)
-                Button { choosingTemplate = true } label: {
-                    Label("部署模版", systemImage: "person.3").labelStyle(.iconOnly)
+            #if os(iOS)
+                Button {
+                    if templates.isEmpty { loading = true }
+                    else { choosingTemplate = true }
+                } label: {
+                    Label(loading ? "加载中…" : "部署小队", systemImage: "person.3").frame(minHeight:44)
                 }
-                .accessibilityLabel("部署模版")
+                .disabled(loading)
+                .task(id:loading) {
+                    guard loading else { return }
+                    let catalog = await SquadCatalog.load()
+                    guard !Task.isCancelled, context.active() else { return }
+                    loading = false
+                    if !catalog.isEmpty { templates = catalog }
+                    failed = templates.isEmpty
+                    choosingTemplate = !failed
+                }
+                .alert("暂时无法加载小队模板，请稍后重试",isPresented:$failed) { Button("好") {} }
+                .accessibilityLabel("部署小队")
                 .accessibilityIdentifier("chat.squads.menu")
                 .popover(isPresented: $choosingTemplate, arrowEdge: .top) {
                     ScrollView {
@@ -80,17 +97,28 @@ struct ManagerSquadEntry: View {
                         }
                     }
                 }
-                #else
-                Menu {
+            #else
+            Menu {
+                if templates.isEmpty {
+                    Button(retrying ? "正在加载…" : "重新加载小队模板") { retrying = true }
+                        .disabled(retrying)
+                } else {
                     ForEach(templates) { template in Button(template.title) { open(template) } }
-                } label: {
-                    Label("部署模版", systemImage: "person.3")
                 }
-                .menuStyle(.borderlessButton).fixedSize().help("部署模版")
-                .accessibilityLabel("部署模版")
-                .accessibilityIdentifier("chat.squads.menu")
-                #endif
+            } label: {
+                Image(systemName:"person.3")
             }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("部署小队")
+            .accessibilityLabel("部署小队")
+            .accessibilityIdentifier("chat.squads.menu")
+            .task(id:retrying) {
+                guard retrying else { return }
+                let catalog = await SquadCatalog.load()
+                guard !Task.isCancelled, context.active() else { return }
+                if !catalog.isEmpty { templates = catalog }
+                retrying = false
+            }
+            #endif
         }
         .sheet(item:$selection) { template in
             SquadDeploymentForm(template:template,context:context,draft:$draft) {

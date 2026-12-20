@@ -13,6 +13,23 @@ struct HistoryAnchorTests {
         #expect(!HistoryFrames.reachedTop(offset:-104,topInset:104,userScroll:false))
     }
 
+    @Test func historyTracksOnlyAnchorsStartingInsideViewport() throws {
+        func anchor(_ y: CGFloat) -> HistoryFrames.Anchor? {
+            HistoryFrames.Anchor.visible("reply",frame:CGRect(x:0,y:y,width:300,height:700),
+                                         viewport:600,screenY:100+y)
+        }
+        #expect(anchor(-1) == nil)
+        #expect(anchor(600) == nil)
+        let first = try #require(anchor(0))
+        #expect(first.screenY == 100)
+        #expect(first.alignment == 0.5)
+        let frames = HistoryFrames()
+        frames.record(first)
+        #expect(!frames.needsRestore(first))
+        frames.remove(first.id)
+        #expect(frames.needsRestore(first))
+    }
+
     @Test func historyPrefersVisibleAnswerWhenToolRowsCanRegroup() throws {
         let events = try JSONDecoder().decode([MatrixEvent].self,from:Data(#"""
         [

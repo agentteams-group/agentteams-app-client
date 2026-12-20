@@ -79,13 +79,21 @@ internal fun ManagerSquadEntry(context: ManagerInputContext, model: AppViewModel
         showingForm = true
     }
     var expanded by remember(context) { mutableStateOf(false) }
-    LaunchedEffect(context) { templates = SquadCatalog.load() }
-    if (templates.isEmpty()) return
+    var attempt by remember(context) { mutableIntStateOf(0) }
+    var loading by remember(context) { mutableStateOf(true) }
+    LaunchedEffect(context, attempt) {
+        loading = true
+        templates = SquadCatalog.load()
+        loading = false
+    }
     Box {
-        IconButton(onClick = { expanded = true }) {
-            Icon(Icons.Outlined.GroupAdd,"部署模版",Modifier.size(19.dp))
-        }
+        DropdownMenuItem(text = { Text("部署小队") }, onClick = { expanded = true },
+            leadingIcon = { Icon(Icons.Outlined.GroupAdd,null,Modifier.size(19.dp)) })
         DropdownMenu(expanded,onDismissRequest = { expanded = false }) {
+            if (templates.isEmpty()) {
+                DropdownMenuItem(text = { Text(if (loading) "正在加载…" else "重新加载小队模板") },
+                    enabled = !loading, onClick = { attempt++ })
+            }
             templates.forEach { template ->
                 DropdownMenuItem(text = { Text(template.title) },onClick = { expanded = false; open(template) })
             }

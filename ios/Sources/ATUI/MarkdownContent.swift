@@ -58,6 +58,7 @@ enum MarkdownBlock: Equatable {
 
 struct MarkdownContent: View {
     let source: String
+    var blockSpacing: CGFloat = 5
     @Environment(\.messageMentions) private var mentions
     @ScaledMetric(relativeTo:.caption) private var cellWidth = 152.0
 
@@ -84,7 +85,7 @@ struct MarkdownContent: View {
 
     var body: some View {
         let blocks = MarkdownBlock.parse(source)
-        VStack(alignment:.leading,spacing:5) {
+        VStack(alignment:.leading,spacing:blockSpacing) {
             ForEach(blocks.indices,id:\.self) { index in
                 switch blocks[index] {
                 case .text(let content): rendered(content)

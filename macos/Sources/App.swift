@@ -106,6 +106,7 @@ struct RootView: View {
     @State private var listHidden = false
     @State private var assistantOpen = true
     @State private var navigating = false
+    @State private var continuousVoice = false
     private var assistants:Bool { store.section == .assistant }
     private var narrow:Bool { !assistants && layout != .regular }
     private var compact:Bool { layout == .compact }
@@ -125,7 +126,11 @@ struct RootView: View {
                             Divider()
                         }
                         if let room = store.room,let row {
-                            Timeline(store:store,room:room,row:row,compact:compact,listHidden:$listHidden).id(room.id)
+                            Timeline(store:store,room:room,row:row,compact:compact,listHidden:$listHidden, startNavigation: { continuous in
+                                guard !navigating else { return }
+                                continuousVoice = continuous
+                                navigating = true
+                            }).id(room.id)
                         } else {
                             ContentUnavailableView("选择会话",systemImage:"bubble.left.and.bubble.right",
                                 description:Text(store.matrix.nextBatch == nil ? "正在同步…" : "从左侧打开一个已加入的会话"))
@@ -144,7 +149,7 @@ struct RootView: View {
         .background(Color.surface)
         .overlay {
             if navigating, let signed = store.signed {
-                NavigationBubble(store:store,signed:signed,presented:$navigating).id(signed.account.id)
+                NavigationBubble(store:store,signed:signed,presented:$navigating,continuous:continuousVoice).id(signed.account.id)
             }
         }
         .onChange(of:store.session?.id) { _,_ in navigating = false }
@@ -191,13 +196,21 @@ struct RootView: View {
                 }
             }
             Spacer()
-            Button { navigating = true } label: {
+            Button { continuousVoice = false; navigating = true } label: {
                 HStack(spacing:11) {
                     Image(systemName:"mic").frame(width:19)
                     if !narrow { Text("语音导航"); Spacer() }
                 }.padding(.horizontal,10).frame(height:36).contentShape(Rectangle())
             }.buttonStyle(.plain).help("语音导航").accessibilityLabel("语音导航")
                 .accessibilityIdentifier("navigation.voice").disabled(navigating)
+                .contextMenu {
+                    Button("持续语音 · 停顿一秒后自动发送") { continuousVoice = true; navigating = true }
+                }
+            if !narrow && !navigating {
+                Button("持续语音",systemImage:"waveform") { continuousVoice = true; navigating = true }
+                    .buttonStyle(.plain).help("在助手会话中停顿一秒后自动发送，其他页面仅导航")
+                    .accessibilityIdentifier("navigation.continuous")
+            }
             if store.syncError != nil {
                 Button { store.syncRetry = UUID() } label: {
                     HStack {

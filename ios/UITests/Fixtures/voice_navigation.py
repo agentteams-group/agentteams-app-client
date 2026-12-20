@@ -35,6 +35,10 @@ PLATFORM_WELCOME = WELCOME | {
     'event_id': '$qa-platform-welcome', 'sender': PLATFORM_USER,
     'content': {'msgtype': 'm.text', 'body': '你好，我是 AgentTeams 助手。'},
 }
+PLATFORM_FILE = PLATFORM_WELCOME | {
+    'event_id': '$qa-platform-file',
+    'content': {'msgtype': 'm.file', 'body': 'proof.md', 'url': 'mxc://local/proof'},
+}
 TEAM_MESSAGE = WELCOME | {
     'event_id': '$qa-team-message',
     'content': {'msgtype': 'm.text', 'body': '本周同步纪要'},
@@ -58,7 +62,7 @@ class Fixture(BaseHTTPRequestHandler):
                 return self.reply({'next_batch': 'sync'})
             return self.reply({'next_batch': 'sync', 'rooms': {'join': {
                 ROOM: {'state': {'events': STATE}, 'timeline': {'events': [WELCOME]}},
-                PLATFORM_ROOM: {'state': {'events': PLATFORM_STATE}, 'timeline': {'events': [PLATFORM_WELCOME]}},
+                PLATFORM_ROOM: {'state': {'events': PLATFORM_STATE}, 'timeline': {'events': [PLATFORM_WELCOME, PLATFORM_FILE]}},
                 TEAM_ROOM: {'state': {'events': TEAM_STATE}, 'timeline': {'events': [TEAM_MESSAGE]}},
             }}})
         responses = {
@@ -66,11 +70,15 @@ class Fixture(BaseHTTPRequestHandler):
             '/api/v1/teams': {'teams': [{'name': 'end-team', 'teamName': 'End Team', 'admin': {'name': 'qa', 'matrixUserId': USER},
                                         'leaderName': 'end-team-leader', 'leaderDMRoomID': ROOM, 'teamRoomID': TEAM_ROOM}]},
             '/api/v1/managers': {'managers': [
-                {'name': 'default', 'matrixUserID': PLATFORM_USER, 'roomID': PLATFORM_ROOM},
-                {'name': 'end-team-leader', 'matrixUserID': ASSISTANT, 'leaderDMRoomID': ROOM},
+                {'name': 'default', 'phase': 'Running', 'matrixUserID': PLATFORM_USER, 'roomID': PLATFORM_ROOM},
+                {'name': 'end-team-leader', 'phase': 'Running', 'state': 'Sleeping', 'matrixUserID': ASSISTANT, 'leaderDMRoomID': ROOM},
             ]},
             '/api/v1/workers': {'workers': []},
-            '/api/v1/tasks': {'tasks': [TASK, {'task_id': 'audit', 'title': 'Audit', 'status': 'blocked', 'room_id': TEAM_ROOM, 'source_room_id': PLATFORM_ROOM, 'assigned_to': 'Alice'}], 'complete': True},
+            '/api/v1/tasks': {'tasks': [
+                TASK | {'main_task_id': 'release', 'source_room_id': PLATFORM_ROOM},
+                {'task_id': 'proof', 'main_task_id': 'proof', 'task_kind': 'main', 'title': 'Proof', 'status': 'running', 'source_room_id': PLATFORM_ROOM},
+                {'task_id': 'sample', 'main_task_id': 'proof', 'task_kind': 'execution', 'parent_task_id': 'proof', 'title': 'Sample', 'status': 'completed'},
+                {'task_id': 'audit', 'main_task_id': 'audit', 'title': 'Audit', 'status': 'blocked', 'room_id': TEAM_ROOM, 'source_room_id': PLATFORM_ROOM, 'assigned_to': 'Alice'}], 'complete': True},
             '/api/v1/projects': {'projects': []},
             '/api/v1/task-rooms/archived': {'rooms': []},
             '/api/v1/humans/qa/files/release-notes.md': {'message': 'Voice preview fixture'},

@@ -4,7 +4,16 @@ import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.text.format.DateUtils
-import android.widget.MediaController
+import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.material3.Slider
+import androidx.compose.foundation.layout.Spacer
+import kotlinx.coroutines.delay
 import android.widget.VideoView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -66,6 +75,7 @@ import org.agentteams.mobile.core.FilePayload
 import java.io.File
 import java.util.UUID
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 internal fun ChatVideoAttachment(
     name: String,
@@ -123,28 +133,94 @@ internal fun ChatVideoAttachment(
         if (size != null && size in 1L..(16L * 1024 * 1024) && !buffered && !loading) loadVideo()
     }
     val card = Modifier.widthIn(max = 268.dp).aspectRatio(16f / 9).clip(RoundedCornerShape(10.dp))
-    Box(card.background(Color.Black)) {
-        if (ready) {
+    var fullscreen by remember { mutableStateOf(false) }
+    var active by remember { mutableStateOf<VideoView?>(null) }
+    var position by remember { mutableStateOf(0) }
+    var length by remember { mutableStateOf(0) }
+    var playing by remember { mutableStateOf(true) }
+    var seeking by remember { mutableStateOf(false) }
+    fun resize(value: Boolean) {
+        active?.let { if (it.duration > 0) position = it.currentPosition }
+        fullscreen = value
+    }
+    LaunchedEffect(active, playing, seeking) {
+        val view = active ?: return@LaunchedEffect
+        while (playing && !seeking) {
+            if (view.isPlaying) position = view.currentPosition
+            delay(200)
+        }
+    }
+    @Composable fun playback() {
+        Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
             AndroidView(
                 modifier = Modifier.fillMaxSize().semantics { contentDescription = "播放 $name" },
                 factory = { ctx ->
                     VideoView(ctx).apply {
-                        val controls = MediaController(ctx)
-                        controls.setAnchorView(this)
-                        setMediaController(controls)
-                        setOnPreparedListener { start() }
+                        active = this
+                        setOnPreparedListener {
+                            if (active !== this) return@setOnPreparedListener
+                            length = it.duration.coerceAtLeast(0)
+                            if (position > 0) seekTo(position)
+                            if (playing) start()
+                        }
+                        setOnCompletionListener { if (active === this) { playing = false; position = 0 } }
                         setOnErrorListener { _, _, _ ->
-                            error = "无法播放此视频，可尝试重新加载"
-                            ready = false
+                            if (active === this) {
+                                error = "无法播放此视频，可尝试重新加载"
+                                fullscreen = false
+                                ready = false
+                            }
                             true
                         }
                         setVideoPath(temporary.absolutePath)
                     }
                 },
-                onRelease = { it.stopPlayback() },
+                onRelease = { if (active === it) active = null; it.stopPlayback() },
                 update = {},
             )
-        } else {
+            Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha=.55f)),
+                verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = {
+                    val view = active ?: return@IconButton
+                    if (playing) view.pause() else {
+                        if (position == 0) view.seekTo(0)
+                        view.start()
+                    }
+                    playing = !playing
+                }) {
+                    Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        if (playing) "暂停视频" else "继续播放", tint = Color.White)
+                }
+                Slider(value = position.toFloat().coerceIn(0f,length.toFloat()), enabled = length > 0,
+                    onValueChange = { seeking = true; position = it.toInt() },
+                    onValueChangeFinished = { active?.seekTo(position); seeking = false },
+                    valueRange = 0f..length.coerceAtLeast(1).toFloat(),
+                    modifier = Modifier.weight(1f).semantics { contentDescription = "播放进度" },
+                    thumb = { Spacer(Modifier.size(8.dp).background(Color.White,CircleShape)) },
+                    track = {
+                        Box(Modifier.fillMaxWidth().height(2.dp).background(Color.White.copy(alpha=.4f))) {
+                            Spacer(Modifier.fillMaxWidth((position.toFloat()/length.coerceAtLeast(1)).coerceIn(0f,1f))
+                                .height(2.dp).background(Color.White))
+                        }
+                    })
+                IconButton(onClick = { resize(!fullscreen) }) {
+                    Icon(if (fullscreen) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen,
+                        if (fullscreen) "退出全屏" else "全屏播放", tint = Color.White)
+                }
+            }
+        }
+    }
+    Box(card.background(Color.Black)) {
+        if (ready && fullscreen) {
+            Dialog(onDismissRequest = { resize(false) },
+                properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+                Box(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
+                    playback()
+                    Box(Modifier.align(Alignment.TopEnd)) { actions() }
+                }
+            }
+        } else if (ready) playback()
+        else {
             Box(
                 Modifier.fillMaxSize().clickable(onClickLabel = "播放视频") {
                     requested = true
@@ -168,7 +244,7 @@ internal fun ChatVideoAttachment(
                 }
             }
         }
-        Box(Modifier.align(Alignment.TopEnd)) { actions() }
+        if (!fullscreen) Box(Modifier.align(Alignment.TopEnd)) { actions() }
     }
     error?.let { ErrorBanner(it) }
 }

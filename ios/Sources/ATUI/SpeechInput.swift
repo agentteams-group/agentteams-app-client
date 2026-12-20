@@ -78,6 +78,7 @@ struct SpeechDraft {
 
 @MainActor @Observable
 final class SpeechWaveform {
+    private(set) var speechTick = 0
     private(set) var heights = [CGFloat](repeating:2,count:40)
     @ObservationIgnored private var interval = 0.0
     @ObservationIgnored private var peak: Float = 0
@@ -95,6 +96,7 @@ final class SpeechWaveform {
         guard interval >= 0.05 else { return }
         interval.formTruncatingRemainder(dividingBy:0.05)
         // Match Dashboard's 50 ms columns, silence floor and 2–22 pt range.
+        if peak > 0.016 { speechTick &+= 1 }
         heights.removeFirst()
         heights.append(2 + 20 * CGFloat(sqrt(min(1,max(0,peak - 0.004) * 8))))
         peak = 0
@@ -327,6 +329,7 @@ struct VoiceStatus: View {
             }
         }
         .task(id:voice.draft.phase) {
+            guard voice.draft.scope == scope else { return }
             do {
                 switch voice.draft.phase {
                 case .recording: try await Task.sleep(for:.seconds(60)); voice.stop()

@@ -112,6 +112,9 @@ import ATCore
         if #available(macOS 26.0,*),let path = ProcessInfo.processInfo.environment["AT_TEST_SPEECH"] {
             try await checkLocalSpeech(path)
         }
+        if #available(macOS 26.0,*),let path = env["AT_TEST_NAVIGATION_AUDIO"] {
+            try await checkNavigationAudio(path)
+        }
         #endif
         try await checkMediaDrafts()
         let task = WorkItemRecord(["task_id":.string("a"),"team_id":.string("x"),"status":.string("submitted")])

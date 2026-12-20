@@ -15,6 +15,7 @@ struct ToolActivity:Identifiable {
     let name:String
     let title:String
     let symbol:String
+    let productImage:String?
     let target:String
     let summary:String
     let status:String
@@ -108,12 +109,21 @@ struct ToolActivity:Identifiable {
         let harness = taskTool || artifactTool || messageTool
         let action = args.text("action")
         let label = Self.action(tool:tool,type:type,task:taskTool,action:action)
-        title = label.0.isEmpty ? (name.isEmpty ? "工具调用" : name) : label.0
+        let product = ToolProduct.identify(name,subagent:["spawn_agent","resume_agent","send_input","wait_agent","close_agent","subagent"].contains(tool))
+        let operation = name.components(separatedBy:"__").last?.components(separatedBy:".").last ?? name
+        switch product {
+        case .a2a: title = "A2A · " + ToolProduct.a2aOperation(name,action:action)
+        case .github: title = "GitHub · " + operation
+        case .mcp: title = "MCP · " + operation
+        default: title = label.0.isEmpty ? (name.isEmpty ? "工具调用" : name) : label.0
+        }
         symbol = label.1
-        let targets = taskTool ? ["taskId","artifactId","title"] :
+        productImage = product == .harness ? "AgentTeamsBrand" : product.map { "Tool" + $0.rawValue }
+        let targets = product == .a2a ? ["target","agent_name","agent"] : taskTool ? ["taskId","artifactId","title"] :
             ["path","file_path","directory","query","command","cmd","url","taskId","name","target"]
         let privatePath = artifactTool || messageTool || (taskTool && ["files_list","files_read","files_get","files_put"].contains(action))
-        target = privatePath ? "" : Self.firstLine([block.text("subagent_target")] + targets.map { args.text($0) })
+        let number = product == .github ? ToolProduct.githubNumber(args) : nil
+        target = privatePath ? "" : number ?? Self.firstLine([block.text("subagent_target")] + targets.map { args.text($0) })
         let envelope = outer["truncated"] == .bool(false) ? outer["preview"]?.record ?? outer : outer
         let receipt = envelope["structuredContent"]?.record ??
             envelope.rows("content").first { $0.text("type") == "text" }?["text"]?.record ?? envelope
@@ -195,7 +205,7 @@ struct ToolActivity:Identifiable {
         case "edit","edit_file","apply_patch","applypatch": return ("编辑文件","pencil")
         case "list_directory","listdirectory","ls": return ("查看目录","folder")
         case "search","web_search","websearch","grep","file_search": return ("搜索","magnifyingglass")
-        case "exec","execute_command","executecommand","execute_shell_command","shell","bash": return ("执行命令","terminal")
+        case "exec","exec_command","terminal","execute_command","executecommand","execute_shell_command","shell","bash": return ("执行命令","terminal")
         case "spawn","sessions_spawn","delegate_task": return ("分派任务","person.2")
         case "spawn_agent": return ("创建子智能体","person.badge.plus")
         case "send_input": return ("向子智能体发送消息","paperplane")

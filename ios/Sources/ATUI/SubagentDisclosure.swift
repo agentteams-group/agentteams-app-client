@@ -12,7 +12,8 @@ struct SubagentDisclosure<Content: View>: View {
         #if SWIFT_PACKAGE
         Portrait.portrait("childbot-\(group.avatar)")
         #else
-        Image("childbot-\(group.avatar)")
+        Bundle.main.image(forResource:"childbot-\(group.avatar)").map { Image(nsImage:$0) }
+            ?? Image(systemName:"person.crop.circle")
         #endif
     }
 

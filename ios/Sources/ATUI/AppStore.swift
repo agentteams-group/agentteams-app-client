@@ -572,17 +572,17 @@ public final class AppStore {
         do {
             let value = try await api.me(s)
             guard session?.id == s.id, !Task.isCancelled else { return }
-            profile = value
+            if profile != value { profile = value }
         } catch {
             if (error as? APIError)?.isUnauthorized == true { expire(s); return }
             failures.append("账号：\(connectionMessage(error))")
         }
         guard session?.id == s.id, !Task.isCancelled else { return }
-        if profile?.permissionLevel != 1 { managers = [] }
+        if profile?.permissionLevel != 1 && !managers.isEmpty { managers = [] }
         do {
             let value = try await api.teams(s)
             guard session?.id == s.id, !Task.isCancelled else { return }
-            teams = value.teams ?? []
+            if teams != (value.teams ?? []) { teams = value.teams ?? [] }
         } catch {
             guard session?.id == s.id, !Task.isCancelled else { return }
             if case APIError.http(403,_) = error { teams = [] }
@@ -592,7 +592,7 @@ public final class AppStore {
             do {
                 let value = try await api.managers(s)
                 guard session?.id == s.id, !Task.isCancelled else { return }
-                managers = value.managers ?? []
+                if managers != (value.managers ?? []) { managers = value.managers ?? [] }
             } catch {
                 guard session?.id == s.id, !Task.isCancelled else { return }
                 if case APIError.http(403,_) = error { managers = [] }
@@ -602,7 +602,7 @@ public final class AppStore {
         do {
             let value = try await api.workers(s)
             guard session?.id == s.id, !Task.isCancelled else { return }
-            workers = value.workers ?? []
+            if workers != (value.workers ?? []) { workers = value.workers ?? [] }
         } catch { failures.append("助手：\(error.localizedDescription)") }
         var boardFailure: String?
         var workflows = [Workflow]()
@@ -614,10 +614,15 @@ public final class AppStore {
         do {
             let index = try await api.tasks(s)
             guard session?.id == s.id, !Task.isCancelled else { return }
-            taskIndex = index.tasks ?? []
-            taskIndexComplete = index.complete == true
-            taskProgress = TaskProgress.index(taskIndex,complete:taskIndexComplete)
-            tasks = TaskRecord.merge(taskIndex, workflow: tasks.filter { !$0.projectID.isEmpty })
+            let records = index.tasks ?? []
+            let complete = index.complete == true
+            if records != taskIndex || complete != taskIndexComplete {
+                taskIndex = records
+                taskIndexComplete = complete
+                taskProgress = TaskProgress.index(records,complete:complete)
+                let merged = TaskRecord.merge(records,workflow:tasks.filter { !$0.projectID.isEmpty })
+                if tasks != merged { tasks = merged }
+            }
             if index.complete == false {
                 boardFailure = "部分项目的任务尚未加载"
                 failures.append("部分项目的任务尚未加载")
@@ -655,8 +660,9 @@ public final class AppStore {
                 guard session?.id == s.id, !Task.isCancelled else { return }
             }
             guard session?.id == s.id, !Task.isCancelled else { return }
-            self.projects = projects
-            tasks = TaskRecord.merge(taskIndex, workflow: nextTasks)
+            if self.projects != projects { self.projects = projects }
+            let merged = TaskRecord.merge(taskIndex,workflow:nextTasks)
+            if tasks != merged { tasks = merged }
             attention = nextAttention
         } catch {
             guard session?.id == s.id, !Task.isCancelled else { return }
@@ -676,14 +682,17 @@ public final class AppStore {
             archiveError = nil
             archived = rooms
             for room in rooms where !readOnly.contains(room.id) { discardHistory(room.id) }
-            readOnly = Set(rooms.map(\.id))
+            let archivedIDs = Set(rooms.map(\.id))
+            if readOnly != archivedIDs { readOnly = archivedIDs }
         } catch {
             guard session?.id == s.id, !Task.isCancelled else { return }
             archiveError = error.localizedDescription
             failures.append("归档：\(error.localizedDescription)")
         }
-        conversationTasks.update(tasks:tasks,records:taskIndex,workflows:workflows,archived:readOnly,
+        var updatedTasks = conversationTasks
+        updatedTasks.update(tasks:tasks,records:taskIndex,workflows:workflows,archived:readOnly,
                                  complete:boardFailure == nil && archiveError == nil,cachedWorkflowIDs:cachedWorkflowIDs)
+        if updatedTasks != conversationTasks { conversationTasks = updatedTasks }
         resourceErrors = failures
         for id in matrix.rooms.keys where !allowsRoom(id) { revokeRoomAccess(id) }
         refreshed = true

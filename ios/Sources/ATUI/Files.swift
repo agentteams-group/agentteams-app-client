@@ -32,7 +32,7 @@ struct FileRow: View {
             if let imageURI {
                 ImageThumbnail(source:.matrix(store,imageURI))
                     .frame(maxWidth:242,maxHeight:216)
-                    .clipShape(RoundedRectangle(cornerRadius:10))
+                    .clipShape(RoundedRectangle(cornerRadius:12))
                     .contentShape(Rectangle())
                     .accessibilityLabel("查看原图 " + file.name)
             } else { metadata(largeText:typeSize.isAccessibilitySize) }
@@ -43,10 +43,17 @@ struct FileRow: View {
         HStack(spacing: 8) {
             let ext = (file.name as NSString).pathExtension.uppercased()
             if chat && !ext.isEmpty && ext.count <= 4 {
-                Text(ext).font(.caption2.weight(.semibold))
-                    .foregroundStyle(ext == "PDF" ? Color.danger : Color.ink)
+                let tone: Color = switch ext {
+                case "PDF": .danger
+                case "PPT","PPTX": .paired(0xB64B16,0xFFB37E)
+                case "DOC","DOCX": .blue
+                case "CSV","XLS","XLSX": .success
+                default: .muted
+                }
+                Text(ext).font(.caption2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                    .foregroundStyle(tone)
                     .frame(width:35,height:35)
-                    .background(ext == "PDF" ? Color.danger.opacity(0.12) : Color.line.opacity(0.45),in:RoundedRectangle(cornerRadius:7))
+                    .background(tone.opacity(0.1),in:RoundedRectangle(cornerRadius:7))
                     .accessibilityHidden(true)
             } else {
                 Image(systemName:"doc.text").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width:26)
@@ -67,7 +74,9 @@ struct FileRow: View {
             }.multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:largeText)
             Spacer()
             if !inList { Image(systemName:chat ? "ellipsis" : "chevron.right").font(.meta).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
-        }.frame(minHeight: 44).padding(.horizontal, 8).background(Color.canvas, in: RoundedRectangle(cornerRadius: 8))
+        }.frame(minHeight: 44).padding(.horizontal, 8).padding(.vertical,chat ? 6 : 0)
+            .background(chat ? Color.surface : Color.canvas, in: RoundedRectangle(cornerRadius:chat ? 12 : 8))
+            .overlay { if chat { RoundedRectangle(cornerRadius:12).stroke(Color.line) } }
     }
 }
 
@@ -366,8 +375,8 @@ private struct FilePreviewPage: View {
                                         .background(Color.actionPrimary,in:RoundedRectangle(cornerRadius:8))
                                         .frame(minHeight:44)
                                 }.disabled(saving)
-                                .confirmationDialog("保存后团队成员可见",isPresented:Binding(get:{ confirmTeam != nil },set:{ if !$0 { confirmTeam = nil } }),
-                                                    titleVisibility:.visible,presenting:confirmTeam) { team in
+                                .alert("保存后团队成员可见",isPresented:Binding(get:{ confirmTeam != nil },set:{ if !$0 { confirmTeam = nil } }),
+                                                    presenting:confirmTeam) { team in
                                     Button("保存到 " + team.title) { Task { await save(url, team:team) } }
                                     Button("取消", role:.cancel) {}
                                 }

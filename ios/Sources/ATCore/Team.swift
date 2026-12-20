@@ -4,8 +4,8 @@ public struct TeamList: Decodable, Sendable {
     public let teams: [Team]?
 }
 
-public struct Team: Decodable, Identifiable, Sendable {
-    public struct Admin: Decodable, Sendable {
+public struct Team: Decodable, Identifiable, Sendable, Equatable {
+    public struct Admin: Decodable, Sendable, Equatable {
         public let name: String?
         public let matrixUserId: String?
     }

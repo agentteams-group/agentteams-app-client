@@ -5,6 +5,26 @@ import org.junit.Test
 import kotlin.test.*
 
 class RunTest {
+    @Test fun toolProductLabelsFollowTheQualifiedSource() {
+        fun step(name: String) = ToolStep(buildJsonObject {
+            put("tool_name",name)
+            putJsonObject("arguments") { put("action","invoke"); put("target","reviewer") }
+        })
+        for (name in listOf("github-dev-team.issue_read","mcp__github_agentteams_team__search_code",
+            "release-github.find_case_pr","mcp__github-mcp-server__get_issue")) {
+            assertEquals(ToolProduct.GITHUB,step(name).product)
+            assertTrue(step(name).lineTitle.startsWith("GitHub · "))
+        }
+        for (name in listOf("a2a.invoke","a2a_invoke","mcp__teamharness__a2a")) {
+            assertEquals(ToolProduct.A2A,step(name).product)
+            assertEquals("A2A · 调用智能体 reviewer",step(name).lineTitle)
+        }
+        assertEquals(ToolProduct.BOT,step("spawn_agent").product)
+        assertEquals(ToolProduct.MCP,step("mcp__docs__search").product)
+        assertEquals(ToolProduct.MCP,step("mcp__notgithub__get").product)
+        for (name in listOf("execute_command","exec_command","terminal","Bash")) assertTrue(step(name).isCommand)
+    }
+
     @Test fun localFileMarkerFoldsOnlyIntoMatchingAgentUpload() {
         val marker = ChatMessage("note", "@agent:s", 1, "[File: file:///root/nacos%E8%B0%83%E7%A0%94.pptx]", buildJsonObject {
             put("msgtype", "m.text"); put("org.agentteams.run_id", "run")
@@ -503,6 +523,23 @@ class RunTest {
             putJsonArray("blocks") { addJsonObject { put("type", "text"); put("text", text) } }
         }
     }.copy(body = text)
+
+    @Test fun previewOwnsToolsOnBothSidesWithoutExtraBlankLines() {
+        val a = preview("a", "第一段\n\n\n    code\n\n")
+        val b = preview("b", "\n    第二段")
+        fun thought(id: String) = message(id) {
+            put("org.agentteams.progress_only", true)
+            putJsonObject("org.agentteams.run") {
+                put("run_id", a.runId)
+                putJsonArray("blocks") { addJsonObject { put("type", "thinking"); put("content", id) } }
+            }
+        }
+        val rows = visibleTimeline(listOf(thought("p"), a, b, thought("q")), setOf(a.sender))
+        val card = rows.single()
+        assertEquals("第一段\n\n\n    code\n\n    第二段", card.body)
+        assertEquals(2, card.runProcess?.blocks?.size)
+        assertTrue(listOf("a","b","p","q").all { card.containsEvent(it) })
+    }
 
     @Test fun resumedAnswerStaysAfterTheQuestionAndTheHumanDecision() {
         val before = preview("pre", "先确认", segment = false)

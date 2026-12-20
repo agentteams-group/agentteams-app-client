@@ -120,7 +120,7 @@ extension ChatMessage {
     }
 
     public var streaming: Bool {
-        guard !stopped else { return false }
+        guard !stopped, !previewEnded else { return false }
         if ["org.agentteams.streaming", "m.streaming", "streaming"].contains(where: { content[$0] == .bool(true) }) { return true }
         if let live = content["org.matrix.msc4357.live"], live != .null { return true }
         return ["streaming", "in_progress"].contains((content["org.agentteams.status"] ?? content["status"])?.string ?? "")
@@ -296,7 +296,7 @@ extension ChatRoom {
             let target = finals[key.turn] ?? last.id
             sources[target,default:[]].formUnion(parts.flatMap { [$0.id,$0.latestID] })
             guard finals[key.turn] == nil, parts.count > 1, var run = last.content["org.agentteams.run"]?.object else { continue }
-            let body = parts.map(\.body).joined(separator:"\n").trimmingCharacters(in:.whitespacesAndNewlines)
+            let body = ChatMessage.previewText(parts.map(\.body))
             var content = last.content
             run["blocks"] = .array([.object(["type":.string("text"),"text":.string(body)])])
             content["org.agentteams.run"] = .object(run)
@@ -314,5 +314,22 @@ extension JSONValue {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         return (try? encoder.encode(self)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+    }
+}
+
+extension ChatMessage {
+    // Only adjust segment seams. Internal Markdown, including indented code, is verbatim.
+    package static func previewText(_ parts: [String]) -> String {
+        var text = ""
+        let newlines = CharacterSet.newlines
+        for part in parts where !part.isEmpty {
+            if !text.isEmpty {
+                let paragraph = text.last?.isNewline == true || part.first?.isNewline == true
+                while text.last?.isNewline == true { text.removeLast() }
+                text += paragraph ? "\n\n" : "\n"
+            }
+            text += part.drop(while:{ $0.isNewline })
+        }
+        return text.trimmingCharacters(in:newlines)
     }
 }

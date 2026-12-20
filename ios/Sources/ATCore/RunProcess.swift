@@ -148,8 +148,10 @@ extension ChatMessage {
 }
 
 public struct ConversationRow: Identifiable, Sendable {
-    public let message: ChatMessage
-    public var id: String { processOrigin?.id ?? message.id }
+    public fileprivate(set) var message: ChatMessage
+    public var id: String { progressStart?.id ?? processOrigin?.id ?? message.id }
+    // A continued card follows its latest activity, retaining its identity and start time.
+    package fileprivate(set) var progressStart: ChatMessage?
     public fileprivate(set) var eventIDs: Set<String>
     public fileprivate(set) var process: RunProcess?
     public fileprivate(set) var relatedAttachments: [ChatMessage] = []
@@ -180,7 +182,7 @@ extension ChatRoom {
         }
     }
 
-    public func conversation(agents: Set<String>, thread: String? = nil) -> [ConversationRow] {
+    public func conversation(agents: Set<String>, thread: String? = nil, combineSupplements: Bool = false) -> [ConversationRow] {
         let (messages,sources) = visibleMessages(mergeTools: false)
         let visible = messages.filter { thread == nil || $0.id == thread || $0.threadID == thread }
         let visibleSenders = Dictionary(uniqueKeysWithValues:visible.map { ($0.id,$0.sender) })
@@ -333,6 +335,7 @@ extension ChatRoom {
             absorbed.insert(notice.id)
         }
         rows.removeAll { absorbed.contains($0.id) }
+        var liveAnswers = [ProcessScope:Int]()
         var pending = [ProcessScope:[Int]]()
         var joined = Set<Int>()
         for index in rows.indices {
@@ -350,6 +353,14 @@ extension ChatRoom {
                 pending[scope,default:[]].append(index)
                 continue
             }
+            if agents.contains(message.sender), message.streaming,
+               message.content["org.agentteams.answer_preview"] == .bool(true),
+               message.content["org.agentteams.answer_segment"] == .bool(true),
+               message.attachment == nil, message.blocks.count == 1, message.blocks.first?["type"] == .string("text") {
+                rows[index].message.previewEnded = terminalRuns[scope.turn] != nil
+                liveAnswers[scope] = index
+                continue
+            }
             guard let matching = pending.removeValue(forKey:scope), message.publishedRunReply, let first = matching.first else { continue }
             var process = RunProcess()
             process.continued = continued
@@ -357,6 +368,22 @@ extension ChatRoom {
                 guard let existing = rows[source].process else { continue }
                 for step in existing.steps { process.append(step) }
                 process.status = existing.status ?? process.status
+                rows[index].eventIDs.formUnion(rows[source].eventIDs)
+            }
+            rows[index].processOrigin = rows[first].message
+            rows[index].process = process
+            joined.formUnion(matching)
+        }
+        // Steps can arrive on both sides of a live answer, even with another
+        // speaker between them. Reuse the first step ID through final delivery.
+        for (scope,index) in liveAnswers {
+            guard let matching = pending[scope], let first = matching.first else { continue }
+            var process = RunProcess()
+            for source in matching {
+                guard let existing = rows[source].process else { continue }
+                for step in existing.steps { process.append(step) }
+                process.status = existing.status ?? process.status
+                process.continued = existing.continued
                 rows[index].eventIDs.formUnion(rows[source].eventIDs)
             }
             rows[index].processOrigin = rows[first].message
@@ -394,6 +421,115 @@ extension ChatRoom {
             rows[parent].eventIDs.formUnion(rows[index].eventIDs)
             joined.insert(index)
         }
+        if combineSupplements {
+            // Merge execution steps only. Preserve the positions of receipts and replies.
+            var anchors = [RunKey:Int]()
+            for index in rows.indices where !joined.contains(index) {
+                let row = rows[index]
+                let origin = row.processOrigin ?? row.message
+                guard let run = origin.runID, !run.isEmpty else { continue }
+                let scope = ProcessScope(origin,run:run)
+                guard let anchor = anchors[scope.turn], scope.supplement?.hasPrefix("$") == true else {
+                    if row.process != nil { anchors[scope.turn] = index }
+                    continue
+                }
+                rows[anchor].process?.continued = false
+                guard let next = row.process else {
+                    if row.message.publishedRunReply && !row.message.streaming {
+                        rows[anchor].process?.status = terminalRuns[scope.turn]?.status ?? "completed"
+                    }
+                    continue
+                }
+                for step in next.steps { rows[anchor].process?.append(step) }
+                rows[anchor].process?.status = terminalRuns[scope.turn]?.status ?? next.status
+                if row.processOrigin != nil || !row.relatedAttachments.isEmpty {
+                    rows[index].process = nil
+                    rows[index].processOrigin = nil
+                } else {
+                    rows[anchor].eventIDs.formUnion(row.eventIDs)
+                    joined.insert(index)
+                }
+            }
+        } else if !latestSupplement.isEmpty {
+            // Group control and other speakers interrupt adjacent folds. Move only
+            // progress to the latest fold of the same speaker, run and thread.
+            var groups = [RunKey:[Int]]()
+            for index in rows.indices where !joined.contains(index) {
+                let row = rows[index]
+                let origin = row.processOrigin ?? row.message
+                guard row.process != nil, let run = origin.runID else { continue }
+                let key = RunKey(sender:origin.sender,run:run,thread:origin.threadID)
+                guard latestSupplement[key]?.hasPrefix("$") == true else { continue }
+                groups[key,default:[]].append(index)
+            }
+            for (_, indices) in groups where indices.count > 1 {
+                guard let last = indices.last, let latest = rows[last].process else { continue }
+                let sources = indices.dropLast().filter {
+                    rows[$0].processOrigin == nil && rows[$0].relatedAttachments.isEmpty &&
+                    rows[$0].message.content["org.agentteams.progress_only"] == .bool(true)
+                }
+                guard let first = sources.first else { continue }
+                var merged = RunProcess()
+                for source in sources {
+                    guard let process = rows[source].process else { continue }
+                    for step in process.steps { merged.append(step) }
+                    rows[last].eventIDs.formUnion(rows[source].eventIDs)
+                    joined.insert(source)
+                }
+                for step in latest.steps { merged.append(step) }
+                merged.status = latest.status
+                rows[last].progressStart = rows[first].message
+                rows[last].process = merged
+            }
+        }
         return rows.enumerated().compactMap { joined.contains($0.offset) ? nil : $0.element }
+    }
+}
+
+// The native clients receive both qualified tool names and MCP wire names.
+// Keep a team-qualified GitHub source intact, including in release aliases.
+package enum ToolProduct: String {
+    case github = "gh", a2a, mcp, bot = "Bot", harness = "AT"
+
+    package static func isGitHub(_ source: String) -> Bool {
+        let key = source.lowercased().replacingOccurrences(of:"_",with:"-")
+        return key == "github" || key == "release-github" || (key.hasPrefix("github-") && key.count > 7)
+    }
+
+    package static func identify(_ name: String, subagent: Bool) -> Self? {
+        if subagent { return .bot }
+        let raw = name.lowercased()
+        if ["a2a_discover","a2a_invoke","teamharness.a2a","mcp__teamharness__a2a"].contains(raw) { return .a2a }
+        let mcp = raw.hasPrefix("mcp__")
+        let base = mcp ? String(raw.dropFirst(5)) : raw
+        guard let split = base.range(of:mcp ? "__" : ".",options:.backwards),
+              split.lowerBound > base.startIndex, split.upperBound < base.endIndex else { return nil }
+        let source = String(base[..<split.lowerBound])
+        if isGitHub(source) { return .github }
+        if source == "a2a" { return .a2a }
+        if source == "teamharness" { return .harness }
+        return mcp ? .mcp : nil
+    }
+
+    package static func githubNumber(_ arguments: [String:JSONValue]) -> String? {
+        for key in ["pull_number","pullNumber","issue_number","issueNumber"] {
+            switch arguments[key] {
+            case .number(let n):
+                if let number = Int(exactly:n), number > 0 { return "#\(number)" }
+            case .string(let text):
+                if let number = Int(text), number > 0 { return "#\(number)" }
+            default: break
+            }
+        }
+        return nil
+    }
+
+    package static func a2aOperation(_ name: String, action: String?) -> String {
+        let operation = name.lowercased().components(separatedBy:"__").last?.components(separatedBy:".").last
+        switch operation == "a2a" ? action : operation {
+        case "discover","a2a_discover": return "发现智能体"
+        case "invoke","a2a_invoke": return "调用智能体"
+        default: return operation ?? "协作"
+        }
     }
 }

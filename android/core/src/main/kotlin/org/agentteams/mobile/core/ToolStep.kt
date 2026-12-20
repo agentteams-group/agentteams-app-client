@@ -11,7 +11,7 @@ private fun JsonElement?.record(): JsonObject? = when {
 
 private val successes = setOf("succeeded", "success", "completed")
 private val failures = setOf("failed", "error")
-private val commandTools = setOf("execute_command", "executecommand", "execute_shell_command", "bash", "exec", "shell", "exec_command")
+private val commandTools = setOf("execute_command", "executecommand", "execute_shell_command", "bash", "exec", "shell", "exec_command", "terminal")
 private val subagentTools = setOf("spawn_agent", "send_input", "resume_agent", "wait_agent", "close_agent", "subagent")
 internal val JsonObject.toolFinished get() = text("status") in successes || text("status") in failures
 
@@ -89,6 +89,8 @@ fun processCounts(rows: List<SubagentRow>, steps: Int, tools: Int, live: Boolean
     }.joinToString(" · ")
 }
 
+enum class ToolProduct { BOT, GITHUB, A2A, HARNESS, MCP }
+
 class ToolStep(val data: JsonObject) {
     val name = data.text("tool_name").orEmpty()
     val arguments = data["arguments"] ?: data["args"]
@@ -103,7 +105,18 @@ class ToolStep(val data: JsonObject) {
     private val subagent = tool in subagentTools
     val shortName = name.takeUnless { harness || subagent || tool == "context_compaction" || it.isBlank() }
     private val taskAction = args?.text("action")
-    private val github = if (tool.startsWith("github_")) tool.substringAfter('.', "") else ""
+    private val mcp = tool.startsWith("mcp__")
+    private val source = if (mcp) tool.drop(5).substringBeforeLast("__","") else tool.substringBeforeLast(".","")
+    private val operation = if (mcp) tool.substringAfterLast("__") else tool.substringAfterLast(".")
+    val product = when {
+        subagent -> ToolProduct.BOT
+        source == "github" || source == "release_github" || (source.startsWith("github_") && source.length > 7) -> ToolProduct.GITHUB
+        source == "a2a" || tool in setOf("a2a_discover","a2a_invoke","teamharness.a2a","mcp__teamharness__a2a") -> ToolProduct.A2A
+        source == "teamharness" -> ToolProduct.HARNESS
+        mcp && source.isNotBlank() -> ToolProduct.MCP
+        else -> null
+    }
+    private val github = if (product == ToolProduct.GITHUB) operation else ""
     val action = when (tool) {
         "context_compaction" -> "优化上下文"
         "read", "read_file", "readfile" -> "读取文件"
@@ -122,6 +135,11 @@ class ToolStep(val data: JsonObject) {
         "close_agent" -> "关闭子智能体"
         "subagent" -> "子智能体操作"
         else -> when {
+            product == ToolProduct.A2A -> when (if (operation == "a2a") taskAction else operation) {
+                "discover", "a2a_discover" -> "发现智能体"
+                "invoke", "a2a_invoke" -> "调用智能体"
+                else -> operation
+            }
             task -> taskActions[taskAction] ?: "任务操作"
             artifact && taskAction == "publish_file" -> "发布产物"
             message && taskAction == "send" -> "发送消息"
@@ -137,6 +155,12 @@ class ToolStep(val data: JsonObject) {
     val target = when {
         isCommand -> (args?.text("command") ?: args?.text("value") ?: (arguments as? JsonPrimitive)
             ?.takeIf { it.isString && args == null }?.content)?.take(512)?.lineSequence()?.firstOrNull { it.isNotBlank() }
+        product == ToolProduct.GITHUB && operation in setOf("issue_read","get_issue","pull_request_read","get_pull_request") ->
+            listOf("pull_number","pullNumber","issue_number","issueNumber").firstNotNullOfOrNull {
+                (args?.get(it) as? JsonPrimitive)?.longOrNull?.takeIf { number -> number > 0 }?.let { number -> "#$number" }
+            } ?: args?.text("path")
+        product == ToolProduct.A2A -> (args?.text("target") ?: args?.text("agent_name") ?: args?.text("agent"))
+            ?.lineSequence()?.firstOrNull()?.take(120)
         subagent -> (data.text("subagent_target") ?: args?.text("target"))?.substringBefore('\n')?.takeIf(String::isNotBlank)
         task && taskAction !in setOf("files_list", "files_read", "files_get", "files_put") -> args?.text("title") ?: args?.text("taskId")
         harness -> null
@@ -159,9 +183,15 @@ class ToolStep(val data: JsonObject) {
         active && running -> "进行中"
         else -> "结果未确认"
     }
-    val lineTitle = if (isCommand) {
-        if (failed) action else target ?: action
-    } else listOfNotNull(action, target ?: shortName).joinToString(" · ")
+    val lineTitle = when {
+        isCommand -> if (failed) action else target ?: action
+        product == ToolProduct.A2A -> "A2A · " + listOfNotNull(action, target).joinToString(" ")
+        product == ToolProduct.MCP -> listOfNotNull("MCP", operation, target).joinToString(" · ")
+        product == ToolProduct.GITHUB -> "GitHub · " + listOfNotNull(
+            if (action == "外部工具") operation else action, target
+        ).joinToString(" ")
+        else -> listOfNotNull(action, target ?: shortName).joinToString(" · ")
+    }
     val startedAt = (data["started_at"] as? JsonPrimitive)?.longOrNull
     val finishedAt = (data["finished_at"] as? JsonPrimitive)?.longOrNull
     val timingEstimated = data["timing_estimated"] == JsonPrimitive(true)

@@ -15,6 +15,11 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.keyframes
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -700,15 +705,53 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     Scaffold(modifier = content.imePadding(), topBar = {
         Row(Modifier.statusBarsPadding().fillMaxWidth().heightIn(min = 51.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = ::back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
-            val group = team?.let { state.groupAvatars(it) }.orEmpty()
-            if (group.size > 1) GroupAvatar(group)
-            else Avatar(destination.name, account = state.avatarKey(destination.target) ?: teamIcon)
-            Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                Text(destination.name, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(if (thread != null) "话题" else if (destination.target != null) "助手" else "协作房间 · ${members.size + 1} 位成员",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (assistant && thread == null) {
+                val agent = state.assistants.firstOrNull { it.matrixUserID == assistantPeer }
+                val online = agent?.phase == "Running" && agent.state !in setOf("Stopped", "Sleeping")
+                var actions by remember(destination.id) { mutableStateOf(false) }
+                val role = state.teams.firstOrNull { it.leaderDMRoomID == destination.id }
+                    ?.let { "团队助手 · ${it.title}" } ?: "平台助手"
+                val moving = online && android.animation.ValueAnimator.areAnimatorsEnabled()
+                val angle = if (moving) {
+                    rememberInfiniteTransition(label = "助手头像").animateFloat(
+                        initialValue = 0f, targetValue = 0f, label = "左右转动",
+                        animationSpec = infiniteRepeatable(keyframes {
+                            durationMillis = 8400
+                            12f at 2200
+                            -12f at 6200
+                        })
+                    )
+                } else null
+                Spacer(Modifier.width(48.dp))
+                Box(Modifier.weight(1f),contentAlignment = Alignment.Center) {
+                    Column(Modifier.clickable { actions = !actions },horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(Modifier.graphicsLayer {
+                            rotationY = angle?.value ?: 0f
+                            rotationX = if (moving && actions) -14f else rotationY * .35f
+                        }) { Avatar(destination.name, true, state.avatarKey(assistantPeer) ?: teamIcon) }
+                        Text(destination.name,Modifier.semantics { heading() },style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,overflow = TextOverflow.Ellipsis)
+                    }
+                    DropdownMenu(actions, onDismissRequest = { actions = false }) {
+                        Text(if (agent != null && !online) "$role · 助手不在线" else role,
+                            Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall)
+                        managerInput?.let { context ->
+                            ManagerSquadEntry(context,model,onSent = { squadSent = it })
+                        }
+                        DropdownMenuItem(text = { Text("提醒设置") },leadingIcon = { Icon(Icons.Outlined.Build,null) },
+                            onClick = { actions = false; contextOpen = true })
+                    }
+                }
+            } else {
+                val group = team?.let { state.groupAvatars(it) }.orEmpty()
+                if (group.size > 1) GroupAvatar(group)
+                else Avatar(destination.name, account = state.avatarKey(destination.target) ?: teamIcon)
+                Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                    Text(destination.name, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(if (thread != null) "话题" else if (destination.target != null) "助手" else "协作房间 · ${members.size + 1} 位成员",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
-            managerInput?.let { ManagerSquadEntry(it,model,onSent = { squadSent = it }) }
             IconButton(onClick = { query = if (query == null) "" else null }) { Icon(Icons.Outlined.Search, "搜索会话", Modifier.size(19.dp)) }
             IconButton(onClick = { contextOpen = true }) { Icon(Icons.Outlined.MoreHoriz, "会话上下文") }
         }
@@ -1534,10 +1577,28 @@ internal class ChatThumbnails {
         if (path == null) saved = model.saveAttachment(message, original = payload)
         else file = PreviewRequest(path.last()) { model.workspaceFile(path) }
     }
-    fun teamFile(team: Team, payload: FilePayload?) = attachmentAction {
+    var pendingTeam by remember(message.id, url, state.session?.id) { mutableStateOf<Pair<Team, FilePayload?>?>(null) }
+    fun saveOrOpen(team: Team, payload: FilePayload?) = attachmentAction {
         val path = savedTeams[team.name]
         if (path == null) savedTeams[team.name] = model.saveAttachment(message, team.name, payload)
         else file = PreviewRequest(path.last()) { model.workspaceFile(path, team.name) }
+    }
+    fun teamFile(team: Team, payload: FilePayload?) {
+        if (team.name in savedTeams) saveOrOpen(team, payload)
+        else pendingTeam = team to payload
+    }
+    pendingTeam?.let { (team, payload) ->
+        AlertDialog(onDismissRequest = { pendingTeam = null },
+            title = { Text("保存到“${team.title}”？") },
+            text = { Text("保存后团队成员可查看“$filename”。") },
+            dismissButton = { TextButton({ pendingTeam = null }) { Text("取消") } },
+            confirmButton = {
+                TextButton({
+                    pendingTeam = null
+                    if (team in teams) saveOrOpen(team, payload)
+                    else error = "当前团队不可写，请重新选择保存位置。"
+                }) { Text("保存到团队") }
+            })
     }
     @Composable fun FileMenu(payload: FilePayload?, enabled: Boolean, includeArtifact: Boolean = false, overlay: Boolean = false) {
         var menu by remember { mutableStateOf(false) }
@@ -1934,7 +1995,19 @@ internal fun markdownRenderer(context: android.content.Context, tables: Boolean,
         view.setLinkTextColor(linkColor)
         val identity = rendered ?: body
         if (view.tag != identity) {
-            if (rendered == null) markwon.setMarkdown(view, body) else markwon.setParsedMarkdown(view, rendered)
+            if (!chat || tables || !body.contains("\n")) {
+                if (rendered == null) markwon.setMarkdown(view, body) else markwon.setParsedMarkdown(view, rendered)
+            } else {
+                // Keep Markdown paragraph boundaries, but shrink their empty line.
+                val parsed = android.text.SpannableString(rendered ?: markwon.toMarkdown(body))
+                for (i in 1 until parsed.length) {
+                    if (parsed[i] == '\n' && parsed[i - 1] == '\n' &&
+                        parsed.getSpans(i, i + 1, io.noties.markwon.core.spans.CodeBlockSpan::class.java).isEmpty()) {
+                        parsed.setSpan(android.text.style.RelativeSizeSpan(.32f), i, i + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
+                }
+                markwon.setParsedMarkdown(view, parsed)
+            }
             view.tag = identity
         }
         if (onMessage != null) {

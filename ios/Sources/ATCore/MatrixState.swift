@@ -113,6 +113,7 @@ public struct ChatMessage: Identifiable, Sendable {
     public var latestID: String = ""
     public var updatedAt: Double = 0
     public var stopped = false
+    var previewEnded = false
     var recoveredTiming = [Int:[String:JSONValue]]()
     public static func editContent(event: String, text: String) -> [String: JSONValue] {
         ["m.relates_to": .object(["rel_type": .string("m.replace"), "event_id": .string(event)]),

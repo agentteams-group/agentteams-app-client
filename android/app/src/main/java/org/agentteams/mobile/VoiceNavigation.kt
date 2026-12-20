@@ -11,7 +11,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import org.agentteams.mobile.core.*
@@ -107,7 +116,7 @@ internal fun AppState.voiceChoices(command: NavigationAction): List<VoiceChoice>
         "open_task", "open_task_chat", "open_task_source", "open_task_artifacts", "open_subtask", "open_task_view" -> {
             val name = if (action == "open_subtask") scope else target
             val parents = if (name.isEmpty()) listOfNotNull(voiceTask())
-                else tasks.matching(name) { listOf(it.title, it.taskId, it.id, it.runId) }
+                else tasks.matching(name) { listOf(it.title, it.taskId, it.id, it.runId) }.ifEmpty { tasks.byPronunciation(name) }
             return parents.flatMap { task ->
                 val label = listOf(task.title, task.teamId, task.taskId).filter(String::isNotBlank).joinToString(" · ")
                 if (action == "open_subtask") {
@@ -137,7 +146,14 @@ internal fun AppState.voiceChoices(command: NavigationAction): List<VoiceChoice>
 internal fun BoxScope.VoiceDock(state: AppState, model: AppViewModel, page: String) {
     Surface(Modifier.align(Alignment.CenterEnd).padding(end = 6.dp), shape = MaterialTheme.shapes.extraLarge,
         tonalElevation = 3.dp, shadowElevation = 3.dp) {
-        VoiceNavigation(state, model, page)
+        var expanded by rememberSaveable { mutableStateOf(true) }
+        Column {
+            if (expanded) VoiceNavigation(state, model, page)
+            IconButton(onClick = { expanded = !expanded }) {
+                Icon(if (expanded) Icons.Outlined.ChevronRight else Icons.Outlined.ChevronLeft,
+                    if (expanded) "收起会话工具" else "展开会话工具", Modifier.size(18.dp))
+            }
+        }
     }
 }
 
@@ -177,14 +193,27 @@ internal fun VoiceInbox(state: AppState, model: AppViewModel, page: String) {
     }
 }
 
+// The microphone is in a draggable edge dock. Keep recognition feedback
+// fixed to the window, regardless of the dock position.
+internal object VoiceCaptionPosition : PopupPositionProvider {
+    override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize,
+        layoutDirection: LayoutDirection, popupContentSize: IntSize) =
+        IntOffset(((windowSize.width - popupContentSize.width) / 2).coerceAtLeast(0), 0)
+}
+
 @Composable
 internal fun VoiceBubble(text: String, dismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit = {}) {
-    Dialog(onDismissRequest = dismiss) {
+    Popup(popupPositionProvider = VoiceCaptionPosition, onDismissRequest = dismiss, properties = PopupProperties(focusable = true)) {
+        Box(Modifier.statusBarsPadding().padding(top = 66.dp)) {
         Surface(shape = MaterialTheme.shapes.large, color = Color(0xED222428), contentColor = Color.White) {
             Column(Modifier.widthIn(min = 160.dp, max = 300.dp).heightIn(max = 340.dp)
                 .verticalScroll(rememberScrollState()).padding(20.dp)) {
+                if (text.startsWith("正在跳转") || text.startsWith("正在转写")) {
+                    CircularProgressIndicator(Modifier.size(18.dp),color = Color.White,strokeWidth = 2.dp)
+                }
                 Text(text)
                 content()
+                }
             }
         }
     }
@@ -192,6 +221,14 @@ internal fun VoiceBubble(text: String, dismiss: () -> Unit, content: @Composable
 
 @Composable
 internal fun VoiceNavigation(state: AppState, model: AppViewModel, page: String) {
+    val speech = LocalNavigationSpeech.current
+    if (speech != null && speech.enabled) {
+        IconButton(onClick = { speech.expanded = !speech.expanded }) {
+            if (!speech.paused) CircularProgressIndicator(Modifier.size(32.dp),color = Color(0xff19b85c),strokeWidth = 2.dp)
+            Icon(Icons.Outlined.MicNone, "持续语音", Modifier.size(18.dp))
+        }
+        return
+    }
     var transcript by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     var choices by remember { mutableStateOf(emptyList<VoiceChoice>()) }
@@ -204,14 +241,14 @@ internal fun VoiceNavigation(state: AppState, model: AppViewModel, page: String)
     }
     Row {
         SpeechInput(transcript == null, model, "navigation" to null,
-            append = { words, _ -> transcript = words.trim() }, error = { notice = it }, navigation = true) { mic -> mic() }
+            append = { words, _ -> transcript = words.trim() }, error = { notice = it }, navigation = true, longPress = speech?.let { { it.start() } }) { mic -> mic() }
     }
     LaunchedEffect(transcript, picked) {
         val text = transcript ?: return@LaunchedEffect
         try {
             val selection = picked ?: run {
                 val session = state.session ?: error("请先登录。")
-                val command = localNavigation(text) ?: model.api.resolveNavigation(session, text, page, state.voiceTask() != null)
+                val command = state.quickVoice(text) ?: model.api.resolveNavigation(session, text, page, state.voiceTask() != null)
                 val matches = state.voiceChoices(command)
                 if (matches.isEmpty()) error("找不到可访问的目标，请说出完整名称。")
                 if (matches.size > 1) {
@@ -220,6 +257,7 @@ internal fun VoiceNavigation(state: AppState, model: AppViewModel, page: String)
                 }
                 matches.single().target
             }
+            speech?.jump = text
             model.navigateByVoice(selection)
             close()
         } catch (failure: CancellationException) {

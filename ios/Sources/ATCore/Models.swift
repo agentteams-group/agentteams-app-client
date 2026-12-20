@@ -100,13 +100,15 @@ public struct LoginResponse: Decodable, Sendable {
     public let user_id: String
 }
 
-public struct Profile: Decodable, Sendable {
+public struct Profile: Decodable, Sendable, Equatable {
     public let name: String
     public let permissionLevel: Int
     public let accessibleTeams: [String]?
 }
 
-public struct Assistant: Decodable, Identifiable, Sendable {
+public struct Assistant: Decodable, Identifiable, Sendable, Equatable {
+    public let state: String?
+    public var isOnline: Bool { phase == "Running" && state != "Stopped" && state != "Sleeping" }
     public let name: String
     public let phase: String?
     public let runtime: String?
@@ -122,7 +124,7 @@ public struct Assistant: Decodable, Identifiable, Sendable {
 public struct ManagerList: Decodable, Sendable { public let managers: [Assistant]? }
 public struct WorkerList: Decodable, Sendable { public let workers: [Assistant]? }
 public struct ProjectList: Decodable, Sendable { public let projects: [Project]? }
-public struct Project: Decodable, Identifiable, Sendable {
+public struct Project: Decodable, Identifiable, Sendable, Equatable {
     public let project_id: String
     public let title: String
     public let status: String
@@ -155,7 +157,7 @@ public enum TaskStage: String, CaseIterable, Sendable {
     }
 }
 
-public struct BoardTask: Identifiable, Sendable {
+public struct BoardTask: Identifiable, Sendable, Equatable {
     public let id: String
     public let taskID: String
     public let projectID: String

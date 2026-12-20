@@ -73,10 +73,33 @@ struct RunView: View {
 struct MessageText: View {
     let text: String
     let mine: Bool
+    @ScaledMetric(relativeTo:.callout) private var limit: CGFloat = 119
+    @State private var height: CGFloat = 0
+    @State private var expanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+
     var body: some View {
-        MarkdownContent(source:text).font(.chatBody).lineSpacing(1)
-            .padding(.horizontal, 8).padding(.vertical, 5)
-            .background(mine ? Color.selected : Color.canvas, in: RoundedRectangle(cornerRadius:14))
+        let long = mine && !voiceOver && height > limit + 1
+        VStack(alignment:.leading,spacing:4) {
+            MarkdownContent(source:text).font(.callout).lineSpacing(3)
+                .fixedSize(horizontal:false,vertical:true)
+                .onGeometryChange(for:CGFloat.self) { $0.size.height } action: { height = $0 }
+                .frame(maxHeight:long && !expanded ? limit : nil,alignment:.top)
+                .clipped()
+                .mask {
+                    if long && !expanded {
+                        LinearGradient(stops:[.init(color:.black,location:0.76),.init(color:.clear,location:1)],startPoint:.top,endPoint:.bottom)
+                    } else { Color.black }
+                }
+            if long {
+                Button(expanded ? "收起" : "展开全文") {
+                    withAnimation(reduced ? nil : .easeOut(duration:0.18)) { expanded.toggle() }
+                }.buttonStyle(.plain).font(.meta).foregroundStyle(Color.paired(0x18603E,0xAAEACA))
+                    .frame(minHeight:28)
+            }
+        }.padding(.horizontal,12).padding(.vertical,8)
+            .background(mine ? Color.paired(0xEDF8F1,0x163829) : Color.canvas,in:RoundedRectangle(cornerRadius:16))
     }
 }
 
@@ -90,7 +113,7 @@ private func toolArguments(_ data: [String:JSONValue]) -> [String:JSONValue] {
     return (try? JSONDecoder().decode([String:JSONValue].self,from:Data(text.utf8))) ?? ["value":.string(text)]
 }
 
-private let commandNames: Set<String> = ["execute_command","executecommand","execute_shell_command","bash","shell","exec","exec_command"]
+private let commandNames: Set<String> = ["execute_command","executecommand","execute_shell_command","bash","shell","exec","exec_command","terminal"]
 private let subagentToolNames: Set<String> = ["spawn_agent","send_input","resume_agent","wait_agent","close_agent","subagent"]
 
 private func normalizedToolName(_ name: String) -> String {
@@ -195,7 +218,7 @@ extension RunProcess.Step {
         return failureReason ?? resultText
     }
 
-    private var isCommand: Bool {
+    var isCommand: Bool {
         commandNames.contains(normalizedToolName(data["tool_name"]?.string ?? ""))
     }
 
@@ -257,7 +280,7 @@ extension RunProcess.Step {
                 default: return nil
                 }
             }
-            guard source == "github" || source.hasPrefix("github-") else { return nil }
+            guard ToolProduct.isGitHub(source) else { return nil }
             switch action {
             case "get_file_contents", "create_or_update_file": target = args["path"]?.string
             case "search_code", "search_pull_requests":
@@ -268,9 +291,11 @@ extension RunProcess.Step {
                    let count = Int(exactly:value), count >= items.count {
                     return "\(count) 条结果 · " + query
                 }
+            case "get_issue","get_pull_request","pull_request_read":
+                return ToolProduct.githubNumber(args)
             case "issue_read":
-                guard case .number(let raw) = args["issue_number"], let number = Int(exactly:raw), number > 0 else { return nil }
-                let issue = "#\(number)"
+                guard let issue = ToolProduct.githubNumber(args) else { return nil }
+                guard case .number(let raw) = args["issue_number"] else { return issue }
                 if args["method"] == .string("get_comments") {
                     let empty = data["status"] == .string("succeeded") && data["result"]?.object?["truncated"] != .bool(true) && resultText == "[]"
                     return issue + (empty ? " · 本页无评论" : " · 评论")
@@ -432,26 +457,6 @@ extension AppStore {
 }
 
 extension RunProcess {
-    struct DisplayStep: Identifiable {
-        let step: Step
-        let narration: Step?
-        var id: String { step.id }
-    }
-
-    // Keep a searched summary independently addressable, even when followed by a tool.
-    func displaySteps(revealing match: String? = nil) -> [DisplayStep] {
-        var rows = [DisplayStep]()
-        for step in steps {
-            var narration: Step?
-            if !step.thinking, let prior = rows.last?.step, prior.thinking, prior.id != match,
-               !prior.failed, !prior.running, prior.summaryText?.isEmpty == false {
-                narration = rows.removeLast().step
-            }
-            rows.append(DisplayStep(step:step,narration:narration))
-        }
-        return rows
-    }
-
     var compactCounts: String {
         SubagentGroup.counts(SubagentGroup.rows(steps.map(\.data)),steps:steps.count,tools:calls,live:active)
     }
@@ -463,6 +468,13 @@ extension RunProcess.Step {
             let first = summaryText?.prefix(512).split(whereSeparator:\.isNewline).first
             let line = first?.trimmingCharacters(in:.whitespaces) ?? ""
             return line.isEmpty ? "思考摘要" : line
+        }
+        let raw = data["tool_name"]?.string?.lowercased() ?? ""
+        if ToolProduct.identify(raw,subagent:subagentToolName(data) != nil) == .a2a {
+            let args = toolArguments(data)
+            let action = ToolProduct.a2aOperation(raw,action:args["action"]?.string)
+            let target = (args["target"] ?? args["agent_name"] ?? args["agent"])?.string
+            return "A2A · " + action + (target.map { " " + String($0.prefix(120)) } ?? "")
         }
         let name = toolLabel(toolAction(data).0).operation
         if subagentToolName(data) != nil, let target = targetSummary {
@@ -476,11 +488,13 @@ extension RunProcess.Step {
 }
 
 extension EnvironmentValues {
+    @Entry var processDockInset: CGFloat = 0
     @Entry var inspectingProcess: Binding<Bool> = .constant(false)
 }
 
 struct ProcessView: View {
     let process: RunProcess
+    @State private var manuallyToggled = false
     let store: AppStore
     let roomID: String
     let message: ChatMessage
@@ -491,6 +505,7 @@ struct ProcessView: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.inspectingProcess) private var inspectingProcess
+    @Environment(\.processDockInset) private var dockInset
 
     var body: some View {
         let failures = process.failures
@@ -502,7 +517,7 @@ struct ProcessView: View {
             HStack(spacing:4) {
                 if running {
                     HStack(spacing:5) {
-                        ProgressView().controlSize(.small).tint(.running)
+                        if !expanded || !process.steps.contains(where: \.running) { ProgressView().controlSize(.small).tint(.running) }
                         Text(process.statusTitle).font(.meta).foregroundStyle(Color.running)
                     }.padding(.leading,8).frame(minHeight:44).contentShape(Rectangle())
                         .onTapGesture(perform:toggle).accessibilityHidden(true)
@@ -510,7 +525,13 @@ struct ProcessView: View {
                 }
                 Button(action:toggle) {
                     HStack(spacing:6) {
-                        if !running { Image(systemName:"list.bullet.indent").accessibilityHidden(true) }
+                        if process.status == "completed" && failures == 0 {
+                            Image(systemName:"checkmark.circle").foregroundStyle(Color.rgb(0x29CA65))
+                                .frame(width:18).accessibilityHidden(true)
+                            Text("已完成").fontWeight(.medium).foregroundStyle(Color.ink)
+                        } else if !running {
+                            Image(systemName:"list.bullet.indent").frame(width:18).accessibilityHidden(true)
+                        }
                         let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:2)) : AnyLayout(HStackLayout(spacing:6))
                         layout {
                             if let waiting = wait {
@@ -518,11 +539,9 @@ struct ProcessView: View {
                                     Text(store.runWait(message,room:roomID)?.title ?? process.statusTitle).foregroundStyle(Color.waiting)
                                 }
                             } else {
-                                Text(counts).lineLimit(size.isAccessibilitySize ? nil : 1).minimumScaleFactor(0.8)
+                                Text(counts).lineLimit(size.isAccessibilitySize ? nil : 1)
                                     .monospacedDigit().foregroundStyle(active ? Color.running : Color.muted)
-                                if process.status == "completed" {
-                                    Image(systemName:"checkmark").foregroundStyle(Color.success).accessibilityHidden(true)
-                                } else if !active && process.status != nil && process.status != "failed" {
+                                if !active && process.status != nil && process.status != "failed" && process.status != "completed" {
                                     Text(process.statusTitle)
                                 }
                             }
@@ -530,12 +549,11 @@ struct ProcessView: View {
                         if failures > 0 || process.status == "failed" {
                             Image(systemName:"exclamationmark.circle.fill").foregroundStyle(Color.danger)
                         }
+                        Image(systemName:expanded ? "chevron.up" : "chevron.down").font(.caption2).accessibilityHidden(true)
                         Spacer(minLength:0)
-                        Image(systemName:expanded ? "chevron.down" : "chevron.right").accessibilityHidden(true)
-                    }.font(.meta).foregroundStyle(Color.muted).multilineTextAlignment(.leading)
-                        .padding(.horizontal,8).padding(.vertical,6)
-                        .frame(minHeight:30).background(running ? Color.clear : Color.canvas,in:RoundedRectangle(cornerRadius:8))
-                        .frame(minHeight:44).contentShape(Rectangle())
+                    }.font(.copy).foregroundStyle(Color.muted).multilineTextAlignment(.leading)
+                        .padding(.vertical,4)
+                        .frame(minHeight:size.isAccessibilitySize || voiceOver ? 44 : 32).contentShape(Rectangle())
                 }.buttonStyle(.plain)
                     .accessibilityIdentifier("chat.process")
                     .accessibilityLabel(["执行过程",counts,process.actionTitle,wait?.title ?? process.statusTitle,
@@ -543,48 +561,101 @@ struct ProcessView: View {
                     .accessibilityValue(expanded ? "已展开" : "已折叠")
                 if !running && !process.continued { actions }
             }
-            .background {
-                if running {
-                    RoundedRectangle(cornerRadius:8).fill(Color.canvas).padding(.vertical,size.isAccessibilitySize ? 0 : 7)
-                }
-            }
             if expanded {
-                let rows = process.displaySteps(revealing:searchSummary)
-                let timed = rows.contains { $0.step.elapsedLabel != nil || $0.narration?.elapsedLabel != nil }
-                ForEach(SubagentGroup.rows(rows.map { $0.step.data })) { group in
-                    SubagentDisclosure(group:group,reveal:group.indices.contains { rows[$0].id == searchSummary },
-                                       rowHeight:size.isAccessibilitySize || voiceOver || searchSummary != nil ? 44 : 22) {
-                        ForEach(group.indices,id:\.self) { index in
-                            let row = rows[index]
-                            let match = searchSummary == row.id
-                            if row.step.data["activity_only"] == .bool(true) {
-                                Text(row.step.lineTitle).font(.meta).foregroundStyle(Color.muted)
-                                    .frame(maxWidth:.infinity,alignment:.leading).padding(.leading,8)
-                            } else {
-                                ToolView(step:row.step,narration:row.narration,
-                                         ended:process.status.map { $0 != "running" && $0 != "stopping" } ?? false,
-                                         nested:!group.name.isEmpty,timed:timed,largeTargets:voiceOver || searchSummary != nil,
-                                         match:match,first:row.id == rows.first?.id,last:row.id == rows.last?.id)
-                                    .overlay {
-                                        if match {
-                                            RoundedRectangle(cornerRadius:8).stroke(Color.running)
-                                                .allowsHitTesting(false).id(SearchToolAnchor.id)
-                                                .preference(key:SearchToolAnchor.self,value:true)
+                let rows = process.steps
+                let timed = rows.contains { $0.elapsedLabel != nil }
+                ProcessViewport(unbounded:searchSummary != nil || size.isAccessibilitySize || voiceOver) {
+                    ForEach(SubagentGroup.rows(rows.map { $0.data })) { group in
+                        SubagentDisclosure(group:group,reveal:group.indices.contains { rows[$0].id == searchSummary },
+                                           rowHeight:size.isAccessibilitySize || voiceOver || searchSummary != nil ? 44 : 27) {
+                            ForEach(group.indices,id:\.self) { index in
+                                let row = rows[index]
+                                let match = searchSummary == row.id
+                                if row.data["activity_only"] == .bool(true) {
+                                    ActivityLine(text:row.lineTitle)
+                                } else {
+                                    ToolView(step:row,
+                                             ended:process.status.map { $0 != "running" && $0 != "stopping" } ?? false,
+                                             nested:!group.name.isEmpty,timed:timed,largeTargets:voiceOver || searchSummary != nil,
+                                             match:match,first:row.id == rows.first?.id,last:row.id == rows.last?.id).id(row.id)
+                                        .overlay {
+                                            if match {
+                                                RoundedRectangle(cornerRadius:8).stroke(Color.running)
+                                                    .allowsHitTesting(false).id(SearchToolAnchor.id)
+                                                    .preference(key:SearchToolAnchor.self,value:true)
+                                            }
                                         }
-                                    }
+                                }
                             }
                         }
                     }
                 }
             }
+        }.padding(.trailing,dockInset)
+        .onChange(of:process.active,initial:true) { _, active in
+            if active && !manuallyToggled { expanded = true }
         }.onChange(of:searchSummary,initial:true) { _, id in
             if let id, process.steps.contains(where:{ $0.id == id }) { expanded = true }
         }.transaction { if reduced { $0.animation = nil; $0.disablesAnimations = true } }
     }
 
     private func toggle() {
+        manuallyToggled = true
         if !expanded { inspectingProcess.wrappedValue = true }
         withAnimation(reduced ? nil : .easeOut(duration:0.16)) { expanded.toggle() }
+    }
+}
+
+private struct ActivityLine: View {
+    let text: String
+    @State private var expanded = false
+
+    var body: some View {
+        Button { expanded.toggle() } label: {
+            Text(text).font(.meta).foregroundStyle(Color.muted).lineLimit(expanded ? nil : 1)
+                .frame(maxWidth:.infinity,minHeight:27,alignment:.leading).padding(.leading,8)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+}
+
+private struct ProcessAnchor: ViewModifier {
+    @Binding var following: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 18, macOS 15, *) {
+            content.defaultScrollAnchor(.bottom,for:.initialOffset)
+                .defaultScrollAnchor(following ? .bottom : nil,for:.sizeChanges)
+                .onScrollGeometryChange(for:Bool.self) { geo in
+                    geo.contentSize.height - geo.visibleRect.maxY < 5
+                } action: { _, atBottom in following = atBottom }
+        } else {
+            content.defaultScrollAnchor(.bottom)
+        }
+    }
+}
+
+private struct ProcessViewport<Content: View>: View {
+    let unbounded: Bool
+    @ViewBuilder let content: Content
+    @State private var height: CGFloat = 135
+    @State private var following = true
+
+    var body: some View {
+        if unbounded {
+            content
+        } else {
+            ScrollView {
+                VStack(alignment:.leading,spacing:0) { content }
+                    .frame(maxWidth:.infinity,alignment:.leading)
+                    .onGeometryChange(for:CGFloat.self) { $0.size.height } action: { height = $0 }
+            }
+            .modifier(ProcessAnchor(following:$following))
+            .frame(height:min(height,135))
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicators(.visible)
+            .accessibilityIdentifier("chat.process.steps")
+        }
     }
 }
 
@@ -651,18 +722,21 @@ private struct ToolView: View {
     @State private var expanded = false
     @Environment(\.dynamicTypeSize) private var size
     let step: RunProcess.Step
-    let narration: RunProcess.Step?
     private var data: [String: JSONValue] { step.data }
     @ScaledMetric(relativeTo:.caption) private var elapsedWidth: CGFloat = 38
     let ended, nested, timed, largeTargets, match, first, last: Bool
     private var name: String { data["tool_name"]?.string ?? "工具" }
     private var action: (String, String) { toolAction(data) }
 
+    private var product: String? {
+        ToolProduct.identify(name,subagent:subagentToolName(data) != nil)?.rawValue
+    }
+
     private var state: (icon:String, title:String, color:Color) {
         if step.failed { return ("exclamationmark.circle.fill","失败",.danger) }
         if step.running && !ended { return ("circle.dotted","执行中",.running) }
         if step.thinking || ["success","succeeded","completed"].contains(data["status"]?.string ?? "") {
-            return ("checkmark.circle","成功",.ink)
+            return ("checkmark.circle","成功",.rgb(0x29CA65))
         }
         if data["status"] == .string("cancelled") { return ("minus.circle","已取消",.muted) }
         return ("questionmark.circle","结果未确认",.muted)
@@ -672,7 +746,7 @@ private struct ToolView: View {
         let status = state
         let showingSummary = step.thinking && expanded
         let title = showingSummary ? step.summaryText ?? step.lineTitle : step.lineTitle
-        let rowHeight: CGFloat = size.isAccessibilitySize ? 44 : narration == nil ? (largeTargets ? 44 : 26) : 22
+        let rowHeight: CGFloat = size.isAccessibilitySize || largeTargets ? 44 : 27
         let operation = step.thinking ? "思考摘要" : action.0
         let elapsed = step.elapsedLabel
         VStack(alignment:.leading,spacing:0) {
@@ -684,39 +758,23 @@ private struct ToolView: View {
                 }
             } label: {
                 VStack(alignment:.leading,spacing:0) {
-                    if let narration {
-                        HStack(spacing:5) {
-                            marker("checkmark.circle",color:.ink)
-                            timeColumn(narration,height:22)
-                            Text(verbatim:narration.lineTitle).foregroundStyle(Color.muted)
-                                .lineLimit(size.isAccessibilitySize ? 4 : 1)
-                        }.frame(minHeight:22).background { connector(start:first,end:false) }
-                    }
                     HStack(spacing:5) {
                         if step.running && !ended && !step.failed {
-                            ProgressView().controlSize(.small).tint(.running).frame(width:16)
+                            ProgressView().controlSize(.small).tint(.running).frame(width:18)
                         } else { marker(status.icon,color:status.color) }
                         let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:3)) : AnyLayout(HStackLayout(spacing:5))
                         layout {
+                            rowText(thought:step.thinking,title:title,revealed:showingSummary)
                             timeColumn(step,height:rowHeight)
-                            HStack(spacing:4) {
-                                if name == "context_compaction" { ContextWand().accessibilityHidden(true) }
-                                else if !step.thinking { Image(systemName:action.1).font(nested ? .caption2 : .meta).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
-                                Text(verbatim:title).lineLimit(showingSummary ? nil : size.isAccessibilitySize ? 4 :
-                                    !nested && subagentToolName(data) != nil ? 2 : 1)
-                                    .fixedSize(horizontal:false,vertical:showingSummary)
-                                    .foregroundStyle(step.thinking || nested ? Color.muted : Color.ink)
-                            }.frame(maxWidth:.infinity,alignment:.leading)
                         }
-                        Image(systemName:expanded ? "chevron.down" : "chevron.right").font(.meta)
-                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge).foregroundStyle(Color.muted)
+                        disclosureArrow
                     }.frame(minHeight:rowHeight)
-                        .background { connector(start:first && narration == nil,end:last) }
+                        .background { connector(start:first,end:last) }
                 }.font(nested ? .caption2 : .copy).padding(.trailing,6)
                     .multilineTextAlignment(.leading).contentShape(Rectangle())
             }.buttonStyle(.plain)
                 .accessibilityIdentifier(step.thinking ? "chat.thinking." + step.id : match ? "chat.tool.match" : "chat.tool")
-                .accessibilityLabel([narration?.lineTitle,operation,title == operation ? nil : title,status.title,step.exitLabel,elapsed]
+                .accessibilityLabel([operation,title == operation ? nil : title,status.title,step.exitLabel,elapsed]
                     .compactMap { $0 }.joined(separator:"，"))
                 .accessibilityValue(expanded ? "已展开" : "已折叠")
             if expanded && !step.thinking {
@@ -743,11 +801,48 @@ private struct ToolView: View {
         }
     }
 
+    private var disclosureArrow: some View {
+        Image(systemName:expanded ? "chevron.down" : "chevron.right")
+            .font(.caption2).frame(width:12).foregroundStyle(Color.muted)
+    }
+
+    private func rowText(thought: Bool, title: String, revealed: Bool) -> some View {
+        let parts = title.components(separatedBy:" · ")
+        let command = !thought && step.isCommand
+        let brand = product == "gh" ? "GitHub" : product == "mcp" ? "MCP" : nil
+        let botAction = product == "Bot" && parts[0].hasSuffix("子智能体")
+        let label = thought ? "思考" : command ? "终端" : botAction ? "子智能体" : brand ?? parts[0]
+        let detail = ([botAction ? String(parts[0].dropLast(4)) : ""] + parts.dropFirst())
+            .filter { !$0.isEmpty }.joined(separator:" · ")
+        let taskTitle = product == "AT" && !step.failed ? toolArguments(data)["title"]?.string : nil
+        let summary = thought || command || brand != nil ? title : detail.isEmpty ? taskTitle ?? "" : detail
+        return HStack(spacing:5) {
+            Group {
+                if thought { Image(systemName:"lightbulb") }
+                else if name == "context_compaction" { ContextWand() }
+                else if product == "AT" { Image(systemName:action.1).foregroundStyle(Color.muted) }
+                else if let product {
+                    Portrait.portrait("Tool" + product)
+                        .renderingMode(product == "a2a" ? .original : .template)
+                        .resizable().scaledToFit()
+                } else { Image(systemName:action.1) }
+            }.font(.meta).frame(width:16,height:16).accessibilityHidden(true)
+            Text(verbatim:label).fontWeight(.medium)
+                .lineLimit(size.isAccessibilitySize ? nil : 1)
+                .frame(width:size.isAccessibilitySize || summary.isEmpty ? nil : 62,alignment:.leading)
+            if !summary.isEmpty {
+                Text(verbatim:summary).foregroundStyle(Color.muted)
+                    .lineLimit(revealed || size.isAccessibilitySize ? nil : 1)
+                    .fixedSize(horizontal:false,vertical:revealed)
+            }
+        }.frame(maxWidth:.infinity,alignment:.leading)
+    }
+
     @ViewBuilder private func timeColumn(_ item: RunProcess.Step, height: CGFloat) -> some View {
         if let label = item.elapsedLabel {
             Text(verbatim:label).font(.meta).monospacedDigit().foregroundStyle(Color.muted)
                 .lineLimit(1).minimumScaleFactor(0.75)
-                .frame(width:size.isAccessibilitySize ? nil : elapsedWidth,alignment:.leading)
+                .frame(width:size.isAccessibilitySize ? nil : elapsedWidth,alignment:.trailing)
                 .frame(minHeight:height,alignment:.leading)
                 .anchorPreference(key:ElapsedAnchor.self,value:.bounds) { [.init(bounds:$0,step:item)] }
         } else if timed && !size.isAccessibilitySize {
@@ -765,7 +860,7 @@ private struct ToolView: View {
         if !start || !end {
             GeometryReader { bounds in
                 let half = bounds.size.height / 2
-                Color.line.frame(width:1,height:start || end ? half : bounds.size.height)
+                Color.paired(0xB6E9CC,0x295842).frame(width:1,height:start || end ? half : bounds.size.height)
                     .offset(x:8.5,y:start ? half : 0)
             }
         }
@@ -773,9 +868,6 @@ private struct ToolView: View {
 
     private var details: some View {
         VStack(alignment: .leading, spacing: 3) {
-            if let text = narration?.summaryText {
-                ToolValue(text:text,code:false).foregroundStyle(Color.muted)
-            }
             if step.failed {
                 Text(step.exitLabel.map { "失败 · " + $0 } ?? "失败").font(.meta).foregroundStyle(Color.danger)
             } else if let exit = step.exitLabel {
@@ -893,7 +985,7 @@ struct AgentText: View {
     }
 
     private func answer(_ text: String) -> some View {
-        MarkdownContent(source:text).font(.chatBody).lineSpacing(2)
+        MarkdownContent(source:text,blockSpacing:9).font(.callout).lineSpacing(4)
             .fixedSize(horizontal:false,vertical:true)
     }
 }
@@ -921,8 +1013,15 @@ struct TaskCard: View {
                 if open == nil, let step = progress.step(parent:task.status) { Text(step).lineLimit(2) }
             }
             HStack {
-                Status(value:task.status)
-                if open != nil, let step = store.taskProgress[task.id]?.step(parent:task.status) {
+                let stage = open == nil ? task.stage : store.conversationStage(task)
+                if open != nil && stage == .completed {
+                    Image(systemName:"checkmark.circle").foregroundStyle(Color.rgb(0x29CA65))
+                }
+                if open != nil && stage == .active { ProgressView().controlSize(.small) }
+                Status(value:stage == .review ? "submitted" : task.status)
+                if open != nil, let progress = store.taskProgress[task.id],
+                   stage != .review || progress.completed < progress.total,
+                   let step = progress.step(parent:task.status) {
                     let prefix = TaskStage.label(task.status) + " · "
                     Text(step.hasPrefix(prefix) ? String(step.dropFirst(prefix.count)) : step)
                         .font(.meta).foregroundStyle(Color.muted).lineLimit(2)

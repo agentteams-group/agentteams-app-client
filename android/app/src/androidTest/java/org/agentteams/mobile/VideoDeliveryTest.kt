@@ -33,7 +33,10 @@ class VideoDeliveryTest {
             AppTheme {
                 Column {
                     Text(caption)
-                    ChatVideoAttachment("night-drop.mp4", size = fixture.length()) { FilePayload(fixture.readBytes(), "video/mp4") }
+                    ChatVideoAttachment("night-drop.mp4", size = fixture.length(), actions = {
+                        VideoFileMenu("night-drop.mp4", enabled = true, download = {},
+                            personalLabel = "个人文件", savePersonal = {}, teams = emptyList(), share = {})
+                    }) { FilePayload(fixture.readBytes(), "video/mp4") }
                 }
             }
         }
@@ -49,6 +52,15 @@ class VideoDeliveryTest {
             }
             playing
         }
+        compose.onNodeWithContentDescription("暂停视频").performClick()
+        compose.onNodeWithContentDescription("全屏播放").performClick()
+        compose.onNodeWithContentDescription("继续播放").assertIsDisplayed()
+        compose.onNodeWithContentDescription("night-drop.mp4 文件操作").performClick()
+        compose.onNodeWithText("保存").assertIsDisplayed()
+        compose.onNodeWithText("分享").assertIsDisplayed()
+        compose.onNodeWithText("下载").performClick()
+        compose.onNodeWithContentDescription("退出全屏").performClick()
+        compose.onNodeWithContentDescription("继续播放").assertIsDisplayed()
     }
 
     @Test fun videoMenuKeepsDestinationsUnderSave() {

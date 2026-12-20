@@ -6,11 +6,57 @@ enum ConversationShelf: String, Identifiable {
     var id: Self { self }
 }
 
+struct NavigationRail<Actions: View>: View {
+    @Binding var collapsed: Bool
+    let height: CGFloat
+    var unread = false
+    var pulse = 0
+    let identifier: String
+    @ViewBuilder var actions: Actions
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(spacing:0) {
+            if !collapsed {
+                actions.transition(reduceMotion ? .identity : .offset(x:44).combined(with:.opacity))
+            }
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration:0.18)) { collapsed.toggle() }
+            } label: {
+                Image(systemName:collapsed ? "chevron.left" : "chevron.right")
+                    .font(.system(size:13,weight:.semibold)).foregroundStyle(Color.muted)
+                    .symbolEffect(.bounce,options:.nonRepeating,value:collapsed && !reduceMotion ? pulse : 0)
+                    .overlay(alignment:.topTrailing) {
+                        if collapsed && unread {
+                            Circle().fill(Color.danger).frame(width:8,height:8)
+                                .overlay(Circle().stroke(Color.surface,lineWidth:1)).offset(x:4,y:-6)
+                        }
+                    }
+                    .offset(x:collapsed ? 10 : 0)
+                    .frame(width:44,height:44).contentShape(Rectangle())
+            }
+            .accessibilityLabel(collapsed ? "展开右侧工具栏" : "收起右侧工具栏")
+            .accessibilityValue(collapsed && unread ? "任务有新进展" : "")
+            .accessibilityIdentifier(identifier)
+        }
+        .font(.system(size:16,weight:.medium)).foregroundStyle(Color.ink).buttonStyle(.plain)
+        .background {
+            let shape = UnevenRoundedRectangle(topLeadingRadius:20,bottomLeadingRadius:20,
+                                               bottomTrailingRadius:collapsed ? 0 : 20,topTrailingRadius:collapsed ? 0 : 20)
+            shape.fill(.regularMaterial).overlay(shape.strokeBorder(Color.line))
+                .shadow(color:.black.opacity(0.08),radius:4,y:2)
+                .padding(.leading,collapsed ? 20 : 3).padding(.trailing,collapsed ? 0 : 3).padding(.vertical,3)
+        }
+        .frame(height:height,alignment:.bottom)
+    }
+}
+
 struct ConversationTools: View {
     let unread: Bool
     let creations: [TaskActivity.Creation]
     let active: Bool
     var voiceNavigation: (() -> Void)? = nil
+    var continuous: (() -> Void)? = nil
     let open: (ConversationShelf) -> Void
     @State private var activity = TaskActivity()
     @State private var notice = [TaskActivity.Creation]()
@@ -18,7 +64,7 @@ struct ConversationTools: View {
     @State private var launched = Date()
     @State private var pulse = 0
     private let duration = 0.52
-    @State private var expanded = false
+    @AppStorage("navigation.toolsCollapsed") private var collapsed = false
     @State private var position: CGFloat = 0.25
     @GestureState private var drag: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -39,11 +85,12 @@ struct ConversationTools: View {
 
     var body: some View {
         GeometryReader { geo in
-            // Keep the toggle fixed while the two actions unfold below it.
+            // Reserve the full height so the edge arrow stays under the finger.
             let voiceHeight: CGFloat = voiceNavigation == nil ? 0 : 44
-            let travel = max(0,geo.size.height - 144 - voiceHeight)
+            let height = 132 + voiceHeight
+            let travel = max(0,geo.size.height - height - 12)
             let top = 6 + min(travel,max(0,position * travel + drag))
-            let target = CGPoint(x:geo.size.width - 22,y:top + (expanded ? 66 + voiceHeight : 22))
+            let target = CGPoint(x:geo.size.width - (collapsed ? 12 : 22),y:top + (collapsed ? height - 22 : voiceHeight + 22))
             if let task = notice.first {
                 if arrived {
                     Button { open(.tasks) } label: {
@@ -64,28 +111,15 @@ struct ConversationTools: View {
                     }.allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
-            VStack(spacing:0) {
-                Button {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration:0.16)) { expanded.toggle() }
-                } label: {
-                    icon(expanded ? "chevron.right" : "lightbulb",target:!expanded)
-                }
-                .accessibilityLabel(expanded ? "收起任务和文件" : "展开任务和文件")
-                .accessibilityIdentifier("chat.tools")
+            NavigationRail(collapsed:$collapsed,height:height,unread:unread && (notice.isEmpty || arrived),
+                           pulse:pulse,identifier:"chat.tools") {
                 #if os(iOS)
-                if let voiceNavigation { VoiceNavigationButton(action:voiceNavigation) }
+                if let voiceNavigation { VoiceNavigationButton(continuous:continuous,action:voiceNavigation) }
                 #endif
-                if expanded {
-                    Button { open(.tasks) } label: { icon("checklist",target:true) }
-                        .accessibilityLabel("会话任务").accessibilityIdentifier("chat.tasks")
-                    Button { open(.files) } label: { icon("folder") }
-                        .accessibilityLabel("会话文件").accessibilityIdentifier("chat.files")
-                }
-            }
-            .font(.system(size:16,weight:.medium)).foregroundStyle(Color.ink).buttonStyle(.plain)
-            .background {
-                Capsule().fill(.regularMaterial).overlay(Capsule().stroke(Color.line))
-                    .shadow(color:.black.opacity(0.09),radius:4,y:2).padding(expanded || voiceNavigation != nil ? 3 : 7)
+                Button { open(.tasks) } label: { icon("checklist",target:true) }
+                    .accessibilityLabel("会话任务").accessibilityIdentifier("chat.tasks")
+                Button { open(.files) } label: { icon("folder") }
+                    .accessibilityLabel("会话文件").accessibilityIdentifier("chat.files")
             }
             .highPriorityGesture(DragGesture(coordinateSpace:.global).updating($drag) { value,offset,_ in
                 offset = value.translation.height
@@ -139,6 +173,7 @@ struct ConversationPanel: View {
     let item: ConversationShelf
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var filter: TaskStage?
     @State private var height = PresentationDetent.medium
     @State private var preview: BrowserFile?
 
@@ -168,21 +203,28 @@ struct ConversationPanel: View {
 
     private var tasks: some View {
         let rows = store.conversationTasks.list(roomID,in:store.tasks)
-        return ScrollView {
-            LazyVStack(spacing:8) {
-                if let error = store.boardError { ErrorBanner(text:error) }
-                ForEach(rows) { task in
-                    TaskCard(store:store,task:task,open:{
-                        dismiss()
-                        store.path.append(.task(task.id))
-                    }).multilineTextAlignment(.leading)
-                }
-                if rows.isEmpty && store.boardError == nil {
-                    if store.loading { ProgressView() }
-                    else { Text("本会话还没有创建任务").foregroundStyle(Color.muted).padding() }
-                }
-            }.padding(12)
-        }.refreshable { await store.refresh() }
+        let visible = rows.filter { filter == nil || store.conversationStage($0) == filter }
+        return VStack(spacing:0) {
+            if !rows.isEmpty {
+                ConversationStagePicker(count:rows.count,filter:$filter).padding(.horizontal,12)
+            }
+            ScrollView {
+                LazyVStack(spacing:8) {
+                    if let error = store.boardError { ErrorBanner(text:error) }
+                    ForEach(visible) { task in
+                        TaskCard(store:store,task:task,open:{
+                            dismiss()
+                            store.path.append(.task(task.id))
+                        }).multilineTextAlignment(.leading)
+                    }
+                    if !rows.isEmpty && visible.isEmpty { Text("暂无对应任务").foregroundStyle(Color.muted) }
+                    if rows.isEmpty && store.boardError == nil {
+                        if store.loading { ProgressView() }
+                        else { Text("本会话还没有创建任务").foregroundStyle(Color.muted).padding() }
+                    }
+                }.padding(12)
+            }.refreshable { await store.refresh() }
+        }
     }
 }
 

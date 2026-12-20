@@ -84,6 +84,7 @@ struct Avatar: View {
     let name: String
     let pictures: [Portrait]
     var size: CGFloat = 34
+    var playFrames = true
 
     var body: some View {
         ZStack {
@@ -94,7 +95,7 @@ struct Avatar: View {
                 let small = pictures.count > 1
                 let top = index == 0 && pictures.count == 3
                 let edge = small ? size * 0.61 : size
-                Face(store:store,key:key,label:small ? key.name : name)
+                Face(store:store,key:key,label:small ? key.name : name,playFrames:playFrames)
                     .frame(width:edge,height:edge).background(Color.chosen)
                     .clipShape(RoundedRectangle(cornerRadius:edge * 0.28))
                     .overlay(RoundedRectangle(cornerRadius:edge * 0.28).stroke(Color.surface,lineWidth:small ? 1 : 0))
@@ -111,6 +112,7 @@ private struct Face: View {
     let store: Workspace
     let key: Portrait
     let label: String
+    let playFrames: Bool
     @State private var image: PortraitImage?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
@@ -118,7 +120,7 @@ private struct Face: View {
     var body: some View {
         Group {
             if let image {
-                if image.frames.count > 1 && !reduceMotion && phase == .active {
+                if playFrames && image.frames.count > 1 && !reduceMotion && phase == .active {
                     TimelineView(.animation(minimumInterval:1.0/24)) { context in
                         let index = image.index(at:context.date.timeIntervalSince(image.start))
                         Image(decorative:image.frames[index],scale:2).resizable().scaledToFill()

@@ -85,4 +85,31 @@ private final class HistoryPages:URLProtocol {
     let remaining = await cache.read(account:account,joined:[id])
     precondition(remaining.isEmpty)
     print("PASS · cached room feed restored from disk and deleted")
+
+    var large = ChatRoom(id:id)
+    let events = try (1...2050).map { try sampleEvent("$h\($0)",$0,["body":.string("历史\($0)")]) }
+    large.ingest(Array(events.suffix(50)))
+    large.previousBatch = "2000"
+    for n in stride(from:2000,through:50,by:-50) {
+        large.prepend(Array(events[(n-50)..<n].reversed()),end:n == 50 ? nil : "\(n-50)",from:"\(n)")
+    }
+    let blocks:JSONValue = .array([.object(["type":.string("tool_call"),"tool_name":.string("read"),"result":.string("ok")])])
+    let content:Object = ["body":.string("完成"),"org.agentteams.run":.object(["blocks":blocks])]
+    let edit = try sampleEvent("$latest",2051,["m.new_content":.object(content),
+        "m.relates_to":.object(["rel_type":.string("m.replace"),"event_id":.string("$h2050")])])
+    large.ingest([edit])
+    cache.save(large,account:account)
+    let disk = MessageCache(directory:folder)
+    // The first read also orders previously scheduled writes on the cache queue.
+    _ = await cache.read(account:account,joined:[id])
+    let isolated = await disk.read(account:UUID(),joined:[id])
+    precondition(isolated.isEmpty)
+    let saved = await disk.read(account:account,joined:[id])
+    var online = ChatRoom(id:id)
+    online.ingest([events.last!,edit])
+    online.restoreHistory(saved[id]!)
+    precondition(online.messages.count == 2000 && online.messages.first?.id == "$h51")
+    precondition(online.messages.last?.content["org.agentteams.run"]?.object?["blocks"] == blocks)
+    precondition(online.previousBatch != nil)
+    print("PASS · 2000 cached messages, tool completion edit, page cursor and account isolation after disk reopen")
 }

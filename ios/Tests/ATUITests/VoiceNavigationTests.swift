@@ -19,6 +19,33 @@ final class VoiceNavigationTests: XCTestCase {
         XCTAssertEqual(matched, [labels[0],labels[2]])
     }
 
+    func testFastNavigationRequiresKnownDestinations() throws {
+        let data = Data(#"{"task_id":"lake","title":"春日南湖十景串剪"}"#.utf8)
+        let tasks = TaskRecord.merge([try JSONDecoder().decode(TaskRecord.self,from:data)],workflow:[])
+        func quick(_ text:String) -> VoiceNavigationAction? {
+            VoiceNavigationAction.quickNavigation(text,tasks:tasks,assistants:["Sample 助手"])
+        }
+        XCTAssertEqual(quick("帮我进一下任务看板吧")?.action,.openTaskBoard)
+        XCTAssertEqual(quick("打开会话文件")?.target,"chat_files")
+        XCTAssertEqual(quick("请帮我打开南湖市井的任务。")?.action,.openTask)
+        XCTAssertEqual(quick("打开 Sample 助手")?.action,.openAssistant)
+        for phrase in ["打开昨天的任务","打开另一个任务","帮我删除南湖十景的任务","打开任务看板并发送报告","打开这个任务","打开南湖十景的任务然后分享"] {
+            XCTAssertNil(quick(phrase))
+        }
+    }
+
+    func testSpokenTaskTitlesAndFollowUp() {
+        let titles = ["制作春日南湖十景合集","南湖十景配乐制作","春日南湖短片"]
+        for query in ["南湖十景","南湖市井的任务","南湖实景"] {
+            XCTAssertEqual(VoiceNavigationAction.taskMatches(query,in:titles) { $0 },Array(titles.prefix(2)))
+        }
+        XCTAssertEqual(VoiceNavigationAction.taskChoice("配乐那个",titles:titles),1)
+        XCTAssertEqual(VoiceNavigationAction.taskChoice("第一个",titles:titles),0)
+        XCTAssertEqual(VoiceNavigationAction.taskChoice("打开第2个",titles:titles),1)
+        XCTAssertNil(VoiceNavigationAction.taskChoice("南湖",titles:titles))
+        XCTAssertNil(VoiceNavigationAction.taskChoice("第四个",titles:titles))
+    }
+
     func testPreviewOnlyOpensUniqueFiles() {
         func file(_ name: String, _ folder: String) -> BrowserFile {
             .workspace(WorkspaceFile(name:name,source:.personal(owner:"qa",folder:[folder])))

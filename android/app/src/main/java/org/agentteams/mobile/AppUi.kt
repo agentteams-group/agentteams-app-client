@@ -111,7 +111,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                         val session = requireNotNull(state.session)
                         model.images(if (state.storageExpired) session.copy(dashboard = null) else session)
                     }
-                    CompositionLocalProvider(LocalImages provides images) {
+                    val speech = remember(state.session?.id) { NavigationSpeech() }
+                    CompositionLocalProvider(LocalImages provides images, LocalNavigationSpeech provides speech) {
                         Box(Modifier.fillMaxSize()) {
                             key(route) {
                                 holder.SaveableStateProvider(route) {
@@ -123,6 +124,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                                 }
                             }
                             if (room == null && taskId != null) VoiceDock(state, model, "task")
+                            NavigationSpeechHost(state,model,speech,route)
                         }
                     }
                 }

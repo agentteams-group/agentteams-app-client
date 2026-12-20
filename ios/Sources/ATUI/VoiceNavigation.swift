@@ -41,31 +41,89 @@ enum VoiceNavigationDestination {
 import AVFoundation
 
 struct VoiceNavigationButton: View {
+    @Environment(VoiceRailState.self) private var rail: VoiceRailState?
     @Environment(SpeechInput.self) private var speech
+    var continuous: (() -> Void)? = nil
     let action: () -> Void
 
     var body: some View {
+        if let rail {
+            VoiceRailControl(state:rail)
+        } else if let continuous {
+            Image(systemName:"mic").font(.system(size:16,weight:.medium))
+                .frame(width:44,height:44).contentShape(Rectangle())
+                .gesture(LongPressGesture(minimumDuration:0.55).exclusively(before:TapGesture())
+                    .onEnded { value in
+                        switch value {
+                        case .first: continuous()
+                        case .second: action()
+                        }
+                    })
+                .accessibilityAddTraits(.isButton).accessibilityAction { action() }
+                .accessibilityAction(named:"持续语音") { continuous() }
+                .accessibilityLabel("语音导航").accessibilityHint("长按开启持续语音，自动发送指令")
+                .accessibilityIdentifier("navigation.voice")
+                .disabled(speech.draft.busy)
+        } else {
         Button(action:action) {
             Image(systemName:"mic").font(.system(size:16,weight:.medium))
                 .frame(width:44,height:44).contentShape(Rectangle())
         }.buttonStyle(.plain).foregroundStyle(Color.ink)
             .accessibilityLabel("语音导航").accessibilityIdentifier("navigation.voice")
             .disabled(speech.draft.busy)
+        }
     }
 }
 
 struct VoiceNavigationDock: View {
     let action: () -> Void
+    @AppStorage("navigation.toolsCollapsed") private var collapsed = false
 
     var body: some View {
         GeometryReader { geometry in
-            VoiceNavigationButton(action:action)
-                .background {
-                    Capsule().fill(.regularMaterial).overlay(Capsule().stroke(Color.line))
-                        .shadow(color:.black.opacity(0.09),radius:4,y:2).padding(7)
-                }
+            NavigationRail(collapsed:$collapsed,height:88,identifier:"navigation.tools") {
+                VoiceNavigationButton(action:action)
+            }
                 .frame(maxWidth:.infinity,alignment:.trailing)
                 .offset(y:6 + max(0,geometry.size.height - 144) * 0.25)
+        }
+    }
+}
+
+struct VoiceFeedback<Content: View>: View {
+    let status: String
+    let words: String
+    let spinning: Bool
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:8) {
+            HStack(spacing:9) {
+                Group {
+                    if spinning { ProgressView().tint(.white).controlSize(.small) }
+                    else { Image(systemName:"waveform").foregroundStyle(Color.rgb(0x76E6AA)) }
+                }.frame(width:18,height:18).accessibilityHidden(true)
+                Text(status).font(.subheadline.weight(.medium)).accessibilityIdentifier("navigation.status")
+            }
+            if !words.isEmpty {
+                Text(verbatim:words).font(.body).lineLimit(3).truncationMode(.head)
+                    .accessibilityIdentifier("navigation.transcript")
+            }
+            content()
+        }
+        .foregroundStyle(.white).multilineTextAlignment(.leading)
+        .padding(.horizontal,16).padding(.vertical,13).frame(maxWidth:320,alignment:.leading)
+        .background(Color.rgb(0x222428),in:RoundedRectangle(cornerRadius:18))
+        .shadow(color:.black.opacity(0.16),radius:12,y:4)
+        .padding(.horizontal,20).padding(.top,72)
+    }
+}
+
+struct ContinuousFeedback: View {
+    let state: VoiceRailState
+    var body: some View {
+        if !state.paused && !state.words.isEmpty {
+            VoiceFeedback(status:state.status,words:state.words,spinning:state.busy || state.status == "正在理解…") {}
         }
     }
 }
@@ -74,12 +132,14 @@ struct VoiceNavigationBubble: View {
     let store: AppStore
     let speech: SpeechInput
     let artifactTask: String?
+    var resolved: VoiceNavigationAction? = nil
+    @Binding var answer: String?
     let testTranscript: String?
     let close: () -> Void
     let navigate: (VoiceNavigationDestination) -> Void
     @AppStorage("speech.language") private var language = SpeechLanguage.chinese
     @Environment(\.scenePhase) private var scene
-    @State private var transcript = ""
+    @Binding var transcript: String
     @State private var command: String?
     @State private var message: String?
     @State private var sourceTaskID: String?
@@ -106,17 +166,9 @@ struct VoiceNavigationBubble: View {
     }
 
     var body: some View {
-        ZStack {
+        ZStack(alignment:.top) {
             Color.black.opacity(0.1).ignoresSafeArea().onTapGesture(perform:close).accessibilityHidden(true)
-            VStack(spacing:10) {
-                if processing { ProgressView().tint(.white).accessibilityHidden(true) }
-                else { Image(systemName:"waveform").font(.system(size:23,weight:.medium)).accessibilityHidden(true) }
-                Text(status).font(.headline).accessibilityIdentifier("navigation.status")
-                let words = transcript.isEmpty ? speech.draft.text : transcript
-                if !words.isEmpty {
-                    Text(words).font(.subheadline).foregroundStyle(.white.opacity(0.8)).lineLimit(3)
-                        .accessibilityIdentifier("navigation.transcript")
-                }
+            VoiceFeedback(status:status,words:transcript.isEmpty ? speech.draft.text : transcript,spinning:processing) {
                 if awaitingSystemRecognition {
                     Text("系统识别可能将音频发送至 Apple。")
                         .font(.caption).foregroundStyle(.white.opacity(0.8))
@@ -128,27 +180,33 @@ struct VoiceNavigationBubble: View {
                 }
                 if !choices.isEmpty {
                     ScrollView {
-                        ForEach(choices) { choice in
+                        VStack(alignment:.leading,spacing:6) {
+                        ForEach(Array(choices.enumerated()),id:\.element.id) { index, choice in
                             Button { open(choice.destination,taskAction:choice.taskAction) } label: {
                                 VStack(alignment:.leading,spacing:3) {
-                                    Text(choice.title)
+                                    Text("\(index + 1). \(choice.title)").font(.callout.weight(.medium)).fixedSize(horizontal:false,vertical:true)
                                     if let subtitle = choice.subtitle {
                                         Text(subtitle).font(.caption).foregroundStyle(.white.opacity(0.8))
                                     }
                                 }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
                             }.buttonStyle(.plain)
                         }
-                    }.frame(maxHeight:170)
+                        }
+                    }.frame(maxHeight:min(220,CGFloat(choices.count)*82))
                 }
             }
-            .foregroundStyle(.white).multilineTextAlignment(.center)
-            .padding(.horizontal,24).padding(.vertical,20).frame(minWidth:176,maxWidth:280)
-            .background(Color.rgb(0x222428),in:RoundedRectangle(cornerRadius:22))
-            .shadow(color:.black.opacity(0.2),radius:18,y:6).padding(.horizontal,24)
             .accessibilityElement(children:.contain).accessibilityIdentifier("navigation.bubble")
             .accessibilityAddTraits(.isModal).accessibilityAction(.escape,close)
         }
         .task { await startListening() }
+        .onChange(of:answer) { _, value in
+            guard let value else { return }
+            answer = nil
+            chooseSpoken(value)
+        }
+        .task(id:choices.map(\.id)) {
+            if !choices.isEmpty { await listenForChoice() }
+        }
         .onDisappear { if speech.draft.scope == speechScope { speech.reset() } }
         .onChange(of:scene) { _, phase in if phase == .background { close() } }
         .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.interruptionNotification)) { note in
@@ -160,7 +218,7 @@ struct VoiceNavigationBubble: View {
             guard phase == .editing, speech.draft.scope == speechScope, speech.draft.failure == nil,
                   let words = speech.draft.accepted else { return }
             speech.reset()
-            submit(words)
+            if choices.isEmpty { submit(words) } else { chooseSpoken(words) }
         }
         .task(id:notice) {
             guard notice != nil, choices.isEmpty else { return }
@@ -176,10 +234,24 @@ struct VoiceNavigationBubble: View {
                 if !Task.isCancelled { speech.timeout() }
             }
         }
-        .task(id:speech.draft.text) {
-            guard speech.draft.phase == .recording, !speech.draft.text.isEmpty else { return }
-            try? await Task.sleep(for:.seconds(1.6))
-            if !Task.isCancelled { speech.stop() }
+        .task(id:"\(speech.draft.id)-\(speech.waveform.speechTick)-\(speech.draft.text)") {
+            guard speech.draft.scope == speechScope, speech.draft.phase == .recording,
+                  !speech.draft.text.isEmpty else { return }
+            let words = speech.draft.text
+            let tick = speech.waveform.speechTick
+            do {
+                let start = ContinuousClock.now
+                try await Task.sleep(for:.milliseconds(280))
+                let quick = choices.isEmpty ? VoiceNavigationAction.quickNavigation(words,tasks:store.tasks,
+                    assistants:store.assistantRooms.map(\.name)) : nil
+                let delay = !choices.isEmpty ? 420 : quick != nil ? 550 : 1000
+                try await ContinuousClock().sleep(until:start.advanced(by:.milliseconds(delay)))
+                guard !Task.isCancelled, tick == speech.waveform.speechTick, words == speech.draft.text,
+                      speech.draft.phase == .recording else { return }
+                if !choices.isEmpty { speech.reset(); chooseSpoken(words) }
+                else if let quick { speech.reset(); resolve(quick,currentTask:currentContext.task) }
+                else { speech.stop() }
+            } catch {}
         }
         .task(id:sourceTaskID) {
             guard let id = sourceTaskID, let session = store.session else { return }
@@ -203,6 +275,10 @@ struct VoiceNavigationBubble: View {
             let context = currentContext
             defer { if !Task.isCancelled { self.command = nil } }
             do {
+                if let local = VoiceNavigationAction.quickNavigation(command,tasks:store.tasks,assistants:store.assistantRooms.map(\.name)) {
+                    resolve(local,currentTask:context.task)
+                    return
+                }
                 let action = try await store.api.resolveNavigation(command, session: session,
                     page: context.page, hasCurrentTask: context.task != nil)
                 guard !Task.isCancelled, store.session?.accessToken == session.accessToken else { return }
@@ -213,7 +289,27 @@ struct VoiceNavigationBubble: View {
         }
     }
 
+    private func listenForChoice() async {
+        guard resolved == nil, testTranscript == nil, !choices.isEmpty, speech.draft.phase == .ready else { return }
+        speech.prepare(language,scope:speechScope)
+        if speech.local && speech.draft.failure == nil { await speech.start(localOnly:true,prompt:speech.draft.id) }
+    }
+
+    private func chooseSpoken(_ words:String) {
+        if ["取消","算了","返回"].contains(words.filter(\.isLetter)) { close(); return }
+        guard !choices.isEmpty else { return }
+        transcript = words
+        if let index = VoiceNavigationAction.taskChoice(words,titles:choices.map(\.title)) {
+            let choice = choices[index]
+            open(choice.destination,taskAction:choice.taskAction)
+        } else {
+            message = "请说序号或名称关键词，也可以点选。"
+            Task { await listenForChoice() }
+        }
+    }
+
     private func startListening() async {
+        if let resolved { resolve(resolved,currentTask:currentContext.task); return }
         if let testTranscript {
             transcript = testTranscript
             try? await Task.sleep(for:.seconds(2.5))
@@ -342,15 +438,17 @@ struct VoiceNavigationBubble: View {
                 matches = store.tasks.filter { $0.id == currentTask }
             }
             else {
-                matches = VoiceNavigationAction.matches(parent ?? "",in:store.tasks) { [$0.title,$0.taskID,$0.id] }
+                let query = parent ?? ""
+                let byTitle = VoiceNavigationAction.taskMatches(query,in:store.tasks) { $0.title }
+                matches = byTitle.isEmpty ? store.tasks.filter { $0.taskID == query || $0.id == query } : byTitle
             }
             show(matches.map {
-                let subtitle = [$0.projectTitle, $0.teamID ?? "", $0.taskID].filter { !$0.isEmpty }.joined(separator:" · ")
+                let subtitle = [$0.projectTitle, $0.teamID ?? ""].first { !$0.isEmpty } ?? ""
                 let route: Route
                 if let section { route = .taskSection($0.id,section) }
                 else { route = action.action == .openTaskArtifacts ? .voiceArtifacts($0.id) : .task($0.id) }
-                return Choice(id:$0.id,title:$0.title,subtitle:subtitle,destination:.route(route),taskAction:action.action)
-            }, empty:"找不到对应的任务，请试试完整任务名或 Run ID。")
+                return Choice(id:$0.id,title:$0.title,subtitle:subtitle.isEmpty ? nil : subtitle,destination:.route(route),taskAction:action.action)
+            }, empty:"没找到这个任务，请换个标题关键词试试。")
         case .search:
             guard let scope = VoiceSearchScope(rawValue:action.scope ?? ""), let query = action.target, !query.isEmpty else {
                 message = "请说出要搜索的内容。"
@@ -388,7 +486,7 @@ struct VoiceNavigationBubble: View {
         if let only = found.first, found.count == 1 { open(only.destination,taskAction:only.taskAction) }
         else {
             choices = found
-            message = found.isEmpty ? empty : "找到多个匹配项，请选择要打开的位置。"
+            message = found.isEmpty ? empty : "找到 \(found.count) 项，请说序号或名称关键词。"
         }
     }
 

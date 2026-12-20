@@ -226,7 +226,17 @@ private fun List<ChatMessage>.liveAnswer(): ChatMessage {
     fun ChatMessage.segment() = content["org.agentteams.answer_segment"] == JsonPrimitive(true)
     val segments = filter { it.segment() }
     if (segments.size == 1) return latest
-    val text = segments.joinToString("\n") { it.body }.trim()
+    val text = buildString {
+        for (part in segments) {
+            if (part.body.isEmpty()) continue
+            if (isNotEmpty()) {
+                val paragraph = last() in "\r\n" || part.body.first() in "\r\n"
+                while (isNotEmpty() && last() in "\r\n") deleteCharAt(lastIndex)
+                append(if (paragraph) "\n\n" else "\n")
+            }
+            append(part.body.trimStart('\r', '\n'))
+        }
+    }.trim('\r', '\n')
     val run = latest.content.obj("org.agentteams.run") ?: return latest
     val blocks = buildJsonArray { addJsonObject { put("type", "text"); put("text", text) } }
     return latest.copy(body = text, content = JsonObject(latest.content +
@@ -415,6 +425,7 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
         val next = display.indexOfFirst { it.timestamp > marker.timestamp }
         display.add(if (next < 0) display.size else next, marker.copy(body = "已停止", stopped = true, ended = true))
     }
+    val liveAnswers = mutableMapOf<AnswerKey, Int>()
     val processes = mutableMapOf<AnswerKey, MutableList<ChatMessage>>()
     val joined = mutableSetOf<String>()
     display.forEachIndexed { index, item ->
@@ -423,6 +434,14 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
         if (item.content["org.agentteams.progress_only"] == flag && item.blocks.isNotEmpty() &&
             item.blocks.all { it.text("type") in setOf("tool_call", "thinking") } && !item.hasFile) {
             processes.getOrPut(key) { mutableListOf() }.add(item)
+            return@forEachIndexed
+        }
+        // A durable answer can occupy the earlier preview slot before its own steps.
+        val live = item.content["org.agentteams.answer_segment"] == flag &&
+            item.content["org.agentteams.answer_preview"] == flag && item.blocks.all { it.text("type") == "text" }
+        if ((live || (item.previewId != null && item.isAnswerText)) && !item.hasFile &&
+            item.executionNotice == null && "org.agentteams.approval" !in item.content) {
+            liveAnswers[key] = index
             return@forEachIndexed
         }
         val previous = processes.remove(key) ?: return@forEachIndexed
@@ -434,6 +453,15 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
         display[index] = item.copy(runProcess = process, previewId = item.previewId ?: process.id,
             sourceIds = item.sourceIds + process.sourceIds + process.id + process.revisionId)
         joined.addAll(previous.map { it.id })
+    }
+    // A live text segment can precede, follow or interrupt the same run's tools.
+    for ((key, index) in liveAnswers) {
+        val parts = processes.remove(key) ?: continue
+        val answer = display[index]
+        val process = collapseSteps(parts)
+        display[index] = answer.copy(runProcess = process, previewId = answer.previewId ?: process.id,
+            sourceIds = answer.sourceIds + process.sourceIds + process.id + process.revisionId)
+        joined.addAll(parts.map { it.id })
     }
     // Legacy QwenPaw posted a threaded file URI just before the unthreaded upload.
     val markers = mutableMapOf<Pair<String, String>, ChatMessage>()
@@ -458,6 +486,33 @@ fun visibleTimeline(messages: List<ChatMessage>, agents: Set<String> = emptySet(
         val key = item.answerKey()
         val supplement = key.supplement ?: continue
         if (item.sender in agents && key.run != null) lastSupplement[key.copy(supplement = null)] = supplement
+    }
+    // After a group supplement, keep a single set of tools on the last
+    // progress slot. Leave all messages, decisions and other agents in order.
+    if (lastSupplement.isNotEmpty()) {
+        val remove = mutableSetOf<Int>()
+        val groups = display.indices.groupBy { display[it].answerKey().copy(supplement = null) }
+        for ((turn, indices) in groups) {
+            if (lastSupplement[turn]?.startsWith("$") != true) continue
+            val cards = indices.filter { i ->
+                val row = display[i]
+                row.runProcess != null || (row.content["org.agentteams.progress_only"] == flag && !row.hasFile &&
+                    row.blocks.isNotEmpty() && row.blocks.all { it.text("type") in setOf("tool_call", "thinking") })
+            }
+            if (cards.size < 2) continue
+            val last = cards.last()
+            val target = display[last]
+            val sources = cards.dropLast(1).filter { display[it].runProcess == null }
+            if (sources.isEmpty()) continue
+            val process = collapseSteps(sources.map { display[it] } + (target.runProcess ?: target))
+            val ids = target.sourceIds + process.sourceIds + process.id + process.revisionId
+            display[last] = if (target.runProcess != null) target.copy(runProcess = process, sourceIds = ids)
+                else target.copy(content = JsonObject(target.content + ("org.agentteams.run" to
+                    JsonObject(target.content.obj("org.agentteams.run").orEmpty() + ("blocks" to JsonArray(process.blocks))))),
+                    sourceIds = ids, previewId = process.id)
+            remove.addAll(sources)
+        }
+        for (i in remove.sortedDescending()) display.removeAt(i)
     }
     display.forEachIndexed { i, item ->
         if (item.ended || item.stopped || item.sender !in agents) return@forEachIndexed
