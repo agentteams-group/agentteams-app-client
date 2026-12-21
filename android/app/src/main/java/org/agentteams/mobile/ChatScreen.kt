@@ -757,7 +757,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                             rotationX = if (busy && actions) -14f else rotationY * .35f
                         }) {
                             AssistantPortrait(model.api, state.session, agent?.name, mode) {
-                                Avatar(destination.name, account = state.avatarKey(assistantPeer) ?: teamIcon, size = 32)
+                                Avatar(destination.name, account = state.avatarKey(assistantPeer, room) ?: teamIcon, size = 32)
                             }
                         }
                         Text(destination.name,Modifier.semantics { heading() },style = MaterialTheme.typography.labelSmall,
@@ -776,7 +776,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
             } else {
                 val group = team?.let { state.groupAvatars(it) }.orEmpty()
                 if (group.size > 1) GroupAvatar(group)
-                else Avatar(destination.name, account = state.avatarKey(destination.target) ?: teamIcon)
+                else Avatar(destination.name, account = state.assistantAvatar(destination) ?: teamIcon)
                 Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                     Text(destination.name, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(if (thread != null) "话题" else if (destination.target != null) "助手" else "协作房间 · ${members.size + 1} 位成员",

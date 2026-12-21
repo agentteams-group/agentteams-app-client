@@ -14,6 +14,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import org.agentteams.mobile.core.AvatarKey
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -136,6 +137,33 @@ private val type = Typography(
     if (divider) HorizontalDivider()
 }
 
+internal fun AvatarKey.bundledPortrait(): Int = when (val id = preset()) {
+    "agentteams" -> R.drawable.portrait_agentteams
+    "animal-1" -> R.drawable.portrait_animal_1
+    "animal-2" -> R.drawable.portrait_animal_2
+    "animal-3" -> R.drawable.portrait_animal_3
+    "animal-4" -> R.drawable.portrait_animal_4
+    "animal-5" -> R.drawable.portrait_animal_5
+    "animal-6" -> R.drawable.portrait_animal_6
+    "animal-7" -> R.drawable.portrait_animal_7
+    "animal-8" -> R.drawable.portrait_animal_8
+    "animal-9" -> R.drawable.portrait_animal_9
+    "animal-10" -> R.drawable.portrait_animal_10
+    "animal-11" -> R.drawable.portrait_animal_11
+    "animal-12" -> R.drawable.portrait_animal_12
+    "animal-13" -> R.drawable.portrait_animal_13
+    "animal-14" -> R.drawable.portrait_animal_14
+    "animal-15" -> R.drawable.portrait_animal_15
+    "animal-16" -> R.drawable.portrait_animal_16
+    "open-peeps-1" -> R.drawable.portrait_open_peeps_1
+    "open-peeps-2" -> R.drawable.portrait_open_peeps_2
+    "open-peeps-3" -> R.drawable.portrait_open_peeps_3
+    "open-peeps-4" -> R.drawable.portrait_open_peeps_4
+    "open-peeps-5" -> R.drawable.portrait_open_peeps_5
+    "open-peeps-6" -> R.drawable.portrait_open_peeps_6
+    else -> error("No bundled avatar for $id")
+}
+
 @Composable internal fun Avatar(name: String, small: Boolean = false, account: AvatarKey? = null, size: Int = if (small) 28 else 34) {
     val images = LocalImages.current
     val picture by key(images, account, images?.revision?.intValue) {
@@ -147,6 +175,8 @@ private val type = Typography(
         .background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
         val bitmap = picture
         if (bitmap != null) Image(bitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        else if (account != null) Image(painterResource(account.bundledPortrait()), null,
+            Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         else Text(if (name.startsWith("AgentTeams")) "AT" else name.removePrefix("@").take(1), Modifier.clearAndSetSemantics {}, style = label)
     }
 }

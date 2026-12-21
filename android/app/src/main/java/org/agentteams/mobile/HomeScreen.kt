@@ -109,7 +109,7 @@ private fun homeTime(timestamp: Long): String {
                 digest.recent.firstOrNull()?.let { room ->
                     Row(Modifier.widthIn(max = 148.dp).heightIn(min = 44.dp).clickable { model.openConversation(room) },
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Avatar(room.name, account = state.avatarKey(room.target), size = 30)
+                        Avatar(room.name, account = state.assistantAvatar(room), size = 30)
                         Column(Modifier.weight(1f, fill = false)) {
                             Text(room.name, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("继续对话", fontSize = 12.sp, color = muted)
@@ -144,7 +144,7 @@ private fun homeTime(timestamp: Long): String {
             digest.reminders.take(2).forEachIndexed { index, (room, msg, count) ->
                 if (index > 0) HorizontalDivider()
                 HomeRow(digest.name(room), msg.displayBody, { model.openRoom(room, eventId = msg.id) },
-                    { Avatar(digest.name(room), account = state.avatarKey(msg.sender)) }) {
+                    { Avatar(digest.name(room), account = state.avatarKey(msg.sender, state.matrix.rooms[room])) }) {
                     Column(horizontalAlignment = Alignment.End) {
                         Text(homeTime(msg.timestamp), color = muted, fontSize = 12.sp)
                         Text("$count", Modifier.background(MaterialTheme.colorScheme.onSurface, RoundedCornerShape(14.dp))
@@ -177,7 +177,7 @@ private fun homeTime(timestamp: Long): String {
                 if (digest.recent.isEmpty()) TextButton(onClick = { model.selectTab(1) }) { Text("查看团队") }
                 digest.recent.take(4).forEach { room ->
                     HomeRow(room.name, state.matrix.rooms.getValue(room.id).preview, { model.openConversation(room) },
-                        { Avatar(room.name, account = state.avatarKey(room.target)) })
+                        { Avatar(room.name, account = state.assistantAvatar(room)) })
                 }
             }
         }

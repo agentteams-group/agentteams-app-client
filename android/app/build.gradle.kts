@@ -42,6 +42,7 @@ dependencies {
     androidTestImplementation(platform("androidx.compose:compose-bom:2025.04.01"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
 
@@ -74,5 +75,17 @@ val buildSlides by tasks.registering(Exec::class) {
         }
     }
 }
+// Package the same offline portraits as iOS. Android resource names cannot contain hyphens.
+val portraitResources = layout.buildDirectory.dir("generated/portraitRes")
+val syncPortraits by tasks.registering(Sync::class) {
+    from(rootProject.file("../ios/Sources/ATUI/Avatars")) {
+        include("agentteams.png", "animal-*.png", "open-peeps-*.png")
+        rename { "portrait_" + it.replace('-', '_') }
+    }
+    into(portraitResources.map { it.dir("drawable-nodpi") })
+}
+android.sourceSets["main"].res.srcDir(portraitResources)
+tasks.named("preBuild") { dependsOn(syncPortraits) }
+
 android.sourceSets["main"].assets.srcDir(slideAssets)
 tasks.named("preBuild") { dependsOn(buildSlides) }

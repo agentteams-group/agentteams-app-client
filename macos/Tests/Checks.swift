@@ -63,6 +63,10 @@ import ATCore
         precondition(route.url(["rooms","!r:s"]).absoluteString.hasSuffix("/at/rooms/%21r%3As"))
         precondition(Portrait(kind:"agent",name:"default").preset == "agentteams")
         precondition(Portrait(kind:"human",name:"alice").preset == "open-peeps-6")
+        let presets = ["agentteams"] + (1...16).map { "animal-\($0)" } + (1...6).map { "open-peeps-\($0)" }
+        for preset in presets {
+            precondition(BundledPortrait.image(preset)?.isValid == true, "Missing portrait \(preset)")
+        }
         precondition(Portrait.media("mxc://matrix.local:8448/abc") == ["matrix.local:8448","abc"])
         precondition(Portrait.media("https://example.com/image") == nil)
         precondition(Portrait.media("mxc://matrix.local/..") == nil)
