@@ -335,7 +335,7 @@ struct VoiceNavigationBubble: View {
             return ("chat",tasks.count == 1 ? tasks.first?.id : nil)
         case nil:
             if store.selectedTab == 2 && store.workspace == 1 { return ("artifacts",store.artifacts.task) }
-            return (store.selectedTab == 0 ? "assistants" : store.selectedTab == 1 ? "teams" : "workbench",nil)
+            return (store.selectedTab == 0 || store.selectedTab == 3 ? "assistants" : store.selectedTab == 1 ? "teams" : "workbench",nil)
         }
     }
 

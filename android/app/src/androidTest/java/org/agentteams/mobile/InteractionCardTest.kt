@@ -55,6 +55,60 @@ class InteractionCardTest {
         compose.onNodeWithTag("citation").assertIsDisplayed()
     }
 
+    @Test fun homeCardsAndNavigation() {
+        val model = offlineModel()
+        val me = "@me:s"
+        fun message(id: String, time: Long, sender: String, recipient: String? = null) =
+            MatrixEvent("m.room.message", buildJsonObject {
+                put("msgtype", "m.text")
+                put("body", id)
+                if (recipient != null) putJsonObject("org.agentteams.assistant_reminder") {
+                    put("recipient", recipient)
+                    put("title", "提醒")
+                }
+            }, id, sender, time)
+        val a = ChatRoom("a", unread = 4).ingest(listOf(message("我的提问", 10, me),
+            message("第一次提醒", 11, "@a:s", me), message("普通回复", 14, "@a:s"),
+            message("日报", 15, "@a:s", me), message("其他人", 16, "@a:s", "@other:s")))
+        val b = ChatRoom("b").ingest(listOf(message("继续", 12, me)))
+        val initial = AppState(session = AccountSession("matrix","controller","", me), profile = Profile("小林", 1),
+            managers = listOf(Assistant("甲", matrixUserID = "@a:s", roomID = "a"),
+                Assistant("乙", matrixUserID = "@b:s", roomID = "b")),
+            previousLogin = 13, syncReady = true, matrix = MatrixState(rooms = mapOf("a" to a, "b" to b)),
+            attention = listOf(WorkItem(Project("p", "发布", "active"),
+                AttentionItem("t","文档","a","question","确认发布范围","日报",false))),
+            tasks = listOf(BoardTask("id","t","p","dev","更新文档","发布","active","me","a",null)))
+        val digest = HomeDigest(initial)
+        assertEquals(1, digest.received)
+        assertEquals(2, digest.unread)
+        assertEquals("b", digest.recent.first().id)
+        assertTrue(HomeDigest(initial.copy(profile = Profile("小林", 2))).reminders.isEmpty())
+        var snapshot by mutableStateOf(initial)
+        compose.setContent {
+            val live by model.state.collectAsState()
+            AppTheme { Dashboard(snapshot.copy(selectedTab = live.selectedTab), model) }
+        }
+        compose.onNodeWithText("需要你关注").assertIsDisplayed()
+        compose.onNodeWithText("上次登录后收到 1 条，当前 2 条未读").assertIsDisplayed()
+        compose.onNodeWithText("更新文档").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals("id", model.state.value.selectedTask) }
+        compose.onNodeWithText("日报").performClick()
+        compose.runOnIdle { assertEquals("日报", model.state.value.selectedRoom?.eventId) }
+        compose.onNodeWithText("继续对话").performClick()
+        compose.runOnIdle { assertEquals("b", model.state.value.selectedRoom?.id) }
+        listOf("助手","工作台","团队","首页").forEach { label ->
+            compose.onNode(hasText(label) and hasClickAction()).performClick().assertIsSelected()
+        }
+        compose.runOnIdle {
+            snapshot = initial.copy(attention = emptyList(), tasks = emptyList(),
+                matrix = MatrixState(rooms = mapOf("a" to a.copy(unread = 0), "b" to b)))
+        }
+        compose.onNodeWithText("任务动态").assertDoesNotExist()
+        compose.onNodeWithText("需要你关注").assertDoesNotExist()
+        compose.onNodeWithText("助手主动消息").assertDoesNotExist()
+        compose.onNodeWithText("暂时没有需要你处理的事情。").assertIsDisplayed()
+    }
+
     private fun offlineModel(): AppViewModel {
         val context = object : android.content.ContextWrapper(InstrumentationRegistry.getInstrumentation().targetContext) {
             override fun getApplicationContext() = this

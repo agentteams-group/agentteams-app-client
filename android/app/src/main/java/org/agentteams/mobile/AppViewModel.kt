@@ -45,7 +45,7 @@ data class AppState(
     val knownPrivateRooms: Set<String> = emptySet(),
     val historyReset: Int = 0,
     val roomBeforeTask: RoomDestination? = null,
-    val selectedTab: Int = 0, val taskHistory: List<String> = emptyList(),
+    val previousLogin: Long? = null, val selectedTab: Int = 3, val taskHistory: List<String> = emptyList(),
 ) {
     fun archived(room: String) = archivedRooms.any { it.room_id == room }
     private fun Assistant.privateRooms() = (listOf(roomID, leaderDMRoomID) + matrix.directRooms[matrixUserID].orEmpty())
@@ -170,7 +170,8 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
         viewModelScope.launch {
             try {
                 val saved = vault.load()
-                mutable.update { it.copy(session = saved, loadingSession = false) }
+                val previous = saved?.let(vault::beginVisit)
+                mutable.update { it.copy(session = saved, loadingSession = false, previousLogin = previous) }
             }
             catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -281,7 +282,7 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
                     throw error
                 }
                 returnTo = returnTo?.takeIf { it.matches(session) }
-                mutable.value = AppState(session = session, loadingSession = false, selectedTab = returnTo?.tab ?: 0)
+                mutable.value = AppState(session = session, loadingSession = false, previousLogin = vault.beginVisit(session), selectedTab = returnTo?.tab ?: 3)
                 completed(null)
             } catch (failure: LoginFailure) {
                 completed(failure)
