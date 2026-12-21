@@ -109,7 +109,9 @@ data class TaskLink(val id: String, val room: String, val markdown: String) {
 private val artifactDigest = Regex("[a-f0-9]{64}")
 private val artifactTask = Regex("[a-zA-Z0-9][a-zA-Z0-9._-]*")
 private val ChatMessage.warning get() = content.obj("org.agentteams.task_artifact")?.takeIf {
-    it["sensitive"] == JsonPrimitive(true)
+    it["sensitive"] == JsonPrimitive(true) ||
+        (it["referenceOnly"] == JsonPrimitive(true) && it.text("kind") == "output" &&
+            content.text("msgtype") == "m.notice" && it.text("sha256") == it.text("version"))
 }
 
 val ChatMessage.flaggedArtifact: TaskFile? get() {
@@ -121,7 +123,7 @@ val ChatMessage.flaggedArtifact: TaskFile? get() {
     val id = data.text("artifactId")?.takeIf(artifactDigest::matches) ?: return null
     val version = data.text("version")?.takeIf(artifactDigest::matches) ?: return null
     if ("sha256" in data && data.text("sha256") != version) return null
-    return TaskFile(name, id, version, (data["size"] as? JsonPrimitive)?.longOrNull, sensitive = true)
+    return TaskFile(name, id, version, (data["size"] as? JsonPrimitive)?.longOrNull, sensitive = data["sensitive"] == JsonPrimitive(true))
 }
 
 val ChatMessage.hasFile get() = attachment != null || flaggedArtifact != null
@@ -267,7 +269,8 @@ suspend fun ApiClient.taskFileSensitive(s: AccountSession, task: BoardTask, file
 
 suspend fun ApiClient.taskFile(s: AccountSession, task: BoardTask, file: TaskFile, output: OutputStream? = null): FilePayload =
     transfer(ServerAddress(s.controller), listOf("api", "v1", "tasks", task.taskId, "files"), s.accessToken,
-        query = file.query(task), file = true, output = output, maxBytes = if (output == null) previewBytes(file.name) else 64L shl 20)
+        query = file.query(task), file = true, output = output, transport = fileReads,
+        maxBytes = if (output == null) previewBytes(file.name) else file.size?.takeIf { it >= 0 } ?: Long.MAX_VALUE)
 suspend fun ApiClient.workspaceFiles(s: AccountSession, human: String, directory: List<String>): List<WorkspaceFile> =
     json.decodeFromString<WorkspaceFiles>(controller(s, listOf("humans", human, "files") + directory,
         if (directory.isEmpty()) emptyMap() else mapOf("list" to "1"))).entries

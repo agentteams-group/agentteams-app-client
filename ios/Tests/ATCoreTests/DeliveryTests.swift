@@ -3,6 +3,17 @@ import Testing
 @testable import ATCore
 
 struct DeliveryTests {
+    @Test func largeReferencePinsTheAuthorizedTaskDownload() throws {
+        let id = String(repeating:"a",count:64), version = String(repeating:"b",count:64)
+        let raw = #"{"type":"m.room.message","sender":"@agent:s","event_id":"$big","content":{"msgtype":"m.notice","body":"下载","url":"mxc://s/ignored","org.agentteams.task_artifact":{"referenceOnly":true,"team":"blue","taskId":"exec","kind":"output","name":"out/large.bin","size":1073741824,"artifactId":"\#(id)","sha256":"\#(version)","version":"\#(version)"}}}"#
+        var room = ChatRoom(id:"!blue:s")
+        room.ingest([try JSONDecoder().decode(MatrixEvent.self,from:Data(raw.utf8))])
+        let file = try #require(room.messages.first?.attachment)
+        #expect(file.localName == "large.bin")
+        #expect(file.path == ["tasks","exec","files"])
+        #expect(file.query == ["team":"blue","artifactId":id,"version":version])
+    }
+
     @Test func reviewMatchesDashboardFieldsAndFormatsOnlySelectedIssues() throws {
         let input = try JSONDecoder().decode([String:JSONValue].self,from:Data(#"""
         {"round":2,"title":"网页审查","summary":"需修改","project_id":"p","verdict":"revision_needed","issues":[

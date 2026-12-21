@@ -106,7 +106,7 @@ extension Workspace {
               WorkFile.safePath(data.text("name")) != nil,
               data.text("artifactId").wholeMatch(of:#/[0-9a-f]{64}/#) != nil,
               data.text("version").wholeMatch(of:#/[0-9a-f]{64}/#) != nil else { return message.media }
-        if data["sensitive"] == .bool(true) {
+        if data["sensitive"] == .bool(true) || data["referenceOnly"] == .bool(true) {
             guard !data.text("team").isEmpty else { return nil }
         } else {
             guard data.text("kind") == "output",["m.file","m.video"].contains(message.content.text("msgtype")),
