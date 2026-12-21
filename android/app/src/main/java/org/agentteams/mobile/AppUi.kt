@@ -405,8 +405,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     BackHandler(onBoard && boardSearch) { closeSearch() }
     BackHandler(pending) { pending = false }
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val compact = maxWidth < 600.dp
+        Box(Modifier.fillMaxWidth()) {
             Row(Modifier.fillMaxWidth().background(if (onHome) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surface).padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (onBoard && boardSearch) {
                     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -420,7 +419,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                         Image(painterResource(R.drawable.agentteams_brand), contentDescription = null, modifier = Modifier.size(32.dp))
                         Spacer(Modifier.width(8.dp))
                     }
-                    Text(if (pending) "待我处理" else titles[tab], Modifier.weight(1f).semantics { heading() },
+                    Text(if (pending) "待处理与提醒" else titles[tab], Modifier.weight(1f).semantics { heading() },
                         style = if (onHome) MaterialTheme.typography.titleLarge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Normal)
                         else MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (!pending) {
@@ -429,7 +428,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                         val bell: @Composable () -> Unit = {
                             IconButton(onClick = { inbox = "inbox"; pending = true }) {
                                 BadgedBox(badge = { if (count > 0) Badge { Text(if (count > 99) "99+" else "$count") } }) {
-                                    Icon(Icons.Outlined.Notifications, "待我处理")
+                                    Icon(Icons.Outlined.Notifications, "待处理与提醒，${count} 条")
                                 }
                             }
                         }
@@ -445,33 +444,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                             Spacer(Modifier.width(6.dp))
                         } else bell()
                     }
-                    if (onBoard) {
-                        IconButton(onClick = { account = true }, modifier = Modifier.semantics { contentDescription = "账号与连接" }) {
-                            Avatar(state.profile?.name ?: "我", small = true, account = state.avatarKey(state.session?.userId))
-                        }
-                    } else if (compact) {
-                        var moreOpen by remember { mutableStateOf(false) }
-                        Box {
-                            IconButton(onClick = { moreOpen = true }) { Icon(Icons.Outlined.MoreHoriz, "更多操作") }
-                            DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
-                                DropdownMenuItem(text = { Text("刷新") }, leadingIcon = { Icon(Icons.Default.Refresh, null) },
-                                    enabled = !state.loading, onClick = {
-                                        moreOpen = false
-                                        model.refresh()
-                                    })
-                                DropdownMenuItem(text = { Text("账号与连接") }, leadingIcon = {
-                                    Avatar(state.profile?.name ?: "我", small = true, account = state.avatarKey(state.session?.userId))
-                                }, onClick = {
-                                    moreOpen = false
-                                    account = true
-                                })
-                            }
-                        }
-                    } else {
-                        IconButton(onClick = model::refresh, enabled = !state.loading) { Icon(Icons.Default.Refresh, "刷新") }
-                        IconButton(onClick = { account = true }, modifier = Modifier.semantics { contentDescription = "账号与连接" }) {
-                            Avatar(state.profile?.name ?: "我", small = true, account = state.avatarKey(state.session?.userId))
-                        }
+                    IconButton(onClick = { account = true }, modifier = Modifier.semantics { contentDescription = "账号与连接" }) {
+                        Avatar(state.profile?.name ?: "我", small = true, account = state.avatarKey(state.session?.userId))
                     }
                 }
             }
@@ -560,6 +534,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                 }
                 Text(if (!connected) "连接后可更换头像" else if (updated) "头像已更新" else "更换头像")
             }
+            TextButton(onClick = { model.refresh(); close() }, enabled = !state.loading) { Text("刷新数据") }
             Text("Matrix", style = MaterialTheme.typography.labelLarge)
             Text(state.session?.matrix.orEmpty())
             Text("Controller", style = MaterialTheme.typography.labelLarge)

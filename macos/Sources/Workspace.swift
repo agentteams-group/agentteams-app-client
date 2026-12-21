@@ -2,9 +2,10 @@ import SwiftUI
 import ATCore
 
 enum SectionID: String, CaseIterable {
-    case assistant = "助手", teams = "我的团队", work = "工作台"
+    case home = "首页", assistant = "助手", work = "工作台", teams = "团队"
     var symbol: String {
         switch self {
+        case .home: return "house"
         case .assistant: return "bubble.left.and.text.bubble.right"
         case .teams: return "person.2"
         case .work: return "briefcase"
@@ -131,8 +132,11 @@ struct QueuedDraft: Identifiable {
     let mediaTransport: URLSession
     private let vault = SessionVault()
     private var expiredLocation: ExpiredLocation?
-    private var resourcesReady = false
+    private(set) var resourcesReady = false
     private var checkingRoomAccess = false
+    private var visitSession: UUID?
+    var previousVisit: Date?
+    var homeCounts: [String:Int] = [:]
     var signed: LoginSession?
     var session: AccountSession? { signed?.account }
     let portraits = PortraitCache()
@@ -199,11 +203,12 @@ struct QueuedDraft: Identifiable {
         selectInitial()
     }
     private func remember() {
-        guard section == .work || selected != nil else { return }
+        guard section == .home || section == .work || selected != nil else { return }
         history.append((section,selected,search,work))
     }
     func goBack() {
         while let previous = history.popLast() {
+            if previous.section == .home { section = .home; search = ""; return }
             if previous.section == .work {
                 if let id = previous.work.task,previous.work.page == .tasks,!records.contains(where:{ $0.id == id }) { continue }
                 work = previous.work
@@ -269,7 +274,7 @@ struct QueuedDraft: Identifiable {
         work.page = .files
         section = .work
     }
-    var section = SectionID.assistant
+    var section = SectionID.home
     var selections: [SectionID:String] = [:]
     var drafts: [String:Draft] = [:]
     fileprivate var otherDrafts: [String:[String:Draft]] = [:]
@@ -494,6 +499,7 @@ struct QueuedDraft: Identifiable {
         invitationPictures = [:]
         inboxJump = nil
         profile = nil
+        homeCounts = [:]; previousVisit = nil
         selections = [:]; drafts = [:]; managers = []; workers = []; teams = []; tasks = []; taskIndexComplete = false
         knownPrivateRooms = []
         otherDrafts = [:]
@@ -504,7 +510,7 @@ struct QueuedDraft: Identifiable {
         archived = []; work = WorkSelection(); preview = nil; history = []
         changingTask = false; taskNotice = nil
         queues = [:]; stopping = [:]
-        resourceError = nil; syncError = nil; search = ""; section = .assistant
+        resourceError = nil; syncError = nil; search = ""; section = .home
         if expired { error = "登录已失效，请重新登录。" }
         await Dashboard.logout(previous)
     }
@@ -653,6 +659,12 @@ struct QueuedDraft: Identifiable {
     }
 
     func connect(_ s: AccountSession) async {
+        let key = "home.visit." + s.controller.base.absoluteString + "/" + s.userID
+        if visitSession != s.id {
+            visitSession = s.id
+            previousVisit = UserDefaults.standard.object(forKey:key) as? Date
+            if !temporary { UserDefaults.standard.set(Date(),forKey:key) }
+        }
         checkingRoomAccess = !resourcesReady
         async let resources: Void = refreshLoop(s)
         while !Task.isCancelled && s.id == session?.id {
@@ -797,7 +809,7 @@ struct QueuedDraft: Identifiable {
             expiredLocation = nil
             location.restore(self)
         }
-        if section != .work,room == nil {
+        if section != .work,section != .home,room == nil {
             selected = listedRooms(conversations).first { $0.assistant == (section == .assistant) }?.id
         }
     }
