@@ -193,10 +193,7 @@ struct ChatView: View {
                         ConversationTools(unread:store.conversationTasks.unread.contains(destination.id),
                                           creations:store.conversationTasks.creations[destination.id] ?? [],
                                           active:visible && phase == .active && !timelineCovered,
-                                          voiceNavigation:voiceNavigation,continuous:writable ? {
-                                              composerFocused = false
-                                              listening?.wrappedValue.toggle()
-                                          } : nil) { item in
+                                          voiceNavigation:voiceNavigation) { item in
                             composerFocused = false
                             shelf = item
                         }.id(destination.id)
@@ -350,7 +347,7 @@ struct ChatView: View {
             ConversationPanel(store:store,roomID:destination.id,item:item)
                 #if os(iOS)
                 .overlay(alignment:.trailing) {
-                    if continuous { VoiceNavigationButton(action:{}).background(.regularMaterial,in:Circle()) }
+                    if continuous { VoiceNavigationDock(action:{}) }
                 }
                 #endif
         }

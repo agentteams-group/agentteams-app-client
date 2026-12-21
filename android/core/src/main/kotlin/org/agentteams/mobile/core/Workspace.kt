@@ -39,6 +39,7 @@ import java.text.Collator
         val parent_task_id: String? = null, val task_kind: String? = null, val depends_on: List<String>? = null,
         val room_id: String? = null, val source_room_id: String? = null, val spec: String? = null,
         val created_at: String = "", val run_id: String = "", val revision_of: String? = null,
+        val completed_at: String? = null, val cancelled_at: String? = null,
     ) {
         fun boardTask(project: Project?, previous: BoardTask?): BoardTask {
             val room = matrixRoomId(room_id) ?: previous?.executionRoomId
@@ -49,7 +50,7 @@ import java.text.Collator
                 assigned_to.ifEmpty { previous?.assignee ?: "未分配" },
                 room ?: source, previous?.summary ?: spec, room, source, parent ?: previous?.parentTaskId,
                 depends_on ?: previous?.dependencies.orEmpty(), task_kind, created_at, run_id, main_task_id?.takeIf { it.isNotBlank() }, revision_of,
-                previous?.workflowRooms.orEmpty())
+                previous?.workflowRooms.orEmpty(), completed_at ?: cancelled_at)
         }
     }
 }

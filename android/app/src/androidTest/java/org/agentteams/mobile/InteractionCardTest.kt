@@ -698,7 +698,10 @@ class InteractionCardTest {
     }
 
     @Test fun taskSearchKeepsAFullTouchTargetWithoutAddingAnotherLine() {
-        compose.setContent { AppTheme { TaskBoardScreen(AppState()) {} } }
+        val model = offlineModel()
+        compose.setContent { AppTheme { Dashboard(AppState(selectedTab = 2), model) } }
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        compose.onNodeWithContentDescription("搜索任务").performClick()
         val search = compose.onNode(hasSetTextAction())
         search.assertHeightIsEqualTo(48.dp)
         search.performTextInput("team")
@@ -758,10 +761,10 @@ class InteractionCardTest {
     @Test fun draggingHandleDoesNotOpenOrClearTheTaskIndicator() {
         var panel by mutableStateOf("")
         compose.setContent { AppTheme { ConversationHandle(true) { panel = it } } }
-        compose.onNodeWithContentDescription("收起会话工具").performClick()
+        compose.onNodeWithContentDescription("收起右侧工具栏").performClick()
         compose.onNodeWithContentDescription("会话文件").assertDoesNotExist()
         compose.onNodeWithContentDescription("会话任务，有更新").assertDoesNotExist()
-        val handle = compose.onNodeWithContentDescription("会话工具，有任务更新")
+        val handle = compose.onNodeWithContentDescription("右侧工具栏，有任务更新")
         val y = handle.fetchSemanticsNode().boundsInRoot.top
         handle.performTouchInput { swipe(center, center.copy(y = center.y + 140f)) }
         assertTrue(handle.fetchSemanticsNode().boundsInRoot.top > y)

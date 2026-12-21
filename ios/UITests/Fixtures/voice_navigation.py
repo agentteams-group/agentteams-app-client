@@ -1,6 +1,7 @@
 # Local fixture for the iOS voice navigation UI test. Run with Python 3.9+.
 import json
 from pathlib import Path
+import os
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlsplit
@@ -30,7 +31,8 @@ TEAM_STATE = room_state('End Team', ASSISTANT)
 WELCOME = {
     'type': 'm.room.message', 'event_id': '$qa-welcome', 'sender': ASSISTANT,
     'origin_server_ts': int(time.time() * 1000),
-    'content': {'msgtype': 'm.text', 'body': 'Voice navigation test room'},
+    'content': {'msgtype': 'm.text', 'body': 'Voice navigation test room',
+                'org.agentteams.assistant_reminder': {'recipient': USER, 'title': '发布提醒'}},
 }
 PLATFORM_WELCOME = WELCOME | {
     'event_id': '$qa-platform-welcome', 'sender': PLATFORM_USER,
@@ -83,12 +85,15 @@ class Fixture(BaseHTTPRequestHandler):
             self.send_header('Content-Type', 'image/png')
             self.end_headers()
             return self.wfile.write(data)
+        if url.path.endswith('/archive') and '/task-rooms/' in url.path:
+            return self.reply({'is_task_room': True, 'archived': False, 'can_archive': True, 'can_delete': True})
         if url.path.endswith('/sync'):
             if 'since=' in url.query:
                 time.sleep(1)
                 return self.reply({'next_batch': 'sync'})
             return self.reply({'next_batch': 'sync', 'rooms': {'join': {
-                ROOM: {'state': {'events': STATE}, 'timeline': {'events': [WELCOME]}},
+                ROOM: {'state': {'events': STATE}, 'timeline': {'events': [WELCOME]},
+                       'unread_notifications': {'notification_count': 1}},
                 PLATFORM_ROOM: {'state': {'events': PLATFORM_STATE}, 'timeline': {'events': [PLATFORM_WELCOME, PLATFORM_FILE]}},
                 TEAM_ROOM: {'state': {'events': TEAM_STATE}, 'timeline': {'events': [TEAM_MESSAGE]}},
             }}})
@@ -103,17 +108,25 @@ class Fixture(BaseHTTPRequestHandler):
             '/api/v1/workers': {'workers': []},
             '/api/v1/tasks': {'tasks': [
                 TASK | {'main_task_id': 'release', 'source_room_id': PLATFORM_ROOM},
-                {'task_id': 'proof', 'main_task_id': 'proof', 'task_kind': 'main', 'title': 'Proof', 'status': 'running', 'source_room_id': PLATFORM_ROOM},
+                {'task_id': 'proof', 'main_task_id': 'proof', 'task_kind': 'main', 'title': 'Proof', 'status': 'running', 'room_id': TEAM_ROOM, 'source_room_id': PLATFORM_ROOM},
                 {'task_id': 'sample', 'main_task_id': 'proof', 'task_kind': 'execution', 'parent_task_id': 'proof', 'title': 'Sample', 'status': 'completed'},
                 {'task_id': 'audit', 'main_task_id': 'audit', 'title': 'Audit', 'status': 'blocked', 'room_id': TEAM_ROOM, 'source_room_id': PLATFORM_ROOM, 'assigned_to': 'Alice'}], 'complete': True},
             '/api/v1/projects': {'projects': []},
             '/api/v1/task-rooms/archived': {'rooms': []},
             '/api/v1/humans/qa/files/release-notes.md': {'message': 'Voice preview fixture'},
             '/api/v1/humans/qa/files': {'entries': [{'name': 'release-notes.md', 'path': 'files/release-notes.md', 'type': 'file'}]},
-            '/api/v1/tasks/audit': {'task': {'id': 'audit', 'title': 'Audit'}},
+            '/api/v1/tasks/audit': {'task': {
+                'id': 'audit', 'title': 'Audit', 'status': 'blocked',
+                'nodes': [{'id': 'input', 'taskId': 'input', 'title': '核对输入', 'status': 'blocked'}],
+            }},
             '/api/v1/tasks/release': {'task': TASK | {'id': 'release', 'team': 'end-team', 'nodes': [{'id': 'check', 'taskId': 'check', 'title': '回归测试'}], 'artifacts': FILES}},
             '/api/v1/tasks/release/files': {'files': FILES},
         }
+        if os.getenv('AT_IOS_BOARD_ROWS') == '1' and url.path == '/api/v1/tasks':
+            responses[url.path]['tasks'].extend(
+                TASK | {'task_id': f'clip-{i}', 'main_task_id': f'clip-{i}', 'title': f'视频片段 {i:02d}',
+                        'created_at': f'2026-12-20T10:{i:02d}:00Z', 'completed_at': f'2026-12-20T10:{i:02d}:42Z'}
+                for i in range(1, 19))
         state = STATE
         for room_id, room_events in [(PLATFORM_ROOM, PLATFORM_STATE), (TEAM_ROOM, TEAM_STATE)]:
             if '/rooms/' + room_id + '/' in unquote(url.path):

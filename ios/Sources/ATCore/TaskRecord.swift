@@ -12,6 +12,7 @@ public struct TaskRecord: Decodable, Sendable, Equatable {
     public let team_id, project_id, room_id, source_room_id: String?
     public let depends_on: [String]?
     package let created_at: JSONValue?
+    package var completed_at, cancelled_at: JSONValue?
 
     public static func merge(_ index: [Self], workflow: [BoardTask]) -> [BoardTask] {
         var result = workflow

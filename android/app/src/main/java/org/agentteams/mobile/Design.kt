@@ -161,10 +161,10 @@ private val type = Typography(
     }
 }
 
-@Composable internal fun SummaryRow(name: String, summary: String, meta: String = "", unread: Int = 0, account: AvatarKey? = null, group: List<AvatarKey> = emptyList(), conversation: Boolean = false, open: () -> Unit) {
+@Composable internal fun SummaryRow(name: String, summary: String, meta: String = "", unread: Int = 0, account: AvatarKey? = null, group: List<AvatarKey> = emptyList(), conversation: Boolean = false, longPress: (() -> Unit)? = null, open: () -> Unit) {
     Row(Modifier.fillMaxWidth().semantics {
         if (unread > 0) stateDescription = "$unread 条未读消息"
-    }.clickable(onClick = open).heightIn(min = 54.dp).padding(vertical = 6.dp),
+    }.combinedClickable(onLongClick = longPress, onClick = open).heightIn(min = 54.dp).padding(vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(11.dp), verticalAlignment = Alignment.CenterVertically) {
         if (group.size > 1) GroupAvatar(group) else Avatar(name, account = account)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (conversation) 3.dp else 0.dp)) {

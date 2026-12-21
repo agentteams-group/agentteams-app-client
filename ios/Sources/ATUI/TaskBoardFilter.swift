@@ -66,6 +66,7 @@ struct TaskBoardListing {
     }
     let projects: [Group]
     let groups: [Group]
+    let datesByID: [String:BoardDates]
 
     init(filter: TaskBoardFilter, tasks: [BoardTask], records: [TaskRecord], projects: [Project],
          rooms: [String:ChatRoom], archived: Set<String>) {
@@ -74,13 +75,17 @@ struct TaskBoardListing {
             fields.contains { $0?.localizedCaseInsensitiveContains(query) == true }
         }
         var children = Set<String>()
-        var created = [String:Date]()
+        var datesByID = [String:BoardDates]()
         for record in records {
             let prefix = "\(record.team_id ?? "")/\(record.project_id ?? "")/"
-            if let date = TaskEvent.date(record.created_at) { created[prefix + record.task_id] = date }
+            let key = prefix + record.task_id
+            let start = TaskEvent.date(record.created_at)
+            datesByID[key] = BoardDates(created:start,finished:TaskEvent.date(record.completed_at ?? record.cancelled_at))
             if !query.isEmpty, let parent = record.main_task_id ?? record.parent_task_id,
                matches(record.task_id,record.title,record.assigned_to) { children.insert(prefix + parent) }
         }
+
+        self.datesByID = datesByID
 
         func group(_ id: String, _ title: String, _ team: String?) -> Group {
             Group(id:id,title:title + (team.flatMap { $0.isEmpty ? nil : " · " + $0 } ?? ""))
@@ -99,7 +104,7 @@ struct TaskBoardListing {
                 scopes[id] = group(id,task.projectID.isEmpty ? "独立任务" : task.projectTitle,task.teamID)
             }
             let activity = rooms[task.roomID ?? ""]?.lastActivity ?? 0
-            let date = created[task.id] ?? (activity > 0 ? Date(timeIntervalSince1970:activity / 1000) : nil)
+            let date = datesByID[task.id]?.created ?? (activity > 0 ? Date(timeIntervalSince1970:activity / 1000) : nil)
             if let date, date > (scopes[id]?.date ?? .distantPast) { scopes[id]?.date = date }
             guard query.isEmpty || children.contains(task.id) ||
                 matches(task.title,task.taskID,task.assignee,task.projectID,task.teamID,scopes[id]?.title) else { continue }
@@ -113,9 +118,10 @@ struct TaskBoardListing {
         if filter.byProject {
             groups = self.projects.filter { !$0.rows.isEmpty && (filter.selected == nil || filter.selected == $0.id) }
         } else {
-            groups = TaskStage.allCases.compactMap { stage in
+            groups = TaskStage.boardOrder.compactMap { stage in
                 guard let rows = statuses[stage.rawValue] else { return nil }
-                return Group(id:stage.rawValue,title:stage.rawValue,rows:rows)
+                let newest = rows.sorted { (datesByID[$0.id]?.created ?? .distantPast) > (datesByID[$1.id]?.created ?? .distantPast) }
+                return Group(id:stage.rawValue,title:stage.rawValue,rows:newest)
             }
         }
     }

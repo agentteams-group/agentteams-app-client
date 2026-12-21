@@ -27,7 +27,73 @@ public struct RootView: View {
     private let labels = ["助手", "我的团队", "工作台"]
     private let icons = ["bubble.left", "person.2", "briefcase"]
 
+    @State private var searching = false
+    @State private var notifications = false
+    @State private var showArchives = false
+    @FocusState private var searchFocus: Bool
+    private var onBoard: Bool { store.selectedTab == 2 && store.workspace == 0 }
+
     public init() {}
+
+    @ViewBuilder private func workHeader(_ items: [InboxItem]) -> some View {
+        HStack(spacing:0) {
+            if onBoard && (searching || !store.board.search.isEmpty) {
+                HStack(spacing:7) {
+                    Image(systemName:"magnifyingglass").foregroundStyle(Color.muted)
+                    TextField("搜索任务、Run ID、项目、负责人",text:$store.board.search)
+                        .focused($searchFocus).submitLabel(.search).accessibilityIdentifier("board.search")
+                        .onAppear { searchFocus = searching }
+                    if !store.board.search.isEmpty {
+                        Button { store.board.search = "" } label: {
+                            Image(systemName:"xmark.circle.fill").foregroundStyle(Color.muted)
+                        }.accessibilityLabel("清空搜索")
+                    }
+                }.padding(.horizontal,10).frame(height:35).background(Color.canvas,in:RoundedRectangle(cornerRadius:10))
+                Button("取消") { store.board.search = ""; searching = false }
+                    .foregroundStyle(Color.tabIndicator).frame(width:48,height:44)
+            } else {
+                AgentTeamsMark(size:store.selectedTab == 2 ? 30 : 32,whiteBackground:store.selectedTab == 2).padding(.trailing,6)
+                Text(labels[store.selectedTab]).font(.heading).accessibilityAddTraits(.isHeader)
+                Spacer()
+                if store.selectedTab == 2 {
+                    HStack(spacing:0) {
+                        if onBoard {
+                            Button { searching = true } label: {
+                                Image(systemName:"magnifyingglass").font(.system(size:16)).frame(width:44,height:44)
+                            }.accessibilityLabel("搜索任务").accessibilityIdentifier("board.search.open")
+                        }
+                        inboxBell(count:items.total)
+                    }.background(Color.surface,in:Capsule())
+                        .overlay(Capsule().stroke(Color.line.opacity(0.65),lineWidth:0.6))
+                        .shadow(color:.black.opacity(0.065),radius:9,y:3)
+                        .padding(.trailing,6)
+                } else {
+                    inboxBell(count:items.total)
+                }
+                Button { accountPresented = true } label: {
+                    Avatar(store:store,userID:store.session?.userID,side:28).frame(width:44,height:44).contentShape(Rectangle())
+                }.accessibilityLabel("账号与连接")
+            }
+        }.padding(.leading,16).padding(.trailing,9)
+        .sheet(isPresented:$notifications) {
+            InboxSheet(store:store)
+        }
+    }
+
+    private func inboxBell(count: Int) -> some View {
+        Button { notifications = true } label: {
+            Image(systemName:"bell").font(.system(size:16)).frame(width:44,height:44)
+                .contentShape(Rectangle())
+                .overlay(alignment:.topTrailing) {
+                    if count > 0 {
+                        Text(count > 99 ? "99+" : String(count)).font(.system(size:10,weight:.semibold))
+                            .foregroundStyle(.white).padding(.horizontal,3).frame(minWidth:16,minHeight:16)
+                            .background(Color.rgb(0xC1403C),in:Capsule())
+                            .overlay(Capsule().stroke(Color.surface,lineWidth:1.5))
+                    }
+                }
+        }.accessibilityLabel("待处理与提醒，\(count) 条").accessibilityIdentifier("inbox.bell")
+    }
 
     public var body: some View {
         Group {
@@ -35,14 +101,10 @@ public struct RootView: View {
             else {
                 NavigationStack(path: $store.path) {
                     VStack(spacing: 0) {
-                        HStack(spacing: 8) {
-                            AgentTeamsMark(size: 32)
-                            Text(labels[store.selectedTab]).font(.heading).accessibilityAddTraits(.isHeader)
-                            Spacer()
-                            Button { accountPresented = true } label: {
-                                Avatar(store: store, userID: store.session?.userID, side: 28).frame(width: 44, height: 44).contentShape(Rectangle())
-                            }.accessibilityLabel("账号与连接")
-                        }.padding(.horizontal, 16)
+                        let inbox = store.inboxItems
+                        TimelineView(.explicit([Date.distantPast] + inbox.compactMap(\.deadline).sorted())) { _ in
+                            workHeader(inbox.visible(at:.now))
+                        }.frame(height:44)
                         RoomDeletionNotice(store:store)
                         if store.initialConnectionError == nil { SyncFailure(store:store) }
                         if !store.reconnecting && !store.resourceErrors.isEmpty && store.profile != nil && store.matrix.nextBatch != nil {
@@ -64,15 +126,11 @@ public struct RootView: View {
                         } else if store.profile == nil || store.matrix.nextBatch == nil {
                             ProgressView("正在连接…").frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else {
-                            let inbox = store.inboxItems
-                            TimelineView(.explicit([Date.distantPast] + inbox.compactMap(\.deadline).sorted())) { _ in
-                                let visible = inbox.visible(at:.now)
-                                ZStack {
-                                    ForEach(labels.indices, id: \.self) { index in
-                                        page(index,items:visible).opacity(index == store.selectedTab ? 1 : 0)
-                                            .allowsHitTesting(index == store.selectedTab)
-                                            .accessibilityHidden(index != store.selectedTab)
-                                    }
+                            ZStack {
+                                ForEach(labels.indices, id: \.self) { index in
+                                    page(index).opacity(index == store.selectedTab ? 1 : 0)
+                                        .allowsHitTesting(index == store.selectedTab)
+                                        .accessibilityHidden(index != store.selectedTab)
                                 }
                             }.frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
@@ -129,8 +187,13 @@ public struct RootView: View {
                 }
                 #if os(iOS)
                 .overlay {
-                    if case .room = store.path.last {} else { VoiceNavigationDock(action:presentVoiceNavigation) }
+                    if case .room = store.path.last {
+                        EmptyView()
+                    } else {
+                        VoiceNavigationDock(action:presentVoiceNavigation)
+                    }
                 }
+                .environment(\.startContinuousVoice, startContinuous)
                 .environment(continuous ? railState : nil)
                 .onChange(of:continuous) { _, active in
                     if !active { railState = VoiceRailState() }
@@ -172,6 +235,9 @@ public struct RootView: View {
         .font(.copy).foregroundStyle(Color.ink).tint(.ink)
         .onChange(of:store.session?.id) { _, id in
             if id == nil {
+                searching = false
+                notifications = false
+                showArchives = false
                 accountPresented = false
                 voiceFileSearch = nil
                 #if os(iOS)
@@ -227,6 +293,13 @@ public struct RootView: View {
         }
         guard intent == "send" else { return false }
         return await store.send(room:destination.id,text:text,target:nil,transactionID:id,extra:extra)
+    }
+
+    private func startContinuous() {
+        guard !continuous, !voiceNavigationPresented, !speech.draft.busy else { return }
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)
+        railState.status = voiceRoom == nil ? "持续语音 · 可继续说导航指令" : "持续语音 · 停顿一秒后自动发送"
+        continuous = true
     }
 
     private func presentVoiceNavigation() {
@@ -341,11 +414,25 @@ public struct RootView: View {
     }
     #endif
 
-    @ViewBuilder private func page(_ index: Int, items: [InboxItem]) -> some View {
+    @ViewBuilder private func page(_ index: Int) -> some View {
         if index == 2 && index == store.selectedTab {
             VStack(spacing: 0) {
-                Tabs(labels: ["任务看板", "产物", "我的文件"], selected: $store.workspace).padding(.horizontal, 16)
-                if store.workspace == 0 { TaskBoardView(store: store, items: items) }
+                HStack(spacing:0) {
+                    Tabs(labels:["任务看板","产物","我的文件"],selected:$store.workspace)
+                    if store.workspace == 0 {
+                        Menu {
+                            Button("按状态") { store.board.byProject = false }
+                            Button("按项目") { store.board.byProject = true }
+                            Button("反转顺序") { store.reversed.toggle() }
+                            Button("已归档任务房间") { showArchives = true }
+                            Button("刷新任务") { Task { await store.refresh() } }.disabled(store.loading)
+                        } label: {
+                            Image(systemName:"ellipsis").font(.body).frame(width:44,height:44)
+                        }.accessibilityLabel("看板设置").accessibilityIdentifier("board.view")
+                    }
+                }.padding(.leading,16).padding(.trailing,9)
+                .sheet(isPresented:$showArchives) { ArchiveList(store:store) }
+                if store.workspace == 0 { TaskBoardView(store: store) }
                 else if store.workspace == 1 { Artifacts(store:store,selection:$store.artifacts) }
                 else { FileBrowser(store:store,voiceSearch:$voiceFileSearch) }
             }
@@ -353,33 +440,26 @@ public struct RootView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if index == 0 {
-                        InboxPanel(store:store,items:items)
                         let rooms = store.assistantRooms
                         ForEach(["平台助手", "团队助手"], id: \.self) { title in
                             let group = rooms.filter { ($0.team == nil) == (title == "平台助手") }
                             if !group.isEmpty {
                                 section(title)
                                 ForEach(group) { item in
-                                    ConversationRow(store: store, id: item.id, title: item.name,
-                                                    pending: items.filter { $0.room == item.id && $0.kind != .mention }.total)
+                                    ConversationRow(store: store, id: item.id, title: item.name, showsMentions:false)
                                 }
                             }
                         }
                         if rooms.isEmpty { section("暂无可访问的助手") }
                     } else {
                         let teams = store.teams.filter { store.matrix.rooms[$0.teamRoomID ?? ""] != nil }
-                        let teamRooms = Dictionary(uniqueKeysWithValues:teams.map { ($0.id,store.teamRoomIDs($0)) })
-                        let joined = teamRooms.values.reduce(into:Set<String>()) { $0.formUnion($1) }
-                        InboxPanel(store:store,items:items.filter { joined.contains($0.room) })
                         if !store.matrix.invites.isEmpty {
                             section("房间邀请")
                             ForEach(store.matrix.invites.keys.sorted(), id: \.self) { id in InviteRow(store: store, id: id) }
                         }
                         section(teams.isEmpty ? "尚未加入团队" : "已加入的团队")
                         ForEach(teams) { team in
-                            let ids = teamRooms[team.id] ?? []
-                            let pending = items.filter { ids.contains($0.room) && !($0.room == team.teamRoomID && $0.kind == .mention) }
-                            ConversationRow(store: store, id: team.teamRoomID ?? "", title: team.title, team: team, pending:pending.total)
+                            ConversationRow(store: store, id: team.teamRoomID ?? "", title: team.title, team: team, showsMentions:false)
                         }
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
@@ -398,7 +478,7 @@ private struct ConversationRow: View {
     let title: String
     var team: Team?
     var roomTitle: String?
-    var pending = 0
+    var showsMentions = true
     @Environment(\.dynamicTypeSize) private var size
     var body: some View {
         let room = store.matrix.rooms[id]
@@ -418,8 +498,7 @@ private struct ConversationRow: View {
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     details {
                         if let last { Text(Date(timeIntervalSince1970: last.updatedAt / 1000), style: .time).foregroundStyle(Color.muted) }
-                        if pending > 0 { Text("待处理 \(pending)").foregroundStyle(Color.waiting) }
-                        if let user = store.session?.userID, let highlights = room?.mentionSummary(for:user).count, highlights > 0 {
+                        if showsMentions, let user = store.session?.userID, let highlights = room?.mentionSummary(for:user).count, highlights > 0 {
                             Text("@\(highlights)").foregroundStyle(Color.running).accessibilityLabel("\(highlights) 条提及")
                         }
                         if let count = room?.unread, count > 0 {

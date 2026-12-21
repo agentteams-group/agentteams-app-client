@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
@@ -16,6 +17,7 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.core.graphics.ColorUtils
+import org.agentteams.mobile.core.taskTopology
 import org.agentteams.mobile.core.TaskStage
 import org.agentteams.mobile.core.TaskEvent
 import java.time.Instant
@@ -58,15 +60,104 @@ class TaskGraphTest {
         compose.runOnIdle { check(opened == node.id) }
     }
 
+    @Test fun statusBoardScrollsByDefaultAndOpensScopedTask() {
+        val tasks = (1..10).map {
+            BoardTask("red//id$it", "id$it", "", "red", "任务$it", "", "completed", "qa", null, null,
+                created = "2026-12-13T01:00:${it.toString().padStart(2, '0')}Z")
+        }
+        var opened = ""
+        compose.setContent {
+            AppTheme {
+                TaskBoardScreen(AppState(tasks = tasks, taskIndexComplete = true)) { opened = it }
+            }
+        }
+        compose.onNodeWithText("10").assertIsDisplayed()
+        compose.onNodeWithText("受阻 0").assertIsDisplayed()
+        compose.onNodeWithText("任务1").assertDoesNotExist()
+        compose.onNodeWithText("任务10").performClick()
+        compose.runOnIdle { check(opened == "red//id10") }
+        compose.onNodeWithText("查看更多", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("收起").assertDoesNotExist()
+        val footer = compose.onNodeWithText("受阻 0").fetchSemanticsNode().boundsInRoot
+        val grid = compose.onNodeWithTag("board.scroll.COMPLETED")
+        grid.performTouchInput { swipeUp() }
+        compose.waitForIdle()
+        compose.onNodeWithText("任务10").assertIsNotDisplayed()
+        grid.performScrollToNode(hasText("任务1"))
+        check(compose.onNodeWithText("受阻 0").fetchSemanticsNode().boundsInRoot == footer)
+        compose.onNodeWithText("10").assertIsDisplayed()
+        compose.onNodeWithText("任务1").performClick()
+        compose.runOnIdle { check(opened == "red//id1") }
+    }
+
+    @Test fun taskOrderFollowsDependenciesAndKeepsParallelStepsTogether() {
+        val root = BoardTask("red//r", "r", "", "red", "视频", "", "running", "qa", null, null)
+        fun node(id: String, vararg deps: String) = root.copy(id = "red//$id", taskId = id, title = id,
+            parentTaskId = "r", dependencies = deps.toList())
+        val start = node("设计")
+        val scene = node("场景", "设计")
+        val audio = node("配乐", "设计")
+        val finish = node("交付", "场景", "配乐")
+        val shuffled = listOf(finish, scene, audio, start)
+        fun order(nodes: List<BoardTask>) = TaskStepOrder(taskTopology(root, nodes + root), nodes)
+        val steps = order(shuffled)
+        check(steps.hasParallel)
+        check(steps.rows.map { it.node } == listOf(start, scene, audio, finish))
+        check(steps.rows.map { it.number } == listOf(1, 2, 2, 3))
+        check(order(shuffled.map { it.copy(status = "completed") }).rows.map { it.node.id } == steps.rows.map { it.node.id })
+        check(!order(listOf(start, node("a", "b"), node("b", "a"))).hasParallel)
+        check(!order(listOf(start, scene, node("b", "设计", "missing"))).hasParallel)
+        check(!order(listOf(start, node("a"))).hasParallel)
+        val nested = node("导出").copy(parentTaskId = "交付")
+        val subtree = TaskStepOrder(taskTopology(finish, shuffled + root + nested), listOf(nested))
+        check(subtree.rows.single().node == nested)
+        var opened = ""
+        compose.setContent { AppTheme { TaskNodeList(steps) { opened = it } } }
+        compose.onNodeWithText("同号可并行").assertExists()
+        compose.onAllNodesWithText("02").assertCountEquals(2)
+        compose.onNodeWithText("配乐").performClick()
+        compose.runOnIdle { check(opened == audio.id) }
+    }
+
+    @Test fun overviewShowsBlockedStepAndOpensItsScopedNode() {
+        val root = BoardTask("red//root", "root", "", "red", "视频制作", "", "blocked", "qa", null, null)
+        val done = root.copy(id = "red//done", taskId = "done", title = "拍摄", status = "completed")
+        val blocked = root.copy(id = "red//edit", taskId = "edit", title = "剪辑")
+        val nodes = listOf(done, blocked)
+        var opened = ""
+        compose.setContent {
+            AppTheme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    TaskOverviewCard(root, AppState(taskIndexComplete = true), nodes, null) { opened = it }
+                    TaskNodeList(TaskStepOrder(listOf(nodes), nodes)) { opened = it }
+                }
+            }
+        }
+        compose.onNodeWithText("1 / 2", substring = true).assertExists()
+        compose.onNodeWithText("阻塞 · 剪辑").performClick()
+        compose.runOnIdle { check(opened == blocked.id); opened = "" }
+        compose.onNodeWithText("剪辑").performScrollTo().performClick()
+        compose.runOnIdle { check(opened == blocked.id) }
+    }
+
     @Test fun projectSelectionSurvivesSearchAndRestoreUntilTheProjectDisappears() {
         val red = BoardTask("red/p/id", "id", "p", "red", "任务乙", "交付", "completed", "qa", "!a:s", null)
         val blue = red.copy(id = "blue/p/id", teamId = "blue", title = "任务甲", roomId = "!b:s", runId = "run-blue-01234")
         var state by mutableStateOf(AppState(tasks = listOf(red.copy(created = "2026-12-13T01:00:00Z"), blue), taskIndexComplete = true))
         var opened = ""
         val restore = StateRestorationTester(compose)
-        restore.setContent { AppTheme { TaskBoardScreen(state) { opened = it } } }
+        restore.setContent {
+            AppTheme {
+                var query by rememberSaveable { mutableStateOf("") }
+                var sort by rememberSaveable { mutableStateOf(false) }
+                Column {
+                    SearchField(query, "搜索任务") { query = it }
+                    Action(if (sort) "按名称" else "最近活动") { sort = !sort }
+                    TaskBoardScreen(state, query = query, byProject = true, sort = sort) { opened = it }
+                }
+            }
+        }
         compose.onNodeWithText(blue.runId, substring = true).assertDoesNotExist()
-        compose.onNodeWithText("按项目").performClick()
         fun top(title: String) = compose.onNodeWithText(title).fetchSemanticsNode().boundsInRoot.top
         check(top("任务乙") < top("任务甲"))
         compose.onNodeWithText("最近活动").performClick()
@@ -225,6 +316,33 @@ class TaskGraphTest {
         val second = compose.onNodeWithText(right.title).getUnclippedBoundsInRoot()
         check(parent.left == first.left && kotlin.math.abs((parent.right - second.right).value) <= 1f)
         check(first.right < second.left && parent.bottom < first.top)
+    }
+
+    @Test fun topologyDragMovesBothAxesAndFitRestoresOrigin() {
+        val node = BoardTask("main", "main", "", "dev", "主任务", "", "active", "leader", null, null)
+        var clicks = 0
+        compose.setContent {
+            AppTheme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    TaskGraph(listOf(listOf(node)), node.id) { clicks++ }
+                    androidx.compose.foundation.layout.Spacer(Modifier.height(900.dp))
+                }
+            }
+        }
+        val graph = compose.onNodeWithTag("task.topology")
+        val card = compose.onNodeWithText(node.title)
+        val initial = card.getUnclippedBoundsInRoot()
+        val top = graph.getUnclippedBoundsInRoot().top
+        graph.performTouchInput { swipe(percentOffset(.85f, .85f), percentOffset(.55f, .45f), 350) }
+        val moved = card.getUnclippedBoundsInRoot()
+        check(moved.left < initial.left - 10.dp && moved.top < initial.top - 10.dp)
+        check(graph.getUnclippedBoundsInRoot().top == top && clicks == 0)
+        compose.onNodeWithText("适配").performClick()
+        val reset = card.getUnclippedBoundsInRoot()
+        check(kotlin.math.abs((reset.left + reset.right - initial.left - initial.right).value) <= 2f)
+        check(reset.top == initial.top)
+        card.performTouchInput { click() }
+        compose.runOnIdle { check(clicks == 1) }
     }
 
     @Test fun zoomAndNodeSelectionExposeSelectedState() {

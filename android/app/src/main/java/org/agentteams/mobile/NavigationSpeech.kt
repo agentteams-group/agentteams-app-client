@@ -17,6 +17,8 @@ import org.agentteams.mobile.core.*
 import java.util.UUID
 
 internal class NavigationSpeech {
+    var toolsExpanded by mutableStateOf(true)
+    var toolsPosition by mutableFloatStateOf(.25f)
     var enabled by mutableStateOf(false)
     var paused by mutableStateOf(false)
     var expanded by mutableStateOf(false)
@@ -185,7 +187,7 @@ internal fun BoxScope.NavigationSpeechHost(
         if (jump == null && !speech.expanded && !speech.paused && choices.isEmpty() && (words != null || partial.isNotBlank() || held.isNotBlank())) {
             SpeechCaption(if (words == null) "正在听…" else "正在理解…",words ?: (held + partial),words != null)
         }
-        if (speech.expanded || speech.paused || choices.isNotEmpty()) {
+        if (speech.toolsExpanded && (speech.expanded || speech.paused || choices.isNotEmpty())) {
             Surface(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top=66.dp).widthIn(max=340.dp),
                 shape=MaterialTheme.shapes.large,color=Color(0xF3222428),contentColor=Color.White) {
                 Column(Modifier.padding(12.dp)) {

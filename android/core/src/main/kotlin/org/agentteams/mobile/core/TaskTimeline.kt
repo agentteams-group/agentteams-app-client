@@ -111,6 +111,24 @@ private fun elapsedBetween(start: Instant?, end: Instant?): String? {
     return String.format(Locale.ROOT, "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
 }
 
+fun BoardTask.boardElapsed(detail: TaskMetadata?, now: Instant): String? {
+    val start = instant(created) ?: instant(detail?.created_at) ?: return null
+    val end = when (stage) {
+        TaskStage.ACTIVE, TaskStage.ASSIGNED, TaskStage.REVISION -> now
+        TaskStage.COMPLETED -> instant(finished) ?: instant(detail?.completed_at)
+        TaskStage.CANCELLED -> instant(finished) ?: instant(detail?.cancelled_at) ?: instant(detail?.completed_at)
+        TaskStage.REVIEW -> instant(detail?.submitted_at)
+        TaskStage.BLOCKED, TaskStage.FAILED -> null
+        else -> return null
+    } ?: detail?.history?.asReversed()?.firstNotNullOfOrNull {
+        if (it.from != it.to && TaskStage.from(it.to.orEmpty()) == stage) instant(it.ts) else null
+    } ?: return null
+    if (end < start) return null
+    val seconds = java.time.Duration.between(start, end).seconds
+    return if (seconds >= 3600) elapsedBetween(start, end)
+    else String.format(Locale.ROOT, "%d分%02d秒", seconds / 60, seconds % 60)
+}
+
 val TaskMetadata.elapsed: String? get() =
     elapsedBetween(instant(created_at), instant(if (status == "cancelled") cancelled_at ?: completed_at else completed_at))
 

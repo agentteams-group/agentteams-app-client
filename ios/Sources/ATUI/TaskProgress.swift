@@ -1,12 +1,45 @@
 import ATCore
 
+// The topology and the list share the same execution IDs and dependency layers.
+struct TaskStepOrder {
+    struct Row: Identifiable {
+        let node: TaskNode
+        let number: Int
+        var id: String { node.id }
+    }
+
+    let rows: [Row]
+    let hasParallel: Bool
+
+    init(layers: [[TaskNode]]) {
+        var placed = Set<String>()
+        var valid = layers.count > 1
+        for layer in layers {
+            // The graph keeps nodes with cyclic or missing dependencies visible.
+            // Such a fallback layer is not evidence that its tasks can run together.
+            if layer.contains(where: { !placed.isSuperset(of: $0.dependsOn ?? []) }) { valid = false }
+            placed.formUnion(layer.map(\.taskId))
+        }
+        let parallel = valid && layers.contains { $0.count > 1 }
+        var result = [Row]()
+        for (index, layer) in layers.enumerated() {
+            for node in layer {
+                result.append(Row(node:node,number:parallel ? index + 1 : result.count + 1))
+            }
+        }
+        rows = result
+        hasParallel = parallel
+    }
+}
+
 struct TaskProgress {
     private(set) var completed = 0
     private(set) var total = 0
+    private(set) var currentNodeID: String?
     private var current: (title:String, status:String, priority:Int)?
 
     init(nodes: [TaskNode]) {
-        for node in nodes { add(node.title ?? node.id, status:node.status ?? "") }
+        for node in nodes { add(node.title ?? node.id, status:node.status ?? "", nodeID:node.id) }
     }
 
     static func index(_ records: [TaskRecord], complete: Bool) -> [String:Self] {
@@ -20,7 +53,7 @@ struct TaskProgress {
         return result
     }
 
-    private mutating func add(_ title: String, status: String) {
+    private mutating func add(_ title: String, status: String, nodeID:String? = nil) {
         total += 1
         let priority: Int
         switch TaskStage(status:status) {
@@ -32,6 +65,7 @@ struct TaskProgress {
         case .cancelled, .unknown: return
         }
         if let current, current.priority <= priority { return }
+        currentNodeID = nodeID
         current = (title,status,priority)
     }
 

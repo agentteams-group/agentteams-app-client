@@ -4,6 +4,34 @@ import Testing
 @testable import ATUI
 
 struct TaskProgressTests {
+    @Test func stepNumbersFollowDependenciesAcrossStatusChanges() throws {
+        func order(_ text: String) throws -> TaskStepOrder {
+            let nodes = try JSONDecoder().decode([TaskNode].self,from:Data(text.utf8))
+            return TaskStepOrder(layers:TaskNode.layers(nodes))
+        }
+        let shuffled = #"""
+        [
+          {"id":"deliver","taskId":"d","dependsOn":["a","b"],"status":"pending"},
+          {"id":"scene","taskId":"a","dependsOn":["start"],"status":"running"},
+          {"id":"audio","taskId":"b","dependsOn":["start"],"status":"blocked"},
+          {"id":"plan","taskId":"start","status":"completed"}
+        ]
+        """#
+        let steps = try order(shuffled)
+        #expect(steps.hasParallel)
+        #expect(steps.rows.map(\.id) == ["plan","scene","audio","deliver"])
+        #expect(steps.rows.map(\.number) == [1,2,2,3])
+        let changed = try order(shuffled.replacingOccurrences(of:"blocked",with:"completed"))
+        #expect(changed.rows.map(\.id) == steps.rows.map(\.id))
+        #expect(changed.rows.map(\.number) == steps.rows.map(\.number))
+        let missing = try order(shuffled.replacingOccurrences(of:#"["a","b"]"#,with:#"["a","missing"]"#))
+        #expect(!missing.hasParallel && missing.rows.count == 4)
+        let cycle = try order(#"[{"id":"x","taskId":"x"},{"id":"a","taskId":"a","dependsOn":["b"]},{"id":"b","taskId":"b","dependsOn":["a"]}]"#)
+        #expect(!cycle.hasParallel && cycle.rows.map(\.number) == [1,2,3])
+        let plain = try order(#"[{"id":"b","taskId":"b"},{"id":"a","taskId":"a"}]"#)
+        #expect(!plain.hasParallel && plain.rows.map(\.id) == ["b","a"])
+    }
+
     @Test func creationRequiresANewRootInTheOpenSourceConversation() throws {
         var shelf = ConversationTasks()
         var activity = TaskActivity(enteredAt:Date(timeIntervalSince1970:100))
@@ -141,6 +169,7 @@ struct TaskProgressTests {
         let nodes = try JSONDecoder().decode([TaskNode].self,from:data)
         let progress = TaskProgress(nodes:nodes)
         #expect(progress.completed == 1 && progress.total == 2)
+        #expect(progress.currentNodeID == "b")
         #expect(progress.step(parent:"in_progress") == TaskStage.label(status) + " · 检查")
         #expect(progress.step(parent:"completed") == nil)
     }

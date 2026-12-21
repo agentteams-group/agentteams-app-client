@@ -23,6 +23,27 @@ struct TaskBoardFilterTests {
                                 projects:projects,rooms:[:],archived:archived)
     }
 
+    @Test func cardTimesUseIndexAndIgnoreInvalidDurations() throws {
+        let content = #"[{"task_id":"m","team_id":"red","status":"completed","created_at":"2026-12-20T01:00:00Z","completed_at":"2026-12-20T01:33:55Z"}]"#
+        let records = try JSONDecoder().decode([TaskRecord].self,from:Data(content.utf8))
+        let board = TaskBoardListing(filter:TaskBoardFilter(),tasks:TaskRecord.merge(records,workflow:[]),
+                                     records:records,projects:[],rooms:[:],archived:[])
+        let times = try #require(board.datesByID["red//m"])
+        #expect(times.elapsed(stage:.completed,now:.now) == "33分55秒")
+        let meta: [String:JSONValue] = [
+            "created_at":.string("2026-12-20T01:00:00Z"),
+            "submitted_at":.string("2026-12-20T01:30:00Z"),
+            "history":.array([.object(["to":.string("blocked"),"ts":.string("2026-12-20T01:15:00Z")])])
+        ]
+        #expect(BoardDates.detail(meta,stage:.review).elapsed(stage:.review,now:.now) == "30分00秒")
+        #expect(BoardDates.detail(meta,stage:.blocked).elapsed(stage:.blocked,now:.now) == "15分00秒")
+        #expect(BoardDates.detail(meta,stage:.completed).finished == nil)
+        let start = try #require(times.created)
+        #expect(BoardDates(created:start).elapsed(stage:.active,now:start.addingTimeInterval(18421)) == "5:07:01")
+        #expect(BoardDates(created:start).elapsed(stage:.completed,now:.now) == nil)
+        #expect(BoardDates(created:start,finished:start.addingTimeInterval(-1)).elapsed(stage:.completed,now:.now) == nil)
+    }
+
     @Test func voiceStageFilterRespectsRoomVisibilityAndClears() throws {
         var filter = TaskBoardFilter()
         filter.constraint = .stage(.review)
