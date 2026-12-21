@@ -77,8 +77,8 @@ import org.agentteams.mobile.core.*
     return (pending.firstOrNull { it.label != "等待回执" } ?: pending.firstOrNull())?.label
 }
 
-@Composable internal fun RunContent(message: ChatMessage, state: AppState, model: AppViewModel, link: TaskLink?, linked: Boolean, runLabel: String?, focusedCall: String?, review: (String) -> Unit, focusedActivity: String? = null, stop: (() -> Unit)? = null, hiddenRecipient: String? = null, onMessage: () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+@Composable internal fun RunContent(message: ChatMessage, state: AppState, model: AppViewModel, link: TaskLink?, linked: Boolean, runLabel: String?, focusedCall: String?, review: (String) -> Unit, focusedActivity: String? = null, stop: (() -> Unit)? = null, hiddenRecipient: String? = null, historical: Boolean = false, onMessage: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         val room = state.selectedRoom?.id
         val answer = if (message.runProcess != null && message.blocks.isEmpty()) listOf(buildJsonObject {
             put("type", "text"); put("text", message.body)
@@ -87,6 +87,7 @@ import org.agentteams.mobile.core.*
         val blocks = process?.blocks.orEmpty().filterNot { it.hidesReasoningActivity(process?.streaming == true) } +
             answer.filterNot { it.hidesReasoningActivity(message.streaming) }
         fun isStep(type: String?) = type == "thinking" || type == "tool_call"
+        val lastText = blocks.indexOfLast { it.text("type") == "text" }
         val lastStep = blocks.indexOfLast { isStep(it.text("type")) }
         // Compose one item per contiguous process, so added steps cannot move its saved state.
         var index = 0
@@ -112,7 +113,10 @@ import org.agentteams.mobile.core.*
                         state.loading || !state.taskIndexComplete -> "（正在同步任务）"
                         else -> "（任务暂不可访问）"
                     }
-                    MarkdownText(if (link == null) text else text.replace(link.markdown, label), onMessage = onMessage)
+                    val answerText = if (link == null) text else text.replace(link.markdown, label)
+                    if (start == lastText && start > lastStep && answerText.isNotBlank())
+                        MessageText(answerText, message.sender == state.session?.userId, true, historical = historical && !message.streaming, openMenu = onMessage)
+                    else MarkdownText(answerText, onMessage = onMessage)
                 }
                 "confirmation" -> {
                     val chat = state.matrix.rooms[room]
@@ -256,7 +260,7 @@ import org.agentteams.mobile.core.*
                     header.bringIntoView()
                 }
             }
-            .heightIn(min = 48.dp).padding(vertical = 7.dp)
+            .heightIn(min = 48.dp).padding(top = if (!streaming && !expanded) 20.dp else 7.dp, bottom = 4.dp)
             .padding(horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (streaming) {
@@ -284,8 +288,11 @@ import org.agentteams.mobile.core.*
                 Text(counts, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
                     color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (failed > 0) Icon(Icons.Outlined.ErrorOutline, "$failed 次工具调用失败",
-                Modifier.size(15.dp), tint = MaterialTheme.colorScheme.error)
+            if (expanded && failed > 0) {
+                Text("$failed 次失败", Modifier.semantics { contentDescription = "$failed 次工具调用失败" },
+                    style = MaterialTheme.typography.bodySmall, color = muted)
+                Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.error)
+            }
             if (blocks.isNotEmpty()) Icon(if (expanded) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
                 null, Modifier.size(16.dp), tint = muted)
         }

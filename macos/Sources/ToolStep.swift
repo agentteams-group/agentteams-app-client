@@ -113,9 +113,10 @@ struct ToolProcess:View {
                             Image(systemName:"list.bullet.indent").font(.system(size:11))
                         }
                         Text(counts).monospacedDigit().accessibilityLabel("执行过程，" + counts)
-                        if failures > 0 {
+                        if showing && failures > 0 {
+                            Text("\(failures) 次失败")
                             Image(systemName:"exclamationmark.circle.fill").foregroundStyle(Color.danger)
-                                .accessibilityLabel("\(failures) 次异常").help("\(failures) 次异常")
+                                .accessibilityHidden(true)
                         }
                         if !state.isEmpty {
                             Text("· " + state)

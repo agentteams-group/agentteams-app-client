@@ -212,6 +212,11 @@ struct Timeline: View {
         }
         let manager = managerInput
         let markers = manager?.markers(in:visible.map(\.message)) ?? [:]
+        let referenceTeams = store.teams.compactMap { team -> ATCore.Team? in
+            guard let data = try? JSONEncoder().encode(["name":team.text("name"),"teamName":team.text("teamName")]) else { return nil }
+            return try? JSONDecoder().decode(ATCore.Team.self,from:data)
+        }
+        let historyEnd = row.assistant ? visible.lastIndex { $0.message.sender == store.user } : visible.indices.last
         let receipt = feed.receipt
         let pendingReply = room.awaitingAssistantReply(in:visible.map(\.message),user:store.user,agents:store.agentIDs)
         return VStack(spacing:0) {
@@ -291,7 +296,8 @@ struct Timeline: View {
                                 let more = !item.message.runKey.isEmpty && !searching && index+1 < visible.count && feed.groups(visible[index+1],after:item,user:store.user)
                                 bubble(item,grouped:grouped,more:more,feed:feed,proxy:proxy,canWrite:writable,canRedact:canRedact,
                                        live:controls.first { $0.anchor == item.id }?.run,awaitingReply:pendingReply?.id == item.message.id,
-                                       managerInput:manager,secureMarker:markers[item.message.id])
+                                       managerInput:manager,secureMarker:markers[item.message.id],
+                                       historical:!searching && index < (historyEnd ?? 0), referenceTeams:referenceTeams)
                                     .padding(.top,grouped ? 5 : 10)
                                     .onGeometryChange(for:CGFloat?.self) { row in
                                         guard let viewport = row.bounds(of:.scrollView),
@@ -751,7 +757,7 @@ struct Timeline: View {
             if media.videoMessage && !media.tooLargeToPreview {
                 ChatVideo(store:store,file:media).id(media.id)
             } else {
-                FileRow(file:media,chat:true) { store.preview = media }
+                FileRow(file:media,chat:true,chatStore:store) { store.preview = media }
             }
             if !media.videoMessage, let task = media.task {
                 Button { store.openTask(task) } label: {
@@ -763,14 +769,21 @@ struct Timeline: View {
 
     func bubble(_ entry: ChatBubble, grouped:Bool, more:Bool, feed: RoomFeed, proxy: ScrollViewProxy,canWrite:Bool,canRedact:Bool,
                 live:Execution?,awaitingReply:Bool = false,managerInput:ManagerChatContext?,
-                secureMarker:SecureInputMarker?) -> some View {
+                secureMarker:SecureInputMarker?,historical:Bool,referenceTeams:[ATCore.Team]) -> some View {
         let item = entry.message
         let file = store.chatFile(item,in:room.id)
         let all = feed.messages
         let mine = item.sender == store.user
         let peer = row.assistant ? store.assistantPeer(in:room) : nil
         let recipient = item.redundantAssistantRecipient(user:store.user,peer:peer)
-        let visibleText = secureMarker?.message ?? item.hidingAssistantAddress(in:entry.text,recipient:recipient)
+        let refs = TeamFile.references(in:item,teams:referenceTeams)
+        let text = TeamFile.displayBody(entry.text,references:refs)
+        let visibleText = secureMarker?.message ?? item.hidingAssistantAddress(in:text,recipient:recipient)
+        let attachments = [file].compactMap { $0 } + refs.map { ref in
+            WorkFile(source:.team(ref.team),path:ref.key,size:Int(ref.size ?? 0),
+                     imageMessage:["jpg","jpeg","png","webp","gif"].contains((ref.name as NSString).pathExtension.lowercased()),
+                     videoMessage:["mp4","m4v","mov","webm"].contains((ref.name as NSString).pathExtension.lowercased()))
+        } + entry.relatedAttachments.compactMap { store.chatFile($0,in:room.id) }
         let groupReadStatus = store.matrix.usesGroupReadStatus(room:room.id,assistant:row.assistant)
         let direct = !mine && row.assistant && store.agentIDs.contains(item.sender) &&
             room.members.keys.allSatisfy { $0 == store.user || $0 == item.sender }
@@ -808,7 +821,6 @@ struct Timeline: View {
                         jump(ref,proxy:proxy)
                     }.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
-                if let media = file, !media.videoMessage && !media.imageMessage { chatMedia(media,mine:mine) }
                 if !mine && store.agentIDs.contains(item.sender) && (live != nil || feed.process[item.id] != nil) {
                     process(feed.process[item.id] ?? [],id:entry.id,phase:feed.phases[item.id],live:live,
                             streaming:entry.streaming,continued:feed.continued.contains(item.id))
@@ -818,10 +830,12 @@ struct Timeline: View {
                         .font(.caption).foregroundStyle(.secondary)
                 } else if !visibleText.isEmpty && file?.name != entry.text && file?.path != entry.text && !(item.processOnly && feed.process[item.id] != nil)
                     && item.content["com.agentteams.execution"] == nil {
-                    ChatMemberText(store:store,room:room,message:item,text:visibleText,hiddenRecipient:recipient).lineSpacing(4)
-                        .font(.system(size:14)).fixedSize(horizontal:false,vertical:true).padding(.horizontal,direct ? 0 : 10).padding(.vertical,direct ? 2 : 6)
+                    TimelineReply(mine:mine,agent:store.agentIDs.contains(item.sender),
+                                  historical:historical && !entry.streaming && live == nil && !item.stopped) {
+                        ChatMemberText(store:store,room:room,message:item,text:visibleText,hiddenRecipient:recipient).lineSpacing(4)
+                            .font(.system(size:14)).fixedSize(horizontal:false,vertical:true)
+                    }
                         .help(time.formatted())
-                        .background(direct ? Color.clear : mine ? Color.chosen : Color.canvas,in:RoundedRectangle(cornerRadius:11))
                         .environment(\.openURL,OpenURLAction { url in
                             if let link = CollaborationLink(url.absoluteString) {
                                 if store.task(for:link) != nil { store.openRoom(link.room) }
@@ -835,9 +849,8 @@ struct Timeline: View {
                             return ["https","http","mailto"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
                         })
                 }
-                if let media = file, media.videoMessage || media.imageMessage { chatMedia(media,mine:mine) }
-                ForEach(entry.relatedAttachments,id:\.id) { attachment in
-                    if let media = store.chatFile(attachment,in:room.id) { chatMedia(media,mine:mine) }
+                if !attachments.isEmpty {
+                    TimelineFiles(store:store,files:attachments,mine:mine) { media in chatMedia(media,mine:mine) }
                 }
                 if let secureMarker, let managerInput {
                     ManagerSecureInputCard(context:managerInput,marker:secureMarker).id(managerInput.key + secureMarker.id)
@@ -910,6 +923,84 @@ struct Timeline: View {
         }
     }
 
+}
+
+private struct TimelineFiles<Content:View>:View {
+    let store:Workspace
+    let files:[WorkFile]
+    let mine:Bool
+    @ViewBuilder let render:(WorkFile) -> Content
+    @State private var expanded = false
+    @State private var selection:String?
+
+    var body:some View {
+        let images = files.filter(\.imageMessage)
+        let documents = files.filter { !$0.imageMessage && !$0.videoMessage }
+        VStack(alignment:mine ? .trailing : .leading,spacing:6) {
+            if let current = images.first(where:{ $0.id == selection }) ?? images.first {
+                render(current)
+                    .overlay(alignment:.topLeading) {
+                        if images.count > 1, let i = images.firstIndex(where: { $0.id == current.id }) {
+                            Text("\(i+1) / \(images.count)").font(.caption).foregroundStyle(.white)
+                                .padding(5).background(.black.opacity(0.6),in:Capsule()).padding(7)
+                        }
+                    }
+                if images.count > 1 {
+                    ScrollView(.horizontal) {
+                        HStack(spacing:5) {
+                            ForEach(Array(images.enumerated()),id:\.offset) { _, photo in
+                                Button { selection = photo.id } label: {
+                                    GalleryThumbnail(store:store,file:photo)
+                                        .padding(3).overlay { if photo.id == current.id { RoundedRectangle(cornerRadius:9).stroke(Color.accentColor) } }
+                                }.buttonStyle(.plain).help(photo.name).accessibilityLabel(photo.name)
+                            }
+                        }.padding(1)
+                    }.frame(maxWidth:320)
+                }
+            }
+            ForEach(Array(files.filter(\.videoMessage).enumerated()),id:\.offset) { _, file in render(file) }
+            ForEach(Array(documents.prefix(expanded ? documents.count : 3).enumerated()),id:\.offset) { _, file in render(file) }
+            if documents.count > 3 {
+                Button(expanded ? "收起文件" : "展开其余 \(documents.count-3) 个文件") { expanded.toggle() }
+                    .buttonStyle(.plain).foregroundStyle(Color.accentColor).font(.caption)
+            }
+        }
+    }
+}
+
+private struct TimelineReply<Content: View>: View {
+    let mine: Bool
+    let agent: Bool
+    let historical: Bool
+    @ViewBuilder var content: () -> Content
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @State private var height: CGFloat = 0
+    @State private var expanded = false
+
+    var body: some View {
+        let long = historical && !voiceOver && height > 127
+        let folded = long && !expanded
+        let dark = scheme == .dark
+        let background = mine ? Color(rgb:dark ? 0x163829 : 0xedf8f1)
+            : agent ? Color(rgb:dark ? 0x242628 : 0xf6f7f8) : Color.canvas
+        VStack(alignment:.leading,spacing:4) {
+            content()
+                .onGeometryChange(for:CGFloat.self) { $0.size.height } action: { height = $0 }
+                .frame(maxHeight:folded ? 126 : nil,alignment:.top)
+                .clipped()
+                .mask {
+                    if folded {
+                        LinearGradient(stops:[.init(color:.black,location:0.85),.init(color:.clear,location:1)],startPoint:.top,endPoint:.bottom)
+                    } else { Color.black }
+                }
+            if long {
+                Button(expanded ? "收起" : "展开全文") { expanded.toggle() }
+                    .buttonStyle(.plain).font(.caption).foregroundStyle(Color(rgb:dark ? 0xaaeaca : 0x18603e))
+            }
+        }.padding(.horizontal,12).padding(.vertical,9)
+            .background(background,in:RoundedRectangle(cornerRadius:14))
+    }
 }
 
 private struct UploadStyle: ProgressViewStyle {
