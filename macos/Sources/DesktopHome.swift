@@ -74,6 +74,7 @@ struct DesktopHome: View {
         let messages = entries.filter { !$0.pending && $0.message.notice(for:store.user)?.reminder != nil }
         let unread = messages.filter(\.unread)
         let count = pending.count + reviews.count
+        let teamRooms = count == 0 ? homeTeams(tasks) : []
         GeometryReader { geo in
             ScrollViewReader { proxy in
                 ScrollView {
@@ -82,14 +83,17 @@ struct DesktopHome: View {
                         if let id = manager { composer(id,geo.size.width) }
                         if store.signed?.cookie != nil { assets(geo.size.width) }
                         let wide = geo.size.width > 830
-                        let side = count > 0 || !unread.isEmpty
+                        let side = count > 0 || !unread.isEmpty || !teamRooms.isEmpty
+                        let taskLimit = wide ? min(12,max(5,Int((geo.size.height - 390) / 75))) : 5
+                        let spacious = wide && taskLimit >= 7 && tasks.count >= 7 && !teamRooms.isEmpty
                         let layout = wide ? AnyLayout(HStackLayout(alignment:.top,spacing:18)) : AnyLayout(VStackLayout(spacing:18))
                         layout {
-                            timeline(Array(tasks.prefix(side ? 5 : 7)),total:tasks.count)
+                            timeline(Array(tasks.prefix(taskLimit)),total:tasks.count)
                             if side {
                                 VStack(spacing:18) {
                                     if count > 0 { attention(pending,reviews).id("attention") }
-                                    if !unread.isEmpty { notices(unread,messages) }
+                                    if !unread.isEmpty { notices(unread,messages,spacious:spacious) }
+                                    if !teamRooms.isEmpty { teamPanel(teamRooms,spacious:spacious) }
                                 }.frame(width:wide ? (geo.size.width - 66)*0.42 : nil)
                             }
                         }
@@ -288,13 +292,58 @@ struct DesktopHome: View {
         }
     }
 
+    private struct HomeTeam:Identifiable {
+        let id:String
+        let name:String
+        let active:Int
+        let latest:Date
+    }
+
+    private func homeTeams(_ tasks:[WorkItemRecord]) -> [HomeTeam] {
+        let grouped = Dictionary(grouping:tasks,by:\.team)
+        let available = Set(rooms.map(\.id))
+        return store.teams.compactMap { team -> HomeTeam? in
+            let id = team.text("teamRoomID"), key = team.text("name")
+            guard available.contains(id),!store.isArchived(id) else { return nil }
+            let items = grouped[key] ?? []
+            let name = team.text("teamName")
+            return HomeTeam(id:id,name:name.isEmpty ? key : name,
+                            active:items.filter { $0.stage == "进行中" }.count,
+                            latest:items.first?.homeDate ?? .distantPast)
+        }.sorted { $0.latest == $1.latest ? $0.name < $1.name : $0.latest > $1.latest }
+    }
+
+    private func teamPanel(_ teams:[HomeTeam],spacious:Bool) -> some View {
+        VStack(alignment:.leading,spacing:0) {
+            HStack {
+                Text("我的团队").font(.system(size:19))
+                Spacer()
+                Button("全部 ›") { store.switchSection(.teams) }.foregroundStyle(.secondary)
+            }.padding(.bottom,8)
+            ForEach(teams.prefix(3)) { team in
+                if team.id != teams.first?.id { Divider() }
+                Button { store.openRoom(team.id) } label: {
+                    HStack(spacing:12) {
+                        Image(systemName:"person.2").foregroundStyle(green)
+                            .frame(width:34,height:34).background(green.opacity(0.08),in:RoundedRectangle(cornerRadius:10))
+                        Text(team.name).lineLimit(1).help(team.name)
+                        Spacer()
+                        Text(team.active > 0 ? "\(team.active) 个任务进行中" : "进入群聊")
+                            .foregroundStyle(.secondary).font(.system(size:13))
+                        Image(systemName:"chevron.right").font(.caption)
+                    }.padding(.vertical,spacious ? 20 : 14).contentShape(Rectangle())
+                }
+            }
+        }.homePanel()
+    }
+
     private func reminderPortrait(_ sender:String,_ room:ChatRoom) -> Portrait {
         let known = store.portrait(sender,in:room)
         if known.kind == "agent" { return known }
         return Portrait(kind:"agent",name:known.name,mxc:known.mxc)
     }
 
-    func notices(_ unread:[InboxEntry],_ messages:[InboxEntry]) -> some View {
+    func notices(_ unread:[InboxEntry],_ messages:[InboxEntry],spacious:Bool) -> some View {
         VStack(alignment:.leading,spacing:10) {
             HStack {
                 Text("助手主动消息").font(.system(size:19))
@@ -318,11 +367,11 @@ struct DesktopHome: View {
                         }
                         VStack(alignment:.leading,spacing:6) {
                             Text(item.title.replacingOccurrences(of:"主动提醒 · ",with:"")).lineLimit(1)
-                            Text(item.detail).lineLimit(1).foregroundStyle(.secondary).font(.system(size:13))
+                            Text(item.detail).lineLimit(2).fixedSize(horizontal:false,vertical:true).foregroundStyle(.secondary).font(.system(size:13))
                         }
                         Spacer()
                         Text(Date(timeIntervalSince1970:item.message.timestamp/1000),style:.time).foregroundStyle(.secondary).font(.system(size:13))
-                    }.padding(.vertical,8).contentShape(Rectangle())
+                    }.padding(.vertical,spacious ? 13 : 8).contentShape(Rectangle())
                 }
                 if item.id != visible.last?.id { Divider() }
             }
