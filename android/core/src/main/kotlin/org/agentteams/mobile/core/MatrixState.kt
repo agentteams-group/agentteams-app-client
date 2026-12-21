@@ -72,6 +72,8 @@ fun List<ChatMessage>.topic(anchor: String): MessageTopic {
 data class RoomSearchPage(val events: List<MatrixEvent>, val nextBatch: String?)
 private val replyFallback = Regex("""^(?:> [^\r\n]*\r?\n)+\r?\n""")
 
+private val modelHealthPattern = Regex("""AgentTeams Harness model check failed \(([a-z_]+)\)\. Check the Harness model configuration and gateway connectivity\. Diagnostic status: model-health\.json\.""")
+
 data class ChatMessage(val id: String, val sender: String, val timestamp: Long, val body: String, val content: JsonObject,
     val sourceIds: Set<String> = emptySet(), val stopped: Boolean = false,
     val revisionId: String = id, val relation: JsonObject? = content.obj("m.relates_to"), val ended: Boolean = false,
@@ -112,6 +114,18 @@ data class ChatMessage(val id: String, val sender: String, val timestamp: Long, 
         }
     }.orEmpty()
     fun containsEvent(event: String) = event == id || event == revisionId || event in sourceIds
+    val modelHealthTitle: String? get() {
+        if (content.text("msgtype") != "m.notice" || content.containsKey("org.agentteams.run") ||
+            content["org.agentteams.progress_only"] == JsonPrimitive(true)) return null
+        val reason = modelHealthPattern.matchEntire(body.trim())?.groupValues?.get(1) ?: return null
+        return if (reason == "upstream_unavailable") "模型连接检查失败" else "模型健康检查失败"
+    }
+    val assistantWake: Boolean get() {
+        if (content.text("msgtype") != "m.notice" || sender.isBlank()) return false
+        val meta = content.obj("org.agentteams.coordination")?.obj("channel_meta") ?: return false
+        return meta.text("sender_id") == sender && meta.text("agent_matrix_user_id") == sender &&
+            meta.obj("teamharness_coordination")?.text("kind") == "assistant_digest"
+    }
     val isReminder get() = content.obj("org.agentteams.assistant_reminder") != null
     val replyId get() = relation?.obj("m.in_reply_to")?.text("event_id")
     internal val decisionTarget get() = replyId?.takeIf { it.isNotBlank() }
@@ -126,7 +140,7 @@ data class ChatMessage(val id: String, val sender: String, val timestamp: Long, 
         (content.text("org.agentteams.status") ?: content.text("status")) in setOf("streaming", "in_progress"))
 }
 // Receipt, unread and membership-only updates can reuse the same event projection.
-data class RoomTimeline(val events: Map<String, MatrixEvent> = emptyMap(), private val priorRedactions: Set<String> = emptySet()) {
+data class RoomTimeline(val events: Map<String, MatrixEvent> = emptyMap(), private val priorRedactions: Set<String> = emptySet(), private val roomId: String = "") {
     internal val redacted by lazy {
         buildSet {
             addAll(priorRedactions)
@@ -139,7 +153,7 @@ data class RoomTimeline(val events: Map<String, MatrixEvent> = emptyMap(), priva
         }
     }
     // A limited sync drops old content, but a later history page must not revive a redacted event.
-    internal fun afterGap() = RoomTimeline(priorRedactions = redacted)
+    internal fun afterGap() = RoomTimeline(priorRedactions = redacted, roomId = roomId)
     internal val edits by lazy {
         events.values.filter { it.type == "m.room.message" && it.replacementId != null && it.event_id !in redacted &&
             it.content.obj("m.new_content") != null }
@@ -165,7 +179,18 @@ data class RoomTimeline(val events: Map<String, MatrixEvent> = emptyMap(), priva
         events.values.filter { (it.type == "m.room.message" || it.groupSteer) && it.replacementId == null && it.event_id !in redacted }
             .map(::project).sortedWith(compareBy<ChatMessage> { it.timestamp }.thenBy { it.id })
     }
-    val messages get() = projected.value
+    // Keep the raw events for edits and receipts. A wake is not the reminder delivered to the user.
+    val messages by lazy {
+        val all = projected.value
+        val wakes = mutableMapOf<String, String>()
+        for (message in all) {
+            if (message.assistantWake) wakes["codex:message:$roomId:${message.id}"] = message.sender
+        }
+        if (wakes.isEmpty()) all else all.filterNot { message ->
+            message.assistantWake || (message.content["org.agentteams.progress_only"] == JsonPrimitive(true) &&
+                !message.isReminder && wakes[message.runId] == message.sender)
+        }
+    }
 
     internal fun updated(merged: Map<String, MatrixEvent>, incoming: List<MatrixEvent>): RoomTimeline {
         val next = copy(events = merged)
@@ -177,7 +202,7 @@ data class RoomTimeline(val events: Map<String, MatrixEvent> = emptyMap(), priva
             if (event.type != "m.room.message" || event.event_id in events) return next
             roots += event.replacementId ?: return next
         }
-        next.projected = lazyOf(messages.map { if (it.id in roots) next.project(merged.getValue(it.id)) else it })
+        next.projected = lazyOf(projected.value.map { if (it.id in roots) next.project(merged.getValue(it.id)) else it })
         return next
     }
 
@@ -213,7 +238,7 @@ data class ChatRoom(
     val id: String, val name: String = id, val members: Map<String, String> = emptyMap(),
     val encrypted: Boolean = false, val unread: Int = 0, val highlights: Int = 0,
     val receipts: Map<String, String> = emptyMap(), val fullyRead: String? = null,
-    val previousBatch: String? = null, val timeline: RoomTimeline = RoomTimeline(),
+    val previousBatch: String? = null, val timeline: RoomTimeline = RoomTimeline(roomId = id),
     val powerLevels: JsonObject? = null, val fullMembership: Boolean = false,
     val threadReceipts: Map<Pair<String, String>, String> = emptyMap(),
     val historyCursors: Map<String, String> = emptyMap(), val historyExhausted: Boolean = false,
@@ -318,7 +343,7 @@ data class ChatRoom(
             val content = if (event.replacementId == null) event.content else event.content.obj("m.new_content") ?: continue
             results[target] = ChatMessage(target, event.sender, event.origin_server_ts, content.text("body").orEmpty(), content)
         }
-        return results.values.filter { it.body.contains(term, ignoreCase = true) && it.executionNotice == null }
+        return results.values.filter { !it.assistantWake && it.body.contains(term, ignoreCase = true) && it.executionNotice == null }
             .sortedByDescending { it.timestamp }
     }
 

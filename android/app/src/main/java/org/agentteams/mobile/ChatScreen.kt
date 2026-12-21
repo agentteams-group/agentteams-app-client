@@ -1323,6 +1323,7 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
             val recipient = message.redundantAssistantRecipient(state.session?.userId, assistantPeer)
             val raw = message.displayBody.ifBlank { if (message.fileRefs.isEmpty()) "" else "引用 ${message.fileRefs.size} 个工作空间文件" }
             val text = message.hidingAssistantAddress(raw, recipient)
+            val healthTitle = if (message.sender in state.agentIds) message.modelHealthTitle else null
             val link = remember(text) { taskLink(text) }
             val linkedTask = if (room != null) link?.resolve(room.id, state.tasks) else null
             var member by remember(message.id) { mutableStateOf<String?>(null) }
@@ -1340,11 +1341,25 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
                     key(managerInput,secureMarker.id) { ManagerSecureInputCard(managerInput,secureMarker,model) }
                 }
                 else if (message.blocks.isNotEmpty() || message.runProcess != null) RunContent(message, state, model, link, linkedTask != null, runLabel, focusedCall, review, focusedActivity, stop, recipient) { menu = true }
+                else if (healthTitle != null) {
+                    var expanded by remember(message.id) { mutableStateOf(false) }
+                    Text(if (expanded) "▾ $healthTitle" else "▸ $healthTitle",
+                        modifier = Modifier.clickable { expanded = !expanded }.padding(vertical = 6.dp),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (expanded) MessageText(raw, mine, direct) { menu = true }
+                }
                 else if (request?.prompt == null && text.isNotBlank()) MessageText(
                     answerText?.let { message.hidingAssistantAddress(it, recipient) } ?: text, mine, direct, managerInput != null
                 ) { menu = true }
                 if (menu) DropdownMenu(expanded = true, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("复制") }, onClick = { clipboard.setText(AnnotatedString(raw)); menu = false })
+                    if (message.videoAttachment && room != null && message.sender in state.agentIds) {
+                        message.artifactOwner(room.id, state.tasks)?.let { task ->
+                            DropdownMenuItem(text = { Text("查看所属任务") }, onClick = {
+                                menu = false; model.openRoomTask(task.id)
+                            })
+                        }
+                    }
                     if (tracked) DropdownMenuItem(text = { Text("阅读状态") }, onClick = { menu = false; showReaders = true })
                     val actions = mutableListOf("话题")
                     if (room != null && state.writable(room.id)) {

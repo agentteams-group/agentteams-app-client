@@ -127,6 +127,23 @@ struct ChatMoviePlayer: NSViewRepresentable {
     }
 }
 
+struct SharedVideo: Transferable {
+    let file: WorkFile
+    let login: LoginSession
+    let source: URL?
+
+    func original() async throws -> Data {
+        if let source, let data = try? Data(contentsOf:source,options:.mappedIfSafe) { return data }
+        return try await file.read(login,limit:WorkFile.previewLimit)
+    }
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType:.movie) { video in
+            try await video.original()
+        }.suggestedFileName { $0.file.displayName }
+    }
+}
+
 struct ChatVideo:View {
     let store:Workspace
     let file:WorkFile
@@ -139,6 +156,13 @@ struct ChatVideo:View {
     @State private var hovering = false
     @State private var exporting = false
     @State private var exportError:String?
+    @State private var saved:String?
+    @State private var confirmTeam:String?
+
+    private func teamTitle(_ id:String) -> String {
+        let name = store.teams.first { $0.text("name") == id }?.text("teamName") ?? ""
+        return name.isEmpty ? id : name
+    }
 
     var body:some View {
         VStack(alignment:.leading,spacing:5) {
@@ -166,16 +190,29 @@ struct ChatVideo:View {
                 .clipShape(RoundedRectangle(cornerRadius:10))
                 .overlay(alignment:.topTrailing) {
                     Menu {
-                        Button("下载视频",systemImage:"arrow.down.to.line") {
-                            Task { await download() }
-                        }.disabled(exporting)
-                        Button("保存到文件区…",systemImage:"folder") { store.preview = file }
+                        Button("下载",systemImage:"arrow.down.to.line") { Task { await download() } }
+                        Menu("保存",systemImage:"folder") {
+                            Button("个人文件",systemImage:"person") { Task { await save(to:"") } }
+                            if !store.copyTeams.isEmpty {
+                                Menu("团队文件区",systemImage:"person.2") {
+                                    ForEach(store.copyTeams,id:\.self) { team in
+                                        Button(teamTitle(team)) { confirmTeam = team }
+                                    }
+                                }
+                            }
+                        }.disabled(store.signed?.cookie == nil || store.profile == nil)
+                        if let login = store.signed {
+                            ShareLink(item:SharedVideo(file:file,login:login,source:source),
+                                      preview:SharePreview(file.displayName)) {
+                                Label("分享",systemImage:"square.and.arrow.up")
+                            }
+                        }
                     } label: {
                         Image(systemName:"ellipsis").font(.system(size:14,weight:.semibold))
                             .foregroundStyle(.white).frame(width:28,height:28)
                             .background(.black.opacity(0.65),in:Circle())
                     }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                        .padding(5).accessibilityLabel("文件操作")
+                        .padding(5).disabled(exporting).accessibilityLabel("文件操作")
                 }
                 .overlay(alignment:.topLeading) {
                     if hovering {
@@ -200,6 +237,12 @@ struct ChatVideo:View {
                 .onHover { hovering = $0 }
             if failed { Text("视频加载失败，点按重试。").font(.caption).foregroundStyle(Color.danger) }
             if let exportError { Text(exportError).font(.caption).foregroundStyle(Color.danger) }
+            if let saved { Text(saved).font(.caption).foregroundStyle(.secondary) }
+        }
+        .confirmationDialog("保存后团队成员可见",isPresented:Binding(get:{ confirmTeam != nil },
+            set:{ if !$0 { confirmTeam = nil } }),titleVisibility:.visible,presenting:confirmTeam) { team in
+            Button("保存到 " + teamTitle(team)) { Task { await save(to:team) } }
+            Button("取消",role:.cancel) {}
         }
         .task(id:requested) {
             if requested || (file.size > 0 && file.size <= 16 * 1024 * 1024) { await prepare() }
@@ -215,11 +258,30 @@ struct ChatVideo:View {
         }
     }
 
+    private func save(to team:String) async {
+        guard !exporting, let login = store.signed, let owner = store.profile?.name else { return }
+        guard team.isEmpty || store.copyTeams.contains(team) else {
+            exportError = "当前团队不可写，请重新选择保存位置。"; return
+        }
+        exporting = true
+        saved = nil
+        exportError = nil
+        defer { exporting = false }
+        do {
+            let target = try file.copyTarget(owner:owner,team:team,prefix:UUID().uuidString)
+            let bytes = try await SharedVideo(file:file,login:login,source:source).original()
+            guard login.account.id == store.session?.id else { return }
+            _ = try await target.uploadCopy(bytes,login:login,progress:Progress(totalUnitCount:Int64(bytes.count)))
+            saved = "已保存到" + (team.isEmpty ? "个人文件" : teamTitle(team))
+        } catch { exportError = error.localizedDescription }
+    }
+
     private func download() async {
         guard !exporting else { return }
         exporting = true
         exportError = nil
         defer { exporting = false }
+        saved = nil
         do { _ = try await store.downloadFile(file) }
         catch { exportError = error.localizedDescription }
     }

@@ -88,6 +88,16 @@ struct StreamingTests {
         #expect(room.timeline.first?.stopped == true)
     }
 
+    @Test func onlyFixedHealthNoticesGetAShortTitle() {
+        let body = "AgentTeams Harness model check failed (network). Check the Harness model configuration and gateway connectivity. Diagnostic status: model-health.json."
+        var room = ChatRoom(id:"!r:s")
+        for (id,text,type) in [("health",body,"m.notice"),("extra",body + " extra","m.notice"),("user",body,"m.text")] {
+            room.ingest([MatrixEvent(event_id:id,sender:"@a:s",type:"m.room.message",origin_server_ts:2,
+                state_key:nil,redacts:nil,content:["body":.string(text),"msgtype":.string(type)])])
+        }
+        #expect(room.timeline.compactMap(\.modelHealthTitle) == ["模型健康检查失败"])
+    }
+
     @Test func assistantWakeRequiresBothMatchingIDs() {
         var room = ChatRoom(id:"!r:s")
         for id in ["@a:s", "@a:x"] {

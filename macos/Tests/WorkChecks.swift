@@ -89,7 +89,7 @@ func checkProjects() throws {
     print("PASS · dependency ranks and edges, cyclic and missing inputs, project selection and duration")
 }
 
-func checkFiles() throws {
+func checkFiles() async throws {
     let personal = WorkFile.Source.personal("me")
     let docs = [
         WorkFile(source:personal,path:"目录/设计/示例.json",size:50,date:"2026-11-21T13:13:00Z"),
@@ -154,6 +154,16 @@ func checkFiles() throws {
     precondition(copy.name == "abc123-示例.json" && copy.id == "personal/me/abc123-示例.json")
     let photo = WorkFile(source:.media("mxc://s/r"),path:"截图.png",size:12)
     let ticket = UUID().uuidString
+    let clip = WorkFile(source:.media("mxc://s/clip"),path:"窗光.mp4",size:4,videoMessage:true)
+    let cached = FileManager.default.temporaryDirectory.appendingPathComponent(ticket + ".mp4")
+    let bytes = Data([0,1,2,3])
+    try bytes.write(to:cached)
+    defer { try? FileManager.default.removeItem(at:cached) }
+    let shared = try await SharedVideo(file:clip,login:login,source:cached).original()
+    let privateClip = try clip.copyTarget(owner:"me",team:"",prefix:ticket)
+    let teamClip = try clip.copyTarget(owner:"me",team:"blue",prefix:ticket)
+    precondition(shared == bytes && privateClip.displayName == clip.name && teamClip.path == "聊天附件/窗光.mp4")
+    print("PASS · chat video sharing uses original bytes and preserves filenames in personal and team files")
     let personalCopy = try photo.copyTarget(owner:"me",team:"",prefix:ticket)
     precondition(personalCopy.path == "聊天附件/\(ticket)-截图.png" && personalCopy.displayName == "截图.png")
     let taskCopy = try outputs[0].copyTarget(owner:"me",team:"blue",prefix:ticket)

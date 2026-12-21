@@ -1906,6 +1906,9 @@ private struct MessageBubble: View {
                                 actions:process == nil ? actions : nil,progressive:progressive,hiddenRecipient:recipient)
                     } else if agent, let id = message.assignment, let task = store.tasks.first(where: { $0.taskID == id && $0.roomID == roomID }) {
                         TaskCard(store: store, task: task, sender: name)
+                    } else if agent, let title = message.modelHealthTitle {
+                        DisclosureGroup(title) { Text(message.body).textSelection(.enabled) }
+                            .font(.meta).foregroundStyle(Color.muted)
                     } else if agent && !displayText.isEmpty {
                         AgentText(store: store, text: displayText, sender: name,streaming:message.streaming,progressive:progressive)
                     } else if !displayText.isEmpty {

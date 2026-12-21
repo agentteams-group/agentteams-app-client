@@ -35,7 +35,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -239,7 +242,7 @@ internal fun ChatVideoAttachment(
                 if (requested && loading) CircularProgressIndicator(color = Color.White)
                 else Icon(Icons.Filled.PlayArrow, null, Modifier.background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(24.dp)).padding(9.dp), tint = Color.White)
                 duration?.let {
-                    Text(DateUtils.formatElapsedTime(it), Modifier.align(Alignment.BottomStart).padding(7.dp)
+                    Text(DateUtils.formatElapsedTime(it).removePrefix("0"), Modifier.align(Alignment.BottomStart).padding(7.dp)
                         .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp), color = Color.White)
                 }
             }
@@ -249,7 +252,7 @@ internal fun ChatVideoAttachment(
     error?.let { ErrorBanner(it) }
 }
 
-private enum class VideoMenuPage { Actions, Destination }
+private enum class VideoMenuPage { Actions, Destination, Teams }
 
 @Composable
 internal fun VideoFileMenu(
@@ -264,7 +267,7 @@ internal fun VideoFileMenu(
     var page by remember { mutableStateOf<VideoMenuPage?>(null) }
     Box {
         IconButton(enabled = enabled, onClick = { page = VideoMenuPage.Actions }) {
-            Icon(Icons.Outlined.MoreVert, "$name 文件操作", tint = Color.White,
+            Icon(Icons.Outlined.MoreHoriz, "$name 文件操作", tint = Color.White,
                 modifier = Modifier.background(Color.Black.copy(alpha = 0.65f), CircleShape).padding(3.dp))
         }
         DropdownMenu(expanded = page != null, onDismissRequest = { page = null }) {
@@ -278,9 +281,19 @@ internal fun VideoFileMenu(
                     DropdownMenuItem(text = { Text("保存到") }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回文件操作") },
                         onClick = { page = VideoMenuPage.Actions })
                     HorizontalDivider()
-                    DropdownMenuItem(text = { Text(personalLabel) }, onClick = { page = null; savePersonal() })
+                    DropdownMenuItem(text = { Text(personalLabel) }, leadingIcon = { Icon(Icons.Outlined.Person, null) },
+                        onClick = { page = null; savePersonal() })
+                    if (teams.isNotEmpty()) DropdownMenuItem(text = { Text("团队文件区") },
+                        leadingIcon = { Icon(Icons.Outlined.Group, null) },
+                        trailingIcon = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
+                        onClick = { page = VideoMenuPage.Teams })
+                }
+                VideoMenuPage.Teams -> {
+                    DropdownMenuItem(text = { Text("团队文件区") }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回保存位置") },
+                        onClick = { page = VideoMenuPage.Destination })
+                    HorizontalDivider()
                     teams.forEach { (label, save) ->
-                        DropdownMenuItem(text = { Text(label) }, onClick = { page = null; save() })
+                        DropdownMenuItem(text = { Text(label) }, leadingIcon = { Icon(Icons.Outlined.Folder, null) }, onClick = { page = null; save() })
                     }
                 }
                 null -> Unit
