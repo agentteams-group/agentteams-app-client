@@ -769,6 +769,18 @@ class ApiTest {
         assertEquals(3, server.requestCount)
     }
 
+    @Test fun taskDownloadHonorsDeclaredSizeWhenStreaming() = runBlocking {
+        val task = BoardTask("blue//qa", "qa", "", "blue", "验证", "", "completed", "qa", null, null)
+        val file = TaskFile("big.bin", size = 2)
+        enqueue("abc")
+        val output = java.io.ByteArrayOutputStream()
+        assertFailsWith<java.io.IOException> { api.taskFile(session(), task, file, output) }
+        assertEquals(0, output.size())
+        enqueue("abc")
+        api.taskFile(session(), task, file.copy(size = 3), output)
+        assertEquals("abc", output.toString())
+    }
+
     @Test fun confirmedDownloadKeepsScopeAndNeverFallsBackToAnotherVersion() = runBlocking {
         enqueue("""{"files":[{"name":"dir/token.md","artifactId":"abc","version":"v1","sensitive":true}]}""")
         val task = BoardTask("blue//qa", "qa", "", "blue", "验证", "", "completed", "qa", null, null)

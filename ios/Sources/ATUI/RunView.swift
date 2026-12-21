@@ -510,7 +510,32 @@ extension RunProcess.Step {
     weak var marker: UIView?
     private var targetY: CGFloat?
 
-    func align() {
+    private var check: CADisplayLink?
+    private var remaining = 0
+    private var owner: Binding<ProcessDisclosureAnchor?>?
+
+    // SwiftUI can report several intermediate positions in a layout pass.
+    // Coalesce them and verify the committed offset on the next display frames.
+    func layoutChanged(_ inspecting: Binding<ProcessDisclosureAnchor?>) {
+        guard inspecting.wrappedValue === self else { return }
+        remaining = 3
+        guard check == nil else { return }
+        owner = inspecting
+        let link = CADisplayLink(target:self,selector:#selector(align))
+        check = link
+        link.add(to:.main,forMode:.common)
+    }
+
+    private func stop() {
+        check?.invalidate()
+        check = nil
+        owner = nil
+    }
+
+    @objc private func align() {
+        guard owner?.wrappedValue === self else { stop(); return }
+        remaining -= 1
+        defer { if remaining == 0 { stop() } }
         guard let targetY, let marker, let window = marker.window else { return }
         var parent = marker.superview
         while let view = parent, !(view is UIScrollView) { parent = view.superview }
@@ -537,6 +562,9 @@ extension RunProcess.Step {
             inspecting.wrappedValue = self
             expanded.wrappedValue.toggle()
         }
+        #if os(iOS)
+        layoutChanged(inspecting)
+        #endif
     }
 }
 
@@ -552,11 +580,7 @@ private struct ProcessPosition: View {
             .onGeometryChange(for:CGFloat.self) { proxy in
                 proxy.frame(in:.global).minY
             } action: { _ in
-                guard inspecting.wrappedValue === anchor else { return }
-                // SwiftUI reports geometry before UIKit has committed its offset.
-                DispatchQueue.main.async {
-                    if inspecting.wrappedValue === anchor { anchor.align() }
-                }
+                anchor.layoutChanged(inspecting)
             }
     }
 }

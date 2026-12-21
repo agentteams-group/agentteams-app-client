@@ -1577,12 +1577,12 @@ internal class ChatThumbnails {
                 Text(warning.name, style = MaterialTheme.typography.labelMedium)
                 if (trusted == null) Text("无法核对所属任务，请前往产物列表确认。", style = MaterialTheme.typography.bodySmall)
                 else {
-                    Text("可能含有敏感信息，请确认后下载。", style = MaterialTheme.typography.bodySmall)
+                    if (warning.sensitive) Text("可能含有敏感信息，请确认后下载。", style = MaterialTheme.typography.bodySmall)
                     Text(trusted.title, maxLines = 2, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Action("查看所属任务", !processing.value) { model.openRoomTask(trusted.id) }
                         Column(Modifier.weight(1f)) {
-                            SaveDocument(safeFilename(warning.name), "application/octet-stream", "确认下载", processing) { output ->
+                            SaveDocument(safeFilename(warning.name), "application/octet-stream", if (warning.sensitive) "确认下载" else "下载", processing) { output ->
                                 model.downloadArtifact(message, trusted, output)
                             }
                         }
