@@ -39,7 +39,7 @@ import ATCore
         }
         store.matrix.rooms["!chat:s"]?.unread = 2
         store.markers["!chat:s"] = "$a"
-        store.selectInitial()
+        store.switchSection(.assistant)
         let view = NSHostingView(rootView:AnyView(RootView(store:store)))
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:1160,height:780),styleMask:[.borderless],backing:.buffered,defer:false)
         let login = NSHostingView(rootView:RootView(store:Workspace(restore:false))

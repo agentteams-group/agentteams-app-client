@@ -91,6 +91,12 @@ import ATCore
     store.feeds[id] = feed
     store.hydrated = [id]
     store.selectInitial()
+    precondition(store.section == .home && store.selected == nil)
+    store.openRoom(id)
+    precondition(store.section == .assistant && store.selected == id)
+    store.goBack()
+    precondition(store.section == .home && store.selected == nil)
+    store.switchSection(.assistant)
     let view = NSHostingView(rootView:RootView(store:store))
     let window = NSWindow(contentRect:NSRect(x:0,y:0,width:1160,height:780),styleMask:.borderless,backing:.buffered,defer:false)
     window.alphaValue = 0

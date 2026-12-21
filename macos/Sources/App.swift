@@ -115,10 +115,12 @@ struct RootView: View {
         Group {
             if let s = store.session {
                 HStack(spacing:0) {
-                    let conversations = store.section == .work ? [] : store.conversations.filter { $0.assistant == assistants }
+                    let conversations = store.section == .work || store.section == .home ? [] : store.conversations.filter { $0.assistant == assistants }
                     sidebar(s,rooms:conversations)
                     Divider()
-                    if store.section == .work {
+                    if store.section == .home {
+                        DesktopHome(store:store).id(s.id)
+                    } else if store.section == .work {
                         Workbench(store:store)
                     } else {
                         let row = conversations.first { $0.id == store.selected }
