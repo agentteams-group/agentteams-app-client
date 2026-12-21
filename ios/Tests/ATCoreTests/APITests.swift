@@ -477,6 +477,19 @@ struct APITests {
         }
     }
 
+    @Test func assistantPosesRejectOldDashboardAndPreserveCookieScope() async throws {
+        let s = try session()
+        let api = client { req in
+            #expect(req.url?.path == "/prefix/dashboard/api/agentteams/avatars/agent/lead")
+            #expect(req.url?.query == "motion=poses-v2")
+            #expect(req.value(forHTTPHeaderField:"Authorization") == nil)
+            #expect(req.value(forHTTPHeaderField:"Cookie") == "at_dash_sess=qa")
+            return (200,"ordinary image")
+        }
+        await #expect(throws:APIError.self) { try await api.assistantPoses(s,name:"lead",cookie:"at_dash_sess=qa") }
+        await #expect(throws:APIError.self) { try await api.assistantPoses(s,name:"lead") }
+    }
+
     @Test func avatarLibraryUsesLinkedDashboardAndReportsPartialSync() async throws {
         let s = try session()
         let api = client { req in

@@ -107,6 +107,8 @@ public struct Profile: Decodable, Sendable, Equatable {
 }
 
 public struct Assistant: Decodable, Identifiable, Sendable, Equatable {
+    public var agentStatus: String? = nil
+    public var runningTaskCount: Int? = nil
     public let state: String?
     public var isOnline: Bool { phase == "Running" && state != "Stopped" && state != "Sleeping" }
     public let name: String

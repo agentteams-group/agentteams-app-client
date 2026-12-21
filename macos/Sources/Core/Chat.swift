@@ -313,7 +313,7 @@ extension APIClient {
     }
     func macSync(_ s: AccountSession,since: String?) async throws -> MacSync {
         var query = ["timeout":since == nil ? "0" : "30000",
-                     "filter":#"{"room":{"timeline":{"limit":50},"state":{"lazy_load_members":true},"ephemeral":{"types":["m.receipt"]}},"presence":{"types":[]}}"#]
+                     "filter":#"{"room":{"timeline":{"limit":50},"state":{"lazy_load_members":true},"ephemeral":{"types":["m.receipt","m.typing"]}},"presence":{"types":[]}}"#]
         query["since"] = since
         return try await request(MacSync.self,server:s.matrix,path:["_matrix","client","v3","sync"],token:s.accessToken,query:query)
     }

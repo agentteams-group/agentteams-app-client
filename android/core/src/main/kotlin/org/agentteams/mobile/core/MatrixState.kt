@@ -244,6 +244,7 @@ data class ChatRoom(
     val historyCursors: Map<String, String> = emptyMap(), val historyExhausted: Boolean = false,
     val memberAvatars: Map<String, String> = emptyMap(),
     val pendingHistory: MessageHistory? = null,
+    val typingUntil: Map<String, Long> = emptyMap(),
 ) {
     val events get() = timeline.events
 
@@ -500,6 +501,13 @@ data class MatrixState(
                 else room.copy(previousBatch = if (room.historyExhausted) null else room.previousBatch ?: joined.timeline.prev_batch)
             room = room.copy(historyCursors = room.rememberCursor(joined.timeline.prev_batch, joined.timeline.events.asReversed()))
             room = room.ingest(joined.state.events + joined.timeline.events + joined.ephemeral.events + joined.account_data.events)
+            joined.ephemeral.events.lastOrNull { it.type == "m.typing" }?.let { typing ->
+                val deadline = System.currentTimeMillis() + 120_000L
+                val users = (typing.content["user_ids"] as? JsonArray).orEmpty().mapNotNull {
+                    (it as? JsonPrimitive)?.takeIf { id -> id.isString }?.content
+                }
+                room = room.copy(typingUntil = users.associateWith { deadline })
+            }
             if (history != null && !room.encrypted) room = room.restoreHistory(history)
             if (room.encrypted) room = room.copy(pendingHistory = null)
             joined.unread_notifications?.let { room = room.copy(unread = it.notification_count, highlights = it.highlight_count) }
