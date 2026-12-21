@@ -4,6 +4,18 @@ import ATCore
 @testable import ATUI
 
 struct HistoryAnchorTests {
+    @Test func processGrowthRetriesUntilLastStepIsVisible() {
+        func correction(_ rows:Int, _ offset:CGFloat = 0) -> TailCorrection? {
+            TailCorrection(contentHeight:CGFloat(rows)*27,visibleEnd:135+offset,
+                           bottomInset:0,viewport:135,topInset:0)
+        }
+        #expect(correction(3) == nil)
+        #expect(correction(6) != nil)
+        #expect(correction(6) != correction(7))
+        #expect(correction(7) == correction(7,12))
+        #expect(correction(7,54) == nil)
+    }
+
     @Test func emptyViewportRetainsLastMessageAndIgnoresBottomSentinel() {
         let viewport = TimelineViewport()
         #expect(viewport.update([]))

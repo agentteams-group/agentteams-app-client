@@ -55,7 +55,7 @@ import kotlin.math.roundToInt
     val speech = LocalNavigationSpeech.current ?: remember { NavigationSpeech() }
     val expanded = speech.toolsExpanded
     val position = speech.toolsPosition
-    val height = if (open == null) 96.dp else 192.dp
+    val height = if (!expanded) 48.dp else if (open == null) 96.dp else 192.dp
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopEnd) {
         val travel = with(LocalDensity.current) { (maxHeight - height).toPx().coerceAtLeast(1f) }
         AnimatedVisibility(expanded && newTasks.isNotEmpty(),

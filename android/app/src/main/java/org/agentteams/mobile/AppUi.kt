@@ -432,7 +432,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                                 }
                             }
                         }
-                        if (onHome) VoiceNavigation(state, model, "assistants")
                         if (onBoard) {
                             Surface(shape = RoundedCornerShape(24.dp), shadowElevation = 2.dp,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
@@ -488,8 +487,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                     })
                 }
             }
-            if (page != 3 && !onHome) VoiceDock(state, model, when {
-                pending || tab == 0 -> "assistants"
+            if (page != 3) VoiceDock(state, model, when {
+                onHome || pending || tab == 0 -> "assistants"
                 tab == 1 -> "teams"
                 else -> "workbench"
             })

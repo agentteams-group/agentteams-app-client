@@ -79,6 +79,18 @@ struct SecureInputProtocolTests {
         #expect(throws: (any Error).self) { try SecureInputEnvelope.seal("with space",id:id,publicKey:spki) }
     }
 
+    @Test func resolvedFields() throws {
+        for (provider,field,url) in [("agent-env","ART_KEY","agent-env://demo/ART_KEY"),("model-key","apiKey","model://demo/qwen"),("mcp-header","X-Key","https://example.test/mcp")] {
+            func check(_ target:String) throws {
+                let data = ["id":id,"recipient":"@alice:test","provider":provider,"name":"demo","field":field,"target":target,
+                            "endpoint":url,"expiresAt":"2030-01-01T00:00:00Z","status":"pending"]
+                try JSONDecoder().decode(SecureInputTicket.self,from:JSONSerialization.data(withJSONObject:data)).check(id:id,recipient:"@alice:test")
+            }
+            try check("demo · " + field)
+            #expect(throws: (any Error).self) { try check("other") }
+        }
+    }
+
     @Test func validatesRegisteredMCPDestinationAndPassword() throws {
         func ticket(_ endpoint: String, _ type: String) throws -> SecureInputTicket {
             let body = ["id":id,"recipient":"@alice:test","provider":"mcp","name":"docs","target":"docs",

@@ -84,8 +84,9 @@ struct VoiceNavigationDock: View {
     @AppStorage("navigation.toolsCollapsed") private var collapsed = false
 
     var body: some View {
-        RailPlacement(height:88) { _,_ in
-            NavigationRail(collapsed:$collapsed,height:88,identifier:"navigation.tools") {
+        let height: CGFloat = collapsed ? 44 : 88
+        RailPlacement(height:height) { _,_ in
+            NavigationRail(collapsed:$collapsed,height:height,identifier:"navigation.tools") {
                 VoiceNavigationButton(action:action)
             }
         }

@@ -9,7 +9,7 @@ enum ConversationShelf: String, Identifiable {
 struct RailPlacement<Content: View>: View {
     let height: CGFloat
     @ViewBuilder let content: (CGSize, CGFloat) -> Content
-    @AppStorage("navigation.toolsPosition") private var position = 0.25
+    @AppStorage("navigation.railPosition") private var position = 0.5
     @GestureState private var drag: CGFloat = 0
 
     var body: some View {
@@ -120,7 +120,7 @@ struct ConversationTools: View {
 
     var body: some View {
         let voiceHeight: CGFloat = voiceNavigation == nil ? 0 : 44
-        let height = 132 + voiceHeight
+        let height: CGFloat = collapsed ? 44 : 132 + voiceHeight
         RailPlacement(height:height) { size, top in
             NavigationRail(collapsed:$collapsed,height:height,unread:unread && (notice.isEmpty || arrived),
                            pulse:pulse,identifier:"chat.tools") {

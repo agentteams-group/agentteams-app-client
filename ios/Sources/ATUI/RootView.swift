@@ -68,9 +68,6 @@ public struct RootView: View {
                         .shadow(color:.black.opacity(0.065),radius:9,y:3)
                         .padding(.trailing,6)
                 } else {
-                    #if os(iOS)
-                    if store.selectedTab == 3 { VoiceNavigationButton(action:presentVoiceNavigation) }
-                    #endif
                     inboxBell(count:items.total)
                 }
                 Button { accountPresented = true } label: {
@@ -194,7 +191,7 @@ public struct RootView: View {
                 .overlay {
                     if case .room = store.path.last {
                         EmptyView()
-                    } else if store.selectedTab != 3 || !store.path.isEmpty {
+                    } else {
                         VoiceNavigationDock(action:presentVoiceNavigation)
                     }
                 }
