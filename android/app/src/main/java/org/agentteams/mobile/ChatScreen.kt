@@ -1450,7 +1450,7 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
                     },
                         if (readers.isNotEmpty()) Modifier.clickable(role = Role.Button, onClickLabel = "查看已读和未读成员") {
                             showReaders = true
-                        }.padding(vertical = 3.dp) else Modifier,
+                        } else Modifier,
                         color = muted, style = style)
                 } else {
                     val status = when {

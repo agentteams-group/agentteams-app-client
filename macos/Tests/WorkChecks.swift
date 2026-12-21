@@ -52,6 +52,10 @@ func checkProjects() throws {
     let root = WorkItemRecord(["task_id":.string("root"),"team_id":.string("support"),"task_kind":.string("main")])
     let nodes = [root,task("a",status:"completed"),task("b",["a","a"]),task("c",["a"],status:"submitted"),
                  task("d",["b","c"]),task("e",["missing"]),task("a",team:"other")]
+    let start = CGPoint(x:120,y:90)
+    let drag = CGSize(width:35,height:-20)
+    precondition(mapDragOrigin(start,delta:drag,flipped:true) == CGPoint(x:85,y:70))
+    precondition(mapDragOrigin(start,delta:drag,flipped:false) == CGPoint(x:85,y:110))
     let graph = TaskGraph(root,records:nodes)
     precondition(graph.nodes.count == 5 && graph.edges.count == 4)
     precondition(graph.columns.map { $0.map(\.key) } == [["a","e"],["b","c"],["d"]])
