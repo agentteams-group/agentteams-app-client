@@ -75,9 +75,19 @@ struct RunView: View {
     }
 }
 
+// Group discussions advance on anyone's message. Assistant DMs advance on the next prompt.
+func chatHistoryBoundary(_ messages:[ChatMessage], group:Bool, peer:String?, user:String?) -> Int {
+    if group { return messages.indices.last ?? 0 }
+    guard peer != nil, let user else { return 0 }
+    return messages.lastIndex { $0.sender == user } ?? 0
+}
+
 struct MessageText: View {
     let text: String
     let mine: Bool
+    // Outside groups, preserve the existing outgoing-message preview.
+    var groupHistory: Bool? = nil
+    @ScaledMetric(relativeTo:.callout) private var groupLimit: CGFloat = 140
     @ScaledMetric(relativeTo:.callout) private var limit: CGFloat = 119
     @State private var height: CGFloat = 0
     @State private var expanded = false
@@ -85,12 +95,13 @@ struct MessageText: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
     var body: some View {
-        let long = mine && !voiceOver && height > limit + 1
+        let previewHeight = groupHistory == nil ? limit : groupLimit
+        let long = (groupHistory ?? mine) && !voiceOver && height > previewHeight + 1
         VStack(alignment:.leading,spacing:4) {
             MarkdownContent(source:text).font(.callout).lineSpacing(3)
                 .fixedSize(horizontal:false,vertical:true)
                 .onGeometryChange(for:CGFloat.self) { $0.size.height } action: { height = $0 }
-                .frame(maxHeight:long && !expanded ? limit : nil,alignment:.top)
+                .frame(maxHeight:long && !expanded ? previewHeight : nil,alignment:.top)
                 .clipped()
                 .mask {
                     if long && !expanded {

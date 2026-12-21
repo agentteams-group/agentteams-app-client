@@ -592,7 +592,12 @@ struct ChatView: View {
             (id:"page:" + messages[start].id, range:start..<min(start + Self.pageSize,messages.count))
         }
         let chatMessages = messages.map(\.message)
-        let lastPrompt = peer == nil ? nil : chatMessages.lastIndex { $0.sender == store.session?.userID }
+        #if os(iOS)
+        let groupChat = showGroupReads
+        #else
+        let groupChat = false
+        #endif
+        let historyEnd = chatHistoryBoundary(chatMessages, group:groupChat, peer:peer, user:store.session?.userID)
         let pendingReply = store.session.flatMap { room?.awaitingAssistantReply(in:chatMessages,user:$0.userID,agents:agents) }
         let manager = managerInput
         let markers = manager?.markers(in:chatMessages) ?? [:]
@@ -632,7 +637,7 @@ struct ChatView: View {
                             bubble(message, process: row.process, showsProcessBody:row.processOrigin != nil, relatedAttachments:row.relatedAttachments, agents: agents, humans: humans,
                                    searchSummary:match,elapsed:turnDurations[row.id],control:row.id == actionRow ? selected : nil,
                                    managerInput:manager,secureMarker:markers[message.id],peer:peer,groupReadStatus:showGroupReads,
-                                   historicalAnswer:message.sender == peer && index < (lastPrompt ?? 0))
+                                   groupChat:groupChat, historicalAnswer:(groupChat || message.sender == peer) && index < historyEnd)
                                 .padding(.top,replyInset(messages,at:index,assistant:assistant != nil))
                                 .background {
                                     if index < 3 || draft.reply == message.id || message.content["url"]?.string?.hasPrefix("mxc://") == true {
@@ -920,7 +925,7 @@ struct ChatView: View {
 
     private func bubble(_ message: ChatMessage, process: RunProcess?, showsProcessBody: Bool, relatedAttachments: [ChatMessage], agents: Set<String>, humans: Set<String>,
                         searchSummary: String?, elapsed: String?, control: Execution?, managerInput: ManagerChatContext?,
-                        secureMarker: SecureInputMarker?, peer: String?, groupReadStatus: Bool, historicalAnswer: Bool) -> some View {
+                        secureMarker: SecureInputMarker?, peer: String?, groupReadStatus: Bool, groupChat: Bool, historicalAnswer: Bool) -> some View {
         let mine = message.sender == store.session?.userID
         let readers = mine ? room?.readers(of:message,agents:agents,humans:humans,includeUnconfirmed:groupReadStatus) ?? [] : []
         let results = mine ? room?.supplementReceipts(for:message) ?? [] : []
@@ -931,6 +936,7 @@ struct ChatView: View {
                       assistant:destination.target == message.sender,
                       managerInput:managerInput,secureMarker:secureMarker,
                       assistantPeer:peer,
+                      groupChat:groupChat,
                       historicalAnswer:historicalAnswer && !message.streaming && !message.stopped && message.content["msgtype"] == .string("m.text") && message.content["org.agentteams.progress_only"] != .bool(true) && message.content["org.agentteams.answer_preview"] != .bool(true),
                       progressive:following && ready && !loadingHistory && timelineCache.progressiveID == message.id,
                       actions:control.map { AnyView(executionActions($0)) },
@@ -2042,6 +2048,7 @@ private struct MessageBubble: View {
     var managerInput: ManagerChatContext? = nil
     var secureMarker: SecureInputMarker? = nil
     var assistantPeer: String? = nil
+    let groupChat: Bool
     let historicalAnswer: Bool
     let progressive: Bool
     let actions: AnyView?
@@ -2126,7 +2133,7 @@ private struct MessageBubble: View {
                     DirectRunHeader(run:directRun)
                 }
                 if process == nil || showsProcessBody {
-                    let assistantAnswer = assistantPeer == message.sender &&
+                    let assistantAnswer = (assistantPeer == message.sender || (groupChat && agent && !mine)) &&
                         (message.attachment != nil || (message.content["msgtype"] == .string("m.text")
                             && message.content["org.agentteams.progress_only"] != .bool(true)))
                     if let secureMarker, let managerInput {
@@ -2147,7 +2154,7 @@ private struct MessageBubble: View {
                         AgentText(store: store, text: displayText, sender: name,streaming:message.streaming,progressive:progressive,
                                   assistantAnswer:assistantAnswer,historicalAnswer:historicalAnswer)
                     } else if !displayText.isEmpty {
-                        MessageText(text: displayText, mine: mine)
+                        MessageText(text: displayText, mine: mine, groupHistory:groupChat ? historicalAnswer : nil)
                     }
                 }
                 if !gallery.isEmpty {
