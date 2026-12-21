@@ -24,8 +24,8 @@ public struct RootView: View {
     @State private var testVoiceCommandIndex = 0
     #endif
     #endif
-    private let labels = ["助手", "我的团队", "工作台"]
-    private let icons = ["bubble.left", "person.2", "briefcase"]
+    private let labels = ["助手", "团队", "工作台", "首页"]
+    private let icons = ["bubble.left", "person.2", "briefcase", "house"]
 
     @State private var searching = false
     @State private var notifications = false
@@ -53,7 +53,7 @@ public struct RootView: View {
                     .foregroundStyle(Color.tabIndicator).frame(width:48,height:44)
             } else {
                 AgentTeamsMark(size:store.selectedTab == 2 ? 30 : 32,whiteBackground:store.selectedTab == 2).padding(.trailing,6)
-                Text(labels[store.selectedTab]).font(.heading).accessibilityAddTraits(.isHeader)
+                Text(labels[store.selectedTab]).font(store.selectedTab == 3 ? .title3 : .heading).accessibilityAddTraits(.isHeader)
                 Spacer()
                 if store.selectedTab == 2 {
                     HStack(spacing:0) {
@@ -68,10 +68,16 @@ public struct RootView: View {
                         .shadow(color:.black.opacity(0.065),radius:9,y:3)
                         .padding(.trailing,6)
                 } else {
+                    #if os(iOS)
+                    if store.selectedTab == 3 { VoiceNavigationButton(action:presentVoiceNavigation) }
+                    #endif
                     inboxBell(count:items.total)
                 }
                 Button { accountPresented = true } label: {
-                    Avatar(store:store,userID:store.session?.userID,side:28).frame(width:44,height:44).contentShape(Rectangle())
+                    Group {
+                        if store.selectedTab == 3 { Image(systemName:"ellipsis") }
+                        else { Avatar(store:store,userID:store.session?.userID,side:28) }
+                    }.frame(width:44,height:44).contentShape(Rectangle())
                 }.accessibilityLabel("账号与连接")
             }
         }.padding(.leading,16).padding(.trailing,9)
@@ -104,7 +110,7 @@ public struct RootView: View {
                         let inbox = store.inboxItems
                         TimelineView(.explicit([Date.distantPast] + inbox.compactMap(\.deadline).sorted())) { _ in
                             workHeader(inbox.visible(at:.now))
-                        }.frame(height:44)
+                        }.frame(height:44).background(store.selectedTab == 3 ? Color.canvas : Color.surface)
                         RoomDeletionNotice(store:store)
                         if store.initialConnectionError == nil { SyncFailure(store:store) }
                         if !store.reconnecting && !store.resourceErrors.isEmpty && store.profile != nil && store.matrix.nextBatch != nil {
@@ -136,7 +142,7 @@ public struct RootView: View {
                         }
                         Divider()
                         HStack {
-                            ForEach(labels.indices, id: \.self) { index in
+                            ForEach([3,0,2,1], id: \.self) { index in
                                 Button { store.selectedTab = index } label: {
                                     VStack(spacing: 4) {
                                         Image(systemName: icons[index]).font(.body).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
@@ -144,13 +150,13 @@ public struct RootView: View {
                                     }.frame(maxWidth: .infinity, minHeight: 54)
                                         .background {
                                             if index == store.selectedTab {
-                                                RoundedRectangle(cornerRadius: 8).fill(Color.selected).aspectRatio(1, contentMode: .fit)
+                                                RoundedRectangle(cornerRadius: 8).fill(Color.selected)
                                             }
                                         }
                                         .contentShape(Rectangle())
                                 }.buttonStyle(.plain).accessibilityAddTraits(store.selectedTab == index ? .isSelected : [])
                             }
-                        }.padding(.horizontal, 27).padding(.top, 8)
+                        }.padding(.horizontal, 9).padding(.top, 5)
                     }
                     .background(Color.surface)
                     #if os(iOS)
@@ -189,7 +195,7 @@ public struct RootView: View {
                 .overlay {
                     if case .room = store.path.last {
                         EmptyView()
-                    } else {
+                    } else if store.selectedTab != 3 || !store.path.isEmpty {
                         VoiceNavigationDock(action:presentVoiceNavigation)
                     }
                 }
@@ -415,7 +421,11 @@ public struct RootView: View {
     #endif
 
     @ViewBuilder private func page(_ index: Int) -> some View {
-        if index == 2 && index == store.selectedTab {
+        if index == 3 {
+            if store.selectedTab == 3 {
+                HomeView(store:store, showInbox:{ notifications = true })
+            }
+        } else if index == 2 && index == store.selectedTab {
             VStack(spacing: 0) {
                 HStack(spacing:0) {
                     Tabs(labels:["任务看板","产物","我的文件"],selected:$store.workspace)

@@ -17,6 +17,13 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 class SessionVault(context: Context) {
+    private val visits = context.getSharedPreferences("home", Context.MODE_PRIVATE)
+    internal fun beginVisit(session: AccountSession): Long? {
+        val key = "${session.matrix}|${session.controller}|${session.userId}"
+        val previous = visits.getLong(key, 0)
+        visits.edit().putLong(key, System.currentTimeMillis()).apply()
+        return previous.takeIf { it > 0 }
+    }
     val mediaCache = org.agentteams.mobile.core.ChatMediaCache(java.io.File(context.cacheDir, "chat-originals"))
     internal val trustedRoots = context.applicationContext.noBackupFilesDir.resolve("lan-roots.json")
     private val file = AtomicFile(context.applicationContext.noBackupFilesDir.resolve("account.enc"))

@@ -106,6 +106,11 @@ extension Dictionary where Key == String, Value == JSONValue {
 }
 
 public struct ChatMessage: Identifiable, Sendable {
+    package func isHomeReminder(for user: String) -> Bool {
+        guard let marker = content["org.agentteams.assistant_reminder"]?.object else { return false }
+        return sender != user && !sender.isEmpty && marker["recipient"]?.string == user &&
+            marker["title"]?.string != nil && !body.isEmpty
+    }
     public let id: String
     public let sender: String
     public let timestamp: Double
@@ -396,10 +401,7 @@ public struct ChatRoom: Identifiable, Sendable {
     public func reminders(for user: String) -> [ChatMessage] {
         guard unread > 0 else { return [] }
         return messages.filter { item in
-            guard let reminder = item.content["org.agentteams.assistant_reminder"]?.object,
-                  reminder["recipient"]?.string == user, reminder["title"]?.string != nil,
-                  item.content["body"]?.string != nil else { return false }
-            return isUnread(item,for:user)
+            item.isHomeReminder(for:user) && isUnread(item,for:user)
         }
     }
 

@@ -155,7 +155,14 @@ public final class AppStore {
     var drafts: [String: Draft] = [:]
     private var expiredSession: (userID: String, matrix: ServerAddress, controller: ServerAddress)?
     private var restorePath: [Route] = []
-    var selectedTab = 0
+    var selectedTab = 3
+    private(set) var previousLogin: Date?
+
+    private func startHomeSession(_ account: AccountSession) {
+        let key = "home.login.\(account.matrix.base)|\(account.controller.base)|\(account.userID)"
+        previousLogin = UserDefaults.standard.object(forKey:key) as? Date
+        UserDefaults.standard.set(Date(),forKey:key)
+    }
     var queues: [String: [QueuedMessage]] = [:]
     private var pendingStops: [String: [String:String]] = [:]
     @ObservationIgnored private var executionSnapshot: (room:String, revision:UUID, user:String,
@@ -196,7 +203,10 @@ public final class AppStore {
         #endif
         thumbnails.totalCostLimit = 12 * 1024 * 1024
         avatarImages.totalCostLimit = 8 * 1024 * 1024
-        do { session = try vault.load() }
+        do {
+            session = try vault.load()
+            if let session { startHomeSession(session) }
+        }
         catch { self.error = error.localizedDescription }
     }
 
@@ -316,10 +326,11 @@ public final class AppStore {
                 knownAssistantRooms = []
                 drafts = [:]
                 restorePath = []
-                selectedTab = 0
+                selectedTab = 3
                 workspace = 0
                 expiredSession = nil
             }
+            startHomeSession(s)
             session = s
             return true
         } catch { loginIssue = LoginIssue(error,matrix:rawMatrix,controller:rawController); return false }
@@ -349,7 +360,7 @@ public final class AppStore {
         expiredSession = nil
         drafts = [:]
         restorePath = []
-        selectedTab = 0
+        selectedTab = 3
         workspace = 0
         do { try await api.logout(s) }
         catch { self.error = "本地登录已清除，服务器注销未完成：\(error.localizedDescription)" }

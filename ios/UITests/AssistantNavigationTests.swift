@@ -3,7 +3,7 @@ import XCTest
 final class AssistantNavigationTests: XCTestCase {
     #if targetEnvironment(simulator)
     @MainActor
-    private func launchVoiceNavigation(_ commands: [String], continuous: String? = nil) throws -> XCUIApplication {
+    private func launchVoiceNavigation(_ commands: [String], continuous: String? = nil, home: Bool = false) throws -> XCUIApplication {
         guard let address = ProcessInfo.processInfo.environment["AT_IOS_VOICE_NAVIGATION_FIXTURE"] else {
             throw XCTSkip("Run UITests/Fixtures/voice_navigation.py and set AT_IOS_VOICE_NAVIGATION_FIXTURE.")
         }
@@ -25,7 +25,29 @@ final class AssistantNavigationTests: XCTestCase {
             app.buttons["进入工作区"].tap()
         }
 
+        if !home {
+            XCTAssertTrue(app.buttons["助手"].waitForExistence(timeout:15))
+            app.buttons["助手"].tap()
+        }
         return app
+    }
+
+    @MainActor
+    func testHomeNavigation() throws {
+        let app = try launchVoiceNavigation([],home:true)
+        let home = app.buttons["首页"]
+        XCTAssertTrue(home.waitForExistence(timeout:15))
+        XCTAssertTrue(home.isSelected)
+        XCTAssertTrue(app.staticTexts["助手主动消息"].waitForExistence(timeout:12))
+        XCTAssertTrue(app.staticTexts["任务动态"].waitForExistence(timeout:10))
+        capture("home")
+        for name in ["助手","工作台","团队","首页"] {
+            app.buttons[name].tap()
+            XCTAssertTrue(app.buttons[name].isSelected)
+        }
+        XCTAssertTrue(app.buttons["navigation.voice"].exists)
+        app.buttons["home.resume"].tap()
+        XCTAssertTrue(app.buttons["chat.heading"].waitForExistence(timeout:8))
     }
 
     @MainActor
@@ -67,7 +89,7 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(reminder.waitForExistence(timeout:5))
         capture("assistantInbox")
         app.buttons["关闭"].tap()
-        app.buttons["我的团队"].tap()
+        app.buttons["团队"].tap()
         XCTAssertEqual(bell.label,"待处理与提醒，1 条")
         app.buttons["工作台"].tap()
         XCTAssertTrue(app.buttons["board.search.open"].waitForExistence(timeout:5))
@@ -96,7 +118,7 @@ final class AssistantNavigationTests: XCTestCase {
         toggle.tap()
         XCTAssertTrue(active.waitForNonExistence(timeout:3))
         capture("voiceDockFolded")
-        app.buttons["我的团队"].tap()
+        app.buttons["团队"].tap()
         XCTAssertFalse(active.exists)
         toggle.tap()
         XCTAssertTrue(active.waitForExistence(timeout:3))
@@ -517,6 +539,8 @@ final class AssistantNavigationTests: XCTestCase {
             for _ in 0..<5 where !login.isHittable && !assistant.exists { app.swipeUp(velocity:.slow) }
             if !assistant.exists { login.tap() }
         }
+        XCTAssertTrue(app.buttons["助手"].waitForExistence(timeout:15))
+        app.buttons["助手"].tap()
         XCTAssertTrue(assistant.waitForExistence(timeout:20))
         assistant.tap()
         let menu = app.buttons["chat.squads.menu"]
@@ -629,6 +653,8 @@ final class AssistantNavigationTests: XCTestCase {
         if let size = env["AT_IOS_AX_SIZE"] { app.launchArguments += ["-UIPreferredContentSizeCategoryName",size] }
         app.launch()
         let assistant = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "AgentTeams 助手")).firstMatch
+        XCTAssertTrue(app.buttons["助手"].waitForExistence(timeout:15))
+        app.buttons["助手"].tap()
         XCTAssertTrue(assistant.waitForExistence(timeout:15))
         assistant.tap()
         XCTAssertTrue(app.buttons["会话上下文"].waitForExistence(timeout:10))
@@ -696,8 +722,8 @@ final class AssistantNavigationTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         let issue = app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "部分数据暂不可用")).firstMatch
-        XCTAssertTrue(app.buttons["我的团队"].waitForExistence(timeout:15))
-        app.buttons["我的团队"].tap()
+        XCTAssertTrue(app.buttons["团队"].waitForExistence(timeout:15))
+        app.buttons["团队"].tap()
         let row = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", team)).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout:12))
         capture("roleTeams")
@@ -720,7 +746,7 @@ final class AssistantNavigationTests: XCTestCase {
                           "Requires an already signed-in simulator.")
         let app = XCUIApplication()
         app.launch()
-        let tabs = ["助手","我的团队","工作台"].map { app.buttons[$0] }
+        let tabs = ["首页","助手","工作台","团队"].map { app.buttons[$0] }
         XCTAssertTrue(tabs[0].waitForExistence(timeout:12))
         let frames = tabs.map(\.frame)
         for index in tabs.indices {
@@ -763,9 +789,10 @@ final class AssistantNavigationTests: XCTestCase {
             field.typeText("\n")
             XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout:4))
         }
+        app.buttons["助手"].tap()
         XCTAssertTrue(app.staticTexts["平台助手"].waitForExistence(timeout:15))
         try audit("assistants")
-        app.buttons["我的团队"].tap()
+        app.buttons["团队"].tap()
         let team = try XCTUnwrap(env["AT_IOS_TEAM"])
         let row = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",team)).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout:8))
@@ -806,6 +833,8 @@ final class AssistantNavigationTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         let assistant = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "AgentTeams 助手")).firstMatch
+        XCTAssertTrue(app.buttons["助手"].waitForExistence(timeout:15))
+        app.buttons["助手"].tap()
         XCTAssertTrue(assistant.waitForExistence(timeout:15))
         capture("assistants")
         assistant.tap()
@@ -905,8 +934,8 @@ final class AssistantNavigationTests: XCTestCase {
 
     @MainActor @discardableResult
     private func openReadTeamRoom(_ app: XCUIApplication, team: String, showMembers: Bool = false) -> XCUIElement {
-        XCTAssertTrue(app.buttons["我的团队"].waitForExistence(timeout:15))
-        app.buttons["我的团队"].tap()
+        XCTAssertTrue(app.buttons["团队"].waitForExistence(timeout:15))
+        app.buttons["团队"].tap()
         let row = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",team)).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout:8))
         row.tap()
@@ -1918,6 +1947,8 @@ final class AssistantNavigationTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         let assistant = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "AgentTeams 助手")).firstMatch
+        XCTAssertTrue(app.buttons["助手"].waitForExistence(timeout:15))
+        app.buttons["助手"].tap()
         XCTAssertTrue(assistant.waitForExistence(timeout:15))
         assistant.tap()
         let field = app.textFields["chat.composer"]
@@ -1953,6 +1984,8 @@ final class AssistantNavigationTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         let assistant = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "AgentTeams 助手")).firstMatch
+        XCTAssertTrue(app.buttons["助手"].waitForExistence(timeout:15))
+        app.buttons["助手"].tap()
         XCTAssertTrue(assistant.waitForExistence(timeout:15))
         assistant.tap()
         let composer = app.textFields["chat.composer"]
@@ -2021,6 +2054,8 @@ final class AssistantNavigationTests: XCTestCase {
         }
         app.launch()
         let assistant = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "AgentTeams 助手")).firstMatch
+        XCTAssertTrue(app.buttons["助手"].waitForExistence(timeout:15))
+        app.buttons["助手"].tap()
         XCTAssertTrue(assistant.waitForExistence(timeout:12))
         assistant.tap()
         let caption = app.textFields["chat.composer"]
@@ -2111,6 +2146,8 @@ final class AssistantNavigationTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         let assistant = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "AgentTeams 助手")).firstMatch
+        XCTAssertTrue(app.buttons["助手"].waitForExistence(timeout:15))
+        app.buttons["助手"].tap()
         XCTAssertTrue(assistant.waitForExistence(timeout:20))
         assistant.tap()
         let caption = app.textFields["chat.composer"]
@@ -2147,6 +2184,8 @@ final class AssistantNavigationTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         let assistant = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "AgentTeams 助手")).firstMatch
+        XCTAssertTrue(app.buttons["助手"].waitForExistence(timeout:15))
+        app.buttons["助手"].tap()
         XCTAssertTrue(assistant.waitForExistence(timeout:15))
         assistant.tap()
         let caption = app.textFields["chat.composer"]
@@ -2273,6 +2312,7 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(retry.frame.height + 0.001,44)
         capture("coldOffline")
         retry.tap()
+        app.buttons["助手"].tap()
         XCTAssertTrue(app.staticTexts["平台助手"].waitForExistence(timeout:9))
         XCTAssertFalse(retry.exists)
         XCTAssertTrue(app.buttons["账号与连接"].exists)
@@ -2666,6 +2706,7 @@ final class AssistantNavigationTests: XCTestCase {
         let team = try XCTUnwrap(env["AT_IOS_TEAM"])
         let app = XCUIApplication()
         app.launch()
+        app.buttons["助手"].tap()
         XCTAssertTrue(app.staticTexts["平台助手"].waitForExistence(timeout:15))
         let panel = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "待处理与提醒")).firstMatch
         func checkPanel(_ name: String) {
@@ -2676,7 +2717,7 @@ final class AssistantNavigationTests: XCTestCase {
             app.buttons["关闭"].tap()
         }
         checkPanel("inboxAssistants")
-        app.buttons["我的团队"].tap()
+        app.buttons["团队"].tap()
         let row = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",team)).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout:8))
         checkPanel("inboxTeams")
