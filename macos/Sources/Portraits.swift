@@ -128,7 +128,7 @@ private struct Face: View {
                 } else { Image(decorative:image.frames[0],scale:2).resizable().scaledToFill() }
             } else { Text(String(label.prefix(1)).uppercased()).font(.system(size:12,weight:.medium)) }
         }
-        .task(id:store.session?.id) {
+        .task(id:[store.session?.id,store.portraitRevision]) {
             image = nil
             guard let login = store.signed else { return }
             while !Task.isCancelled {

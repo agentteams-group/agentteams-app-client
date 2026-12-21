@@ -702,7 +702,15 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
         }
     }
 
-    private fun expireStorage(view: DashboardSession) {
+    internal suspend fun avatarSaved(s: AccountSession) {
+        val avatar = try { api.profileAvatar(s) } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            null
+        }
+        updateFor(s) { it.copy(profileAvatar = avatar) }
+    }
+
+    internal fun expireStorage(view: DashboardSession) {
         mutable.update { if (it.session?.dashboard === view) it.copy(storageExpired = true) else it }
     }
 

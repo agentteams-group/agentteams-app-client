@@ -473,16 +473,26 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 }
 
 @Composable private fun AccountSheet(state: AppState, model: AppViewModel, close: () -> Unit) {
+    var editing by remember { mutableStateOf(false) }
+    var updated by remember { mutableStateOf(false) }
+    val session = state.session ?: return
+    val connected = session.dashboard != null && !state.storageExpired
+    if (editing && connected) {
+        AvatarEditor(state, model) { editing = false; updated = it }
+        return
+    }
     var confirm by remember { mutableStateOf(false) }
     ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.padding(24.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("账号与连接", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth().clickable(enabled = connected && state.profile != null) { editing = true },
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Avatar("我", account = state.avatarKey(state.session?.userId))
-                Column {
+                Column(Modifier.weight(1f)) {
                     Text(state.profile?.name ?: "同步中")
                     Text(state.session?.userId.orEmpty(), style = MaterialTheme.typography.bodySmall)
                 }
+                Text(if (!connected) "连接后可更换头像" else if (updated) "头像已更新" else "更换头像")
             }
             Text("Matrix", style = MaterialTheme.typography.labelLarge)
             Text(state.session?.matrix.orEmpty())
