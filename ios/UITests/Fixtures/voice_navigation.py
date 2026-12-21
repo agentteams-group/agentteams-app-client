@@ -50,9 +50,13 @@ TEAM_MESSAGE = WELCOME | {
 
 class Fixture(BaseHTTPRequestHandler):
     avatar = 'open-peeps-1'
+    topics = {}
+
 
     def do_PUT(self):
         body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
+        if '/send/m.room.message/' in self.path and '!topic-' in unquote(self.path):
+            return self.reply({'event_id':'$first'})
         if (self.path == '/dashboard/api/agentteams/avatars/human/qa/' and
                 self.headers.get('Cookie') == 'at_dash_sess=qa' and
                 self.headers.get('Authorization') == 'Bearer qa-fixture' and
@@ -85,6 +89,9 @@ class Fixture(BaseHTTPRequestHandler):
             self.send_header('Content-Type', 'image/png')
             self.end_headers()
             return self.wfile.write(data)
+        if url.path == '/api/v1/assistant/conversations':
+            main = ROOM if 'team=' in url.query else PLATFORM_ROOM
+            return self.reply({'mainRoomId':main,'topics':list(Fixture.topics.get(main,{}).values())})
         if url.path.endswith('/archive') and '/task-rooms/' in url.path:
             return self.reply({'is_task_room': True, 'archived': False, 'can_archive': True, 'can_delete': True})
         if url.path.endswith('/sync'):
@@ -143,6 +150,15 @@ class Fixture(BaseHTTPRequestHandler):
     def do_POST(self):
         content = self.rfile.read(int(self.headers.get('Content-Length', 0)))
         url = urlsplit(self.path)
+        if url.path == '/api/v1/assistant/conversations':
+            value = json.loads(content)
+            main = ROOM if 'team=' in url.query else PLATFORM_ROOM
+            if value['mainRoomId'] != main:
+                return self.reply({},403)
+            key = value['id']
+            item = Fixture.topics.setdefault(main,{}).setdefault(key,{'id':key,'roomId':'!topic-'+key+':test.local',
+                'title':value['message'][:18],'createdAt':time.time()*1000})
+            return self.reply(item)
         if url.path == '/dashboard/api/auth/login/':
             self.send_response(200)
             self.send_header('Set-Cookie', 'at_dash_sess=qa; Path=/')
@@ -151,6 +167,8 @@ class Fixture(BaseHTTPRequestHandler):
                 'matrix': {'userId': USER, 'accessToken': 'dashboard-fixture'}}).encode())
         if url.path.endswith('/login'):
             return self.reply({'access_token': 'qa-fixture', 'user_id': USER})
+        if "/join/" in url.path:
+            return self.reply({"room_id":unquote(url.path.split("/join/")[1])})
         if url.path == '/_matrix/client/v3/search':
             return self.reply({'search_categories': {'room_events': {'results': [{'result': TEAM_MESSAGE}]}}})
         if url.path != '/api/v1/navigation/resolve':
@@ -185,4 +203,4 @@ class Fixture(BaseHTTPRequestHandler):
         return self.reply(response)
 
 
-ThreadingHTTPServer(('127.0.0.1', 19653), Fixture).serve_forever()
+ThreadingHTTPServer(('127.0.0.1', int(os.getenv('AT_FIXTURE_PORT','19653'))), Fixture).serve_forever()

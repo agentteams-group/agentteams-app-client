@@ -446,7 +446,7 @@ public struct RootView: View {
                             if !group.isEmpty {
                                 section(title)
                                 ForEach(group) { item in
-                                    ConversationRow(store: store, id: item.id, title: item.name, showsMentions:false)
+                                    AssistantEntry(store:store,parent:item)
                                 }
                             }
                         }
@@ -493,7 +493,10 @@ private struct ConversationRow: View {
                 Avatar(store: store, roomID: id)
                 content {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(title).font(.section)
+                        HStack(spacing:5) {
+                            Text(title).font(.section)
+                            if !showsMentions { Image(systemName:"message").foregroundStyle(.green).font(.footnote) }
+                        }
                         Text(last?.listSummary ?? "暂无消息").font(.copy).foregroundStyle(Color.muted).lineLimit(size.isAccessibilitySize ? 2 : 1)
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     details {
@@ -964,5 +967,124 @@ struct DashboardConnection: View {
             }
             if let failure { ErrorBanner(text: failure) }
         }.font(.copy)
+    }
+}
+
+private struct AssistantEntry: View {
+    let store: AppStore
+    let parent: RoomDestination
+    @State private var expanded = true
+    var body: some View {
+        VStack(spacing:0) {
+            HStack(spacing:4) {
+                ConversationRow(store:store,id:parent.id,title:parent.name,roomTitle:parent.name,showsMentions:false)
+                if let items = store.topics[parent.id] {
+                    Button { store.startTopic(parent) } label: {
+                        Image(systemName:"plus").frame(width:32,height:32).background(.green.opacity(0.1),in:RoundedRectangle(cornerRadius:10))
+                    }.foregroundStyle(.green).accessibilityLabel("新建对话")
+                    if !items.isEmpty {
+                        Button { expanded.toggle() } label: {
+                            Image(systemName:expanded ? "chevron.down":"chevron.right").font(.footnote).frame(width:28,height:44)
+                        }.foregroundStyle(Color.muted).accessibilityLabel("展开或收起会话")
+                    }
+                }
+            }
+            if expanded, let items = store.topics[parent.id], !items.isEmpty {
+                TopicRows(store:store,parent:parent,selected:nil,limit:3)
+                    .padding(.leading,14).overlay(alignment:.leading) { Rectangle().fill(Color.line).frame(width:1) }
+                    .padding(.leading,42)
+            }
+            Divider()
+        }.task(id:parent.id) { await store.loadTopics(parent) }
+    }
+}
+
+struct TopicSwitcher: View {
+    let store: AppStore
+    let parent: RoomDestination
+    let selected: RoomDestination
+    @Binding var expanded: Bool
+    var body: some View {
+        GeometryReader { proxy in
+            if store.topics[parent.id] != nil {
+                ZStack(alignment:.leading) {
+                    if expanded {
+                        Color.black.opacity(0.13).onTapGesture { expanded = false }
+                        VStack(spacing:8) {
+                            HStack {
+                                Button { expanded = false; store.showTopic(parent,replacing:true) } label: {
+                                    HStack { Text(parent.name).font(.headline); Image(systemName:"message").foregroundStyle(.green) }
+                                }.foregroundStyle(Color.ink)
+                                Spacer()
+                                Button { expanded = false; store.startTopic(parent,replacing:true) } label: {
+                                    Image(systemName:"plus").frame(width:32,height:32).background(.green.opacity(0.1),in:RoundedRectangle(cornerRadius:10))
+                                }.foregroundStyle(.green)
+                            }
+                            TopicRows(store:store,parent:parent,selected:selected,limit:5)
+                        }.padding(12).padding(.leading,14).frame(width:proxy.size.width*0.78)
+                          .background(Color.surface,in:RoundedRectangle(cornerRadius:16)).shadow(radius:8,y:3)
+                          .frame(maxHeight:.infinity,alignment:(store.topics[parent.id]?.count ?? 0)>5 ? .top:.center).padding(.vertical,16)
+                    }
+                    Button { expanded.toggle() } label: {
+                        Image(systemName:expanded ? "chevron.left":"chevron.right").font(.footnote)
+                          .frame(width:22,height:52).background(Color.surface,in:Capsule()).shadow(radius:2)
+                    }.foregroundStyle(Color.muted).accessibilityLabel("切换会话")
+                }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.leading)
+            }
+        }.task(id:parent.id) { await store.loadTopics(parent) }
+    }
+}
+
+private struct TopicRows: View {
+    let store: AppStore
+    let parent: RoomDestination
+    let selected: RoomDestination?
+    let limit: Int
+    @State private var all = false
+    @State private var search = ""
+    var body: some View {
+        let items = (store.topics[parent.id] ?? []).sorted { activity($0) > activity($1) }
+        let shown = items.filter { !all || search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) }
+        VStack(spacing:0) {
+            if all { TextField("搜索会话",text:$search).textFieldStyle(.roundedBorder) }
+            ScrollView {
+                LazyVStack(spacing:0) {
+                    ForEach(shown) { item in
+                        Button {
+                            let path = store.path
+                            Task {
+                                do {
+                                    let dest = try await store.joinTopic(item,parent:parent)
+                                    if store.path == path { store.showTopic(dest,replacing:selected != nil) }
+                                } catch { store.error = connectionMessage(error) }
+                            }
+                        } label: { row(item) }.buttonStyle(.plain)
+                    }
+                }
+            }.frame(height:CGFloat(min(shown.count,all ? 7:limit))*64)
+            if items.count > limit {
+                Button(all ? "收起" : "查看全部 \(items.count) 个会话") { all.toggle() }
+                    .font(.footnote).foregroundStyle(Color.muted).frame(minHeight:38)
+            }
+        }
+    }
+    func activity(_ item: AssistantTopic) -> Double {
+        store.matrix.rooms[item.roomId]?.lastDisplayMessage?.updatedAt ?? item.createdAt
+    }
+    func row(_ item: AssistantTopic) -> some View {
+        let room = store.matrix.rooms[item.roomId]
+        let active = selected?.id == item.roomId
+        return VStack(alignment:.leading,spacing:5) {
+            HStack(spacing:5) {
+                Text(item.title).font(.system(size:15)).foregroundStyle(active ? Color.green:Color.ink)
+                if (room?.unread ?? 0)>0 { Circle().fill(.red).frame(width:7,height:7) }
+                Spacer()
+                Text(Date(timeIntervalSince1970:activity(item)/1000),style:.time).font(.caption).foregroundStyle(Color.muted)
+            }
+            Text(room?.lastDisplayMessage?.listSummary ?? "暂无消息").font(.caption).foregroundStyle(Color.muted)
+        }.lineLimit(1).padding(.horizontal,10).frame(height:64)
+          .background(active ? Color.green.opacity(0.08):Color.clear,in:RoundedRectangle(cornerRadius:10))
+          .overlay(alignment:.bottom) { if !active { Divider().padding(.horizontal,10) } }
+          .contentShape(Rectangle())
     }
 }

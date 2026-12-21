@@ -152,6 +152,7 @@ public final class AppStore {
     private(set) var projects: [Project] = []
     private(set) var boardError: String?
     var reversed = false
+    var topics: [String:[AssistantTopic]] = [:]
     var drafts: [String: Draft] = [:]
     private var expiredSession: (userID: String, matrix: ServerAddress, controller: ServerAddress)?
     private var restorePath: [Route] = []
@@ -313,7 +314,7 @@ public final class AppStore {
             do { try vault.save(s) }
             catch { try? await api.logout(s); self.error = error.localizedDescription; return false }
             if let previous = expiredSession, previous.userID != s.userID || previous.controller != s.controller || previous.matrix != s.matrix {
-                knownAssistantRooms = []
+                knownAssistantRooms = []; topics = [:]
                 drafts = [:]
                 restorePath = []
                 selectedTab = 0
@@ -345,7 +346,7 @@ public final class AppStore {
         do { try vault.clear() }
         catch { self.error = error.localizedDescription; return }
         reset()
-        knownAssistantRooms = []
+        knownAssistantRooms = []; topics = [:]
         expiredSession = nil
         drafts = [:]
         restorePath = []
@@ -1446,4 +1447,73 @@ struct RoomDestination: Identifiable, Hashable {
     var team: String?
     var event: String?
     var mention = false
+    var parentID: String? = nil
+    var newTopic = false
+}
+
+struct AssistantTopic: Decodable, Identifiable {
+    let id, roomId, title: String
+    let createdAt: Double
+}
+struct AssistantDirectory: Decodable {
+    let mainRoomId: String
+    let topics: [AssistantTopic]
+}
+
+extension AppStore {
+    func topicScope(_ parent: RoomDestination) -> [String:String] {
+        if let team = parent.team { return ["team":team] }
+        return ["manager":managers.first(where: { $0.roomID == parent.id })?.name ?? "default"]
+    }
+
+    func loadTopics(_ parent: RoomDestination) async {
+        guard let s = session, assistantRooms.contains(parent) else { return }
+        do {
+            let page = try await api.request(AssistantDirectory.self, server:s.controller,
+                path:["api","v1","assistant","conversations"],token:s.accessToken,query:topicScope(parent))
+            guard session?.id == s.id, assistantRooms.contains(parent), page.mainRoomId == parent.id else { return }
+            topics[parent.id] = page.topics
+        } catch {
+            // Older controllers still support the primary conversation.
+            if session?.id == s.id { topics[parent.id] = nil }
+        }
+    }
+
+    func topicParent(_ room: RoomDestination) -> RoomDestination? {
+        assistantRooms.first { $0.id == (room.parentID ?? room.id) }
+    }
+
+    func showTopic(_ dest: RoomDestination, replacing: Bool) {
+        if replacing, case .room = path.last { path.removeLast() }
+        path.append(.room(dest))
+    }
+
+    func startTopic(_ parent: RoomDestination, replacing: Bool = false) {
+        guard assistantRooms.contains(parent) else { return }
+        showTopic(RoomDestination(id:UUID().uuidString,name:"新对话",target:parent.target,
+                                 team:parent.team,parentID:parent.id,newTopic:true),replacing:replacing)
+    }
+
+    func joinTopic(_ topic: AssistantTopic, parent: RoomDestination) async throws -> RoomDestination {
+        guard let s = session, assistantRooms.contains(parent) else { throw CancellationError() }
+        if matrix.rooms[topic.roomId] == nil {
+            try await api.join(s,room:topic.roomId)
+            guard session?.id == s.id, assistantRooms.contains(parent) else { throw CancellationError() }
+            matrix.rooms[topic.roomId] = matrix.rooms[topic.roomId] ?? ChatRoom(id:topic.roomId,name:topic.title)
+        }
+        try await loadRoom(topic.roomId)
+        guard session?.id == s.id, assistantRooms.contains(parent) else { throw CancellationError() }
+        return RoomDestination(id:topic.roomId,name:topic.title,target:parent.target,team:parent.team,parentID:parent.id)
+    }
+
+    func createTopic(_ draft: RoomDestination, text: String) async throws -> RoomDestination {
+        guard let s = session, let parent = topicParent(draft), draft.newTopic else { throw CancellationError() }
+        let item = try await api.request(AssistantTopic.self, server:s.controller,
+            path:["api","v1","assistant","conversations"],token:s.accessToken,method:"POST",query:topicScope(parent),
+            body:["id":.string(draft.id),"mainRoomId":.string(parent.id),"message":.string(String(text.prefix(300)))])
+        guard session?.id == s.id, item.id == draft.id, item.roomId != parent.id else { throw CancellationError() }
+        let dest = try await joinTopic(item,parent:parent)
+        topics[parent.id] = [item] + (topics[parent.id] ?? []).filter { $0.id != item.id }
+        return dest
+    }
 }

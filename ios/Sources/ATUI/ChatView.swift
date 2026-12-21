@@ -32,6 +32,8 @@ struct ChatView: View {
         guard let range = selection, range.isEmpty, range.upperBound <= draft.text.endIndex, let index = range.lowerBound.samePosition(in:draft.text) else { return nil }
         return draft.text.distance(from:draft.text.startIndex,to:index)
     }
+    @State private var selectingTopic = false
+    @State private var creatingTopic = false
     @State private var ready = false
     @State private var roomError: String?
     @State private var loadingHistory = false
@@ -89,7 +91,7 @@ struct ChatView: View {
         }
     }
 
-    private var isAssistant: Bool { store.assistantRooms.contains { $0.id == destination.id } }
+    private var isAssistant: Bool { store.topicParent(destination) != nil }
     private var groupReadStatus: Bool {
         store.matrix.usesGroupReadStatus(room:destination.id,assistant:isAssistant)
     }
@@ -100,9 +102,9 @@ struct ChatView: View {
         return room?.controlTarget(runs,mention:draft.targets.first,reply:draft.reply ?? thread,single:single)
     }
     private var route: SendRoute { store.sendRoute(draft,room:destination.id,selected:selectedRun) }
-    private var writable: Bool { store.canPost(destination.id) }
+    private var writable: Bool { destination.newTopic || store.canPost(destination.id) }
     private var canRetract: Bool { store.canPost(destination.id,event:"m.room.redaction") }
-    private var sending: Bool { store.sending(in:destination.id) }
+    private var sending: Bool { creatingTopic || store.sending(in:destination.id) }
     private var changedTarget: Bool { draft.changedTarget(route, selected:selectedRun) }
     private var key: String { destination.id + "|" + (thread ?? "") }
     private var draft: Draft {
@@ -152,7 +154,12 @@ struct ChatView: View {
         // inset changes both the scroll insets and the viewport during keyboard
         // transitions, leaving lazy rows outside the visible region.
         VStack(spacing:0) {
-            timelineContent
+            if destination.newTopic {
+                VStack(spacing:12) {
+                    Image(systemName:"message").font(.largeTitle).foregroundStyle(.green)
+                    Text("想聊点什么？").font(.headline)
+                }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            } else { timelineContent }
             composerInset
         }
     }
@@ -277,12 +284,12 @@ struct ChatView: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 if isAssistant && !searching {
-                    let identity = store.assistantRooms.first { $0.id == destination.id }
+                    let identity = store.topicParent(destination)
                     let online = identity?.target.flatMap { target in
                         store.allAssistants.first { $0.matrixUserID == target }?.isOnline
                     }
                     let role = identity?.team.map { "团队助手 · " + $0 } ?? "平台助手"
-                    AssistantIdentity(store:store,roomID:destination.id,name:destination.name,role:role,online:online) {
+                    AssistantIdentity(store:store,roomID:destination.parentID ?? destination.id,name:destination.name,role:destination.parentID == nil ? role : identity?.name ?? role,online:online,staticAvatar:destination.parentID != nil) {
                         assistantActions = true
                     }.popover(isPresented:$assistantActions) {
                         VStack(alignment:.leading,spacing:0) {
@@ -376,6 +383,11 @@ struct ChatView: View {
 
     var body: some View {
         conversationWithNavigation
+        .overlay(alignment:.leading) {
+            if let parent = store.topicParent(destination) {
+                TopicSwitcher(store:store,parent:parent,selected:destination,expanded:$selectingTopic)
+            }
+        }
         .onAppear { visible = true; acknowledge() }
         .onChange(of:runs.isEmpty) { _,finished in
             if finished, visible, phase == .active, isAssistant {
@@ -415,7 +427,7 @@ struct ChatView: View {
         .onChange(of:key) { showMentions = false; selection = nil; restoreAnchor = nil; previewAnchor = nil; legacyPull = nil }
         .onChange(of:draft.edit) { showMentions = false; selection = nil }
         .onChange(of:phase) { _, active in if active == .active { acknowledge() } }
-        .task { if !ready { await prepare() } }
+        .task { if destination.newTopic { ready = true } else if !ready { await prepare() } }
         .onChange(of:store.reconnecting) { wasReconnecting, reconnecting in
             guard wasReconnecting, !reconnecting, visible else { return }
             if !ready, roomError != nil { Task { await prepare() } }
@@ -979,7 +991,7 @@ struct ChatView: View {
         return VStack(spacing: 0) {
             let target = route
             let retryQueue = draft.failedQueue
-            let permitted = retryQueue != nil ? writable : store.canPost(destination.id,event:target.eventType)
+            let permitted = destination.newTopic || retryQueue != nil ? writable : store.canPost(destination.id,event:target.eventType)
             let canCompose = permitted || writable
             if ready {
                 controls
@@ -1312,10 +1324,25 @@ struct ChatView: View {
             store.error = "执行状态已变化，请重新确认排队。"
             return
         }
+        var created: RoomDestination?
+        if destination.newTopic {
+            creatingTopic = true
+            do {
+                created = try await store.createTopic(destination,text:text.isEmpty ? outgoing.attachment?.name ?? "文件讨论" : text)
+            } catch {
+                creatingTopic = false
+                if sessionID == store.session?.id { store.error = connectionMessage(error) }
+                return
+            }
+        }
+        defer { creatingTopic = false }
+        let sendID = created?.id ?? destination.id
+        guard sessionID == store.session?.id, visible, store.path.last == .room(destination),
+              store.drafts[originalKey]?.transaction == outgoing.transaction else { return }
         if let attachment = outgoing.attachment {
             guard outgoing.edit == nil else { roomError = "编辑消息时请先移除附件。"; return }
             do {
-                let file = try await store.uploadAttachment(attachment,for:originalKey,room:destination.id,route:target,queue:queue)
+                let file = try await store.uploadAttachment(attachment,for:originalKey,room:sendID,route:target,queue:queue)
                 guard sessionID == store.session?.id, store.drafts[originalKey]?.transaction == outgoing.transaction,
                       visible, key == originalKey, store.path.last == .room(destination) else { return }
                 guard target == route else { store.error = "执行目标已变化，请确认后重新发送。"; return }
@@ -1338,7 +1365,7 @@ struct ChatView: View {
             extra[TeamFile.contentKey] = payload
             text = TeamFile.body(text,references:outgoing.references)
         }
-        guard let room, let user = store.session?.userID else { return }
+        guard let room = store.matrix.rooms[sendID], let user = store.session?.userID else { return }
         outgoing.address(&text,extra:&extra,room:room,user:user,leader:destination.team != nil ? destination.target : nil)
         if outgoing.edit == nil, let parent = outgoing.reply ?? thread {
             var relation: [String: JSONValue] = ["m.in_reply_to": .object(["event_id": .string(parent)])]
@@ -1357,12 +1384,15 @@ struct ChatView: View {
         } else if case .supplement(let run,let others) = target {
             success = await store.control(run,room:destination.id,stop:false,text:text,transaction:outgoing.transaction,extra:extra,others:others)
         } else {
-            success = await store.send(room: destination.id, text: text, target: nil,
+            success = await store.send(room: sendID, text: text, target: nil,
                                        transactionID: outgoing.transaction, extra: extra)
         }
         guard sessionID == store.session?.id, store.drafts[originalKey]?.transaction == outgoing.transaction else { return }
         if success {
             store.drafts[originalKey] = outgoing.restoredDraft
+            if let created, visible, store.path.last == .room(destination) {
+                store.showTopic(created,replacing:true)
+            }
             if visible && key == originalKey && outgoing.restoredDraft == nil { composerFocused = false }
             showMentions = false
             if !following || thread != nil { scrollTarget = "bottom" }

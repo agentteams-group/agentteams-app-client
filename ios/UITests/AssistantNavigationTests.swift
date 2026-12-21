@@ -29,6 +29,27 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testAssistantTopicSwitch() throws {
+        let app = try launchVoiceNavigation([])
+        let create = app.buttons.matching(identifier:"新建对话").firstMatch
+        XCTAssertTrue(create.waitForExistence(timeout:15))
+        create.tap()
+        let input = app.textFields["chat.composer"]
+        XCTAssertTrue(input.wait(for:\.isEnabled,toEqual:true,timeout:10))
+        input.tap()
+        input.typeText("Topic QA")
+        app.buttons["发送"].tap()
+        XCTAssertTrue(app.staticTexts["Topic QA"].waitForExistence(timeout:12))
+        let toggle = app.buttons["切换会话"]
+        XCTAssertTrue(toggle.waitForExistence(timeout:5))
+        toggle.tap()
+        let main = app.buttons.matching(NSPredicate(format:"label CONTAINS 'AgentTeams'")).firstMatch
+        XCTAssertTrue(main.waitForExistence(timeout:5))
+        main.tap()
+        XCTAssertTrue(app.textFields["chat.composer"].waitForExistence(timeout:8))
+    }
+
+    @MainActor
     func testAccountAvatar() throws {
         let app = try launchVoiceNavigation([])
         let account = app.buttons["账号与连接"]
