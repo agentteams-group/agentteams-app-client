@@ -60,6 +60,9 @@ class ApiClient(rootFile: java.io.File? = null) {
     // A document picker may outlive a pooled connection. Only GET may reconnect before headers.
     private val reads = client.newBuilder().retryOnConnectionFailure(true).build()
 
+    // Limit preview memory separately from the duration of disk-backed transfers.
+    internal val fileReads = reads.newBuilder().readTimeout(5, TimeUnit.MINUTES).callTimeout(15, TimeUnit.MINUTES).build()
+
     // The Controller can spend up to 90 seconds collecting all authorized Trace pages.
     private val traces = client.newBuilder().readTimeout(100, TimeUnit.SECONDS).callTimeout(120, TimeUnit.SECONDS).build()
 
@@ -154,7 +157,7 @@ class ApiClient(rootFile: java.io.File? = null) {
             if (noStore && body.source().request(32L * 1024 + 1)) throw IOException("响应超出限制")
             if (file && (size > maxBytes || body.source().request(maxBytes + 1))) {
                 throw PreviewLimit(mime, size) { stream ->
-                    transfer(server, path, token, query = query, file = true, cookie = cookie, maxBytes = Long.MAX_VALUE, output = stream)
+                    transfer(server, path, token, query = query, file = true, cookie = cookie, maxBytes = Long.MAX_VALUE, output = stream, transport = transport)
                 }
             }
             FilePayload(body.bytes(), mime)

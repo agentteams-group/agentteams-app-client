@@ -206,8 +206,20 @@ extension ChatMessage {
     }
 
     public var attachment: WorkspaceFile? {
-        guard let url = content["url"]?.string, url.hasPrefix("mxc://") else { return nil }
         let file = content["org.agentteams.task_artifact"]?.object
+        if let file, file["referenceOnly"] == .bool(true) {
+            guard content["msgtype"] == .string("m.notice"), file["kind"] == .string("output"),
+                  file["sensitive"] != .bool(true),
+                  let task = file["taskId"]?.string, task.range(of:"^[a-zA-Z0-9][a-zA-Z0-9._-]*$",options:.regularExpression) != nil,
+                  let team = file["team"]?.string, !team.isEmpty,
+                  let id = file["artifactId"]?.string, let version = file["version"]?.string,
+                  [id,version].allSatisfy({ $0.utf8.count == 64 && $0.allSatisfy { $0.isASCII && $0.isHexDigit } }),
+                  file["sha256"] == .string(version), let name = file["name"]?.string,
+                  case .number(let bytes) = file["size"], let size = Int64(exactly:bytes), size >= 0 else { return nil }
+            let result = WorkspaceFile(name:name, source:.artifact(task:task,team:team,id:id,version:version), size:size)
+            return result.localName == nil ? nil : result
+        }
+        guard let url = content["url"]?.string, url.hasPrefix("mxc://") else { return nil }
         let candidate = content["filename"]?.string ?? file?["name"]?.string ?? body
         let size: Int64?
         let info = content["info"]?.object
