@@ -542,17 +542,12 @@ struct ChatView: View {
         }
     }
 
-    // A few multi-screen task replies can make LazyVStack repeatedly re-estimate
-    // the same rows during a drag. Measure small task timelines directly and
-    // keep the chosen stack stable for this visit, even as messages arrive.
-    @State private var measuredTaskLayout: Bool?
-    @ViewBuilder private func timelineStack<Content: View>(measured: Bool, @ViewBuilder content: () -> Content) -> some View {
-        if measured {
-            VStack(spacing:7,content:content).scrollTargetLayout()
-        } else {
-            LazyVStack(spacing:7,content:content).scrollTargetLayout()
-        }
-    }
+    // A mixed-height lazy stack can repeatedly re-estimate the last video
+    // and reply during a fling. Keep the visible tail measured, leaving older
+    // rows lazy. A stable boundary prevents a new event from moving every row
+    // between stacks and resetting its local disclosure state.
+    @State private var tailStart: String?
+    private static let pageSize = 12
 
     // The stack already supplies 7 pt. Keep media with its caption, and
     // use more space between independent replies without repeating the sender.
@@ -581,8 +576,10 @@ struct ChatView: View {
         let showGroupReads = store.matrix.usesGroupReadStatus(room:destination.id,assistant:assistant != nil)
         let messages = timelineCache.rows(in:room,agents:agents,thread:thread,assistant:assistant != nil,
                                           live:following && ready && !loadingHistory && visible)
-        let measureRows = measuredTaskLayout ?? (!messages.isEmpty && messages.count <= 16 &&
-            assistant == nil && store.tasks.contains { $0.roomID == destination.id })
+        let boundary = tailStart.flatMap { id in messages.firstIndex { $0.id == id } } ?? max(0,messages.count - Self.pageSize)
+        let pages = stride(from:boundary,to:messages.count,by:Self.pageSize).map { start in
+            (id:"page:" + messages[start].id, range:start..<min(start + Self.pageSize,messages.count))
+        }
         let chatMessages = messages.map(\.message)
         let pendingReply = store.session.flatMap { room?.awaitingAssistantReply(in:chatMessages,user:$0.userID,agents:agents) }
         let manager = managerInput
@@ -600,30 +597,8 @@ struct ChatView: View {
         let loadHistory = { pageBack(firstIDs,before:first) }
         return ScrollViewReader { proxy in
             ScrollView {
-                timelineStack(measured:measureRows) {
-                    if let cursor = room?.previousBatch {
-                        Group {
-                            if loadingHistory {
-                                HStack(spacing:6) { ProgressView().controlSize(.small); Text("加载中…") }
-                            } else if failedHistoryCursor == cursor {
-                                Button { pageBack(firstIDs,before:first,retry:true) } label: {
-                                    Text("加载失败，点按重试").frame(minHeight:44).contentShape(Rectangle())
-                                }.buttonStyle(.plain)
-                            } else {
-                                Text("下拉查看更早消息")
-                                    .accessibilityAction(named:"加载更早消息",loadHistory)
-                            }
-                        }.font(.meta).foregroundStyle(Color.muted).frame(minHeight:44)
-                        #if os(iOS)
-                        .background { HistoryOffset(anchor:$restoreAnchor,frames:frames,saved:nil).allowsHitTesting(false) }
-                        #endif
-                        .onGeometryChange(for:Bool.self) { geometry in
-                            if #available(iOS 18, macOS 15, *) { return false }
-                            return geometry.frame(in:.global).minY >= frames.top - 4
-                        } action: { legacyAtTop = $0 }
-                        .onDisappear { legacyAtTop = false }
-                    }
-                    ForEach(Array(messages.enumerated()), id: \.element.id) { index, row in
+                let rows = { (range: Range<Int>) in
+                    ForEach(range.map { (offset:$0,element:messages[$0]) }, id: \.element.id) { index, row in
                         let message = row.message
                         let date = Date(timeIntervalSince1970: message.timestamp / 1000)
                         VStack(spacing: 9) {
@@ -708,6 +683,34 @@ struct ChatView: View {
                         .fixedSize(horizontal:false,vertical:true)
                         .id(row.id)
                     }
+                }
+                LazyVStack(spacing:7) {
+                    if let cursor = room?.previousBatch {
+                        Group {
+                            if loadingHistory {
+                                HStack(spacing:6) { ProgressView().controlSize(.small); Text("加载中…") }
+                            } else if failedHistoryCursor == cursor {
+                                Button { pageBack(firstIDs,before:first,retry:true) } label: {
+                                    Text("加载失败，点按重试").frame(minHeight:44).contentShape(Rectangle())
+                                }.buttonStyle(.plain)
+                            } else {
+                                Text("下拉查看更早消息")
+                                    .accessibilityAction(named:"加载更早消息",loadHistory)
+                            }
+                        }.font(.meta).foregroundStyle(Color.muted).frame(minHeight:44)
+                        #if os(iOS)
+                        .background { HistoryOffset(anchor:$restoreAnchor,frames:frames,saved:nil).allowsHitTesting(false) }
+                        #endif
+                        .onGeometryChange(for:Bool.self) { geometry in
+                            if #available(iOS 18, macOS 15, *) { return false }
+                            return geometry.frame(in:.global).minY >= frames.top - 4
+                        } action: { legacyAtTop = $0 }
+                        .onDisappear { legacyAtTop = false }
+                    }
+                    rows(0..<boundary)
+                    ForEach(pages,id:\.id) { page in
+                        VStack(spacing:7) { rows(page.range) }.id(page.id)
+                    }
                     Color.clear.frame(height: 1).id("bottom")
                         // The lazy sentinel can repeatedly mount and disappear while
                         // the keyboard resizes the scroll view. Only user scroll phases
@@ -719,7 +722,7 @@ struct ChatView: View {
                             }
                         }
                         .onDisappear { if #unavailable(iOS 18, macOS 15) { following = false } }
-                }.padding(.vertical, 7)
+                }.scrollTargetLayout().padding(.vertical, 7)
                 #if os(iOS)
                 // Assistant prose stays full-width. Its process buttons must clear the floating rail.
                 .environment(\.processDockInset,isAssistant && (showsConversationTools || voiceNavigation != nil)
@@ -742,8 +745,8 @@ struct ChatView: View {
                     }
                 }
             }
-            .onChange(of:messages.isEmpty,initial:true) { _, empty in
-                if !empty, measuredTaskLayout == nil { measuredTaskLayout = measureRows }
+            .onChange(of:messages.first?.id,initial:true) { _, _ in
+                if boundary < messages.count, tailStart != messages[boundary].id { tailStart = messages[boundary].id }
             }
             .accessibilityIdentifier("chat.timeline")
             .accessibilityValue("已加载 \(messages.count) 条消息")
@@ -762,7 +765,11 @@ struct ChatView: View {
                                      let target = preferred.flatMap { id in
                                          messages.first { $0.id == id || $0.eventIDs.contains(id) }
                                      }
-                                     proxy.scrollTo(target?.id ?? last.id,anchor:target == nil ? .bottom : (retry ? .top : .center))
+                                     if let preferred, pages.contains(where:{ $0.id == preferred }) {
+                                         proxy.scrollTo(preferred,anchor:.center)
+                                     } else {
+                                         proxy.scrollTo(target?.id ?? pages.last?.id ?? last.id,anchor:target == nil ? .bottom : (retry ? .top : .center))
+                                     }
                                  },
                                  track:ready && !loadingHistory && !locating && thread == nil && !timelineCovered &&
                                     scrollTarget == nil && store.path.last == .room(destination)) {
@@ -844,6 +851,13 @@ struct ChatView: View {
                 if !locating || following || openingHistory { mentionTarget = nil }
                 await Task.yield()
                 guard !Task.isCancelled, target == scrollTarget else { return }
+                // Materialize a lazy page before asking its nested row to scroll.
+                if !following, let index = messages.firstIndex(where:{ $0.id == anchor }),
+                   let page = pages.first(where:{ $0.range.contains(index) }) {
+                    proxy.scrollTo(page.id,anchor:.center)
+                    await Task.yield()
+                    guard !Task.isCancelled, target == scrollTarget else { return }
+                }
                 let search = searchTarget != nil
                 let targetingTool = search && pendingToolJump
                 let alignTop = size.isAccessibilitySize && (search || destination.event == target)
