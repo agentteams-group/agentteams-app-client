@@ -76,19 +76,21 @@ struct NavigationBubble: View {
         .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
         .overlay(alignment:.trailing) {
             if continuous {
-                VStack(spacing:10) {
-                    Button(paused ? "继续监听" : "暂停监听",systemImage:paused ? "play.fill" : "mic.fill") {
-                        paused ? restart() : pause()
-                    }.labelStyle(.iconOnly).frame(width:36,height:36)
-                    .overlay {
-                        if !paused {
-                            ProgressView().controlSize(.large).tint(.green)
-                                .allowsHitTesting(false).accessibilityHidden(true)
+                VoicePlacement {
+                    VStack(spacing:10) {
+                        Button(paused ? "继续监听" : "暂停监听",systemImage:paused ? "play.fill" : "mic.fill") {
+                            paused ? restart() : pause()
+                        }.labelStyle(.iconOnly).frame(width:36,height:36)
+                        .overlay {
+                            if !paused {
+                                ProgressView().controlSize(.large).tint(.green)
+                                    .allowsHitTesting(false).accessibilityHidden(true)
+                            }
                         }
-                    }
-                    .help(paused ? "继续监听" : "暂停监听").disabled(sending)
-                    Button("结束持续语音",systemImage:"xmark") { dismiss() }.labelStyle(.iconOnly)
-                }.buttonStyle(.plain).padding(8).background(.regularMaterial,in:Capsule()).padding(.trailing,8)
+                        .help(paused ? "继续监听" : "暂停监听").disabled(sending)
+                        Button("结束持续语音",systemImage:"xmark") { dismiss() }.labelStyle(.iconOnly)
+                    }.buttonStyle(.plain).padding(8).background(.regularMaterial,in:Capsule()).padding(.trailing,4)
+                }
             }
         }
         .task(id:cycle) {
@@ -290,5 +292,75 @@ struct NavigationBubble: View {
     private func dismiss() {
         voice.cancel()
         presented = false
+    }
+}
+
+// Keep the same edge position when the idle mic becomes the listening controls.
+private struct VoicePlacement<Content:View>: View {
+    @AppStorage("navigation.toolsPosition") private var position = 0.25
+    @GestureState private var drag: CGFloat = 0
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        GeometryReader { geo in
+            let travel = max(0,geo.size.height - 104)
+            let top = 8 + min(travel,max(0,position * travel + drag))
+            content()
+                .highPriorityGesture(DragGesture(minimumDistance:6,coordinateSpace:.global)
+                    .updating($drag) { value,translation,_ in translation = value.translation.height }
+                    .onEnded { value in
+                        if travel > 0 { position = min(1,max(0,position + value.translation.height / travel)) }
+                    })
+                .frame(maxWidth:.infinity,alignment:.trailing)
+                .offset(y:top)
+        }
+    }
+}
+
+struct DesktopVoiceDock: View {
+    @AppStorage("navigation.toolsCollapsed") private var collapsed = false
+    let start: (Bool) -> Void
+
+    var body: some View {
+        VoicePlacement {
+            VStack(spacing:0) {
+                if !collapsed {
+                    Image(systemName:"mic")
+                        .font(.system(size:17,weight:.medium))
+                        .frame(width:40,height:42).contentShape(Rectangle())
+                        .gesture(LongPressGesture(minimumDuration:0.55,maximumDistance:5)
+                            .exclusively(before:TapGesture())
+                            .onEnded { result in
+                                switch result {
+                                case .first: start(true)
+                                case .second: start(false)
+                                }
+                            })
+                        .contextMenu {
+                            Button("持续语音 · 在助手会话中停顿一秒后自动发送") { start(true) }
+                                .accessibilityIdentifier("navigation.continuous")
+                        }
+                        .help("点击语音导航，长按或右键开启持续语音。助手会话中停顿一秒后自动发送。")
+                        .accessibilityIdentifier("navigation.voice")
+                        .accessibilityLabel("语音导航").accessibilityAddTraits(.isButton)
+                        .accessibilityAction { start(false) }
+                        .accessibilityAction(named:"持续语音") { start(true) }
+                    Divider().frame(width:22)
+                }
+                Button { collapsed.toggle() } label: {
+                    Image(systemName:collapsed ? "chevron.left" : "chevron.right")
+                        .font(.system(size:12,weight:.medium)).foregroundStyle(.secondary)
+                        .frame(width:collapsed ? 24 : 40,height:collapsed ? 42 : 34).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityIdentifier("navigation.tools")
+                    .accessibilityLabel(collapsed ? "展开右侧工具栏" : "收起右侧工具栏")
+                    .help(collapsed ? "展开右侧工具栏" : "收起右侧工具栏，可上下拖动")
+            }
+            .background {
+                let shape = UnevenRoundedRectangle(topLeadingRadius:20,bottomLeadingRadius:20,
+                    bottomTrailingRadius:collapsed ? 0 : 20,topTrailingRadius:collapsed ? 0 : 20)
+                shape.fill(.regularMaterial).overlay(shape.strokeBorder(Color.primary.opacity(0.1)))
+                    .shadow(color:.black.opacity(0.1),radius:5,y:2)
+            }.padding(.trailing,collapsed ? 0 : 4)
+        }
     }
 }

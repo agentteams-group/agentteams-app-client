@@ -112,7 +112,6 @@ struct Timeline: View {
     @State private var jumpCue: (id: UUID, row: String, mention: String?)?
     @State private var jumpRequest: UUID?
     @State private var webLink: ChatWebLink?
-    var startNavigation: ((Bool) -> Void)? = nil
     @State private var showTools = true
     @State private var hoverIdentity = false
     @State private var members = false
@@ -559,11 +558,6 @@ struct Timeline: View {
             if !room.encrypted,store.teamForGroup(room.id) != nil {
                 Button { infoTab = "任务"; members = true } label: { Image(systemName:"checklist") }
                     .help("团队关联任务").accessibilityLabel("团队关联任务")
-            }
-            if !room.encrypted && showTools, let startNavigation {
-                Button { startNavigation(false) } label: { Image(systemName:"mic") }
-                    .help("语音导航 · 右键开启持续语音").accessibilityLabel("语音导航")
-                    .contextMenu { Button("持续语音") { startNavigation(true) } }
             }
             if row.assistant && !room.encrypted && showTools {
                 if let title = newTasks.first {

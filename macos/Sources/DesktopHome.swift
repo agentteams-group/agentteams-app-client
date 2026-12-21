@@ -97,7 +97,7 @@ struct DesktopHome: View {
                                 }.frame(width:wide ? (geo.size.width - 66)*0.42 : nil)
                             }
                         }
-                    }.padding(24)
+                    }.padding(24).padding(.trailing,16)
                 }
             }
         }
