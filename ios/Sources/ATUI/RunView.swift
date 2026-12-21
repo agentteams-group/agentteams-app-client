@@ -508,29 +508,14 @@ extension RunProcess.Step {
 @MainActor final class ProcessDisclosureAnchor {
     #if os(iOS)
     weak var marker: UIView?
-    private var targetY: CGFloat = 0
-    private var link: CADisplayLink?
-    private var deadline: CFTimeInterval?
+    private var targetY: CGFloat?
 
-    private func stop() {
-        link?.invalidate()
-        link = nil
-    }
-
-    @objc private func align() {
-        let now = CACurrentMediaTime()
-        // Layout of a long cached conversation may consume the whole interval
-        // before the first frame. Count from the first opportunity to align.
-        // A slow layout may span the deadline between display callbacks.
-        // Correct that frame too, then stop. Never adjust during a user drag.
-        let lastFrame = deadline.map { now >= $0 } ?? false
-        defer { if lastFrame { stop() } }
-        if deadline == nil { deadline = now + 0.15 }
-        guard let marker, let window = marker.window else { return }
+    func align() {
+        guard let targetY, let marker, let window = marker.window else { return }
         var parent = marker.superview
         while let view = parent, !(view is UIScrollView) { parent = view.superview }
         guard let scroll = parent as? UIScrollView,
-              !scroll.isDragging, !scroll.isDecelerating else { stop(); return }
+              !scroll.isDragging, !scroll.isDecelerating else { return }
         let delta = marker.convert(.zero,to:window).y - targetY
         let top = -scroll.adjustedContentInset.top
         let bottom = scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom
@@ -539,17 +524,9 @@ extension RunProcess.Step {
     }
     #endif
 
-    func toggle(_ expanded: Binding<Bool>, inspecting: Binding<Bool>) {
+    func toggle(_ expanded: Binding<Bool>, inspecting: Binding<ProcessDisclosureAnchor?>) {
         #if os(iOS)
-        if let marker, let window = marker.window {
-            stop()
-            targetY = marker.convert(.zero,to:window).y
-            // A tap can still be tracking at touch-up. Only a real scroll
-            // cancels alignment. Use the same layout window on 60/120 Hz.
-            deadline = nil
-            link = CADisplayLink(target:self, selector:#selector(align))
-            link?.add(to:.main,forMode:.common)
-        }
+        targetY = marker.flatMap { view in view.window.map { view.convert(.zero,to:$0).y } }
         #endif
         var transaction = Transaction(animation:nil)
         transaction.disablesAnimations = true
@@ -557,13 +534,33 @@ extension RunProcess.Step {
             transaction.scrollContentOffsetAdjustmentBehavior = .disabled
         }
         withTransaction(transaction) {
-            inspecting.wrappedValue = true
+            inspecting.wrappedValue = self
             expanded.wrappedValue.toggle()
         }
     }
 }
 
 #if os(iOS)
+// React to actual row movement, including later measurements of nested
+// tool details. Only the last tapped header owns the reading position.
+private struct ProcessPosition: View {
+    let anchor: ProcessDisclosureAnchor
+    @Environment(\.inspectingProcess) private var inspecting
+
+    var body: some View {
+        ProcessMarker(anchor:anchor)
+            .onGeometryChange(for:CGFloat.self) { proxy in
+                proxy.frame(in:.global).minY
+            } action: { _ in
+                guard inspecting.wrappedValue === anchor else { return }
+                // SwiftUI reports geometry before UIKit has committed its offset.
+                DispatchQueue.main.async {
+                    if inspecting.wrappedValue === anchor { anchor.align() }
+                }
+            }
+    }
+}
+
 private struct ProcessMarker: UIViewRepresentable {
     let anchor: ProcessDisclosureAnchor
     func makeUIView(context:Context) -> UIView { UIView() }
@@ -574,7 +571,9 @@ private struct ProcessMarker: UIViewRepresentable {
 extension View {
     @ViewBuilder func processAnchor(_ anchor: ProcessDisclosureAnchor) -> some View {
         #if os(iOS)
-        background { ProcessMarker(anchor:anchor).allowsHitTesting(false) }
+        background {
+            ProcessPosition(anchor:anchor).allowsHitTesting(false)
+        }
         #else
         self
         #endif
@@ -583,7 +582,7 @@ extension View {
 
 extension EnvironmentValues {
     @Entry var processDockInset: CGFloat = 0
-    @Entry var inspectingProcess: Binding<Bool> = .constant(false)
+    @Entry var inspectingProcess: Binding<ProcessDisclosureAnchor?> = .constant(nil)
 }
 
 struct ProcessView: View {

@@ -1803,24 +1803,28 @@ private struct ChatScroll: ViewModifier {
     let track: Bool
     let reachedBottom: () -> Void
     @State private var interacting = false
-    @State private var readingProcess = false
+    @State private var activeDisclosure: ProcessDisclosureAnchor?
+    private var readingProcess: Bool { activeDisclosure != nil }
     @State private var moved = false
     @State private var emptyViewport = true
     @State private var viewport = TimelineViewport()
 
     @ViewBuilder func body(content: Content) -> some View {
         // An inline disclosure changes content height without delivering a new message.
-        let timeline = content.environment(\.inspectingProcess,Binding(get:{ readingProcess },set:{ inspecting in
-            guard inspecting else { return }
+        let timeline = content.environment(\.inspectingProcess,Binding(get:{ activeDisclosure },set:{ inspecting in
+            guard let inspecting else { activeDisclosure = nil; return }
             startedScrolling()
-            readingProcess = true
+            activeDisclosure = inspecting
             following = false
         }))
         if #available(iOS 18, macOS 15, *) {
             let autoFollow = track && following && !interacting && !readingProcess
             timeline.modifier(BottomEdge(jump:jump,track:autoFollow))
+            .onChange(of:track) { _, enabled in
+                if !enabled { activeDisclosure = nil }
+            }
             .onChange(of:jump) { _, requested in
-                if requested { readingProcess = false }
+                if requested { activeDisclosure = nil }
             }
             // Lazy row estimates can change after the initial bottom alignment.
             // Bound the checks per incoming event, never from the layout callback.
@@ -1861,7 +1865,7 @@ private struct ChatScroll: ViewModifier {
                     if !interacting { startedScrolling() }
                     interacting = true
                     moved = true
-                    readingProcess = false
+                    activeDisclosure = nil
                 } else if phase == .idle, interacting {
                     interacting = false
                     following = isNearBottom(context.geometry)
@@ -1879,7 +1883,7 @@ private struct ChatScroll: ViewModifier {
                 viewport.nearBottom = atBottom
             }
         } else {
-            timeline.simultaneousGesture(DragGesture().onEnded { drag in
+            timeline.simultaneousGesture(DragGesture().onChanged { _ in activeDisclosure = nil }.onEnded { drag in
                 legacyPull = drag.translation.height > abs(drag.translation.width) ? Date() : nil
             })
         }
