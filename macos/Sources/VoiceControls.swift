@@ -38,7 +38,7 @@ struct VoiceControls:View {
                     VoicePreferences(cloud:$cloud,language:$language,access:access)
                     if access == .signIn {
                         if service.signed.account.matrix == service.signed.account.controller {
-                            SpeechSignIn(store:store,account:service.signed.account)
+                            DashboardSignIn(store:store,account:service.signed.account)
                         } else {
                             Text("请使用同一工作区的统一登录地址。").font(.caption).padding(.bottom,12)
                         }
@@ -64,7 +64,7 @@ struct VoiceControls:View {
     }
 }
 
-private struct SpeechSignIn:View {
+struct DashboardSignIn:View {
     let store:Workspace
     let account:AccountSession
     @State private var password = ""

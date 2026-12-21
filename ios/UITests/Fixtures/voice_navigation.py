@@ -1,5 +1,6 @@
 # Local fixture for the iOS voice navigation UI test. Run with Python 3.9+.
 import json
+from pathlib import Path
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlsplit
@@ -46,6 +47,20 @@ TEAM_MESSAGE = WELCOME | {
 
 
 class Fixture(BaseHTTPRequestHandler):
+    avatar = 'open-peeps-1'
+
+    def do_PUT(self):
+        body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
+        if (self.path == '/dashboard/api/agentteams/avatars/human/qa/' and
+                self.headers.get('Cookie') == 'at_dash_sess=qa' and
+                self.headers.get('Authorization') == 'Bearer qa-fixture' and
+                json.loads(body) == {'preset': 'local-example'}):
+            Fixture.avatar = 'open-peeps-2'
+            self.send_response(204)
+            self.end_headers()
+            return
+        self.reply({}, 400)
+
     def reply(self, body, status=200):
         data = json.dumps(body, ensure_ascii=False).encode()
         self.send_response(status)
@@ -56,6 +71,18 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
+        if url.path == '/dashboard/api/agentteams/avatars/presets/':
+            if self.headers.get('Cookie') != 'at_dash_sess=qa' or url.query != 'kind=human':
+                return self.reply({}, 401)
+            return self.reply({'series': [{'id': 'local', 'label': '测试系列'}],
+                               'presets': [{'series': 'local', 'id': 'local-example', 'label': '示例头像'}]})
+        if url.path in ('/dashboard/avatars/local/local-example.png', '/dashboard/api/agentteams/avatars/human/qa/'):
+            name = Fixture.avatar if url.path.endswith('/') else 'open-peeps-2'
+            data = (Path(__file__).resolve().parents[2] / 'Sources/ATUI/Avatars' / (name + '.png')).read_bytes()
+            self.send_response(200)
+            self.send_header('Content-Type', 'image/png')
+            self.end_headers()
+            return self.wfile.write(data)
         if url.path.endswith('/sync'):
             if 'since=' in url.query:
                 time.sleep(1)
@@ -103,6 +130,12 @@ class Fixture(BaseHTTPRequestHandler):
     def do_POST(self):
         content = self.rfile.read(int(self.headers.get('Content-Length', 0)))
         url = urlsplit(self.path)
+        if url.path == '/dashboard/api/auth/login/':
+            self.send_response(200)
+            self.send_header('Set-Cookie', 'at_dash_sess=qa; Path=/')
+            self.end_headers()
+            return self.wfile.write(json.dumps({'success': True, 'mode': 'matrix', 'user': {'username':'qa'},
+                'matrix': {'userId': USER, 'accessToken': 'dashboard-fixture'}}).encode())
         if url.path.endswith('/login'):
             return self.reply({'access_token': 'qa-fixture', 'user_id': USER})
         if url.path == '/_matrix/client/v3/search':

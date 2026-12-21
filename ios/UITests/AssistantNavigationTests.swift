@@ -28,6 +28,30 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testAccountAvatar() throws {
+        let app = try launchVoiceNavigation([])
+        let account = app.buttons["账号与连接"]
+        XCTAssertTrue(account.waitForExistence(timeout:10))
+        account.tap()
+        let row = app.buttons["account.avatar"]
+        XCTAssertTrue(row.waitForExistence(timeout:5))
+        row.tap()
+        let password = app.secureTextFields.matching(identifier:"当前账号密码").firstMatch
+        if password.waitForExistence(timeout:3) && password.isHittable {
+            password.tap()
+            password.typeText("qa")
+            app.buttons["连接"].firstMatch.tap()
+        }
+        let tile = app.buttons["avatar.preset.local-example"]
+        XCTAssertTrue(tile.waitForExistence(timeout:8))
+        tile.tap()
+        capture("avatar-selection")
+        app.buttons["保存头像"].tap()
+        let updated = app.buttons.matching(NSPredicate(format:"identifier == 'account.avatar' AND label CONTAINS '头像已更新'")).firstMatch
+        XCTAssertTrue(updated.waitForExistence(timeout:8))
+    }
+
+    @MainActor
     func testConversationTaskFilters() throws {
         let app = try launchVoiceNavigation([])
         let entry = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "AgentTeams 助手")).firstMatch

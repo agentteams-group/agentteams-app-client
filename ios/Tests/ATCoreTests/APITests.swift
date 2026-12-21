@@ -477,6 +477,42 @@ struct APITests {
         }
     }
 
+    @Test func avatarLibraryUsesLinkedDashboardAndReportsPartialSync() async throws {
+        let s = try session()
+        let api = client { req in
+            let url = try #require(req.url)
+            #expect(req.value(forHTTPHeaderField:"Authorization") == nil)
+            if url.path.hasSuffix("/local/local-qa.png") {
+                #expect(req.value(forHTTPHeaderField:"Cookie") == nil)
+                return (404,"")
+            }
+            #expect(req.value(forHTTPHeaderField:"Cookie") == "at_dash_sess=qa")
+            if req.httpMethod == "GET" {
+                #expect(url.path == "/prefix/dashboard/api/agentteams/avatars/presets")
+                #expect(url.query == "kind=human")
+                return (200,#"{"series":[{"id":"qa","label":"QA"}],"presets":[{"id":"local-qa","label":"QA","series":"qa"}]}"#)
+            }
+            #expect(req.httpMethod == "PUT")
+            #expect(url.path == "/prefix/dashboard/api/agentteams/avatars/human/alice")
+            if req.value(forHTTPHeaderField:"Content-Type") == "image/png" {
+                #expect(req.bodyData == Data([1,2]))
+                return (204,"")
+            }
+            #expect(try JSONDecoder().decode([String:String].self,from:req.bodyData) == ["preset":"local-qa"])
+            return (200,#"{"matrixSynced":false}"#)
+        }
+        let library = AvatarLibrary(api:api,session:s,cookie:"at_dash_sess=qa")
+        let catalog = try await library.refresh()
+        #expect(catalog.presets.first?.id == "local-qa")
+        await #expect(throws:APIError.self) { try await library.image("local-qa") }
+        await #expect(throws:APIError.self) { try await library.save(.preset("../other"),name:"alice") }
+        let synced = try await library.save(.preset("local-qa"),name:"alice")
+        #expect(!synced)
+        let uploaded = try await library.save(.image(Data([1,2]),"image/png"),name:"alice")
+        #expect(uploaded)
+        await #expect(throws:APIError.self) { try await AvatarLibrary(api:api,session:s).refresh() }
+    }
+
     @Test func ownAvatarUsesMatrixWithoutDashboard() async throws {
         let s = try session()
         let api = client { request in

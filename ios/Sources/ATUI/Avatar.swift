@@ -97,7 +97,7 @@ struct Portrait: View {
         let name = account?.name ?? String(user.dropFirst().prefix { $0 != ":" })
         let agent = account?.agent ?? false
         Self.portrait(preset(name: name, agent: agent)).resizable().scaledToFill()
-            .overlay { MatrixPortrait(store: store, mxc: mxc ?? (user == store.session?.userID ? store.profileAvatar : nil), name: account?.name, agent: agent) }
+            .overlay { MatrixPortrait(store: store, mxc: user == store.session?.userID ? store.profileAvatar ?? mxc : mxc, name: account?.name, agent: agent) }
     }
 }
 
@@ -116,7 +116,7 @@ private struct MatrixPortrait: View {
 
     var body: some View {
         Color.clear.overlay { image?.resizable().scaledToFill() }
-            .task(id: source) {
+            .task(id: source.map { $0 + (name == store.profile?.name && !agent ? store.avatarRevision.uuidString : "") }) {
                 image = nil
                 guard let key = source, let session = store.session else { return }
                 let data: Data

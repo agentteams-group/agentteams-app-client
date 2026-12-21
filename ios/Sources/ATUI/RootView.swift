@@ -730,6 +730,8 @@ private struct LoginView: View {
 
 private struct AccountView: View {
     var store: AppStore
+    @State private var editing = false
+    @State private var saved = false
     @Environment(\.dismiss) private var dismiss
     @State private var confirmLogout = false
     @State private var confirmClear = false
@@ -738,11 +740,25 @@ private struct AccountView: View {
         NavigationStack {
             Form {
                 Section("当前账号") {
-                    LabeledContent("名称", value: store.profile?.name ?? "同步中")
-                    Text(store.session?.userID ?? "").textSelection(.enabled)
+                    Button {
+                        guard let session = store.session else { return }
+                        if store.avatarLibrary == nil { store.avatarLibrary = AvatarLibrary(api:store.api,session:session) }
+                        saved = false
+                        editing = true
+                    } label: {
+                        HStack {
+                            Avatar(store:store,userID:store.session?.userID,side:52)
+                            VStack(alignment:.leading) {
+                                Text(store.profile?.name ?? "同步中")
+                                Text(store.session?.userID ?? "").font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                            }
+                            Spacer()
+                            Text(saved ? "头像已更新" : "更换头像").font(.subheadline).foregroundStyle(Color.tabIndicator)
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain).disabled(store.profile == nil).accessibilityIdentifier("account.avatar")
                 }
                 Section("团队文件与头像") {
-                    DashboardConnection(store: store)
+                    DashboardConnection(store: store).accessibilityHidden(editing)
                 }
                 Section("服务地址") {
                     LabeledContent("Matrix") { Text(store.session?.matrix.base.absoluteString ?? "").textSelection(.enabled) }
@@ -768,6 +784,21 @@ private struct AccountView: View {
                 } footer: { Text("登录凭据保存在系统钥匙串，密码不会保存。") }
             }
             .navigationTitle("账号与连接")
+            .sheet(isPresented:$editing) {
+                if let session = store.session,let name = store.profile?.name,let library = store.avatarLibrary {
+                    AvatarEditor(library:library,name:name) {
+                        Avatar(store:store,userID:session.userID,side:78)
+                    } connection: {
+                        DashboardConnection(store:store,expired:true)
+                    } updated: { synced in
+                        guard session.id == store.session?.id else { return }
+                        store.avatarSaved()
+                        saved = synced
+                    }
+                } else if let session = store.session {
+                    ProgressView().onAppear { store.avatarLibrary = AvatarLibrary(api:store.api,session:session) }
+                }
+            }
             .toolbar { Button("完成") { dismiss() } }
             .confirmationDialog("退出当前账号？", isPresented: $confirmLogout, titleVisibility: .visible) {
                 Button("退出登录", role: .destructive) { dismiss(); Task { await store.logout() } }

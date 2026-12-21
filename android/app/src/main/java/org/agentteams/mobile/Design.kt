@@ -136,14 +136,14 @@ private val type = Typography(
     if (divider) HorizontalDivider()
 }
 
-@Composable internal fun Avatar(name: String, small: Boolean = false, account: AvatarKey? = null) {
+@Composable internal fun Avatar(name: String, small: Boolean = false, account: AvatarKey? = null, size: Int = if (small) 28 else 34) {
     val images = LocalImages.current
-    val picture by key(images, account) {
+    val picture by key(images, account, images?.revision?.intValue) {
         produceState<androidx.compose.ui.graphics.ImageBitmap?>(null) {
             if (images != null && account != null) value = images.get(account)
         }
     }
-    Box(Modifier.size(if (small) 28.dp else 34.dp).clip(RoundedCornerShape(8.dp))
+    Box(Modifier.size(size.dp).clip(RoundedCornerShape(if (size > 34) 21.dp else 8.dp))
         .background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
         val bitmap = picture
         if (bitmap != null) Image(bitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)

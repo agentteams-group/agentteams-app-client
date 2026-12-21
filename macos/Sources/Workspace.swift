@@ -136,6 +136,8 @@ struct QueuedDraft: Identifiable {
     var signed: LoginSession?
     var session: AccountSession? { signed?.account }
     let portraits = PortraitCache()
+    var avatarLibrary: AvatarLibrary?
+    var portraitRevision = UUID()
     let messageImages = NSCache<NSString,CGImage>()
     let temporary: Bool
     var profile: Profile?
@@ -462,6 +464,7 @@ struct QueuedDraft: Identifiable {
             Task { await ChatMediaCache.shared.clear(old.account.id) }
             cacheLoaded = false
             signed = fresh
+            avatarLibrary = nil
         } catch {
             await Dashboard.logout(fresh)
             throw error
@@ -483,6 +486,7 @@ struct QueuedDraft: Identifiable {
         cacheLoaded = false
         archiveLoaded = false
         portraits.clear()
+        avatarLibrary = nil
         messageImages.removeAllObjects()
         matrix = MatrixState()
         feeds = [:]; gaps = [:]

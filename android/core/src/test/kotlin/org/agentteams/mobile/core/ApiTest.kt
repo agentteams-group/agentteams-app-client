@@ -14,6 +14,44 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.*
 
 class ApiTest {
+    @Test fun avatarLibraryFollowsDashboardCatalogAndSyncResult() = runBlocking {
+        val s = session()
+        val view = DashboardSession(s.userId, s.controller, "at_dash_sess=qa", "device")
+        val library = AvatarLibrary(api, s.copy(dashboard = view))
+        enqueue("""{"series":[{"id":"qa","label":"QA"}],"presets":[{"id":"local-qa","label":"QA","series":"qa"}]}""")
+        assertEquals("local-qa", library.refresh().presets.single().id)
+        server.takeRequest().apply {
+            assertEquals("/controller/dashboard/api/agentteams/avatars/presets/?kind=human", path)
+            assertEquals(view.cookie, getHeader("Cookie"))
+        }
+        enqueue("picture")
+        assertEquals("picture", library.image("local-qa").decodeToString())
+        server.takeRequest().apply {
+            assertEquals("/controller/dashboard/avatars/local/local-qa.png", path)
+            assertNull(getHeader("Cookie"))
+        }
+        assertFailsWith<IllegalArgumentException> { library.image("../other") }
+        enqueue("""{"matrixSynced":false}""")
+        assertFalse(library.save("alice", AvatarSelection.Preset("local-qa")))
+        server.takeRequest().apply {
+            assertEquals("PUT", method)
+            assertEquals("/controller/dashboard/api/agentteams/avatars/human/alice/", path)
+            assertEquals(view.cookie, getHeader("Cookie"))
+            assertNull(getHeader("Authorization"))
+            assertEquals("""{"preset":"local-qa"}""", body.readUtf8())
+        }
+        enqueue("", 204)
+        val linked = AvatarLibrary(api, s.copy(matrix = s.controller, dashboard = view))
+        assertTrue(linked.save("alice", AvatarSelection.Photo(byteArrayOf(1,2), "image/png")))
+        server.takeRequest().apply {
+            assertEquals("image/png",getHeader("Content-Type"))
+            assertEquals("Bearer test-token",getHeader("Authorization"))
+            assertContentEquals(byteArrayOf(1,2),body.readByteArray())
+        }
+        assertFailsWith<IllegalArgumentException> { linked.save("alice", AvatarSelection.Photo(ByteArray(2097153), "image/png")) }
+        assertEquals(4, server.requestCount)
+    }
+
     @Test fun taskReviewUsesController() = runBlocking {
         val content = Json.parseToJsonElement("""{"org.agentteams.approval":{
             "version":1,"runtime":"task","reply_format":"task_review","status":"pending","task_id":"exec-1",

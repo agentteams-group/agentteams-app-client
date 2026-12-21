@@ -4,6 +4,7 @@ import android.graphics.BitmapFactory
 import android.os.SystemClock
 import android.util.LruCache
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.*
@@ -16,6 +17,27 @@ internal val LocalImages = compositionLocalOf<AccountImages?> { null }
 internal class AccountImages(private val session: AccountSession, private val api: ApiClient, private val expired: () -> Unit) {
     private data class Cached(val loaded: Long, val bitmap: ImageBitmap?)
     private val images = LruCache<AvatarKey, Cached>(64)
+    val library = AvatarLibrary(api, session)
+    val revision = mutableIntStateOf(0)
+    fun invalidatePortraits() {
+        images.evictAll()
+        revision.intValue++
+    }
+    private val presets = LruCache<String, ImageBitmap>(96)
+
+    suspend fun preset(id: String): ImageBitmap? = locks[id.hashCode().and(7)].withLock {
+        presets[id]?.let { return@withLock it }
+        val data = library.image(id)
+        withContext(Dispatchers.Default) {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(data, 0, data.size, opts)
+            opts.inJustDecodeBounds = false
+            while (maxOf(opts.outWidth, opts.outHeight) / opts.inSampleSize.coerceAtLeast(1) > 256) {
+                opts.inSampleSize = opts.inSampleSize.coerceAtLeast(1) * 2
+            }
+            BitmapFactory.decodeByteArray(data, 0, data.size, opts)?.asImageBitmap()?.also { presets.put(id, it) }
+        }
+    }
     private val locks = Array(8) { Mutex() }
 
     suspend fun get(key: AvatarKey): ImageBitmap? = locks[key.hashCode().and(7)].withLock {
@@ -41,7 +63,7 @@ internal class AccountImages(private val session: AccountSession, private val ap
 internal fun AppState.avatarKey(user: String?, room: ChatRoom? = null): AvatarKey? {
     val account = session ?: return null
     if (user == null) return null
-    val mxc = room?.memberAvatars?.get(user) ?: profileAvatar?.takeIf { user == account.userId }
+    val mxc = profileAvatar?.takeIf { user == account.userId } ?: room?.memberAvatars?.get(user)
     val agent = assistants.find { it.matrixUserID == user }
     if (agent != null) return agent.name.takeUnless { it.isBlank() || it == "." || it == ".." }?.let { AvatarKey("agent", it, mxc) }
     if (user.substringAfter(':') != account.userId.substringAfter(':')) return null

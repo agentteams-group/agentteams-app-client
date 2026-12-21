@@ -79,6 +79,12 @@ public final class AppStore {
     var matrix = MatrixState()
     private(set) var profileAvatar: String?
     private(set) var avatarRevision = UUID()
+    var avatarLibrary: AvatarLibrary?
+
+    func avatarSaved() {
+        avatarImages.removeAllObjects()
+        avatarRevision = UUID()
+    }
 
     func refreshProfileAvatar(_ s: AccountSession) async {
         do {
@@ -329,6 +335,7 @@ public final class AppStore {
         do { try vault.save(linked) }
         catch { await api.logoutDashboard(linked); throw error }
         session = linked
+        avatarLibrary = nil
         avatarImages.removeAllObjects()
         await api.logoutDashboard(original)
     }
@@ -362,6 +369,7 @@ public final class AppStore {
         session = nil
         profile = nil
         profileAvatar = nil
+        avatarLibrary = nil
         matrix = MatrixState()
         respondingToInvites = []; inviteErrors = [:]
         teams = []

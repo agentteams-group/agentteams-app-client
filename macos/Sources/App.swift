@@ -106,6 +106,7 @@ struct RootView: View {
     @State private var listHidden = false
     @State private var assistantOpen = true
     @State private var navigating = false
+    @State private var editingAvatar = false
     @State private var continuousVoice = false
     private var assistants:Bool { store.section == .assistant }
     private var narrow:Bool { !assistants && layout != .regular }
@@ -153,6 +154,25 @@ struct RootView: View {
             }
         }
         .onChange(of:store.session?.id) { _,_ in navigating = false }
+        .sheet(isPresented:$editingAvatar) {
+            if let login = store.signed,let name = store.profile?.name {
+                if let library = store.avatarLibrary {
+                    AvatarEditor(library:library,name:name) {
+                        Avatar(store:store,name:name,pictures:[store.accountPortrait],size:78)
+                    } connection: {
+                        DashboardSignIn(store:store,account:login.account)
+                    } updated: { _ in
+                        guard login.account.id == store.session?.id else { return }
+                        store.portraits.clear()
+                        store.portraitRevision = UUID()
+                    }.frame(width:440,height:650)
+                } else {
+                    ProgressView().onAppear {
+                        store.avatarLibrary = AvatarLibrary(api:store.api,session:login.account,cookie:login.cookie)
+                    }
+                }
+            }
+        }
         .sheet(item:$store.preview) { file in FilePreview(store:store,file:file) }
         .alert("操作未完成",isPresented:Binding(get:{store.error != nil},set:{if !$0 { store.error = nil }})) {
             Button("知道了") { store.error = nil }
@@ -233,6 +253,7 @@ struct RootView: View {
                     Text(session.userID)
                     Text(session.matrix.base.absoluteString)
                     Text(session.controller.base.absoluteString)
+                    Button("更换头像") { editingAvatar = true }.disabled(store.profile == nil)
                     Button("刷新数据") { Task { await store.refresh(session) } }
                     Button("清除消息缓存") { Task { await store.clearMessageCache() } }
                     Button("退出登录",role:.destructive) { Task { await store.logout() } }
