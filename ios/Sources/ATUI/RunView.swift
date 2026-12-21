@@ -10,6 +10,8 @@ struct RunView: View {
     var actions: AnyView?
     var progressive = false
     var hiddenRecipient: String? = nil
+    var assistantAnswer = false
+    var historicalAnswer = false
     var body: some View {
         if let execution = message.execution {
             let reported = execution["status"]?.string ?? ""
@@ -25,6 +27,7 @@ struct RunView: View {
             }.font(.meta).foregroundStyle(Color.muted)
         } else {
             let requests = QuestionRequest.parse(message,roomID:roomID)
+            let answerIndex = message.blocks.lastIndex { $0["type"] == .string("text") }
             ForEach(message.segments) { segment in
                 let block = segment.block
                 if let process = segment.process {
@@ -34,7 +37,9 @@ struct RunView: View {
                     case "text":
                         AgentText(store: store, text: message.hidingAssistantAddress(in:block["text"]?.string ?? message.body,recipient:hiddenRecipient),
                                   sender: store.matrix.rooms[roomID]?.members[message.sender] ?? message.sender,
-                                  streaming:message.streaming,progressive:progressive)
+                                  streaming:message.streaming,progressive:progressive,
+                                  assistantAnswer:assistantAnswer && segment.id == answerIndex,
+                                  historicalAnswer:historicalAnswer && segment.id == answerIndex)
                     case "review.report":
                         if let report = ReviewReport(block["payload"]?.object ?? block) {
                             ReviewCard(store:store,roomID:roomID,message:message,report:report,draft:$draft)
@@ -70,9 +75,19 @@ struct RunView: View {
     }
 }
 
+// Group discussions advance on anyone's message. Assistant DMs advance on the next prompt.
+func chatHistoryBoundary(_ messages:[ChatMessage], group:Bool, peer:String?, user:String?) -> Int {
+    if group { return messages.indices.last ?? 0 }
+    guard peer != nil, let user else { return 0 }
+    return messages.lastIndex { $0.sender == user } ?? 0
+}
+
 struct MessageText: View {
     let text: String
     let mine: Bool
+    // Outside groups, preserve the existing outgoing-message preview.
+    var groupHistory: Bool? = nil
+    @ScaledMetric(relativeTo:.callout) private var groupLimit: CGFloat = 140
     @ScaledMetric(relativeTo:.callout) private var limit: CGFloat = 119
     @State private var height: CGFloat = 0
     @State private var expanded = false
@@ -80,12 +95,13 @@ struct MessageText: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
     var body: some View {
-        let long = mine && !voiceOver && height > limit + 1
+        let previewHeight = groupHistory == nil ? limit : groupLimit
+        let long = (groupHistory ?? mine) && !voiceOver && height > previewHeight + 1
         VStack(alignment:.leading,spacing:4) {
             MarkdownContent(source:text).font(.callout).lineSpacing(3)
                 .fixedSize(horizontal:false,vertical:true)
                 .onGeometryChange(for:CGFloat.self) { $0.size.height } action: { height = $0 }
-                .frame(maxHeight:long && !expanded ? limit : nil,alignment:.top)
+                .frame(maxHeight:long && !expanded ? previewHeight : nil,alignment:.top)
                 .clipped()
                 .mask {
                     if long && !expanded {
@@ -627,11 +643,17 @@ struct ProcessView: View {
 
     var body: some View {
         let failures = process.failures
+        let failureSummary = expanded && failures > 0 ? "\(failures) 次失败" : nil
         let rows = process.detailSteps
         let counts = process.counts(for:rows)
         let active = process.active
         let wait = active ? store.runWait(message,room:roomID) : nil
         let running = active && wait == nil && !process.continued
+        #if os(iOS)
+        let compactHeader = !active && !expanded && !size.isAccessibilitySize && !voiceOver
+        #else
+        let compactHeader = false
+        #endif
         VStack(alignment:.leading,spacing:0) {
             HStack(spacing:4) {
                 if running {
@@ -672,18 +694,23 @@ struct ProcessView: View {
                                     }
                                 }
                             }
-                            if failures > 0 || process.status == "failed" {
+                            if process.status == "failed" {
+                                Text(process.statusTitle).foregroundStyle(Color.danger)
+                            }
+                            if let failureSummary {
+                                Text(failureSummary).monospacedDigit().layoutPriority(1)
                                 Image(systemName:"exclamationmark.circle.fill").foregroundStyle(Color.danger)
                             }
                             Image(systemName:expanded ? "chevron.up" : "chevron.down").font(.caption2).accessibilityHidden(true)
                             Spacer(minLength:0)
                         }.font(.copy).foregroundStyle(Color.muted).multilineTextAlignment(.leading)
-                            .padding(.vertical,4)
-                            .frame(minHeight:size.isAccessibilitySize || voiceOver ? 44 : 32).contentShape(Rectangle())
+                            .padding(.vertical,compactHeader ? 2 : 4)
+                            .frame(minHeight:size.isAccessibilitySize || voiceOver ? 44 : 32,
+                                   alignment:compactHeader ? .bottom : .center).contentShape(Rectangle())
                     }.buttonStyle(.plain)
                         .accessibilityIdentifier("chat.process")
                         .accessibilityLabel(["执行过程",counts,process.actionTitle,wait?.title ?? process.liveTitle,
-                                             failures > 0 ? "\(failures) 次调用失败" : nil].compactMap { $0 }.joined(separator:"，"))
+                                             process.status == "failed" ? process.statusTitle : nil, failureSummary].compactMap { $0 }.joined(separator:"，"))
                         .accessibilityValue(expanded ? "已展开" : "已折叠")
                 }
                 if !running && !process.continued { actions }
@@ -1085,6 +1112,12 @@ struct AgentText: View {
     var streaming = false
     var progressive = false
     @Environment(\.accessibilityReduceMotion) private var reduced
+    var assistantAnswer = false
+    var historicalAnswer = false
+    @ScaledMetric(relativeTo:.callout) private var historyLimit: CGFloat = 140
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @State private var expanded = false
+    @State private var height: CGFloat = 0
     @State private var shown: String?
 
     var body: some View {
@@ -1113,8 +1146,33 @@ struct AgentText: View {
     }
 
     private func answer(_ text: String) -> some View {
-        MarkdownContent(source:text,blockSpacing:9).font(.callout).lineSpacing(4)
+        let content = MarkdownContent(source:text,blockSpacing:9).font(.callout).lineSpacing(4)
             .fixedSize(horizontal:false,vertical:true)
+        return Group {
+            if historicalAnswer && !streaming && !voiceOver {
+                let long = height > historyLimit + 1
+                VStack(alignment:.leading,spacing:4) {
+                    content
+                        .onGeometryChange(for:CGFloat.self) { $0.size.height } action: { height = $0 }
+                        .frame(maxHeight:long && !expanded ? historyLimit : nil,alignment:.top)
+                        .clipped()
+                        .mask {
+                            if long && !expanded {
+                                LinearGradient(stops:[.init(color:.black,location:0.85),.init(color:.clear,location:1)],startPoint:.top,endPoint:.bottom)
+                            } else { Color.black }
+                        }
+                    if long {
+                        Button(expanded ? "收起" : "展开全文") { expanded.toggle() }
+                            .buttonStyle(.plain).font(.meta).foregroundStyle(Color.paired(0x18603E,0xAAEACA))
+                            .frame(minHeight:28)
+                    }
+                }
+            } else { content }
+        }
+        .padding(.horizontal,assistantAnswer ? 12 : 0)
+        .padding(.vertical,assistantAnswer ? 9 : 0)
+        .background(assistantAnswer ? Color.paired(0xF6F7F8,0x242628) : Color.clear,
+                    in:RoundedRectangle(cornerRadius:15))
     }
 }
 

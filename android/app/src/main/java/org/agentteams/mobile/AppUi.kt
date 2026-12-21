@@ -397,16 +397,16 @@ import kotlinx.coroutines.flow.distinctUntilChanged
         }
         return
     }
-    val titles = listOf("助手", "我的团队", "工作台")
-    val icons = listOf(Icons.Outlined.ChatBubbleOutline, Icons.Outlined.People, Icons.Outlined.WorkOutline)
+    val titles = listOf("助手", "团队", "工作台", "首页")
+    val icons = listOf(Icons.Outlined.ChatBubbleOutline, Icons.Outlined.People, Icons.Outlined.WorkOutline, Icons.Outlined.Home)
+    val onHome = !pending && tab == 3
     val onBoard = !pending && tab == 2 && work == 0
     fun closeSearch() { boardSearch = false; boardQuery = "" }
     BackHandler(onBoard && boardSearch) { closeSearch() }
     BackHandler(pending) { pending = false }
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val compact = maxWidth < 600.dp
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth().background(if (onHome) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surface).padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (onBoard && boardSearch) {
                     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
                     SearchField(boardQuery, "搜索任务、Run ID、负责人或项目", Modifier.weight(1f).focusRequester(focus)) { boardQuery = it }
@@ -419,18 +419,20 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                         Image(painterResource(R.drawable.agentteams_brand), contentDescription = null, modifier = Modifier.size(32.dp))
                         Spacer(Modifier.width(8.dp))
                     }
-                    Text(if (pending) "待我处理" else titles[tab], Modifier.weight(1f).semantics { heading() },
-                        style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(if (pending) "待处理与提醒" else titles[tab], Modifier.weight(1f).semantics { heading() },
+                        style = if (onHome) MaterialTheme.typography.titleLarge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Normal)
+                        else MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (!pending) {
                         val count = state.reminders.size + state.questions.size + state.approvals.size + state.attention.size +
                             state.invites.size + state.rooms.sumOf { it.mentionCount(state.session?.userId.orEmpty()) }
                         val bell: @Composable () -> Unit = {
                             IconButton(onClick = { inbox = "inbox"; pending = true }) {
                                 BadgedBox(badge = { if (count > 0) Badge { Text(if (count > 99) "99+" else "$count") } }) {
-                                    Icon(Icons.Outlined.Notifications, "待我处理")
+                                    Icon(Icons.Outlined.Notifications, "待处理与提醒，${count} 条")
                                 }
                             }
                         }
+                        if (onHome) VoiceNavigation(state, model, "assistants")
                         if (onBoard) {
                             Surface(shape = RoundedCornerShape(24.dp), shadowElevation = 2.dp,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
@@ -442,33 +444,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                             Spacer(Modifier.width(6.dp))
                         } else bell()
                     }
-                    if (onBoard) {
-                        IconButton(onClick = { account = true }, modifier = Modifier.semantics { contentDescription = "账号与连接" }) {
-                            Avatar(state.profile?.name ?: "我", small = true, account = state.avatarKey(state.session?.userId))
-                        }
-                    } else if (compact) {
-                        var moreOpen by remember { mutableStateOf(false) }
-                        Box {
-                            IconButton(onClick = { moreOpen = true }) { Icon(Icons.Outlined.MoreHoriz, "更多操作") }
-                            DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
-                                DropdownMenuItem(text = { Text("刷新") }, leadingIcon = { Icon(Icons.Default.Refresh, null) },
-                                    enabled = !state.loading, onClick = {
-                                        moreOpen = false
-                                        model.refresh()
-                                    })
-                                DropdownMenuItem(text = { Text("账号与连接") }, leadingIcon = {
-                                    Avatar(state.profile?.name ?: "我", small = true, account = state.avatarKey(state.session?.userId))
-                                }, onClick = {
-                                    moreOpen = false
-                                    account = true
-                                })
-                            }
-                        }
-                    } else {
-                        IconButton(onClick = model::refresh, enabled = !state.loading) { Icon(Icons.Default.Refresh, "刷新") }
-                        IconButton(onClick = { account = true }, modifier = Modifier.semantics { contentDescription = "账号与连接" }) {
-                            Avatar(state.profile?.name ?: "我", small = true, account = state.avatarKey(state.session?.userId))
-                        }
+                    IconButton(onClick = { account = true }, modifier = Modifier.semantics { contentDescription = "账号与连接" }) {
+                        Avatar(state.profile?.name ?: "我", small = true, account = state.avatarKey(state.session?.userId))
                     }
                 }
             }
@@ -495,7 +472,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
             HorizontalDivider()
         }
         Box(Modifier.weight(1f)) {
-            val page = if (pending) -1 else if (tab == 2) tab + work else tab
+            val page = if (pending) -1 else if (onHome) 5 else if (tab == 2) tab + work else tab
             pages.SaveableStateProvider(page) {
                 when (page) {
                     -1 -> if (inbox == "inbox") WorkbenchScreen(state, model) else VoiceInbox(state, model, inbox)
@@ -504,9 +481,14 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                     2 -> TaskBoardScreen(state, model::consumeVoice, boardQuery, byProject, sortName, model::taskMeta, model, model::openTask)
                     3 -> Artifacts(state, model)
                     4 -> WorkspaceFilesScreen(model)
+                    5 -> HomeScreen(state, model, showInbox = { inbox = it; pending = true }, showTasks = {
+                        closeSearch()
+                        work = 0
+                        model.selectTab(2)
+                    })
                 }
             }
-            if (page != 3) VoiceDock(state, model, when {
+            if (page != 3 && !onHome) VoiceDock(state, model, when {
                 pending || tab == 0 -> "assistants"
                 tab == 1 -> "teams"
                 else -> "workbench"
@@ -515,7 +497,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
         if (!pending) {
             HorizontalDivider()
             Row(Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
-                titles.forEachIndexed { index, title ->
+                listOf(3, 0, 2, 1).forEach { index ->
+                    val title = titles[index]
                     Column(Modifier.weight(1f).background(if (tab == index) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
                         .selectable(tab == index, role = Role.Tab) { model.selectTab(index) }.heightIn(min = 51.dp).padding(5.dp),
                         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
@@ -551,6 +534,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                 }
                 Text(if (!connected) "连接后可更换头像" else if (updated) "头像已更新" else "更换头像")
             }
+            TextButton(onClick = { model.refresh(); close() }, enabled = !state.loading) { Text("刷新数据") }
             Text("Matrix", style = MaterialTheme.typography.labelLarge)
             Text(state.session?.matrix.orEmpty())
             Text("Controller", style = MaterialTheme.typography.labelLarge)
@@ -621,7 +605,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
         if (state.reminders.isEmpty()) item { EmptyRow("没有未读的助手提醒") }
         items(state.reminders, key = { "reminder:${it.first}:${it.second.id}" }) { (roomId, message) ->
             val title = message.content.obj("org.agentteams.assistant_reminder")?.text("title").orEmpty()
-            SummaryRow(title, message.body, account = state.avatarKey(message.sender)) {
+            SummaryRow(title, message.body, account = state.avatarKey(message.sender, state.matrix.rooms[roomId])) {
                 model.openRoom(roomId, eventId = message.id)
             }
         }
@@ -642,7 +626,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
             .forEach { (section, conversations) ->
                 item { SectionTitle(section) }
                 items(conversations, key = { it.id }) { destination ->
-                    ConversationRow(destination.name, state.matrix.rooms.getValue(destination.id), state.avatarKey(destination.target)) { model.openConversation(destination) }
+                    ConversationRow(destination.name, state.matrix.rooms.getValue(destination.id), state.assistantAvatar(destination)) { model.openConversation(destination) }
                 }
             }
     }

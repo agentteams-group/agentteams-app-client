@@ -32,6 +32,40 @@ struct SessionTests {
         return (store,vault)
     }
 
+    @Test func homeSeparatesNewFromUnreadAndResumesLastOutgoingChat() throws {
+        let (store,_) = try setup()
+        store.profile = Profile(name:"alice",permissionLevel:1,accessibleTeams:nil)
+        store.managers = try JSONDecoder().decode([Assistant].self,from:Data(#"""
+        [{"name":"A","roomID":"a","matrixUserID":"@a:s"},{"name":"B","roomID":"b","matrixUserID":"@b:s"}]
+        """#.utf8))
+        func event(_ id:String,_ time:Double,_ sender:String,_ recipient:String? = nil) -> MatrixEvent {
+            var content: [String:JSONValue] = ["msgtype":.string("m.text"),"body":.string(id)]
+            if let recipient {
+                content["org.agentteams.assistant_reminder"] = .object(["recipient":.string(recipient),"title":.string("提醒")])
+            }
+            return MatrixEvent(event_id:id,sender:sender,type:"m.room.message",origin_server_ts:time,
+                               state_key:nil,redacts:nil,content:content)
+        }
+        let user = "@alice:s"
+        var a = ChatRoom(id:"a")
+        a.ingest([event("$ask",10,user),event("$first",11,"@a:s",user),event("$reply",14,"@a:s"),
+                  event("$report",15,"@a:s",user),event("$other",16,"@a:s","@other:s")])
+        a.unread = 4
+        var b = ChatRoom(id:"b")
+        b.ingest([event("$continue",12,user)])
+        store.matrix.rooms = ["a":a,"b":b]
+        let since = Date(timeIntervalSince1970:0.013)
+        let digest = HomeDigest(store,since:since)
+        #expect(digest.recent.first?.id == "b")
+        #expect(digest.received == 1 && digest.unread == 2)
+        #expect(digest.reminders.first?.message.id == "$report")
+        store.matrix.rooms["a"]?.unread = 0
+        #expect(HomeDigest(store,since:since).unread == 0)
+        store.profile = Profile(name:"alice",permissionLevel:2,accessibleTeams:nil)
+        #expect(HomeDigest(store,since:since).received == 0)
+        #expect(HomeDigest(store,since:since).recent.isEmpty)
+    }
+
     @Test func attachmentDismissalOnlyUncoversChatForCurrentPicker() throws {
         let (store,_) = try setup()
         var current: AttachButton.Picker?
@@ -287,7 +321,7 @@ struct SessionTests {
         #expect(store.memberRole("@leader:s",room:leader.id) == "团队负责人")
         #expect(store.drafts["!private:s|"]?.text == "private")
         await store.logout()
-        #expect(store.drafts.isEmpty && vault.saved == nil && store.selectedTab == 0)
+        #expect(store.drafts.isEmpty && vault.saved == nil && store.selectedTab == 3)
     }
 
     @Test func lostRoomDoesNotReopenOnLaterRefresh() async throws {
@@ -309,7 +343,7 @@ struct SessionTests {
             let (store,_) = try setup()
             await store.refresh()
             let ok = await store.login(matrix:address,controller:controller,username:login,password:"pass")
-            #expect(ok && store.selectedTab == 0 && store.drafts.isEmpty)
+            #expect(ok && store.selectedTab == 3 && store.drafts.isEmpty)
             store.matrix.nextBatch = "sync"
             store.matrix.rooms["!team:s"] = ChatRoom(id:"!team:s")
             store.matrix.rooms[leader.id] = ChatRoom(id:leader.id)

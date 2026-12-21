@@ -254,6 +254,31 @@ private struct SlideIndex: View {
     }
 }
 
+// Release the WebKit importer as soon as the first frame has been captured.
+struct SlideCover: View {
+    let file: FileDownload
+    let finish: (UIImage?) -> Void
+    @State private var view: WKWebView?
+    @State private var pages: Int?
+
+    var body: some View {
+        SlideCanvas(url:file.url,view:$view,count:$pages,overlappingText:.constant(""))
+            .allowsHitTesting(false)
+            .task(id:pages) {
+                guard let pages else { return }
+                guard pages > 0, let view else { finish(nil); return }
+                // Wait for the importer to paint embedded images after fitting the page.
+                do { try await Task.sleep(for:.milliseconds(350)) } catch { return }
+                let config = WKPDFConfiguration()
+                // Office documents can use a layout viewport wider than the WebView.
+                config.rect = CGRect(origin:.zero,size:view.scrollView.contentSize)
+                let data = try? await view.pdf(configuration:config)
+                let image = data.flatMap { PDFDocument(data:$0)?.page(at:0)?.thumbnail(of:CGSize(width:240,height:135),for:.cropBox) }
+                if !Task.isCancelled { finish(image) }
+            }
+    }
+}
+
 private struct SlideCanvas: UIViewRepresentable {
     let url: URL
     @Binding var view: WKWebView?

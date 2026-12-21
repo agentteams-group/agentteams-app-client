@@ -45,6 +45,48 @@ func chatGalleryImages(_ references: [TeamFile], photo: WorkspaceFile?) -> [Brow
     return files.count > 1 ? files : []
 }
 
+#if os(iOS)
+struct ChatReferenceList: View {
+    let store: AppStore
+    let files: [TeamFile]
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var expanded = false
+
+    private func video(_ file: TeamFile) -> Bool {
+        ["mp4","mov","m4v"].contains((file.name as NSString).pathExtension.lowercased())
+    }
+
+    var body: some View {
+        let images = files.filter(isGalleryImage).map(BrowserFile.team)
+        let documents = files.filter { !isGalleryImage($0) && !video($0) }
+        if !images.isEmpty { ChatImageGallery(store:store,files:images) }
+        ForEach(files.filter(video)) { file in
+            if store.session?.dashboardID != nil {
+                ChatVideoAttachment(store:store,file:.team(file)).id(file).padding(.vertical,6)
+            } else {
+                FileRow(store:store,item:.team(file))
+            }
+        }
+        if !documents.isEmpty {
+            VStack(alignment:.leading,spacing:5) {
+                ForEach(documents.prefix(expanded ? documents.count : 3)) { file in
+                    NavigationLink {
+                        FilePreview(store:store,file:.team(file))
+                    } label: {
+                        FileRow(store:store,item:.team(file)).metadata(largeText:typeSize.isAccessibilitySize,chat:true)
+                    }.buttonStyle(.plain).navigationLinkIndicatorVisibility(.hidden)
+                }
+                if documents.count > 3 {
+                    Button(expanded ? "收起文件" : "展开其余 \(documents.count - 3) 个文件") {
+                        expanded.toggle()
+                    }.font(.meta).foregroundStyle(Color.paired(0x18603E,0xAAEACA)).frame(minHeight:32)
+                }
+            }
+        }
+    }
+}
+#endif
+
 struct ChatImageGallery: View {
     let store: AppStore
     let files: [BrowserFile]
@@ -71,7 +113,10 @@ struct ChatImageGallery: View {
                 } label: {
                     Color.canvas.aspectRatio(16/9,contentMode:.fit)
                         .overlay { thumbnail(current) }
-                        .clipShape(RoundedRectangle(cornerRadius:13))
+                        #if os(iOS)
+                        .frame(maxWidth:512)
+                        #endif
+                        .clipShape(RoundedRectangle(cornerRadius:12))
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain).navigationLinkIndicatorVisibility(.hidden)
                     .accessibilityLabel((unavailable.contains(current) ? "图片不可用，重新查看 " : "查看原图 ") + current.displayName)
@@ -86,49 +131,73 @@ struct ChatImageGallery: View {
                         }
                     }
                     #endif
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal) {
-                        LazyHStack(spacing:4) {
-                            ForEach(files.indices,id:\.self) { index in
-                                let file = files[index]
-                                Button {
-                                    withAnimation(reduceMotion ? nil : .easeOut(duration:0.18)) {
-                                        selected = file
-                                        proxy.scrollTo(index,anchor:.center)
-                                    }
-                                } label: {
-                                    thumbnail(file,fill:true)
-                                        .frame(width:46,height:46).clipShape(RoundedRectangle(cornerRadius:8))
-                                        .padding(3)
-                                        .overlay {
-                                            if current == file {
-                                                RoundedRectangle(cornerRadius:11).strokeBorder(Color.ink,lineWidth:1.5)
-                                            }
+                #if os(iOS)
+                .overlay(alignment:.topLeading) {
+                    if files.count > 1, let index = files.firstIndex(of:current) {
+                        Text("\(index + 1) / \(files.count)").font(.caption.monospacedDigit())
+                            .foregroundStyle(.white).padding(.horizontal,9).padding(.vertical,4)
+                            .background(.black.opacity(0.58),in:Capsule()).padding(8).allowsHitTesting(false)
+                    }
+                }
+                .simultaneousGesture(DragGesture(minimumDistance:24).onEnded { swipe in
+                    guard abs(swipe.translation.width) > abs(swipe.translation.height) * 1.5,
+                          let index = files.firstIndex(of:current) else { return }
+                    let next = index + (swipe.translation.width < 0 ? 1 : -1)
+                    if files.indices.contains(next) { selected = files[next] }
+                })
+                #endif
+                if files.count > 1 {
+                    ScrollViewReader { proxy in
+                        ScrollView(.horizontal) {
+                            LazyHStack(spacing:4) {
+                                ForEach(files.indices,id:\.self) { index in
+                                    let file = files[index]
+                                    Button {
+                                        withAnimation(reduceMotion ? nil : .easeOut(duration:0.18)) {
+                                            selected = file
+                                            proxy.scrollTo(index,anchor:.center)
                                         }
-                                        .contentShape(Rectangle())
-                                }.buttonStyle(.plain).id(index)
-                                    .accessibilityLabel("第 \(index+1) 张，共 \(files.count) 张，" + file.displayName)
-                                    .accessibilityIdentifier("gallery.thumbnail.\(index)")
-                                    .accessibilityAddTraits(current == file ? .isSelected : [])
-                                    .task(id:file) {
-                                        if !unavailable.contains(file) { await load(file) }
-                                    }
-                                    .onDisappear {
-                                        if files.count > 20, file != current { previews[file] = nil }
-                                    }
+                                    } label: {
+                                        thumbnail(file,fill:true)
+                                            .frame(width:46,height:46).clipShape(RoundedRectangle(cornerRadius:8))
+                                            .padding(3)
+                                            .overlay {
+                                                if current == file {
+                                                    RoundedRectangle(cornerRadius:11).strokeBorder(Color.ink,lineWidth:1.5)
+                                                }
+                                            }
+                                            .contentShape(Rectangle())
+                                    }.buttonStyle(.plain).id(index)
+                                        .accessibilityLabel("第 \(index+1) 张，共 \(files.count) 张，" + file.displayName)
+                                        .accessibilityIdentifier("gallery.thumbnail.\(index)")
+                                        .accessibilityAddTraits(current == file ? .isSelected : [])
+                                        .task(id:file) {
+                                            if !unavailable.contains(file) { await load(file) }
+                                        }
+                                        .onDisappear {
+                                            if files.count > 20, file != current { previews[file] = nil }
+                                        }
+                                }
+                            }
+                        }.scrollIndicators(.hidden).frame(height:52)
+                        #if os(iOS)
+                        .onChange(of:selected) { _, next in
+                            if let next, let index = files.firstIndex(of:next) { proxy.scrollTo(index,anchor:.center) }
+                        }
+                        #endif
+                        .onChange(of:files) { _, items in
+                            let visible = Set(items)
+                            previews = previews.filter { visible.contains($0.key) }
+                            unavailable.formIntersection(visible)
+                            failed.formIntersection(visible)
+                            if let selected, !visible.contains(selected) {
+                                self.selected = nil
+                                proxy.scrollTo(0,anchor:.leading)
                             }
                         }
-                    }.scrollIndicators(.hidden).frame(height:52)
-                    .onChange(of:files) { _, items in
-                        let visible = Set(items)
-                        previews = previews.filter { visible.contains($0.key) }
-                        unavailable.formIntersection(visible)
-                        failed.formIntersection(visible)
-                        if let selected, !visible.contains(selected) {
-                            self.selected = nil
-                            proxy.scrollTo(0,anchor:.leading)
-                        }
                     }
+                } else {
+                    Color.clear.frame(height:0).task(id:current) { await load(current) }
                 }
             }
         }

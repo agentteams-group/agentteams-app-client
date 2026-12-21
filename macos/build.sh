@@ -23,6 +23,10 @@ if [[ -f "$zip/ZIPFoundation.o" ]]; then
 else
   flags+=("$zip"/ZIPFoundation.build/*.swift.o)
 fi
+avatars=(../ios/Sources/ATUI/Avatars/{agentteams,animal-*,open-peeps-*}.png)
+if [[ "${1:-}" == test || "${1:-}" == snapshot ]]; then
+  cp "${avatars[@]}" "$out/"
+fi
 if [[ "${1:-}" == test ]]; then
   swiftc "${flags[@]}" -D SNAPSHOT Sources/Core/*.swift Sources/*.swift Tests/*Checks.swift -o "$out/Checks"
   exec "$out/Checks"
@@ -34,6 +38,7 @@ if [[ "${1:-}" == snapshot ]]; then
 fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp Info.plist "$app/Contents/"
+cp "${avatars[@]}" "$app/Contents/Resources/"
 cp ../ios/Sources/ATUI/Brand/Tool*.png AgentTeams.icns WorkspaceNight.webp ../ios/Sources/ATUI/Brand/AgentTeamsBrand.png ../ios/Sources/ATUI/Avatars/childbot-*.png "$app/Contents/Resources/"
 swiftc "${flags[@]}" -module-name AgentTeams Sources/Core/*.swift Sources/*.swift -o "$app/Contents/MacOS/AgentTeams"
 codesign --force --sign - "$app"

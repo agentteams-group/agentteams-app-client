@@ -5,6 +5,13 @@ import ATCore
 
 extension WorkFile {
     func scaledImage(_ login:LoginSession,transport:URLSession) async throws -> CGImage? {
+        if case .team = source {
+            guard size > 0, size <= 16 * 1024 * 1024 else { return nil }
+            let data = try await read(login,limit:16 * 1024 * 1024)
+            guard let image = CGImageSourceCreateWithData(data as CFData,nil) else { return nil }
+            return CGImageSourceCreateThumbnailAtIndex(image,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,
+                kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:800] as CFDictionary)
+        }
         guard case .media(let raw) = source,let parts = Portrait.media(raw) else { return nil }
         let account = login.account
         let url = account.matrix.url(["_matrix","client","v1","media","thumbnail"] + parts,
@@ -39,6 +46,19 @@ extension Workspace {
     }
 }
 
+struct GalleryThumbnail:View {
+    let store:Workspace
+    let file:WorkFile
+    @State private var image:CGImage?
+    var body:some View {
+        Color.canvas.frame(width:44,height:44).overlay {
+            if let image { Image(decorative:image,scale:1).resizable().scaledToFill() }
+            else { Image(systemName:"photo") }
+        }.clipShape(RoundedRectangle(cornerRadius:7))
+            .task(id:file.id) { image = await store.thumbnail(file) }
+    }
+}
+
 struct ChatImage:View {
     let store:Workspace
     let file:WorkFile
@@ -50,11 +70,9 @@ struct ChatImage:View {
         Button { store.preview = file } label: {
             VStack(alignment:mine ? .trailing : .leading,spacing:4) {
                 if let image {
-                    let scale = min((mine ? 88.0 : 300.0) / CGFloat(image.width),
-                                    (mine ? 88.0 : 220.0) / CGFloat(image.height),1)
-                    Image(decorative:image,scale:1).resizable().scaledToFit()
-                        .frame(maxWidth:CGFloat(image.width)*scale,maxHeight:CGFloat(image.height)*scale)
-                        .clipShape(RoundedRectangle(cornerRadius:9))
+                    Color.canvas.aspectRatio(16/9,contentMode:.fit).frame(maxWidth:320)
+                        .overlay { Image(decorative:image,scale:1).resizable().scaledToFit() }
+                        .clipShape(RoundedRectangle(cornerRadius:10))
                 } else if loading {
                     ProgressView().controlSize(.small).frame(width:88,height:66)
                 } else {

@@ -115,10 +115,12 @@ struct RootView: View {
         Group {
             if let s = store.session {
                 HStack(spacing:0) {
-                    let conversations = store.section == .work ? [] : store.conversations.filter { $0.assistant == assistants }
+                    let conversations = store.section == .work || store.section == .home ? [] : store.conversations.filter { $0.assistant == assistants }
                     sidebar(s,rooms:conversations)
                     Divider()
-                    if store.section == .work {
+                    if store.section == .home {
+                        DesktopHome(store:store).id(s.id)
+                    } else if store.section == .work {
                         Workbench(store:store)
                     } else {
                         let row = conversations.first { $0.id == store.selected }
@@ -127,11 +129,7 @@ struct RootView: View {
                             Divider()
                         }
                         if let room = store.room,let row {
-                            Timeline(store:store,room:room,row:row,compact:compact,listHidden:$listHidden, startNavigation: { continuous in
-                                guard !navigating else { return }
-                                continuousVoice = continuous
-                                navigating = true
-                            }).id(room.id)
+                            Timeline(store:store,room:room,row:row,compact:compact,listHidden:$listHidden).id(room.id)
                         } else {
                             ContentUnavailableView("选择会话",systemImage:"bubble.left.and.bubble.right",
                                 description:Text(store.matrix.nextBatch == nil ? "正在同步…" : "从左侧打开一个已加入的会话"))
@@ -149,6 +147,12 @@ struct RootView: View {
         } action: { layout = $0 }
         .background(Color.surface)
         .overlay {
+            if !navigating, store.session != nil {
+                DesktopVoiceDock { continuous in
+                    continuousVoice = continuous
+                    navigating = true
+                }
+            }
             if navigating, let signed = store.signed {
                 NavigationBubble(store:store,signed:signed,presented:$navigating,continuous:continuousVoice).id(signed.account.id)
             }
@@ -216,21 +220,6 @@ struct RootView: View {
                 }
             }
             Spacer()
-            Button { continuousVoice = false; navigating = true } label: {
-                HStack(spacing:11) {
-                    Image(systemName:"mic").frame(width:19)
-                    if !narrow { Text("语音导航"); Spacer() }
-                }.padding(.horizontal,10).frame(height:36).contentShape(Rectangle())
-            }.buttonStyle(.plain).help("语音导航").accessibilityLabel("语音导航")
-                .accessibilityIdentifier("navigation.voice").disabled(navigating)
-                .contextMenu {
-                    Button("持续语音 · 停顿一秒后自动发送") { continuousVoice = true; navigating = true }
-                }
-            if !narrow && !navigating {
-                Button("持续语音",systemImage:"waveform") { continuousVoice = true; navigating = true }
-                    .buttonStyle(.plain).help("在助手会话中停顿一秒后自动发送，其他页面仅导航")
-                    .accessibilityIdentifier("navigation.continuous")
-            }
             if store.syncError != nil {
                 Button { store.syncRetry = UUID() } label: {
                     HStack {
@@ -248,7 +237,9 @@ struct RootView: View {
                 }.buttonStyle(.plain).font(.caption).foregroundStyle(Color.pendingTool).help(warning).accessibilityLabel(warning)
             }
             Divider()
-            HStack(spacing:6) {
+            let layout = narrow ? AnyLayout(VStackLayout(spacing:10)) : AnyLayout(HStackLayout(spacing:6))
+            layout {
+                if narrow { InboxButton(store:store) }
                 Menu {
                     Text(session.userID)
                     Text(session.matrix.base.absoluteString)
@@ -263,6 +254,10 @@ struct RootView: View {
                         if !narrow { Text(store.profile?.name ?? "账号与连接").lineLimit(1) }
                     }
                 }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).accessibilityLabel(store.profile?.name ?? "账号与连接")
+                if !narrow {
+                    Spacer(minLength:0)
+                    InboxButton(store:store)
+                }
             }.padding(narrow ? 0 : 7)
         }.padding(9).frame(width:assistants && assistantOpen ? (compact ? 222 : 248) : narrow ? 60 : 160).background(Color.canvas.opacity(0.55))
     }
@@ -430,7 +425,6 @@ struct RoomList: View {
                     Text(store.section.rawValue).font(.system(size:18,weight:.medium))
                     Spacer()
                 }
-                InboxButton(store:store,rooms:rooms,aggregate:true,onSelect:onSelect)
             }.padding(.top,embedded ? 2 : 14).padding(.horizontal,embedded ? 4 : 16)
             if !embedded {
                 TextField("搜索会话",text:$store.search).textFieldStyle(.roundedBorder).padding(.horizontal,12)

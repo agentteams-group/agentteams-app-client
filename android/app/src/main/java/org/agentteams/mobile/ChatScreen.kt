@@ -70,6 +70,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -309,6 +312,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     val assistantPeer = assistantRoom?.let { it.target?.takeIf(String::isNotBlank)
         ?: members.keys.singleOrNull { id -> id in agents } }
     val groupReadStatus = state.matrix.usesGroupReadStatus(destination.id, assistant)
+    val historyEnd = if (assistant) messages.indexOfLast { it.sender == state.session?.userId } else messages.lastIndex
     LaunchedEffect(state.tasks, state.taskIndexComplete, assistant) {
         if (!assistant || !state.taskIndexComplete) return@LaunchedEffect
         val created = state.tasks.filter { task ->
@@ -757,7 +761,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                             rotationX = if (busy && actions) -14f else rotationY * .35f
                         }) {
                             AssistantPortrait(model.api, state.session, agent?.name, mode) {
-                                Avatar(destination.name, account = state.avatarKey(assistantPeer) ?: teamIcon, size = 32)
+                                Avatar(destination.name, account = state.avatarKey(assistantPeer, room) ?: teamIcon, size = 32)
                             }
                         }
                         Text(destination.name,Modifier.semantics { heading() },style = MaterialTheme.typography.labelSmall,
@@ -776,7 +780,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
             } else {
                 val group = team?.let { state.groupAvatars(it) }.orEmpty()
                 if (group.size > 1) GroupAvatar(group)
-                else Avatar(destination.name, account = state.avatarKey(destination.target) ?: teamIcon)
+                else Avatar(destination.name, account = state.assistantAvatar(destination) ?: teamIcon)
                 Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                     Text(destination.name, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(if (thread != null) "话题" else if (destination.target != null) "助手" else "协作房间 · ${members.size + 1} 位成员",
@@ -1000,7 +1004,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                             }) { time ->
                                 val waitingForDecision = runLabel != null && execution?.appliesTo(message) == true
                                 Column {
-                                    MessageBubble(message, time, elapsed[message.id], state, model, thumbnails, previous, inlineReply, compactApproval, waitingForDecision, runLabel.takeIf { message.id == summaryId }, focusedCall, focusedActivity, stop, ::locate, assistantPeer, groupReadStatus, managerInput, secureMarkers[message.id], preview = { referencePreview = it }, review = { text ->
+                                    MessageBubble(message, messages.lastIndex - index < historyEnd && hit == null && !message.streaming && !message.stopped, time, elapsed[message.id], state, model, thumbnails, previous, inlineReply, compactApproval, waitingForDecision, runLabel.takeIf { message.id == summaryId }, focusedCall, focusedActivity, stop, ::locate, assistantPeer, groupReadStatus, managerInput, secureMarkers[message.id], preview = { referencePreview = it }, review = { text ->
                                         if (!canReplaceDraft()) {
                                             inputError = "请先处理当前草稿或引用，再选择审查问题"
                                         } else {
@@ -1237,7 +1241,7 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
     }
 }
 
-@Composable internal fun MessageText(body: String, mine: Boolean, plain: Boolean = false, manager: Boolean = false, openMenu: () -> Unit) {
+@Composable internal fun MessageText(body: String, mine: Boolean, agent: Boolean = false, manager: Boolean = false, historical: Boolean = false, openMenu: () -> Unit) {
     val team = if (mine && manager) remember(body) { SquadCatalog.deploymentTeam(body) } else null
     if (team != null) {
         var details by rememberSaveable { mutableStateOf(false) }
@@ -1254,14 +1258,34 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
             confirmButton = { TextButton(onClick = { details = false }) { Text("关闭") } })
         return
     }
-    val shape = if (mine) RoundedCornerShape(11.dp, 0.dp, 11.dp, 11.dp) else RoundedCornerShape(0.dp, 11.dp, 11.dp, 11.dp)
-    val bg = if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer
-    Box((if (plain) Modifier.fillMaxWidth() else Modifier.widthIn(max = 310.dp).background(bg, shape))
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val bg = when {
+        mine -> if (dark) Color(0xff163829) else Color(0xffedf8f1)
+        agent -> if (dark) Color(0xff242628) else Color(0xfff6f7f8)
+        else -> if (dark) Color(0xff1b1d22) else Color(0xfff1f2f4)
+    }
+    val density = LocalDensity.current
+    val limit = with(density) { 138.sp.toDp() }
+    val collapse = historical && LocalContext.current.getSystemService(android.view.accessibility.AccessibilityManager::class.java)?.isTouchExplorationEnabled != true
+    var expanded by rememberSaveable(body) { mutableStateOf(false) }
+    var overflow by remember(body, limit) { mutableStateOf(false) }
+    Column(Modifier.widthIn(max = if (mine) 310.dp else 736.dp).background(bg, RoundedCornerShape(15.dp))
         .combinedClickable(onClickLabel = "打开消息菜单", onLongClick = openMenu, onClick = openMenu)
-        .then(if (plain) Modifier else Modifier.padding(horizontal = 9.dp, vertical = 6.dp))) {
-        if (body.contains(markdownToken) || hasTable(body) || LocalMessageMentions.current?.hasMention(body) == true)
-            MarkdownText(body, onMessage = openMenu)
-        else Text(body, style = chatBody)
+        .padding(horizontal = 12.dp, vertical = 9.dp)) {
+        Box(if (collapse && !expanded) Modifier.heightIn(max = limit).clipToBounds() else Modifier) {
+            Box(Modifier.wrapContentHeight(Alignment.Top, unbounded = true).onSizeChanged {
+                overflow = it.height > with(density) { limit.roundToPx() } + 1
+            }) {
+                if (body.contains(markdownToken) || hasTable(body) || LocalMessageMentions.current?.hasMention(body) == true)
+                    MarkdownText(body, onMessage = openMenu)
+                else Text(body, style = chatBody)
+            }
+            if (collapse && overflow && !expanded) Box(Modifier.align(Alignment.BottomCenter)
+                .matchParentSize().background(Brush.verticalGradient(0.85f to Color.Transparent, 1f to bg)))
+        }
+        if (collapse && overflow) Text(if (expanded) "收起" else "展开全文",
+            Modifier.clickable { expanded = !expanded }.padding(vertical = 6.dp),
+            color = if (dark) Color(0xffaaeaca) else Color(0xff18603e), style = MaterialTheme.typography.labelMedium)
     }
 }
 
@@ -1285,7 +1309,7 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
     return null
 }
 
-@Composable private fun MessageBubble(message: ChatMessage, time: String, elapsed: Long?, state: AppState, model: AppViewModel, thumbnails: ChatThumbnails, previous: ChatMessage?, inlineReply: String?, compactApproval: Boolean, waitingForDecision: Boolean, runLabel: String?, focusedCall: String?, focusedActivity: String?, stop: (() -> Unit)?, locate: (String) -> Unit, assistantPeer: String?, groupReadStatus: Boolean, managerInput: ManagerInputContext?, secureMarker: SecureInputMarker?, preview: (FileReference) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
+@Composable private fun MessageBubble(message: ChatMessage, historical: Boolean, time: String, elapsed: Long?, state: AppState, model: AppViewModel, thumbnails: ChatThumbnails, previous: ChatMessage?, inlineReply: String?, compactApproval: Boolean, waitingForDecision: Boolean, runLabel: String?, focusedCall: String?, focusedActivity: String?, stop: (() -> Unit)?, locate: (String) -> Unit, assistantPeer: String?, groupReadStatus: Boolean, managerInput: ManagerInputContext?, secureMarker: SecureInputMarker?, preview: (FileReference) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
     val mine = message.sender == state.session?.userId
     val room = state.matrix.rooms[state.selectedRoom?.id]
     val name = if (mine) "你" else room?.members?.get(message.sender)?.removePrefix("@")?.substringBefore(':') ?: message.sender
@@ -1371,7 +1395,7 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
                     if (secureMarker.message.isNotBlank()) MessageText(secureMarker.message,false,direct) { menu = true }
                     key(managerInput,secureMarker.id) { ManagerSecureInputCard(managerInput,secureMarker,model) }
                 }
-                else if (message.blocks.isNotEmpty() || message.runProcess != null) RunContent(message, state, model, link, linkedTask != null, runLabel, focusedCall, review, focusedActivity, stop, recipient) { menu = true }
+                else if (message.blocks.isNotEmpty() || message.runProcess != null) RunContent(message, state, model, link, linkedTask != null, runLabel, focusedCall, review, focusedActivity, stop, recipient, historical) { menu = true }
                 else if (healthTitle != null) {
                     var expanded by remember(message.id) { mutableStateOf(false) }
                     Text(if (expanded) "▾ $healthTitle" else "▸ $healthTitle",
@@ -1380,7 +1404,7 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
                     if (expanded) MessageText(raw, mine, direct) { menu = true }
                 }
                 else if (request?.prompt == null && text.isNotBlank()) MessageText(
-                    answerText?.let { message.hidingAssistantAddress(it, recipient) } ?: text, mine, direct, managerInput != null
+                    answerText?.let { message.hidingAssistantAddress(it, recipient) } ?: text, mine, direct || message.sender in state.agentIds, managerInput != null, historical
                 ) { menu = true }
                 if (menu) DropdownMenu(expanded = true, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("复制") }, onClick = { clipboard.setText(AnnotatedString(raw)); menu = false })
@@ -1420,18 +1444,22 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
             }
             if (message.fileRefs.isNotEmpty()) {
                 val owner = room?.let { state.referenceTeam(it.id) }
-                message.fileRefs.forEach { ReferencedFile(it, owner, preview) }
+                ReferenceList(message.fileRefs, owner, state, model, thumbnails, preview)
             }
             if (message.hasFile) ChatAttachment(message, state, model, thumbnails)
             val images = message.relatedFiles.filter {
                 it.content.text("msgtype") == "m.image" && it.attachment != null && it.flaggedArtifact == null
             }
-            for (delivery in message.relatedFiles) key(delivery.id) {
+            val documents = message.relatedFiles.filter { it !in images && !it.videoAttachment && it.flaggedArtifact == null }
+            var allFiles by rememberSaveable(message.id) { mutableStateOf(false) }
+            val hiddenFiles = if (allFiles) emptyList() else documents.drop(3)
+            for (delivery in message.relatedFiles) if (delivery !in hiddenFiles) key(delivery.id) {
                 when {
                     images.size < 2 || delivery !in images -> ChatAttachment(delivery, state, model, thumbnails)
                     delivery == images.first() -> ChatGallery(images, state, model, thumbnails)
                 }
             }
+            if (documents.size > 3) Action(if (allFiles) "收起文件" else "展开其余 ${documents.size-3} 个文件") { allFiles = !allFiles }
             if (request != null && room != null) {
                 val status = requestStatus(request.receipt(room.messages), request.expiresAt,
                     request.id in state.submitted || request.sentBy(state.session?.userId.orEmpty(), room.messages),
@@ -1541,10 +1569,15 @@ internal class ChatThumbnails {
     var selected by rememberSaveable { mutableStateOf(images.first().id) }
     val current = images.find { it.id == selected } ?: images.first()
     var viewing by rememberSaveable { mutableStateOf(false) }
-    key(current.id) {
-        ChatAttachment(current, state, model, thumbnails, viewing, { viewing = it }) { delta ->
-            images.getOrNull(images.indexOf(current) + delta)?.let { selected = it.id }
+    Box {
+        key(current.id) {
+            ChatAttachment(current, state, model, thumbnails, viewing, { viewing = it }) { delta ->
+                images.getOrNull(images.indexOf(current) + delta)?.let { selected = it.id }
+            }
         }
+        Text("${images.indexOf(current)+1} / ${images.size}", Modifier.padding(8.dp)
+            .background(Color.Black.copy(alpha=.6f), RoundedCornerShape(12.dp)).padding(horizontal=8.dp,vertical=3.dp),
+            style=MaterialTheme.typography.labelSmall,color=Color.White)
     }
     LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         itemsIndexed(images, key = { _, image -> image.id }) { index, image ->
@@ -1702,7 +1735,7 @@ internal class ChatThumbnails {
         } else null
         if (thumb != null) {
             Box {
-                Image(thumb.asImageBitmap(), "查看原图 $filename", Modifier.sizeIn(maxWidth = 242.dp, maxHeight = 216.dp)
+                Image(thumb.asImageBitmap(), "查看原图 $filename", Modifier.widthIn(max = 320.dp).fillMaxWidth().aspectRatio(16f / 9)
                     .clip(RoundedCornerShape(10.dp))
                     .clickable(enabled = !working) { open() })
                 Box(Modifier.align(Alignment.TopEnd)) { FileMenu(null, !working, includeArtifact = true, overlay = true) }
@@ -1715,13 +1748,9 @@ internal class ChatThumbnails {
                 Row(Modifier.weight(1f).heightIn(min = 56.dp).clickable(enabled = !working) { open() }.padding(horizontal = 9.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                     val colors = MaterialTheme.colorScheme
-                    Box(Modifier.size(36.dp).background(if (ext == "PDF") colors.errorContainer else colors.surface, RoundedCornerShape(7.dp)),
-                        contentAlignment = Alignment.Center) {
-                        if (ext.isEmpty() || ext.length > 4) Icon(Icons.Outlined.Description, null, Modifier.size(18.dp))
-                        else Text(ext, style = MaterialTheme.typography.labelSmall, color = if (ext == "PDF") colors.onErrorContainer else colors.onSurface)
-                    }
+                    ChatFileIcon(filename, size, thumbnails, url) { model.attachment(url).bytes }
                     Column {
-                        Text(filename, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
+                        Text(filename, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, style = MaterialTheme.typography.labelLarge)
                         Text(listOfNotNull(ext.takeIf { it.isNotEmpty() }, formattedSize).joinToString(" · "),
                             style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     }

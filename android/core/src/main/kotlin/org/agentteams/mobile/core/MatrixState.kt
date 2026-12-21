@@ -126,6 +126,11 @@ data class ChatMessage(val id: String, val sender: String, val timestamp: Long, 
         return meta.text("sender_id") == sender && meta.text("agent_matrix_user_id") == sender &&
             meta.obj("teamharness_coordination")?.text("kind") == "assistant_digest"
     }
+    fun isReminderFor(user: String): Boolean {
+        val marker = content.obj("org.agentteams.assistant_reminder")
+        return sender.isNotEmpty() && sender != user && marker?.text("recipient") == user &&
+            marker.text("title") != null && body.isNotBlank()
+    }
     val isReminder get() = content.obj("org.agentteams.assistant_reminder") != null
     val replyId get() = relation?.obj("m.in_reply_to")?.text("event_id")
     internal val decisionTarget get() = replyId?.takeIf { it.isNotBlank() }
@@ -367,11 +372,7 @@ data class ChatRoom(
         }
     }
 
-    fun reminders(user: String) = unreadMessages().filter { message ->
-        val marker = message.content.obj("org.agentteams.assistant_reminder")
-        message.sender != user && marker?.text("recipient") == user &&
-            marker.text("title") != null && message.body.isNotBlank()
-    }
+    fun reminders(user: String) = unreadMessages().filter { it.isReminderFor(user) }
 
     private fun mentionBoundary(user: String) = listOfNotNull(events[fullyRead], events[receipts[user]])
         .maxByOrNull { it.origin_server_ts }

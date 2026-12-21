@@ -24,7 +24,7 @@ struct ChatMediaActions: View {
 
 struct ChatVideoAttachment: View {
     let store: AppStore
-    let file: WorkspaceFile
+    let file: BrowserFile
     var sourceTask: BoardTask?
     @State private var download: FileDownload?
     @State private var downloadSession: UUID?
@@ -134,7 +134,7 @@ struct ChatVideoAttachment: View {
             guard loadAttempt != nil, download == nil, let session = store.session else { return }
             failed = false
             do {
-                let result = try await store.api.localFile(session,file:file)
+                guard let result = try await file.original(in:store,session:session) else { failed = true; return }
                 guard !Task.isCancelled, store.session?.id == session.id else { return }
                 download = result
                 downloadSession = session.id
@@ -184,7 +184,7 @@ struct ChatVideoAttachment: View {
                         }
                         menuRow("下载",icon:"arrow.down.to.line",centered:true) { choose(.download) }
                         menuRow("保存",icon:"folder",centered:true) { actionPage = .save }
-                            .disabled(store.profile == nil || BrowserFile.workspace(file).destination == nil)
+                            .disabled(store.profile == nil || file.destination == nil)
                         menuRow("分享",icon:"square.and.arrow.up",centered:true) { choose(.share) }
                     case .save:
                         menuRow("保存到",icon:"chevron.left") { actionPage = .main }
@@ -246,7 +246,7 @@ struct ChatVideoAttachment: View {
         defer { exporting = false }
         do {
             if let download, downloadSession == session.id { try await action(download,session) }
-            else if let result = try await BrowserFile.workspace(file).original(in:store,session:session) {
+            else if let result = try await file.original(in:store,session:session) {
                 try await action(result,session)
             }
         } catch {
@@ -255,7 +255,7 @@ struct ChatVideoAttachment: View {
     }
 
     private func save(to team: Team? = nil) async {
-        guard let directory = BrowserFile.workspace(file).destination else { return }
+        guard let directory = file.destination else { return }
         await withOriginal { original,session in
             guard let owner = store.profile?.name else { return }
             let name = original.url.lastPathComponent

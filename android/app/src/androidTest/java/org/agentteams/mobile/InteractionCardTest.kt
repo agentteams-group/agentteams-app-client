@@ -55,6 +55,108 @@ class InteractionCardTest {
         compose.onNodeWithTag("citation").assertIsDisplayed()
     }
 
+    @Test fun avatarUsesBundledPresetUntilCustomImageLoads() {
+        val resources = InstrumentationRegistry.getInstrumentation().targetContext.resources
+        val keys = listOf(AvatarKey("agent", "default")) + listOf("agent", "human").flatMap { kind ->
+            (1..100).map { AvatarKey(kind, "助手$it") }
+        }
+        val presets = keys.distinctBy { it.preset() }
+        assertEquals(23, presets.size)
+        for (key in presets) {
+            assertEquals("portrait_" + key.preset().replace('-', '_'), resources.getResourceEntryName(key.bundledPortrait()))
+            assertNotNull(android.graphics.BitmapFactory.decodeResource(resources, key.bundledPortrait()))
+        }
+        val manager = Assistant("default", matrixUserID = "@bot:s", roomID = "room")
+        val room = ChatRoom("room", memberAvatars = mapOf("@bot:s" to "mxc://s/custom"))
+        okhttp3.mockwebserver.MockWebServer().use { server ->
+            server.start()
+            val base = server.url("/").toString()
+            val session = AccountSession(base, base, "test", "@me:s")
+            val state = AppState(session = session, profile = Profile("me", 1), managers = listOf(manager),
+                matrix = MatrixState(rooms = mapOf(room.id to room)))
+            val key = requireNotNull(state.assistantAvatar(state.assistantRooms.single()))
+            assertEquals(AvatarKey("agent", "default", "mxc://s/custom"), key)
+            val images = AccountImages(session, ApiClient()) {}
+            var provider by mutableStateOf<AccountImages?>(null)
+            compose.setContent {
+                AppTheme {
+                    CompositionLocalProvider(LocalImages provides provider) {
+                        Box(Modifier.testTag("portrait")) { Avatar("AgentTeams助手", account = key) }
+                    }
+                }
+            }
+            fun bitmap() = compose.onNodeWithTag("portrait").captureToImage().asAndroidBitmap()
+            val offline = bitmap()
+            server.enqueue(okhttp3.mockwebserver.MockResponse().setResponseCode(404))
+            server.enqueue(okhttp3.mockwebserver.MockResponse().setResponseCode(404))
+            compose.runOnIdle { provider = images }
+            compose.waitUntil(5000) { server.requestCount == 2 }
+            assertNull(kotlinx.coroutines.runBlocking { images.get(key) })
+            assertTrue(offline.sameAs(bitmap()))
+            val bytes = resources.openRawResource(R.drawable.portrait_animal_1).use { it.readBytes() }
+            server.enqueue(okhttp3.mockwebserver.MockResponse().setHeader("Content-Type", "image/png")
+                .setBody(okio.Buffer().write(bytes)))
+            compose.runOnIdle { images.invalidatePortraits() }
+            compose.waitUntil(5000) { server.requestCount == 3 }
+            assertNotNull(kotlinx.coroutines.runBlocking { images.get(key) })
+            compose.waitUntil(5000) { !offline.sameAs(bitmap()) }
+        }
+    }
+
+    @Test fun homeCardsAndNavigation() {
+        val model = offlineModel()
+        val me = "@me:s"
+        fun message(id: String, time: Long, sender: String, recipient: String? = null) =
+            MatrixEvent("m.room.message", buildJsonObject {
+                put("msgtype", "m.text")
+                put("body", id)
+                if (recipient != null) putJsonObject("org.agentteams.assistant_reminder") {
+                    put("recipient", recipient)
+                    put("title", "提醒")
+                }
+            }, id, sender, time)
+        val a = ChatRoom("a", unread = 4).ingest(listOf(message("我的提问", 10, me),
+            message("第一次提醒", 11, "@a:s", me), message("普通回复", 14, "@a:s"),
+            message("日报", 15, "@a:s", me), message("其他人", 16, "@a:s", "@other:s")))
+        val b = ChatRoom("b").ingest(listOf(message("继续", 12, me)))
+        val initial = AppState(session = AccountSession("matrix","controller","", me), profile = Profile("小林", 1),
+            managers = listOf(Assistant("甲", matrixUserID = "@a:s", roomID = "a"),
+                Assistant("乙", matrixUserID = "@b:s", roomID = "b")),
+            previousLogin = 13, syncReady = true, matrix = MatrixState(rooms = mapOf("a" to a, "b" to b)),
+            attention = listOf(WorkItem(Project("p", "发布", "active"),
+                AttentionItem("t","文档","a","question","确认发布范围","日报",false))),
+            tasks = listOf(BoardTask("id","t","p","dev","更新文档","发布","active","me","a",null)))
+        val digest = HomeDigest(initial)
+        assertEquals(1, digest.received)
+        assertEquals(2, digest.unread)
+        assertEquals("b", digest.recent.first().id)
+        assertTrue(HomeDigest(initial.copy(profile = Profile("小林", 2))).reminders.isEmpty())
+        var snapshot by mutableStateOf(initial)
+        compose.setContent {
+            val live by model.state.collectAsState()
+            AppTheme { Dashboard(snapshot.copy(selectedTab = live.selectedTab), model) }
+        }
+        compose.onNodeWithText("需要你关注").assertIsDisplayed()
+        compose.onNodeWithText("上次登录后收到 1 条，当前 2 条未读").assertIsDisplayed()
+        compose.onNodeWithText("更新文档").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals("id", model.state.value.selectedTask) }
+        compose.onNodeWithText("日报").performClick()
+        compose.runOnIdle { assertEquals("日报", model.state.value.selectedRoom?.eventId) }
+        compose.onNodeWithText("继续对话").performClick()
+        compose.runOnIdle { assertEquals("b", model.state.value.selectedRoom?.id) }
+        listOf("助手","工作台","团队","首页").forEach { label ->
+            compose.onNode(hasText(label) and hasClickAction()).performClick().assertIsSelected()
+        }
+        compose.runOnIdle {
+            snapshot = initial.copy(attention = emptyList(), tasks = emptyList(),
+                matrix = MatrixState(rooms = mapOf("a" to a.copy(unread = 0), "b" to b)))
+        }
+        compose.onNodeWithText("任务动态").assertDoesNotExist()
+        compose.onNodeWithText("需要你关注").assertDoesNotExist()
+        compose.onNodeWithText("助手主动消息").assertDoesNotExist()
+        compose.onNodeWithText("暂时没有需要你处理的事情。").assertIsDisplayed()
+    }
+
     private fun offlineModel(): AppViewModel {
         val context = object : android.content.ContextWrapper(InstrumentationRegistry.getInstrumentation().targetContext) {
             override fun getApplicationContext() = this
@@ -930,6 +1032,13 @@ class InteractionCardTest {
         full.assertIsDisplayed()
     }
 
+    @Test fun historicalGroupTextExpandsAndCollapses() {
+        compose.setContent { AppTheme { MessageText("分镜与制作要求\n".repeat(10), mine = false, historical = true) {} } }
+        compose.onNodeWithText("展开全文").performClick()
+        compose.onNodeWithText("收起").performClick()
+        compose.onNodeWithText("展开全文").assertIsDisplayed()
+    }
+
     @Test fun mixedStepsShowThinkingInOrder() {
         val thought = buildJsonObject { put("type", "thinking"); put("content", "检查上下文") }
         val tool = buildJsonObject {
@@ -938,6 +1047,7 @@ class InteractionCardTest {
             put("error", "缺少任务标题")
         }
         compose.setContent { AppTheme { RunSteps(listOf(thought, tool), false) } }
+        compose.onNodeWithContentDescription("1 次工具调用失败").assertDoesNotExist()
         compose.onNodeWithContentDescription("执行过程").performClick()
         compose.onNodeWithText("缺少任务标题").assertDoesNotExist()
         compose.onNodeWithContentDescription("1 次工具调用失败").assertExists()

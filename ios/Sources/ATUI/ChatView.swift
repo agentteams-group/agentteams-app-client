@@ -604,6 +604,12 @@ struct ChatView: View {
             (id:"page:" + messages[start].id, range:start..<min(start + Self.pageSize,messages.count))
         }
         let chatMessages = messages.map(\.message)
+        #if os(iOS)
+        let groupChat = showGroupReads
+        #else
+        let groupChat = false
+        #endif
+        let historyEnd = chatHistoryBoundary(chatMessages, group:groupChat, peer:peer, user:store.session?.userID)
         let pendingReply = store.session.flatMap { room?.awaitingAssistantReply(in:chatMessages,user:$0.userID,agents:agents) }
         let manager = managerInput
         let markers = manager?.markers(in:chatMessages) ?? [:]
@@ -642,7 +648,8 @@ struct ChatView: View {
                             let match = searchSummary.flatMap { searchTarget == nil && row.eventIDs.contains($0.event) ? $0.step : nil }
                             bubble(message, process: row.process, showsProcessBody:row.processOrigin != nil, relatedAttachments:row.relatedAttachments, agents: agents, humans: humans,
                                    searchSummary:match,elapsed:turnDurations[row.id],control:row.id == actionRow ? selected : nil,
-                                   managerInput:manager,secureMarker:markers[message.id],peer:peer,groupReadStatus:showGroupReads)
+                                   managerInput:manager,secureMarker:markers[message.id],peer:peer,groupReadStatus:showGroupReads,
+                                   groupChat:groupChat, historicalAnswer:(groupChat || message.sender == peer) && index < historyEnd)
                                 .padding(.top,replyInset(messages,at:index,assistant:assistant != nil))
                                 .background {
                                     if index < 3 || draft.reply == message.id || message.content["url"]?.string?.hasPrefix("mxc://") == true {
@@ -930,7 +937,7 @@ struct ChatView: View {
 
     private func bubble(_ message: ChatMessage, process: RunProcess?, showsProcessBody: Bool, relatedAttachments: [ChatMessage], agents: Set<String>, humans: Set<String>,
                         searchSummary: String?, elapsed: String?, control: Execution?, managerInput: ManagerChatContext?,
-                        secureMarker: SecureInputMarker?, peer: String?, groupReadStatus: Bool) -> some View {
+                        secureMarker: SecureInputMarker?, peer: String?, groupReadStatus: Bool, groupChat: Bool, historicalAnswer: Bool) -> some View {
         let mine = message.sender == store.session?.userID
         let readers = mine ? room?.readers(of:message,agents:agents,humans:humans,includeUnconfirmed:groupReadStatus) ?? [] : []
         let results = mine ? room?.supplementReceipts(for:message) ?? [] : []
@@ -941,6 +948,8 @@ struct ChatView: View {
                       assistant:destination.target == message.sender,
                       managerInput:managerInput,secureMarker:secureMarker,
                       assistantPeer:peer,
+                      groupChat:groupChat,
+                      historicalAnswer:historicalAnswer && !message.streaming && !message.stopped && message.content["msgtype"] == .string("m.text") && message.content["org.agentteams.progress_only"] != .bool(true) && message.content["org.agentteams.answer_preview"] != .bool(true),
                       progressive:following && ready && !loadingHistory && timelineCache.progressiveID == message.id,
                       actions:control.map { AnyView(executionActions($0)) },
                       receipt:mine ? (results.supplementSummary ?? (groupReadStatus ? readers.groupSummary : readers.summary)) : nil,
@@ -2069,6 +2078,8 @@ private struct MessageBubble: View {
     var managerInput: ManagerChatContext? = nil
     var secureMarker: SecureInputMarker? = nil
     var assistantPeer: String? = nil
+    let groupChat: Bool
+    let historicalAnswer: Bool
     let progressive: Bool
     let actions: AnyView?
     let receipt: String?
@@ -2083,7 +2094,7 @@ private struct MessageBubble: View {
     @ViewBuilder private func attachmentView(_ file: WorkspaceFile, imageURI: String?, delivery: TaskDelivery?) -> some View {
         #if os(iOS)
         if file.isVideo {
-            ChatVideoAttachment(store:store,file:file,sourceTask:delivery?.resolve(room:roomID,index:store.taskIndex,tasks:store.tasks)?.task)
+            ChatVideoAttachment(store:store,file:.workspace(file),sourceTask:delivery?.resolve(room:roomID,index:store.taskIndex,tasks:store.tasks)?.task)
                 .id(store.session?.id)
         } else {
             regularAttachmentView(file,imageURI:imageURI)
@@ -2152,6 +2163,9 @@ private struct MessageBubble: View {
                     DirectRunHeader(run:directRun)
                 }
                 if process == nil || showsProcessBody {
+                    let assistantAnswer = (assistantPeer == message.sender || (groupChat && agent && !mine)) &&
+                        (message.attachment != nil || (message.content["msgtype"] == .string("m.text")
+                            && message.content["org.agentteams.progress_only"] != .bool(true)))
                     if let secureMarker, let managerInput {
                         if !secureMarker.message.isEmpty {
                             AgentText(store:store,text:secureMarker.message,sender:name,streaming:false)
@@ -2159,25 +2173,34 @@ private struct MessageBubble: View {
                         ManagerSecureInputCard(context:managerInput,marker:secureMarker).id(managerInput.key + secureMarker.id)
                     } else if agent && (message.execution != nil || !message.blocks.isEmpty) {
                         RunView(store: store, roomID: roomID, message: message, draft:$draft,searchSummary:searchSummary,
-                                actions:process == nil ? actions : nil,progressive:progressive,hiddenRecipient:recipient)
+                                actions:process == nil ? actions : nil,progressive:progressive,hiddenRecipient:recipient,
+                                assistantAnswer:assistantAnswer,historicalAnswer:historicalAnswer)
                     } else if agent, let id = message.assignment, let task = store.tasks.first(where: { $0.taskID == id && $0.roomID == roomID }) {
                         TaskCard(store: store, task: task, sender: name)
                     } else if agent, let title = message.modelHealthTitle {
                         DisclosureGroup(title) { Text(message.body).textSelection(.enabled) }
                             .font(.meta).foregroundStyle(Color.muted)
                     } else if agent && !displayText.isEmpty {
-                        AgentText(store: store, text: displayText, sender: name,streaming:message.streaming,progressive:progressive)
+                        AgentText(store: store, text: displayText, sender: name,streaming:message.streaming,progressive:progressive,
+                                  assistantAnswer:assistantAnswer,historicalAnswer:historicalAnswer)
                     } else if !displayText.isEmpty {
-                        MessageText(text: displayText, mine: mine)
+                        MessageText(text: displayText, mine: mine, groupHistory:groupChat ? historicalAnswer : nil)
                     }
                 }
                 if !gallery.isEmpty {
                     ChatImageGallery(store:store,files:gallery).id(store.session?.dashboardID)
                         .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
                 }
+                #if os(iOS)
+                if !references.isEmpty {
+                    ChatReferenceList(store:store,files:references.filter { !gallery.contains(.team($0)) })
+                        .id(store.session?.dashboardID)
+                }
+                #else
                 ForEach(Array(references.enumerated()),id:\.offset) { _, file in
                     if !gallery.contains(.team(file)) { FileRow(store:store,item:.team(file)) }
                 }
+                #endif
                 if let file = message.attachment {
                     VStack(alignment:.leading,spacing:0) {
                         if !gallery.contains(.workspace(file)) {
@@ -2472,7 +2495,14 @@ private struct DirectRunHeader: View {
                 Image(systemName:"checkmark.circle").foregroundStyle(Color.rgb(0x29CA65)).frame(width:18)
                 Text("已完成").fontWeight(.medium).foregroundStyle(Color.ink)
                 Image(systemName:expanded ? "chevron.up" : "chevron.down").font(.caption2).foregroundStyle(Color.muted)
-            }.font(.meta).frame(minHeight:44).contentShape(Rectangle())
+            }.font(.meta)
+                #if os(iOS)
+                .padding(.bottom,expanded ? 0 : 2)
+                .frame(minHeight:44,alignment:expanded ? .center : .bottom)
+                #else
+                .frame(minHeight:44)
+                #endif
+                .contentShape(Rectangle())
         }.buttonStyle(.plain).processAnchor(disclosure).accessibilityValue(expanded ? "已展开" : "已折叠")
         if expanded {
             entry("开始执行",run.start)

@@ -41,6 +41,7 @@ enum NavigationFailure: LocalizedError {
 
 extension Workspace {
     var navigationContext: (page: String, task: String?) {
+        if section == .home { return ("home", nil) }
         if section == .work {
             if work.page == .outputs { return ("artifacts", work.outputs.task.isEmpty ? nil : work.outputs.task) }
             if work.page == .tasks, let task = work.task { return ("task", task) }
