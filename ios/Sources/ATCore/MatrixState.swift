@@ -114,6 +114,7 @@ public struct ChatMessage: Identifiable, Sendable {
     public var updatedAt: Double = 0
     public var stopped = false
     var previewEnded = false
+    package var hasSeparateRunStatus = false
     var recoveredTiming = [Int:[String:JSONValue]]()
     public static func editContent(event: String, text: String) -> [String: JSONValue] {
         ["m.relates_to": .object(["rel_type": .string("m.replace"), "event_id": .string(event)]),
@@ -184,6 +185,19 @@ public struct ChatRoom: Identifiable, Sendable {
             }
         }
     }
+    // Commit only the prepared timeline. Preserve receipts, member state and any
+    // other room metadata updated by sync while the history request was in flight.
+    package mutating func applyPreparedHistory(_ page:ChatRoom,revision:UUID,from cursor:String) -> Bool {
+        guard id == page.id, previousBatch == cursor, messageRevision == revision,
+              !encrypted, !page.encrypted, pendingHistory == nil, page.pendingHistory == nil else { return false }
+        events = page.events
+        cachedMessages = page.cachedMessages
+        previousBatch = page.previousBatch
+        historyExhausted = page.historyExhausted
+        historyCursors = page.historyCursors
+        return true
+    }
+
     package fileprivate(set) var hasMemberState = false
     package mutating func ingestRoomState(_ state: [MatrixEvent]) {
         // The initial sync lazy-loads members. Only /state supplies a complete send-time audience.

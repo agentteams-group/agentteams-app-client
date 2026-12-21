@@ -31,7 +31,8 @@ struct FileRow: View {
         NavigationLink { FilePreview(store:store,file:file,origin:origin,target:target) } label: {
             if let imageURI {
                 ImageThumbnail(source:.matrix(store,imageURI))
-                    .frame(maxWidth:242,maxHeight:216)
+                    .frame(maxWidth:242)
+                    .frame(height:216)
                     .clipShape(RoundedRectangle(cornerRadius:12))
                     .contentShape(Rectangle())
                     .accessibilityLabel("查看原图 " + file.name)

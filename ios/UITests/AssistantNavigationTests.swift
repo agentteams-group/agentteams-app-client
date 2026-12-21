@@ -2795,6 +2795,201 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testProcessDisclosureKeepsPosition() throws {
+        try checkProcessDisclosure(collapsed:true)
+    }
+
+    @MainActor
+    func testProcessDisclosureWithOpenRail() throws {
+        try checkProcessDisclosure(collapsed:false)
+    }
+
+    @MainActor
+    private func checkProcessDisclosure(collapsed:Bool) throws {
+        continueAfterFailure = false
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_HISTORY_ROOM"] != nil,
+                          "Requires a signed-in assistant room with a recent collapsed tool process.")
+        let name = try XCTUnwrap(env["AT_IOS_HISTORY_ROOM"])
+        let app = XCUIApplication()
+        app.launchArguments += ["-navigation.toolsCollapsed", collapsed ? "YES" : "NO"]
+        app.launch()
+        let room = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",name + "、")).firstMatch
+        XCTAssertTrue(room.waitForExistence(timeout:15))
+        room.tap()
+        let timeline = app.scrollViews["chat.timeline"]
+        let composer = app.textFields["chat.composer"]
+        XCTAssertTrue(timeline.waitForExistence(timeout:10))
+        XCTAssertTrue(composer.waitForExistence(timeout:10))
+        let latest = app.buttons.matching(NSPredicate(format:"label IN %@",["回到最新","新消息"])).firstMatch
+        if latest.exists && latest.isHittable { latest.tap() }
+        XCTAssertTrue(app.buttons[collapsed ? "展开右侧工具栏" : "收起右侧工具栏"].waitForExistence(timeout:3))
+        let processes = timeline.buttons.matching(identifier:"chat.process")
+        func bottomProcess() -> XCUIElement? {
+            processes.allElementsBoundByIndex.filter { $0.isHittable }.max { $0.frame.minY < $1.frame.minY }
+        }
+        if bottomProcess() == nil { timeline.swipeDown(velocity:.slow) }
+        let button = try XCTUnwrap(bottomProcess())
+        let label = button.label
+        let header = timeline.buttons.matching(NSPredicate(format:"identifier == 'chat.process' AND label == %@",label)).firstMatch
+        let initial = header.frame
+        let stamps = timeline.staticTexts.matching(NSPredicate(format:"identifier BEGINSWITH 'chat.time.'"))
+        let stamp = try XCTUnwrap(stamps.allElementsBoundByIndex.filter { $0.isHittable && $0.frame.maxY < initial.minY }.last)
+        let previous = timeline.staticTexts[stamp.identifier]
+        let baseline = previous.frame
+        let listWidth = timeline.frame.width
+        XCTAssertEqual(initial.minX,12,accuracy:1)
+        print("INITIAL",initial,baseline,timeline.frame)
+        func checkPosition(_ origin: CGFloat) {
+            XCTAssertTrue(header.isHittable)
+            Thread.sleep(forTimeInterval:0.6)
+            print("HEADER",header.frame,previous.frame,timeline.frame)
+            XCTAssertEqual(timeline.frame.width,listWidth,accuracy:1)
+            XCTAssertEqual(header.frame.minX,initial.minX,accuracy:1)
+            XCTAssertEqual(header.frame.width,initial.width,accuracy:1)
+            XCTAssertEqual(previous.frame.minX,baseline.minX,accuracy:1)
+            XCTAssertEqual(previous.frame.minY,baseline.minY,accuracy:2)
+            XCTAssertEqual(header.frame.minY,origin,accuracy:2)
+        }
+        let origin = header.frame.minY
+        for _ in 0..<2 {
+            header.tap()
+            checkPosition(origin)
+            let steps = timeline.scrollViews["chat.process.steps"]
+            XCTAssertTrue(steps.waitForExistence(timeout:3))
+            let detail = steps.buttons.matching(identifier:"chat.tool").firstMatch
+            XCTAssertTrue(detail.isHittable)
+            detail.tap()
+            XCTAssertEqual(detail.value as? String,"已展开")
+            checkPosition(origin)
+            detail.tap()
+            XCTAssertEqual(detail.value as? String,"已折叠")
+            checkPosition(origin)
+            header.tap()
+            XCTAssertEqual(header.value as? String,"已折叠")
+            checkPosition(origin)
+        }
+    }
+
+    @MainActor
+    func testTaskRoomScroll() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_TASK_TOOLBAR"] != nil)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments += ["-navigation.toolsCollapsed","YES"]
+        app.launch()
+        XCTAssertTrue(app.buttons["工作台"].waitForExistence(timeout:12))
+        app.buttons["工作台"].tap()
+        let title = try XCTUnwrap(env["AT_IOS_TASK_TOOLBAR"])
+        let task = app.buttons.matching(NSPredicate(format:"label CONTAINS %@",title)).firstMatch
+        XCTAssertTrue(task.waitForExistence(timeout:10))
+        task.tap()
+        let room = app.buttons["进入任务房间"]
+        XCTAssertTrue(room.waitForExistence(timeout:10))
+        room.tap()
+        let timeline = app.scrollViews["chat.timeline"]
+        XCTAssertTrue(timeline.waitForExistence(timeout:10))
+        Thread.sleep(forTimeInterval:1)
+        let latest = app.buttons.matching(NSPredicate(format:"label IN %@",["回到最新","新消息"])).firstMatch
+        if latest.exists && latest.isHittable { latest.tap() }
+        func drag(_ dy: CGFloat) {
+            let point = app.coordinate(withNormalizedOffset:CGVector(dx:0.45,dy:dy > 0 ? 0.3 : 0.72))
+            point.press(forDuration:0.08,thenDragTo:point.withOffset(CGVector(dx:0,dy:dy)),withVelocity:420,thenHoldForDuration:0.3)
+        }
+        for _ in 0..<2 { drag(300) }
+        for _ in 0..<3 {
+            let texts = timeline.staticTexts.allElementsBoundByIndex.lazy.filter { $0.frame.intersects(CGRect(x:20,y:385,width:300,height:200)) }
+            let item = try XCTUnwrap(texts.first)
+            let label = item.label
+            let y = item.frame.minY
+            drag(-156)
+            let same = timeline.staticTexts.matching(NSPredicate(format:"label == %@",label)).firstMatch
+            XCTAssertTrue(same.exists)
+            let end = same.frame.minY
+            // UIKit consumes the first few points before the pan begins.
+            XCTAssertEqual(end-y,-146,accuracy:14)
+            Thread.sleep(forTimeInterval:0.45)
+            XCTAssertEqual(same.frame.minY,end,accuracy:2)
+        }
+        XCTAssertTrue(latest.isHittable)
+        latest.tap()
+        XCTAssertTrue(latest.waitForNonExistence(timeout:4))
+    }
+
+    @MainActor
+    func testManualReturnKeepsLatestReply() throws {
+        continueAfterFailure = false
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_HISTORY_ROOM"] != nil,
+                          "Requires a signed-in assistant room with a recent text reply.")
+        let name = try XCTUnwrap(env["AT_IOS_HISTORY_ROOM"])
+        let app = XCUIApplication()
+        app.launch()
+        let room = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",name + "、")).firstMatch
+        XCTAssertTrue(room.waitForExistence(timeout:15))
+        room.tap()
+        let timeline = app.scrollViews["chat.timeline"]
+        let composer = app.textFields["chat.composer"]
+        XCTAssertTrue(timeline.waitForExistence(timeout:10))
+        XCTAssertTrue(composer.waitForExistence(timeout:10))
+        let latest = app.buttons.matching(NSPredicate(format:"label IN %@",["回到最新","新消息"])).firstMatch
+        if latest.isHittable { latest.tap() }
+        let stamps = timeline.staticTexts.matching(NSPredicate(format:"identifier BEGINSWITH 'chat.time.'"))
+        XCTAssertTrue(stamps.firstMatch.waitForExistence(timeout:5))
+        let stamp = try XCTUnwrap(stamps.allElementsBoundByIndex.filter { $0.isHittable }.max { $0.frame.midY < $1.frame.midY })
+        let original = timeline.staticTexts[stamp.identifier]
+        for _ in 0..<2 {
+            timeline.swipeDown(velocity:.fast)
+            XCTAssertTrue(latest.waitForExistence(timeout:3))
+            for _ in 0..<5 {
+                if !latest.exists { break }
+                timeline.swipeUp(velocity:.fast)
+            }
+            XCTAssertTrue(latest.waitForNonExistence(timeout:4))
+            XCTAssertTrue(original.isHittable)
+            let end = original.frame.midY
+            // Let delayed page restores and the entire reveal animation finish.
+            Thread.sleep(forTimeInterval:1.3)
+            XCTAssertTrue(original.isHittable)
+            XCTAssertEqual(original.frame.midY,end,accuracy:4)
+            XCTAssertLessThan(original.frame.midY,composer.frame.minY)
+        }
+    }
+
+    @MainActor
+    func testTypingKeepsLatestMessageVisible() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["AT_IOS_LIVE_UI"] == "1" && env["AT_IOS_HISTORY_ROOM"] != nil,
+                          "Requires a signed-in assistant room with a recent text reply.")
+        let name = try XCTUnwrap(env["AT_IOS_HISTORY_ROOM"])
+        let app = XCUIApplication()
+        app.launch()
+        let room = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",name + "、")).firstMatch
+        XCTAssertTrue(room.waitForExistence(timeout:15))
+        room.tap()
+        let timeline = app.scrollViews["chat.timeline"]
+        let composer = app.textFields["chat.composer"]
+        XCTAssertTrue(timeline.waitForExistence(timeout:10))
+        XCTAssertTrue(composer.waitForExistence(timeout:10))
+        try XCTSkipUnless(["","输入消息…"].contains(composer.value as? String ?? ""), "Keep the existing draft")
+        let latest = app.buttons.matching(NSPredicate(format:"label IN %@",["回到最新","新消息"])).firstMatch
+        if latest.isHittable { latest.tap() }
+        let stamps = timeline.staticTexts.matching(NSPredicate(format:"identifier BEGINSWITH 'chat.time.'"))
+        XCTAssertTrue(stamps.firstMatch.waitForExistence(timeout:5))
+        let stamp = try XCTUnwrap(stamps.allElementsBoundByIndex.filter { $0.isHittable }.max { $0.frame.midY < $1.frame.midY })
+        let original = timeline.staticTexts[stamp.identifier]
+        composer.tap()
+        for chunk in ["a", "bc", "def"] {
+            composer.typeText(chunk)
+            XCTAssertTrue(original.isHittable, "The visible reply disappeared while editing")
+            XCTAssertLessThanOrEqual(original.frame.midY,composer.frame.minY)
+        }
+        composer.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:6))
+        XCTAssertTrue(original.isHittable)
+    }
+
+    @MainActor
     func testHistoryReadingPosition() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["AT_IOS_HISTORY_ROOM"] != nil && env["AT_IOS_LIVE_UI"] == "1",

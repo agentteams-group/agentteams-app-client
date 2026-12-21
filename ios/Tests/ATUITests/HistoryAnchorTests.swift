@@ -4,6 +4,18 @@ import ATCore
 @testable import ATUI
 
 struct HistoryAnchorTests {
+    @Test func emptyViewportRetainsLastMessageAndIgnoresBottomSentinel() {
+        let viewport = TimelineViewport()
+        #expect(viewport.update([]))
+        #expect(viewport.last == nil)
+        #expect(!viewport.update(["bottom","$video"]))
+        #expect(viewport.update(["bottom"]))
+        #expect(viewport.update([]))
+        #expect(viewport.last == "$video")
+        #expect(!viewport.update(["$reply"]))
+        #expect(viewport.last == "$reply")
+    }
+
     @Test func historyOnlyLoadsAfterUserScrollAtVisibleTop() {
         // The navigation bar can push the resting content offset below zero.
         #expect(HistoryFrames.reachedTop(offset:-104,topInset:104,userScroll:true))
@@ -19,6 +31,10 @@ struct HistoryAnchorTests {
                                          viewport:600,screenY:100+y)
         }
         #expect(anchor(-1) == nil)
+        let clipped = HistoryFrames.Anchor.visible("long",frame:CGRect(x:0,y:-50,width:300,height:800),
+                                                   viewport:600,screenY:34,includeClipped:true)
+        #expect(clipped?.screenY == 34)
+        #expect(clipped?.alignment == 0)
         #expect(anchor(600) == nil)
         let first = try #require(anchor(0))
         #expect(first.screenY == 100)
@@ -91,9 +107,38 @@ struct HistoryAnchorTests {
         #expect(live.turnDurations["$c"] == "用时 2 秒")
         _ = rows(batched)
         #expect(batched.progressiveID == "$c")
+        _ = batched.rows(in:room,agents:["@a:s"],thread:nil,live:false)
+        #expect(rows(batched).last?.message.body == "第一段，第二段")
+        #expect(batched.progressiveID == nil)
         let history = TimelineCache()
         _ = rows(history)
         #expect(history.progressiveID == nil)
+    }
+
+    @Test func directAnswerKeepsReceiptsWithoutReplayingEndedPreview() throws {
+        let events = try JSONDecoder().decode([MatrixEvent].self,from:Data(#"""
+        [
+          {"type":"m.room.message","event_id":"$start","sender":"@a:s","origin_server_ts":1000,"content":{"msgtype":"m.notice","body":"正在执行","com.agentteams.execution":{"run_id":"q","status":"running"}}},
+          {"type":"m.room.message","event_id":"$preview","sender":"@a:s","origin_server_ts":5000,"content":{"msgtype":"m.notice","body":"正文","org.agentteams.answer_preview":true,"org.agentteams.answer_segment":true,"org.agentteams.streaming":true,"org.agentteams.progress_only":true,"org.agentteams.run":{"version":"1","run_id":"codex:message:!r:s:q","blocks":[{"type":"text","text":"正文"}]}}},
+          {"type":"m.room.message","event_id":"$end","sender":"@a:s","origin_server_ts":7000,"content":{"msgtype":"m.notice","body":"已完成","org.agentteams.progress_only":true,"org.agentteams.run":{"version":"1","run_id":"codex:message:!r:s:q","blocks":[{"type":"end","kind":"completed","title":"已完成"}]}}},
+          {"type":"m.room.message","event_id":"$answer","sender":"@a:s","origin_server_ts":7800,"content":{"msgtype":"m.text","body":"正文","org.agentteams.run_id":"codex:message:!r:s:q"}},
+          {"type":"m.room.message","event_id":"$done","sender":"@a:s","origin_server_ts":7900,"content":{"msgtype":"m.notice","body":"本轮已结束","com.agentteams.execution":{"run_id":"q","status":"completed","message_id":"$answer"}}}
+        ]
+        """#.utf8))
+        let cache = TimelineCache()
+        var room = ChatRoom(id:"!r:s")
+        for event in events {
+            room.ingest([event])
+            _ = cache.rows(in:room,agents:["@a:s"],thread:nil,assistant:true)
+            #expect(cache.progressiveID == nil)
+            if event.event_id == "$end" { #expect(cache.directRuns["$preview"]?.finish == 7000) }
+            if event.event_id == "$answer" { #expect(cache.directRuns["$answer"]?.finish == 7000) }
+        }
+        let run = try #require(cache.directRuns["$answer"])
+        #expect(run.start == 1000)
+        #expect(run.output == 5000)
+        #expect(run.finish == 7900)
+        #expect(cache.turnDurations["$answer"] == "用时 6 秒")
     }
 
     @Test func automaticAgentLinksDoNotBecomeVisibleQuotes() throws {
@@ -267,6 +312,34 @@ struct HistoryAnchorTests {
         #expect(room.messages.map(\.body) == ["更早","已核对"])
         room.ingest([events[3]])
         #expect(!room.latestMessageAdvanced(from:revision,to:room.latestEventID))
+    }
+
+    @Test func preparedPagePreservesReceiptsAndRejectsConcurrentEdits() async throws {
+        var room = ChatRoom(id:"!r:s")
+        let events = try JSONDecoder().decode([MatrixEvent].self,from:Data(#"""
+        [
+          {"type":"m.room.message","event_id":"$now","sender":"@a:s","origin_server_ts":20,"content":{"body":"new"}},
+          {"type":"m.room.message","event_id":"$old","sender":"@a:s","origin_server_ts":10,"content":{"body":"old"}},
+          {"type":"m.room.message","event_id":"$edit","sender":"@a:s","origin_server_ts":30,"content":{"m.relates_to":{"rel_type":"m.replace","event_id":"$now"},"m.new_content":{"body":"updated"}}}
+        ]
+        """#.utf8))
+        room.ingest([events[0]])
+        room.previousBatch = "a"
+        let original = try #require(room.messageRevision)
+        let request = AppStore.HistoryRequest(first:"$now",agents:["@a:s"],thread:nil,assistant:true)
+        let (prepared,rows) = await request.prepare(room,events:[events[1]],cursor:"b",start:"a")
+        var changed = room
+        changed.ingest([events[2]])
+        let rejected = changed.applyPreparedHistory(prepared,revision:original,from:"a")
+        #expect(!rejected)
+        #expect(changed.messages.last?.body == "updated")
+        room.receipts["@u:s"] = "$now"
+        let accepted = room.applyPreparedHistory(prepared,revision:original,from:"a")
+        #expect(accepted)
+        #expect(room.receipts["@u:s"] == "$now")
+        #expect(room.previousBatch == "b")
+        #expect(rows.map(\.id) == ["$old","$now"])
+        #expect(room.messageRevision == prepared.messageRevision)
     }
 
     @Test func tallBubbleStaysBelowTopAfterPrepending() throws {

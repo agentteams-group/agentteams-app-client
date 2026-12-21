@@ -16,6 +16,7 @@ struct ImageThumbnail: View {
     let source: Source
     @State private var image: Image?
     @State private var failed = false
+    @State private var loadedID: String?
 
     var body: some View {
         ZStack {
@@ -24,7 +25,9 @@ struct ImageThumbnail: View {
             else { ProgressView().controlSize(.small) }
         }.clipShape(RoundedRectangle(cornerRadius:8))
         .task(id:source.id) {
+            guard loadedID != source.id || image == nil else { return }
             failed = false; image = nil
+            loadedID = source.id
             do {
                 let data: Data
                 switch source {

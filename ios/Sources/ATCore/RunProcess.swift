@@ -51,8 +51,8 @@ public struct RunProcess: Sendable {
     public private(set) var steps: [Step] = []
     public fileprivate(set) var status: String?
     public fileprivate(set) var continued = false
-    public var calls: Int { steps.lazy.filter { !$0.thinking }.count }
-    public var failures: Int { steps.lazy.filter(\.failed).count }
+    public private(set) var calls = 0
+    public private(set) var failures = 0
     public var current: [String: JSONValue] {
         (steps.last(where: \.running) ?? steps.last)?.data ?? [:]
     }
@@ -79,10 +79,16 @@ public struct RunProcess: Sendable {
     fileprivate mutating func append(_ step: Step) {
         if let index = indices[step.id] {
             if step.running && !steps[index].running && steps[index].data["status"] != nil { return }
+            if steps[index].failed { failures -= 1 }
+            if !steps[index].thinking { calls -= 1 }
             steps[index].data.merge(step.data) { _, new in new }
+            if steps[index].failed { failures += 1 }
+            if !steps[index].thinking { calls += 1 }
         } else {
             indices[step.id] = steps.count
             steps.append(step)
+            if step.failed { failures += 1 }
+            if !step.thinking { calls += 1 }
         }
     }
 }
@@ -310,9 +316,13 @@ extension ChatRoom {
         }
         // Codex uses a room-qualified run ID for blocks and the initiating event ID for control.
         var absorbed = Set<String>()
+        var statusOwners = Set<RunKey>()
         for notice in notices {
             guard let data = notice.execution, let run = data["run_id"]?.string else { continue }
             let candidates = [data["message_run_id"]?.string, run, "codex:message:\(id):\(run)"]
+            for candidate in candidates.compactMap({ $0 }) {
+                statusOwners.insert(RunKey(sender:notice.sender,run:candidate,thread:notice.threadID))
+            }
             if let indices = candidates.compactMap({ $0 }).compactMap({
                 folds[RunKey(sender:notice.sender,run:$0,thread:notice.threadID)]
             }).first, let last = indices.last {
@@ -482,7 +492,22 @@ extension ChatRoom {
                 rows[last].process = merged
             }
         }
-        return rows.enumerated().compactMap { joined.contains($0.offset) ? nil : $0.element }
+        // A Codex acknowledgement can keep its streaming bit after the next
+        // reasoning heartbeat. Preserve its text and order, with one live status
+        // owned by the matching execution or process, including supplements.
+        var result = rows.enumerated().compactMap { joined.contains($0.offset) ? nil : $0.element }
+        for row in result where row.process != nil {
+            let origin = row.processOrigin ?? row.message
+            if let run = origin.runID { statusOwners.insert(ProcessScope(origin,run:run).turn) }
+        }
+        for index in result.indices {
+            let message = result[index].message
+            guard message.content["org.agentteams.answer_preview"] == .bool(true),
+                  agents.contains(message.sender), let run = message.runID,
+                  statusOwners.contains(ProcessScope(message,run:run).turn) else { continue }
+            result[index].message.hasSeparateRunStatus = true
+        }
+        return result
     }
 }
 

@@ -61,7 +61,6 @@ struct ChatView: View {
     @State private var previewFile: BrowserFile?
     @State private var previewAnchor: HistoryFrames.Anchor?
     @State private var following = true
-    @State private var bottomVisible = false
     @State private var newMessages = false
     @State private var scrollTarget: String?
     @State private var jumpAnchor: String?
@@ -149,6 +148,16 @@ struct ChatView: View {
     }
 
     private var conversation: some View {
+        // Resize the timeline once with its sibling editor. A bottom safe-area
+        // inset changes both the scroll insets and the viewport during keyboard
+        // transitions, leaving lazy rows outside the visible region.
+        VStack(spacing:0) {
+            timelineContent
+            composerInset
+        }
+    }
+
+    private var timelineContent: some View {
         VStack(spacing: 0) {
             SyncFailure(store:store)
             if squadSent, managerInput != nil {
@@ -181,7 +190,7 @@ struct ChatView: View {
                     Button("返回完整会话") { self.thread = nil; scrollTarget = threadOrigin ?? thread; threadOrigin = nil }.frame(minHeight: 44)
                 }
                 timeline.overlay(alignment:.bottomTrailing) {
-                    if !searching && (!bottomVisible || readPosition == .unavailable || newMessages) && (showsReturn || (thread != nil && newMessages) ||
+                    if !searching && (showsReturn || (thread != nil && newMessages) ||
                                       (ready && thread == nil && !following && !locating)) {
                         latestButton
                     }
@@ -221,15 +230,16 @@ struct ChatView: View {
             if !showsConversationTools, let voiceNavigation { VoiceNavigationDock(action:voiceNavigation) }
         }
         #endif
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if store.readOnly.contains(destination.id) {
-                Label("已归档 · 只读",systemImage:"archivebox")
-                    .frame(maxWidth:.infinity,minHeight:44).background(Color.surface)
-                    .overlay(alignment:.top) { Divider() }
-            }
-            else if room?.encrypted != true && !searching {
-                composer
-            }
+    }
+
+    @ViewBuilder private var composerInset: some View {
+        if store.readOnly.contains(destination.id) {
+            Label("已归档 · 只读",systemImage:"archivebox")
+                .frame(maxWidth:.infinity,minHeight:44).background(Color.surface)
+                .overlay(alignment:.top) { Divider() }
+        }
+        else if room?.encrypted != true && !searching {
+            composer
         }
     }
 
@@ -532,13 +542,15 @@ struct ChatView: View {
         }
     }
 
-    // A short page of mixed-height replies can make LazyVStack oscillate between
-    // height estimates after a prepend. Measure two Matrix pages directly so the first prepend stays in the same stack.
-    @ViewBuilder private func timelineStack<Content: View>(count: Int, @ViewBuilder content: () -> Content) -> some View {
-        if #available(iOS 18, macOS 15, *), count <= 100 {
-            VStack(spacing:7,content:content)
+    // A few multi-screen task replies can make LazyVStack repeatedly re-estimate
+    // the same rows during a drag. Measure small task timelines directly and
+    // keep the chosen stack stable for this visit, even as messages arrive.
+    @State private var measuredTaskLayout: Bool?
+    @ViewBuilder private func timelineStack<Content: View>(measured: Bool, @ViewBuilder content: () -> Content) -> some View {
+        if measured {
+            VStack(spacing:7,content:content).scrollTargetLayout()
         } else {
-            LazyVStack(spacing:7,content:content)
+            LazyVStack(spacing:7,content:content).scrollTargetLayout()
         }
     }
 
@@ -567,7 +579,10 @@ struct ChatView: View {
             return candidates.count == 1 ? candidates.first : nil
         }
         let showGroupReads = store.matrix.usesGroupReadStatus(room:destination.id,assistant:assistant != nil)
-        let messages = timelineCache.rows(in:room,agents:agents,thread:thread,assistant:assistant != nil)
+        let messages = timelineCache.rows(in:room,agents:agents,thread:thread,assistant:assistant != nil,
+                                          live:following && ready && !loadingHistory && visible)
+        let measureRows = measuredTaskLayout ?? (!messages.isEmpty && messages.count <= 16 &&
+            assistant == nil && store.tasks.contains { $0.roomID == destination.id })
         let chatMessages = messages.map(\.message)
         let pendingReply = store.session.flatMap { room?.awaitingAssistantReply(in:chatMessages,user:$0.userID,agents:agents) }
         let manager = managerInput
@@ -585,7 +600,7 @@ struct ChatView: View {
         let loadHistory = { pageBack(firstIDs,before:first) }
         return ScrollViewReader { proxy in
             ScrollView {
-                timelineStack(count:messages.count) {
+                timelineStack(measured:measureRows) {
                     if let cursor = room?.previousBatch {
                         Group {
                             if loadingHistory {
@@ -635,10 +650,9 @@ struct ChatView: View {
                                     if index < 3 || draft.reply == message.id || message.content["url"]?.string?.hasPrefix("mxc://") == true {
                                         Color.clear.onGeometryChange(for:HistoryFrames.Anchor?.self) { geometry in
                                             let rect = geometry.frame(in:.scrollView)
-                                            guard rect.minY >= 0, let height = geometry.bounds(of:.scrollView)?.height,
-                                                  rect.minY < height else { return nil }
+                                            guard let height = geometry.bounds(of:.scrollView)?.height else { return nil }
                                             return HistoryFrames.Anchor.visible(row.id,frame:rect,viewport:height,
-                                                                                screenY:geometry.frame(in:.global).minY)
+                                                                                screenY:geometry.frame(in:.global).minY,includeClipped:index < 3)
                                         } action: { anchor in
                                             guard let anchor else { frames.remove(row.id); return }
                                             frames.record(anchor)
@@ -652,6 +666,9 @@ struct ChatView: View {
                                 }
                                 #if os(iOS)
                                 .background {
+                                    if index < 3 {
+                                        HistoryMarker(id:row.id,frames:frames).allowsHitTesting(false)
+                                    }
                                     if let saved = restoreAnchor, row.eventIDs.contains(saved.id) {
                                         HistoryOffset(anchor:$restoreAnchor,frames:frames,saved:saved).allowsHitTesting(false)
                                     }
@@ -680,15 +697,21 @@ struct ChatView: View {
                                     }
                                 }
                             }
-                        }.id(row.id)
+                        }
+                        // Keep the gutter inside each row. The scroll target layout
+                        // must span the viewport even as the bottom anchor changes.
+                        .padding(.horizontal,12)
+                        #if os(iOS)
+                        .padding(.trailing,voiceNavigation != nil && !isAssistant ? (toolsCollapsed ? 12 : 36) : 0)
+                        #endif
+                        .frame(maxWidth:.infinity,alignment:.leading)
+                        .fixedSize(horizontal:false,vertical:true)
+                        .id(row.id)
                     }
                     Color.clear.frame(height: 1).id("bottom")
-                        .onGeometryChange(for:Bool.self) { geometry in
-                            guard let viewport = geometry.bounds(of:.scrollView) else { return false }
-                            let bottom = geometry.frame(in:.scrollView).maxY
-                            return bottom > 0 && bottom <= viewport.height + 1
-                        } action: { bottomVisible = $0 }
-                        .onDisappear { bottomVisible = false }
+                        // The lazy sentinel can repeatedly mount and disappear while
+                        // the keyboard resizes the scroll view. Only user scroll phases
+                        // should change follow state on iOS 18+.
                         .onAppear {
                             if #unavailable(iOS 18, macOS 15) {
                                 guard ready, !locating, readPosition != .unavailable else { return }
@@ -696,30 +719,59 @@ struct ChatView: View {
                             }
                         }
                         .onDisappear { if #unavailable(iOS 18, macOS 15) { following = false } }
-                }.padding(.horizontal, 12).padding(.vertical, 7)
+                }.padding(.vertical, 7)
                 #if os(iOS)
                 // Assistant prose stays full-width. Its process buttons must clear the floating rail.
                 .environment(\.processDockInset,isAssistant && (showsConversationTools || voiceNavigation != nil)
                              ? (toolsCollapsed ? 12 : 36) : 0)
-                .padding(.trailing,voiceNavigation != nil && !isAssistant ? (toolsCollapsed ? 12 : 36) : 0)
                 #endif
-                .onGeometryChange(for:Int.self) { Int($0.size.height.rounded()) } action: { _ in
+                .onGeometryChange(for:Int.self) { Int($0.size.height.rounded()) } action: { height in
+                    frames.contentHeight = CGFloat(height)
                     if #available(iOS 18, macOS 15, *) { return }
                     guard following, ready, !loadingHistory, !locating, thread == nil, scrollTarget == nil,
                           store.path.last == .room(destination) else { return }
                     proxy.scrollTo("bottom",anchor:.bottom)
                 }
             }
+            .overlay {
+                if messages.isEmpty && roomError == nil {
+                    if !ready || loadingHistory || historyAnchor != nil {
+                        ProgressView("加载消息…")
+                    } else {
+                        Text("暂无消息").foregroundStyle(Color.muted)
+                    }
+                }
+            }
+            .onChange(of:messages.isEmpty,initial:true) { _, empty in
+                if !empty, measuredTaskLayout == nil { measuredTaskLayout = measureRows }
+            }
             .accessibilityIdentifier("chat.timeline")
             .accessibilityValue("已加载 \(messages.count) 条消息")
             .onGeometryChange(for:CGFloat.self) { $0.frame(in:.global).minY + $0.safeAreaInsets.top } action: { frames.top = $0 }
             .scrollDismissesKeyboard(.interactively)
-            .modifier(ChatScroll(following:$following, legacyPull:$legacyPull, reachedTop:loadHistory, jump:scrollTarget == "bottom",
+            .modifier(ChatScroll(following:$following, legacyPull:$legacyPull, reachedTop:loadHistory,
+                                 startedScrolling:{
+                                     frames.gesture += 1
+                                     restoreAnchor = nil
+                                     previewAnchor = nil
+                                 }, jump:scrollTarget == "bottom",
+                                 first:first, latest:last, opening:jumpAnchor ?? readPosition.target,
+                                 recover:{ preferred, retry in
+                                     guard restoreAnchor == nil, visible, phase == .active,
+                                           let last = messages.last else { return }
+                                     let target = preferred.flatMap { id in
+                                         messages.first { $0.id == id || $0.eventIDs.contains(id) }
+                                     }
+                                     proxy.scrollTo(target?.id ?? last.id,anchor:target == nil ? .bottom : (retry ? .top : .center))
+                                 },
                                  track:ready && !loadingHistory && !locating && thread == nil && !timelineCovered &&
                                     scrollTarget == nil && store.path.last == .room(destination)) {
                 newMessages = false
                 acknowledge()
             })
+            #if os(iOS)
+            .modifier(KeyboardViewport(following:following && thread == nil,focused:composerFocused,frames:frames))
+            #endif
             .task(id:legacyAtTop ? legacyPull : nil) {
                 guard let pull = legacyPull, legacyAtTop, Date().timeIntervalSince(pull) < 2 else { return }
                 // iOS 17 has no scroll phases. Let the pull spring back before measuring the row.
@@ -757,7 +809,7 @@ struct ChatView: View {
                 if connected && following && destination.event == nil { acknowledge() }
             }
             .onChange(of:restoreAnchor) { _, saved in
-                guard let saved else { return }
+                guard let saved, !following else { return }
                 guard let row = messages.first(where:{ $0.eventIDs.contains(saved.id) }) else {
                     restoreAnchor = nil
                     return
@@ -768,7 +820,7 @@ struct ChatView: View {
                 // A page of long replies can leave the target outside the estimated
                 // visible range. Retry after the lazy stack measures the first layout.
                 DispatchQueue.main.asyncAfter(deadline:.now()+0.10) {
-                    guard restoreAnchor == saved else { return }
+                    guard !following, restoreAnchor == saved else { return }
                     guard frames.stillReading else { restoreAnchor = nil; return }
                     proxy.scrollTo(row.id,anchor:.top)
                 }
@@ -785,6 +837,7 @@ struct ChatView: View {
                 guard let target = scrollTarget else { return }
                 let anchor = messages.first { $0.eventIDs.contains(target) }?.id ?? target
                 following = target == "bottom"
+                if following { restoreAnchor = nil; previewAnchor = nil }
                 let openingHistory = locating && readPosition.target == target
                 jumpAnchor = following || openingHistory ? nil : anchor
                 flash = jumpAnchor == nil ? nil : UUID()
@@ -846,6 +899,7 @@ struct ChatView: View {
         return MessageBubble(store: store, message: message, process: process, showsProcessBody:showsProcessBody,
                       relatedAttachments:relatedAttachments, roomID: destination.id,
                       searchSummary:searchSummary,elapsed:elapsed,
+                      directRun:timelineCache.directRuns[message.id],
                       assistant:destination.target == message.sender,
                       managerInput:managerInput,secureMarker:secureMarker,
                       assistantPeer:peer,
@@ -1302,30 +1356,32 @@ struct ChatView: View {
         guard canPageBack, !loadingHistory, let cursor = room?.previousBatch,
               retry || failedHistoryCursor != cursor else { return }
         let scope = key
+        let gesture = frames.gesture
         loadingHistory = true
         failedHistoryCursor = nil
         Task {
             defer { loadingHistory = false }
-            do { try await store.loadEarlierRows(destination.id,before:first,thread:thread) }
+            do { try await store.loadEarlierRows(destination.id,before:first,thread:thread,assistant:isAssistant,cache:timelineCache) }
             catch {
                 if key == scope { failedHistoryCursor = room?.previousBatch }
                 return
             }
             // The final spring-back layout can arrive after the idle phase. Read the
             // last visible position of the old rows before SwiftUI lays out the new page.
-            guard key == scope, canPageBack, cursor != room?.previousBatch,
-                  let anchor = frames.anchor(firstIDs,highlighted:jumpAnchor) else { return }
+            guard key == scope, canPageBack, !following, frames.gesture == gesture, cursor != room?.previousBatch else { return }
+            let observed = frames.anchor(firstIDs,highlighted:jumpAnchor)
             #if os(iOS)
-            guard frames.stillReading else { return }
-            frames.holdVisiblePage()
+            guard let anchor = observed ?? frames.measured(firstIDs), frames.stillReading else { return }
+            #else
+            guard let anchor = observed else { return }
             #endif
             following = false
+            // The header stays at the same index when older rows are inserted.
+            // Pin the first visible message instead, then correct its sub-row offset.
             restoreAnchor = anchor
             #if os(iOS)
-            // Also release the cover if a sync removes the target during layout.
             DispatchQueue.main.asyncAfter(deadline:.now()+0.35) {
                 if restoreAnchor == anchor { restoreAnchor = nil }
-                frames.releasePage()
             }
             #endif
         }
@@ -1431,27 +1487,43 @@ extension ChatRoom {
 final class TimelineCache {
     private var snapshot: (room:String, revision:UUID, agents:Set<String>, thread:String?, assistant:Bool, rows:[ConversationRow])?
     private(set) var turnDurations: [String:String] = [:]
+    struct DirectRun {
+        let start, finish: Double
+        let output: Double?
+    }
+    private(set) var directRuns = [String:DirectRun]()
     private(set) var progressiveID: String?
 
-    func rows(in room: ChatRoom?, agents: Set<String>, thread: String?, assistant: Bool = false) -> [ConversationRow] {
+    func prime(_ rows: [ConversationRow], in room:ChatRoom, agents:Set<String>, thread:String?, assistant:Bool) {
+        guard let revision = room.messageRevision else { return }
+        snapshot = (room.id,revision,agents,thread,assistant,rows)
+        turnDurations = durations(in:rows,messages:room.messages,roomID:room.id)
+    }
+
+    func rows(in room: ChatRoom?, agents: Set<String>, thread: String?, assistant: Bool = false,
+              live: Bool = true) -> [ConversationRow] {
+        // A remounted row must display the complete answer, even on a cache hit.
+        defer { if !live { progressiveID = nil } }
         guard let room, let revision = room.messageRevision else {
             snapshot = nil
             progressiveID = nil
             turnDurations = [:]
+            directRuns = [:]
             return room?.conversation(agents:agents,thread:thread,combineSupplements:assistant) ?? []
         }
         if let snapshot, snapshot.revision == revision, snapshot.agents == agents, snapshot.thread == thread, snapshot.assistant == assistant {
             return snapshot.rows
         }
         let rows = room.conversation(agents:agents,thread:thread,combineSupplements:assistant)
-        turnDurations = Self.durations(in:rows,messages:room.messages)
+        turnDurations = durations(in:rows,messages:room.messages,roomID:room.id)
         // A single sync can include both preview and final. Never replay an observed stream or history.
         if let prior = snapshot, prior.room == room.id, prior.thread == thread, prior.agents == agents,
            let previous = prior.rows.last?.message, let answer = rows.last?.message,
            answer.id != previous.id, answer.timestamp >= previous.timestamp, agents.contains(answer.sender),
            let run = answer.runID, answer.execution == nil, !answer.streaming, !answer.stopped,
            answer.content["msgtype"] == .string("m.text"), !answer.body.isEmpty,
-           !prior.rows.contains(where:{ $0.message.sender == answer.sender && $0.message.runID == run && $0.message.streaming }) {
+           !prior.rows.contains(where:{ $0.message.sender == answer.sender && $0.message.runID == run &&
+               ($0.message.streaming || $0.message.content["org.agentteams.answer_preview"] == .bool(true)) }) {
             progressiveID = answer.id
         } else if progressiveID != rows.last?.message.id { progressiveID = nil }
         snapshot = (room.id,revision,agents,thread,assistant,rows)
@@ -1459,7 +1531,7 @@ final class TimelineCache {
     }
 
     // Match the observed turn, never the initiating user's timestamp or the sum of tool times.
-    private static func durations(in rows: [ConversationRow], messages: [ChatMessage]) -> [String:String] {
+    private func durations(in rows: [ConversationRow], messages: [ChatMessage],roomID:String) -> [String:String] {
         struct Turn: Hashable {
             let sender, run: String
             let thread: String?
@@ -1469,6 +1541,31 @@ final class TimelineCache {
             guard let run = preview.runID, preview.timestamp > 0 else { continue }
             let key = Turn(sender:preview.sender,run:run,thread:preview.threadID)
             if starts[key] == nil { starts[key] = preview.timestamp }
+        }
+        // Direct replies can have real execution receipts but no reasoning or tool blocks.
+        directRuns = [:]
+        var executions = [Turn:Double]()
+        var finished = [String:ChatMessage]()
+        var ended = [Turn:Double]()
+        let detailed = Set(rows.compactMap { row -> Turn? in
+            let origin = row.processOrigin ?? row.message
+            guard row.process != nil, let run = origin.runID else { return nil }
+            return Turn(sender:origin.sender,run:run,thread:origin.threadID)
+        })
+        for notice in messages {
+            if let run = notice.runID, notice.blocks.contains(where:{
+                $0["type"] == .string("end") && $0["kind"] == .string("completed")
+            }) {
+                ended[Turn(sender:notice.sender,run:run,thread:notice.threadID)] = notice.timestamp
+            }
+            guard let data = notice.execution, let run = data["run_id"]?.string, !run.isEmpty else { continue }
+            if data["status"] == .string("running"), notice.timestamp > 0 {
+                for alias in [run,data["message_run_id"]?.string,"codex:message:\(roomID):\(run)"].compactMap({ $0 }) {
+                    executions[Turn(sender:notice.sender,run:alias,thread:notice.threadID)] = notice.timestamp
+                }
+            } else if data["status"] == .string("completed"), let id = data["message_id"]?.string {
+                finished[id] = notice
+            }
         }
         var labels = [String:String]()
         for row in rows {
@@ -1481,6 +1578,16 @@ final class TimelineCache {
                     starts[key] = min(starts[key] ?? start,start)
                 }
                 if row.processOrigin == nil { continue }
+            }
+            let receipt = finished[message.id].flatMap { row.eventIDs.contains($0.id) ? $0.timestamp : nil }
+            if !detailed.contains(key), !message.streaming, !message.stopped,
+               message.attachment == nil, message.execution == nil, !message.body.isEmpty, message.content["msgtype"] == .string("m.text") ||
+                    message.content["org.agentteams.answer_preview"] == .bool(true),
+               let start = executions[key], let finish = receipt ?? ended[key],
+               start <= message.timestamp, finish >= start {
+                let output = starts[key].flatMap { (start...finish).contains($0) ? $0 : nil }
+                directRuns[message.id] = DirectRun(start:start,finish:finish,output:output)
+                starts[key] = start
             }
             guard let start = starts[key], message.updatedAt > start,
                   !message.streaming, !message.stopped, message.execution == nil,
@@ -1508,31 +1615,30 @@ final class TimelineCache {
 
 // Keep geometry out of observable view state while the user scrolls.
 final class HistoryFrames {
+    var gesture = 0
+    var contentHeight: CGFloat = 0
     var top: CGFloat = 0
 
     #if os(iOS)
     weak var scroll: UIScrollView?
-    private weak var cover: UIView?
+    let markers = NSMapTable<NSString,UIView>.strongToWeakObjects()
+
+    @MainActor func measured(_ ids:[String]) -> Anchor? {
+        guard let scroll, let window = scroll.window else { return nil }
+        for id in ids {
+            guard let view = markers.object(forKey:id as NSString), view.window === window,
+                  view.isDescendant(of:scroll) else { continue }
+            let rect = view.convert(view.bounds,to:scroll).offsetBy(dx:0,dy:-scroll.bounds.minY)
+            if let anchor = Anchor.visible(id,frame:rect,viewport:scroll.bounds.height,
+                                           screenY:view.convert(.zero,to:window).y,includeClipped:true) { return anchor }
+        }
+        return nil
+    }
 
     @MainActor var stillReading: Bool {
         scroll?.isTracking != true && scroll?.isDecelerating != true
     }
 
-    // Keep the visible page in place during the lazy stack's estimated layout pass.
-    @MainActor func holdVisiblePage() {
-        guard let scroll, let parent = scroll.superview,
-              let snapshot = scroll.snapshotView(afterScreenUpdates:false) else { return }
-        let page = UIView(frame:scroll.frame)
-        page.backgroundColor = UIColor(Color.surface)
-        snapshot.frame = page.bounds
-        page.addSubview(snapshot)
-        page.isUserInteractionEnabled = false
-        page.accessibilityElementsHidden = true
-        parent.insertSubview(page,aboveSubview:scroll)
-        cover = page
-    }
-
-    @MainActor func releasePage() { cover?.removeFromSuperview() }
     #endif
 
     static func reachedTop(offset: CGFloat, topInset: CGFloat, userScroll: Bool) -> Bool {
@@ -1555,8 +1661,10 @@ final class HistoryFrames {
 
         func correction(at y: CGFloat) -> CGFloat { y - screenY }
 
-        static func visible(_ id:String,frame:CGRect,viewport:CGFloat,screenY:CGFloat) -> Self? {
-            guard frame.minY >= 0, frame.minY < viewport else { return nil }
+        static func visible(_ id:String,frame:CGRect,viewport:CGFloat,screenY:CGFloat,includeClipped:Bool = false) -> Self? {
+            // A long answer can occupy the whole viewport with its first line above the top edge.
+            guard frame.minY < viewport, frame.maxY > 0, includeClipped || frame.minY >= 0 else { return nil }
+            if frame.minY < 0 { return Self(id:id,screenY:screenY,alignment:0) }
             let space = viewport - frame.height
             return Self(id:id,screenY:screenY,alignment:space > 0 ? min(1,frame.minY / space) : 0.5)
         }
@@ -1583,6 +1691,16 @@ final class HistoryFrames {
 }
 
 #if os(iOS)
+// A recycled row can reappear at identical coordinates without a geometry change.
+private struct HistoryMarker: UIViewRepresentable {
+    let id:String
+    let frames:HistoryFrames
+    func makeUIView(context:Context) -> UIView { UIView() }
+    func updateUIView(_ view:UIView,context:Context) {
+        frames.markers.setObject(view,forKey:id as NSString)
+    }
+}
+
 // A lazy stack uses estimated heights during scrollTo. Correct the residual once
 // the real bubble is laid out, unless the reader has already started scrolling.
 private struct HistoryOffset: UIViewRepresentable {
@@ -1608,7 +1726,7 @@ private struct HistoryOffset: UIViewRepresentable {
             guard let scroll = parent as? UIScrollView else { return }
             guard let saved else { frames.scroll = scroll; return }
             guard anchor == saved else { return }
-            defer { anchor = nil; frames.releasePage() }
+            defer { anchor = nil }
             guard !scroll.isTracking, !scroll.isDecelerating else { return }
             let delta = saved.correction(at:view.convert(.zero,to:window).y)
             if abs(delta) > 0.5 { scroll.contentOffset.y += delta }
@@ -1620,67 +1738,145 @@ private struct HistoryOffset: UIViewRepresentable {
 }
 #endif
 
-// Use the measured scroll edge instead of repeatedly targeting a lazy row with an estimated offset.
+// Let SwiftUI preserve the bottom edge during keyboard and media size changes.
+// Writing a scroll offset from its own geometry callback can loop during layout.
 @available(iOS 18, macOS 15, *)
 private struct BottomEdge: ViewModifier {
     let jump, track: Bool
-    @State private var position = ScrollPosition()
+    @State private var position = ScrollPosition(idType:String.self)
 
     func body(content: Content) -> some View {
         content.defaultScrollAnchor(.bottom,for:.initialOffset)
+            .defaultScrollAnchor(track ? .bottom : nil,for:.sizeChanges)
             .defaultScrollAnchor(.top,for:.alignment)
             .scrollPosition($position)
             .onChange(of:jump) { _, requested in
                 if requested { position.scrollTo(edge:.bottom) }
             }
-            .onScrollGeometryChange(for:CGFloat.self) { geometry in
-                guard track else { return 0 }
-                let end = geometry.contentSize.height + geometry.contentInsets.bottom
-                guard end + geometry.contentInsets.top > geometry.containerSize.height else { return 0 }
-                return (end - geometry.visibleRect.maxY).rounded()
-            } action: { _, distance in
-                if track && abs(distance) > 1 { position.scrollTo(edge:.bottom) }
-            }
+
     }
 }
+
+// Keep the last real scroll target without invalidating the list on every swipe.
+final class TimelineViewport {
+    private(set) var last: String?
+    private(set) var visible = [String]()
+    var nearBottom = true
+    func update(_ ids:[String]) -> Bool {
+        visible = ids
+        guard let row = ids.first(where:{ $0 != "bottom" }) else { return true }
+        last = row
+        return false
+    }
+}
+
+#if os(iOS)
+// Keep the lazy scroll view at its resting height while editing at the tail.
+// Short conversations and history readers need the actual viewport instead.
+private struct KeyboardViewport: ViewModifier {
+    let following, focused: Bool
+    let frames: HistoryFrames
+    @State private var resting = CGSize.zero
+    func body(content:Content) -> some View {
+        GeometryReader { proxy in
+            let size = proxy.size
+            let pinned = following && resting.width == size.width &&
+                resting.height > size.height && frames.contentHeight >= resting.height
+            content.frame(width:size.width,height:pinned ? resting.height : size.height)
+                .frame(width:size.width,height:size.height,alignment:.bottom)
+                .clipped()
+                .onChange(of:size, initial:true) { _, next in
+                    if !focused && (next.width != resting.width || next.height > resting.height) { resting = next }
+                }
+        }
+    }
+}
+#endif
 
 private struct ChatScroll: ViewModifier {
     @Binding var following: Bool
     @Binding var legacyPull: Date?
-    let reachedTop: () -> Void
-    let jump, track: Bool
+    let reachedTop, startedScrolling: () -> Void
+    let jump: Bool
+    let first, latest, opening: String?
+    let recover: (String?,Bool) -> Void
+    let track: Bool
     let reachedBottom: () -> Void
     @State private var interacting = false
     @State private var readingProcess = false
+    @State private var moved = false
+    @State private var emptyViewport = true
+    @State private var viewport = TimelineViewport()
 
     @ViewBuilder func body(content: Content) -> some View {
         // An inline disclosure changes content height without delivering a new message.
         let timeline = content.environment(\.inspectingProcess,Binding(get:{ readingProcess },set:{ inspecting in
-            guard following, inspecting else { return }
+            guard inspecting else { return }
+            startedScrolling()
             readingProcess = true
             following = false
         }))
         if #available(iOS 18, macOS 15, *) {
-            timeline.modifier(BottomEdge(jump:jump,track:track && following && !interacting && !readingProcess))
+            let autoFollow = track && following && !interacting && !readingProcess
+            timeline.modifier(BottomEdge(jump:jump,track:autoFollow))
+            .onChange(of:jump) { _, requested in
+                if requested { readingProcess = false }
+            }
+            // Lazy row estimates can change after the initial bottom alignment.
+            // Bound the checks per incoming event, never from the layout callback.
+            .task(id:autoFollow ? latest : nil) {
+                guard autoFollow, latest != nil else { return }
+                do { try await Task.sleep(for:.milliseconds(160)) } catch { return }
+                guard !Task.isCancelled, following, !interacting, !readingProcess,
+                      !viewport.nearBottom, !viewport.visible.isEmpty,
+                      !viewport.visible.contains("bottom") else { return }
+                recover(nil,false)
+            }
+            .onScrollTargetVisibilityChange(idType:String.self,threshold:0.001) { ids in
+                emptyViewport = viewport.update(ids)
+            }
+            .task(id:track && !moved && !following && !readingProcess && opening != nil ? first : nil) {
+                // An automatic cache prepend can move the unread row twice as the
+                // lazy stack replaces estimates. Verify the real target after layout.
+                guard track, !moved, !following, !readingProcess, first != nil, let opening else { return }
+                for retry in [false,true] {
+                    do { try await Task.sleep(for:.milliseconds(retry ? 180 : 80)) } catch { return }
+                    guard !Task.isCancelled, !moved, !following, !readingProcess,
+                          !viewport.visible.contains(opening) else { return }
+                    recover(opening,retry)
+                }
+            }
+            .task(id:emptyViewport && track && !interacting && !readingProcess && first != nil) {
+                // Intermediate empty layouts are normal during a fling or navigation.
+                guard emptyViewport, track, !interacting, !readingProcess, first != nil else { return }
+                do { try await Task.sleep(for:.milliseconds(320)) } catch { return }
+                guard !Task.isCancelled, emptyViewport, !interacting else { return }
+                let preferred = moved ? viewport.last : opening ?? viewport.last
+                recover(following ? nil : preferred,false)
+            }
             .onScrollPhaseChange { previous, phase, context in
-                interacting = phase == .interacting || phase == .decelerating
-                if interacting {
+                // Changing the anchor while decelerating changes the geometry
+                // being measured. Only commit follow mode when the gesture ends.
+                if phase == .interacting || phase == .decelerating {
+                    if !interacting { startedScrolling() }
+                    interacting = true
+                    moved = true
                     readingProcess = false
+                } else if phase == .idle, interacting {
+                    interacting = false
                     following = isNearBottom(context.geometry)
-                } else if phase == .idle,
-                          HistoryFrames.reachedTop(offset:context.geometry.contentOffset.y,
-                                                   topInset:context.geometry.contentInsets.top,
-                                                   userScroll:previous == .interacting || previous == .decelerating) {
-                    reachedTop()
+                    if following {
+                        reachedBottom()
+                    } else if HistoryFrames.reachedTop(offset:context.geometry.contentOffset.y,
+                                                       topInset:context.geometry.contentInsets.top,
+                                                       userScroll:true) {
+                        reachedTop()
+                    }
                 }
             }.onScrollGeometryChange(for: Bool.self) { geometry in
                 isNearBottom(geometry)
             } action: { _, atBottom in
-                if atBottom && (interacting || following || readingProcess) {
-                    readingProcess = false
-                    following = true
-                    reachedBottom()
-                } else if interacting { following = false }
+                viewport.nearBottom = atBottom
             }
         } else {
             timeline.simultaneousGesture(DragGesture().onEnded { drag in
@@ -1753,7 +1949,7 @@ struct MessageHeader: View {
     var status: String? {
         if let receipt { return receipt }
         guard !process else { return nil }
-        if message.streaming { return "正在输出…" }
+        if message.streaming && !message.hasSeparateRunStatus { return "正在输出…" }
         if message.stopped, message.execution == nil,
            message.content["org.agentteams.answer_preview"] == .bool(true) || message.content["msgtype"] == .string("m.text") {
             return "已停止"
@@ -1808,6 +2004,7 @@ private struct MessageBubble: View {
     let roomID: String
     let searchSummary: String?
     let elapsed: String?
+    var directRun: TimelineCache.DirectRun? = nil
     let assistant: Bool
     var managerInput: ManagerChatContext? = nil
     var secureMarker: SecureInputMarker? = nil
@@ -1891,6 +2088,8 @@ private struct MessageBubble: View {
                     ? message.hidingAssistantAddress(in:TeamFile.displayBody(message.captionOrText, references:references),recipient:recipient) : ""
                 if let process {
                     ProcessView(process:process,store:store,roomID:roomID,message:message,searchSummary:searchSummary,actions:actions)
+                } else if assistant, let directRun {
+                    DirectRunHeader(run:directRun)
                 }
                 if process == nil || showsProcessBody {
                     if let secureMarker, let managerInput {
@@ -1947,7 +2146,7 @@ private struct MessageBubble: View {
                 ForEach(relatedAttachments,id:\.id) { item in
                     if let file = item.attachment { attachmentView(file,imageURI:item.imageURI,delivery:agent ? item.delivery : nil).padding(.top,assistant ? 6 : 0) }
                 }
-                if mine || elapsed != nil || (assistant && process == nil && message.execution == nil) {
+                if mine || elapsed != nil || (assistant && process == nil && message.execution == nil && !message.hasSeparateRunStatus) {
                     MessageHeader(message:message,name:name,process:false,receipt:receipt,elapsed:elapsed,hideName:assistant,openReading:openReading)
                 }
                 if let approval {
@@ -2197,5 +2396,35 @@ private struct QueuedMessages: View {
                 }
             }
         }.frame(maxHeight:size.isAccessibilitySize ? .infinity : expanded != nil || items.contains(where:\.failed) ? 160 : min(160,CGFloat(items.count) * 50))
+    }
+}
+
+private struct DirectRunHeader: View {
+    @State private var disclosure = ProcessDisclosureAnchor()
+    let run: TimelineCache.DirectRun
+    @State private var expanded = false
+    @Environment(\.inspectingProcess) private var inspecting
+    var body: some View {
+        Button {
+            disclosure.toggle($expanded,inspecting:inspecting)
+        } label: {
+            HStack(spacing:6) {
+                Image(systemName:"checkmark.circle").foregroundStyle(Color.rgb(0x29CA65)).frame(width:18)
+                Text("已完成").fontWeight(.medium).foregroundStyle(Color.ink)
+                Image(systemName:expanded ? "chevron.up" : "chevron.down").font(.caption2).foregroundStyle(Color.muted)
+            }.font(.meta).frame(minHeight:44).contentShape(Rectangle())
+        }.buttonStyle(.plain).processAnchor(disclosure).accessibilityValue(expanded ? "已展开" : "已折叠")
+        if expanded {
+            entry("开始执行",run.start)
+            if let output = run.output { entry("开始输出",output) }
+            entry("执行完成",run.finish)
+        }
+    }
+
+    private func entry(_ label: String, _ timestamp: Double) -> some View {
+        HStack(spacing:10) {
+            Text(Date(timeIntervalSince1970:timestamp/1000),format:.dateTime.hour().minute().second()).monospacedDigit()
+            Text(label)
+        }.font(.meta).foregroundStyle(Color.muted).frame(minHeight:27)
     }
 }

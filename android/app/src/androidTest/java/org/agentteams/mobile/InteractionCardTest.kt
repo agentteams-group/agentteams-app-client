@@ -296,6 +296,43 @@ class InteractionCardTest {
         compose.onNodeWithText("助手不在线", substring = true).assertDoesNotExist()
     }
 
+    @Test fun typingKeepsLatestAssistantReplyVisible() {
+        val model = offlineModel()
+        val destination = RoomDestination("r", "AgentTeams助手", "@manager:s")
+        val messages = (1..245).map { i ->
+            MatrixEvent("m.room.message", buildJsonObject {
+                put("msgtype", "m.text")
+                put("body", if (i == 245) "最新回复" else "历史 $i " + "不同长度的消息".repeat(i % 12))
+            }, "event$i", if (i % 2 == 0) "@me:s" else "@manager:s", i.toLong())
+        }
+        val room = ChatRoom("r", fullMembership = true, members = mapOf("@me:s" to "我", "@manager:s" to "助手")).ingest(messages)
+        val state = AppState(profile = Profile("me", 1), session = AccountSession("matrix", "controller", "", "@me:s"),
+            managers = listOf(Assistant("default", phase = "Running", matrixUserID = "@manager:s", roomID = room.id)),
+            selectedRoom = destination, matrix = MatrixState(rooms = mapOf(room.id to room)))
+        lateinit var focus: androidx.compose.ui.focus.FocusManager
+        compose.setContent {
+            focus = androidx.compose.ui.platform.LocalFocusManager.current
+            AppTheme { ChatScreen(state, model, destination) }
+        }
+        val field = compose.onNodeWithContentDescription("消息输入框")
+        fun checkReply() {
+            val reply = compose.onNodeWithText("最新回复").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue(reply.bottom <= field.fetchSemanticsNode().boundsInRoot.top)
+        }
+        checkReply()
+        repeat(5) {
+            field.performClick()
+            checkReply()
+            field.performTextInput("输入")
+            checkReply()
+            field.performTextInput("\n多行内容".repeat(5))
+            checkReply()
+            field.performTextClearance()
+            compose.runOnIdle { focus.clearFocus() }
+            checkReply()
+        }
+    }
+
     @Test fun focusedComposerExpandsThenKeepsDraftWhenCollapsed() {
         val model = offlineModel()
         val room = RoomDestination("r", "群聊")
