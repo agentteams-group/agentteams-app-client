@@ -52,7 +52,7 @@ struct VoiceRailControl: View {
             .accessibilityHint("轻点显示语音控制")
             .accessibilityAction(named:"结束持续语音") { state.request = .end }
             .overlay(alignment:.trailing) {
-                if state.expanded || state.paused {
+                if state.expanded {
                     panel.fixedSize(horizontal:true,vertical:true).offset(x:-48)
                 }
             }
@@ -98,7 +98,6 @@ struct ContinuousSpeech: View {
     private var input: SpeechInput { controls.input }
     @Environment(\.scenePhase) private var phase
     @AppStorage("speech.language") private var language = SpeechLanguage.chinese
-    @AppStorage("navigation.toolsCollapsed") private var collapsed = false
     private var paused: Bool { get { controls.paused } nonmutating set { controls.paused = newValue } }
     private var pending: String { get { controls.pending } nonmutating set { controls.pending = newValue } }
     private var status: String { get { controls.status } nonmutating set { controls.status = newValue } }
@@ -253,7 +252,6 @@ struct ContinuousSpeech: View {
             .onChange(of:store.selectedTab) { _, _ in changedPage() }
             .onDisappear { release() }
             .onChange(of:phase) { _, value in if value == .background { close() } }
-            .onChange(of:collapsed) { _, value in if value { close() } }
             .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.interruptionNotification)) { note in
                 if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue { close() }
             }
@@ -273,6 +271,7 @@ struct ContinuousSpeech: View {
     private func release() { if input.draft.scope == scope { input.reset() } }
     private func close() { paused = true; release(); finish() }
     private func suspend(_ reason:String,_ transcript:String) {
+        controls.expanded = true
         paused = true; pending = transcript; status = reason; release()
     }
     private func restart(clear:Bool = true) {

@@ -100,6 +100,22 @@ class VoiceNavigationTest {
         compose.runOnIdle { assertFalse(speech.enabled) }
     }
 
+    @Test fun longPressShowsOnlyPermittedCardActions() {
+        val running = task.copy(status = "running", kind = "main", executionRoomId = null)
+        val state = initial.copy(tasks = listOf(running), profile = Profile("qa", 1))
+        val model = model()
+        var opened = false
+        compose.setContent {
+            AppTheme { TaskBoardScreen(state, actionModel = model) { opened = true } }
+        }
+        compose.onNodeWithText(running.title).performTouchInput { longClick() }
+        compose.onNodeWithText("取消").assertIsDisplayed().performClick()
+        compose.onNodeWithText("确认取消").assertIsNotEnabled()
+        compose.onNodeWithText("删除").assertDoesNotExist()
+        compose.onNodeWithText("归档").assertDoesNotExist()
+        compose.runOnIdle { assertFalse(opened) }
+    }
+
     @Test fun pausedNavigationRemainsAccessibleAfterRouteChange() {
         val model = model()
         val state = initial.copy(session = AccountSession("matrix","controller","","@me:s"))
@@ -116,7 +132,10 @@ class VoiceNavigationTest {
             }
         }
         compose.onNodeWithText("继续监听").assertIsDisplayed()
-        compose.runOnIdle { route = "task:example" }
+        compose.onNodeWithContentDescription("收起右侧工具栏").performClick()
+        compose.onNodeWithText("继续监听").assertDoesNotExist()
+        compose.runOnIdle { check(speech.enabled); route = "task:example" }
+        compose.onNodeWithContentDescription("展开右侧工具栏，持续语音已暂停").performClick()
         compose.onNodeWithContentDescription("持续语音").assertIsDisplayed()
         compose.onNodeWithText("结束持续语音").performClick()
         compose.onNodeWithContentDescription("语音导航").assertIsDisplayed()

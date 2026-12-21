@@ -18,6 +18,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.paint
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -123,7 +124,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                                     }
                                 }
                             }
-                            if (room == null && taskId != null) VoiceDock(state, model, "task")
                             NavigationSpeechHost(state,model,speech,route)
                         }
                     }
@@ -360,6 +360,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable internal fun Dashboard(state: AppState, model: AppViewModel) {
     val tab = state.selectedTab
+    var boardSearch by rememberSaveable { mutableStateOf(false) }
+    var boardQuery by rememberSaveable { mutableStateOf("") }
+    var byProject by rememberSaveable { mutableStateOf(false) }
+    var sortName by rememberSaveable { mutableStateOf(false) }
     var account by remember { mutableStateOf(false) }
     var work by rememberSaveable { mutableIntStateOf(0) }
     var pending by rememberSaveable { mutableStateOf(false) }
@@ -368,6 +372,11 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     var inbox by rememberSaveable { mutableStateOf("inbox") }
     LaunchedEffect(state.voice) {
         val target = state.voice ?: return@LaunchedEffect
+        if (target.page == "board") {
+            byProject = false
+            boardQuery = target.query
+            boardSearch = target.query.isNotBlank()
+        }
         teamName = target.id.takeIf { target.page == "team" }
         pending = target.page in inboxPages
         inbox = if (pending) target.page else "inbox"
@@ -390,53 +399,101 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     }
     val titles = listOf("助手", "我的团队", "工作台")
     val icons = listOf(Icons.Outlined.ChatBubbleOutline, Icons.Outlined.People, Icons.Outlined.WorkOutline)
+    val onBoard = !pending && tab == 2 && work == 0
+    fun closeSearch() { boardSearch = false; boardQuery = "" }
+    BackHandler(onBoard && boardSearch) { closeSearch() }
     BackHandler(pending) { pending = false }
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val compact = maxWidth < 600.dp
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (pending) {
-                    IconButton(onClick = { pending = false }) { Icon(Icons.Default.Close, "返回") }
+                if (onBoard && boardSearch) {
+                    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+                    SearchField(boardQuery, "搜索任务、Run ID、负责人或项目", Modifier.weight(1f).focusRequester(focus)) { boardQuery = it }
+                    TextButton(onClick = ::closeSearch) { Text("取消") }
+                    LaunchedEffect(Unit) { focus.requestFocus() }
                 } else {
-                    Image(painterResource(R.drawable.agentteams_brand), contentDescription = null, modifier = Modifier.size(32.dp))
-                    Spacer(Modifier.width(8.dp))
-                }
-                Text(if (pending) "待我处理" else titles[tab], Modifier.weight(1f).semantics { heading() },
-                    style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (!pending && tab != 2) {
-                    val count = state.reminders.size + state.questions.size + state.approvals.size + state.attention.size + state.invites.size + state.rooms.sumOf { it.mentionCount(state.session?.userId.orEmpty()) }
-                    IconButton(onClick = { inbox = "inbox"; pending = true }) {
-                        BadgedBox(badge = { if (count > 0) Badge { Text("$count") } }) { Icon(Icons.Outlined.Notifications, "待我处理") }
+                    if (pending) {
+                        IconButton(onClick = { pending = false }) { Icon(Icons.Default.Close, "返回") }
+                    } else {
+                        Image(painterResource(R.drawable.agentteams_brand), contentDescription = null, modifier = Modifier.size(32.dp))
+                        Spacer(Modifier.width(8.dp))
                     }
-                }
-                if (compact) {
-                    var moreOpen by remember { mutableStateOf(false) }
-                    Box {
-                        IconButton(onClick = { moreOpen = true }) { Icon(Icons.Outlined.MoreHoriz, "更多操作") }
-                        DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
-                            DropdownMenuItem(text = { Text("刷新") }, leadingIcon = { Icon(Icons.Default.Refresh, null) },
-                                enabled = !state.loading, onClick = {
-                                    moreOpen = false
-                                    model.refresh()
-                                })
-                            DropdownMenuItem(text = { Text("账号与连接") }, leadingIcon = {
-                                Avatar(state.profile?.name ?: "我", small = true, account = state.avatarKey(state.session?.userId))
-                            }, onClick = {
-                                moreOpen = false
-                                account = true
-                            })
+                    Text(if (pending) "待我处理" else titles[tab], Modifier.weight(1f).semantics { heading() },
+                        style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (!pending) {
+                        val count = state.reminders.size + state.questions.size + state.approvals.size + state.attention.size +
+                            state.invites.size + state.rooms.sumOf { it.mentionCount(state.session?.userId.orEmpty()) }
+                        val bell: @Composable () -> Unit = {
+                            IconButton(onClick = { inbox = "inbox"; pending = true }) {
+                                BadgedBox(badge = { if (count > 0) Badge { Text(if (count > 99) "99+" else "$count") } }) {
+                                    Icon(Icons.Outlined.Notifications, "待我处理")
+                                }
+                            }
                         }
+                        if (onBoard) {
+                            Surface(shape = RoundedCornerShape(24.dp), shadowElevation = 2.dp,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                                Row {
+                                    IconButton(onClick = { boardSearch = true }) { Icon(Icons.Outlined.Search, "搜索任务") }
+                                    bell()
+                                }
+                            }
+                            Spacer(Modifier.width(6.dp))
+                        } else bell()
                     }
-                } else {
-                    IconButton(onClick = model::refresh, enabled = !state.loading) { Icon(Icons.Default.Refresh, "刷新") }
-                    IconButton(onClick = { account = true }, modifier = Modifier.semantics { contentDescription = "账号与连接" }) {
-                        Avatar(state.profile?.name ?: "我", small = true, account = state.avatarKey(state.session?.userId))
+                    if (onBoard) {
+                        IconButton(onClick = { account = true }, modifier = Modifier.semantics { contentDescription = "账号与连接" }) {
+                            Avatar(state.profile?.name ?: "我", small = true, account = state.avatarKey(state.session?.userId))
+                        }
+                    } else if (compact) {
+                        var moreOpen by remember { mutableStateOf(false) }
+                        Box {
+                            IconButton(onClick = { moreOpen = true }) { Icon(Icons.Outlined.MoreHoriz, "更多操作") }
+                            DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                                DropdownMenuItem(text = { Text("刷新") }, leadingIcon = { Icon(Icons.Default.Refresh, null) },
+                                    enabled = !state.loading, onClick = {
+                                        moreOpen = false
+                                        model.refresh()
+                                    })
+                                DropdownMenuItem(text = { Text("账号与连接") }, leadingIcon = {
+                                    Avatar(state.profile?.name ?: "我", small = true, account = state.avatarKey(state.session?.userId))
+                                }, onClick = {
+                                    moreOpen = false
+                                    account = true
+                                })
+                            }
+                        }
+                    } else {
+                        IconButton(onClick = model::refresh, enabled = !state.loading) { Icon(Icons.Default.Refresh, "刷新") }
+                        IconButton(onClick = { account = true }, modifier = Modifier.semantics { contentDescription = "账号与连接" }) {
+                            Avatar(state.profile?.name ?: "我", small = true, account = state.avatarKey(state.session?.userId))
+                        }
                     }
                 }
             }
         }
         state.syncError?.let { SyncStatus(it) } ?: ResourceErrors(state.resourceErrors)
-        if (!pending && tab == 2) Tabs(listOf("任务看板", "产物", "我的文件"), work) { work = it }
+        if (!pending && tab == 2) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { Tabs(listOf("任务看板", "产物", "我的文件"), work, divider = false) { work = it } }
+                if (onBoard) {
+                    var show by remember { mutableStateOf(false) }
+                    Box {
+                        IconButton(onClick = { show = true }) { Icon(Icons.Outlined.MoreHoriz, "看板设置") }
+                        DropdownMenu(expanded = show, onDismissRequest = { show = false }) {
+                            DropdownMenuItem(text = { Text(if (byProject) "按状态" else "按项目") },
+                                onClick = { show = false; byProject = !byProject })
+                            DropdownMenuItem(text = { Text(if (sortName) "最近活动" else "按名称") },
+                                onClick = { show = false; sortName = !sortName })
+                            DropdownMenuItem(text = { Text("刷新任务") }, enabled = !state.loading,
+                                onClick = { show = false; model.refresh() })
+                        }
+                    }
+                }
+            }
+            HorizontalDivider()
+        }
         Box(Modifier.weight(1f)) {
             val page = if (pending) -1 else if (tab == 2) tab + work else tab
             pages.SaveableStateProvider(page) {
@@ -444,7 +501,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                     -1 -> if (inbox == "inbox") WorkbenchScreen(state, model) else VoiceInbox(state, model, inbox)
                     0 -> AssistantsScreen(state, model)
                     1 -> TeamRoomsScreen(state, model) { teamName = it }
-                    2 -> TaskBoardScreen(state, model::consumeVoice, model::openTask)
+                    2 -> TaskBoardScreen(state, model::consumeVoice, boardQuery, byProject, sortName, model::taskMeta, model, model::openTask)
                     3 -> Artifacts(state, model)
                     4 -> WorkspaceFilesScreen(model)
                 }

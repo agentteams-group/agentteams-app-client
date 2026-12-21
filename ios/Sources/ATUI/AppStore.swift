@@ -200,7 +200,7 @@ public final class AppStore {
         catch { self.error = error.localizedDescription }
     }
 
-    private func allowsRoom(_ id: String) -> Bool {
+    func allowsRoom(_ id: String) -> Bool {
         if let team = teams.first(where: { $0.leaderDMRoomID == id }) { return isAdmin(team) }
         if managers.contains(where: { $0.roomID == id || $0.leaderDMRoomID == id }) {
             return profile?.permissionLevel == 1

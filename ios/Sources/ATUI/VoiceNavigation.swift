@@ -40,10 +40,14 @@ enum VoiceNavigationDestination {
 #if os(iOS)
 import AVFoundation
 
+extension EnvironmentValues {
+    @Entry var startContinuousVoice: (() -> Void)? = nil
+}
+
 struct VoiceNavigationButton: View {
     @Environment(VoiceRailState.self) private var rail: VoiceRailState?
     @Environment(SpeechInput.self) private var speech
-    var continuous: (() -> Void)? = nil
+    @Environment(\.startContinuousVoice) private var continuous
     let action: () -> Void
 
     var body: some View {
@@ -80,12 +84,10 @@ struct VoiceNavigationDock: View {
     @AppStorage("navigation.toolsCollapsed") private var collapsed = false
 
     var body: some View {
-        GeometryReader { geometry in
+        RailPlacement(height:88) { _,_ in
             NavigationRail(collapsed:$collapsed,height:88,identifier:"navigation.tools") {
                 VoiceNavigationButton(action:action)
             }
-                .frame(maxWidth:.infinity,alignment:.trailing)
-                .offset(y:6 + max(0,geometry.size.height - 144) * 0.25)
         }
     }
 }

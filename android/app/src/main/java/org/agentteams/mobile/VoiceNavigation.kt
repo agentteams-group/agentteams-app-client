@@ -20,7 +20,6 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import org.agentteams.mobile.core.*
@@ -144,16 +143,8 @@ internal fun AppState.voiceChoices(command: NavigationAction): List<VoiceChoice>
 
 @Composable
 internal fun BoxScope.VoiceDock(state: AppState, model: AppViewModel, page: String) {
-    Surface(Modifier.align(Alignment.CenterEnd).padding(end = 6.dp), shape = MaterialTheme.shapes.extraLarge,
-        tonalElevation = 3.dp, shadowElevation = 3.dp) {
-        var expanded by rememberSaveable { mutableStateOf(true) }
-        Column {
-            if (expanded) VoiceNavigation(state, model, page)
-            IconButton(onClick = { expanded = !expanded }) {
-                Icon(if (expanded) Icons.Outlined.ChevronRight else Icons.Outlined.ChevronLeft,
-                    if (expanded) "收起会话工具" else "展开会话工具", Modifier.size(18.dp))
-            }
-        }
+    EdgeTools {
+        VoiceNavigation(state, model, page)
     }
 }
 

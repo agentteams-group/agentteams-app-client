@@ -5,7 +5,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -39,6 +43,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 import org.agentteams.mobile.core.*
 import java.time.Instant
@@ -124,71 +129,101 @@ import java.time.format.DateTimeFormatter
     avatarFor: (BoardTask) -> AvatarKey? = { null },
     open: (String) -> Unit
 ) {
-    var zoom by rememberSaveable { mutableFloatStateOf(1f) }
-    val columns = rows.maxOfOrNull { it.size } ?: 1
+    var zoom by rememberSaveable { mutableStateOf<Float?>(null) }
+    val margin = 44.dp
+    val origin = with(LocalDensity.current) { margin.roundToPx() }
+    val horizontal = rememberScrollState(origin)
+    val vertical = rememberScrollState(origin)
+    val scope = rememberCoroutineScope()
+    val columns = (rows.maxOfOrNull { it.size } ?: 1).coerceAtLeast(1)
+    val naturalWidth = 142.dp * columns
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val fit = (maxWidth / (142.dp * columns)).coerceIn(.6f, 1.5f)
+        val fit = (maxWidth / naturalWidth).coerceIn(.6f, 1f)
+        val scale = zoom ?: fit
         Row {
-            Action("缩小", zoom > .6f) { zoom = (zoom - .2f).coerceAtLeast(.6f) }
-            Action("适配") { zoom = fit }
-            Action("放大", zoom < 2f) { zoom = (zoom + .2f).coerceAtMost(2f) }
+            Action("缩小", scale > .6f) { zoom = (scale - .2f).coerceAtLeast(.6f) }
+            Action("适配") {
+                zoom = null
+                scope.launch {
+                    horizontal.scrollTo(origin)
+                    vertical.scrollTo(origin)
+                }
+            }
+            Action("放大", scale < 2f) { zoom = (scale + .2f).coerceAtMost(2f) }
         }
     }
-    val width = 142.dp * zoom
     val height = 68.dp * LocalDensity.current.fontScale.coerceAtLeast(1f) + 30.dp
     val positions = rows.flatMapIndexed { y, row -> row.mapIndexed { x, task ->
         task.taskId to (x + (columns - row.size) / 2f to y)
     } }.toMap()
     val line = MaterialTheme.colorScheme.outline
-    Row(Modifier.fillMaxWidth().pointerInput(Unit) {
-        awaitEachGesture {
-            awaitFirstDown(requireUnconsumed = false)
-            do {
-                val event = awaitPointerEvent()
-                if (event.changes.count { it.pressed } >= 2) {
-                    zoom = (zoom * event.calculateZoom()).coerceIn(.6f, 2f)
-                    event.changes.forEach { it.consume() }
-                }
-            } while (event.changes.any { it.pressed })
+    val canvasHeight = (height * rows.size).coerceIn(180.dp, 340.dp)
+    BoxWithConstraints(Modifier.fillMaxWidth().height(canvasHeight).testTag("task.topology")
+        .background(MaterialTheme.colorScheme.surfaceContainerLow)) {
+        val fit = (maxWidth / naturalWidth).coerceIn(.6f, 1f)
+        val width = 142.dp * (zoom ?: fit)
+        val gestures = Modifier.pointerInput(horizontal, vertical, fit) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false)
+                var distance = Offset.Zero
+                var dragging = false
+                do {
+                    // Claim both axes together before the surrounding detail page takes a vertical swipe.
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val pan = event.calculatePan()
+                    distance += pan
+                    val pinch = event.changes.count { it.pressed } >= 2
+                    if (pinch) zoom = ((zoom ?: fit) * event.calculateZoom()).coerceIn(.6f, 2f)
+                    if (dragging || pinch || distance.getDistance() > viewConfiguration.touchSlop) {
+                        dragging = true
+                        horizontal.dispatchRawDelta(-pan.x)
+                        vertical.dispatchRawDelta(-pan.y)
+                        event.changes.forEach { it.consume() }
+                    }
+                } while (event.changes.any { it.pressed })
+            }
         }
-    }.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.Center) {
-        Box(Modifier.requiredSize(width * columns, height * rows.size)) {
-            Canvas(Modifier.matchParentSize()) {
-                val nodeWidth = width.toPx()
-                val lane = height.toPx()
-                val inset = lane / 2 - 15.dp.toPx()
-                rows.flatten().forEach { task ->
-                    val (x, y) = positions.getValue(task.taskId)
-                    val end = Offset((x + .5f) * nodeWidth, (y + .5f) * lane - inset)
-                    task.dependencies.filter { it in positions }.ifEmpty { listOfNotNull(task.parentTaskId) }.distinct().forEach dependency@{ id ->
-                        val (fromX, fromY) = positions[id] ?: return@dependency
-                        if (fromY >= y) return@dependency
-                        val start = Offset((fromX + .5f) * nodeWidth, (fromY + .5f) * lane + inset)
-                        val first = Offset(start.x, start.y + 15.dp.toPx())
-                        val last = Offset(end.x, end.y - 15.dp.toPx())
-                        drawLine(line, start, first, 1.dp.toPx())
-                        if (y == fromY + 1) drawLine(line, first, last, 1.dp.toPx())
-                        else {
-                            val gutter = if (x < columns / 2f) 2.dp.toPx() else size.width - 2.dp.toPx()
-                            drawLine(line, first, Offset(gutter, first.y), 1.dp.toPx())
-                            drawLine(line, Offset(gutter, first.y), Offset(gutter, last.y), 1.dp.toPx())
-                            drawLine(line, Offset(gutter, last.y), last, 1.dp.toPx())
+        Box(gestures.horizontalScroll(horizontal, enabled = false).verticalScroll(vertical, enabled = false)
+            .padding(margin).size(maxOf(maxWidth, width * columns), maxOf(canvasHeight, height * rows.size)),
+            contentAlignment = Alignment.Center) {
+            Box(Modifier.requiredSize(width * columns, height * rows.size)) {
+                Canvas(Modifier.matchParentSize()) {
+                    val nodeWidth = width.toPx()
+                    val lane = height.toPx()
+                    val inset = lane / 2 - 15.dp.toPx()
+                    rows.flatten().forEach { task ->
+                        val (x, y) = positions.getValue(task.taskId)
+                        val end = Offset((x + .5f) * nodeWidth, (y + .5f) * lane - inset)
+                        task.dependencies.filter { it in positions }.ifEmpty { listOfNotNull(task.parentTaskId) }.distinct().forEach dependency@{ id ->
+                            val (fromX, fromY) = positions[id] ?: return@dependency
+                            if (fromY >= y) return@dependency
+                            val start = Offset((fromX + .5f) * nodeWidth, (fromY + .5f) * lane + inset)
+                            val first = Offset(start.x, start.y + 15.dp.toPx())
+                            val last = Offset(end.x, end.y - 15.dp.toPx())
+                            drawLine(line, start, first, 1.dp.toPx())
+                            if (y == fromY + 1) drawLine(line, first, last, 1.dp.toPx())
+                            else {
+                                val gutter = if (x < columns / 2f) 2.dp.toPx() else size.width - 2.dp.toPx()
+                                drawLine(line, first, Offset(gutter, first.y), 1.dp.toPx())
+                                drawLine(line, Offset(gutter, first.y), Offset(gutter, last.y), 1.dp.toPx())
+                                drawLine(line, Offset(gutter, last.y), last, 1.dp.toPx())
+                            }
+                            drawLine(line, last, end, 1.dp.toPx())
+                            val arrow = 4.dp.toPx()
+                            drawLine(line, end - Offset(arrow, arrow), end, 1.dp.toPx())
+                            drawLine(line, end + Offset(arrow, -arrow), end, 1.dp.toPx())
                         }
-                        drawLine(line, last, end, 1.dp.toPx())
-                        val arrow = 4.dp.toPx()
-                        drawLine(line, end - Offset(arrow, arrow), end, 1.dp.toPx())
-                        drawLine(line, end + Offset(arrow, -arrow), end, 1.dp.toPx())
                     }
                 }
-            }
-            rows.forEachIndexed { y, row ->
-                // A solitary node can use the empty space on both sides without moving its connectors.
-                val span = if (row.size == 1) minOf(columns, 2) else 1
-                row.forEach { task ->
-                    val x = positions.getValue(task.taskId).first - (span - 1) / 2f
-                    GraphNode(task, task.id == current, avatarFor(task),
-                        Modifier.offset(x = width * x + 6.dp, y = height * y + 15.dp).size(width * span - 12.dp, height - 30.dp)) {
-                        open(task.id)
+                rows.forEachIndexed { y, row ->
+                    // A solitary node can use the empty space on both sides without moving its connectors.
+                    val span = if (row.size == 1) minOf(columns, 2) else 1
+                    row.forEach { task ->
+                        val x = positions.getValue(task.taskId).first - (span - 1) / 2f
+                        GraphNode(task, task.id == current, avatarFor(task),
+                            Modifier.offset(x = width * x + 6.dp, y = height * y + 15.dp).size(width * span - 12.dp, height - 30.dp)) {
+                            open(task.id)
+                        }
                     }
                 }
             }

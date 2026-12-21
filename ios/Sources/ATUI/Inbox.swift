@@ -81,21 +81,6 @@ extension AppStore {
     }
 }
 
-struct InboxPanel: View {
-    let store: AppStore
-    let items: [InboxItem]
-
-    var body: some View {
-        if !items.isEmpty {
-            DisclosureGroup {
-                InboxRows(store:store,items:items)
-            } label: {
-                Text("待处理与提醒 · \(items.total)").font(.copy).frame(minHeight:44)
-            }
-        }
-    }
-}
-
 private struct InboxRows: View {
     let store: AppStore
     let items: [InboxItem]
@@ -109,6 +94,47 @@ private struct InboxRows: View {
                     .lineLimit(2).multilineTextAlignment(.leading)
                     .frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
             }.accessibilityIdentifier("inbox." + item.id)
+        }
+    }
+}
+
+struct InboxSheet: View {
+    let store: AppStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let inbox = store.inboxItems
+        NavigationStack {
+            TimelineView(.explicit([Date.distantPast] + inbox.compactMap(\.deadline).sorted())) { _ in
+                let visible = inbox.visible(at:.now)
+                ScrollView {
+                    LazyVStack(alignment:.leading,spacing:10) {
+                        if visible.isEmpty { Text("暂无待处理与提醒").foregroundStyle(Color.muted) }
+                        section("待处理",visible.filter { $0.kind == .decision || $0.kind == .work })
+                        section("提醒",visible.filter { $0.kind == .mention || $0.kind == .reminder })
+                    }.padding(16)
+                }.background(Color.canvas)
+            }.detailBar("待处理与提醒")
+            .toolbar { Button("关闭") { dismiss() } }
+        }
+    }
+
+    @ViewBuilder private func section(_ title:String,_ rows:[InboxItem]) -> some View {
+        if !rows.isEmpty {
+            Text("\(title) · \(rows.total)").font(.bar).accessibilityAddTraits(.isHeader)
+            ForEach(rows) { row in
+                Button {
+                    dismiss()
+                    store.openRoom(row.room,event:row.event,mention:row.kind == .mention)
+                } label: {
+                    HStack {
+                        Label(row.title,systemImage:row.kind == .mention ? "at" : "bell")
+                            .lineLimit(3).multilineTextAlignment(.leading)
+                        Spacer()
+                        Image(systemName:"chevron.right").font(.meta).foregroundStyle(Color.muted)
+                    }.frame(minHeight:44).panel()
+                }.buttonStyle(.plain).accessibilityIdentifier("inbox." + row.id)
+            }
         }
     }
 }

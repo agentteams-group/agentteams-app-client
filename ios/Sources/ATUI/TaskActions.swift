@@ -10,6 +10,8 @@ struct TaskActions: View {
     var tab: Binding<Int>?
     var source: String?
     var originEvent: String?
+    var closeBar: (() -> Void)?
+    @State private var loaded = false
     @State private var status: RoomArchiveStatus?
     @State private var pending: RoomAction?
     @State private var failure: String?
@@ -81,9 +83,58 @@ struct TaskActions: View {
             .frame(width:44,height:44).contentShape(Rectangle()).accessibilityLabel(title)
     }
 
+    private func quickButton(_ text:String, _ icon:String, _ color:Color, action:@escaping () -> Void) -> some View {
+        Button(action:action) {
+            HStack(spacing:5) {
+                Image(systemName:icon)
+                Text(text)
+            }.font(.system(size:14,weight:.medium)).foregroundStyle(color)
+                .frame(width:78,height:44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityIdentifier("board.action." + text)
+    }
+
+    private var quickBar: some View {
+        HStack(spacing:0) {
+            if busy || !loaded {
+                ProgressView().frame(width:78,height:44)
+            } else if let result {
+                Text(result).font(.meta).padding(10)
+            } else {
+                let chat = room.flatMap { id in
+                    store.matrix.rooms[id] != nil && store.allowsRoom(id) && !store.readOnly.contains(id) && status?.archived != true ? id : nil
+                }
+                let archive = roomActions.contains(.archive)
+                let delete = roomActions.contains(.delete)
+                let separator = Divider().frame(height:16)
+                if let chat {
+                    quickButton("协作","text.bubble",.tabIndicator) {
+                        closeBar?()
+                        store.openRoom(chat,name:name)
+                    }
+                }
+                if archive {
+                    if chat != nil { separator }
+                    quickButton("归档","archivebox",.ink) { pending = .archive }
+                }
+                if allowed {
+                    if chat != nil || archive { separator }
+                    quickButton("取消","xmark.circle",.danger) { confirm = true }
+                }
+                if delete {
+                    if chat != nil || archive || allowed { separator }
+                    quickButton("删除","trash",.danger) { pending = .delete }
+                }
+                if chat == nil && !archive && !delete && !allowed && failure == nil {
+                    Text("暂无可用操作").font(.meta).padding(12)
+                }
+            }
+        }
+    }
+
     var body: some View {
         VStack(alignment:.leading, spacing:5) {
-            if let tab {
+            if closeBar != nil { quickBar }
+            else if let tab {
                 let tabs = Tabs(labels:["概要","拓扑","事件"],selected:tab)
                 ViewThatFits(in:.horizontal) {
                     HStack(spacing:0) {
@@ -96,12 +147,12 @@ struct TaskActions: View {
                     }
                 }
             }
-            if let cancellationStatus { Text(cancellationStatus).foregroundStyle(failed ? Color.waiting : Color.muted) }
+            if closeBar == nil, let cancellationStatus { Text(cancellationStatus).foregroundStyle(failed ? Color.waiting : Color.muted) }
             if let failure {
                 ErrorBanner(text: failure)
                 Button("刷新权限") { Task { await load() } }.buttonStyle(ActionStyle(primary: false))
             }
-            if status?.archived == true { Text("已归档 · 只读").foregroundStyle(Color.muted) }
+            if closeBar == nil, status?.archived == true { Text("已归档 · 只读").foregroundStyle(Color.muted) }
             if task == nil {
                 HStack { archiveButtons }.labelStyle(.titleOnly).buttonStyle(ActionStyle(primary:false)).disabled(busy)
             }
@@ -125,7 +176,8 @@ struct TaskActions: View {
                     defer { busy = false }
                     do {
                         try await store.mutate(room, name:name, action:action)
-                        if action != .delete { await load() }
+                        if closeBar != nil { closeBar?() }
+                        else if action != .delete { await load() }
                     } catch { failure = error.localizedDescription }
                 }
             }
@@ -145,6 +197,7 @@ struct TaskActions: View {
     }
 
     private func load() async {
+        defer { loaded = true }
         guard let room, let session = store.session else { return }
         do {
             let value = try await store.api.archiveStatus(session, room: room)

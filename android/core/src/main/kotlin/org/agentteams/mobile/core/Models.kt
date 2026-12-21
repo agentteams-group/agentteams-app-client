@@ -99,7 +99,7 @@ data class BoardTask(
     val executionRoomId: String? = null, val sourceRoomId: String? = null,
     val parentTaskId: String? = null, val dependencies: List<String> = emptyList(), val kind: String? = null,
     val created: String = "", val runId: String = "", val mainTaskId: String? = null, val revisionOf: String? = null,
-    val workflowRooms: Set<String> = emptySet(),
+    val workflowRooms: Set<String> = emptySet(), val finished: String? = null,
 ) {
     fun fromRoom(room: String) = sourceRoomId == room || room in workflowRooms
     val stage: TaskStage get() = TaskStage.from(status)

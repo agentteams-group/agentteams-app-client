@@ -3,13 +3,14 @@ import XCTest
 final class AssistantNavigationTests: XCTestCase {
     #if targetEnvironment(simulator)
     @MainActor
-    private func launchVoiceNavigation(_ commands: [String]) throws -> XCUIApplication {
+    private func launchVoiceNavigation(_ commands: [String], continuous: String? = nil) throws -> XCUIApplication {
         guard let address = ProcessInfo.processInfo.environment["AT_IOS_VOICE_NAVIGATION_FIXTURE"] else {
             throw XCTSkip("Run UITests/Fixtures/voice_navigation.py and set AT_IOS_VOICE_NAVIGATION_FIXTURE.")
         }
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-matrixAddress",address,"-controllerAddress",address]
+        app.launchEnvironment["AT_UI_CONTINUOUS_TRANSCRIPTS"] = continuous
         app.launchEnvironment["AT_UI_TEST_VOICE_TRANSCRIPTS"] = commands.joined(separator:"\n")
         app.launch()
         let voice = app.buttons["navigation.voice"]
@@ -49,6 +50,183 @@ final class AssistantNavigationTests: XCTestCase {
         app.buttons["保存头像"].tap()
         let updated = app.buttons.matching(NSPredicate(format:"identifier == 'account.avatar' AND label CONTAINS '头像已更新'")).firstMatch
         XCTAssertTrue(updated.waitForExistence(timeout:8))
+    }
+
+    @MainActor
+    func testAssistantBellOpensSharedInboxAndReminder() throws {
+        let app = try launchVoiceNavigation([])
+        XCTAssertTrue(app.staticTexts["平台助手"].waitForExistence(timeout:15))
+        let bell = app.buttons["inbox.bell"].firstMatch
+        XCTAssertTrue(bell.wait(for:\.label,toEqual:"待处理与提醒，1 条",timeout:5))
+        XCTAssertLessThan(bell.frame.midX,app.buttons["账号与连接"].frame.midX)
+        XCTAssertLessThan(bell.frame.maxY,app.staticTexts["平台助手"].frame.minY)
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format:"label BEGINSWITH '待处理与提醒 · ' OR label CONTAINS '待处理 1'")).firstMatch.exists)
+        capture("assistantBell")
+        bell.tap()
+        let reminder = app.buttons["inbox.reminder/$qa-welcome"]
+        XCTAssertTrue(reminder.waitForExistence(timeout:5))
+        capture("assistantInbox")
+        app.buttons["关闭"].tap()
+        app.buttons["我的团队"].tap()
+        XCTAssertEqual(bell.label,"待处理与提醒，1 条")
+        app.buttons["工作台"].tap()
+        XCTAssertTrue(app.buttons["board.search.open"].waitForExistence(timeout:5))
+        XCTAssertEqual(bell.label,"待处理与提醒，1 条")
+        app.buttons["助手"].tap()
+        bell.tap()
+        XCTAssertTrue(reminder.waitForExistence(timeout:5))
+        reminder.tap()
+        XCTAssertTrue(app.buttons["chat.heading"].waitForExistence(timeout:8))
+    }
+
+    @MainActor
+    func testDockKeepsContinuousVoiceAcrossBoardCollapseAndDetail() throws {
+        let app = try launchVoiceNavigation([], continuous:"")
+        XCTAssertTrue(app.staticTexts["平台助手"].waitForExistence(timeout:15))
+        let toggle = app.buttons["navigation.tools"]
+        let mic = app.buttons["navigation.voice"]
+        if !mic.exists { toggle.tap() }
+        app.buttons["工作台"].tap()
+        XCTAssertTrue(toggle.waitForExistence(timeout:5))
+        XCTAssertEqual(app.buttons.matching(identifier:"navigation.voice").count,1)
+        XCTAssertGreaterThan(mic.frame.minY,app.buttons["board.view"].frame.maxY)
+        mic.press(forDuration:0.8)
+        let active = app.buttons["navigation.voice.active"]
+        XCTAssertTrue(active.waitForExistence(timeout:4))
+        toggle.tap()
+        XCTAssertTrue(active.waitForNonExistence(timeout:3))
+        capture("voiceDockFolded")
+        app.buttons["我的团队"].tap()
+        XCTAssertFalse(active.exists)
+        toggle.tap()
+        XCTAssertTrue(active.waitForExistence(timeout:3))
+        app.buttons["工作台"].tap()
+        capture("voiceDockBoard")
+        let card = app.buttons.matching(NSPredicate(format:"label CONTAINS 'Audit'")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout:5))
+        card.tap()
+        XCTAssertTrue(app.buttons["拓扑"].waitForExistence(timeout:5))
+        XCTAssertTrue(toggle.exists)
+        active.tap()
+        let pause = app.buttons["暂停监听"]
+        XCTAssertTrue(pause.waitForExistence(timeout:4))
+        pause.tap()
+        XCTAssertTrue(app.buttons["继续监听"].waitForExistence(timeout:4))
+        app.buttons["结束持续语音"].tap()
+        XCTAssertTrue(mic.waitForExistence(timeout:4))
+    }
+
+    @MainActor
+    func testBoardLongPressShortcuts() throws {
+        let app = try launchVoiceNavigation([])
+        XCTAssertTrue(app.staticTexts["平台助手"].waitForExistence(timeout:15))
+        app.buttons["工作台"].tap()
+        let card = app.buttons.matching(NSPredicate(format:"label CONTAINS 'Proof'")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout:6))
+        card.press(forDuration:0.7)
+        let archive = app.buttons["board.action.归档"]
+        XCTAssertTrue(archive.waitForExistence(timeout:6))
+        XCTAssertFalse(app.buttons["board.action.删除"].exists)
+        XCTAssertFalse(app.buttons["拓扑"].exists)
+        capture("taskActions")
+        archive.tap()
+        XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout:4))
+        app.alerts.buttons["返回"].tap()
+        if !app.buttons["board.action.取消"].exists { card.press(forDuration:0.7) }
+        app.buttons["board.action.取消"].tap()
+        XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout:4))
+        XCTAssertFalse(app.alerts.buttons["确认取消"].isEnabled)
+        app.alerts.buttons["返回"].tap()
+        if !app.buttons["board.action.协作"].exists { card.press(forDuration:0.7) }
+        app.buttons["board.action.协作"].tap()
+        XCTAssertTrue(app.staticTexts["chat.heading"].waitForExistence(timeout:6))
+    }
+
+    @MainActor
+    func testBoardScrollsWithinCompletedGroupByDefault() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["AT_IOS_BOARD_ROWS"] == "1")
+        let app = try launchVoiceNavigation([])
+        XCTAssertTrue(app.staticTexts["平台助手"].waitForExistence(timeout:15))
+        app.buttons["工作台"].tap()
+        let total = app.staticTexts["19"]
+        XCTAssertTrue(total.waitForExistence(timeout:8))
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format:"label CONTAINS '查看更多' OR label CONTAINS '收起' AND identifier BEGINSWITH 'board.'")).firstMatch.exists)
+        let grid = app.scrollViews["board.scroll.已完成"]
+        XCTAssertTrue(grid.waitForExistence(timeout:5))
+        capture("boardGroupBefore")
+        let headerY = total.frame.minY
+        let first = grid.buttons.firstMatch
+        let firstLabel = first.label
+        let y = first.frame.midY
+        let start = grid.coordinate(withNormalizedOffset:CGVector(dx:0.4,dy:0.66))
+        start.press(forDuration:0.06,thenDragTo:start.withOffset(CGVector(dx:0,dy:-150)),
+                    withVelocity:.slow,thenHoldForDuration:0.4)
+        capture("boardGroupScroll")
+        XCTAssertEqual(headerY,total.frame.minY,accuracy:3)
+        XCTAssertTrue(first.label != firstLabel || first.frame.midY < y - 60)
+        grid.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5)).tap()
+        XCTAssertTrue(app.buttons["拓扑"].waitForExistence(timeout:5))
+    }
+
+    @MainActor
+    func testTaskTopologyPansAndResetsWithoutOpeningNode() throws {
+        let app = try launchVoiceNavigation([])
+        XCTAssertTrue(app.buttons["工作台"].waitForExistence(timeout:12))
+        app.buttons["工作台"].tap()
+        let card = app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "Release Task")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout:6))
+        card.tap()
+        app.buttons["拓扑"].tap()
+        let graph = app.scrollViews["task.topology"]
+        XCTAssertTrue(graph.waitForExistence(timeout:6))
+        let node = graph.buttons.firstMatch
+        XCTAssertTrue(node.waitForExistence(timeout:5))
+        let initial = node.frame
+        let start = graph.coordinate(withNormalizedOffset:CGVector(dx:0.84,dy:0.84))
+        start.press(forDuration:0.08,thenDragTo:start.withOffset(CGVector(dx:-62,dy:-58)),
+                    withVelocity:.slow,thenHoldForDuration:0.3)
+        XCTAssertLessThan(node.frame.midX,initial.midX - 15)
+        XCTAssertLessThan(node.frame.midY,initial.midY - 15)
+        XCTAssertFalse(app.staticTexts["节点详情"].exists)
+        app.buttons["适配"].tap()
+        XCTAssertEqual(node.frame.midX,initial.midX,accuracy:3)
+        XCTAssertEqual(node.frame.midY,initial.midY,accuracy:3)
+        node.tap()
+        XCTAssertTrue(app.staticTexts["节点详情"].waitForExistence(timeout:5))
+    }
+
+    @MainActor
+    func testBoardCardOpensDetailAndReturnsToSearch() throws {
+        let app = try launchVoiceNavigation([])
+        let work = app.buttons["工作台"]
+        XCTAssertTrue(work.waitForExistence(timeout:12))
+        work.tap()
+        app.buttons["board.search.open"].tap()
+        let search = app.textFields["board.search"]
+        XCTAssertTrue(search.waitForExistence(timeout:5))
+        search.tap()
+        search.typeText("Release")
+        let card = app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "Release Task")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout:5))
+        card.tap()
+        XCTAssertTrue(app.staticTexts["任务详情"].waitForExistence(timeout:5))
+        let node = app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "回归测试")).firstMatch
+        XCTAssertTrue(node.waitForExistence(timeout:6))
+        node.tap()
+        XCTAssertTrue(app.staticTexts["节点详情"].waitForExistence(timeout:5))
+        app.buttons["完成"].firstMatch.tap()
+        edgeBack(app)
+        XCTAssertTrue(card.waitForExistence(timeout:5))
+        XCTAssertEqual(search.value as? String,"Release")
+        app.buttons["取消"].firstMatch.tap()
+        let blocked = app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "Audit")).firstMatch
+        XCTAssertTrue(blocked.waitForExistence(timeout:5))
+        blocked.tap()
+        let step = app.buttons["task.currentStep"]
+        XCTAssertTrue(step.waitForExistence(timeout:5))
+        XCTAssertTrue(step.label.contains("核对输入"))
+        step.tap()
+        XCTAssertTrue(app.staticTexts["节点详情"].waitForExistence(timeout:5))
     }
 
     @MainActor
@@ -182,7 +360,7 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(app.buttons["chat.tools"].waitForExistence(timeout:5))
         capture("voice-navigation-platform-assistant")
         run(commands[1])
-        XCTAssertTrue(app.textFields["board.search"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.buttons["board.search.open"].waitForExistence(timeout:5))
         capture("voice-navigation-task-home")
         run(commands[2])
         XCTAssertTrue(app.staticTexts["任务详情"].waitForExistence(timeout:5))
@@ -524,7 +702,7 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout:12))
         capture("roleTeams")
         app.buttons["工作台"].tap()
-        XCTAssertTrue(app.buttons["已归档任务房间"].waitForExistence(timeout:10))
+        XCTAssertTrue(app.buttons["board.view"].waitForExistence(timeout:10))
         XCTAssertFalse(issue.exists)
         capture("roleBoard")
         app.buttons["助手"].tap()
@@ -600,8 +778,9 @@ final class AssistantNavigationTests: XCTestCase {
         edgeBack(app)
         XCTAssertTrue(row.waitForExistence(timeout:5))
         app.buttons["工作台"].tap()
-        XCTAssertTrue(app.buttons["已归档任务房间"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.buttons["board.view"].waitForExistence(timeout:5))
         try audit("board")
+        app.buttons["board.search.open"].tap()
         checkSearch(app.textFields["board.search"])
         app.buttons["产物"].tap()
         XCTAssertTrue(app.buttons["刷新产物"].waitForExistence(timeout:10))
@@ -2041,6 +2220,7 @@ final class AssistantNavigationTests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["工作台"].waitForExistence(timeout:10))
         app.buttons["工作台"].tap()
+        app.buttons["board.search.open"].tap()
         let search = app.textFields["board.search"]
         let view = app.buttons["board.view"]
         let project = app.buttons["board.project"]
@@ -2489,15 +2669,11 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["平台助手"].waitForExistence(timeout:15))
         let panel = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "待处理与提醒")).firstMatch
         func checkPanel(_ name: String) {
-            if panel.exists {
-                XCTAssertNotEqual(panel.label, "待处理与提醒 · 0")
-                panel.tap()
-                XCTAssertTrue(panel.wait(for:\.isHittable,toEqual:true,timeout:3))
-                capture(name)
-                panel.tap()
-            } else {
-                capture(name)
-            }
+            XCTAssertTrue(panel.waitForExistence(timeout:5))
+            panel.tap()
+            XCTAssertTrue(app.buttons["关闭"].waitForExistence(timeout:5))
+            capture(name)
+            app.buttons["关闭"].tap()
         }
         checkPanel("inboxAssistants")
         app.buttons["我的团队"].tap()
@@ -2511,8 +2687,11 @@ final class AssistantNavigationTests: XCTestCase {
         edgeBack(app)
         XCTAssertTrue(row.waitForExistence(timeout:5))
         app.buttons["工作台"].tap()
-        XCTAssertTrue(app.buttons["已归档任务房间"].waitForExistence(timeout:5))
-        checkPanel("inboxBoard")
+        XCTAssertTrue(app.buttons["board.view"].waitForExistence(timeout:5))
+        panel.tap()
+        XCTAssertTrue(app.buttons["关闭"].waitForExistence(timeout:5))
+        capture("inboxBoard")
+        app.buttons["关闭"].tap()
         app.buttons["助手"].tap()
         XCTAssertTrue(app.staticTexts["平台助手"].waitForExistence(timeout:5))
         if let digest = env["AT_IOS_DIGEST"], !digest.isEmpty {

@@ -6,7 +6,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -38,14 +37,31 @@ import java.util.Date
 import kotlin.math.roundToInt
 
 @Composable internal fun ConversationHandle(unread: Boolean, newTasks: List<BoardTask> = emptyList(), navigation: @Composable () -> Unit = {}, open: (String) -> Unit) {
-    var expanded by rememberSaveable { mutableStateOf(true) }
-    var position by rememberSaveable { mutableFloatStateOf(.45f) }
+    EdgeTools(unread, newTasks, open) {
+        navigation()
+        IconButton(onClick = { open("任务") }) {
+            BadgedBox(badge = { if (unread) Badge() }) {
+                Icon(Icons.AutoMirrored.Outlined.Assignment, if (unread) "会话任务，有更新" else "会话任务", Modifier.size(18.dp))
+            }
+        }
+        IconButton(onClick = { open("文件") }) { Icon(Icons.Outlined.FolderOpen, "会话文件", Modifier.size(18.dp)) }
+    }
+}
+
+@Composable internal fun EdgeTools(
+    unread: Boolean = false, newTasks: List<BoardTask> = emptyList(),
+    open: ((String) -> Unit)? = null, actions: @Composable () -> Unit,
+) {
+    val speech = LocalNavigationSpeech.current ?: remember { NavigationSpeech() }
+    val expanded = speech.toolsExpanded
+    val position = speech.toolsPosition
+    val height = if (open == null) 96.dp else 192.dp
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopEnd) {
-        val travel = with(LocalDensity.current) { (maxHeight - 192.dp).toPx().coerceAtLeast(1f) }
+        val travel = with(LocalDensity.current) { (maxHeight - height).toPx().coerceAtLeast(1f) }
         AnimatedVisibility(expanded && newTasks.isNotEmpty(),
             modifier = Modifier.offset { IntOffset(0, (travel * position).roundToInt()) }.padding(end = 54.dp),
             enter = slideInHorizontally(tween(520)) { -it / 2 } + fadeIn(tween(520))) {
-            Surface(onClick = { open("任务") }, shape = RoundedCornerShape(9.dp),
+            Surface(onClick = { open?.invoke("任务") }, shape = RoundedCornerShape(9.dp),
                 color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.widthIn(max = 220.dp)) {
                 Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp).heightIn(min = 48.dp),
                     verticalArrangement = Arrangement.Center) {
@@ -54,23 +70,30 @@ import kotlin.math.roundToInt
                 }
             }
         }
-        Column(Modifier.offset { IntOffset(0, (travel * position).roundToInt()) }
-            .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp))) {
-            if (expanded) {
-                navigation()
-                IconButton(onClick = { open("任务") }) {
-                    BadgedBox(badge = { if (unread) Badge() }) {
-                        Icon(Icons.AutoMirrored.Outlined.Assignment, if (unread) "会话任务，有更新" else "会话任务", Modifier.size(18.dp))
+        Column(Modifier.offset { IntOffset(0, (travel * position).roundToInt()) }.height(height),
+            verticalArrangement = Arrangement.Bottom) {
+            Surface(shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp),
+                tonalElevation = 3.dp, shadowElevation = 3.dp) {
+                Column {
+                    if (expanded) actions()
+                    IconButton(modifier = Modifier.draggable(rememberDraggableState { delta ->
+                        speech.toolsPosition = (speech.toolsPosition + delta / travel).coerceIn(0f, 1f)
+                    }, Orientation.Vertical), onClick = {
+                        speech.toolsExpanded = !expanded
+                        if (expanded) speech.expanded = false
+                    }) {
+                        BadgedBox(badge = { if (unread && !expanded) Badge() }) {
+                            val label = when {
+                                expanded -> "收起右侧工具栏"
+                                speech.enabled -> if (speech.paused) "展开右侧工具栏，持续语音已暂停" else "展开右侧工具栏，持续语音中"
+                                unread -> "右侧工具栏，有任务更新"
+                                else -> "展开右侧工具栏"
+                            }
+                            Icon(if (expanded) Icons.Outlined.ChevronRight else Icons.Outlined.ChevronLeft, label,
+                                Modifier.size(18.dp), tint = if (!expanded && speech.enabled && !speech.paused)
+                                    androidx.compose.ui.graphics.Color(0xff19b85c) else LocalContentColor.current)
+                        }
                     }
-                }
-                IconButton(onClick = { open("文件") }) { Icon(Icons.Outlined.FolderOpen, "会话文件", Modifier.size(18.dp)) }
-            }
-            IconButton(modifier = Modifier.draggable(rememberDraggableState { delta ->
-                position = (position + delta / travel).coerceIn(0f, 1f)
-            }, Orientation.Vertical), onClick = { expanded = !expanded }) {
-                BadgedBox(badge = { if (unread && !expanded) Badge() }) {
-                    Icon(if (expanded) Icons.Outlined.ChevronRight else Icons.Outlined.ChevronLeft,
-                        if (expanded) "收起会话工具" else if (unread) "会话工具，有任务更新" else "会话工具", Modifier.size(18.dp))
                 }
             }
         }

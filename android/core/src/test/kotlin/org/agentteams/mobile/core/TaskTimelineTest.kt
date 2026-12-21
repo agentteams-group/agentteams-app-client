@@ -9,6 +9,24 @@ class TaskTimelineTest {
         title = "验收节点", executionRoomId = "!n:s", assignee = "tester", runId = "x517")
     private val all = listOf(child, root)
 
+    @Test fun boardDurationUsesOnlyKnownIntervals() {
+        val start = "2026-12-20T10:00:00Z"
+        val end = "2026-12-20T10:33:55Z"
+        val now = java.time.Instant.parse("2026-12-20T15:07:01Z")
+        val task = root.copy(created = start, finished = end)
+        assertEquals("33分55秒", task.boardElapsed(null, now))
+        assertEquals("5:07:01", task.copy(status = "running", finished = null).boardElapsed(null, now))
+        assertNull(root.boardElapsed(null, now))
+        assertNull(task.copy(finished = null).boardElapsed(null, now))
+        assertNull(task.copy(finished = "2026-12-19T10:00:00Z").boardElapsed(null, now))
+        val detail = TaskMetadata(created_at = start, history = listOf(TaskMetadata.Transition(ts = end, to = "completed")))
+        assertEquals("33分55秒", root.boardElapsed(detail, now))
+        assertEquals("33分55秒", root.copy(status = "submitted").boardElapsed(detail.copy(submitted_at = end), now))
+        assertNull(root.copy(status = "blocked").boardElapsed(detail, now))
+        val blocked = detail.copy(history = listOf(TaskMetadata.Transition(ts = end, from = "active", to = "blocked")))
+        assertEquals("33分55秒", root.copy(status = "blocked").boardElapsed(blocked, now))
+    }
+
     @Test fun roomUpdatesRespectRouteScopeBaselineAndArchive() {
         val flow = json.decodeFromString<Workflow>("""{"project_id":"project","team_id":"team","title":"项目","status":"active",
             "source_room_id":"!a:s","reply_route":{"channel":"matrix","target_session":"room:!b:s"},

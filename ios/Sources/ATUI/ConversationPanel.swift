@@ -6,6 +6,27 @@ enum ConversationShelf: String, Identifiable {
     var id: Self { self }
 }
 
+struct RailPlacement<Content: View>: View {
+    let height: CGFloat
+    @ViewBuilder let content: (CGSize, CGFloat) -> Content
+    @AppStorage("navigation.toolsPosition") private var position = 0.25
+    @GestureState private var drag: CGFloat = 0
+
+    var body: some View {
+        GeometryReader { geo in
+            let travel = max(0, geo.size.height - height - 12)
+            let top = 6 + min(travel, max(0, position * travel + drag))
+            content(geo.size,top)
+                .highPriorityGesture(DragGesture(coordinateSpace:.global).updating($drag) { value,offset,_ in
+                    offset = value.translation.height
+                }.onEnded { value in
+                    if travel > 0 { position = min(1,max(0,position + value.translation.height / travel)) }
+                })
+                .frame(maxWidth:.infinity,alignment:.trailing).offset(y:top)
+        }
+    }
+}
+
 struct NavigationRail<Actions: View>: View {
     @Binding var collapsed: Bool
     let height: CGFloat
@@ -13,6 +34,9 @@ struct NavigationRail<Actions: View>: View {
     var pulse = 0
     let identifier: String
     @ViewBuilder var actions: Actions
+    #if os(iOS)
+    @Environment(VoiceRailState.self) private var voice: VoiceRailState?
+    #endif
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -21,6 +45,9 @@ struct NavigationRail<Actions: View>: View {
                 actions.transition(reduceMotion ? .identity : .offset(x:44).combined(with:.opacity))
             }
             Button {
+                #if os(iOS)
+                if !collapsed { voice?.expanded = false }
+                #endif
                 withAnimation(reduceMotion ? nil : .easeInOut(duration:0.18)) { collapsed.toggle() }
             } label: {
                 Image(systemName:collapsed ? "chevron.left" : "chevron.right")
@@ -32,11 +59,22 @@ struct NavigationRail<Actions: View>: View {
                                 .overlay(Circle().stroke(Color.surface,lineWidth:1)).offset(x:4,y:-6)
                         }
                     }
+                    #if os(iOS)
+                    .overlay(alignment:.bottomTrailing) {
+                        if collapsed, let voice {
+                            Circle().fill(voice.paused ? Color.waiting : Color.rgb(0x19B85C))
+                                .frame(width:7,height:7).offset(x:4,y:7)
+                        }
+                    }
+                    #endif
                     .offset(x:collapsed ? 10 : 0)
                     .frame(width:44,height:44).contentShape(Rectangle())
             }
             .accessibilityLabel(collapsed ? "展开右侧工具栏" : "收起右侧工具栏")
             .accessibilityValue(collapsed && unread ? "任务有新进展" : "")
+            #if os(iOS)
+            .accessibilityHint(collapsed && voice != nil ? (voice?.paused == true ? "持续语音已暂停" : "持续语音中，展开可控制") : "")
+            #endif
             .accessibilityIdentifier(identifier)
         }
         .font(.system(size:16,weight:.medium)).foregroundStyle(Color.ink).buttonStyle(.plain)
@@ -56,7 +94,6 @@ struct ConversationTools: View {
     let creations: [TaskActivity.Creation]
     let active: Bool
     var voiceNavigation: (() -> Void)? = nil
-    var continuous: (() -> Void)? = nil
     let open: (ConversationShelf) -> Void
     @State private var activity = TaskActivity()
     @State private var notice = [TaskActivity.Creation]()
@@ -65,8 +102,6 @@ struct ConversationTools: View {
     @State private var pulse = 0
     private let duration = 0.52
     @AppStorage("navigation.toolsCollapsed") private var collapsed = false
-    @State private var position: CGFloat = 0.25
-    @GestureState private var drag: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private func icon(_ name: String, target: Bool = false) -> some View {
@@ -84,49 +119,42 @@ struct ConversationTools: View {
     }
 
     var body: some View {
-        GeometryReader { geo in
-            // Reserve the full height so the edge arrow stays under the finger.
-            let voiceHeight: CGFloat = voiceNavigation == nil ? 0 : 44
-            let height = 132 + voiceHeight
-            let travel = max(0,geo.size.height - height - 12)
-            let top = 6 + min(travel,max(0,position * travel + drag))
-            let target = CGPoint(x:geo.size.width - (collapsed ? 12 : 22),y:top + (collapsed ? height - 22 : voiceHeight + 22))
-            if let task = notice.first {
-                if arrived {
-                    Button { open(.tasks) } label: {
-                        taskLabel(task.title,detail:notice.count == 1 ? "任务已创建，进展会通知" : "\(notice.count) 个任务已创建，进展会通知")
-                    }.buttonStyle(.plain).accessibilityIdentifier("chat.taskNotice")
-                        .frame(maxWidth:.infinity,alignment:.trailing).padding(.trailing,48)
-                        .frame(height:44).offset(y:target.y - 22)
-                        .transition(.opacity)
-                } else if !reduceMotion {
-                    TimelineView(.animation) { frame in
-                        let progress = min(1,max(0,frame.date.timeIntervalSince(launched) / duration))
-                        let x = geo.size.width / 2
-                        let y = geo.size.height - 24
-                        taskLabel(task.title,detail:nil)
-                            .scaleEffect(1 - progress * 0.82)
-                            .opacity(min(1,(1 - progress) * 4))
-                            .position(x:x + (target.x - x) * progress * progress,y:y + (target.y - y) * progress)
-                    }.allowsHitTesting(false).accessibilityHidden(true)
-                }
-            }
+        let voiceHeight: CGFloat = voiceNavigation == nil ? 0 : 44
+        let height = 132 + voiceHeight
+        RailPlacement(height:height) { size, top in
             NavigationRail(collapsed:$collapsed,height:height,unread:unread && (notice.isEmpty || arrived),
                            pulse:pulse,identifier:"chat.tools") {
                 #if os(iOS)
-                if let voiceNavigation { VoiceNavigationButton(continuous:continuous,action:voiceNavigation) }
+                if let voiceNavigation { VoiceNavigationButton(action:voiceNavigation) }
                 #endif
                 Button { open(.tasks) } label: { icon("checklist",target:true) }
                     .accessibilityLabel("会话任务").accessibilityIdentifier("chat.tasks")
                 Button { open(.files) } label: { icon("folder") }
                     .accessibilityLabel("会话文件").accessibilityIdentifier("chat.files")
             }
-            .highPriorityGesture(DragGesture(coordinateSpace:.global).updating($drag) { value,offset,_ in
-                offset = value.translation.height
-            }.onEnded { value in
-                if travel > 0 { position = min(1,max(0,position + value.translation.height / travel)) }
-            })
-            .frame(maxWidth:.infinity,alignment:.trailing).offset(y:top)
+            .overlay(alignment:.topTrailing) {
+                let target = CGPoint(x:size.width - (collapsed ? 12 : 22),y:collapsed ? height - 22 : voiceHeight + 22)
+                if let task = notice.first {
+                    if arrived {
+                        Button { open(.tasks) } label: {
+                            taskLabel(task.title,detail:notice.count == 1 ? "任务已创建，进展会通知" : "\(notice.count) 个任务已创建，进展会通知")
+                        }.buttonStyle(.plain).accessibilityIdentifier("chat.taskNotice")
+                            .frame(width:size.width-48,alignment:.trailing).padding(.trailing,48)
+                            .frame(height:44).offset(y:target.y - 22)
+                            .transition(.opacity)
+                    } else if !reduceMotion {
+                        TimelineView(.animation) { frame in
+                            let progress = min(1,max(0,frame.date.timeIntervalSince(launched) / duration))
+                            let x = size.width / 2
+                            let y = size.height - top - 24
+                            taskLabel(task.title,detail:nil)
+                                .scaleEffect(1 - progress * 0.82)
+                                .opacity(min(1,(1 - progress) * 4))
+                                .position(x:x + (target.x - x) * progress * progress,y:y + (target.y - y) * progress)
+                        }.frame(width:size.width,height:height).allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+            }
         }
         .onChange(of:active) { _,enabled in
             if enabled { activity.enteredAt = Date() }
