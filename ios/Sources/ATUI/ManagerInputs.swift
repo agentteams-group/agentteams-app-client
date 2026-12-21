@@ -10,15 +10,29 @@ struct ManagerChatContext {
 
     var key: String { "\(session.id)|\(room)|\(manager)" }
 
-    func markers(in messages: [ChatMessage]) -> [String:SecureInputMarker] {
-        var seen = Set<String>()
+    func inputs(in messages: [ChatMessage], events: [String:MatrixEvent]) -> (markers: [String:SecureInputMarker], hidden: Set<String>) {
+        var cards = [String:String]()
+        var requests = [String:String]()
         var markers = [String:SecureInputMarker]()
+        var hidden = Set<String>()
         for message in messages {
-            guard let marker = SecureInputMarker(message,manager:manager,user:session.userID),
-                  seen.insert(marker.id).inserted else { continue }
-            markers[message.id] = marker
+            if message.sender == session.userID {
+                guard let event = events[message.id], event.content["body"] == message.content["body"],
+                      let receipt = SecureReceipt(event,user:session.userID,manager:manager,requests:requests),
+                      let card = cards[receipt.id], var marker = markers[card] else { continue }
+                marker.receipt = receipt
+                markers[card] = marker
+                hidden.insert(message.id)
+                continue
+            }
+            guard let marker = SecureInputMarker(message,manager:manager,user:session.userID) else { continue }
+            requests[message.id] = marker.id
+            if cards[marker.id] == nil {
+                cards[marker.id] = message.id
+                markers[message.id] = marker
+            }
         }
-        return markers
+        return (markers,hidden)
     }
 }
 
@@ -299,6 +313,13 @@ struct ManagerSecureInputCard: View {
     @State private var showsDetails = false
     @State private var expired = false
 
+    private func receiptSummary(_ receipt: SecureReceipt) -> some View {
+        HStack(spacing:4) {
+            Text(receipt.label)
+            Text(receipt.date,format:.dateTime.hour().minute())
+        }.font(.caption).foregroundStyle(.secondary)
+    }
+
     var body: some View {
         VStack(alignment:.leading,spacing:10) {
             HStack(alignment:.center,spacing:10) {
@@ -308,12 +329,12 @@ struct ManagerSecureInputCard: View {
                     .accessibilityHidden(true)
                 VStack(alignment:.leading,spacing:2) {
                     Text(ticket?.title ?? "安全输入").font(.subheadline.weight(.semibold))
-                    if let ticket {
-                        Text(ticket.target).font(.footnote).foregroundStyle(.secondary)
-                            .accessibilityLabel("目标 \(ticket.target)")
+                    if let target = ticket?.target ?? marker.receipt?.target {
+                        Text(target).font(.footnote).foregroundStyle(.secondary)
+                            .accessibilityLabel("目标 \(target)")
                     }
                 }.frame(maxWidth:.infinity,alignment:.leading)
-                if ticket?.isMCPUpdate == false || marker.requestDetails != nil {
+                if ticket?.showsDestination == false || marker.requestDetails != nil {
                     Button {
                         showsDetails.toggle()
                     } label: {
@@ -328,13 +349,13 @@ struct ManagerSecureInputCard: View {
                         if let model = ticket.model, !model.isEmpty, !ticket.target.hasSuffix(" · " + model) {
                             Text("模型 \(model)")
                         }
-                        if !ticket.isMCPUpdate { Text(ticket.endpoint) }
+                        if !ticket.showsDestination { Text(ticket.endpoint) }
                     }
                     if let details = marker.requestDetails { Text(details) }
                 }.font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
             if let ticket {
-                if ticket.isMCPUpdate {
+                if ticket.showsDestination && ticket.provider != "agent-env" {
                     Text(ticket.endpoint).font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal:false,vertical:true).accessibilityLabel("连接地址 \(ticket.endpoint)")
                 }
@@ -350,7 +371,7 @@ struct ManagerSecureInputCard: View {
                     Text("凭证加密提交，不会发到聊天，也不会作为模型输入。")
                         .font(.caption).foregroundStyle(.secondary)
                     if !credential.isEmpty && !ticket.valid(credential) {
-                        Text(ticket.isPassword ? "请输入有效密码。" : "请输入 1–4096 个无空格的可打印 ASCII 字符。")
+                        Text(ticket.isPassword ? "请输入有效的单行内容。" : "请输入 1–4096 个无空格的可打印 ASCII 字符。")
                             .font(.footnote).foregroundStyle(Color.danger)
                     }
                     HStack(spacing:8) {
@@ -364,11 +385,20 @@ struct ManagerSecureInputCard: View {
                         Image(systemName:ticket.status == .saved ? "checkmark.circle" : "clock")
                             .accessibilityHidden(true)
                         Text(ticket.statusLabel)
+                        if let receipt = marker.receipt {
+                            Spacer(minLength:4)
+                            receiptSummary(receipt)
+                        }
                     }.font(.footnote.weight(.medium))
                         .foregroundStyle(ticket.status == .saved ? Color.running : .secondary)
                 }
             }
-            if let error {
+            if let receipt = marker.receipt, ticket == nil, expired {
+                HStack(spacing:6) {
+                    Image(systemName:"checkmark.circle").accessibilityHidden(true)
+                    receiptSummary(receipt)
+                }.font(.footnote).foregroundStyle(.secondary)
+            } else if let error {
                 Text(error).font(.footnote).foregroundStyle(.secondary)
                 if context.session.controller.acceptsSecureInput && operation == nil && !expired {
                     Button("查询状态") { retry = UUID() }
@@ -450,7 +480,8 @@ struct ManagerSecureInputCard: View {
                 if let receipt = updated.receipt {
                     do {
                         _ = try await context.api.send(context.session,room:context.room,body:receipt,
-                            transactionID:"secure-input-\(marker.id)-receipt",mention:context.manager)
+                            transactionID:"secure-input-\(marker.id)-receipt",mention:context.manager,
+                            extra:[SecureReceipt.key:.string(marker.id)])
                     } catch {
                         if !Task.isCancelled, context.active() { self.error = "状态已更新，私聊回执未确认。" }
                     }
@@ -475,6 +506,9 @@ struct ManagerSecureInputCard: View {
         case APIError.http(400,_): "凭证校验失败，请检查输入。"
         case APIError.http(401,_), APIError.http(403,_): "当前账号无权处理此请求。"
         case APIError.http(410,_): "请求已过期，请让 Manager 重新发起。"
+        case APIError.invalidAddress: "请通过 HTTPS 或本机地址连接后再使用安全输入。"
+        case APIError.invalidResponse, is DecodingError: "无法验证安全输入卡片，请检查客户端版本和请求目标。"
+        case APIError.http(404,_): "未找到安全输入请求，请让 Manager 重新发起。"
         default: "暂时无法确认请求状态。"
         }
     }

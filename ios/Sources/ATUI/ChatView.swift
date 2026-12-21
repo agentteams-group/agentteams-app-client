@@ -583,24 +583,28 @@ struct ChatView: View {
             return candidates.count == 1 ? candidates.first : nil
         }
         let showGroupReads = store.matrix.usesGroupReadStatus(room:destination.id,assistant:assistant != nil)
-        let messages = timelineCache.rows(in:room,agents:agents,thread:thread,assistant:assistant != nil,
+        let allRows = timelineCache.rows(in:room,agents:agents,thread:thread,assistant:assistant != nil,
                                           live:following && ready && !loadingHistory && visible)
+        let manager = managerInput
+        let allMessages = allRows.map(\.message)
+        let inputs = manager?.inputs(in:allMessages,events:room?.events ?? [:])
+        let markers = inputs?.markers ?? [:]
+        let hidden = inputs?.hidden ?? []
+        let messages = hidden.isEmpty ? allRows : allRows.filter { !hidden.contains($0.message.id) }
         let measureRows = measuredTaskLayout ?? (!messages.isEmpty && messages.count <= 16 &&
             assistant == nil && store.tasks.contains { $0.roomID == destination.id })
         let boundary = measureRows ? messages.count : tailStart.flatMap { id in messages.firstIndex { $0.id == id } } ?? max(0,messages.count - Self.pageSize)
         let pages = stride(from:boundary,to:messages.count,by:Self.pageSize).map { start in
             (id:"page:" + messages[start].id, range:start..<min(start + Self.pageSize,messages.count))
         }
-        let chatMessages = messages.map(\.message)
+        let chatMessages = hidden.isEmpty ? allMessages : messages.map(\.message)
         #if os(iOS)
         let groupChat = showGroupReads
         #else
         let groupChat = false
         #endif
         let historyEnd = chatHistoryBoundary(chatMessages, group:groupChat, peer:peer, user:store.session?.userID)
-        let pendingReply = store.session.flatMap { room?.awaitingAssistantReply(in:chatMessages,user:$0.userID,agents:agents) }
-        let manager = managerInput
-        let markers = manager?.markers(in:chatMessages) ?? [:]
+        let pendingReply = store.session.flatMap { room?.awaitingAssistantReply(in:allMessages,user:$0.userID,agents:agents) }
         let turnDurations = timelineCache.turnDurations
         let selected = thread == nil ? selectedRun : nil
         let actionRow = selected.flatMap { run in
@@ -1775,16 +1779,49 @@ private struct HistoryOffset: UIViewRepresentable {
 
 // Let SwiftUI preserve the bottom edge during keyboard and media size changes.
 // Writing a scroll offset from its own geometry callback can loop during layout.
+struct TailCorrection: Equatable {
+    let viewport: CGFloat
+    let end: CGFloat
+
+    init?(contentHeight: CGFloat, visibleEnd: CGFloat, bottomInset: CGFloat,
+          viewport: CGFloat, topInset: CGFloat) {
+        let end = contentHeight + bottomInset
+        guard viewport > 0, end + topInset > viewport, abs(end - visibleEnd) > 10 else { return nil }
+        self.viewport = viewport
+        self.end = end
+    }
+}
+
 @available(iOS 18, macOS 15, *)
-private struct BottomEdge: ViewModifier {
+struct BottomEdge: ViewModifier {
     let jump, track: Bool
     @State private var position = ScrollPosition(idType:String.self)
+    #if os(iOS)
+    @State private var correction: TailCorrection?
+    #endif
 
     func body(content: Content) -> some View {
         content.defaultScrollAnchor(.bottom,for:.initialOffset)
             .defaultScrollAnchor(track ? .bottom : nil,for:.sizeChanges)
             .defaultScrollAnchor(.top,for:.alignment)
             .scrollPosition($position)
+            #if os(iOS)
+            // A live run can grow across multiple layouts while still away
+            // from the bottom. Retry on resize, never on every offset change.
+            .onScrollGeometryChange(for: TailCorrection?.self) { g in
+                TailCorrection(contentHeight:g.contentSize.height,visibleEnd:g.visibleRect.maxY,
+                               bottomInset:g.contentInsets.bottom,viewport:g.containerSize.height,
+                               topInset:g.contentInsets.top)
+            } action: { _, size in
+                correction = size
+            }
+            .task(id: track ? correction : nil) {
+                guard track, correction != nil else { return }
+                await Task.yield()
+                guard !Task.isCancelled, correction != nil else { return }
+                position.scrollTo(edge:.bottom)
+            }
+            #endif
             .onChange(of:jump) { _, requested in
                 if requested { position.scrollTo(edge:.bottom) }
             }

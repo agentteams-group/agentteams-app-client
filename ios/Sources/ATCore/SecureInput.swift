@@ -2,10 +2,52 @@ import CryptoKit
 import Foundation
 import Security
 
+package struct SecureReceipt: Equatable, Sendable {
+    package let id: String
+    package let date: Date
+    package let label: String
+    package let target: String
+    package static let key = "org.agentteams.secure_input_receipt"
+
+    package init?(_ event: MatrixEvent, user: String, manager: String, requests: [String:String] = [:]) {
+        let content = event.content
+        guard event.sender == user, event.type == "m.room.message", event.state_key == nil,
+              content["msgtype"] == .string("m.text"),
+              content["m.mentions"]?.object?["user_ids"] == .array([.string(manager)]),
+              var text = content["body"]?.string,
+              let timestamp = event.origin_server_ts else { return nil }
+        if let relation = content["m.relates_to"] {
+            guard relation.object?["rel_type"] == .string("m.reference"),
+                  let ref = relation.object?["event_id"]?.string, let value = requests[ref] else { return nil }
+            id = value
+            if text.hasPrefix("@"), let space = text.firstIndex(of:" ") { text = String(text[text.index(after:space)...]) }
+        } else if let tagged = content[Self.key] {
+            guard let value = tagged.string else { return nil }
+            id = value
+        } else {
+            // Older clients only stamped the Matrix transaction ID.
+            guard let tx = event.unsigned?.transaction_id?.string,
+                  tx.hasPrefix("secure-input-"), tx.hasSuffix("-receipt") else { return nil }
+            id = String(tx.dropFirst("secure-input-".count).dropLast("-receipt".count))
+        }
+        guard text.hasPrefix("安全输入 · "), SquadCatalog.matches(id,"[a-f0-9]{32}") else { return nil }
+        if text.hasSuffix(" · 已保存，请验证连接。") { label = "你已提交" }
+        else if text.hasSuffix(" · 已取消。") { label = "你已取消" }
+        else if text.hasSuffix("。凭证未保存。") { label = "未保存" }
+        else { return nil }
+        let parts = text.components(separatedBy:" · ")
+        guard (3...4).contains(parts.count),
+              parts.dropFirst().dropLast().allSatisfy({ SquadCatalog.matches($0,"[A-Za-z0-9_.-]{1,128}") }) else { return nil }
+        target = parts.dropFirst().dropLast().joined(separator:" · ")
+        date = Date(timeIntervalSince1970:timestamp / 1000)
+    }
+}
+
 package struct SecureInputMarker: Equatable, Sendable {
     package let id: String
     package let message: String
     package let requestDetails: String?
+    package var receipt: SecureReceipt?
 
     package init?(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -79,7 +121,7 @@ package struct SecureInputTicket: Decodable, Sendable {
         let title, description, label, placeholder, submitLabel: String?
     }
     package let id, recipient, provider, name, target, endpoint, expiresAt: String
-    package let model, credentialType: String?
+    package let model, credentialType, field: String?
     package let status: Status
     let publicKey: String?
     let display: Display?
@@ -91,9 +133,11 @@ package struct SecureInputTicket: Decodable, Sendable {
         return provider == "github" ? "用于授权 GitHub 连接。" : "用于配置模型连接。"
     }
     package var isMCPUpdate: Bool { provider == "mcp" }
-    package var isPassword: Bool { isMCPUpdate && credentialType == "basic" }
+    package var isBinding: Bool { ["agent-env","mcp-header","model-key"].contains(provider) }
+    package var showsDestination: Bool { isMCPUpdate || isBinding }
+    package var isPassword: Bool { (isMCPUpdate && credentialType == "basic") || provider == "agent-env" || provider == "mcp-header" }
     package var statusLabel: String {
-        isMCPUpdate && status == .conflict ? "连接已变化，请重新发起" : status.label
+        showsDestination && status == .conflict ? "目标已变化，请重新发起" : status.label
     }
     package func valid(_ credential: String) -> Bool { SecureInputEnvelope.valid(credential,password:isPassword) }
     package var label: String { copy(display?.label, limit:32) ?? "凭证" }
@@ -122,7 +166,22 @@ package struct SecureInputTicket: Decodable, Sendable {
                          "bailian":"https://dashscope.aliyuncs.com/compatible-mode/v1",
                          "github":"https://api.githubcopilot.com/mcp/"]
         let destination: Bool
-        if isMCPUpdate {
+        if isBinding {
+            guard let field, target == name + " · " + field else { throw APIError.invalidResponse }
+            let url = URLComponents(string:endpoint)
+            let http = ["http","https"].contains(url?.scheme?.lowercased() ?? "") && url?.host?.isEmpty == false &&
+                url?.user == nil && url?.password == nil && url?.query == nil && url?.fragment == nil
+            switch provider {
+            case "agent-env":
+                destination = SquadCatalog.matches(field,"[A-Za-z_][A-Za-z0-9_]{0,127}") && endpoint == "agent-env://" + name + "/" + field
+            case "mcp-header":
+                destination = http && SquadCatalog.matches(field,"[A-Za-z0-9_.-]{1,128}")
+            default:
+                let prefix = "model://" + name + "/"
+                destination = field == "apiKey" && (http || (endpoint.hasPrefix(prefix) &&
+                    SquadCatalog.matches(String(endpoint.dropFirst(prefix.count)),"[A-Za-z0-9_.-]{1,128}")))
+            }
+        } else if isMCPUpdate {
             let url = URLComponents(string:endpoint)
             destination = ["http","https"].contains(url?.scheme?.lowercased() ?? "") && url?.host?.isEmpty == false &&
                 url?.user == nil && url?.password == nil && (url?.query ?? "").isEmpty && url?.fragment == nil &&
@@ -134,7 +193,7 @@ package struct SecureInputTicket: Decodable, Sendable {
               expiration != nil, SquadCatalog.matches(name,"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}"),
               !target.isEmpty, target.unicodeScalars.count <= 256,
               !target.unicodeScalars.contains(where:{ CharacterSet.controlCharacters.contains($0) }),
-              (isMCPUpdate || provider == "github") ? (model ?? "").isEmpty : model.map(SquadCatalog.modelName) == true
+              (showsDestination || provider == "github") ? (model ?? "").isEmpty : model.map(SquadCatalog.modelName) == true
         else { throw APIError.invalidResponse }
     }
 
@@ -145,9 +204,9 @@ package struct SecureInputTicket: Decodable, Sendable {
     }
     package var receipt: String? {
         switch status {
-        case .saved: "安全输入 · \(name) · 已保存，请验证连接。"
-        case .cancelled: "安全输入 · \(name) · 已取消。"
-        case .conflict: "安全输入 · \(name) · \(statusLabel)。凭证未保存。"
+        case .saved: "安全输入 · \(isBinding ? target : name) · 已保存，请验证连接。"
+        case .cancelled: "安全输入 · \(isBinding ? target : name) · 已取消。"
+        case .conflict: "安全输入 · \(isBinding ? target : name) · \(statusLabel)。凭证未保存。"
         default: nil
         }
     }

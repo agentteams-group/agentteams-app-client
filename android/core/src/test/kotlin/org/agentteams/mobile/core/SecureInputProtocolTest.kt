@@ -17,6 +17,23 @@ import kotlin.test.*
 class SecureInputProtocolTest {
     private val id = "a".repeat(32)
 
+    @Test fun foldsOnlyReceiptsForLoadedRequests() {
+        val user = "@u:s"
+        val manager = "@m:s"
+        val cardText = "[secure_input:$id]"
+        val card = ChatMessage("card",manager,1,cardText,JsonObject(mapOf("body" to JsonPrimitive(cardText),"msgtype" to JsonPrimitive("m.text"))))
+        val text = "安全输入 · demo · API_KEY · 已保存，请验证连接。"
+        val body = JsonObject(mapOf("body" to JsonPrimitive(text),"msgtype" to JsonPrimitive("m.text"),
+            "m.mentions" to JsonObject(mapOf("user_ids" to kotlinx.serialization.json.JsonArray(listOf(JsonPrimitive(manager)))))))
+        val plain = ChatMessage("plain",user,2,text,body)
+        val reply = plain.copy(id="reply",content=JsonObject(body + (SECURE_RECEIPT to JsonPrimitive(id))))
+        val events = listOf(plain,reply).associate { it.id to MatrixEvent("m.room.message",it.content,it.id,user,it.timestamp) }
+        assertTrue(secureInputs(listOf(reply),events,manager,user).hidden.isEmpty())
+        val result = secureInputs(listOf(card,plain,reply),events,manager,user)
+        assertEquals(setOf("reply"), result.hidden)
+        assertEquals("demo · API_KEY",result.cards["card"]?.receipt?.target)
+    }
+
     @Test fun extractsOneIsolatedCardAndPreservesSurroundingCopy() {
         val marker = "[secure_input:$id]"
         assertEquals("小队就绪。\n\n请确认。",SecureInputMarker.parse("小队就绪。\r\n\r\n$marker\r\n\r\n请确认。")?.message)
@@ -78,6 +95,16 @@ class SecureInputProtocolTest {
         assertEquals("fixture-only-42",decrypt(id))
         assertFails { decrypt("wrong") }
         assertFails { SecureInputEnvelope.seal("with space",id,publicKey) }
+    }
+
+    @Test fun resolvedFields() {
+        for ((kind,key,url) in listOf(Triple("agent-env","ART_KEY","agent-env://demo/ART_KEY"),
+            Triple("model-key","apiKey","model://demo/qwen"),Triple("mcp-header","X-Key","https://example.test/mcp"))) {
+            fun check(target:String) = SecureInputTicket(id,"@alice:test",kind,"demo",target,url,
+                "2030-01-01T00:00:00Z","pending",field=key).check(id,"@alice:test")
+            check("demo · $key")
+            assertFails { check("other") }
+        }
     }
 
     @Test fun validatesRegisteredMCPDestinationAndPassword() {

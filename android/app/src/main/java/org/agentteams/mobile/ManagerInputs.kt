@@ -277,7 +277,8 @@ internal fun ManagerSecureInputCard(context: ManagerInputContext, marker: Secure
                 apply(result)
                 result.receipt?.let { receipt ->
                     try {
-                        model.api.send(context.session,context.room,receipt,"secure-input-${marker.id}-receipt",mention = context.manager)
+                        model.api.send(context.session,context.room,receipt,"secure-input-${marker.id}-receipt",mention = context.manager,
+                            extra = kotlinx.serialization.json.JsonObject(mapOf(SECURE_RECEIPT to kotlinx.serialization.json.JsonPrimitive(marker.id))))
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { error = "状态已更新，私聊回执未确认。" }
                 }
@@ -342,7 +343,7 @@ internal fun ManagerSecureInputCard(context: ManagerInputContext, marker: Secure
                             modifier = Modifier.semantics { contentDescription = "目标 ${current.target}" })
                     }
                 }
-                if (ticket?.isMCPUpdate == false || marker.requestDetails != null) {
+                if (ticket?.showsDestination == false || marker.requestDetails != null) {
                     TextButton(onClick = { showsDetails = !showsDetails }) {
                         Text(if (showsDetails) "收起详情" else "详情",style = typography.labelMedium)
                     }
@@ -354,13 +355,13 @@ internal fun ManagerSecureInputCard(context: ManagerInputContext, marker: Secure
                         current.model?.takeIf { it.isNotEmpty() && !current.target.endsWith(" · $it") }?.let {
                             Text("模型 $it",style = typography.bodySmall,color = theme.onSurfaceVariant)
                         }
-                        if (!current.isMCPUpdate) Text(current.endpoint,style = typography.bodySmall,color = theme.onSurfaceVariant)
+                        if (!current.showsDestination) Text(current.endpoint,style = typography.bodySmall,color = theme.onSurfaceVariant)
                     }
                     marker.requestDetails?.let { Text(it,style = typography.bodySmall,color = theme.onSurfaceVariant) }
                 }
             }
             ticket?.let { current ->
-                if (current.isMCPUpdate) {
+                if (current.showsDestination && current.provider != "agent-env") {
                     Text(current.endpoint,style = typography.bodySmall,color = theme.onSurfaceVariant,
                         modifier = Modifier.semantics { contentDescription = "连接地址 ${current.endpoint}" })
                 }
@@ -399,7 +400,7 @@ internal fun ManagerSecureInputCard(context: ManagerInputContext, marker: Secure
                     Text("凭证加密提交，不会发到聊天，也不会作为模型输入。",
                         style = typography.bodySmall,color = theme.onSurfaceVariant)
                     if (credential.isNotEmpty() && !current.valid(credential)) {
-                        Text(if (current.isPassword) "请输入有效密码。" else "请输入 1–4096 个无空格的可打印 ASCII 字符。",
+                        Text(if (current.isPassword) "请输入有效的单行内容。" else "请输入 1–4096 个无空格的可打印 ASCII 字符。",
                             style = MaterialTheme.typography.bodySmall)
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End,verticalAlignment = Alignment.CenterVertically) {
@@ -414,6 +415,12 @@ internal fun ManagerSecureInputCard(context: ManagerInputContext, marker: Secure
                         color = if (current.status == "saved") theme.tertiary else theme.onSurfaceVariant)
                 }
             }
+            marker.receipt?.let { receipt ->
+                if (ticket == null) Text(receipt.target,style = typography.bodySmall,color = theme.onSurfaceVariant)
+                val time = java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault()).format(java.util.Date(receipt.timestamp))
+                Text("${receipt.label} · $time",style = typography.labelSmall,color = theme.onSurfaceVariant)
+            }
+            if (expired && marker.receipt != null) return@Column
             if (error != null) {
                 Text(error.orEmpty(),style = MaterialTheme.typography.bodySmall)
                 if (permitted && operation == null && !expired) TextButton(onClick = { retry++ }) { Text("查询状态") }

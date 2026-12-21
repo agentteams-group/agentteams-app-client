@@ -20,7 +20,11 @@ import javax.crypto.spec.SecretKeySpec
 
 internal val secureInputId = Regex("[a-f0-9]{32}")
 
-class SecureInputMarker private constructor(val id: String, val message: String, val requestDetails: String?) {
+const val SECURE_RECEIPT = "org.agentteams.secure_input_receipt"
+
+data class SecureReceipt(val target: String, val label: String, val timestamp: Long)
+class SecureInputMarker private constructor(val id: String, val message: String, val requestDetails: String?, val receipt: SecureReceipt? = null) {
+    fun withReceipt(value: SecureReceipt) = SecureInputMarker(id,message,requestDetails,value)
     companion object {
         private val marker = Regex("\\[secure_input:([a-f0-9]{32})\\]")
         fun parse(raw: String): SecureInputMarker? {
@@ -73,7 +77,7 @@ class SecureInputTicket(
     val id: String, val recipient: String, val provider: String, val name: String,
     val target: String, val endpoint: String, val expiresAt: String, val status: String,
     val model: String? = null, val credentialType: String? = null,
-    private val publicKey: String? = null, private val display: Display? = null,
+    private val publicKey: String? = null, private val display: Display? = null, val field: String? = null,
 ) {
     @Serializable data class Display(val title: String? = null, val description: String? = null, val label: String? = null,
                                     val placeholder: String? = null, val submitLabel: String? = null)
@@ -85,7 +89,9 @@ class SecureInputTicket(
         else -> "用于配置模型连接。"
     }
     val isMCPUpdate get() = provider == "mcp"
-    val isPassword get() = isMCPUpdate && credentialType == "basic"
+    val isBinding get() = provider in setOf("agent-env","mcp-header","model-key")
+    val showsDestination get() = isMCPUpdate || isBinding
+    val isPassword get() = (isMCPUpdate && credentialType == "basic") || provider == "agent-env" || provider == "mcp-header"
     fun valid(credential: String) = SecureInputEnvelope.valid(credential,isPassword)
     val label get() = copy(display?.label,32) ?: "凭证"
     val placeholder get() = copy(display?.placeholder,80) ?: "输入凭证"
@@ -98,13 +104,13 @@ class SecureInputTicket(
         "processing" -> "正在保存…"
         "saved" -> "已保存，待验证"
         "cancelled" -> "已取消"
-        "conflict" -> if (isMCPUpdate) "连接已变化，请重新发起" else "存在同名连接，原连接保留"
+        "conflict" -> if (showsDestination) "目标已变化，请重新发起" else "存在同名连接，原连接保留"
         else -> "保存失败，请检查配置"
     }
     val receipt get() = when (status) {
-        "saved" -> "安全输入 · $name · 已保存，请验证连接。"
-        "cancelled" -> "安全输入 · $name · 已取消。"
-        "conflict" -> "安全输入 · $name · $statusLabel。凭证未保存。"
+        "saved" -> "安全输入 · ${if (isBinding) target else name} · 已保存，请验证连接。"
+        "cancelled" -> "安全输入 · ${if (isBinding) target else name} · 已取消。"
+        "conflict" -> "安全输入 · ${if (isBinding) target else name} · $statusLabel。凭证未保存。"
         else -> null
     }
 
@@ -115,7 +121,19 @@ class SecureInputTicket(
         val endpoints = mapOf("openai" to "https://api.openai.com/v1",
             "bailian" to "https://dashscope.aliyuncs.com/compatible-mode/v1",
             "github" to "https://api.githubcopilot.com/mcp/")
-        val destination = if (isMCPUpdate) {
+        val destination = if (isBinding) {
+            val key = requireNotNull(field)
+            require(target == "$name · $key")
+            val http = endpoint.toHttpUrlOrNull()?.let {
+                it.username.isEmpty() && it.password.isEmpty() && it.query == null && it.fragment == null
+            } == true
+            when (provider) {
+                "agent-env" -> key.matches(Regex("[A-Za-z_][A-Za-z0-9_]{0,127}")) && endpoint == "agent-env://$name/$key"
+                "mcp-header" -> http && key.matches(Regex("[A-Za-z0-9_.-]{1,128}"))
+                else -> key == "apiKey" && (http || (endpoint.startsWith("model://$name/") &&
+                    endpoint.removePrefix("model://$name/").matches(Regex("[A-Za-z0-9_.-]{1,128}"))))
+            }
+        } else if (isMCPUpdate) {
             endpoint.toHttpUrlOrNull()?.let {
                 it.username.isEmpty() && it.password.isEmpty() && it.query.isNullOrEmpty() && it.fragment == null
             } == true && credentialType in setOf("bearer","api-key","basic")
@@ -124,7 +142,7 @@ class SecureInputTicket(
             expiration != null && status in setOf("pending","processing","saved","cancelled","conflict","failed") &&
             name.matches(Regex("[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")) &&
             target.isNotEmpty() && target.codePointCount(0,target.length) <= 256 && target.none(Char::isISOControl) &&
-            (if (isMCPUpdate || provider == "github") model.isNullOrEmpty() else model?.let(SquadCatalog::modelName) == true))
+            (if (showsDestination || provider == "github") model.isNullOrEmpty() else model?.let(SquadCatalog::modelName) == true))
     }
 
     fun seal(credential: String): SecureInputEnvelope {
@@ -179,3 +197,49 @@ class SecureInputEnvelope private constructor(val iv: String,val ciphertext: Str
 
 val ServerAddress.acceptsSecureInput: Boolean get() =
     base.isHttps || base.host in setOf("localhost","127.0.0.1","::1")
+
+data class SecureInputs(val cards: Map<String,SecureInputMarker>, val hidden: Set<String>)
+
+fun secureInputs(messages: List<ChatMessage>, events: Map<String,MatrixEvent>, manager: String, user: String): SecureInputs {
+    val ids = mutableMapOf<String,String>()
+    val requests = mutableMapOf<String,String>()
+    val cards = mutableMapOf<String,SecureInputMarker>()
+    val hidden = mutableSetOf<String>()
+    for (message in messages) {
+        if (message.sender != user) {
+            val marker = SecureInputMarker.parse(message,manager,user) ?: continue
+            requests[message.id] = marker.id
+            if (ids.putIfAbsent(marker.id,message.id) == null) cards[message.id] = marker
+            continue
+        }
+        val event = events[message.id] ?: continue
+        val c = event.content
+        if (event.sender != user || event.type != "m.room.message" || event.state_key != null ||
+            c.text("msgtype") != "m.text" || c["body"] != message.content["body"] ||
+            c.obj("m.mentions")?.get("user_ids") != JsonArray(listOf(JsonPrimitive(manager)))) continue
+        val relation = c.obj("m.relates_to")
+        val id = if ("m.relates_to" in c) {
+            if (relation?.text("rel_type") != "m.reference") continue
+            requests[relation.text("event_id")] ?: continue
+        } else if (SECURE_RECEIPT in c) c.text(SECURE_RECEIPT) else {
+            val tx = event.unsigned?.text("transaction_id") ?: continue
+            if (!tx.startsWith("secure-input-") || !tx.endsWith("-receipt")) continue
+            tx.removePrefix("secure-input-").removeSuffix("-receipt")
+        }
+        val card = ids[id] ?: continue
+        val text = c.text("body").orEmpty()
+        val parts = (if (relation != null && text.startsWith("@")) text.substringAfter(' ') else text).split(" · ")
+        if (parts.size !in 3..4 || parts.first() != "安全输入") continue
+        val label = when {
+            parts.last() == "已保存，请验证连接。" -> "你已提交"
+            parts.last() == "已取消。" -> "你已取消"
+            parts.last().endsWith("。凭证未保存。") -> "未保存"
+            else -> continue
+        }
+        val target = parts.drop(1).dropLast(1)
+        if (target.any { !it.matches(Regex("[A-Za-z0-9_.-]{1,128}")) }) continue
+        cards[card] = cards.getValue(card).withReceipt(SecureReceipt(target.joinToString(" · "),label,message.timestamp))
+        hidden.add(message.id)
+    }
+    return SecureInputs(cards,hidden)
+}
