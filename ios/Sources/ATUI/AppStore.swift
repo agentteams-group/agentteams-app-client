@@ -919,23 +919,44 @@ public final class AppStore {
         }
     }
 
-    func loadEarlierRows(_ id: String, before first: String?, thread: String?) async throws {
+    func loadEarlierRows(_ id: String, before first: String?, thread: String?, assistant:Bool = false,
+                         cache:TimelineCache? = nil) async throws {
         let agents = Set(allAssistants.compactMap(\.matrixUserID))
-        try await olderMessages(id) { room in
-            room.conversation(agents:agents,thread:thread).first?.id == first
+        try await olderMessages(id,history:HistoryRequest(first:first,agents:agents,thread:thread,assistant:assistant),cache:cache)
+    }
+
+    struct HistoryRequest: Sendable {
+        let first:String?
+        let agents:Set<String>
+        let thread:String?
+        let assistant:Bool
+
+        // Run the fold outside the main actor. A page can contain just edits or
+        // reactions, so stop only when the first visible message actually moves.
+        nonisolated func prepare(_ base:ChatRoom, events:[MatrixEvent], cursor:String?, start:String) async -> (ChatRoom,[ConversationRow]) {
+            var room = base
+            room.prepend(events,end:cursor,from:start)
+            return (room,room.conversation(agents:agents,thread:thread,combineSupplements:assistant))
         }
     }
 
-    func olderMessages(_ id: String, until target: String? = nil, while needsMore: ((ChatRoom) -> Bool)? = nil) async throws {
+    func olderMessages(_ id: String, until target: String? = nil, history:HistoryRequest? = nil, cache:TimelineCache? = nil,
+                       while needsMore: ((ChatRoom) -> Bool)? = nil) async throws {
         guard let s = session, let start = matrix.rooms[id]?.previousBatch else { return }
         var cursor: String? = start
         var seen = Set<String>()
         var events = [MatrixEvent]()
+        var prepared:(revision:UUID,room:ChatRoom,rows:[ConversationRow])?
         // Publish a jump once, merging into the latest sync state. Keep progress on a retryable failure.
         defer {
             if cursor != start, !Task.isCancelled, session?.id == s.id, allowsRoom(id),
                matrix.rooms[id]?.previousBatch == start, matrix.rooms[id]?.encrypted == false {
-                matrix.rooms[id]?.prepend(events,end:cursor,from:start)
+                if let prepared, let history,
+                   matrix.rooms[id]?.applyPreparedHistory(prepared.room,revision:prepared.revision,from:start) == true {
+                    cache?.prime(prepared.rows,in:prepared.room,agents:history.agents,thread:history.thread,assistant:history.assistant)
+                } else {
+                    matrix.rooms[id]?.prepend(events,end:cursor,from:start)
+                }
                 scheduleHistory(id)
             }
         }
@@ -944,7 +965,6 @@ public final class AppStore {
             guard session?.id == s.id, allowsRoom(id), matrix.rooms[id]?.previousBatch == start,
                   matrix.rooms[id]?.encrypted == false else { return }
             if let needsMore {
-                // Reactions and tool edits can fill a whole sync page without a single chat turn.
                 guard seen.count < 8, var combined = matrix.rooms[id] else { return }
                 if !events.isEmpty { combined.prepend(events,end:cursor,from:start) }
                 guard needsMore(combined) else { return }
@@ -956,6 +976,17 @@ public final class AppStore {
             events += chunk
             cursor = chunk.isEmpty || page.end.map(seen.contains) == true ? nil : page.end
             if needsMore != nil { continue }
+            if let history {
+                prepared = nil
+                guard !chunk.isEmpty, let base = matrix.rooms[id], base.previousBatch == start else { return }
+                let (room,rows) = await history.prepare(base,events:events,cursor:cursor,start:start)
+                if let revision = base.messageRevision, base.pendingHistory == nil,
+                   events.allSatisfy({ $0.state_key != nil || ["m.room.message","com.agentteams.group_control","m.reaction"].contains($0.type) }) {
+                    prepared = (revision,room,rows)
+                }
+                guard seen.count < 8, rows.first?.id == history.first else { return }
+                continue
+            }
             guard let target, !chunk.contains(where:{ $0.event_id == target && $0.state_key == nil }) else { return }
         }
     }

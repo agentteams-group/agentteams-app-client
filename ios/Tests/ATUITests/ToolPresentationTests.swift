@@ -4,6 +4,40 @@ import Testing
 @testable import ATUI
 
 struct ToolPresentationTests {
+    @Test @MainActor func heartbeatOwnsStatusWithoutCountingAsWork() throws {
+        let events = try JSONDecoder().decode([MatrixEvent].self, from: Data(#"""
+        [
+          {"type":"m.room.message","event_id":"$start","sender":"@a:s","origin_server_ts":1,"content":{
+            "body":"running","msgtype":"m.notice","org.agentteams.progress_only":true,
+            "com.agentteams.execution":{"status":"running","run_id":"control","message_run_id":"r"}}},
+          {"type":"m.room.message","event_id":"$ack","sender":"@a:s","origin_server_ts":2,"content":{
+            "body":"核对视频","msgtype":"m.notice","org.agentteams.progress_only":true,
+            "org.agentteams.streaming":true,"org.agentteams.answer_preview":true,
+            "org.agentteams.run":{"version":"1","run_id":"r","blocks":[{"type":"text","text":"核对视频"}]}}},
+          {"type":"m.room.message","event_id":"$timer","sender":"@a:s","origin_server_ts":3,"content":{
+            "body":"正在推理 · 12 秒","msgtype":"m.notice","org.agentteams.progress_only":true,
+            "org.agentteams.streaming":true,"org.agentteams.run":{"version":"1","run_id":"r","blocks":[
+            {"type":"thinking","content":"正在推理 · 12 秒","activity_only":true}]}}},
+          {"type":"m.room.message","event_id":"$tool","sender":"@a:s","origin_server_ts":4,"content":{
+            "body":"tool","org.agentteams.progress_only":true,"org.agentteams.run":{"version":"1","run_id":"r","blocks":[
+            {"type":"tool_call","tool_call_id":"x","tool_name":"read","status":"running"}]}}}
+        ]
+        """#.utf8))
+        var room = ChatRoom(id:"!r:s")
+        room.ingest(Array(events.prefix(3)))
+        let rows = room.conversation(agents:["@a:s"],combineSupplements:true)
+        let ack = try #require(rows.first { $0.message.id == "$ack" }?.message)
+        #expect(ack.streaming && ack.body == "核对视频")
+        #expect(MessageHeader(message:ack,name:"助手",process:false,receipt:nil).status == nil)
+        let process = try #require(rows.last?.process)
+        #expect(process.liveTitle == "正在推理 · 12 秒")
+        #expect(process.detailSteps.isEmpty && process.compactCounts.isEmpty)
+        room.ingest([events[3]])
+        let tool = try #require(room.conversation(agents:["@a:s"],combineSupplements:true).last?.process)
+        #expect(tool.liveTitle == "执行中")
+        #expect(tool.detailSteps.count == 1 && tool.compactCounts == "1 步 · 1 次工具")
+    }
+
     @Test func qualifiedToolProducts() {
         for name in ["github-dev-team.issue_read","mcp__github_agentteams_team__search_code",
                      "release-github.find_case_pr","mcp__github-mcp-server__get_issue"] {

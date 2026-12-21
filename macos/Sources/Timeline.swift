@@ -343,7 +343,7 @@ struct Timeline: View {
                     let tracked = tailScroll(scroll,proxy:proxy)
                     let anchored = tracked.onUserScroll { scrolling in
                         userScrolling = scrolling
-                        if scrolling { followingTail = false; jumpCue = nil }
+                        if scrolling { readingTarget = UUID(); followingTail = false; jumpCue = nil }
                         else if historyAtTop && !olderFailed { loadOlder(proxy) }
                     }
                     .simultaneousGesture(TapGesture().onEnded { composerFocused = false })
@@ -369,13 +369,29 @@ struct Timeline: View {
                     }
                     .onAppear {
                         if room.unread > 0 { boundary = store.markers[room.id] }
+                        // Request the saved row in the first layout transaction.
+                        // The later check covers a clip view that was not ready yet.
+                        if let saved = savedReading, !userScrolling, !searching,
+                           store.inboxJump == nil, visible.contains(where:{ $0.id == saved.id }) {
+                            proxy.scrollTo(saved.id,anchor:UnitPoint(x:0.5,y:saved.anchor))
+                        }
                     }
                     .task {
                         guard let saved = savedReading,
                               store.inboxJump == nil,visible.contains(where:{ $0.id == saved.id }) else { return }
-                        await Task.yield()
-                        guard !Task.isCancelled else { return }
-                        proxy.scrollTo(saved.id,anchor:UnitPoint(x:0.5,y:saved.anchor))
+                        // The clip view can still be at its initial origin on the
+                        // first layout pass. Stop as soon as the row is restored or
+                        // the reader takes control of the scroll view.
+                        let target = readingTarget
+                        for delay in [0, 60, 100] {
+                            if delay > 0 {
+                                do { try await Task.sleep(for:.milliseconds(delay)) } catch { return }
+                            } else { await Task.yield() }
+                            guard !Task.isCancelled, readingTarget == target, !userScrolling,
+                                  !searching, store.inboxJump == nil, store.selected == room.id else { return }
+                            if let top = tracker.top, top.id == saved.id, abs(top.anchor - saved.anchor) < 0.003 { return }
+                            proxy.scrollTo(saved.id,anchor:UnitPoint(x:0.5,y:saved.anchor))
+                        }
                     }
                     .onDisappear {
                         if search.isEmpty,store.matrix.rooms[room.id] != nil {

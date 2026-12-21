@@ -383,7 +383,9 @@ extension JSONValue {
 
 private extension RunProcess {
     var actionTitle: String { current["type"] == .string("thinking") ? "思考摘要" : toolAction(current).0 }
-    var active: Bool { status == "running" || (status == nil && steps.contains(where: \.running)) }
+    var active: Bool {
+        status == "running" || (status == nil && (steps.last?.data["activity_only"] == .bool(true) || steps.contains(where: \.running)))
+    }
     var statusTitle: String { status.flatMap { runStatus[$0] } ?? (active ? "执行中" : "执行过程") }
 }
 
@@ -457,8 +459,22 @@ extension AppStore {
 }
 
 extension RunProcess {
-    var compactCounts: String {
-        SubagentGroup.counts(SubagentGroup.rows(steps.map(\.data)),steps:steps.count,tools:calls,live:active)
+    var detailSteps: [Step] {
+        steps.filter { $0.data["activity_only"] != .bool(true) }
+    }
+
+    var liveTitle: String {
+        guard active, let last = steps.last, last.data["activity_only"] == .bool(true),
+              !steps.contains(where: { !$0.thinking && $0.running }) else { return statusTitle }
+        let text = last.lineTitle
+        return text.hasPrefix("正在推理") ? text : "正在推理"
+    }
+
+    var compactCounts: String { counts(for:detailSteps) }
+
+    func counts(for rows:[Step]) -> String {
+        guard !rows.isEmpty else { return "" }
+        return SubagentGroup.counts(SubagentGroup.rows(rows.map(\.data)),steps:rows.count,tools:calls,live:active)
     }
 }
 
@@ -487,12 +503,114 @@ extension RunProcess.Step {
     }
 }
 
+// A disclosure changes the row height below its header. Keep that header
+// at its screen coordinate while the lazy stack replaces estimated heights.
+@MainActor final class ProcessDisclosureAnchor {
+    #if os(iOS)
+    weak var marker: UIView?
+    private var targetY: CGFloat?
+
+    private var check: CADisplayLink?
+    private var remaining = 0
+    private var owner: Binding<ProcessDisclosureAnchor?>?
+
+    // SwiftUI can report several intermediate positions in a layout pass.
+    // Coalesce them and verify the committed offset on the next display frames.
+    func layoutChanged(_ inspecting: Binding<ProcessDisclosureAnchor?>) {
+        guard inspecting.wrappedValue === self else { return }
+        remaining = 3
+        guard check == nil else { return }
+        owner = inspecting
+        let link = CADisplayLink(target:self,selector:#selector(align))
+        check = link
+        link.add(to:.main,forMode:.common)
+    }
+
+    private func stop() {
+        check?.invalidate()
+        check = nil
+        owner = nil
+    }
+
+    @objc private func align() {
+        guard owner?.wrappedValue === self else { stop(); return }
+        remaining -= 1
+        defer { if remaining == 0 { stop() } }
+        guard let targetY, let marker, let window = marker.window else { return }
+        var parent = marker.superview
+        while let view = parent, !(view is UIScrollView) { parent = view.superview }
+        guard let scroll = parent as? UIScrollView,
+              !scroll.isDragging, !scroll.isDecelerating else { return }
+        let delta = marker.convert(.zero,to:window).y - targetY
+        let top = -scroll.adjustedContentInset.top
+        let bottom = scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom
+        let y = max(top,min(bottom,scroll.contentOffset.y + delta))
+        if abs(y - scroll.contentOffset.y) > 0.5 { scroll.contentOffset.y = y }
+    }
+    #endif
+
+    func toggle(_ expanded: Binding<Bool>, inspecting: Binding<ProcessDisclosureAnchor?>) {
+        #if os(iOS)
+        targetY = marker.flatMap { view in view.window.map { view.convert(.zero,to:$0).y } }
+        #endif
+        var transaction = Transaction(animation:nil)
+        transaction.disablesAnimations = true
+        if #available(iOS 18, macOS 15, *) {
+            transaction.scrollContentOffsetAdjustmentBehavior = .disabled
+        }
+        withTransaction(transaction) {
+            inspecting.wrappedValue = self
+            expanded.wrappedValue.toggle()
+        }
+        #if os(iOS)
+        layoutChanged(inspecting)
+        #endif
+    }
+}
+
+#if os(iOS)
+// React to actual row movement, including later measurements of nested
+// tool details. Only the last tapped header owns the reading position.
+private struct ProcessPosition: View {
+    let anchor: ProcessDisclosureAnchor
+    @Environment(\.inspectingProcess) private var inspecting
+
+    var body: some View {
+        ProcessMarker(anchor:anchor)
+            .onGeometryChange(for:CGFloat.self) { proxy in
+                proxy.frame(in:.global).minY
+            } action: { _ in
+                anchor.layoutChanged(inspecting)
+            }
+    }
+}
+
+private struct ProcessMarker: UIViewRepresentable {
+    let anchor: ProcessDisclosureAnchor
+    func makeUIView(context:Context) -> UIView { UIView() }
+    func updateUIView(_ view:UIView,context:Context) { anchor.marker = view }
+}
+#endif
+
+extension View {
+    @ViewBuilder func processAnchor(_ anchor: ProcessDisclosureAnchor) -> some View {
+        #if os(iOS)
+        background {
+            ProcessPosition(anchor:anchor).allowsHitTesting(false)
+        }
+        #else
+        self
+        #endif
+    }
+}
+
 extension EnvironmentValues {
     @Entry var processDockInset: CGFloat = 0
-    @Entry var inspectingProcess: Binding<Bool> = .constant(false)
+    @Entry var inspectingProcess: Binding<ProcessDisclosureAnchor?> = .constant(nil)
 }
 
 struct ProcessView: View {
+    @State private var disclosure = ProcessDisclosureAnchor()
     let process: RunProcess
     @State private var manuallyToggled = false
     let store: AppStore
@@ -509,7 +627,8 @@ struct ProcessView: View {
 
     var body: some View {
         let failures = process.failures
-        let counts = process.compactCounts
+        let rows = process.detailSteps
+        let counts = process.counts(for:rows)
         let active = process.active
         let wait = active ? store.runWait(message,room:roomID) : nil
         let running = active && wait == nil && !process.continued
@@ -517,81 +636,85 @@ struct ProcessView: View {
             HStack(spacing:4) {
                 if running {
                     HStack(spacing:5) {
-                        if !expanded || !process.steps.contains(where: \.running) { ProgressView().controlSize(.small).tint(.running) }
-                        Text(process.statusTitle).font(.meta).foregroundStyle(Color.running)
+                        if !expanded || !rows.contains(where: \.running) { ProgressView().controlSize(.small).tint(.running) }
+                        Text(process.liveTitle).font(.meta).monospacedDigit().foregroundStyle(Color.running)
                     }.padding(.leading,8).frame(minHeight:44).contentShape(Rectangle())
-                        .onTapGesture(perform:toggle).accessibilityHidden(true)
+                        .onTapGesture { if !rows.isEmpty { toggle() } }.accessibilityHidden(!rows.isEmpty)
                     actions
                 }
-                Button(action:toggle) {
-                    HStack(spacing:6) {
-                        if process.status == "completed" && failures == 0 {
-                            Image(systemName:"checkmark.circle").foregroundStyle(Color.rgb(0x29CA65))
-                                .frame(width:18).accessibilityHidden(true)
-                            Text("已完成").fontWeight(.medium).foregroundStyle(Color.ink)
-                        } else if !running {
-                            Image(systemName:"list.bullet.indent").frame(width:18).accessibilityHidden(true)
-                        }
-                        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:2)) : AnyLayout(HStackLayout(spacing:6))
-                        layout {
-                            if let waiting = wait {
-                                TimelineView(.explicit(decisionDates(waiting.deadline))) { _ in
-                                    Text(store.runWait(message,room:roomID)?.title ?? process.statusTitle).foregroundStyle(Color.waiting)
-                                }
-                            } else {
-                                Text(counts).lineLimit(size.isAccessibilitySize ? nil : 1)
-                                    .monospacedDigit().foregroundStyle(active ? Color.running : Color.muted)
-                                if !active && process.status != nil && process.status != "failed" && process.status != "completed" {
-                                    Text(process.statusTitle)
+                if rows.isEmpty && !running {
+                    if let wait {
+                        Text(wait.title).font(.meta).foregroundStyle(Color.waiting)
+                    } else if !process.continued, process.status != nil {
+                        Text(process.statusTitle).font(.meta).foregroundStyle(Color.muted)
+                    }
+                } else if !rows.isEmpty {
+                    Button(action:toggle) {
+                        HStack(spacing:6) {
+                            if process.status == "completed" && failures == 0 {
+                                Image(systemName:"checkmark.circle").foregroundStyle(Color.rgb(0x29CA65))
+                                    .frame(width:18).accessibilityHidden(true)
+                                Text("已完成").fontWeight(.medium).foregroundStyle(Color.ink)
+                            } else if !running {
+                                Image(systemName:"list.bullet.indent").frame(width:18).accessibilityHidden(true)
+                            }
+                            let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:2)) : AnyLayout(HStackLayout(spacing:6))
+                            layout {
+                                if let waiting = wait {
+                                    TimelineView(.explicit(decisionDates(waiting.deadline))) { _ in
+                                        Text(store.runWait(message,room:roomID)?.title ?? process.statusTitle).foregroundStyle(Color.waiting)
+                                    }
+                                } else {
+                                    Text(counts).lineLimit(size.isAccessibilitySize ? nil : 1)
+                                        .monospacedDigit().foregroundStyle(active ? Color.running : Color.muted)
+                                    if !active && process.status != nil && process.status != "failed" && process.status != "completed" {
+                                        Text(process.statusTitle)
+                                    }
                                 }
                             }
-                        }
-                        if failures > 0 || process.status == "failed" {
-                            Image(systemName:"exclamationmark.circle.fill").foregroundStyle(Color.danger)
-                        }
-                        Image(systemName:expanded ? "chevron.up" : "chevron.down").font(.caption2).accessibilityHidden(true)
-                        Spacer(minLength:0)
-                    }.font(.copy).foregroundStyle(Color.muted).multilineTextAlignment(.leading)
-                        .padding(.vertical,4)
-                        .frame(minHeight:size.isAccessibilitySize || voiceOver ? 44 : 32).contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                    .accessibilityIdentifier("chat.process")
-                    .accessibilityLabel(["执行过程",counts,process.actionTitle,wait?.title ?? process.statusTitle,
-                                         failures > 0 ? "\(failures) 次调用失败" : nil].compactMap { $0 }.joined(separator:"，"))
-                    .accessibilityValue(expanded ? "已展开" : "已折叠")
+                            if failures > 0 || process.status == "failed" {
+                                Image(systemName:"exclamationmark.circle.fill").foregroundStyle(Color.danger)
+                            }
+                            Image(systemName:expanded ? "chevron.up" : "chevron.down").font(.caption2).accessibilityHidden(true)
+                            Spacer(minLength:0)
+                        }.font(.copy).foregroundStyle(Color.muted).multilineTextAlignment(.leading)
+                            .padding(.vertical,4)
+                            .frame(minHeight:size.isAccessibilitySize || voiceOver ? 44 : 32).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                        .accessibilityIdentifier("chat.process")
+                        .accessibilityLabel(["执行过程",counts,process.actionTitle,wait?.title ?? process.liveTitle,
+                                             failures > 0 ? "\(failures) 次调用失败" : nil].compactMap { $0 }.joined(separator:"，"))
+                        .accessibilityValue(expanded ? "已展开" : "已折叠")
+                }
                 if !running && !process.continued { actions }
             }
-            if expanded {
-                let rows = process.steps
+            if expanded && !rows.isEmpty {
                 let timed = rows.contains { $0.elapsedLabel != nil }
-                ProcessViewport(unbounded:searchSummary != nil || size.isAccessibilitySize || voiceOver) {
+                ProcessViewport(initialRows:rows.count,unbounded:searchSummary != nil || size.isAccessibilitySize || voiceOver) {
                     ForEach(SubagentGroup.rows(rows.map { $0.data })) { group in
                         SubagentDisclosure(group:group,reveal:group.indices.contains { rows[$0].id == searchSummary },
                                            rowHeight:size.isAccessibilitySize || voiceOver || searchSummary != nil ? 44 : 27) {
                             ForEach(group.indices,id:\.self) { index in
                                 let row = rows[index]
                                 let match = searchSummary == row.id
-                                if row.data["activity_only"] == .bool(true) {
-                                    ActivityLine(text:row.lineTitle)
-                                } else {
-                                    ToolView(step:row,
-                                             ended:process.status.map { $0 != "running" && $0 != "stopping" } ?? false,
-                                             nested:!group.name.isEmpty,timed:timed,largeTargets:voiceOver || searchSummary != nil,
-                                             match:match,first:row.id == rows.first?.id,last:row.id == rows.last?.id).id(row.id)
-                                        .overlay {
-                                            if match {
-                                                RoundedRectangle(cornerRadius:8).stroke(Color.running)
-                                                    .allowsHitTesting(false).id(SearchToolAnchor.id)
-                                                    .preference(key:SearchToolAnchor.self,value:true)
-                                            }
+                                ToolView(disclosure:disclosure,step:row,
+                                         ended:process.status.map { $0 != "running" && $0 != "stopping" } ?? false,
+                                         nested:!group.name.isEmpty,timed:timed,largeTargets:voiceOver || searchSummary != nil,
+                                         match:match,first:row.id == rows.first?.id,last:row.id == rows.last?.id).id(row.id)
+                                    .overlay {
+                                        if match {
+                                            RoundedRectangle(cornerRadius:8).stroke(Color.running)
+                                                .allowsHitTesting(false).id(SearchToolAnchor.id)
+                                                .preference(key:SearchToolAnchor.self,value:true)
                                         }
-                                }
+                                    }
                             }
                         }
                     }
                 }
             }
         }.padding(.trailing,dockInset)
+        .processAnchor(disclosure)
         .onChange(of:process.active,initial:true) { _, active in
             if active && !manuallyToggled { expanded = true }
         }.onChange(of:searchSummary,initial:true) { _, id in
@@ -601,34 +724,32 @@ struct ProcessView: View {
 
     private func toggle() {
         manuallyToggled = true
-        if !expanded { inspectingProcess.wrappedValue = true }
-        withAnimation(reduced ? nil : .easeOut(duration:0.16)) { expanded.toggle() }
-    }
-}
-
-private struct ActivityLine: View {
-    let text: String
-    @State private var expanded = false
-
-    var body: some View {
-        Button { expanded.toggle() } label: {
-            Text(text).font(.meta).foregroundStyle(Color.muted).lineLimit(expanded ? nil : 1)
-                .frame(maxWidth:.infinity,minHeight:27,alignment:.leading).padding(.leading,8)
-                .contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        disclosure.toggle($expanded,inspecting:inspectingProcess)
     }
 }
 
 private struct ProcessAnchor: ViewModifier {
     @Binding var following: Bool
+    @State private var scrolling = false
 
     @ViewBuilder func body(content: Content) -> some View {
         if #available(iOS 18, macOS 15, *) {
             content.defaultScrollAnchor(.bottom,for:.initialOffset)
                 .defaultScrollAnchor(following ? .bottom : nil,for:.sizeChanges)
+                // Appending a step alone must not opt the reader out of following.
+                .onScrollPhaseChange { _, phase, context in
+                    let wasScrolling = scrolling
+                    scrolling = phase == .interacting || phase == .decelerating
+                    if scrolling || wasScrolling {
+                        let geo = context.geometry
+                        following = geo.contentSize.height - geo.visibleRect.maxY < 5
+                    }
+                }
                 .onScrollGeometryChange(for:Bool.self) { geo in
                     geo.contentSize.height - geo.visibleRect.maxY < 5
-                } action: { _, atBottom in following = atBottom }
+                } action: { _, atBottom in
+                    if scrolling || atBottom { following = atBottom }
+                }
         } else {
             content.defaultScrollAnchor(.bottom)
         }
@@ -638,8 +759,15 @@ private struct ProcessAnchor: ViewModifier {
 private struct ProcessViewport<Content: View>: View {
     let unbounded: Bool
     @ViewBuilder let content: Content
-    @State private var height: CGFloat = 135
+    @State private var height: CGFloat
     @State private var following = true
+
+    init(initialRows: Int, unbounded: Bool, @ViewBuilder content: () -> Content) {
+        self.unbounded = unbounded
+        self.content = content()
+        // Reserve only the compact rows present before the first measurement.
+        _height = State(initialValue:CGFloat(min(initialRows,5)) * 27)
+    }
 
     var body: some View {
         if unbounded {
@@ -717,6 +845,7 @@ struct ElapsedTip: PreferenceKey {
 }
 
 private struct ToolView: View {
+    let disclosure: ProcessDisclosureAnchor
     @Environment(\.inspectingProcess) private var inspectingProcess
     @State private var showFailure = false
     @State private var expanded = false
@@ -753,8 +882,7 @@ private struct ToolView: View {
             Button {
                 if size.isAccessibilitySize && step.failed && !expanded { showFailure = true }
                 else {
-                    if !expanded { inspectingProcess.wrappedValue = true }
-                    expanded.toggle()
+                    disclosure.toggle($expanded,inspecting:inspectingProcess)
                 }
             } label: {
                 VStack(alignment:.leading,spacing:0) {
