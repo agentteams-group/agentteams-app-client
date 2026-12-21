@@ -546,7 +546,6 @@ struct Timeline: View {
                         destination = boundary
                     }.labelStyle(.iconOnly).help("上次读到这里")
                 }
-                InboxButton(store:store,rooms:[row],aggregate:false)
             }
             if !room.encrypted {
                 Button {

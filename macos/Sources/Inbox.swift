@@ -56,7 +56,7 @@ extension Workspace {
 
     func openInbox(_ entry:InboxEntry) {
         guard canAccessRoom(entry.room),matrix.rooms[entry.room]?.encrypted == false else { return }
-        if selected != entry.room { openRoom(entry.room) }
+        openRoom(entry.room)
         inboxJump = InboxJump(room:entry.room,event:entry.message.id,
                               mention:entry.unread && entry.message.notice(for:user)?.isMention == true)
     }
@@ -64,31 +64,34 @@ extension Workspace {
 
 struct InboxButton: View {
     let store: Workspace
-    let rooms: [Conversation]
-    let aggregate: Bool
-    var onSelect: (() -> Void)?
     @State private var open = false
     @State private var clock = Date()
 
     var body: some View {
+        let rooms = store.conversations
         let entries = rooms.flatMap { store.inbox($0.id) }.sorted {
             if $0.pending != $1.pending { return $0.pending }
             return $0.message.timestamp > $1.message.timestamp
         }
         let deadline = entries.compactMap(\.deadline).filter { $0 > clock }.min()
-        let pending = entries.filter(\.pending).count
-        let unread = Set(entries.filter(\.unread).map(\.message.id)).count
-        let label = aggregate ? "待处理和提醒" : "本会话的待处理和提醒"
+        let reviews = store.pendingReviews(store.homeTasks,excluding:entries.filter(\.pending))
+        let pending = reviews.count + entries.filter(\.pending).count
+        let unread = entries.filter { !$0.pending && $0.unread }.count
         Button { open.toggle() } label: {
-            HStack(spacing:4) {
-                Image(systemName:aggregate ? (unread > 0 ? "tray.full" : "tray") : (unread > 0 ? "bell.badge.fill" : "bell"))
-                if pending > 0 { Text("\(pending)").monospacedDigit().font(.caption).foregroundStyle(Color.pendingTool) }
-            }
-        }.help(label).accessibilityLabel("\(label)，\(pending) 项待处理，\(unread) 条未读提醒")
+            Image(systemName:"bell").font(.system(size:15)).frame(width:30,height:30)
+                .overlay(alignment:.topTrailing) {
+                    if pending > 0 {
+                        Text(pending > 99 ? "99+" : String(pending)).font(.system(size:10,weight:.medium))
+                            .foregroundStyle(.white).padding(.horizontal,3).frame(minWidth:15,minHeight:15)
+                            .background(Color.red,in:Capsule()).offset(x:3,y:-2)
+                    } else if unread > 0 {
+                        Circle().fill(Color.red).frame(width:7,height:7).padding(3)
+                    }
+                }
+        }.buttonStyle(.plain).help("待处理与提醒").accessibilityLabel("待处理与提醒，\(pending) 项待处理，\(unread) 条未读")
             .popover(isPresented:$open) {
-                InboxList(store:store,rooms:rooms,entries:entries) { entry in
+                InboxList(store:store,rooms:rooms,entries:entries,reviews:reviews) { entry in
                     open = false
-                    onSelect?()
                     store.openInbox(entry)
                 }
             }
@@ -104,15 +107,26 @@ struct InboxList: View {
     let store: Workspace
     let rooms: [Conversation]
     let entries: [InboxEntry]
+    var reviews: [WorkItemRecord] = []
+    @Environment(\.dismiss) private var dismiss
     let select: (InboxEntry) -> Void
 
     var body: some View {
         VStack(alignment:.leading,spacing:10) {
-            Text("待处理和提醒").fontWeight(.medium)
-            if entries.isEmpty { Text("已加载的消息中暂无待处理项或提醒").foregroundStyle(.secondary) }
+            Text("待处理与提醒").fontWeight(.medium)
+            if entries.isEmpty && reviews.isEmpty { Text("已加载的消息中暂无待处理项或提醒").foregroundStyle(.secondary) }
             else {
                 ScrollView {
                     LazyVStack(spacing:12) {
+                        ForEach(reviews) { task in
+                            Button { dismiss(); store.openTask(task) } label: {
+                                HStack {
+                                    Text(task.title).lineLimit(2)
+                                    Spacer()
+                                    Text("待验收").font(.caption).foregroundStyle(Color.pendingTool)
+                                }.contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                        }
                         ForEach(entries) { entry in
                             if let room = store.matrix.rooms[entry.room] {
                                 let message = entry.message

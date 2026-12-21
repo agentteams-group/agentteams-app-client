@@ -237,7 +237,9 @@ struct RootView: View {
                 }.buttonStyle(.plain).font(.caption).foregroundStyle(Color.pendingTool).help(warning).accessibilityLabel(warning)
             }
             Divider()
-            HStack(spacing:6) {
+            let layout = narrow ? AnyLayout(VStackLayout(spacing:10)) : AnyLayout(HStackLayout(spacing:6))
+            layout {
+                if narrow { InboxButton(store:store) }
                 Menu {
                     Text(session.userID)
                     Text(session.matrix.base.absoluteString)
@@ -252,6 +254,10 @@ struct RootView: View {
                         if !narrow { Text(store.profile?.name ?? "账号与连接").lineLimit(1) }
                     }
                 }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).accessibilityLabel(store.profile?.name ?? "账号与连接")
+                if !narrow {
+                    Spacer(minLength:0)
+                    InboxButton(store:store)
+                }
             }.padding(narrow ? 0 : 7)
         }.padding(9).frame(width:assistants && assistantOpen ? (compact ? 222 : 248) : narrow ? 60 : 160).background(Color.canvas.opacity(0.55))
     }
@@ -419,7 +425,6 @@ struct RoomList: View {
                     Text(store.section.rawValue).font(.system(size:18,weight:.medium))
                     Spacer()
                 }
-                InboxButton(store:store,rooms:rooms,aggregate:true,onSelect:onSelect)
             }.padding(.top,embedded ? 2 : 14).padding(.horizontal,embedded ? 4 : 16)
             if !embedded {
                 TextField("搜索会话",text:$store.search).textFieldStyle(.roundedBorder).padding(.horizontal,12)

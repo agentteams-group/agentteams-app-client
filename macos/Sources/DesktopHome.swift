@@ -2,6 +2,12 @@ import SwiftUI
 import ATCore
 
 extension Workspace {
+    func pendingReviews(_ tasks:[WorkItemRecord],excluding pending:[InboxEntry]) -> [WorkItemRecord] {
+        tasks.filter { task in
+            task.stage == "待验收" && !pending.contains { if case .approval(let a) = $0.decision { return a.taskID == task.key }; return false }
+        }
+    }
+
     var homeTasks: [WorkItemRecord] {
         let visible = records.filter { !$0.projectSummary && !isArchived($0.room) }
         let ids = Set(visible.map(\.id))
@@ -68,9 +74,7 @@ struct DesktopHome: View {
         let tasks = store.homeTasks
         let entries = rooms.flatMap { store.inbox($0.id) }.sorted { $0.message.timestamp > $1.message.timestamp }
         let pending = entries.filter(\.pending)
-        let reviews = tasks.filter { task in
-            task.stage == "待验收" && !pending.contains { if case .approval(let a) = $0.decision { return a.taskID == task.key }; return false }
-        }
+        let reviews = store.pendingReviews(tasks,excluding:pending)
         let messages = entries.filter { !$0.pending && $0.message.notice(for:store.user)?.reminder != nil }
         let unread = messages.filter(\.unread)
         let count = pending.count + reviews.count

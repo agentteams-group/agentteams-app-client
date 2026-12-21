@@ -75,8 +75,7 @@ public struct RootView: View {
                 }
                 Button { accountPresented = true } label: {
                     Group {
-                        if store.selectedTab == 3 { Image(systemName:"ellipsis") }
-                        else { Avatar(store:store,userID:store.session?.userID,side:28) }
+                        Avatar(store:store,userID:store.session?.userID,side:28)
                     }.frame(width:44,height:44).contentShape(Rectangle())
                 }.accessibilityLabel("账号与连接")
             }
