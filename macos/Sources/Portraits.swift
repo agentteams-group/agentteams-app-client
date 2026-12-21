@@ -108,6 +108,17 @@ struct Avatar: View {
     }
 }
 
+@MainActor enum BundledPortrait {
+    private static var images: [String:NSImage] = [:]
+    static func image(_ preset: String) -> NSImage? {
+        if let cached = images[preset] { return cached }
+        guard let url = Bundle.main.url(forResource:preset,withExtension:"png"),
+              let image = NSImage(contentsOf:url) else { return nil }
+        images[preset] = image
+        return image
+    }
+}
+
 private struct Face: View {
     let store: Workspace
     let key: Portrait
@@ -126,6 +137,8 @@ private struct Face: View {
                         Image(decorative:image.frames[index],scale:2).resizable().scaledToFill()
                     }
                 } else { Image(decorative:image.frames[0],scale:2).resizable().scaledToFill() }
+            } else if key.kind != nil, !key.name.isEmpty, let preset = BundledPortrait.image(key.preset) {
+                Image(nsImage:preset).resizable().scaledToFill()
             } else { Text(String(label.prefix(1)).uppercased()).font(.system(size:12,weight:.medium)) }
         }
         .task(id:[store.session?.id,store.portraitRevision]) {

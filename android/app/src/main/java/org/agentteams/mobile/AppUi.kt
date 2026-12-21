@@ -630,7 +630,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
         if (state.reminders.isEmpty()) item { EmptyRow("没有未读的助手提醒") }
         items(state.reminders, key = { "reminder:${it.first}:${it.second.id}" }) { (roomId, message) ->
             val title = message.content.obj("org.agentteams.assistant_reminder")?.text("title").orEmpty()
-            SummaryRow(title, message.body, account = state.avatarKey(message.sender)) {
+            SummaryRow(title, message.body, account = state.avatarKey(message.sender, state.matrix.rooms[roomId])) {
                 model.openRoom(roomId, eventId = message.id)
             }
         }
@@ -651,7 +651,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
             .forEach { (section, conversations) ->
                 item { SectionTitle(section) }
                 items(conversations, key = { it.id }) { destination ->
-                    ConversationRow(destination.name, state.matrix.rooms.getValue(destination.id), state.avatarKey(destination.target)) { model.openConversation(destination) }
+                    ConversationRow(destination.name, state.matrix.rooms.getValue(destination.id), state.assistantAvatar(destination)) { model.openConversation(destination) }
                 }
             }
     }

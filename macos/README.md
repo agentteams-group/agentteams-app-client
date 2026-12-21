@@ -12,7 +12,7 @@
 
 见 [F01–F50 阶段验收](ACCEPTANCE.md)。⌘F 搜索当前房间，服务端检索不可用时展示本地已加载范围。可以将单个文件拖到输入区域。
 
-同址部署会探测 Dashboard 会话接口。服务可用时使用统一登录，保留 Matrix 会话和 Dashboard 的会话 Cookie。团队助手私聊要求已加入且是该团队的管理员。有完整 Matrix ID 时按完整 ID 判定，旧版记录缺少 ID 时按账号名判定。头像按完整 Matrix ID 匹配账号，使用 Dashboard 的账号头像、Matrix 媒体、Dashboard 默认图及首字逐级回退。账号栏和缺少房间头像信息的本人消息在 Dashboard 头像不可用时会查询本人的 Matrix 个人头像。头像仅在内存中缓存，退出清空。WebP 和 GIF 动图在窗口活跃时播放。启用系统「减少动态效果」后显示首帧。Matrix 缩略图返回 404 时，尝试读取同一媒体的原图，最多解码 4 MB。管道启动为临时登录，跳过钥匙串读写。
+同址部署会探测 Dashboard 会话接口。服务可用时使用统一登录，保留 Matrix 会话和 Dashboard 的会话 Cookie。团队助手私聊要求已加入且是该团队的管理员。有完整 Matrix ID 时按完整 ID 判定，旧版记录缺少 ID 时按账号名判定。头像按完整 Matrix ID 匹配账号，使用 Dashboard 的账号头像、Matrix 媒体、Dashboard 默认图逐级加载。加载期间或请求失败时，已识别的账号使用与 iOS 共用的内置头像。账号栏和缺少房间头像信息的本人消息在 Dashboard 头像不可用时会查询本人的 Matrix 个人头像。头像仅在内存中缓存，退出清空。WebP 和 GIF 动图在窗口活跃时播放。启用系统「减少动态效果」后显示首帧。Matrix 缩略图返回 404 时，尝试读取同一媒体的原图，最多解码 4 MB。管道启动为临时登录，跳过钥匙串读写。
 
 - 设置 `AT_TEST_AVATARS=1` 与本机登录测试变量会验证 Dashboard 会话、账号一致性、图片解码及 SwiftUI 头像实际绘制。测试只在内存中对照原图和头像组件，覆盖聊天 34 点与本人账号栏 24 点。示例截图由单独的构建标记隔离，可指定 `AT_SNAPSHOT_ASSETS` 指向 Dashboard 的 `public/avatars` 目录。
 

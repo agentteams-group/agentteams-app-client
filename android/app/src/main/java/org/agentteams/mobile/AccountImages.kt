@@ -71,6 +71,9 @@ internal fun AppState.avatarKey(user: String?, room: ChatRoom? = null): AvatarKe
     return if (name.isBlank() || name == "." || name == "..") null else AvatarKey("human", name, mxc)
 }
 
+internal fun AppState.assistantAvatar(room: RoomDestination): AvatarKey? =
+    avatarKey(room.target, matrix.rooms[room.id]) ?: teams.firstOrNull { it.leaderDMRoomID == room.id }?.icon
+
 internal val Team.icon: AvatarKey? get() = leaderName.takeIf { it.isNotBlank() && it != "." && it != ".." }?.let { AvatarKey("agent", it) }
 
 internal fun AppState.roomAvatar(room: String): AvatarKey? {
