@@ -728,7 +728,7 @@ struct Timeline: View {
             } else {
                 FileRow(file:media,chat:true) { store.preview = media }
             }
-            if let task = media.task {
+            if !media.videoMessage, let task = media.task {
                 Button { store.openTask(task) } label: {
                     Label(task.title,systemImage:"briefcase").lineLimit(1)
                 }.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary).help("查看所属任务")
@@ -788,7 +788,10 @@ struct Timeline: View {
                     process(feed.process[item.id] ?? [],id:entry.id,phase:feed.phases[item.id],live:live,
                             streaming:entry.streaming,continued:feed.continued.contains(item.id))
                 }
-                if !visibleText.isEmpty && file?.name != entry.text && file?.path != entry.text && !(item.processOnly && feed.process[item.id] != nil)
+                if store.agentIDs.contains(item.sender), let title = item.modelHealthTitle {
+                    DisclosureGroup(title) { Text(item.body).textSelection(.enabled) }
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if !visibleText.isEmpty && file?.name != entry.text && file?.path != entry.text && !(item.processOnly && feed.process[item.id] != nil)
                     && item.content["com.agentteams.execution"] == nil {
                     ChatMemberText(store:store,room:room,message:item,text:visibleText,hiddenRecipient:recipient).lineSpacing(4)
                         .font(.system(size:14)).fixedSize(horizontal:false,vertical:true).padding(.horizontal,direct ? 0 : 10).padding(.vertical,direct ? 2 : 6)
@@ -829,6 +832,9 @@ struct Timeline: View {
             else { Spacer(minLength:0) }
         }.contextMenu {
             if direct { Text(time.formatted()) }
+            if let file, file.videoMessage, let task = file.task {
+                Button("查看所属任务") { store.openTask(task) }
+            }
             Button("复制") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(entry.text,forType:.string) }
             if searching { Button("定位原消息") { jump(item.id,proxy:proxy) } }
             if canWrite && draft.edit == nil {

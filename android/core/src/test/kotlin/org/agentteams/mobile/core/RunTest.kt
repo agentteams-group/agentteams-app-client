@@ -25,6 +25,40 @@ class RunTest {
         for (name in listOf("execute_command","exec_command","terminal","Bash")) assertTrue(step(name).isCommand)
     }
 
+    @Test fun onlyFixedHealthNoticesGetAShortTitle() {
+        val body = "AgentTeams Harness model check failed (network). Check the Harness model configuration and gateway connectivity. Diagnostic status: model-health.json."
+        val m = ChatMessage("h", "@a:s", 1, body, buildJsonObject { put("msgtype", "m.notice") })
+        assertEquals("模型健康检查失败", m.modelHealthTitle)
+        assertNull(m.copy(body = "$body extra").modelHealthTitle)
+        assertNull(m.copy(content = buildJsonObject { put("msgtype", "m.text") }).modelHealthTitle)
+    }
+
+    @Test fun assistantWakeAndOnlyItsOwnProgressStayOutOfChat() {
+        val sender = "@manager:s"
+        val room = "!room:s"
+        fun wake(id: String, from: String, type: String = "m.notice") = MatrixEvent("m.room.message", buildJsonObject {
+            put("body", "wake"); put("msgtype", type)
+            putJsonObject("org.agentteams.coordination") {
+                putJsonObject("channel_meta") {
+                    put("sender_id", sender); put("agent_matrix_user_id", sender)
+                    putJsonObject("teamharness_coordination") { put("kind", "assistant_digest") }
+                }
+            }
+        }, id, from)
+        fun progress(id: String, from: String, reminder: Boolean = false) = MatrixEvent("m.room.message", buildJsonObject {
+            put("body", "progress"); put("org.agentteams.progress_only", true)
+            put("org.agentteams.run_id", "codex:message:$room:wake")
+            if (reminder) putJsonObject("org.agentteams.assistant_reminder") { put("recipient", "@admin:s") }
+        }, id, from)
+        val events = listOf(wake("wake", sender), wake("other", "@other:s"), wake("text", sender, "m.text"),
+            progress("own", sender), progress("unrelated", "@other:s"), progress("real", sender, true))
+        val chat = ChatRoom(room).let { it.copy(timeline = it.timeline.copy(events = events.associateBy { e -> e.event_id })) }
+        assertEquals(setOf("other","text","unrelated","real"), chat.messages.map { it.id }.toSet())
+        assertFalse(chat.timeline.visibleMessages(setOf(sender)).any { it.id == "wake" || it.id == "own" })
+        assertTrue(chat.searchResults("wake", emptyList()).none { it.id == "wake" })
+        assertEquals(6, chat.events.size)
+    }
+
     @Test fun localFileMarkerFoldsOnlyIntoMatchingAgentUpload() {
         val marker = ChatMessage("note", "@agent:s", 1, "[File: file:///root/nacos%E8%B0%83%E7%A0%94.pptx]", buildJsonObject {
             put("msgtype", "m.text"); put("org.agentteams.run_id", "run")

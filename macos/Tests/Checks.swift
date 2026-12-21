@@ -101,7 +101,7 @@ import ATCore
         try checkAssignments()
         try checkReads()
         try checkProjects()
-        try checkFiles()
+        try await checkFiles()
         try checkPortraits()
         try await checkLifecycle()
         try checkReview()

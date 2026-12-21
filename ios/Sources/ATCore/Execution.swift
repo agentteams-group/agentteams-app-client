@@ -76,6 +76,15 @@ public enum RunEnd: String, Sendable {
 }
 
 extension ChatMessage {
+    public var modelHealthTitle: String? {
+        guard content["msgtype"] == .string("m.notice"), content["org.agentteams.run"] == nil,
+              content["org.agentteams.progress_only"] != .bool(true),
+              let match = body.trimmingCharacters(in:.whitespacesAndNewlines).wholeMatch(of:
+                #/AgentTeams Harness model check failed \(([a-z_]+)\)\. Check the Harness model configuration and gateway connectivity\. Diagnostic status: model-health\.json\./#)
+        else { return nil }
+        return match.1 == "upstream_unavailable" ? "模型连接检查失败" : "模型健康检查失败"
+    }
+
     public var assistantWake: Bool {
         guard content["msgtype"] == .string("m.notice"),
               let meta = content["org.agentteams.coordination"]?.object?["channel_meta"]?.object else { return false }
