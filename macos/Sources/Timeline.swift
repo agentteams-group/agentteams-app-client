@@ -215,7 +215,7 @@ struct Timeline: View {
         let receipt = feed.receipt
         let pendingReply = room.awaitingAssistantReply(in:visible.map(\.message),user:store.user,agents:store.agentIDs)
         return VStack(spacing:0) {
-            header
+            header(active:active,pending:pendingReply,latest:feed.messages.last)
             if squadSent, manager != nil {
                 Text("部署请求已发送，等待 Manager 回报结果。").font(.footnote).foregroundStyle(Color.muted)
                     .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,16)
@@ -494,7 +494,7 @@ struct Timeline: View {
         }
     }
 
-    private var header: some View {
+    private func header(active:[Execution],pending:ChatMessage?,latest:ChatMessage?) -> some View {
         HStack {
             ReturnButton(store:store)
             if !row.assistant && compact {
@@ -569,19 +569,28 @@ struct Timeline: View {
             Button { infoTab = "成员"; members.toggle() } label: { Image(systemName:"ellipsis.circle") }
                 .help("会话详情").accessibilityLabel("会话详情").popover(isPresented:$members) { context }
         }.buttonStyle(.plain).padding(.horizontal,16).frame(height:54)
-            .overlay { if row.assistant { assistantIdentity } }
+            .overlay { if row.assistant { assistantIdentity(active:active,pending:pending,latest:latest) } }
     }
 
-    private var assistantIdentity: some View {
+    private func assistantIdentity(active:[Execution],pending:ChatMessage?,latest:ChatMessage?) -> some View {
         let peer = store.assistantPeer(in:room)
         let agent = (store.managers + store.workers).first { $0.text("matrixUserID") == peer }
         let online = agent?.text("phase") == "Running" && !["Stopped","Sleeping"].contains(agent?.text("state") ?? "")
-        let still = reduceMotion || !online
+        let agentName = agent?.text("name") ?? ""
+        let count: Int? = if case let .number(n) = agent?["runningTaskCount"] { n > 0 ? 1 : 0 } else { nil }
+        let busy = active.contains { $0.agent == peer } || (latest?.sender == peer && latest?.streaming == true)
+        let until = max(room.typingUntil[peer ?? ""] ?? .distantPast,pending?.assistantWaitDeadline ?? .distantPast)
+        let mode = AssistantMotion.resolve(online:online && store.syncError == nil && store.hydrated.contains(room.id),
+            status:agent?["agentStatus"]?.string,count:count,active:busy,
+            waiting:store.inbox(room.id).contains { $0.pending && $0.message.sender == peer })
+        let still = reduceMotion || phase != .active || mode != .working
         let identityHint = agent != nil && !online ? row.subtitle + " · 助手不在线" : row.subtitle
         return VStack(spacing:2) {
             TimelineView(.animation(minimumInterval:1/24,paused:still)) { clock in
-                let phase = still ? 0 : clock.date.timeIntervalSinceReferenceDate * .pi / 4
-                Avatar(store:store,name:title,pictures:store.pictures(room),size:32,playFrames:!still)
+                let phase = still ? 0 : clock.date.timeIntervalSinceReferenceDate * .pi / 0.945
+                AssistantMotionView(api:store.api,session:store.session,cookie:store.signed?.cookie,name:agentName,motion:mode,workingUntil:until,size:32) {
+                    Avatar(store:store,name:title,pictures:store.pictures(room),size:32,playFrames:!still)
+                }.id([room.id,agentName,store.session?.id.uuidString])
                     .rotation3DEffect(.degrees(13 * sin(phase)),axis:(x:0,y:1,z:0))
                     .rotation3DEffect(.degrees(hoverIdentity && !still ? -16 : 5 * sin(phase * 2)),axis:(x:1,y:0,z:0))
             }

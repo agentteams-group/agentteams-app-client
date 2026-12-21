@@ -9,10 +9,14 @@ struct AssistantIdentity: View {
     let online: Bool?
     let onTap: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scene
     @State private var nodding = false
 
     var body: some View {
-        let still = reduceMotion || online != true
+        let peer = store.assistantRooms.first { $0.id == roomID }?.target
+        let agent = store.allAssistants.first { $0.matrixUserID == peer }
+        let (mode,until) = activity(agent)
+        let still = reduceMotion || scene != .active || mode != .working
         Button {
             onTap()
             guard !still, !nodding else { return }
@@ -20,8 +24,10 @@ struct AssistantIdentity: View {
         } label: {
             VStack(spacing:2) {
                 TimelineView(.animation(minimumInterval:1/24,paused:still)) { clock in
-                    let phase = still ? 0 : clock.date.timeIntervalSinceReferenceDate * .pi / 4
-                    Avatar(store:store,roomID:roomID,side:32)
+                    let phase = still ? 0 : clock.date.timeIntervalSinceReferenceDate * .pi / 0.945
+                    AssistantMotionView(api:store.api,session:store.session,name:agent?.name ?? "",motion:mode,workingUntil:until,size:32) {
+                        Avatar(store:store,roomID:roomID,side:32)
+                    }.id([roomID,agent?.name,store.session?.id.uuidString,store.session?.dashboardID?.uuidString])
                         .shadow(color:.black.opacity(0.12),radius:5,y:2)
                         .rotation3DEffect(.degrees(14 * sin(phase)),axis:(x:0,y:1,z:0))
                         .rotation3DEffect(.degrees(nodding && !still ? -20 : 5 * sin(phase * 2)),axis:(x:1,y:0,z:0))
@@ -42,6 +48,22 @@ struct AssistantIdentity: View {
                 try? await Task.sleep(for:.milliseconds(220))
                 nodding = false
             }
+    }
+
+    private func activity(_ agent:Assistant?) -> (AssistantMotion,Date) {
+        guard online == true, !store.reconnecting, store.matrix.nextBatch != nil, let agent, let peer = agent.matrixUserID,
+              let room = store.matrix.rooms[roomID], let user = store.session?.userID else { return (.still,.distantPast) }
+        let runs = store.active(roomID).filter { $0.agent == peer }
+        let messages = room.messages
+        let waiting = runs.contains { store.stopping($0,room:roomID) } || messages.reversed().contains { message in
+            guard message.sender == peer else { return false }
+            if let a = Approval(message:message,roomID:roomID), store.status(a) == .pending { return true }
+            return QuestionRequest.parse(message,roomID:roomID).contains { store.status($0) == .pending }
+        }
+        let pending = room.awaitingAssistantReply(in:messages,user:user,agents:[peer])
+        let busy = !runs.isEmpty || (messages.last?.sender == peer && messages.last?.streaming == true)
+        let until = max(room.typingUntil[peer] ?? .distantPast,pending?.assistantWaitDeadline ?? .distantPast)
+        return (.resolve(online:true,status:agent.agentStatus,count:agent.runningTaskCount,active:busy,waiting:waiting),until)
     }
 }
 

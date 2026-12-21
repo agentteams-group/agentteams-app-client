@@ -129,6 +129,7 @@ public struct ChatMessage: Identifiable, Sendable {
 }
 
 public struct ChatRoom: Identifiable, Sendable {
+    public var typingUntil: [String:Date] = [:]
     public let id: String
     public var name: String
     public var avatarURL: String?
@@ -460,6 +461,10 @@ public struct MatrixState: Sendable {
             if let cursor = joined.timeline?.prev_batch,
                let first = joined.timeline?.events?.first(where:{ $0.type == "m.room.message" && $0.replacementID == nil })?.event_id {
                 room.historyCursors[first] = cursor
+            }
+            if let typing = joined.ephemeral?.events?.last(where:{ $0.type == "m.typing" }) {
+                let deadline = Date().addingTimeInterval(120)
+                room.typingUntil = Dictionary(uniqueKeysWithValues:Set(typing.content["user_ids"]?.strings ?? []).map { ($0,deadline) })
             }
             room.ingest(joined.ephemeral?.events ?? [])
             room.ingest(joined.account_data?.events ?? [])

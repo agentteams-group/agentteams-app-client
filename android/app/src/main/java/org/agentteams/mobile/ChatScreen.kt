@@ -7,6 +7,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import android.provider.OpenableColumns
 import android.util.LruCache
 import android.view.View
@@ -711,14 +714,38 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                 var actions by remember(destination.id) { mutableStateOf(false) }
                 val role = state.teams.firstOrNull { it.leaderDMRoomID == destination.id }
                     ?.let { "团队助手 · ${it.title}" } ?: "平台助手"
-                val moving = online && android.animation.ValueAnimator.areAnimatorsEnabled()
-                val angle = if (moving) {
+                val resumed = LocalLifecycleOwner.current.lifecycle.currentStateAsState().value == Lifecycle.State.RESUMED
+                val pending = remember(timeline, state.submitted, assistantPeer, state.session?.userId) {
+                    val user = state.session?.userId.orEmpty()
+                    timeline.asReversed().any { message ->
+                        if (message.sender != assistantPeer) return@any false
+                        val approval = Approval.parse(message, destination.id)
+                        (approval != null && !approval.expired() && approval.id !in state.submitted &&
+                            approval.receipt(timeline) == null && !approval.sentBy(user, timeline)) ||
+                            QuestionRequest.parse(message, destination.id).any {
+                                it.allows(user) && !it.expired() && it.id !in state.submitted &&
+                                    !it.resolved(timeline) && !it.sentBy(user, timeline)
+                            }
+                    }
+                }
+                val deadline = room?.typingUntil?.get(assistantPeer) ?: 0L
+                var typing by remember(deadline) { mutableStateOf(deadline > System.currentTimeMillis()) }
+                LaunchedEffect(deadline) {
+                    kotlinx.coroutines.delay((deadline - System.currentTimeMillis()).coerceAtLeast(0))
+                    typing = false
+                }
+                val mode = AssistantMotion.resolve(
+                    online && resumed && state.syncReady && android.animation.ValueAnimator.areAnimatorsEnabled(), agent,
+                    typing || running || pendingReplyVisible || timeline.lastOrNull()?.let { it.sender == assistantPeer && it.streaming } == true,
+                    pending || waiting != null || stopping || execution?.status == "stopping")
+                val busy = mode == AssistantMotion.WORKING
+                val angle = if (busy) {
                     rememberInfiniteTransition(label = "助手头像").animateFloat(
                         initialValue = 0f, targetValue = 0f, label = "左右转动",
                         animationSpec = infiniteRepeatable(keyframes {
-                            durationMillis = 8400
-                            12f at 2200
-                            -12f at 6200
+                            durationMillis = 1890
+                            12f at durationMillis / 4
+                            -12f at durationMillis * 3 / 4
                         })
                     )
                 } else null
@@ -727,8 +754,12 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                     Column(Modifier.clickable { actions = !actions },horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(Modifier.graphicsLayer {
                             rotationY = angle?.value ?: 0f
-                            rotationX = if (moving && actions) -14f else rotationY * .35f
-                        }) { Avatar(destination.name, true, state.avatarKey(assistantPeer) ?: teamIcon) }
+                            rotationX = if (busy && actions) -14f else rotationY * .35f
+                        }) {
+                            AssistantPortrait(model.api, state.session, agent?.name, mode) {
+                                Avatar(destination.name, account = state.avatarKey(assistantPeer) ?: teamIcon, size = 32)
+                            }
+                        }
                         Text(destination.name,Modifier.semantics { heading() },style = MaterialTheme.typography.labelSmall,
                             maxLines = 1,overflow = TextOverflow.Ellipsis)
                     }

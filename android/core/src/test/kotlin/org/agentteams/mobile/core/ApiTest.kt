@@ -14,6 +14,50 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.*
 
 class ApiTest {
+    @Test fun typingStopsAsSoonAsTheSyncListClears() {
+        var state = MatrixState()
+        for (users in listOf("""["@lead:s"]""", "[]")) {
+            state = state.apply(json.decodeFromString<SyncResponse>(
+                """{"next_batch":"n","rooms":{"join":{"!r:s":{"ephemeral":{"events":[{"type":"m.typing","content":{"user_ids":$users}}]}}}}}"""))
+            assertEquals(users != "[]", "@lead:s" in state.rooms.getValue("!r:s").typingUntil)
+        }
+    }
+
+    @Test fun assistantMotionSeparatesWorkingFromContinuousIdle() {
+        val agent = Assistant("lead")
+        val idle = AssistantMotion.resolve(true, agent, false, false)
+        assertEquals(45000L, (0 until 84).sumOf { idle.step(it).second })
+        val sequence = (0 until 84).map { idle.step(it).first }
+        assertTrue(15 in sequence && 19 in sequence)
+        assertTrue(sequence.all { it < 3 || it in 12..19 })
+        assertEquals(5, idle.step(88).first)
+        val work = AssistantMotion.resolve(true, agent, true, false)
+        assertTrue((0 until 200).all { work.step(it).first in 6..11 })
+        assertEquals(6, work.step(0).first)
+        assertEquals(0, idle.step(0).first)
+        assertEquals(work, AssistantMotion.resolve(true, agent.copy(agentStatus="running"), false, false))
+        assertEquals(work, AssistantMotion.resolve(true, agent.copy(runningTaskCount=1), false, false))
+        assertEquals(AssistantMotion.STILL, AssistantMotion.resolve(true, agent.copy(agentStatus="waiting_user"), true, false))
+        assertEquals(AssistantMotion.STILL, AssistantMotion.resolve(false, agent, true, false))
+        assertEquals(AssistantMotion.STILL, AssistantMotion.resolve(true, agent, true, true))
+    }
+
+    @Test fun assistantPosesRequireOptInAndLinkedIdentity() = runBlocking {
+        val s = session()
+        val view = DashboardSession(s.userId, s.controller, "at_dash_sess=qa", "device")
+        val linked = s.copy(dashboard = view)
+        assertNull(api.assistantPoses(s, "lead"))
+        enqueue("old")
+        assertNull(api.assistantPoses(linked, "lead"))
+        server.takeRequest().apply {
+            assertEquals("/controller/dashboard/api/agentteams/avatars/agent/lead/?motion=poses-v2", path)
+            assertEquals(view.cookie, getHeader("Cookie"))
+            assertNull(getHeader("Authorization"))
+        }
+        server.enqueue(MockResponse().addHeader("x-agentteams-avatar-motion", "poses-v2").setBody("sheet"))
+        assertEquals("sheet", api.assistantPoses(linked, "lead")?.decodeToString())
+    }
+
     @Test fun avatarLibraryFollowsDashboardCatalogAndSyncResult() = runBlocking {
         val s = session()
         val view = DashboardSession(s.userId, s.controller, "at_dash_sess=qa", "device")

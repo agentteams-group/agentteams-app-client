@@ -17,7 +17,7 @@ swift build --package-path ../ios --scratch-path "$out/packages" --disable-autom
 zip="$out/packages/debug"
 flags+=(-package-name AgentTeams -I "$out" -L "$out" -lATCore -I "$zip"
   ../ios/Sources/ATUI/PresentationPreview.swift ../ios/Sources/ATUI/MessageCache.swift ../ios/Sources/ATUI/MessageMentions.swift ../ios/Sources/ATUI/ManagerInputs.swift ../ios/Sources/ATUI/ContextMeter.swift ../ios/Sources/ATUI/ChatWebPreview.swift)
-flags+=(../ios/Sources/ATUI/SubagentDisclosure.swift ../ios/Sources/ATUI/JumpHighlight.swift ../ios/Sources/ATUI/AvatarEditor.swift)
+flags+=(../ios/Sources/ATUI/SubagentDisclosure.swift ../ios/Sources/ATUI/JumpHighlight.swift ../ios/Sources/ATUI/AvatarEditor.swift ../ios/Sources/ATUI/AssistantMotionView.swift)
 if [[ -f "$zip/ZIPFoundation.o" ]]; then
   flags+=("$zip/ZIPFoundation.o")
 else
