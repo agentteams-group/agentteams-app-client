@@ -4,6 +4,15 @@ import Testing
 @testable import ATUI
 
 struct ToolPresentationTests {
+    @Test func groupHistoryAdvancesWithoutAnOutgoingMessage() {
+        let rows = ["@a:s","@me:s","@a:s","@b:s"].enumerated().map { index, sender in
+            ChatMessage(id:String(index),sender:sender,timestamp:Double(index),body:"reply",content:[:])
+        }
+        #expect(chatHistoryBoundary(rows,group:true,peer:nil,user:"@me:s") == 3)
+        #expect(chatHistoryBoundary(rows,group:false,peer:"@a:s",user:"@me:s") == 1)
+        #expect(chatHistoryBoundary([],group:true,peer:nil,user:nil) == 0)
+    }
+
     @Test @MainActor func heartbeatOwnsStatusWithoutCountingAsWork() throws {
         let events = try JSONDecoder().decode([MatrixEvent].self, from: Data(#"""
         [

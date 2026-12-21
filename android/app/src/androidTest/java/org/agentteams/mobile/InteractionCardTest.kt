@@ -1032,6 +1032,13 @@ class InteractionCardTest {
         full.assertIsDisplayed()
     }
 
+    @Test fun historicalGroupTextExpandsAndCollapses() {
+        compose.setContent { AppTheme { MessageText("分镜与制作要求\n".repeat(10), mine = false, historical = true) {} } }
+        compose.onNodeWithText("展开全文").performClick()
+        compose.onNodeWithText("收起").performClick()
+        compose.onNodeWithText("展开全文").assertIsDisplayed()
+    }
+
     @Test fun mixedStepsShowThinkingInOrder() {
         val thought = buildJsonObject { put("type", "thinking"); put("content", "检查上下文") }
         val tool = buildJsonObject {
@@ -1040,6 +1047,7 @@ class InteractionCardTest {
             put("error", "缺少任务标题")
         }
         compose.setContent { AppTheme { RunSteps(listOf(thought, tool), false) } }
+        compose.onNodeWithContentDescription("1 次工具调用失败").assertDoesNotExist()
         compose.onNodeWithContentDescription("执行过程").performClick()
         compose.onNodeWithText("缺少任务标题").assertDoesNotExist()
         compose.onNodeWithContentDescription("1 次工具调用失败").assertExists()

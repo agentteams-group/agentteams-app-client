@@ -135,7 +135,7 @@ internal fun ChatVideoAttachment(
     LaunchedEffect(temporary) {
         if (size != null && size in 1L..(16L * 1024 * 1024) && !buffered && !loading) loadVideo()
     }
-    val card = Modifier.widthIn(max = 268.dp).aspectRatio(16f / 9).clip(RoundedCornerShape(10.dp))
+    val card = Modifier.widthIn(max = 320.dp).fillMaxWidth().aspectRatio(16f / 9).clip(RoundedCornerShape(10.dp))
     var fullscreen by remember { mutableStateOf(false) }
     var active by remember { mutableStateOf<VideoView?>(null) }
     var position by remember { mutableStateOf(0) }

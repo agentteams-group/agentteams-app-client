@@ -2,12 +2,55 @@ import SwiftUI
 import ATCore
 import Quartz
 import PDFKit
+import QuickLookThumbnailing
 import WebKit
+
+private struct ChatFileIcon: View {
+    let file:WorkFile
+    let store:Workspace?
+    @State private var thumbnail:NSImage?
+
+    var body:some View {
+        let (symbol,tone):(String,Color) = switch file.type {
+        case "xlsx","xls","csv": ("tablecells",.green)
+        case "md": ("chevron.left.forwardslash.chevron.right",.blue)
+        case "pptx","ppt": ("rectangle.on.rectangle",.orange)
+        case "pdf": ("doc.richtext",.danger)
+        default: ("doc.plaintext",.secondary)
+        }
+        ZStack {
+            tone.opacity(0.1)
+            if file.sensitive { Image(systemName:"exclamationmark.shield") }
+            else if let thumbnail { Image(nsImage:thumbnail).resizable().scaledToFill() }
+            else {
+                VStack(spacing:2) {
+                    Image(systemName:symbol).font(.system(size:17))
+                    if !file.type.isEmpty && file.type.count <= 4 {
+                        Text(file.type.uppercased()).font(.system(size:10,weight:.semibold))
+                    }
+                }.foregroundStyle(tone)
+            }
+        }.frame(width:44,height:44).clipShape(RoundedRectangle(cornerRadius:8))
+            .task(id:file.id) {
+                thumbnail = nil
+                guard !file.sensitive, ["ppt","pptx","pdf"].contains(file.type),
+                      file.size > 0, file.size <= 16*1024*1024, let login = store?.signed,
+                      let bytes = try? await file.read(login,limit:16*1024*1024), !Task.isCancelled,
+                      let local = try? FileDownload(previewing:bytes,name:file.name) else { return }
+                defer { withExtendedLifetime(local) {} }
+                let request = QLThumbnailGenerator.Request(fileAt:local.url,size:CGSize(width:160,height:160),
+                    scale:1,representationTypes:.thumbnail)
+                let image = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for:request)
+                if !Task.isCancelled && store?.signed?.account.id == login.account.id { thumbnail = image?.nsImage }
+            }
+    }
+}
 
 struct FileRow: View {
     let file: WorkFile
     var columns = false
     var chat = false
+    var chatStore: Workspace?
     let action: ()->Void
 
     private var origin:String {
@@ -22,9 +65,8 @@ struct FileRow: View {
     var body: some View {
         Button(action:action) {
             HStack(spacing:9) {
-                if chat && file.type == "pdf" && !file.sensitive {
-                    Text("PDF").font(.caption2.weight(.semibold)).foregroundStyle(Color.danger)
-                        .frame(width:34,height:34).background(Color.danger.opacity(0.12),in:RoundedRectangle(cornerRadius:6))
+                if chat {
+                    ChatFileIcon(file:file,store:chatStore)
                 } else {
                     Image(systemName:file.sensitive ? "exclamationmark.shield" : file.icon)
                         .frame(width:columns ? 20 : 28,height:columns ? 20 : 28)

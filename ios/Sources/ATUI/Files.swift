@@ -3,7 +3,72 @@ import ATCore
 import UniformTypeIdentifiers
 #if os(iOS)
 import QuickLook
+import QuickLookThumbnailing
+import PDFKit
 import WebKit
+#endif
+
+#if os(iOS)
+private let chatIconSize: CGFloat = 44
+
+private struct ChatDocumentCover: View {
+    let store: AppStore
+    let file: BrowserFile
+    @State private var cover: UIImage?
+    @State private var deck: FileDownload?
+    @State private var visible = false
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        ZStack {
+            if let cover {
+                Image(uiImage:cover).renderingMode(.original).resizable().scaledToFill()
+                    .frame(width:chatIconSize,height:chatIconSize)
+                    .clipShape(RoundedRectangle(cornerRadius:8))
+            } else {
+                if let deck {
+                    SlideCover(file:deck) { image in
+                        cover = image
+                        self.deck = nil
+                    }.frame(width:980,height:551.25).scaleEffect(chatIconSize/551.25).frame(width:chatIconSize,height:chatIconSize).clipped()
+                        .allowsHitTesting(false)
+                } else {
+                    Text((file.name as NSString).pathExtension.uppercased()).font(.caption2.weight(.semibold))
+                        .foregroundStyle(Color.orange).frame(width:chatIconSize,height:chatIconSize)
+                        .background(Color.orange.opacity(0.1),in:RoundedRectangle(cornerRadius:8))
+                }
+            }
+        }.frame(width:chatIconSize,height:chatIconSize).clipShape(RoundedRectangle(cornerRadius:8))
+        .overlay { RoundedRectangle(cornerRadius:8).strokeBorder(Color.line.opacity(0.7)) }
+        .accessibilityHidden(true)
+        .onGeometryChange(for:Bool.self) { proxy in
+            guard let bounds = proxy.bounds(of:.scrollView) else { return true }
+            return bounds.intersects(CGRect(origin:.zero,size:proxy.size))
+        } action: { visible = $0 }
+        .task(id:visible) {
+            guard visible else { deck = nil; return }
+            guard cover == nil, deck == nil else { return }
+            guard let session = store.session, let size = file.size, size > 0, size <= 16 * 1024 * 1024,
+                  let local = try? await file.original(in:store,session:session) else { return }
+            defer { withExtendedLifetime(local) {} }
+            if local.url.pathExtension.lowercased() == "pdf" {
+                cover = PDFDocument(url:local.url)?.page(at:0)?.thumbnail(of:CGSize(width:240,height:156),for:.cropBox)
+                return
+            }
+            if local.url.pathExtension.lowercased() == "pptx" {
+                deck = local
+                return
+            }
+            let request = QLThumbnailGenerator.Request(fileAt:local.url,size:CGSize(width:120,height:78),
+                                                       scale:scale,representationTypes:.thumbnail)
+            let image = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for:request)
+            if !Task.isCancelled && store.session?.id == session.id {
+                cover = image?.uiImage
+                if cover == nil { deck = local }
+            }
+        }
+    }
+}
 #endif
 
 struct FileRow: View {
@@ -30,9 +95,17 @@ struct FileRow: View {
     var body: some View {
         NavigationLink { FilePreview(store:store,file:file,origin:origin,target:target) } label: {
             if let imageURI {
-                ImageThumbnail(source:.matrix(store,imageURI))
-                    .frame(maxWidth:242)
-                    .frame(height:216)
+                Group {
+                    #if os(iOS)
+                    Color.canvas.aspectRatio(16/9,contentMode:.fit)
+                        .frame(maxWidth:512)
+                        .overlay { ImageThumbnail(source:.matrix(store,imageURI)) }
+                    #else
+                    ImageThumbnail(source:.matrix(store,imageURI))
+                        .frame(maxWidth:242)
+                        .frame(height:216)
+                    #endif
+                }
                     .clipShape(RoundedRectangle(cornerRadius:12))
                     .contentShape(Rectangle())
                     .accessibilityLabel("查看原图 " + file.name)
@@ -51,17 +124,29 @@ struct FileRow: View {
                 case "CSV","XLS","XLSX": .success
                 default: .muted
                 }
-                Text(ext).font(.caption2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
-                    .foregroundStyle(tone)
-                    .frame(width:35,height:35)
-                    .background(tone.opacity(0.1),in:RoundedRectangle(cornerRadius:7))
-                    .accessibilityHidden(true)
+                #if os(iOS)
+                if ["PDF","PPT","PPTX"].contains(ext) {
+                    ChatDocumentCover(store:store,file:file).id(file)
+                } else {
+                    extensionBadge(ext,tone:tone)
+                }
+                #else
+                extensionBadge(ext,tone:tone)
+                #endif
             } else {
                 Image(systemName:"doc.text").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width:26)
+                    #if os(iOS)
+                    .frame(width:chat ? chatIconSize : nil,height:chat ? chatIconSize : nil)
+                    #endif
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(file.displayName).fontWeight(chat ? .semibold : nil)
-                    .lineLimit(largeText ? nil : 2).truncationMode(.middle)
+                    #if os(iOS)
+                    .lineLimit(largeText ? nil : (chat ? 1 : 2))
+                    #else
+                    .lineLimit(largeText ? nil : 2)
+                    #endif
+                    .truncationMode(.middle)
                 let layout = largeText ? AnyLayout(VStackLayout(alignment:.leading,spacing:2)) : AnyLayout(HStackLayout())
                 layout {
                     if case let .team(entry) = file { Text(entry.team).lineLimit(largeText ? nil : 1) }
@@ -74,10 +159,35 @@ struct FileRow: View {
                 }.foregroundStyle(Color.muted).font(.meta)
             }.multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:largeText)
             Spacer()
-            if !inList { Image(systemName:chat ? "ellipsis" : "chevron.right").font(.meta).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
+            if !inList { Image(systemName:chat && file.destination != nil ? "ellipsis" : "chevron.right").font(.meta).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
         }.frame(minHeight: 44).padding(.horizontal, 8).padding(.vertical,chat ? 6 : 0)
             .background(chat ? Color.surface : Color.canvas, in: RoundedRectangle(cornerRadius:chat ? 12 : 8))
             .overlay { if chat { RoundedRectangle(cornerRadius:12).stroke(Color.line) } }
+    }
+    private func extensionBadge(_ ext:String,tone:Color) -> some View {
+        #if os(iOS)
+        let symbol: String? = switch ext {
+        case "XLS", "XLSX", "CSV": "tablecells"
+        case "MD": "chevron.left.forwardslash.chevron.right"
+        case "TXT": "doc.plaintext"
+        default: nil
+        }
+        let color: Color = ext == "MD" ? .blue : tone
+        return VStack(spacing:2) {
+            if let symbol { Image(systemName:symbol).font(.system(size:17,weight:.medium)) }
+            Text(ext).font(.system(size:10,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+        }
+            .foregroundStyle(color)
+            .frame(width:chatIconSize,height:chatIconSize)
+            .background(color.opacity(0.1),in:RoundedRectangle(cornerRadius:8))
+            .accessibilityHidden(true)
+        #else
+        Text(ext).font(.caption2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+            .foregroundStyle(tone)
+            .frame(width:35,height:35)
+            .background(tone.opacity(0.1),in:RoundedRectangle(cornerRadius:7))
+            .accessibilityHidden(true)
+        #endif
     }
 }
 
