@@ -548,6 +548,15 @@ struct ChatView: View {
     // between stacks and resetting its local disclosure state.
     @State private var tailStart: String?
     private static let pageSize = 12
+    @State private var measuredTaskLayout: Bool?
+
+    @ViewBuilder private func timelineStack<Content: View>(measured: Bool, @ViewBuilder content: () -> Content) -> some View {
+        if measured {
+            VStack(spacing:7,content:content).scrollTargetLayout()
+        } else {
+            LazyVStack(spacing:7,content:content).scrollTargetLayout()
+        }
+    }
 
     // The stack already supplies 7 pt. Keep media with its caption, and
     // use more space between independent replies without repeating the sender.
@@ -576,7 +585,9 @@ struct ChatView: View {
         let showGroupReads = store.matrix.usesGroupReadStatus(room:destination.id,assistant:assistant != nil)
         let messages = timelineCache.rows(in:room,agents:agents,thread:thread,assistant:assistant != nil,
                                           live:following && ready && !loadingHistory && visible)
-        let boundary = tailStart.flatMap { id in messages.firstIndex { $0.id == id } } ?? max(0,messages.count - Self.pageSize)
+        let measureRows = measuredTaskLayout ?? (!messages.isEmpty && messages.count <= 16 &&
+            assistant == nil && store.tasks.contains { $0.roomID == destination.id })
+        let boundary = measureRows ? messages.count : tailStart.flatMap { id in messages.firstIndex { $0.id == id } } ?? max(0,messages.count - Self.pageSize)
         let pages = stride(from:boundary,to:messages.count,by:Self.pageSize).map { start in
             (id:"page:" + messages[start].id, range:start..<min(start + Self.pageSize,messages.count))
         }
@@ -684,7 +695,7 @@ struct ChatView: View {
                         .id(row.id)
                     }
                 }
-                LazyVStack(spacing:7) {
+                timelineStack(measured:measureRows) {
                     if let cursor = room?.previousBatch {
                         Group {
                             if loadingHistory {
@@ -722,7 +733,7 @@ struct ChatView: View {
                             }
                         }
                         .onDisappear { if #unavailable(iOS 18, macOS 15) { following = false } }
-                }.scrollTargetLayout().padding(.vertical, 7)
+                }.padding(.vertical, 7)
                 #if os(iOS)
                 // Assistant prose stays full-width. Its process buttons must clear the floating rail.
                 .environment(\.processDockInset,isAssistant && (showsConversationTools || voiceNavigation != nil)
@@ -746,6 +757,7 @@ struct ChatView: View {
                 }
             }
             .onChange(of:messages.first?.id,initial:true) { _, _ in
+                if !messages.isEmpty, measuredTaskLayout == nil { measuredTaskLayout = measureRows }
                 if boundary < messages.count, tailStart != messages[boundary].id { tailStart = messages[boundary].id }
             }
             .accessibilityIdentifier("chat.timeline")
