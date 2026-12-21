@@ -1962,14 +1962,14 @@ struct MessageHeader: View {
         let mine = receipt != nil
         let layout = size.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment:mine ? .trailing : .leading,spacing:2))
-            : AnyLayout(HStackLayout(spacing:7))
+            : AnyLayout(HStackLayout(alignment:openReading == nil ? .center : .top, spacing:7))
         if let openReading, let status {
             layout {
                 Text(date,style:.time).font(.meta).foregroundStyle(Color.muted).fixedSize()
                     .accessibilityIdentifier("chat.time." + message.id)
                 Button(action:openReading) {
                     Text(status).font(.meta).foregroundStyle(Color.muted)
-                        .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                        .frame(minWidth:44,minHeight:44,alignment:.top).contentShape(Rectangle())
                 }.buttonStyle(.plain)
                     .accessibilityHint("查看已读和未读成员")
                     .accessibilityIdentifier("chat.readers." + message.id)
@@ -2054,7 +2054,7 @@ private struct MessageBubble: View {
         let mentions = MessageMentions(members:room?.members ?? [:],explicit:message.mentionedUsers.filter { $0 != recipient })
         HStack(alignment: .top, spacing: 8) {
             if mine { Spacer(minLength: 28) } else if !assistant { Avatar(store: store, roomID: roomID, userID: message.sender, side: 28) }
-            VStack(alignment: mine ? .trailing : .leading, spacing: assistant ? 2 : 3) {
+            VStack(alignment: mine ? .trailing : .leading, spacing: (assistant || mine) ? 2 : 3) {
                 if !assistant && elapsed != nil {
                     Text(name).font(.copy.weight(.medium))
                 } else if !assistant && !mine {

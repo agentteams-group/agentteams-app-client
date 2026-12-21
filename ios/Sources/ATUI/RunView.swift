@@ -521,7 +521,10 @@ extension RunProcess.Step {
         let now = CACurrentMediaTime()
         // Layout of a long cached conversation may consume the whole interval
         // before the first frame. Count from the first opportunity to align.
-        if let deadline, now >= deadline { stop(); return }
+        // A slow layout may span the deadline between display callbacks.
+        // Correct that frame too, then stop. Never adjust during a user drag.
+        let lastFrame = deadline.map { now >= $0 } ?? false
+        defer { if lastFrame { stop() } }
         if deadline == nil { deadline = now + 0.15 }
         guard let marker, let window = marker.window else { return }
         var parent = marker.superview

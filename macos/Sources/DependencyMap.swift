@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import ATCore
 
@@ -33,11 +34,52 @@ func stageColor(_ stage: String) -> Color {
     }
 }
 
+// Only the backdrop receives these mouse events. Buttons and trackpad scrolling stay native.
+private struct MapPanSurface: NSViewRepresentable {
+    final class Backdrop: NSView {
+        private var start: (point: CGPoint, origin: CGPoint)?
+
+        override func resetCursorRects() {
+            addCursorRect(visibleRect, cursor:.openHand)
+        }
+
+        override func mouseDown(with event:NSEvent) {
+            guard let scroll = enclosingScrollView else { return }
+            start = (event.locationInWindow, scroll.contentView.bounds.origin)
+            NSCursor.closedHand.set()
+        }
+
+        override func mouseDragged(with event:NSEvent) {
+            guard let start, let scroll = enclosingScrollView else { return }
+            let clip = scroll.contentView
+            let delta = CGSize(width:event.locationInWindow.x - start.point.x,
+                               height:event.locationInWindow.y - start.point.y)
+            var next = clip.bounds
+            next.origin = mapDragOrigin(start.origin, delta:delta, flipped:clip.isFlipped)
+            clip.scroll(to:clip.constrainBoundsRect(next).origin)
+            scroll.reflectScrolledClipView(clip)
+        }
+
+        override func mouseUp(with event:NSEvent) {
+            start = nil
+            window?.invalidateCursorRects(for:self)
+        }
+    }
+
+    func makeNSView(context:Context) -> Backdrop { Backdrop() }
+    func updateNSView(_ view:Backdrop,context:Context) {}
+}
+
+func mapDragOrigin(_ start:CGPoint, delta:CGSize, flipped:Bool) -> CGPoint {
+    CGPoint(x:start.x - delta.width, y:start.y + (flipped ? delta.height : -delta.height))
+}
+
 struct DependencyMap: View {
     @Bindable var store: Workspace
     let graph: TaskGraph
     let item: WorkItemRecord
     @State private var listOpen = false
+    @State private var panReset = 0
     @GestureState private var magnification = 1.0
 
     var selected: WorkItemRecord {
@@ -59,7 +101,7 @@ struct DependencyMap: View {
                     HStack(spacing:8) {
                         Text("依赖关系 · \(graph.nodes.count) 个节点").font(.callout)
                         Spacer()
-                        Button("适配") { store.work.graphZoom = nil }
+                        Button("适配") { store.work.graphZoom = nil; panReset += 1 }
                         Button("缩小",systemImage:"minus") { store.work.graphZoom = max(0.6,scale - 0.15) }
                             .labelStyle(.iconOnly).disabled(scale <= 0.6)
                         Text(scale.formatted(.percent.precision(.fractionLength(0)))).font(.caption).monospacedDigit()
@@ -71,12 +113,17 @@ struct DependencyMap: View {
                             diagram(layout,current:current)
                                 .padding(11)
                                 .frame(minWidth:frame.size.width,minHeight:frame.size.height - 34)
+                                .padding(36)
+                                .background(MapPanSurface())
                                 .simultaneousGesture(MagnifyGesture()
                                     .updating($magnification) { gesture,value,_ in value = gesture.magnification }
                                     .onEnded { gesture in
                                         store.work.graphZoom = min(2,max(0.6,(store.work.graphZoom ?? fit) * gesture.magnification))
                                     })
-                        }.onChange(of:current.id) { _,id in
+                        }
+                        .defaultScrollAnchor(layout.size.width + 22 > frame.size.width ? .leading : .center)
+                        .id(panReset)
+                        .onChange(of:current.id) { _,id in
                             if scale > fit { proxy.scrollTo(id,anchor:.center) }
                         }
                     }
@@ -158,7 +205,7 @@ struct DependencyMap: View {
                     path.addLine(to:CGPoint(x:b.x-6,y:b.y+4))
                     context.stroke(path,with:.color(ink),lineWidth:emphasis ? 2 : 1.2)
                 }
-            }.accessibilityHidden(true)
+            }.allowsHitTesting(false).accessibilityHidden(true)
             ForEach(graph.nodes) { node in
                 if let center = layout.centers[node.key] {
                     let active = node.id == current.id

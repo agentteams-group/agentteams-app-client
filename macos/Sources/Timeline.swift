@@ -369,6 +369,12 @@ struct Timeline: View {
                     }
                     .onAppear {
                         if room.unread > 0 { boundary = store.markers[room.id] }
+                        // Request the saved row in the first layout transaction.
+                        // The later check covers a clip view that was not ready yet.
+                        if let saved = savedReading, !userScrolling, !searching,
+                           store.inboxJump == nil, visible.contains(where:{ $0.id == saved.id }) {
+                            proxy.scrollTo(saved.id,anchor:UnitPoint(x:0.5,y:saved.anchor))
+                        }
                     }
                     .task {
                         guard let saved = savedReading,
