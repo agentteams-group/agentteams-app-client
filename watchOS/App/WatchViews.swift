@@ -64,12 +64,10 @@ struct Home: View {
                 HStack(spacing: Layout.labelGap) {
                     Image(systemName: "waveform").font(.watchSymbol)
                         .foregroundStyle(Color.mark).frame(width: Layout.icon, height: 22)
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("语音指令").font(.watchBody)
-                        Text(assistant).font(.watchMeta).foregroundStyle(Color.brand).lineLimit(1)
-                    }
+                    Text("语音").font(.watchBody).fixedSize()
                     Spacer(minLength: 0)
-                }.padding(.horizontal, Layout.inset).padding(.vertical, 5).contentShape(Rectangle()).background(
+                    Text(assistant).font(.watchMeta).foregroundStyle(Color.brand).lineLimit(1)
+                }.padding(.horizontal, Layout.inset).frame(minHeight: Layout.row).contentShape(Rectangle()).background(
                     LinearGradient(
                         colors: [.brand.opacity(0.20), .brand.opacity(0.055)],
                         startPoint: .leading, endPoint: .trailing), in: RoundedRectangle(cornerRadius: Layout.radius))
@@ -125,6 +123,10 @@ struct Detail: View {
                 horizontal: false, vertical: true)
             switch card.kind {
             case .approval(let a):
+                if let reason = card.reason {
+                    Text(reason).font(.watchMeta).lineSpacing(2).foregroundStyle(Color.quiet)
+                        .padding(.horizontal, Layout.inset).fixedSize(horizontal: false, vertical: true)
+                }
                 if !a.parameters.isEmpty {
                     Text(a.parameters).font(.system(size: 12, weight: .light, design: .monospaced)).fixedSize(
                         horizontal: false, vertical: true
@@ -139,8 +141,18 @@ struct Detail: View {
                         Color.quiet)
                 }
                 if a.watchAllowed {
-                    Tile(icon: "checkmark", color: .brand, title: a.taskID == nil ? "批准一次" : "批准交付") { approve(true) }
-                    Tile(icon: "xmark", color: .quiet, title: "拒绝") { approve(false) }
+                    HStack(spacing: 30) {
+                        ForEach([false, true], id: \.self) { allow in
+                            let tint = allow ? Color.brand : Color.warning
+                            Button { approve(allow) } label: {
+                                Image(systemName: allow ? "checkmark" : "xmark")
+                                    .font(.system(size: 19, weight: .light))
+                                    .foregroundStyle(tint).frame(width: 44, height: 44)
+                                    .background(tint.opacity(0.16), in: Circle())
+                            }.buttonStyle(.plain)
+                                .accessibilityLabel(allow ? (a.taskID == nil ? "批准一次" : "批准交付") : "拒绝")
+                        }
+                    }.frame(maxWidth: .infinity).padding(.top, 3)
                 } else {
                     Text("请在 Web 或手机端核对后处理").foregroundStyle(Color.brand)
                 }
@@ -162,11 +174,10 @@ struct Composer: View {
 
     var body: some View {
         VStack(spacing: Layout.gap) {
-            Text("发给 " + name).foregroundStyle(Color.brand).font(.watchMeta).lineLimit(1)
             Button(action: dictate) {
-                Label("听写", systemImage: "mic").font(.watchBody).foregroundStyle(Color.mark)
+                Label("发给 " + name, systemImage: "mic").font(.watchBody).lineLimit(1).foregroundStyle(Color.mark)
                     .frame(maxWidth: .infinity, minHeight: 40).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityLabel("听写")
+            }.buttonStyle(.plain).accessibilityLabel("听写，发给 " + name)
             Button(action: dictate) {
                 Text(text.isEmpty ? "轻点开始听写" : text).font(.watchBody).lineSpacing(2)
                     .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)

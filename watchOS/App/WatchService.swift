@@ -70,7 +70,8 @@ extension Board {
                             board.cards.append(
                                 Card(
                                     kind: .approval(a), route: target, event: m.id,
-                                    title: a.taskID == nil ? a.tool : m.body))
+                                    title: a.taskID == nil ? a.tool : m.body,
+                                    reason: a.taskID == nil && m.body != a.tool && !m.body.isEmpty ? m.body : nil))
                         }
                         continue
                     }

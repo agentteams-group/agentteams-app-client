@@ -10,7 +10,7 @@ import SwiftUI
                 "AgentTeams",
                 AnyView(
                     Home(board: board, assistant: "Manager") { _ in }.fixedSize(horizontal: false, vertical: true)
-                        .frame(height: 180, alignment: .top).clipped())
+                        .frame(height: 170, alignment: .top).clipped())
             ),
             ("待我处理", AnyView(Cards(cards: board.pending) { _ in })),
             ("请求审批", AnyView(Detail(card: board.pending[0], approve: { _ in }, compose: {}, stop: {}))),

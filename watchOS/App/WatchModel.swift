@@ -17,6 +17,7 @@ struct Card: Identifiable, Equatable {
     let route: Destination
     let event: String
     let title: String
+    var reason: String? = nil
     var id: String {
         if case .question(let q) = kind { return "question/" + q.id + "/" + event }
         return label + "/" + route.id + "/" + event
@@ -100,7 +101,8 @@ struct Board {
                     ])
             ])
             var board = Board(destinations: [route, agent])
-            board.cards.append(Card(kind: .approval(approval), route: agent, event: msg.id, title: "读取测试报告"))
+            board.cards.append(Card(kind: .approval(approval), route: agent, event: msg.id, title: "读取测试报告",
+                reason: "核对登录失败的测试用例，定位报错原因。"))
             if let question = QuestionRequest.parse(q, roomID: route.id).first {
                 board.cards.append(Card(kind: .question(question), route: route, event: q.id, title: q.body))
             }
