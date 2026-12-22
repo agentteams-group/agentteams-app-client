@@ -78,7 +78,7 @@ struct ChatVideoAttachment: View {
                         .accessibilityValue(poster == nil ? "" : "预览已加载")
                 }
             }.aspectRatio(16/9,contentMode:.fit)
-                .frame(maxWidth:512)
+                .frame(maxWidth:320)
                 .clipShape(RoundedRectangle(cornerRadius:12))
                 .overlay(alignment:.bottomLeading) {
                     if player == nil, let duration {

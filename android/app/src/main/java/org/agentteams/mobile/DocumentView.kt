@@ -101,16 +101,33 @@ private const val slidesPage = """<!doctype html><meta name="viewport" content="
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
 @Composable private fun DocumentPane(file: PreviewFile, slides: Boolean, modifier: Modifier,
     page: Int, count: Int, zoom: Int, readText: Boolean, onText: (String) -> Unit, onCount: (Int) -> Unit) {
     val received by rememberUpdatedState(onCount)
     AndroidView(modifier = modifier, factory = { context ->
+        documentBrowser(context, file, slides, { received(it) })
+    }, onRelease = { it.destroy() }, update = {
+        if (slides && count > 0) {
+            it.evaluateJavascript("window.showPage($page,$zoom)", null)
+            if (readText) it.evaluateJavascript("window.readSlideText($page)") { value ->
+                onText(runCatching { org.json.JSONTokener(value).nextValue() as? String }.getOrNull().orEmpty())
+            }
+        }
+    })
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+private fun documentBrowser(context: android.content.Context, file: PreviewFile, slides: Boolean,
+                            received: (Int) -> Unit, cover: Boolean = false): WebView =
         WebView(context).apply {
             settings.apply {
                 allowFileAccess = false
                 allowContentAccess = false
                 javaScriptEnabled = slides
+                if (cover) {
+                    useWideViewPort = true
+                    loadWithOverviewMode = true
+                }
                 setSupportMultipleWindows(false)
                 builtInZoomControls = true
                 displayZoomControls = false
@@ -121,10 +138,17 @@ private const val slidesPage = """<!doctype html><meta name="viewport" content="
                 }
             }
             webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView, url: String) {
+                    if (cover && !slides && url == "$origin/") received(1)
+                }
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
                     request.isForMainFrame || request.url.toString() != "$origin/document"
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                     fun reply(type: String, data: InputStream?) = WebResourceResponse(type, null, data)
+                    if (cover && !slides && request.url.toString() == "$origin/") {
+                        val policy = """<meta name="viewport" content="width=800"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">"""
+                        return WebResourceResponse("text/html", "UTF-8", java.io.SequenceInputStream(policy.byteInputStream(), file.payload.bytes.inputStream()))
+                    }
                     if (!slides) return when (request.url.toString()) {
                         "$origin/" -> WebResourceResponse("text/html", "UTF-8", htmlPage.byteInputStream())
                         "$origin/document" -> WebResourceResponse("text/html", "UTF-8", file.payload.bytes.inputStream())
@@ -142,12 +166,29 @@ private const val slidesPage = """<!doctype html><meta name="viewport" content="
             }
             loadUrl("$origin/")
         }
-    }, onRelease = { it.destroy() }, update = {
-        if (slides && count > 0) {
-            it.evaluateJavascript("window.showPage($page,$zoom)", null)
-            if (readText) it.evaluateJavascript("window.readSlideText($page)") { value ->
-                onText(runCatching { org.json.JSONTokener(value).nextValue() as? String }.getOrNull().orEmpty())
+
+// Use the same offline renderer as the full viewer. Only its bitmap stays in the chat cache.
+internal suspend fun documentCover(context: android.content.Context, file: PreviewFile, slides: Boolean) =
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+        val ready = kotlinx.coroutines.CompletableDeferred<Int>()
+        val view = documentBrowser(context, file, slides, { ready.complete(it) }, cover = true)
+        try {
+            val height = if (slides) 450 else 800
+            view.measure(android.view.View.MeasureSpec.makeMeasureSpec(800, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(height, android.view.View.MeasureSpec.EXACTLY))
+            view.layout(0, 0, 800, height)
+            require((kotlinx.coroutines.withTimeoutOrNull(6000) { ready.await() } ?: 0) > 0)
+            val bitmap = android.graphics.Bitmap.createBitmap(240, height * 3 / 10, android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bitmap).apply { scale(.3f, .3f) }
+            val pixels = IntArray(bitmap.width * bitmap.height)
+            for (attempt in 1..12) {
+                kotlinx.coroutines.delay(100)
+                view.draw(canvas)
+                bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+                if (pixels.any { it != pixels[0] }) return@withContext bitmap
             }
+            error("封面为空")
+        } finally {
+            view.destroy()
         }
-    })
-}
+    }

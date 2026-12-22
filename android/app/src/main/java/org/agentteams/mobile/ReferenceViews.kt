@@ -111,8 +111,13 @@ internal val referenceSaver = Saver<List<FileReference>, String>(
 @Composable internal fun ChatFileIcon(name: String, size: Long?, thumbnails: ChatThumbnails, key: String, load: suspend () -> ByteArray) {
     val ext = name.substringAfterLast('.', "").uppercase()
     val cache = LocalContext.current.cacheDir
-    val cover = if (ext in setOf("PDF","PPTX") && (size ?: 0L) in 1L..16_777_216L) thumbnails.image("cover:$key") {
+    val context = LocalContext.current
+    val html = ext in setOf("HTML", "HTM")
+    val limit = if (html) 8_388_608L else 16_777_216L
+    val cover = if ((html || ext in setOf("PDF","PPTX","PPT")) && (size ?: 0L) in 1L..limit) thumbnails.image("cover:$key") {
         val bytes = load()
+        require(bytes.size <= limit)
+        if (html || ext == "PPT") return@image documentCover(context, PreviewFile(name, FilePayload(bytes, if (html) "text/html" else "application/vnd.ms-powerpoint")), !html)
         withContext(Dispatchers.IO) {
             if (ext == "PDF") {
                 val file = File.createTempFile("cover", ".pdf", cache)
@@ -134,12 +139,19 @@ internal val referenceSaver = Saver<List<FileReference>, String>(
                 val file = File.createTempFile("cover", ".pptx", cache)
                 try {
                     file.writeBytes(bytes)
-                    java.util.zip.ZipFile(file).use { zip ->
+                    runCatching { java.util.zip.ZipFile(file).use { zip ->
                         val entry = requireNotNull(zip.getEntry("docProps/thumbnail.jpeg") ?: zip.getEntry("docProps/thumbnail.png"))
                         require(entry.size in 1L..1_048_576L)
                         val buffer = ByteArray(entry.size.toInt())
                         java.io.DataInputStream(zip.getInputStream(entry)).use { it.readFully(buffer) }
-                        decodeImage(buffer, 240)
+                        // Some exporters embed a solid white placeholder instead of the first slide.
+                        decodeImage(buffer, 240).also { bitmap ->
+                            val pixels = IntArray(bitmap.width * bitmap.height)
+                            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+                            require(pixels.any { it != pixels[0] }) { "封面为空" }
+                        }
+                    } }.getOrElse {
+                        documentCover(context, PreviewFile(name, FilePayload(bytes, "application/vnd.openxmlformats-officedocument.presentationml.presentation")), true)
                     }
                 } finally { file.delete() }
             }

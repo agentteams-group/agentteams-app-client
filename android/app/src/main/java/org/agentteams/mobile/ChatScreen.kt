@@ -1380,7 +1380,10 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
             val request = if (room != null && state.assistants.any { it.matrixUserID == message.sender })
                 Approval.parse(message, room.id) else null
             val recipient = message.redundantAssistantRecipient(state.session?.userId, assistantPeer)
-            val raw = message.displayBody.ifBlank { if (message.fileRefs.isEmpty()) "" else "引用 ${message.fileRefs.size} 个工作空间文件" }
+            val caption = message.displayBody.takeUnless {
+                message.attachment != null && it == (message.content.text("filename") ?: message.body)
+            }.orEmpty()
+            val raw = caption.ifBlank { if (message.fileRefs.isEmpty()) "" else "引用 ${message.fileRefs.size} 个工作空间文件" }
             val text = message.hidingAssistantAddress(raw, recipient)
             val healthTitle = if (message.sender in state.agentIds) message.modelHealthTitle else null
             val link = remember(text) { taskLink(text) }
@@ -1740,7 +1743,7 @@ internal class ChatThumbnails {
         if (thumb != null) {
             Box {
                 Image(thumb.asImageBitmap(), "查看原图 $filename", Modifier.widthIn(max = 320.dp).fillMaxWidth().aspectRatio(16f / 9)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
                     .clickable(enabled = !working) { open() })
                 Box(Modifier.align(Alignment.TopEnd)) { FileMenu(null, !working, includeArtifact = true, overlay = true) }
             }
