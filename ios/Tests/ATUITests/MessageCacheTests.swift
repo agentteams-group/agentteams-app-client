@@ -4,6 +4,33 @@ import Testing
 @testable import ATUI
 
 struct MessageCacheTests {
+    @Test func secureReceiptOnlyFoldsIntoItsOwnCard() throws {
+        let address = try ServerAddress("https://test.invalid")
+        let account = AccountSession(matrix:address,controller:address,accessToken:"local",userID:"@a:s")
+        let context = ManagerChatContext(session:account,room:"!a:s",manager:"@m:s",api:APIClient(),active:{ true })
+        let id = String(repeating:"a",count:32)
+        let card = MatrixEvent(event_id:"$card",sender:"@m:s",type:"m.room.message",origin_server_ts:1,
+            state_key:nil,redacts:nil,content:["body":.string("[secure_input:\(id)]"),"msgtype":.string("m.text")])
+        func receipt(_ n:Int, tag:String? = nil) -> MatrixEvent {
+            var content:[String:JSONValue] = ["msgtype":.string("m.text"),
+                "body":.string("安全输入 · demo-worker · API_KEY · 已保存，请验证连接。"),
+                "m.mentions":.object(["user_ids":.array([.string("@m:s")])])]
+            if let tag { content[SecureReceipt.key] = .string(tag) }
+            return MatrixEvent(event_id:"$r\(n)",sender:"@a:s",type:"m.room.message",origin_server_ts:Double(n),
+                               state_key:nil,redacts:nil,content:content)
+        }
+        var legacy = receipt(2)
+        legacy.unsigned = .init(transaction_id:.string("secure-input-\(id)-receipt"))
+        var room = ChatRoom(id:"!a:s")
+        room.ingest([legacy,receipt(3),receipt(4,tag:id),receipt(5,tag:String(repeating:"b",count:32))])
+        #expect(context.inputs(in:room.messages,events:room.events).hidden.isEmpty)
+        room.ingest([card])
+        let result = context.inputs(in:room.messages,events:room.events)
+        #expect(result.hidden == ["$r2","$r4"])
+        #expect(SecureReceipt(legacy,user:"@a:s",manager:"@m:s")?.target == "demo-worker · API_KEY")
+        #expect(SecureReceipt(legacy,user:"@other:s",manager:"@m:s") == nil)
+    }
+
     private func event(_ n:Int) -> MatrixEvent {
         MatrixEvent(event_id:"$\(n)",sender:"@a:s",type:"m.room.message",origin_server_ts:Double(n),
                     state_key:nil,redacts:nil,content:["body":.string("消息\(n)")])

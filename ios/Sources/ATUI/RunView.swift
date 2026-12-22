@@ -737,7 +737,7 @@ struct ProcessView: View {
             }
             if expanded && !rows.isEmpty {
                 let timed = rows.contains { $0.elapsedLabel != nil }
-                ProcessViewport(initialRows:rows.count,unbounded:searchSummary != nil || size.isAccessibilitySize || voiceOver) {
+                ProcessViewport(initialRows:rows.count,live:active && inspectingProcess.wrappedValue == nil,unbounded:searchSummary != nil || size.isAccessibilitySize || voiceOver) {
                     ForEach(SubagentGroup.rows(rows.map { $0.data })) { group in
                         SubagentDisclosure(group:group,reveal:group.indices.contains { rows[$0].id == searchSummary },
                                            rowHeight:size.isAccessibilitySize || voiceOver || searchSummary != nil ? 44 : 27) {
@@ -782,13 +782,19 @@ struct ProcessView: View {
 }
 
 private struct ProcessAnchor: ViewModifier {
+    let live: Bool
     @Binding var following: Bool
     @State private var scrolling = false
 
     @ViewBuilder func body(content: Content) -> some View {
         if #available(iOS 18, macOS 15, *) {
-            content.defaultScrollAnchor(.bottom,for:.initialOffset)
+            content
+                #if os(iOS)
+                .modifier(BottomEdge(jump:false,track:live && following && !scrolling))
+                #else
+                .defaultScrollAnchor(.bottom,for:.initialOffset)
                 .defaultScrollAnchor(following ? .bottom : nil,for:.sizeChanges)
+                #endif
                 // Appending a step alone must not opt the reader out of following.
                 .onScrollPhaseChange { _, phase, context in
                     let wasScrolling = scrolling
@@ -810,12 +816,14 @@ private struct ProcessAnchor: ViewModifier {
 }
 
 private struct ProcessViewport<Content: View>: View {
+    let live: Bool
     let unbounded: Bool
     @ViewBuilder let content: Content
     @State private var height: CGFloat
     @State private var following = true
 
-    init(initialRows: Int, unbounded: Bool, @ViewBuilder content: () -> Content) {
+    init(initialRows: Int, live: Bool, unbounded: Bool, @ViewBuilder content: () -> Content) {
+        self.live = live
         self.unbounded = unbounded
         self.content = content()
         // Reserve only the compact rows present before the first measurement.
@@ -831,7 +839,7 @@ private struct ProcessViewport<Content: View>: View {
                     .frame(maxWidth:.infinity,alignment:.leading)
                     .onGeometryChange(for:CGFloat.self) { $0.size.height } action: { height = $0 }
             }
-            .modifier(ProcessAnchor(following:$following))
+            .modifier(ProcessAnchor(live:live,following:$following))
             .frame(height:min(height,135))
             .scrollBounceBehavior(.basedOnSize)
             .scrollIndicators(.visible)

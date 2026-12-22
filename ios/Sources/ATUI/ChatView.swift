@@ -617,8 +617,14 @@ struct ChatView: View {
             return candidates.count == 1 ? candidates.first : nil
         }
         let showGroupReads = store.matrix.usesGroupReadStatus(room:destination.id,assistant:assistant != nil)
-        let messages = timelineCache.rows(in:room,agents:agents,thread:thread,assistant:assistant != nil,
+        let allRows = timelineCache.rows(in:room,agents:agents,thread:thread,assistant:assistant != nil,
                                           live:following && ready && !loadingHistory && visible)
+        let manager = secureInput
+        let allMessages = allRows.map(\.message)
+        let inputs = manager?.inputs(in:allMessages,events:room?.events ?? [:])
+        let markers = inputs?.markers ?? [:]
+        let hidden = inputs?.hidden ?? []
+        let messages = hidden.isEmpty ? allRows : allRows.filter { !hidden.contains($0.message.id) }
         let startIndex = tailStart.flatMap { id in messages.firstIndex { $0.id == id } } ?? max(0,messages.count - Self.pageSize)
         #if os(iOS)
         // Only older history is lazy. Keep the reply and bottom anchor in
@@ -633,7 +639,7 @@ struct ChatView: View {
             (id:"page:" + messages[start].id, range:start..<min(start + Self.pageSize,messages.count))
         }
         #endif
-        let chatMessages = messages.map(\.message)
+        let chatMessages = hidden.isEmpty ? allMessages : messages.map(\.message)
         #if os(iOS)
         let groupChat = showGroupReads
         #else
@@ -643,9 +649,7 @@ struct ChatView: View {
         #if os(iOS)
         let readThrough = room?.fullyRead.flatMap { room?.events[$0]?.timestamp }
         #endif
-        let pendingReply = store.session.flatMap { room?.awaitingAssistantReply(in:chatMessages,user:$0.userID,agents:agents) }
-        let manager = secureInput
-        let markers = manager?.markers(in:chatMessages) ?? [:]
+        let pendingReply = store.session.flatMap { room?.awaitingAssistantReply(in:allMessages,user:$0.userID,agents:agents) }
         let turnDurations = timelineCache.turnDurations
         let selected = thread == nil ? selectedRun : nil
         let actionRow = selected.flatMap { run in
@@ -1879,12 +1883,26 @@ private struct HistoryOffset: UIViewRepresentable {
 
 // Let SwiftUI preserve the bottom edge during keyboard and media size changes.
 // Writing a scroll offset from its own geometry callback can loop during layout.
+struct TailCorrection: Equatable {
+    let viewport: CGFloat
+    let end: CGFloat
+
+    init?(contentHeight: CGFloat, visibleEnd: CGFloat, bottomInset: CGFloat,
+          viewport: CGFloat, topInset: CGFloat) {
+        let end = contentHeight + bottomInset
+        guard HistoryFrames.needsTailCorrection(contentHeight:contentHeight, visibleEnd:visibleEnd,
+            bottomInset:bottomInset, viewport:viewport, topInset:topInset) else { return nil }
+        self.viewport = viewport
+        self.end = end
+    }
+}
+
 @available(iOS 18, macOS 15, *)
-private struct BottomEdge: ViewModifier {
+struct BottomEdge: ViewModifier {
     let jump, track: Bool
     @State private var position = ScrollPosition(idType:String.self)
     #if os(iOS)
-    @State private var detached = false
+    @State private var correction: TailCorrection?
     #endif
 
     func body(content: Content) -> some View {
@@ -1893,21 +1911,19 @@ private struct BottomEdge: ViewModifier {
             .defaultScrollAnchor(.top,for:.alignment)
             .scrollPosition($position)
             #if os(iOS)
-            // Track the viewport, not the newest event. A single event may
-            // resize repeatedly, and an older event may be edited at any time.
-            .onScrollGeometryChange(for: Bool.self) { g in
-                HistoryFrames.needsTailCorrection(contentHeight:g.contentSize.height,
-                    visibleEnd:g.visibleRect.maxY, bottomInset:g.contentInsets.bottom,
-                    viewport:g.containerSize.height, topInset:g.contentInsets.top)
-            } action: { _, away in
-                detached = away
+            // A live run can grow across multiple layouts while still away
+            // from the bottom. Retry on resize, never on every offset change.
+            .onScrollGeometryChange(for: TailCorrection?.self) { g in
+                TailCorrection(contentHeight:g.contentSize.height,visibleEnd:g.visibleRect.maxY,
+                               bottomInset:g.contentInsets.bottom,viewport:g.containerSize.height,
+                               topInset:g.contentInsets.top)
+            } action: { _, size in
+                correction = size
             }
-            .task(id: track && detached) {
-                guard track && detached else { return }
-                // Don't write a position during layout. One correction per
-                // departure, cancelled when a gesture or a history jump starts.
+            .task(id: track ? correction : nil) {
+                guard track, correction != nil else { return }
                 await Task.yield()
-                guard !Task.isCancelled, detached else { return }
+                guard !Task.isCancelled, correction != nil else { return }
                 position.scrollTo(edge:.bottom)
             }
             #endif

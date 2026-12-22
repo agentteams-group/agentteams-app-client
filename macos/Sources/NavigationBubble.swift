@@ -297,7 +297,7 @@ struct NavigationBubble: View {
 
 // Keep the same edge position when the idle mic becomes the listening controls.
 private struct VoicePlacement<Content:View>: View {
-    @AppStorage("navigation.toolsPosition") private var position = 0.25
+    @AppStorage("navigation.railPosition") private var position = 0.5
     @GestureState private var drag: CGFloat = 0
     @ViewBuilder let content: () -> Content
 

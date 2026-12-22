@@ -18,7 +18,7 @@ import java.util.UUID
 
 internal class NavigationSpeech {
     var toolsExpanded by mutableStateOf(true)
-    var toolsPosition by mutableFloatStateOf(.25f)
+    var toolsPosition by mutableFloatStateOf(.5f)
     var enabled by mutableStateOf(false)
     var paused by mutableStateOf(false)
     var expanded by mutableStateOf(false)

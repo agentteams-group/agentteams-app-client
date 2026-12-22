@@ -204,13 +204,15 @@ struct Timeline: View {
             !room.encrypted && !store.missingHistory(room.id)
         let canRead = bottom && viewing && draft.thread == nil && store.inboxJump == nil &&
             destination == nil && jumpRequest == nil && jumpCue == nil && retry == nil
-        let visible = feed.bubbles.filter { bubble in
+        let matching = feed.bubbles.filter { bubble in
             let item = bubble.message
             if let root = draft.thread, item.id != root && (item.content.thread ?? room.events[item.id]?.content.thread) != root { return false }
             return search.isEmpty || bubble.text.localizedCaseInsensitiveContains(search) || feed.matchesTool(item.id,query:search)
         }
         let manager = managerInput
-        let markers = manager?.markers(in:visible.map(\.message)) ?? [:]
+        let inputs = manager?.inputs(in:matching.map(\.message),events:room.events)
+        let markers = inputs?.markers ?? [:]
+        let visible = matching.filter { inputs?.hidden.contains($0.message.id) != true }
         let referenceTeams = store.teams.compactMap { team -> ATCore.Team? in
             guard let data = try? JSONEncoder().encode(["name":team.text("name"),"teamName":team.text("teamName")]) else { return nil }
             return try? JSONDecoder().decode(ATCore.Team.self,from:data)

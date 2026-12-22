@@ -237,9 +237,19 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     val visible = room?.timeline?.visibleMessages(agents).orEmpty()
     val topic = remember(visible, topicAnchor) { topicAnchor?.let { visible.topic(it) } }
     val thread = topic?.root
-    val messages = topic?.messages ?: visible
-    val pendingReply = remember(messages, room?.events, agents, state.session?.userId) {
-        state.session?.userId?.let { room?.awaitingAssistantReply(messages, it, agents) }
+    var query by rememberSaveable { mutableStateOf<String?>(null) }
+    val managerInput = if (thread == null && query == null) state.managerInput(destination.id) else null
+    var squadSent by remember(managerInput) { mutableStateOf(false) }
+    val allMessages = topic?.messages ?: visible
+    val inputs = remember(managerInput,allMessages,room?.events) {
+        managerInput?.let { secureInputs(allMessages,room?.events.orEmpty(),it.manager,it.session.userId) }
+    }
+    val secureMarkers = inputs?.cards.orEmpty()
+    val messages = remember(allMessages,inputs) {
+        if (inputs == null || inputs.hidden.isEmpty()) allMessages else allMessages.filterNot { it.id in inputs.hidden }
+    }
+    val pendingReply = remember(allMessages, room?.events, agents, state.session?.userId) {
+        state.session?.userId?.let { room?.awaitingAssistantReply(allMessages, it, agents) }
     }
     var pendingReplyVisible by remember(pendingReply?.id) {
         mutableStateOf(pendingReply?.assistantWaitDeadline?.let { it > System.currentTimeMillis() } == true)
@@ -250,16 +260,6 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
         pendingReplyVisible = false
     }
     val elapsed = remember(messages, timeline, agents) { turnSeconds(messages, timeline, agents) }
-    var query by rememberSaveable { mutableStateOf<String?>(null) }
-    val managerInput = if (thread == null && query == null) state.managerInput(destination.id) else null
-    var squadSent by remember(managerInput) { mutableStateOf(false) }
-    val secureMarkers = remember(managerInput,messages) {
-        val seen = mutableSetOf<String>()
-        if (managerInput == null) emptyMap() else messages.mapNotNull { message ->
-            SecureInputMarker.parse(message,managerInput.manager,managerInput.session.userId)
-                ?.takeIf { seen.add(it.id) }?.let { message.id to it }
-        }.toMap()
-    }
     var contextOpen by remember { mutableStateOf(false) }
     var reply by rememberSaveable { mutableStateOf<String?>(null) }
     var priorDraft by rememberSaveable { mutableStateOf("") }
