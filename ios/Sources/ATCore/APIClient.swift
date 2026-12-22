@@ -144,12 +144,20 @@ public final class APIClient: @unchecked Sendable {
         let login = try await request(LoginResponse.self, server: matrix, path: ["_matrix", "client", "v3", "login"], method: "POST", body: [
             "type": .string("m.login.password"),
             "identifier": .object(["type": .string("m.id.user"), "user": .string(username)]),
-            "password": .string(password), "initial_device_display_name": .string("AgentTeams iOS"),
+            "password": .string(password), "initial_device_display_name": .string(Self.deviceName),
         ])
         let session = AccountSession(matrix: matrix, controller: controller, accessToken: login.access_token, userID: login.user_id)
         do { _ = try await me(session) }
         catch { try? await logout(session); throw ControllerLoginError(cause:error) }
         return session
+    }
+
+    private static var deviceName: String {
+        #if os(watchOS)
+        return "AgentTeams Watch"
+        #else
+        return "AgentTeams iOS"
+        #endif
     }
 
     public func me(_ s: AccountSession) async throws -> Profile { try await controller(Profile.self, s, ["me"]) }

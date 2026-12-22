@@ -6,6 +6,8 @@ AgentTeams 的多平台客户端。连接已有的 AT 服务，使用现有账�
 
 Android、iOS 和 macOS 的共同实现目标和验收标准见 [App Client 功能清单](docs/app-client-feature-scope.md)。
 
+[Apple Watch 客户端](watchOS/README.md) 可独立登录，在手表上处理审批、回答提问、听写指令及控制执行。支持 Xcode 开发者安装，无需安装 iPhone 客户端。
+
 ```text
 android/
   app/                        Kotlin / Jetpack Compose App、Keystore
@@ -17,6 +19,7 @@ ios/
   Sources/ATCore/              HTTP 接入、Matrix 同步、任务模型
   Sources/ATUI/                SwiftUI 页面、会话状态、钥匙串
   Tests/ATCoreTests/           接口契约与状态测试
+watchOS/                      独立 SwiftUI 手表应用、协议测试和可选开发推送网关
 docs/                         共用接入说明
 scripts/check.sh              本地校验
 ```
