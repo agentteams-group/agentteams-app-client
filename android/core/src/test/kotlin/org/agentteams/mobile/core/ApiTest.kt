@@ -53,6 +53,13 @@ class ApiTest {
         assertTrue(result.incomplete.isEmpty())
         assertEquals(6, server.requestCount)
     }
+    @Test fun removingPersonalFolderRetainsOtherArtifacts() {
+        val lib = ArtifactLibrary(listOf("A","A/B","AA"), mapOf("task:x" to "A/B", "upload:file" to "A", "task:y" to "AA"), listOf("file"), setOf("old"))
+        val after = lib.deleting("folder:A")
+        assertEquals(ArtifactLibrary(listOf("AA"), mapOf("task:y" to "AA"), emptyList(), setOf("old","task:x")), after)
+        assertEquals(after, after.deleting("folder:A"))
+        assertEquals(listOf("file"), lib.uploads)
+    }
     @Test fun privateArtifactFoldersAndUploadReceipt() = runBlocking {
         val s = session()
         val scope = ArtifactLibrary.digest("team", "project", "task")
