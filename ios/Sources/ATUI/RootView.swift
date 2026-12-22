@@ -210,7 +210,7 @@ public struct RootView: View {
                 .overlay {
                     if continuous {
                         ContinuousSpeech(controls:railState,store:store,answer:voiceNavigationPresented ? { voiceAnswer = $0 } : nil,destination:voiceRoom,run:voiceRun,finish:{ continuous = false },
-                            navigate:{ voiceJump = nil; voiceWords = $1; resolvedVoice = $0; voiceNavigationPresented = true },submit:submitVoice)
+                            navigate:{ voiceJump = nil; voiceWords = $1; resolvedVoice = $0; voiceNavigationPresented = true },insertDraft:insertVoiceDraft,submit:submitVoice)
                             .id(store.session?.id)
                     }
                 }
@@ -219,7 +219,7 @@ public struct RootView: View {
                     if voiceNavigationPresented {
                         VoiceNavigationBubble(store:store,speech:speech,artifactTask:voiceArtifactTask,
                                               resolved:resolvedVoice,answer:$voiceAnswer,testTranscript:testVoiceTranscript,close:closeVoiceNavigation,
-                                              navigate:openVoiceNavigationDestination,transcript:$voiceWords)
+                                              navigate:openVoiceNavigationDestination,insertDraft:insertVoiceDraft,transcript:$voiceWords)
                             .transition(.opacity)
                     } else if let jump = voiceJump {
                         VoiceFeedback(status:"正在跳转…",words:voiceWords,spinning:true) {}
@@ -289,8 +289,16 @@ public struct RootView: View {
             single:room.team != nil || store.tasks.contains { $0.roomID == room.id })
     }
 
+    private func insertVoiceDraft(_ content: String) {
+        guard !content.isEmpty, case .room(let room) = store.path.last, store.topicParent(room) != nil else {
+            store.error = "请在助手会话中说“填入”并说出内容。未发送。"
+            return
+        }
+        voiceChatAction = .insertDraft(room.id,content)
+    }
+
     private func submitVoice(_ words: String, _ intent: String, _ run: Execution?) async -> Bool {
-        guard let destination = voiceRoom, continuous, run == voiceRun, !voiceNavigationPresented,
+        guard VoiceDraftCommand.content(words) == nil, let destination = voiceRoom, continuous, run == voiceRun, !voiceNavigationPresented,
               let room = store.matrix.rooms[destination.id], let user = store.session?.userID,
               !store.sending(in:destination.id) else { return false }
         let id = UUID().uuidString
@@ -355,6 +363,38 @@ public struct RootView: View {
         voiceWords = words
         voiceJump = UUID()
         switch destination {
+        case .locate(let scope,let target):
+            switch scope {
+            case "back":
+                if !store.path.isEmpty { store.path.removeLast() }
+                else { store.selectedTab = store.previousTab }
+            case "by_project","by_status","reset_board":
+                store.board = TaskBoardFilter()
+                store.board.byProject = scope == "by_project"
+                openRootTab(2,workspace:0)
+            case "new_chat":
+                if let parent = store.assistantRooms.first(where:{ $0.id == target }) { store.startTopic(parent) }
+            case "root_folder","up_folder":
+                var parts = store.fileFolders[store.fileTeam] ?? []
+                if scope == "up_folder" && !parts.isEmpty { parts.removeLast() } else { parts = [] }
+                store.fileFolders[store.fileTeam] = parts
+                voiceFileSearch = VoiceFileRequest(team:store.fileTeam,query:"")
+                openRootTab(2,workspace:2)
+            case "folder": openVoiceFiles(VoiceFileRequest(team:store.fileTeam,query:target))
+            case "recent_file":
+                guard let file = store.lastVoiceFile else { store.error = "本次登录还没有预览文件"; return }
+                openVoiceFiles(file)
+            case "latest_artifact","artifact_type":
+                store.artifacts = ArtifactSelection()
+                if scope == "artifact_type" {
+                    let ext = ["ppt":"pptx","word":"docx","excel":"xlsx","视频":"mp4"][target] ?? target
+                    store.artifacts.format = target == "图片" ? .category(.image) : .suffix(ext)
+                }
+                openRootTab(2,workspace:1)
+            default:
+                if case .room(let room) = store.path.last { voiceChatAction = .locate(room.id,scope,target) }
+                else { store.error = "当前页面没有这个入口" }
+            }
         case .filteredTasks(let constraint):
             store.board = TaskBoardFilter()
             store.board.constraint = constraint
@@ -378,6 +418,16 @@ public struct RootView: View {
         case .route(let route): openVoiceRoute(route)
         case .page(let page):
             switch page {
+            case .home: openRootTab(3)
+            case .archivedChats:
+                openRootTab(0)
+                showTopicArchives = true
+            case .recentChat:
+                if let room = HomeDigest(store,since:store.previousLogin).recent.first {
+                    openVoiceRoute(.room(room))
+                } else {
+                    store.error = "暂无可继续的助手会话。"
+                }
             case .assistants: openRootTab(0)
             case .teams: openRootTab(1)
             case .workbench: openRootTab(2)
@@ -397,7 +447,8 @@ public struct RootView: View {
             case .archivedTasks: voiceArchivePresented = true
             case .chatTasks: voiceChatAction = .tasks
             case .chatFiles: voiceChatAction = .files
-            case .chatContext: voiceChatAction = .context
+            case .chatTopics: voiceChatAction = .topics
+            case .chatContext, .reminderSettings: voiceChatAction = .context
             }
         case .search(let scope,let query):
             switch scope {
@@ -1168,7 +1219,7 @@ struct TopicSwitcher: View {
     @Binding var expanded: Bool
     var body: some View {
         GeometryReader { proxy in
-            if store.topics[parent.id]?.contains(where:{ !$0.archived }) == true {
+            if expanded || store.topics[parent.id]?.contains(where:{ !$0.archived }) == true {
                 ZStack(alignment:.leading) {
                     if expanded {
                         Color.black.opacity(0.13).onTapGesture { expanded = false }

@@ -365,6 +365,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     var byProject by rememberSaveable { mutableStateOf(false) }
     var sortName by rememberSaveable { mutableStateOf(false) }
     var account by remember { mutableStateOf(false) }
+    var archivedChats by remember { mutableStateOf(false) }
     var work by rememberSaveable { mutableIntStateOf(0) }
     var pending by rememberSaveable { mutableStateOf(false) }
     val pages = rememberSaveableStateHolder()
@@ -373,7 +374,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     LaunchedEffect(state.voice) {
         val target = state.voice ?: return@LaunchedEffect
         if (target.page == "board") {
-            byProject = false
+            byProject = target.scope == "by_project"
             boardQuery = target.query
             boardSearch = target.query.isNotBlank()
         }
@@ -381,6 +382,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
         pending = target.page in inboxPages
         inbox = if (pending) target.page else "inbox"
         account = target.page == "account"
+        archivedChats = target.page == "archived_chats"
         work = when (target.page) {
             "artifacts" -> 1
             "files" -> 2
@@ -388,6 +390,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
         }
         if (target.page !in setOf("board", "artifacts", "files", "archived_tasks")) model.consumeVoice(target)
     }
+    if (archivedChats) TopicBrowser(state, model, null) { archivedChats = false }
     if (tab == 1 && teamName != null) {
         Box(Modifier.fillMaxSize()) {
             pages.SaveableStateProvider("team:$teamName") {
@@ -488,7 +491,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                 }
             }
             if (page != 3) VoiceDock(state, model, when {
-                onHome || pending || tab == 0 -> "assistants"
+                onHome -> "home"
+                pending || tab == 0 -> "assistants"
                 tab == 1 -> "teams"
                 else -> "workbench"
             })

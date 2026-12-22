@@ -186,11 +186,26 @@ struct QueuedDraft: Identifiable {
     var changingTask = false
     private var resourceRevision = 0
     var voiceRoom: VoiceRoomRequest?
+    var voiceEvents: [String:String] = [:]
+    var voiceComposer: VoiceRoomRequest?
+    var lastVoiceFile: WorkFile?
+    var priorChat: String? { history.reversed().compactMap { $0.room }.first { $0 != selected && canAccessRoom($0) } }
+    var showArchivedChats = false
+    var voiceTopicParent: Conversation?
+    var showAccountInfo = false
     var work = WorkSelection()
     #if SNAPSHOT
     var sampleFiles: [WorkFile] = []
     #endif
-    var preview: WorkFile?
+    var preview: WorkFile? {
+        didSet {
+            guard let preview else { return }
+            switch preview.source {
+            case .personal, .team: lastVoiceFile = preview
+            case .task, .media: break
+            }
+        }
+    }
     var records: [WorkItemRecord] { tasks.map(WorkItemRecord.init) }
     private var history: [(section:SectionID,room:String?,search:String,work:WorkSelection)] = []
     var canGoBack: Bool { !history.isEmpty }
@@ -488,6 +503,10 @@ struct QueuedDraft: Identifiable {
 
     func logout(expired: Bool = false) async {
         voiceRoom = nil
+        voiceEvents = [:]; voiceComposer = nil; lastVoiceFile = nil
+        showArchivedChats = false
+        voiceTopicParent = nil
+        showAccountInfo = false
         guard let previous = signed else { return }
         do { if !temporary { try vault.clear() } } catch { self.error = error.localizedDescription; return }
         expiredLocation = expired ? ExpiredLocation(self,account:previous.account) : nil

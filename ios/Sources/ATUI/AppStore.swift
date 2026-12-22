@@ -137,8 +137,15 @@ public final class AppStore {
     var teams: [Team] = [] {
         didSet { knownAssistantRooms.formUnion(teams.compactMap(\.leaderDMRoomID)) }
     }
+    var lastVoiceEvents: [String:String] = [:]
+    var previousChatID: String?
+    var lastVoiceFile: VoiceFileRequest?
     var path: [Route] = [] {
         didSet {
+            if case .room(let previous) = oldValue.last {
+                if case .room(let next) = path.last, previous.id == next.id { }
+                else { previousChatID = previous.id }
+            }
             for case .room(let room) in oldValue where !path.contains(.room(room)) {
                 saveHistory(room.id)
             }
@@ -159,10 +166,13 @@ public final class AppStore {
     var drafts: [String: Draft] = [:]
     private var expiredSession: (userID: String, matrix: ServerAddress, controller: ServerAddress)?
     private var restorePath: [Route] = []
-    var selectedTab = 3
+    var previousTab = 3
+    var selectedTab = 3 { didSet { if oldValue != selectedTab { previousTab = oldValue } } }
     private(set) var previousLogin: Date?
 
     private func startHomeSession(_ account: AccountSession) {
+        previousChatID = nil; lastVoiceEvents = [:]; previousTab = 3
+        lastVoiceFile = nil
         let key = "home.login.\(account.matrix.base)|\(account.controller.base)|\(account.userID)"
         previousLogin = UserDefaults.standard.object(forKey:key) as? Date
         UserDefaults.standard.set(Date(),forKey:key)

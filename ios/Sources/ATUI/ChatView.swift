@@ -419,6 +419,39 @@ struct ChatView: View {
             case .tasks: shelf = .tasks
             case .files: shelf = .files
             case .context: context = true
+            case .locate(let id,let scope,let target):
+                guard id == destination.id, let room, !room.encrypted else { return }
+                let event = voiceMessageID(scope,room:room,user:store.session?.userID ?? "")
+                switch scope {
+                case "latest_message","activity":
+                    thread = nil; scrollTarget = "bottom"; newMessages = false
+                case "members": context = true
+                case "gallery": shelf = .files
+                case "queue": showQueue = true
+                case "attach": if writable && !sending && draft.edit == nil { attachmentPicker = .workspace }
+                case "mention":
+                    let ids = room.members.keys.filter { $0.localizedCaseInsensitiveContains(target) || room.members[$0]?.localizedCaseInsensitiveContains(target) == true }
+                    if ids.count == 1, writable, !sending, draft.edit == nil, draft.mention == nil { draft.mention = ids[0] }
+                    else { showMentions = true }
+                default:
+                    guard let event else { store.error = "已加载的会话中没有匹配消息"; return }
+                    if scope == "readers" { reading = room.messages.first { $0.id == event } }
+                    else if scope == "reply" {
+                        if writable && !sending && draft.edit == nil && draft.reply == nil { draft.reply = event; composerFocused = true }
+                    } else {
+                        thread = scope == "thread" ? event : nil
+                        scrollTarget = event
+                    }
+                }
+            case .insertDraft(let id,let content):
+                guard id == destination.id, visible, writable, !sending, !draft.busy,
+                      draft.edit == nil, draft.failedRoute == nil, !timelineCovered else {
+                    store.error = "当前输入框不可用，未填入或发送。"
+                    return
+                }
+                draft.text += (draft.text.isEmpty ? "" : " ") + content
+                composerFocused = true
+            case .topics: selectingTopic = true
             case .search(let term), .roomSearch(_,let term):
                 searchSummary = nil
                 voiceSearchTerm = term

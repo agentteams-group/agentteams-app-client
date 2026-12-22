@@ -2,6 +2,14 @@ import SwiftUI
 import ATCore
 
 extension Workspace {
+    var recentAssistant:Conversation? {
+        let assistants = conversations.filter { $0.assistant && !isArchived($0.id) }
+        let sent = assistants.compactMap { room -> (Conversation, Double)? in
+            guard let message = feeds[room.id]?.bubbles.last(where:{$0.message.sender == user})?.message else { return nil }
+            return (room,message.timestamp)
+        }
+        return sent.max { $0.1 < $1.1 }?.0 ?? assistants.first { $0.id == selections[.assistant] }
+    }
     func pendingReviews(_ tasks:[WorkItemRecord],excluding pending:[InboxEntry]) -> [WorkItemRecord] {
         tasks.filter { task in
             task.stage == "待验收" && !pending.contains { if case .approval(let a) = $0.decision { return a.taskID == task.key }; return false }
@@ -51,14 +59,7 @@ struct DesktopHome: View {
     @State private var messagePage = 0
     private let green = Color(red:0,green:0.61,blue:0.32)
     private var rooms:[Conversation] { store.conversations }
-    private var recentAssistant:Conversation? {
-        let assistants = rooms.filter { $0.assistant && !store.isArchived($0.id) }
-        let sent = assistants.compactMap { room -> (Conversation, Double)? in
-            guard let message = store.feeds[room.id]?.bubbles.last(where:{$0.message.sender == store.user})?.message else { return nil }
-            return (room,message.timestamp)
-        }
-        return sent.max { $0.1 < $1.1 }?.0 ?? assistants.first { $0.id == store.selections[.assistant] }
-    }
+
     private var manager:String? {
         let candidates = store.managers.filter { manager in
             !store.teams.contains { $0.text("leaderName") == manager.text("name") }
@@ -145,7 +146,7 @@ struct DesktopHome: View {
                 }
             }
             Spacer()
-            if let recent = recentAssistant,let room = store.matrix.rooms[recent.id] {
+            if let recent = store.recentAssistant,let room = store.matrix.rooms[recent.id] {
                 Button { store.openRoom(recent.id) } label: {
                     Avatar(store:store,name:recent.title,pictures:store.pictures(room),size:40)
                     VStack(alignment:.leading) { Text(recent.title); Text("继续对话 ›").foregroundStyle(.secondary) }

@@ -410,6 +410,12 @@ struct Timeline: View {
                     }.onChange(of:store.voiceRoom,initial:true) { _, request in
                         guard let request, request.room == room.id else { return }
                         store.voiceRoom = nil
+                        if request.panel == "latest" {
+                            members = false; searching = false; search = ""
+                            store.switchThread(in:room.id,to:nil)
+                            destination = "end"
+                            return
+                        }
                         if let panel = request.panel { infoTab = panel }
                         members = request.panel != nil
                         if request.search != nil { searchOrigin = bottom ? "end" : tracker.top?.id }
@@ -1260,6 +1266,12 @@ struct Composer: View {
             if next == .background || (next == .inactive && voice.session.phase != .authorizing) { voice.cancel() }
         }
         .onDisappear { voice.cancel() }
+        .onChange(of:store.voiceComposer,initial:true) { _, request in
+            guard let request, request.room == room.id else { return }
+            store.voiceComposer = nil
+            if request.panel == "queue" { queueOpen = true }
+            if request.panel == "attach", !busy, store.canPost(room.id) { selecting = true }
+        }
         .sheet(isPresented:$selecting) {
             VStack {
                 HStack { Text("选入会话"); Spacer(); Button("取消") { selecting = false } }.padding()

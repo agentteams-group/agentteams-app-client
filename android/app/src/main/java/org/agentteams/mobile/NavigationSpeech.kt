@@ -17,6 +17,10 @@ import org.agentteams.mobile.core.*
 import java.util.UUID
 
 internal class NavigationSpeech {
+    var insertDraft: ((String, String) -> Boolean)? = null
+    fun fill(room: String?, content: String): Boolean =
+        room != null && content.isNotBlank() && insertDraft?.invoke(room, content) == true
+
     var toolsExpanded by mutableStateOf(true)
     var toolsPosition by mutableFloatStateOf(.5f)
     var enabled by mutableStateOf(false)
@@ -92,7 +96,7 @@ internal fun BoxScope.NavigationSpeechHost(
             val room = item.room
             val run = item.run
             val active = current.execution(room, "")
-            if (current.session?.id != session.id || current.selectedRoom?.id != room ||
+            if (voiceDraftContent(item.words) != null || current.session?.id != session.id || current.selectedRoom?.id != room ||
                 current.assistantRooms.none { it.id == room } || !current.syncReady || !current.writable(room) ||
                 !item.matches(active) ||
                 (run != null && (run.group || !current.controlReady(room,run)))) {
@@ -142,6 +146,12 @@ internal fun BoxScope.NavigationSpeechHost(
                 }
                 if (speech.paused) return@LaunchedEffect
                 val text = words ?: choice?.title ?: return@LaunchedEffect
+                voiceDraftContent(text)?.let { content ->
+                    pending = null
+                    if (speech.fill(state.selectedRoom?.id, content)) speech.enabled = false
+                    else pause("请在可用的助手输入框中填入内容，未发送。")
+                    return@LaunchedEffect
+                }
                 when (text.filter(Char::isLetterOrDigit)) {
                     "停止监听","结束语音","退出持续语音" -> { speech.enabled = false; return@LaunchedEffect }
                     "暂停监听" -> { pause("已暂停"); return@LaunchedEffect }

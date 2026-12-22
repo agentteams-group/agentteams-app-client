@@ -94,6 +94,7 @@ struct ContinuousSpeech: View {
     let run: Execution?
     let finish: () -> Void
     let navigate: (VoiceNavigationAction,String) -> Void
+    let insertDraft: (String) -> Void
     let submit: (String,String,Execution?) async -> Bool
     private var input: SpeechInput { controls.input }
     @Environment(\.scenePhase) private var phase
@@ -205,6 +206,11 @@ struct ContinuousSpeech: View {
                     let command = input.draft.text.filter { $0.isLetter || $0.isNumber }
                     if ["结束语音","退出持续语音","停止监听"].contains(command) { close(); return }
                     if command == "暂停监听" { suspend("已暂停",pending); return }
+                    if let content = VoiceDraftCommand.content(snapshot) {
+                        close()
+                        insertDraft(content)
+                        return
+                    }
                     if let answer { restart(); answer(snapshot); return }
                     if command == "停止当前执行" {
                         guard let target, target.status == "running", target.stop, !target.group,

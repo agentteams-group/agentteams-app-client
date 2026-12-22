@@ -36,6 +36,8 @@ data class AppState(
     val trustPrompt: TrustPrompt? = null,
     val error: String? = null, val syncError: String? = null, val syncReady: Boolean = false, val resourceErrors: List<String> = emptyList(),
     val voice: VoiceTarget? = null,
+    val previousChat: String? = null, val priorTab: Int = 3,
+    val voiceEvents: Map<String,String> = emptyMap(), val lastFile: VoiceTarget? = null,
     val selectedRoom: RoomDestination? = null, val selectedTask: String? = null,
     val teams: List<Team> = emptyList(), val archivedRooms: List<ArchivedRoom> = emptyList(),
     val upload: Pair<String, Int>? = null, val storageExpired: Boolean = false,
@@ -194,6 +196,10 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
         val before = state.value
         val session = before.session ?: return
         var target = selection
+        if (selection.page == "back") {
+            if (before.selectedRoom != null || before.selectedTask != null) back() else selectTab(before.priorTab)
+            return
+        }
         if (selection.page in setOf("open_task_chat", "open_task_source")) {
             val task = before.tasks.firstOrNull { it.id == selection.id } ?: error("任务已不可访问。")
             val source = selection.page == "open_task_source"
@@ -208,8 +214,15 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
             } else VoiceTarget("task", task.id)
         }
         updateFor(session) { current ->
-            val base = current.copy(selectedRoom = null, selectedTask = null, roomBeforeTask = null,
+            var base = current.copy(selectedRoom = null, selectedTask = null, roomBeforeTask = null,
                 taskHistory = emptyList(), voice = target)
+            if (current.selectedRoom != null && (target.page != "room" || current.selectedRoom.id != target.id)) {
+                base = base.copy(previousChat = current.selectedRoom.id)
+            }
+            if (target.scope.startsWith("next_") && target.event != null) {
+                base = base.copy(voiceEvents = current.voiceEvents + (target.scope to target.event.orEmpty()))
+            }
+            if (target.page !in setOf("room","task")) base = base.copy(priorTab = current.selectedTab)
             when (target.page) {
                 "room" -> {
                     val room = current.rooms.find { it.id == target.id } ?: error("会话已不可访问。")
@@ -220,6 +233,7 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
                     check(current.tasks.any { it.id == target.id }) { "任务已不可访问。" }
                     base.copy(selectedTask = target.id)
                 }
+                "home" -> base.copy(selectedTab = 3)
                 "team", "teams", "archived_tasks" -> base.copy(selectedTab = 1)
                 "workbench", "board", "files", "artifacts" -> base.copy(selectedTab = 2)
                 else -> base.copy(selectedTab = 0)
@@ -238,7 +252,10 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
     fun openConversation(room: RoomDestination) {
         mutable.update { if (it.canAccessRoom(room.id)) it.copy(selectedRoom = room) else it }
     }
-    fun selectTab(index: Int) { mutable.update { it.copy(selectedTab = index) } }
+    fun rememberVoiceFile(team: String?, path: List<String>) {
+        mutable.update { it.copy(lastFile = VoiceTarget("files",team.orEmpty(),path.joinToString("/"),"preview")) }
+    }
+    fun selectTab(index: Int) { mutable.update { it.copy(selectedTab = index,priorTab = it.selectedTab) } }
     fun openTask(id: String) {
         mutable.update { it.copy(selectedTask = id, taskHistory = it.taskHistory + listOfNotNull(it.selectedTask)) }
     }
@@ -252,7 +269,7 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
         val room = mutable.value.selectedRoom?.id
         mutable.update {
             when {
-                it.selectedRoom != null -> it.copy(selectedRoom = null)
+                it.selectedRoom != null -> it.copy(selectedRoom = null, previousChat = it.selectedRoom.id)
                 it.taskHistory.isNotEmpty() -> it.copy(selectedTask = it.taskHistory.last(), taskHistory = it.taskHistory.dropLast(1))
                 else -> it.copy(selectedTask = null, selectedRoom = it.roomBeforeTask, roomBeforeTask = null)
             }

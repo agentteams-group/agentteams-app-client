@@ -3,6 +3,67 @@ import ATCore
 @testable import ATUI
 
 final class VoiceNavigationTests: XCTestCase {
+    func testDraftOnlyCommands() {
+        XCTAssertEqual(VoiceDraftCommand.content("请帮我在助手输入框里填入：Hello, 明天见！"),"Hello, 明天见！")
+        XCTAssertEqual(VoiceDraftCommand.content("把收到写到输入框里"),"收到")
+        XCTAssertEqual(VoiceDraftCommand.content("填入"),"")
+        XCTAssertEqual(VoiceDraftCommand.content("这条不要发送"),"")
+        XCTAssertNil(VoiceDraftCommand.content("请整理会议记录"))
+        XCTAssertNil(VoiceNavigationAction.quickNavigation("填入打开首页",titles:[],assistants:[]))
+    }
+
+    func testSpokenShortcuts() {
+        for (words,scope) in [
+            ("退回去","back"),
+            ("请帮我回到主会话吧","main_chat"),
+            ("最近创建的任务","recent_task"),
+            ("看看今天完成的任务","today_completed"),
+            ("帮我打开研发团队的任务","team_tasks"),
+            ("查看官网项目","project_tasks"),
+            ("看看执行失败的任务","failed"),
+            ("去看下一个审批","next_approval"),
+            ("第一条未读消息","first_unread"),
+            ("前往根目录","root_folder"),
+            ("查看最新的产物","latest_artifact"),
+            ("按项目展示","by_project"),
+            ("打开最近文件","recent_file"),
+            ("切换到状态视图","by_status"),
+            ("打开最新回复","latest_reply"),
+            ("回到刚才的页面","back"),
+            ("前往发送队列","queue"),
+            ("清空筛选","reset_board"),
+            ("查看哪些助手不在线","offline"),
+            ("下一个问题","next_question")
+        ] {
+            XCTAssertEqual(VoiceNavigationAction.local(words)?.scope,scope,words)
+        }
+        XCTAssertNil(VoiceNavigationAction.local("不要打开研发团队的任务"))
+        XCTAssertNil(VoiceNavigationAction.local("打开昨天的任务然后发送"))
+    }
+
+    func testPageCommands() {
+        let pages = [
+            "首页":"home", "主页":"home", "助手首页":"assistants",
+            "团队":"teams", "工作台":"workbench", "我的文件":"files",
+            "账号与连接":"account", "待办":"inbox", "待审批":"approvals",
+            "助手提醒":"reminders", "未读消息":"unread", "已归档会话":"archived_chats",
+            "已归档任务":"archived_tasks", "最近会话":"recent_chat", "会话上下文":"chat_context",
+            "待回答":"questions", "发送失败的消息":"failed_messages", "会话列表":"chat_topics",
+            "提醒设置":"reminder_settings"
+        ]
+        for (name, target) in pages {
+            for verb in ["跳到", "打开", "前往", "返回", "切换到"] {
+                XCTAssertEqual(VoiceNavigationAction.local(verb + name), .init(action:.openPage,target:target), verb + name)
+            }
+        }
+        XCTAssertEqual(VoiceNavigationAction.local("麻烦你帮我打开一下首 页吧！")?.target,"home")
+        XCTAssertEqual(VoiceNavigationAction.local("带我去手页！")?.target,"home")
+        XCTAssertEqual(VoiceNavigationAction.local("继续对话")?.target,"recent_chat")
+        for phrase in ["不要打开首页", "首页改版任务", "打开首页并发送报告", "搜索首页", "归档会话", "删除已归档会话"] {
+            XCTAssertNil(VoiceNavigationAction.local(phrase),phrase)
+        }
+    }
+
     func testFixedDestinationsResolveLocally() {
         XCTAssertEqual(VoiceNavigationAction.local("打开文件"), .init(action:.openPage,target:"files"))
         XCTAssertEqual(VoiceNavigationAction.local("  打开产物。 "), .init(action:.openArtifacts))
@@ -31,7 +92,8 @@ final class VoiceNavigationTests: XCTestCase {
         XCTAssertEqual(quick("打开会话文件")?.target,"chat_files")
         XCTAssertEqual(quick("请帮我打开南湖市井的任务。")?.action,.openTask)
         XCTAssertEqual(quick("打开 Sample 助手")?.action,.openAssistant)
-        for phrase in ["打开昨天的任务","打开另一个任务","帮我删除南湖十景的任务","打开任务看板并发送报告","打开这个任务","打开南湖十景的任务然后分享"] {
+        XCTAssertEqual(quick("打开昨天的任务")?.scope,"yesterday")
+        for phrase in ["打开另一个任务","帮我删除南湖十景的任务","打开任务看板并发送报告","打开这个任务","打开南湖十景的任务然后分享"] {
             XCTAssertNil(quick(phrase))
         }
     }

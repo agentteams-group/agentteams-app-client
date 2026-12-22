@@ -1,7 +1,81 @@
 import Foundation
 
+// Local only. A recognized but incomplete instruction must never fall through to chat.
+package enum VoiceDraftCommand {
+    package static func content(_ words: String) -> String? {
+        let text = words.trimmingCharacters(in:.whitespacesAndNewlines)
+        if let range = text.range(of:#"^(?:请你?|麻烦你?)?(?:帮我|给我)?(?:在|往|向)?(?:(?:当前)?(?:助手|聊天|消息)?输入框(?:里|中)?\s*[，,：:]?\s*)?(?:填入|填写|输入(?!框|法)|写入|填上|写上)(?:一下)?(?:以下内容|这段话)?[\s，,：:]*"#,options:.regularExpression) {
+            return String(text[range.upperBound...])
+        }
+        let suffix = #"^(?:请你?|麻烦你?)?(?:帮我|给我)?把(.+?)(?:填入|填到|写入|写到|放到|输入到)(?:当前)?(?:助手|聊天|消息)?输入框(?:里|中)?[。！!]*$"#
+        if text.range(of:suffix,options:.regularExpression) != nil {
+            return text.replacingOccurrences(of:suffix,with:"$1",options:.regularExpression)
+        }
+        return text.range(of:#"输入框|填入|填到|只填|仅填|只输入|只写草稿|不要发送|别发送|先别发|不要发出去|不发送|别发出去"#,options:.regularExpression) == nil ? nil : ""
+    }
+}
+
+package struct VoiceTaskRow {
+    package let id, key, team, project, title, status, parent: String
+    package let created, completed: Date?
+    package init(id:String,key:String,team:String,project:String,title:String,status:String,parent:String,created:Date?,completed:Date?) {
+        self.id = id; self.key = key; self.team = team; self.project = project; self.title = title
+        self.status = status; self.parent = parent; self.created = created; self.completed = completed
+    }
+
+    package static func results(_ scope:String, target:String, current:String?, rows:[Self]) -> [Self]? {
+        let calendar = Calendar.current
+        func named(_ value:String) -> Bool {
+            !target.isEmpty && value.localizedCaseInsensitiveContains(target)
+        }
+        switch scope {
+        case "recent_task":
+            guard let newest = rows.compactMap(\.created).max() else { return [] }
+            return rows.filter { $0.created == newest }
+        case "today","yesterday","today_completed":
+            return rows.filter { row in
+                guard let date = scope == "today_completed" ? row.completed : row.created else { return false }
+                return scope == "yesterday" ? calendar.isDateInYesterday(date) : calendar.isDateInToday(date)
+            }
+        case "failed": return rows.filter { ["failed","error"].contains($0.status) }
+        case "completed": return rows.filter { TaskStage(status:$0.status) == .completed || $0.status == "succeeded" }
+        case "pending": return rows.filter { TaskStage(status:$0.status) == .pending || $0.status == "prepared" }
+        case "cancelled": return rows.filter { TaskStage(status:$0.status) == .cancelled }
+        case "team_tasks": return rows.filter { named($0.team) }
+        case "project_tasks": return rows.filter { named($0.project) }
+        case "parent_task","active_node","failed_node":
+            guard let item = rows.first(where:{ $0.id == current }) else { return [] }
+            return rows.filter { other in
+                guard other.team == item.team, other.project == item.project, other.id != item.id else { return false }
+                if scope == "parent_task" { return !item.parent.isEmpty && other.key == item.parent }
+                guard other.parent == item.key else { return false }
+                return scope == "active_node" ? TaskStage(status:other.status) == .active : ["failed","error"].contains(other.status)
+            }
+        default: return nil
+        }
+    }
+}
+
+package func voiceMessageID(_ scope:String, room:ChatRoom, user:String) -> String? {
+    guard !room.encrypted else { return nil }
+    switch scope {
+    case "latest_reply","reply": return room.messages.last { $0.sender != user }?.id
+    case "readers": return room.messages.last { $0.sender == user }?.id
+    case "thread": return room.messages.last { $0.threadID != nil }?.threadID ?? room.messages.last?.id
+    case "first_unread":
+        guard room.unread > 0 else { return nil }
+        if let marker = room.fullyRead, let event = room.events[marker] {
+            return room.messages.first { $0.timestamp > event.timestamp && $0.sender != user }?.id
+        }
+        let received = room.messages.filter { $0.sender != user }
+        return received.count >= room.unread ? received[received.count - room.unread].id : nil
+    default: return nil
+    }
+}
+
 package struct VoiceNavigationAction: Decodable, Equatable {
     package enum Kind: String, Decodable {
+        case locate
         case openTaskBoard = "open_task_board"
         case openTask = "open_task"
         case openAssistant = "open_assistant"
@@ -42,14 +116,95 @@ package struct VoiceNavigationAction: Decodable, Equatable {
         self.scope = scope
     }
 
+    private static func shortcut(_ key: String) -> Self? {
+        // Check complete phrases before stripping a verb (e.g. 返回上一页).
+        func scope(_ name: String) -> String? {
+            switch name {
+            case "返回", "上一步", "上一页", "返回上一页", "回上一页", "回到上一页", "退回去", "返回上一级", "回到刚才的页面", "关闭预览", "关掉预览", "返回刚才的页面", "back", "goback" : return "back"
+            case "上一个会话", "上次聊天的地方", "刚才的对话", "刚才那个会话", "刚才聊天的地方", "上一个聊天", "上一个对话" : return "previous_chat"
+            case "新建对话", "新建会话", "新建独立会话", "新开一个会话", "新开一个对话", "开个新对话", "重新聊", "另起一个对话", "newchat" : return "new_chat"
+            case "主会话", "主对话", "原来的对话", "默认会话", "回到原来的会话" : return "main_chat"
+            case "回到底部", "底部", "最下面", "滚到底", "最后面", "最新消息", "最新一条消息", "跳到最后一条消息", "回到最新", "最新的位置" : return "latest_message"
+            case "第一条未读", "第一条未读消息", "未读的第一条", "从没看过的地方开始", "定位第一条未读消息", "未读起点" : return "first_unread"
+            case "最新回复", "最后一条回复", "助手最新回复", "最近一条助手回复", "上一条助手回复", "助手刚才怎么说的", "助手刚才说了什么" : return "latest_reply"
+            case "下一条审批", "下一个审批", "下一项审批", "下一个待审批", "下一条待审批", "还有什么要确认的" : return "next_approval"
+            case "下一个问题", "下一条待回答问题", "下一条待回答", "谁在等我回复", "下一个待回答的问题" : return "next_question"
+            case "下一条提醒", "下一个提醒", "下条提醒" : return "next_reminder"
+            case "最近的任务", "最新的任务", "最新任务", "最近创建的任务", "刚才那个任务", "上一个任务", "刚才的任务", "最后创建的任务" : return "recent_task"
+            case "已完成任务", "已完成的任务", "完成的任务", "做完的任务", "结束的任务", "哪些任务已经做完了", "哪些任务完成了" : return "completed"
+            case "今天的任务", "今日任务", "今天创建的任务", "今天做了什么" : return "today"
+            case "今天完成的任务", "今天做完的任务", "今天完成了哪些任务", "今日已完成任务" : return "today_completed"
+            case "昨天的任务", "昨日任务", "昨天创建的任务" : return "yesterday"
+            case "待开始任务", "待开始的任务", "未开始的任务", "还没开始的任务", "未开始任务", "哪些任务还没开始", "还有哪些任务没开始" : return "pending"
+            case "失败任务", "失败的任务", "执行失败的任务", "失败了的任务", "哪些任务执行失败了", "出错的任务" : return "failed"
+            case "已取消任务", "取消的任务", "已取消的任务", "被取消的任务" : return "cancelled"
+            case "按项目", "按项目展示", "按项目分组", "按项目查看任务", "项目视图", "按项目显示" : return "by_project"
+            case "按状态", "按状态展示", "按状态分组", "按状态查看任务", "状态视图", "按状态显示" : return "by_status"
+            case "清除筛选", "清空筛选", "清除筛选条件", "取消筛选", "重置筛选", "显示全部任务", "全部任务", "所有任务" : return "reset_board"
+            case "父任务", "主任务", "上一级任务", "当前任务的父任务" : return "parent_task"
+            case "当前节点", "当前执行节点", "正在执行的节点", "现在执行到哪一步了", "执行到哪一步了", "当前步骤" : return "active_node"
+            case "失败节点", "失败的节点", "出错的节点", "哪一步出错了", "哪一步失败了", "出错的步骤" : return "failed_node"
+            case "节点产物", "当前节点的产物", "这个节点的产物" : return "node_outputs"
+            case "最新产物", "最新的产物", "最近的产物", "刚生成的文件", "刚生成的产物", "最新的结果", "最新的成果" : return "latest_artifact"
+            case "最近文件", "最近使用的文件", "刚才那个文档", "上次打开的文件", "刚才的文件" : return "recent_file"
+            case "上级目录", "上一层目录", "上层目录", "上一级文件夹", "往上一层", "上一层文件夹" : return "up_folder"
+            case "根目录", "文件根目录", "顶层目录" : return "root_folder"
+            case "离线助手", "不在线的助手", "哪些助手不在线", "离线的助手" : return "offline"
+            case "排队消息", "发送队列", "待发送消息", "排队中的消息", "消息队列" : return "queue"
+            case "阅读状态", "消息阅读状态", "已读状态", "消息已读状态", "谁读了这条消息" : return "readers"
+            case "话题", "线程回复", "当前话题", "最新话题" : return "thread"
+            case "照片图库", "会话照片", "会话相册", "相册", "聊天图片" : return "gallery"
+            case "会话成员", "本群成员", "群成员", "成员列表" : return "members"
+            case "会话活动", "群活动", "最新动态" : return "activity"
+            case "引用回复", "回复上一条", "引用上一条消息" : return "reply"
+            case "添加附件", "选择附件", "附件选择", "上传附件", "选择文件" : return "attach"
+            default: return nil
+            }
+        }
+        let title = key.replacingOccurrences(of:#"^(?:请你?|麻烦你?)?(?:帮我|给我|我想|我要|带我)?(?:打开|进入|跳转到|跳到|前往|返回到|返回|回到|回|转到|切换到|切到|导航到|带我去|去看看|去看|去|查找|查一下|找一下|找|看一下|查看|看看|看|显示|定位到|切回|进一下|帮我去|带我回到)?(?:一下)?"#,with:"",options:.regularExpression)
+            .replacingOccurrences(of:#"(吧|啊|呀|好吗|可以吗|行吗)$"#,with:"",options:.regularExpression)
+        if let scope = scope(key) ?? scope(title) { return Self(action:.locate,scope:scope) }
+        switch title {
+        case "首页", "主页", "主界面", "主页面", "主屏幕", "首頁", "手页", "首业", "home": return Self(action:.openPage,target:"home")
+        case "需要你关注", "需要我关注的", "有什么需要我关注的", "需要我处理的事情", "有什么需要我确认的", "还有什么没处理", "我的待办", "待办", "待处理与提醒": return Self(action:.openPage,target:"inbox")
+        case "助手主动消息", "主动消息", "助手给我发了什么", "主动提醒", "助手提醒", "我的提醒": return Self(action:.openPage,target:"reminders")
+        case "找个助手", "我的助手", "助手", "助手首页", "助手列表": return Self(action:.openPage,target:"assistants")
+        case "继续对话", "接着刚才聊", "回去继续聊", "继续聊", "继续聊天": return Self(action:.openPage,target:"recent_chat")
+        case "待审批", "审批列表": return Self(action:.openPage,target:"approvals")
+        case "待回复", "待回答": return Self(action:.openPage,target:"questions")
+        case "艾特我的消息", "提到我的消息": return Self(action:.openPage,target:"mentions")
+        case "未读消息", "未读会话": return Self(action:.openPage,target:"unread")
+        case "我的团队", "团队", "团队列表": return Self(action:.openPage,target:"teams")
+        case "工作台": return Self(action:.openPage,target:"workbench")
+        case "我的文件", "个人文件": return Self(action:.openPage,target:"files")
+        case "任务动态","任务进展","最近有什么进展": return Self(action:.openTaskBoard)
+        default: break
+        }
+        guard title.range(of:"然后|并且|删除|发送|取消|不要|不是|分享|转发|批准|拒绝|归档|别打开|别去|不要去|^(搜索|搜一下|搜|关闭|别|不)",options:.regularExpression) == nil else { return nil }
+        for (scope, pattern) in [
+            ("all_messages",#"^(?:全局搜索|跨会话搜(?:索)?|搜索所有会话(?:里的)?|搜全部消息)(.+)$"#),
+            ("team_members",#"^(.+?)团队的?成员$"#),
+            ("team_tasks",#"^(.+?)团队的?任务$"#),
+            ("project_tasks",#"^(.+?)项目(?:的?任务)?$"#),
+            ("topic",#"^(?:名为|叫)?(.+?)(?:独立会话|子会话)$"#),
+            ("folder",#"^(.+?)(?:文件夹|目录)$"#),
+            ("artifact_type",#"^(?:所有|生成的|最近的)?(pdf|pptx?|docx?|xlsx?|word|excel|图片|视频)(?:格式的?|类型的?)?(?:文件|产物|文档)?$"#),
+            ("mention",#"^(?:艾特|提及)(.+)$"#)
+        ] where title.range(of:pattern,options:.regularExpression) != nil {
+            let name = title.replacingOccurrences(of:pattern,with:"$1",options:.regularExpression)
+            if !["我的","这个","当前","指定","全部","所有"].contains(name) {
+                return Self(action:.locate,target:name,scope:scope)
+            }
+        }
+        return nil
+    }
+
     package static func local(_ text: String) -> Self? {
         let key = normalized(text)
+        if let action = shortcut(key) { return action }
         if let action = fixed(key) { return action }
         guard let target = spokenTarget(key) else { return nil }
-        if let action = fixed("打开" + target) ?? fixed(target) { return action }
-        if ["会话文件","当前会话文件","本会话文件","这个会话的文件"].contains(target) { return page(.chatFiles) }
-        if ["会话任务","当前会话任务","本会话任务","这个会话的任务"].contains(target) { return page(.chatTasks) }
-        return nil
+        return fixed(target)
     }
 
     private static func spokenTarget(_ text: String) -> String? {
@@ -59,10 +214,10 @@ package struct VoiceNavigationAction: Decodable, Equatable {
             break
         }
         if key.hasPrefix("帮我") { key.removeFirst(2) }
-        guard let verb = ["打开","进入","进一下","跳转到","切换到","查看","去看","看看","进"].first(where:{ key.hasPrefix($0) }) else { return nil }
+        guard let verb = ["打开", "进入", "进一下", "带我去", "带我回到", "带我到", "我想去", "转到", "跳转到", "跳到", "切换到", "切到", "切回", "前往", "返回到", "返回", "回到", "回", "导航到", "查看", "看一下", "去看", "看看", "去", "进"].first(where:{ key.hasPrefix($0) }) else { return nil }
         key.removeFirst(verb.count)
         if key.hasPrefix("一下") { key.removeFirst(2) }
-        if key.hasSuffix("吧") { key.removeLast() }
+        if key.hasSuffix("吧") || key.hasSuffix("呀") || key.hasSuffix("啊") { key.removeLast() }
         return key.isEmpty ? nil : key
     }
 
@@ -73,6 +228,7 @@ package struct VoiceNavigationAction: Decodable, Equatable {
     }
 
     package static func quickNavigation(_ text:String, titles:[String], assistants:[String]) -> Self? {
+        guard VoiceDraftCommand.content(text) == nil else { return nil }
         if let action = local(text) { return action }
         guard var name = spokenTarget(normalized(text)), name.count <= 48 else { return nil }
         if name.hasSuffix("助手"), assistants.contains(where:{ normalized($0) == name }) {
@@ -87,36 +243,36 @@ package struct VoiceNavigationAction: Decodable, Equatable {
 
     private static func fixed(_ key:String) -> Self? {
         switch key {
-        case "打开agentteams助手", "agentteams助手":
-            return Self(action:.openAssistant,target:"AgentTeams 助手")
-        case "任务", "打开任务", "任务首页", "打开任务首页", "任务看板", "打开任务看板", "查看任务列表", "opentaskboard":
-            return Self(action:.openTaskBoard)
-        case "产物", "打开产物", "打开产物页面", "跳转到产物界面", "查看产物", "看一下产物", "我的产物", "打开我的产物", "openartifacts":
-            return Self(action:.openArtifacts)
-        case "助手首页", "打开助手首页", "回到助手首页": return page(.assistants)
-        case "我的团队", "打开我的团队", "团队列表", "打开团队列表": return page(.teams)
-        case "工作台", "打开工作台", "返回工作台": return page(.workbench)
-        case "文件", "打开文件", "我的文件", "打开我的文件", "个人文件", "打开个人文件": return page(.files)
-        case "账号与连接", "打开账号与连接": return page(.account)
-        case "我的待办", "打开我的待办", "待处理与提醒", "查看待办": return page(.inbox)
-        case "待审批", "打开待审批", "查看待审批": return page(.approvals)
-        case "提醒", "查看提醒", "打开我的提醒": return page(.reminders)
-        case "谁了我", "谁提到了我", "查看提到我的消息": return page(.mentions)
-        case "已归档任务", "查看已归档任务", "打开归档任务", "已归档任务房间": return page(.archivedTasks)
-        case "查看未读消息", "哪些会话还有未读", "未读会话": return page(.unread)
-        case "有哪些问题等我回答", "查看待回答": return page(.questions)
-        case "哪些审批快过期", "哪些审批马上过期": return page(.expiring)
-        case "找刚才没发出去的消息", "查看发送失败的消息": return page(.failedMessages)
-        case "看看进行中的任务", "进行中的任务": return Self(action:.filterTasks,scope:"active")
-        case "哪些任务卡住了", "查看受阻任务": return Self(action:.filterTasks,scope:"blocked")
-        case "哪些任务待验收", "查看待验收任务": return Self(action:.filterTasks,scope:"review")
-        case "查看会话成员", "查看本群成员": return page(.chatContext)
-        case "查看会话照片", "打开会话相册": return page(.chatFiles)
-        case "查看会话活动", "查看线程回复", "查看消息已读状态", "查看待发送消息":
-            return Self(action:.openRoom)
-        case "会话任务", "查看会话任务", "查看这个会话的任务": return page(.chatTasks)
-        case "会话文件", "查看会话文件", "查看这个会话的文件": return page(.chatFiles)
-        case "会话上下文", "打开会话上下文": return page(.chatContext)
+        case "首页", "主页", "主页面", "手页", "首业", "应用首页", "主界面", "主屏幕", "首頁", "主頁", "home": return page(.home)
+        case "助手", "助手页", "助手首页", "助手列表": return page(.assistants)
+        case "团队", "我的团队", "团队列表", "团队首页": return page(.teams)
+        case "工作台", "工作臺": return page(.workbench)
+        case "文件", "我的文件", "个人文件", "文件区": return page(.files)
+        case "账号与连接", "帐号与连接", "账号设置": return page(.account)
+        case "我的待办", "待办", "待处理", "待处理与提醒", "待办事项": return page(.inbox)
+        case "待审批", "我的审批", "审批列表": return page(.approvals)
+        case "提醒", "我的提醒", "助手提醒": return page(.reminders)
+        case "谁了我", "谁提到了我", "提到我的消息", "艾特我的消息": return page(.mentions)
+        case "已归档任务", "已归档任务房间", "任务归档列表": return page(.archivedTasks)
+        case "已归档会话", "已归档的会话", "已归档对话", "会话归档列表": return page(.archivedChats)
+        case "继续对话", "继续聊天", "最近的助手会话", "最近会话", "上次对话", "上次的对话": return page(.recentChat)
+        case "未读消息", "哪些会话还有未读", "未读会话": return page(.unread)
+        case "有哪些问题等我回答", "待回答", "待回答的问题": return page(.questions)
+        case "哪些审批快过期", "哪些审批马上过期", "即将过期的审批": return page(.expiring)
+        case "找刚才没发出去的消息", "发送失败的消息": return page(.failedMessages)
+        case "切换会话", "切换与管理会话", "会话列表", "管理会话", "独立会话": return page(.chatTopics)
+        case "提醒设置", "助手提醒设置": return page(.reminderSettings)
+        case "会话成员", "本群成员", "会话上下文", "当前会话上下文": return page(.chatContext)
+        case "会话照片", "会话相册", "会话文件", "当前会话文件", "本会话文件", "这个会话的文件": return page(.chatFiles)
+        case "会话任务", "当前会话任务", "本会话任务", "这个会话的任务": return page(.chatTasks)
+        case "任务", "任务首页", "任务看板", "任务列表", "任务动态", "opentaskboard": return Self(action:.openTaskBoard)
+        case "产物", "产物页面", "产物界面", "我的产物", "产物列表", "openartifacts": return Self(action:.openArtifacts)
+        case "agentteams助手", "平台助手": return Self(action:.openAssistant,target:"AgentTeams 助手")
+        case "进行中的任务", "进行中任务": return Self(action:.filterTasks,scope:"active")
+        case "哪些任务卡住了", "受阻任务": return Self(action:.filterTasks,scope:"blocked")
+        case "哪些任务待验收", "待验收任务": return Self(action:.filterTasks,scope:"review")
+        case "会话活动", "线程回复", "消息已读状态", "待发送消息": return Self(action:.openRoom)
+        case "打开归档任务": return page(.archivedTasks)
         default: return nil
         }
     }
@@ -181,10 +337,14 @@ package struct VoiceNavigationAction: Decodable, Equatable {
 
 package enum VoiceNavigationPage: String {
     case assistants, teams, workbench, files, account, inbox, approvals, reminders, mentions
-    case questions, expiring, unread
+    case home, questions, expiring, unread
+    case archivedChats = "archived_chats"
+    case recentChat = "recent_chat"
     case failedMessages = "failed_messages"
     case taskBoard = "task_board"
     case archivedTasks = "archived_tasks"
+    case chatTopics = "chat_topics"
+    case reminderSettings = "reminder_settings"
     case chatTasks = "chat_tasks"
     case chatFiles = "chat_files"
     case chatContext = "chat_context"

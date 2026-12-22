@@ -13,7 +13,7 @@ struct VoiceSession {
     private(set) var id = UUID()
 
     private var requestedSend = false
-    var shouldSend:Bool { requestedSend && phase == .ready && canInsert }
+    var shouldSend:Bool { requestedSend && phase == .ready && canInsert && VoiceDraftCommand.content(text) == nil }
 
     var canInsert: Bool {
         switch phase {
@@ -65,8 +65,10 @@ struct VoiceSession {
     mutating func cancel() { self = VoiceSession() }
     mutating func insert(into draft:inout Draft) {
         guard canInsert else { return }
+        let content = VoiceDraftCommand.content(text) ?? text
+        guard !content.isEmpty else { cancel(); return }
         if !draft.text.isEmpty && !draft.text.hasSuffix("\n") { draft.text += "\n" }
-        draft.text += text
+        draft.text += content
         draft.transaction = UUID().uuidString
         cancel()
     }

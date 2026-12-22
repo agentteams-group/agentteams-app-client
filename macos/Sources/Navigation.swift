@@ -10,6 +10,9 @@ struct VoiceRoomRequest: Equatable {
 
 enum MacDestination: Equatable {
     case section(SectionID)
+    case archivedChats, account
+    case topics(String)
+    case shortcut(String,String)
     case board(String, BoardStage?, String?, Bool)
     case files(String, String, Bool)
     case outputs(String?)
@@ -70,21 +73,32 @@ extension Workspace {
             return matches.map { MacChoice($0.title + " · " + $0.id, .room(.init(room:$0.id, panel:panel, search:query))) }
         }
         switch command.action {
+        case .locate: return try shortcuts(scope,target)
         case .openTaskBoard: return board()
         case .openArtifacts: return one(.outputs(nil))
         case .openAssistant: return rooms(target, assistant:true)
         case .openPage:
             guard let page = VoiceNavigationPage(rawValue:target) else { throw NavigationFailure.unsupported }
             switch page {
+            case .home: return one(.section(.home))
+            case .archivedChats: return one(.archivedChats)
+            case .recentChat:
+                guard let recent = recentAssistant else { return [] }
+                return one(.room(.init(room:recent.id)))
             case .assistants: return one(.section(.assistant))
             case .teams: return one(.section(.teams))
             case .workbench, .taskBoard: return board()
             case .files: return one(.files("", "", false))
             case .archivedTasks: return board(archive:true)
+            case .chatTopics, .reminderSettings:
+                guard let id = selected, section == .assistant,
+                      let parent = conversations.first(where:{ $0.assistant && $0.id == (topicParent(id) ?? id) })
+                else { throw NavigationFailure.clarify("请先打开助手会话。") }
+                return page == .chatTopics ? one(.topics(parent.id)) : rooms("",panel:"成员")
             case .chatTasks: return rooms("", panel:"任务")
             case .chatFiles: return rooms("", panel:"文件")
             case .chatContext: return rooms("", panel:"成员")
-            case .account: throw NavigationFailure.unsupported
+            case .account: return one(.account)
             default:
                 return conversations.flatMap { row -> [MacChoice] in
                     let room = MacChoice(row.title, .room(.init(room:row.id)))
@@ -168,6 +182,12 @@ extension Workspace {
 
     func navigate(_ destination: MacDestination) throws {
         switch destination {
+        case .shortcut(let scope,let target): try performShortcut(scope,target)
+        case .topics(let id):
+            guard let parent = conversations.first(where:{ $0.id == id && $0.assistant }) else { throw NavigationFailure.missing }
+            voiceTopicParent = parent
+        case .archivedChats: showArchivedChats = true
+        case .account: showAccountInfo = true
         case .section(let section):
             search = ""
             switchSection(section)

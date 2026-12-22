@@ -238,6 +238,7 @@ private struct FileListing: View {
             if previewQuery != value { previewQuery = nil }
         }.navigationDestination(item:$previewFile) { file in
             FilePreview(store:store,file:file)
+                .onAppear { store.lastVoiceFile = VoiceFileRequest(team:team?.name ?? "",query:file.path.joined(separator:"/"),preview:true) }
         }.task(id:listing) {
             guard loaded != listing else { return }
             expanded = []

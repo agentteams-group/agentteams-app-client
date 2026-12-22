@@ -56,6 +56,70 @@ final class AssistantNavigationTests: XCTestCase {
         return app
     }
 
+    @MainActor
+    func testVoiceFillOnlyAppendsToDraft() throws {
+        let app = try launchVoiceNavigation(["打开 AgentTeams 助手", "填入：打开首页"],continuous:"填入：停止当前执行")
+        let mic = app.buttons["navigation.voice"].firstMatch
+        XCTAssertTrue(mic.waitForExistence(timeout:8))
+        mic.tap()
+        let input = app.textFields["chat.composer"]
+        XCTAssertTrue(input.wait(for:\.isEnabled,toEqual:true,timeout:10))
+        input.tap()
+        input.typeText("Hello")
+        mic.tap()
+        wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@", "Hello 打开首页"),object:input)],timeout:10)
+        mic.press(forDuration:0.85)
+        wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@", "Hello 打开首页 停止当前执行"),object:input)],timeout:10)
+        XCTAssertFalse(app.buttons["确认停止"].exists)
+        XCTAssertFalse(app.buttons["navigation.voice.active"].exists)
+    }
+
+    @MainActor
+    func testSpokenTaskAndBack() throws {
+        let app = try launchVoiceNavigation(["帮我看看已完成的任务吧","返回上一页","跳到首页","帮我前往任务看板"])
+        func say() {
+            let mic = app.buttons["navigation.voice"].firstMatch
+            XCTAssertTrue(mic.waitForExistence(timeout:8))
+            mic.tap()
+            let text = app.staticTexts["navigation.transcript"]
+            XCTAssertTrue(text.waitForExistence(timeout:4))
+            XCTAssertTrue(text.waitForNonExistence(timeout:8))
+        }
+        say()
+        XCTAssertTrue(app.staticTexts["Release Task"].firstMatch.waitForExistence(timeout:8))
+        say()
+        XCTAssertTrue(app.buttons["助手"].waitForExistence(timeout:6))
+        say()
+        XCTAssertTrue(app.buttons["home.resume"].waitForExistence(timeout:6))
+        say()
+        XCTAssertTrue(app.buttons["board.search.open"].waitForExistence(timeout:6))
+    }
+
+    @MainActor
+    func testVoiceHomeAndArchive() throws {
+        let app = try launchVoiceNavigation(["打开 AgentTeams 助手", "跳到首页", "继续对话", "切换会话", "前往已归档会话"])
+        func speak() {
+            let voice = app.buttons["navigation.voice"]
+            XCTAssertTrue(voice.waitForExistence(timeout:8))
+            voice.tap()
+            let transcript = app.staticTexts["navigation.transcript"]
+            XCTAssertTrue(transcript.waitForExistence(timeout:4))
+            XCTAssertTrue(transcript.waitForNonExistence(timeout:8))
+        }
+        speak()
+        XCTAssertTrue(app.buttons["chat.tools"].waitForExistence(timeout:6))
+        speak()
+        XCTAssertTrue(app.buttons["home.resume"].waitForExistence(timeout:6))
+        XCTAssertTrue(app.buttons["首页"].isSelected)
+        speak()
+        XCTAssertTrue(app.buttons["chat.tools"].waitForExistence(timeout:6))
+        speak()
+        XCTAssertTrue(app.buttons["topic.primary"].waitForExistence(timeout:6))
+        app.buttons["topic.primary"].tap()
+        speak()
+        XCTAssertTrue(app.navigationBars["已归档会话"].waitForExistence(timeout:6))
+    }
+
     private func phase(_ name: String) async throws {
         let address = try XCTUnwrap(ProcessInfo.processInfo.environment["AT_IOS_VOICE_NAVIGATION_FIXTURE"])
         let url = try XCTUnwrap(URL(string:address + "/fixture/" + name))

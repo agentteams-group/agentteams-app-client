@@ -59,7 +59,7 @@ import org.agentteams.mobile.core.*
         val target = state.voice?.takeIf { it.page == "board" } ?: return@LaunchedEffect
         selected = ""
         collapsed = emptyList()
-        stage = target.scope
+        stage = target.scope.takeUnless { it in setOf("reset_board","by_project","by_status") }.orEmpty()
         owner = target.id
         consume(target)
     }

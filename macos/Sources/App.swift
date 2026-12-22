@@ -158,6 +158,19 @@ struct RootView: View {
             }
         }
         .onChange(of:store.session?.id) { _,_ in navigating = false }
+        .sheet(isPresented:$store.showArchivedChats) { TopicBrowser(store:store,parent:nil) }
+        .sheet(item:$store.voiceTopicParent) { TopicBrowser(store:store,parent:$0) }
+        .sheet(isPresented:$store.showAccountInfo) {
+            if let session = store.session {
+                VStack(alignment:.leading,spacing:14) {
+                    Text("账号与连接").font(.headline)
+                    LabeledContent("账号",value:session.userID)
+                    LabeledContent("Matrix",value:session.matrix.base.absoluteString)
+                    LabeledContent("Controller",value:session.controller.base.absoluteString)
+                    Button("完成") { store.showAccountInfo = false }.keyboardShortcut(.defaultAction)
+                }.textSelection(.enabled).padding(24).frame(minWidth:400)
+            }
+        }
         .sheet(isPresented:$editingAvatar) {
             if let login = store.signed,let name = store.profile?.name {
                 if let library = store.avatarLibrary {

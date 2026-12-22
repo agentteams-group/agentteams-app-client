@@ -24,10 +24,13 @@ enum VoiceTaskSection: Hashable {
 }
 
 enum VoiceChatAction: Equatable {
-    case tasks, files, context, search(String), roomSearch(String,String), roomPanel(String,VoiceNavigationPage)
+    case insertDraft(String,String)
+    case locate(String,String,String)
+    case tasks, files, context, topics, search(String), roomSearch(String,String), roomPanel(String,VoiceNavigationPage)
 }
 
 enum VoiceNavigationDestination {
+    case locate(String,String)
     case route(Route)
     case filteredTasks(TaskBoardFilter.Constraint)
     case files(VoiceFileRequest)
@@ -140,6 +143,7 @@ struct VoiceNavigationBubble: View {
     let testTranscript: String?
     let close: () -> Void
     let navigate: (VoiceNavigationDestination) -> Void
+    let insertDraft: (String) -> Void
     @AppStorage("speech.language") private var language = SpeechLanguage.chinese
     @Environment(\.scenePhase) private var scene
     @Binding var transcript: String
@@ -336,7 +340,8 @@ struct VoiceNavigationBubble: View {
             return ("chat",tasks.count == 1 ? tasks.first?.id : nil)
         case nil:
             if store.selectedTab == 2 && store.workspace == 1 { return ("artifacts",store.artifacts.task) }
-            return (store.selectedTab == 0 || store.selectedTab == 3 ? "assistants" : store.selectedTab == 1 ? "teams" : "workbench",nil)
+            if store.selectedTab == 3 { return ("home",nil) }
+            return (store.selectedTab == 0 ? "assistants" : store.selectedTab == 1 ? "teams" : "workbench",nil)
         }
     }
 
@@ -347,12 +352,18 @@ struct VoiceNavigationBubble: View {
         sourceTaskID = nil
         message = nil
         transcript = value
+        if let content = VoiceDraftCommand.content(value) {
+            close()
+            insertDraft(content)
+            return
+        }
         if value.count <= 300 { command = value }
         else { message = "请将指令缩短到 300 字以内。" }
     }
 
     private func resolve(_ action: VoiceNavigationAction, currentTask: String?) {
         switch action.action {
+        case .locate: locate(action.scope ?? "",target:action.target ?? "",current:currentTask)
         case .openTaskBoard: navigate(.page(.taskBoard))
         case .openArtifacts: open(.route(.voiceArtifacts(nil)))
         case .openPage:
@@ -361,6 +372,11 @@ struct VoiceNavigationBubble: View {
                 return
             }
             switch page {
+            case .chatTopics, .reminderSettings:
+                guard case .room(let room) = store.path.last, store.topicParent(room) != nil else {
+                    message = "请先打开助手会话。"
+                    return
+                }
             case .chatTasks, .chatFiles, .chatContext:
                 guard canOpenChat(protectedContent:page == .chatFiles) else { return }
             default: break
@@ -469,6 +485,76 @@ struct VoiceNavigationBubble: View {
         case .clarifyAssistant: message = "你想打开哪个助手？请说出助手或团队名称。"
         case .unsupported: message = "可以用语音打开页面，或搜索任务、文件和会话消息。"
         case .unrecognized: message = "当前版本暂不支持该项能力"
+        }
+    }
+
+    private func locate(_ scope:String,target:String,current:String?) {
+        func chat(_ id:String, _ event:String? = nil) {
+            guard let room = store.rooms.first(where:{ $0.id == id }) else { message = "未找到可访问的会话"; return }
+            navigate(.route(.room(.init(id:id,name:room.name,target:nil,event:event))))
+        }
+        switch scope {
+        case "previous_chat": chat(store.previousChatID ?? "")
+        case "next_approval","next_question","next_reminder":
+            let filter:VoiceInboxFilter = scope == "next_approval" ? .approvals : scope == "next_question" ? .questions : .reminders
+            let items = store.inboxItems.visible(at:Date()).filter { filter.includes($0) && $0.event != nil }
+            guard !items.isEmpty else { message = "暂无" + filter.title; return }
+            let next = items.firstIndex { $0.id == store.lastVoiceEvents[scope] }.map { ($0 + 1) % items.count } ?? 0
+            store.lastVoiceEvents[scope] = items[next].id
+            chat(items[next].room,items[next].event)
+        case "topic":
+            let topics = store.assistantRooms.flatMap { store.topics[$0.id] ?? [] }.filter { !$0.archived && store.allowsRoom($0.roomId) }
+            let hits = VoiceNavigationAction.matches(target,in:topics) { [$0.title] }
+            show(hits.map { Choice(id:$0.roomId,title:$0.title,subtitle:$0.roomId,destination:.route(.room(.init(id:$0.roomId,name:$0.title,target:nil)))) },empty:"未找到已加载的独立会话")
+        case "all_messages":
+            guard !target.isEmpty else { message = "请说搜索词"; return }
+            let matches = store.rooms.filter { !$0.encrypted }.compactMap { room -> Choice? in
+                guard let item = room.messages.last(where:{ $0.body.localizedCaseInsensitiveContains(target) }) else { return nil }
+                return Choice(id:room.id,title:room.name,subtitle:String(item.body.prefix(60)),destination:.roomSearch(room.id,target))
+            }
+            show(matches,empty:"已加载的会话中没有匹配消息")
+        case "offline":
+            let names = store.allAssistants.filter { !$0.isOnline }.map(\.name)
+            message = names.isEmpty ? "暂无离线助手" : "离线助手：" + names.joined(separator:"、")
+        case "team_members": resolve(.init(action:.openTeam,target:target),currentTask:nil)
+        case "new_chat","main_chat":
+            if case .room(let room) = store.path.last, let parent = store.topicParent(room) {
+                if scope == "main_chat" { chat(parent.id) } else { navigate(.locate(scope,parent.id)) }
+            } else if scope == "new_chat" {
+                show(store.assistantRooms.map { Choice(id:$0.id,title:$0.name,subtitle:$0.team,destination:.locate(scope,$0.id)) },empty:"没有可用助手")
+            } else { message = "请先进入助手会话" }
+        case "latest_message","first_unread","latest_reply","readers","thread","reply","queue","gallery","activity","members","attach","mention":
+            guard canOpenChat(protectedContent:true) else { return }
+            navigate(.locate(scope,target))
+        case "parent_task","active_node","failed_node":
+            guard let task = store.tasks.first(where:{ $0.id == current }) else { message = "请先打开任务"; return }
+            let records = store.taskIndex.filter { task.belongsToSameProject(as:$0) }
+            if scope == "parent_task" {
+                guard let item = taskRecord(task), let parent = item.parent_task_id ?? item.main_task_id,
+                      let row = store.tasks.first(where:{ $0.taskID == parent && $0.id != task.id && $0.belongsToSameProject(as:item) }) else {
+                    message = "当前没有可访问的父任务"; return
+                }
+                navigate(.route(.task(row.id)))
+            } else {
+                let steps = records.filter { item in
+                    (item.parent_task_id ?? item.main_task_id) == task.taskID && item.task_id != task.taskID &&
+                    (scope == "active_node" ? TaskStage(status:item.status ?? "") == .active : ["failed","error"].contains(item.status ?? ""))
+                }
+                if steps.isEmpty { navigate(.route(.taskSection(task.id,.topology))); return }
+                show(steps.map { Choice(id:$0.task_id,title:$0.title ?? $0.task_id,subtitle:$0.status,destination:.route(.taskSection(task.id,.subtask($0.task_id)))) },empty:"找不到节点")
+            }
+        case "node_outputs":
+            guard let current else { message = "请先打开任务"; return }
+            navigate(.route(.voiceArtifacts(current)))
+        case "recent_task","today","today_completed","yesterday","team_tasks","project_tasks","failed","pending","cancelled","completed":
+            let rows = store.tasks.map { task -> VoiceTaskRow in
+                let record = taskRecord(task)
+                let team = store.teams.first { $0.name == task.teamID }?.title ?? ""
+                return VoiceTaskRow(id:task.id,key:task.taskID,team:(task.teamID ?? "") + team,project:task.projectID + task.projectTitle,title:task.title,status:task.status,parent:"",created:TaskEvent.date(record?.created_at),completed:TaskEvent.date(record?.completed_at))
+            }
+            let matches = VoiceTaskRow.results(scope,target:target,current:current,rows:rows) ?? []
+            show(matches.map { Choice(id:$0.id,title:$0.title,subtitle:$0.id,destination:.route(.task($0.id))) },empty:"已加载的任务中没有匹配项")
+        default: navigate(.locate(scope,target))
         }
     }
 
