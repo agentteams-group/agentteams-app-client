@@ -199,8 +199,10 @@ public final class APIClient: @unchecked Sendable {
         return try await perform(SyncResponse.self,server:s.matrix,path:["_matrix","client","v3","sync"],
                                  token:s.accessToken,method:"GET",query:query,body:nil)
     }
-    public func messages(_ s: AccountSession, room: String, from: String) async throws -> MessagePage {
-        try await matrix(MessagePage.self, s, ["rooms", room, "messages"], query: ["dir": "b", "limit": "50", "from": from])
+    public func messages(_ s: AccountSession, room: String, from: String? = nil) async throws -> MessagePage {
+        var query = ["dir":"b", "limit":"50"]
+        if let from { query["from"] = from }
+        return try await matrix(MessagePage.self, s, ["rooms", room, "messages"], query: query)
     }
     package func searchMessages(_ s: AccountSession, room: String, term: String, next: String? = nil,
                                 limit: Int = 50) async throws -> (events:[MatrixEvent],next:String?) {

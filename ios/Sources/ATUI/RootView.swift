@@ -30,6 +30,7 @@ public struct RootView: View {
     @State private var searching = false
     @State private var notifications = false
     @State private var showArchives = false
+    @State private var showTopicArchives = false
     @FocusState private var searchFocus: Bool
     private var onBoard: Bool { store.selectedTab == 2 && store.workspace == 0 }
 
@@ -71,6 +72,11 @@ public struct RootView: View {
                     #if os(iOS)
                     if store.selectedTab == 3 { VoiceNavigationButton(action:presentVoiceNavigation) }
                     #endif
+                    if store.selectedTab == 0 {
+                        Button { showTopicArchives = true } label: {
+                            Image(systemName:"archivebox").frame(width:44,height:44)
+                        }.accessibilityLabel("已归档会话").accessibilityIdentifier("topics.archive.all")
+                    }
                     inboxBell(count:items.total)
                 }
                 Button { accountPresented = true } label: {
@@ -167,6 +173,7 @@ public struct RootView: View {
                             case .room(let room):
                                 #if os(iOS)
                                 ChatView(store:store,destination:room,voiceNavigation:presentVoiceNavigation,voiceAction:$voiceChatAction,listening:$continuous,navigating:resolvedVoice != nil)
+                                    .id(room.id)
                                 #else
                                 ChatView(store:store,destination:room)
                                 #endif
@@ -231,6 +238,12 @@ public struct RootView: View {
                 .environment(speech)
                 .sheet(isPresented:$voiceArchivePresented) { ArchiveList(store:store) }
                 #endif
+                .sheet(isPresented:$showTopicArchives) {
+                    NavigationStack {
+                        TopicArchiveList(store:store,parent:nil)
+                            .toolbar { Button("完成") { showTopicArchives = false } }
+                    }
+                }
                 .sheet(isPresented: $accountPresented) { AccountView(store: store) }
                 .alert("操作未完成", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
                     Button("知道了", role: .cancel) { store.error = nil }
@@ -243,6 +256,7 @@ public struct RootView: View {
                 searching = false
                 notifications = false
                 showArchives = false
+                showTopicArchives = false
                 accountPresented = false
                 voiceFileSearch = nil
                 #if os(iOS)
@@ -454,7 +468,11 @@ public struct RootView: View {
                             let group = rooms.filter { ($0.team == nil) == (title == "平台助手") }
                             if !group.isEmpty {
                                 section(title)
+                                    .padding(.top, group.first?.id == rooms.first?.id ? 0 : 8)
                                 ForEach(group) { item in
+                                    if item.id != group.first?.id {
+                                        Divider().opacity(0.5).padding(.leading,45).padding(.vertical,4)
+                                    }
                                     AssistantEntry(store:store,parent:item)
                                 }
                             }
@@ -481,6 +499,28 @@ public struct RootView: View {
     }
 }
 
+private enum AssistantColumns {
+    static let create: CGFloat = 32
+    static let disclosure: CGFloat = 28
+    static let gap: CGFloat = 4
+    static let inset: CGFloat = 8
+    static let actions = create + disclosure + 2 * gap + inset
+
+    static func summary(_ text: String, at milliseconds: Double?) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(text)
+                .lineLimit(1).truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let milliseconds {
+                Text(Date(timeIntervalSince1970: milliseconds / 1000), style: .time)
+                    .font(.caption).monospacedDigit()
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+        }
+        .foregroundStyle(Color.muted)
+    }
+}
+
 private struct ConversationRow: View {
     let store: AppStore
     let id: String
@@ -488,6 +528,16 @@ private struct ConversationRow: View {
     var team: Team?
     var roomTitle: String?
     var showsMentions = true
+    var isAssistant = false
+
+    @ViewBuilder private func unreadBadge(_ count: Int) -> some View {
+        if count > 0 {
+            Text("\(count)").font(.meta).accessibilityLabel("\(count) 条未读消息")
+                .padding(.horizontal,6).padding(.vertical,2)
+                .foregroundStyle(Color.surface).background(Color.ink,in:Capsule())
+        }
+    }
+
     @Environment(\.dynamicTypeSize) private var size
     var body: some View {
         let room = store.matrix.rooms[id]
@@ -503,20 +553,27 @@ private struct ConversationRow: View {
                 content {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing:5) {
-                            Text(title).font(.section)
-                            if !showsMentions { Image(systemName:"message").foregroundStyle(.green).font(.footnote) }
+                            Text(title).font(.section).lineLimit(isAssistant && !size.isAccessibilitySize ? 1 : nil)
+                            if isAssistant {
+                                Image(systemName:"message").foregroundStyle(.green).font(.footnote)
+                                unreadBadge(room?.unread ?? 0)
+                            }
                         }
-                        Text(last?.listSummary ?? "暂无消息").font(.copy).foregroundStyle(Color.muted).lineLimit(size.isAccessibilitySize ? 2 : 1)
+                        if isAssistant && !size.isAccessibilitySize {
+                            AssistantColumns.summary(last?.listSummary ?? "暂无消息", at: last?.updatedAt).font(.copy)
+                        } else {
+                            Text(last?.listSummary ?? "暂无消息").font(.copy).foregroundStyle(Color.muted).lineLimit(size.isAccessibilitySize ? 2 : 1)
+                        }
                     }.frame(maxWidth: .infinity, alignment: .leading)
-                    details {
-                        if let last { Text(Date(timeIntervalSince1970: last.updatedAt / 1000), style: .time).foregroundStyle(Color.muted) }
-                        if showsMentions, let user = store.session?.userID, let highlights = room?.mentionSummary(for:user).count, highlights > 0 {
-                            Text("@\(highlights)").foregroundStyle(Color.running).accessibilityLabel("\(highlights) 条提及")
-                        }
-                        if let count = room?.unread, count > 0 {
-                            Text("\(count)").accessibilityLabel("\(count) 条未读消息").padding(.horizontal, 6).padding(.vertical, 2).foregroundStyle(Color.surface).background(Color.ink, in: Capsule())
-                        }
-                    }.font(.meta)
+                    if !isAssistant || size.isAccessibilitySize {
+                        details {
+                            if let last { Text(Date(timeIntervalSince1970: last.updatedAt / 1000), style: .time).foregroundStyle(Color.muted) }
+                            if showsMentions, let user = store.session?.userID, let highlights = room?.mentionSummary(for:user).count, highlights > 0 {
+                                Text("@\(highlights)").foregroundStyle(Color.running).accessibilityLabel("\(highlights) 条提及")
+                            }
+                            if !isAssistant { unreadBadge(room?.unread ?? 0) }
+                        }.font(.meta)
+                    }
                 }.multilineTextAlignment(.leading)
             }.padding(.vertical, 6).frame(minHeight: 54).contentShape(Rectangle())
         }.buttonStyle(.plain)
@@ -848,12 +905,16 @@ private struct AccountView: View {
                         }.contentShape(Rectangle())
                     }.buttonStyle(.plain).disabled(store.profile == nil).accessibilityIdentifier("account.avatar")
                 }
-                Section("团队文件与头像") {
-                    DashboardConnection(store: store).accessibilityHidden(editing)
-                }
-                Section("服务地址") {
-                    LabeledContent("Matrix") { Text(store.session?.matrix.base.absoluteString ?? "").textSelection(.enabled) }
-                    LabeledContent("Controller") { Text(store.session?.controller.base.absoluteString ?? "").textSelection(.enabled) }
+                if let session = store.session, session.unifiedGateway {
+                    Section("服务地址") { Text(session.matrix.base.absoluteString).textSelection(.enabled) }
+                } else {
+                    Section("团队文件与头像") {
+                        DashboardConnection(store: store).accessibilityHidden(editing)
+                    }
+                    Section("服务地址") {
+                        LabeledContent("Matrix") { Text(store.session?.matrix.base.absoluteString ?? "").textSelection(.enabled) }
+                        LabeledContent("Controller") { Text(store.session?.controller.base.absoluteString ?? "").textSelection(.enabled) }
+                    }
                 }
                 Section {
                     Button("清除消息缓存") { confirmClear = true }
@@ -951,6 +1012,9 @@ struct DashboardConnection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if store.session?.unifiedGateway == true {
+                ErrorBanner(text:"无法验证当前账号，请重新登录工作区。")
+            } else {
             let linked = store.session?.dashboardID != nil
             Text(expired && linked ? "Dashboard 登录已失效" : linked ? "已配置 Dashboard" : "连接 Dashboard").font(.bar)
             Text("使用当前 Matrix 账号验证团队文件和头像权限。密码不会保存。")
@@ -975,7 +1039,97 @@ struct DashboardConnection: View {
                 }.buttonStyle(ActionStyle()).disabled(password.isEmpty || loading)
             }
             if let failure { ErrorBanner(text: failure) }
+            }
         }.font(.copy)
+    }
+}
+
+struct TopicArchiveList: View {
+    let store: AppStore
+    let parent: RoomDestination?
+    @State private var search = ""
+    @State private var restoring: String?
+    @State private var failure: String?
+    @State private var deletion: (AssistantTopic, RoomDestination)?
+    private func restore(_ item: AssistantTopic, _ room: RoomDestination) {
+        restoring = item.roomId
+        Task {
+            defer { restoring = nil }
+            do { try await store.setTopicArchived(item,parent:room,archived:false) }
+            catch { failure = connectionMessage(error) }
+        }
+    }
+    private var parents: [RoomDestination] {
+        store.assistantRooms.filter { parent == nil || $0.id == parent?.id }
+    }
+    private func archived(_ room: RoomDestination) -> [AssistantTopic] {
+        (store.topics[room.id] ?? []).filter {
+            $0.archived && (search.isEmpty || $0.title.localizedCaseInsensitiveContains(search))
+        }.sorted { ($0.archivedAt ?? 0) > ($1.archivedAt ?? 0) }
+    }
+    var body: some View {
+        List {
+            ForEach(parents) { room in
+                let items = archived(room)
+                if !items.isEmpty {
+                    Section(room.name) {
+                        ForEach(items) { item in
+                            HStack {
+                                VStack(alignment:.leading,spacing:5) {
+                                    Text(item.title).lineLimit(1)
+                                    Text(store.matrix.rooms[item.roomId]?.lastDisplayMessage?.listSummary ?? "暂无消息")
+                                        .font(.caption).foregroundStyle(Color.muted).lineLimit(1)
+                                }
+                                Spacer()
+                                if item.deleting == true {
+                                    Button("重试删除",role:.destructive) { deletion = (item,room) }.buttonStyle(.borderless)
+                                } else {
+                                    Button("恢复") { restore(item,room) }.buttonStyle(.borderless)
+                                        .foregroundStyle(Color.green).accessibilityLabel("恢复会话")
+                                }
+                                Menu {
+                                    Button("永久删除",systemImage:"trash",role:.destructive) { deletion = (item,room) }
+                                } label: {
+                                    Image(systemName:"ellipsis").frame(width:36,height:40)
+                                }.accessibilityLabel("归档会话操作")
+                            }
+                            .swipeActions(edge:.trailing,allowsFullSwipe:false) {
+                                Button("删除",role:.destructive) { deletion = (item,room) }
+                                if item.deleting != true { Button("恢复") { restore(item,room) }.tint(.green) }
+                            }.disabled(restoring != nil)
+                        }
+                    }
+                }
+            }
+        }
+        .overlay {
+            if parents.allSatisfy({ archived($0).isEmpty }) {
+                Text(search.isEmpty ? "暂无已归档会话" : "没有匹配的会话").foregroundStyle(Color.muted)
+            }
+        }
+        .navigationTitle("已归档会话")
+        .searchable(text:$search,prompt:"搜索会话")
+        .task { for room in parents { await store.loadTopics(room) } }
+        .refreshable { for room in parents { await store.loadTopics(room) } }
+        .alert("永久删除会话？",isPresented:Binding(get:{deletion != nil},set:{if !$0 {deletion = nil}}),presenting:deletion) { pair in
+            Button("取消",role:.cancel) {}
+            Button("永久删除",role:.destructive) {
+                restoring = pair.0.roomId
+                Task {
+                    defer { restoring = nil }
+                    do { try await store.deleteTopic(pair.0,parent:pair.1) }
+                    catch {
+                        await store.loadTopics(pair.1)
+                        failure = "删除尚未确认，请稍后重试。"
+                    }
+                }
+            }
+        } message: { pair in
+            Text("将删除「\(pair.0.title)」的 Matrix 房间、聊天记录和助手会话数据，无法恢复。")
+        }
+        .alert("操作失败",isPresented:Binding(get:{failure != nil},set:{if !$0 {failure = nil}})) {
+            Button("知道了") { failure = nil }
+        } message: { Text(failure ?? "") }
     }
 }
 
@@ -985,26 +1139,28 @@ private struct AssistantEntry: View {
     @State private var expanded = true
     var body: some View {
         VStack(spacing:0) {
-            HStack(spacing:4) {
-                ConversationRow(store:store,id:parent.id,title:parent.name,roomTitle:parent.name,showsMentions:false)
+            HStack(spacing:AssistantColumns.gap) {
+                ConversationRow(store:store,id:parent.id,title:parent.name,roomTitle:parent.name,showsMentions:false,isAssistant:true)
+                    .padding(.trailing, store.topics[parent.id] == nil ? AssistantColumns.actions : AssistantColumns.inset)
                 if let items = store.topics[parent.id] {
                     Button { store.startTopic(parent) } label: {
-                        Image(systemName:"plus").frame(width:32,height:32).background(.green.opacity(0.1),in:RoundedRectangle(cornerRadius:10))
+                        Image(systemName:"plus").frame(width:AssistantColumns.create,height:AssistantColumns.create).background(.green.opacity(0.1),in:RoundedRectangle(cornerRadius:10))
                     }.foregroundStyle(.green).accessibilityLabel("新建对话")
-                    if !items.isEmpty {
+                    if items.contains(where:{ !$0.archived }) {
                         Button { expanded.toggle() } label: {
-                            Image(systemName:expanded ? "chevron.down":"chevron.right").font(.footnote).frame(width:28,height:44)
+                            Image(systemName:expanded ? "chevron.down":"chevron.right").font(.footnote).frame(width:AssistantColumns.disclosure,height:44)
                         }.foregroundStyle(Color.muted).accessibilityLabel("展开或收起会话")
+                    } else {
+                        Color.clear.frame(width:AssistantColumns.disclosure,height:44).accessibilityHidden(true)
                     }
                 }
             }
-            if expanded, let items = store.topics[parent.id], !items.isEmpty {
+            if expanded, let items = store.topics[parent.id], items.contains(where:{ !$0.archived }) {
                 TopicRows(store:store,parent:parent,selected:nil,limit:3)
-                    .padding(.leading,14).overlay(alignment:.leading) { Rectangle().fill(Color.line).frame(width:1) }
+                    .padding(.leading,14).overlay(alignment:.leading) { Capsule().fill(Color.line).frame(width:1).padding(.vertical,8) }
                     .padding(.leading,42)
             }
-            Divider()
-        }.task(id:parent.id) { await store.loadTopics(parent) }
+        }.task(id:parent) { await store.loadTopics(parent) }
     }
 }
 
@@ -1015,7 +1171,7 @@ struct TopicSwitcher: View {
     @Binding var expanded: Bool
     var body: some View {
         GeometryReader { proxy in
-            if store.topics[parent.id] != nil {
+            if store.topics[parent.id]?.contains(where:{ !$0.archived }) == true {
                 ZStack(alignment:.leading) {
                     if expanded {
                         Color.black.opacity(0.13).onTapGesture { expanded = false }
@@ -1023,7 +1179,7 @@ struct TopicSwitcher: View {
                             HStack {
                                 Button { expanded = false; store.showTopic(parent,replacing:true) } label: {
                                     HStack { Text(parent.name).font(.headline); Image(systemName:"message").foregroundStyle(.green) }
-                                }.foregroundStyle(Color.ink)
+                                }.foregroundStyle(Color.ink).accessibilityIdentifier("topic.primary")
                                 Spacer()
                                 Button { expanded = false; store.startTopic(parent,replacing:true) } label: {
                                     Image(systemName:"plus").frame(width:32,height:32).background(.green.opacity(0.1),in:RoundedRectangle(cornerRadius:10))
@@ -1032,7 +1188,7 @@ struct TopicSwitcher: View {
                             TopicRows(store:store,parent:parent,selected:selected,limit:5)
                         }.padding(12).padding(.leading,14).frame(width:proxy.size.width*0.78)
                           .background(Color.surface,in:RoundedRectangle(cornerRadius:16)).shadow(radius:8,y:3)
-                          .frame(maxHeight:.infinity,alignment:(store.topics[parent.id]?.count ?? 0)>5 ? .top:.center).padding(.vertical,16)
+                          .frame(maxHeight:.infinity,alignment:(store.topics[parent.id]?.filter { !$0.archived }.count ?? 0)>5 ? .top:.center).padding(.vertical,16)
                     }
                     Button { expanded.toggle() } label: {
                         Image(systemName:expanded ? "chevron.left":"chevron.right").font(.footnote)
@@ -1051,30 +1207,70 @@ private struct TopicRows: View {
     let limit: Int
     @State private var all = false
     @State private var search = ""
+    @State private var saving = false
+    @State private var renaming: AssistantTopic?
+    @State private var title = ""
     var body: some View {
-        let items = (store.topics[parent.id] ?? []).sorted { activity($0) > activity($1) }
+        let directory = store.topics[parent.id] ?? []
+        let items = directory.filter { !$0.archived }.sorted { activity($0) > activity($1) }
         let shown = items.filter { !all || search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) }
         VStack(spacing:0) {
             if all { TextField("搜索会话",text:$search).textFieldStyle(.roundedBorder) }
             ScrollView {
                 LazyVStack(spacing:0) {
                     ForEach(shown) { item in
-                        Button {
-                            let path = store.path
-                            Task {
-                                do {
-                                    let dest = try await store.joinTopic(item,parent:parent)
-                                    if store.path == path { store.showTopic(dest,replacing:selected != nil) }
-                                } catch { store.error = connectionMessage(error) }
-                            }
-                        } label: { row(item) }.buttonStyle(.plain)
+                        HStack(spacing:0) {
+                            Button {
+                                let path = store.path
+                                Task {
+                                    do {
+                                        let dest = try await store.joinTopic(item,parent:parent)
+                                        if store.path == path { store.showTopic(dest,replacing:selected != nil) }
+                                    } catch { store.error = connectionMessage(error) }
+                                }
+                            } label: { row(item) }.buttonStyle(.plain)
+                            Menu {
+                                Button("重命名",systemImage:"pencil") { title = item.title; renaming = item }
+                                Button("归档会话",systemImage:"archivebox") { change(item) }
+                            } label: {
+                                Image(systemName:"ellipsis").frame(width:44,height:44).contentShape(Rectangle())
+                            }.foregroundStyle(Color.muted).disabled(saving).accessibilityLabel("更多会话操作")
+                        }.overlay(alignment:.bottom) {
+                            if item.id != shown.last?.id { Divider().opacity(0.55).padding(.horizontal,10) }
+                        }
                     }
                 }
             }.frame(height:CGFloat(min(shown.count,all ? 7:limit))*64)
             if items.count > limit {
                 Button(all ? "收起" : "查看全部 \(items.count) 个会话") { all.toggle() }
-                    .font(.footnote).foregroundStyle(Color.muted).frame(minHeight:38)
+                    .font(.footnote).foregroundStyle(Color.muted).buttonStyle(.plain).frame(minHeight:40)
             }
+        }
+        .alert("重命名会话",isPresented:Binding(get:{renaming != nil},set:{if !$0 {renaming = nil}}),presenting:renaming) { item in
+            TextField("会话名称",text:$title)
+            Button("取消",role:.cancel) {}
+            Button("保存") {
+                let value = title.trimmingCharacters(in:.whitespacesAndNewlines)
+                saving = true
+                Task {
+                    defer { saving = false }
+                    do { try await store.renameTopic(item,parent:parent,title:value) }
+                    catch { store.error = connectionMessage(error) }
+                }
+            }.disabled(title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || title.unicodeScalars.count > 64)
+        }
+    }
+    private func change(_ item: AssistantTopic) {
+        guard !saving else { return }
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                try await store.setTopicArchived(item,parent:parent,archived:true)
+                all = false
+                search = ""
+            } catch is CancellationError {
+            } catch { store.error = connectionMessage(error) }
         }
     }
     func activity(_ item: AssistantTopic) -> Double {
@@ -1088,12 +1284,12 @@ private struct TopicRows: View {
                 Text(item.title).font(.system(size:15)).foregroundStyle(active ? Color.green:Color.ink)
                 if (room?.unread ?? 0)>0 { Circle().fill(.red).frame(width:7,height:7) }
                 Spacer()
-                Text(Date(timeIntervalSince1970:activity(item)/1000),style:.time).font(.caption).foregroundStyle(Color.muted)
             }
-            Text(room?.lastDisplayMessage?.listSummary ?? "暂无消息").font(.caption).foregroundStyle(Color.muted)
+            AssistantColumns.summary(room?.lastDisplayMessage?.listSummary ?? "暂无消息", at: activity(item))
+                .font(.caption)
+                .padding(.trailing, selected == nil ? max(0,AssistantColumns.actions - 54) : 0)
         }.lineLimit(1).padding(.horizontal,10).frame(height:64)
           .background(active ? Color.green.opacity(0.08):Color.clear,in:RoundedRectangle(cornerRadius:10))
-          .overlay(alignment:.bottom) { if !active { Divider().padding(.horizontal,10) } }
           .contentShape(Rectangle())
     }
 }

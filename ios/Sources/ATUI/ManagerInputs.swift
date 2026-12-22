@@ -1,6 +1,10 @@
 import ATCore
 import SwiftUI
 
+enum SecureInputPresentation {
+    case card(SecureInputMarker), repeated(SecureInputMarker)
+}
+
 struct ManagerChatContext {
     let session: AccountSession
     let room: String
@@ -10,13 +14,12 @@ struct ManagerChatContext {
 
     var key: String { "\(session.id)|\(room)|\(manager)" }
 
-    func markers(in messages: [ChatMessage]) -> [String:SecureInputMarker] {
+    func markers(in messages: [ChatMessage]) -> [String:SecureInputPresentation] {
         var seen = Set<String>()
-        var markers = [String:SecureInputMarker]()
+        var markers = [String:SecureInputPresentation]()
         for message in messages {
-            guard let marker = SecureInputMarker(message,manager:manager,user:session.userID),
-                  seen.insert(marker.id).inserted else { continue }
-            markers[message.id] = marker
+            guard let marker = SecureInputMarker(message,manager:manager,user:session.userID) else { continue }
+            markers[message.id] = seen.insert(marker.id).inserted ? .card(marker) : .repeated(marker)
         }
         return markers
     }

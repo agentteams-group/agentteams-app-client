@@ -1465,6 +1465,9 @@ struct RoomDestination: Identifiable, Hashable {
 struct AssistantTopic: Decodable, Identifiable {
     let id, roomId, title: String
     let createdAt: Double
+    let archivedAt: Double?
+    let deleting: Bool?
+    var archived: Bool { (archivedAt ?? 0) > 0 }
 }
 struct AssistantDirectory: Decodable {
     let mainRoomId: String
@@ -1494,6 +1497,19 @@ extension AppStore {
         assistantRooms.first { $0.id == (room.parentID ?? room.id) }
     }
 
+    func secureInputManager(_ destination: RoomDestination) -> String? {
+        guard profile?.permissionLevel == 1, let user = session?.userID,
+              !destination.newTopic, let parent = topicParent(destination), parent.team == nil,
+              matrix.rooms[destination.id]?.encrypted == false, !readOnly.contains(destination.id),
+              let manager = managers.first(where:{ $0.roomID == parent.id }),
+              let target = manager.matrixUserID, target == parent.target, target != user,
+              target.hasPrefix("@"), target.contains(":") else { return nil }
+        if destination.parentID != nil {
+            guard topics[parent.id]?.contains(where:{ $0.roomId == destination.id }) == true else { return nil }
+        }
+        return target
+    }
+
     func showTopic(_ dest: RoomDestination, replacing: Bool) {
         if replacing, case .room = path.last { path.removeLast() }
         path.append(.room(dest))
@@ -1505,8 +1521,52 @@ extension AppStore {
                                  team:parent.team,parentID:parent.id,newTopic:true),replacing:replacing)
     }
 
-    func joinTopic(_ topic: AssistantTopic, parent: RoomDestination) async throws -> RoomDestination {
-        guard let s = session, assistantRooms.contains(parent) else { throw CancellationError() }
+    func renameTopic(_ item: AssistantTopic, parent: RoomDestination, title: String) async throws {
+        guard let s = session, assistantRooms.contains(parent), !item.archived else { throw CancellationError() }
+        let result = try await api.request(AssistantTopic.self, server:s.controller,
+            path:["api","v1","assistant","conversations"],token:s.accessToken,method:"PATCH",query:topicScope(parent),
+            body:["id":.string(item.id),"mainRoomId":.string(parent.id),"title":.string(title)])
+        guard session?.id == s.id, assistantRooms.contains(parent), result.id == item.id,
+              result.roomId == item.roomId else { throw CancellationError() }
+        topics[parent.id] = topics[parent.id]?.map { $0.id == item.id ? result : $0 }
+    }
+
+    func deleteTopic(_ item: AssistantTopic, parent: RoomDestination) async throws {
+        struct Receipt: Decodable { let id: String; let deleted: Bool }
+        guard let s = session, assistantRooms.contains(parent), item.archived, item.roomId != parent.id,
+              topics[parent.id]?.contains(where:{ $0.id == item.id && $0.roomId == item.roomId && $0.archived }) == true
+        else { throw CancellationError() }
+        var query = topicScope(parent)
+        query["id"] = item.id
+        query["mainRoomId"] = parent.id
+        let result = try await api.request(Receipt.self, server:s.controller,
+            path:["api","v1","assistant","conversations"],token:s.accessToken,method:"DELETE",query:query)
+        guard session?.id == s.id, result.id == item.id, result.deleted else { throw APIError.invalidResponse }
+        topics[parent.id]?.removeAll { $0.id == item.id }
+        revokeRoomAccess(item.roomId)
+        matrix.rooms.removeValue(forKey:item.roomId)
+    }
+
+    func setTopicArchived(_ item: AssistantTopic, parent: RoomDestination, archived: Bool) async throws {
+        guard let s = session, assistantRooms.contains(parent), item.roomId != parent.id,
+              topics[parent.id]?.contains(where:{ $0.id == item.id && $0.roomId == item.roomId }) == true else {
+            throw CancellationError()
+        }
+        let result = try await api.request(AssistantTopic.self, server:s.controller,
+            path:["api","v1","assistant","conversations"],token:s.accessToken,method:"PATCH",query:topicScope(parent),
+            body:["id":.string(item.id),"mainRoomId":.string(parent.id),"archived":.bool(archived)])
+        guard session?.id == s.id, assistantRooms.contains(parent) else { throw CancellationError() }
+        guard result.id == item.id, result.roomId == item.roomId, result.archived == archived else {
+            throw APIError.invalidResponse
+        }
+        topics[parent.id] = topics[parent.id]?.map { $0.id == item.id ? result : $0 }
+        if archived, case .room(let current) = path.last, current.id == item.roomId {
+            showTopic(parent,replacing:true)
+        }
+    }
+
+    func joinTopic(_ topic: AssistantTopic, parent: RoomDestination, creating: Bool = false) async throws -> RoomDestination {
+        guard !topic.archived, let s = session, assistantRooms.contains(parent) else { throw CancellationError() }
         if matrix.rooms[topic.roomId] == nil {
             try await api.join(s,room:topic.roomId)
             guard session?.id == s.id, assistantRooms.contains(parent) else { throw CancellationError() }
@@ -1514,6 +1574,19 @@ extension AppStore {
         }
         try await loadRoom(topic.roomId)
         guard session?.id == s.id, assistantRooms.contains(parent) else { throw CancellationError() }
+        // /state does not contain the timeline. An existing topic can be opened
+        // before incremental sync delivers its first page.
+        if !creating, let current = matrix.rooms[topic.roomId], current.messages.isEmpty, !current.encrypted {
+            let page = try await api.messages(s,room:topic.roomId)
+            guard session?.id == s.id, assistantRooms.contains(parent), var room = matrix.rooms[topic.roomId],
+                  !room.encrypted, allowsRoom(topic.roomId) else { throw CancellationError() }
+            if room.messages.isEmpty {
+                room.ingest((page.chunk ?? []).filter { $0.state_key == nil })
+                room.previousBatch = page.end
+                matrix.rooms[topic.roomId] = room
+                scheduleHistory(topic.roomId)
+            }
+        }
         return RoomDestination(id:topic.roomId,name:topic.title,target:parent.target,team:parent.team,parentID:parent.id)
     }
 
@@ -1523,7 +1596,7 @@ extension AppStore {
             path:["api","v1","assistant","conversations"],token:s.accessToken,method:"POST",query:topicScope(parent),
             body:["id":.string(draft.id),"mainRoomId":.string(parent.id),"message":.string(String(text.prefix(300)))])
         guard session?.id == s.id, item.id == draft.id, item.roomId != parent.id else { throw CancellationError() }
-        let dest = try await joinTopic(item,parent:parent)
+        let dest = try await joinTopic(item,parent:parent,creating:true)
         topics[parent.id] = [item] + (topics[parent.id] ?? []).filter { $0.id != item.id }
         return dest
     }

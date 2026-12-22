@@ -4,6 +4,30 @@ import ATCore
 @testable import ATUI
 
 struct HistoryAnchorTests {
+    @Test func measuredTailGrowsByWholePagesAndSurvivesPrepending() {
+        func boundary(_ count: Int, _ start: Int) -> Int {
+            HistoryFrames.tailBoundary(count:count,start:start,pageSize:12)
+        }
+        #expect(boundary(0,0) == 0)
+        #expect(boundary(35,23) == 23)
+        #expect(boundary(36,23) == 23)
+        #expect(boundary(86,73) == 73)
+        #expect(boundary(47,23) == 35)
+        #expect(boundary(2000,0) == 1980)
+    }
+
+    @Test func tailCorrectionCoversBothDirectionsAndIgnoresShortLists() {
+        func displaced(_ end: CGFloat, height: CGFloat = 2000) -> Bool {
+            HistoryFrames.needsTailCorrection(contentHeight:height,visibleEnd:end,
+                bottomInset:80,viewport:800,topInset:120)
+        }
+        #expect(displaced(1450))
+        #expect(displaced(2710))
+        #expect(!displaced(2080))
+        #expect(!displaced(2073))
+        #expect(!displaced(680,height:200))
+    }
+
     @Test func emptyViewportRetainsLastMessageAndIgnoresBottomSentinel() {
         let viewport = TimelineViewport()
         #expect(viewport.update([]))

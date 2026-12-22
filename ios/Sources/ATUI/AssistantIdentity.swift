@@ -36,6 +36,7 @@ struct AssistantIdentity: View {
                         .animation(.spring(duration:0.32),value:nodding)
                 }
                 Text(name).font(.meta).fontWeight(.semibold).lineLimit(1)
+                    .frame(maxWidth:staticAvatar ? 106 : nil)
                     .padding(.horizontal,9).padding(.vertical,2).foregroundStyle(Color.ink).background(Color.surface,in:Capsule())
                     .overlay { Capsule().strokeBorder(Color.line) }
             }.padding(.vertical,4).contentShape(Rectangle())

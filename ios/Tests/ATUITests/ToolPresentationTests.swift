@@ -4,11 +4,35 @@ import Testing
 @testable import ATUI
 
 struct ToolPresentationTests {
+    @Test func coordinationAndAssistantReportsCanFoldProseButNotLivePreviewsOrToolSteps() {
+        func message(_ extra: [String:JSONValue]) -> ChatMessage {
+            let base: [String:JSONValue] = ["msgtype":.string("m.text"), "org.agentteams.progress_only":.bool(true)]
+            return ChatMessage(id:"reply",sender:"@leader:s",timestamp:1,body:"reply",
+                               content:base.merging(extra) { _, value in value })
+        }
+        #expect(message([:]).canFoldHistory(includeProgress:true))
+        #expect(!message([:]).canFoldHistory(includeProgress:false))
+        #expect(!message(["org.agentteams.streaming":.bool(true)]).canFoldHistory(includeProgress:true))
+        #expect(!message(["org.agentteams.answer_preview":.bool(true)]).canFoldHistory(includeProgress:true))
+        #expect(!message(["org.agentteams.run":.object(["version":.string("1"),
+            "blocks":.array([.object(["type":.string("tool_call")])])])]).canFoldHistory(includeProgress:true))
+    }
+
+    @Test func assistantReadReceiptDoesNotInterruptFirstViewing() {
+        var reply = ChatMessage(id:"a",sender:"@agent:s",timestamp:12,body:"report",content:[:])
+        #expect(!reply.wasReadForPreview(onEntry:nil,through:12,followedByPrompt:false))
+        #expect(!reply.wasReadForPreview(onEntry:10,through:11,followedByPrompt:true))
+        #expect(reply.wasReadForPreview(onEntry:10,through:12,followedByPrompt:true))
+        #expect(reply.wasReadForPreview(onEntry:12,through:12,followedByPrompt:false))
+        reply.updatedAt = 13
+        #expect(!reply.wasReadForPreview(onEntry:12,through:13,followedByPrompt:false))
+    }
+
     @Test func groupHistoryAdvancesWithoutAnOutgoingMessage() {
         let rows = ["@a:s","@me:s","@a:s","@b:s"].enumerated().map { index, sender in
             ChatMessage(id:String(index),sender:sender,timestamp:Double(index),body:"reply",content:[:])
         }
-        #expect(chatHistoryBoundary(rows,group:true,peer:nil,user:"@me:s") == 3)
+        #expect(chatHistoryBoundary(rows,group:true,peer:nil,user:"@me:s") == 4)
         #expect(chatHistoryBoundary(rows,group:false,peer:"@a:s",user:"@me:s") == 1)
         #expect(chatHistoryBoundary([],group:true,peer:nil,user:nil) == 0)
     }

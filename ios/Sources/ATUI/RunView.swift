@@ -75,11 +75,30 @@ struct RunView: View {
     }
 }
 
-// Group discussions advance on anyone's message. Assistant DMs advance on the next prompt.
+// A subsequent prompt ends the first reading of the previous turn.
 func chatHistoryBoundary(_ messages:[ChatMessage], group:Bool, peer:String?, user:String?) -> Int {
-    if group { return messages.indices.last ?? 0 }
+    if group { return messages.count }
     guard peer != nil, let user else { return 0 }
     return messages.lastIndex { $0.sender == user } ?? 0
+}
+
+extension ChatMessage {
+    func wasReadForPreview(onEntry: Double?, through: Double?, followedByPrompt: Bool) -> Bool {
+        let revision = max(timestamp,updatedAt)
+        if let onEntry, revision <= onEntry { return true }
+        guard followedByPrompt, let through else { return false }
+        return revision <= through
+    }
+
+    func canFoldHistory(includeProgress: Bool) -> Bool {
+        guard !streaming, !stopped, content["msgtype"] == .string("m.text"),
+              content["org.agentteams.answer_preview"] != .bool(true) else { return false }
+        // Codex also marks standalone reports and group contributions as progress_only.
+        guard content["org.agentteams.progress_only"] == .bool(true) else { return true }
+        guard includeProgress, execution == nil else { return false }
+        let parts = blocks
+        return parts.isEmpty || parts.contains { $0["type"] == .string("text") }
+    }
 }
 
 struct MessageText: View {
@@ -427,6 +446,7 @@ extension ChatRoom {
 extension ChatMessage {
     var listSummary: String {
         let source = attachment != nil && !captionOrText.isEmpty ? captionOrText : excerpt
+        if source.contains("[secure_input:"), SecureInputMarker(source) != nil { return "安全输入请求" }
         let line = source.prefix(512).split(whereSeparator:\.isNewline).first.map(String.init) ?? ""
         guard !line.isEmpty else { return "查看消息" }
         guard let preview = try? AttributedString(markdown:line), !preview.characters.isEmpty else { return line }
@@ -743,7 +763,13 @@ struct ProcessView: View {
         }.padding(.trailing,dockInset)
         .processAnchor(disclosure)
         .onChange(of:process.active,initial:true) { _, active in
-            if active && !manuallyToggled { expanded = true }
+            guard !manuallyToggled else { return }
+            #if os(iOS)
+            if let searchSummary, process.steps.contains(where:{ $0.id == searchSummary }) { return }
+            expanded = active
+            #else
+            if active { expanded = true }
+            #endif
         }.onChange(of:searchSummary,initial:true) { _, id in
             if let id, process.steps.contains(where:{ $0.id == id }) { expanded = true }
         }.transaction { if reduced { $0.animation = nil; $0.disablesAnimations = true } }
@@ -1149,7 +1175,7 @@ struct AgentText: View {
         let content = MarkdownContent(source:text,blockSpacing:9).font(.callout).lineSpacing(4)
             .fixedSize(horizontal:false,vertical:true)
         return Group {
-            if historicalAnswer && !streaming && !voiceOver {
+            if historicalAnswer && !streaming && !voiceOver && (!progressive || reduced || shown == self.text) {
                 let long = height > historyLimit + 1
                 VStack(alignment:.leading,spacing:4) {
                     content

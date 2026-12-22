@@ -3,17 +3,21 @@ import Testing
 @testable import ATCore
 
 struct LocalServerTrustTests {
-    @Test func nonPrivateIPRequiresAPin() {
+    @Test func enterpriseIPLoginCanVerifyManuallyOnIPhone() {
         for host in ["192.0.2.5", "2001:db8::1"] {
-            #expect(LocalServerTrust.localHost(host) == nil)
-            #expect(LocalServerTrust.localHost(host, pinned: true) == host)
+            #if os(iOS)
+            #expect(LocalServerTrust.loginHost(host, scanned: false) == host)
+            #else
+            #expect(LocalServerTrust.loginHost(host, scanned: false) == nil)
+            #endif
+            #expect(LocalServerTrust.loginHost(host, scanned: true) == host)
         }
-        #expect(LocalServerTrust.localHost("example.org", pinned: true) == nil)
-        #expect(LocalServerTrust.localHost("192.168.0.1") == "192.168.0.1")
+        #expect(LocalServerTrust.loginHost("example.org", scanned: true) == nil)
+        #expect(LocalServerTrust.loginHost("192.168.0.1", scanned: false) == "192.168.0.1")
     }
 
     @Test func unpinnedLoginKeepsSystemTrustOutsideLocalHTTPS() async throws {
-        for address in ["http://192.168.0.1", "https://192.169.1.2", "https://example.org", "https://[2001:db8::1]"] {
+        for address in ["http://192.168.0.1", "https://example.org"] {
             let url = try #require(URL(string: address))
             let prompt = try await LocalServerTrust.check(url, expectedFingerprint: nil)
             #expect(prompt == nil)

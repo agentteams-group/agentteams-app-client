@@ -5,6 +5,9 @@ public enum RoomAction: String, Identifiable, Sendable {
     public var id: String { rawValue }
 }
 
+// Match Controller taskStatusIsTerminal, including revision and blocked.
+private let terminalTaskStatuses: Set<String> = ["completed","revision","blocked","cancelled"]
+
 extension BoardTask {
     var cancellable: Bool {
         switch stage {
@@ -17,7 +20,7 @@ extension BoardTask {
     public func unsettledExecutions(in index: [TaskRecord]) -> [TaskRecord] {
         index.filter {
             $0.team_id == teamID && $0.main_task_id == taskID && $0.task_kind == "execution" &&
-            !["completed","revision","blocked","cancelled"].contains($0.status ?? "")
+            !terminalTaskStatuses.contains($0.status ?? "")
         }
     }
 
@@ -36,6 +39,21 @@ extension BoardTask {
 
 public struct RoomArchiveStatus: Decodable, Sendable {
     public let is_task_room, archived, can_archive, can_delete: Bool
+    // A room permission alone cannot authorize removal of active task files.
+    // A partial index can only veto deletion. Controller rechecks all records.
+    package static func hasUnfinishedTasks(room: String, tasks: [BoardTask], index: [TaskRecord]) -> Bool {
+        let bound = tasks.filter { $0.roomID == room || $0.roomID == "room:" + room }
+        if bound.contains(where: { !terminalTaskStatuses.contains($0.status) }) { return true }
+        let records = index.filter { $0.room_id == room || $0.room_id == "room:" + room }
+        if records.contains(where: { !terminalTaskStatuses.contains($0.status ?? "") }) { return true }
+        return index.contains { child in
+            guard let main = child.main_task_id, !main.isEmpty,
+                  !terminalTaskStatuses.contains(child.status ?? "") else { return false }
+            return bound.contains { $0.teamID == child.team_id && $0.taskID == main } ||
+                records.contains { $0.team_id == child.team_id && $0.task_id == main }
+        }
+    }
+
     public func permits(_ action: RoomAction) -> Bool {
         guard is_task_room else { return false }
         switch action {

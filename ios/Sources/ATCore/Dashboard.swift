@@ -27,10 +27,19 @@ public struct TeamFile: Identifiable, Hashable, Sendable {
 extension APIClient {
     func dashboardURLRequest(_ session: AccountSession, route: [String], query: [String:String]) throws -> URLRequest {
         guard route.allSatisfy(TeamFile.valid) else { throw APIError.invalidAddress }
+        if session.unifiedGateway && route.starts(with:["agentteams","avatars"]) {
+            let url = session.controller.url(["api","v1"] + route.dropFirst(),query:query)
+            var request = URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData)
+            request.httpShouldHandleCookies = false
+            request.setValue("Bearer " + session.accessToken,forHTTPHeaderField:"Authorization")
+            return request
+        }
         let url = session.controller.url(["dashboard","api"] + route + [""], query: query)
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpShouldHandleCookies = false
-        if route != ["auth","login"] {
+        if session.unifiedGateway && route.first == "agentteams" {
+            request.setValue("Bearer " + session.accessToken, forHTTPHeaderField: "Authorization")
+        } else if route != ["auth","login"] {
             guard let access = session.dashboard else { throw APIError.http(401,"Dashboard") }
             request.setValue(access.cookie, forHTTPHeaderField: "Cookie")
         }
