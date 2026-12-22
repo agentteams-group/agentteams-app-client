@@ -35,6 +35,9 @@ public actor AvatarLibrary {
     }
 
     private func request(_ route: [String], query: [String:String] = [:]) throws -> URLRequest {
+        if session.unifiedGateway {
+            return try api.dashboardURLRequest(session,route:["agentteams","avatars"] + route,query:query)
+        }
         guard let cookie else { throw APIError.http(401,"Dashboard") }
         let url = session.controller.url(["dashboard","api","agentteams","avatars"] + route + [""],query:query)
         var req = URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData)
@@ -69,7 +72,7 @@ public actor AvatarLibrary {
         guard cached?.presets.contains(where: { $0.id == id }) == true else { throw APIError.invalidResponse }
         if let data = images.object(forKey:id as NSString) { return data as Data }
         let path = ["dashboard","avatars"] + (id.hasPrefix("local-") ? ["local"] : []) + [id + ".png"]
-        var req = URLRequest(url:session.controller.url(path))
+        var req = session.unifiedGateway ? try request(["presets",id + ".png"]) : URLRequest(url:session.controller.url(path))
         req.httpShouldHandleCookies = false
         let data = try await send(req)
         guard data.starts(with:[137,80,78,71]), data.count <= 2 << 20 else { throw APIError.invalidResponse }

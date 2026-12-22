@@ -172,9 +172,13 @@ func localDashboardFilesAndAvatars() async throws {
     let address = try ServerAddress("http://127.0.0.1:18080")
     let api = APIClient()
     let password = try #require(env["AT_IOS_PASSWORD"])
-    var session = try await api.login(matrix:address, controller:address, username:#require(env["AT_IOS_USER"]), password:password)
+    let session = try await api.login(matrix:address, controller:address, username:#require(env["AT_IOS_USER"]), password:password)
     do {
-        session = try await api.connectDashboard(session, password:password)
+        let library = AvatarLibrary(api:api,session:session)
+        let catalog = try await library.refresh()
+        let preset = try #require(catalog.presets.first)
+        let image = try await library.image(preset.id)
+        #expect(!image.isEmpty)
         let profile = try await api.me(session)
         let human = try await api.dashboardAvatar(session, name:profile.name, agent:false)
         let agent = try await api.dashboardAvatar(session, name:"default", agent:true)
@@ -189,6 +193,15 @@ func localDashboardFilesAndAvatars() async throws {
                 let children = try await api.teamFiles(session, team:team, folder:directory.components)
                 #expect(children.allSatisfy { $0.components.dropLast() == directory.components[...] })
                 files += children
+            }
+            // Task outputs may be nested under shared/tasks/<task>/artifacts.
+            var pending = files.filter { $0.directory && $0.components.count == 2 }
+            for _ in 0..<24 {
+                if files.contains(where: { !$0.directory && ($0.size ?? 0) > 0 && ($0.size ?? 0) < 100_000 }) { break }
+                guard let dir = pending.popLast() else { break }
+                let entries = try await api.teamFiles(session, team:team, folder:dir.components)
+                files += entries
+                pending += entries.filter { $0.directory && $0.components.count < 4 }
             }
             if let small = files.first(where: { !$0.directory && ($0.size ?? 0) > 0 && ($0.size ?? 0) < 100_000 }) {
                 let data = try await api.teamData(session, file:small)

@@ -391,6 +391,22 @@ struct SessionTests {
         #expect(store.workers.count == 1)
     }
 
+    @Test func independentRoomLosesAccessWithParent() async throws {
+        let (store,_) = try setup(token:"removed-team")
+        store.profile = Profile(name:"alice",permissionLevel:2,accessibleTeams:["dev"])
+        let topic = try JSONDecoder().decode(AssistantTopic.self,from:Data(
+            #"{"id":"topic","roomId":"!topic:s","title":"Release","createdAt":1}"#.utf8))
+        store.teams = [try JSONDecoder().decode(Team.self,from:Data(
+            #"{"name":"dev","leaderDMRoomID":"!private:s","admin":{"name":"alice","matrixUserId":"@alice:s"}}"#.utf8))]
+        store.topics[leader.id] = [topic]
+        store.matrix.rooms[topic.roomId] = ChatRoom(id:topic.roomId)
+        #expect(store.allowsRoom(topic.roomId))
+        await store.refresh()
+        #expect(!store.allowsRoom(topic.roomId))
+        store.topics[leader.id] = []
+        #expect(!store.allowsRoom(topic.roomId))
+    }
+
     @Test func removedTeamCannotReopenLeaderAsOrdinaryRoom() async throws {
         for token in ["denied-team","removed-team"] {
             let (store,_) = try setup(token:token)

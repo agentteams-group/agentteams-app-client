@@ -242,6 +242,21 @@ private final class StubMatrix: URLProtocol {
     store.matrix.rooms[id] = room
     store.profile = try JSONDecoder().decode(Profile.self,from:Data(#"{"name":"me","permissionLevel":1}"#.utf8))
     store.managers = [["name":.string("default"),"roomID":.string(id),"matrixUserID":.string("@bot:s")]]
+    do {
+        let topic = try JSONDecoder().decode(AssistantTopic.self, from:Data(#"{"id":"abc","roomId":"!topic:s","title":"Example","createdAt":1}"#.utf8))
+        store.topicDirectories[id] = [topic]
+        store.matrix.rooms[topic.roomId] = ChatRoom(id:topic.roomId)
+        precondition(store.canAccessRoom(topic.roomId) && store.topicParent(topic.roomId) == id)
+        precondition(store.conversations.first { $0.id == topic.roomId }?.assistant == true)
+        precondition(!store.listedRooms(store.conversations).contains { $0.id == topic.roomId })
+        let profile = store.profile
+        store.profile = nil
+        precondition(!store.canAccessRoom(topic.roomId))
+        store.profile = profile
+        store.matrix.rooms[topic.roomId] = nil
+        store.topicDirectories = [:]
+        print("PASS · assistant topics inherit access from the main conversation")
+    }
     store.drafts[id] = Draft(text:"测试重试")
     let transaction = store.drafts[id]!.transaction
     await store.send(id)

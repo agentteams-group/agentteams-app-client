@@ -576,7 +576,7 @@ private struct FilePreviewPage: View {
         } catch {
             if team != nil, case APIError.http(401, _) = error {
                 linkDashboard = true
-                state = "请验证 Dashboard 身份后再保存。"
+                state = "账号验证失败，请重新登录后再保存。"
             } else { state = error.localizedDescription }
         }
     }

@@ -36,6 +36,31 @@ struct MessageCacheTests {
                     state_key:nil,redacts:nil,content:["body":.string("消息\(n)")])
     }
 
+    @Test func historyOverlapAndLateEditKeepLiveTail() throws {
+        var old = ChatRoom(id:"!a:s")
+        old.ingest((1...40).map(event))
+        let disk = try #require(old.cachedHistory())
+        let cache = TimelineCache()
+        func tail(_ room:ChatRoom) -> String? {
+            cache.rows(in:room,agents:[],thread:nil,assistant:true).last?.message.id
+        }
+        #expect(tail(old) == "$40")
+        var live = ChatRoom(id:old.id)
+        let batch = [event(40),event(41)]
+        live.ingest(batch)
+        live.restoreHistory(disk,timeline:batch)
+        #expect(live.messages.count == 41)
+        #expect(live.latestEventID == "$41")
+        #expect(tail(live) == "$41")
+        // Revising older content advances the receipt cursor, not the visible tail.
+        live.ingest([MatrixEvent(event_id:"$edit",sender:"@a:s",type:"m.room.message",origin_server_ts:42,
+                     state_key:nil,redacts:nil,content:ChatMessage.editContent(event:"$12",text:"修订"))])
+        #expect(live.latestEventID == "$edit")
+        #expect(tail(live) == "$41")
+        live.ingest([event(43)])
+        #expect(tail(live) == "$43")
+    }
+
     @Test func cachedWindowKeepsEditsAndCanFetchBeyondTheCut() async throws {
         var room = ChatRoom(id:"!a:s")
         room.ingest((2001...2050).map(event))

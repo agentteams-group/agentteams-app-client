@@ -32,6 +32,8 @@ struct ChatView: View {
         guard let range = selection, range.isEmpty, range.upperBound <= draft.text.endIndex, let index = range.lowerBound.samePosition(in:draft.text) else { return nil }
         return draft.text.distance(from:draft.text.startIndex,to:index)
     }
+    @State private var selectingTopic = false
+    @State private var creatingTopic = false
     @State private var ready = false
     @State private var roomError: String?
     @State private var loadingHistory = false
@@ -77,19 +79,26 @@ struct ChatView: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var room: ChatRoom? { store.matrix.rooms[destination.id] }
-    private var managerInput: ManagerChatContext? {
-        guard !searching, thread == nil, let session = store.session, store.profile?.permissionLevel == 1,
-              let room, !room.encrypted, !store.readOnly.contains(room.id),
-              let manager = store.managers.first(where: { $0.name == "default" && $0.roomID == room.id }),
-              let target = manager.matrixUserID, target.hasPrefix("@"), target.contains(":"), target != session.userID else { return nil }
+    private var secureInput: ManagerChatContext? {
+        guard !searching, thread == nil, let session = store.session, let room,
+              let target = store.secureInputManager(destination) else { return nil }
+        let current = destination
         return ManagerChatContext(session:session,room:room.id,manager:target,api:store.api) {
-            store.session?.id == session.id && store.profile?.permissionLevel == 1 &&
-            store.matrix.rooms[room.id]?.encrypted == false && !store.readOnly.contains(room.id) &&
-            store.managers.contains { $0.name == "default" && $0.roomID == room.id && $0.matrixUserID == target }
+            store.session?.id == session.id && store.secureInputManager(current) == target
         }
     }
 
-    private var isAssistant: Bool { store.assistantRooms.contains { $0.id == destination.id } }
+    // Squad deployment keeps its original default Manager entry point.
+    private var managerInput: ManagerChatContext? {
+        guard store.managers.contains(where:{ $0.name == "default" && $0.roomID == destination.id }) else { return nil }
+        return secureInput
+    }
+
+    private var displayTitle: String {
+        guard let parent = destination.parentID else { return destination.name }
+        return store.topics[parent]?.first(where: { $0.roomId == destination.id })?.title ?? destination.name
+    }
+    private var isAssistant: Bool { store.topicParent(destination) != nil }
     private var groupReadStatus: Bool {
         store.matrix.usesGroupReadStatus(room:destination.id,assistant:isAssistant)
     }
@@ -100,9 +109,9 @@ struct ChatView: View {
         return room?.controlTarget(runs,mention:draft.targets.first,reply:draft.reply ?? thread,single:single)
     }
     private var route: SendRoute { store.sendRoute(draft,room:destination.id,selected:selectedRun) }
-    private var writable: Bool { store.canPost(destination.id) }
+    private var writable: Bool { destination.newTopic || store.canPost(destination.id) }
     private var canRetract: Bool { store.canPost(destination.id,event:"m.room.redaction") }
-    private var sending: Bool { store.sending(in:destination.id) }
+    private var sending: Bool { creatingTopic || store.sending(in:destination.id) }
     private var changedTarget: Bool { draft.changedTarget(route, selected:selectedRun) }
     private var key: String { destination.id + "|" + (thread ?? "") }
     private var draft: Draft {
@@ -152,7 +161,12 @@ struct ChatView: View {
         // inset changes both the scroll insets and the viewport during keyboard
         // transitions, leaving lazy rows outside the visible region.
         VStack(spacing:0) {
-            timelineContent
+            if destination.newTopic {
+                VStack(spacing:12) {
+                    Image(systemName:"message").font(.largeTitle).foregroundStyle(.green)
+                    Text("想聊点什么？").font(.headline)
+                }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            } else { timelineContent }
             composerInset
         }
     }
@@ -277,12 +291,12 @@ struct ChatView: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 if isAssistant && !searching {
-                    let identity = store.assistantRooms.first { $0.id == destination.id }
+                    let identity = store.topicParent(destination)
                     let online = identity?.target.flatMap { target in
                         store.allAssistants.first { $0.matrixUserID == target }?.isOnline
                     }
                     let role = identity?.team.map { "团队助手 · " + $0 } ?? "平台助手"
-                    AssistantIdentity(store:store,roomID:destination.id,name:destination.name,role:role,online:online) {
+                    AssistantIdentity(store:store,roomID:destination.parentID ?? destination.id,name:displayTitle,role:destination.parentID == nil ? role : identity?.name ?? role,online:online,staticAvatar:destination.parentID != nil) {
                         assistantActions = true
                     }.popover(isPresented:$assistantActions) {
                         VStack(alignment:.leading,spacing:0) {
@@ -376,6 +390,11 @@ struct ChatView: View {
 
     var body: some View {
         conversationWithNavigation
+        .overlay(alignment:.leading) {
+            if let parent = store.topicParent(destination) {
+                TopicSwitcher(store:store,parent:parent,selected:destination,expanded:$selectingTopic)
+            }
+        }
         .onAppear { visible = true; acknowledge() }
         .onChange(of:runs.isEmpty) { _,finished in
             if finished, visible, phase == .active, isAssistant {
@@ -415,7 +434,7 @@ struct ChatView: View {
         .onChange(of:key) { showMentions = false; selection = nil; restoreAnchor = nil; previewAnchor = nil; legacyPull = nil }
         .onChange(of:draft.edit) { showMentions = false; selection = nil }
         .onChange(of:phase) { _, active in if active == .active { acknowledge() } }
-        .task { if !ready { await prepare() } }
+        .task { if destination.newTopic { ready = true } else if !ready { await prepare() } }
         .onChange(of:store.reconnecting) { wasReconnecting, reconnecting in
             guard wasReconnecting, !reconnecting, visible else { return }
             if !ready, roomError != nil { Task { await prepare() } }
@@ -498,6 +517,15 @@ struct ChatView: View {
             : store.tasks.filter { $0.roomID == destination.id }
         return NavigationStack {
             List {
+                if isAssistant {
+                    if let parent = store.topicParent(destination) {
+                        NavigationLink {
+                            TopicArchiveList(store:store,parent:parent)
+                        } label: {
+                            Label("已归档会话",systemImage:"archivebox")
+                        }.accessibilityIdentifier("topics.archive.current")
+                    }
+                }
                 if !tasks.isEmpty {
                     ConversationTaskSection(store:store,tasks:tasks,roomID:destination.id,context:$context)
                 }
@@ -548,7 +576,9 @@ struct ChatView: View {
     // between stacks and resetting its local disclosure state.
     @State private var tailStart: String?
     private static let pageSize = 12
-    @State private var measuredTaskLayout: Bool?
+    #if !os(iOS)
+    @State private var measuredLayout: Bool?
+    #endif
 
     @ViewBuilder private func timelineStack<Content: View>(measured: Bool, @ViewBuilder content: () -> Content) -> some View {
         if measured {
@@ -565,18 +595,22 @@ struct ChatView: View {
         let current = rows[index].message
         let previous = rows[index-1].message
         guard current.sender == destination.target else { return 0 }
-        guard previous.sender == current.sender else { return 5 }
+        guard previous.sender == current.sender else { return 0 }
         if current.runID != nil && current.runID == previous.runID { return 0 }
         let nearby = abs(current.timestamp - previous.timestamp) <= 300_000
         if nearby && (current.attachment != nil || previous.attachment != nil) { return 1 }
         return nearby && current.runID == previous.runID ? 7 : 15
     }
 
+    // Matrix acknowledges as soon as the tail is visible. Freeze the prior
+    // receipt so that this acknowledgement cannot collapse text under the reader.
+    @State private var readOnEntry: Double?
+
     private var timeline: some View {
         let agents = Set(store.allAssistants.compactMap(\.matrixUserID))
         let humans = store.humanIDs
         // Resolve the room directory once per timeline, not once per bubble.
-        let assistant = store.assistantRooms.first { $0.id == destination.id }
+        let assistant = store.topicParent(destination)
         let peer = assistant.flatMap { assistant in
             if let target = assistant.target { return target }
             let candidates = room?.members.keys.filter { agents.contains($0) } ?? []
@@ -585,18 +619,26 @@ struct ChatView: View {
         let showGroupReads = store.matrix.usesGroupReadStatus(room:destination.id,assistant:assistant != nil)
         let allRows = timelineCache.rows(in:room,agents:agents,thread:thread,assistant:assistant != nil,
                                           live:following && ready && !loadingHistory && visible)
-        let manager = managerInput
+        let manager = secureInput
         let allMessages = allRows.map(\.message)
         let inputs = manager?.inputs(in:allMessages,events:room?.events ?? [:])
         let markers = inputs?.markers ?? [:]
         let hidden = inputs?.hidden ?? []
         let messages = hidden.isEmpty ? allRows : allRows.filter { !hidden.contains($0.message.id) }
-        let measureRows = measuredTaskLayout ?? (!messages.isEmpty && messages.count <= 16 &&
-            assistant == nil && store.tasks.contains { $0.roomID == destination.id })
-        let boundary = measureRows ? messages.count : tailStart.flatMap { id in messages.firstIndex { $0.id == id } } ?? max(0,messages.count - Self.pageSize)
+        let startIndex = tailStart.flatMap { id in messages.firstIndex { $0.id == id } } ?? max(0,messages.count - Self.pageSize)
+        #if os(iOS)
+        // Only older history is lazy. Keep the reply and bottom anchor in
+        // the measured outer stack, including on the first nonempty render.
+        let measureRows = true
+        let boundary = HistoryFrames.tailBoundary(count:messages.count,start:startIndex,pageSize:Self.pageSize)
+        #else
+        let measureRows = measuredLayout ?? (!messages.isEmpty && messages.count <= 16 &&
+            (destination.parentID != nil || (assistant == nil && store.tasks.contains { $0.roomID == destination.id })))
+        let boundary = measureRows ? messages.count : startIndex
         let pages = stride(from:boundary,to:messages.count,by:Self.pageSize).map { start in
             (id:"page:" + messages[start].id, range:start..<min(start + Self.pageSize,messages.count))
         }
+        #endif
         let chatMessages = hidden.isEmpty ? allMessages : messages.map(\.message)
         #if os(iOS)
         let groupChat = showGroupReads
@@ -604,6 +646,9 @@ struct ChatView: View {
         let groupChat = false
         #endif
         let historyEnd = chatHistoryBoundary(chatMessages, group:groupChat, peer:peer, user:store.session?.userID)
+        #if os(iOS)
+        let readThrough = room?.fullyRead.flatMap { room?.events[$0]?.timestamp }
+        #endif
         let pendingReply = store.session.flatMap { room?.awaitingAssistantReply(in:allMessages,user:$0.userID,agents:agents) }
         let turnDurations = timelineCache.turnDurations
         let selected = thread == nil ? selectedRun : nil
@@ -621,6 +666,11 @@ struct ChatView: View {
                 let rows = { (range: Range<Int>) in
                     ForEach(range.map { (offset:$0,element:messages[$0]) }, id: \.element.id) { index, row in
                         let message = row.message
+                        #if os(iOS)
+                        let fold = groupChat || (message.sender == peer && message.wasReadForPreview(onEntry:readOnEntry, through:readThrough, followedByPrompt:index < historyEnd))
+                        #else
+                        let fold = message.sender == peer && index < historyEnd
+                        #endif
                         let date = Date(timeIntervalSince1970: message.timestamp / 1000)
                         VStack(spacing: 9) {
                             if index == 0 || !Calendar.current.isDate(date, inSameDayAs: Date(timeIntervalSince1970: messages[index-1].message.timestamp / 1000)) {
@@ -641,7 +691,7 @@ struct ChatView: View {
                             bubble(message, process: row.process, showsProcessBody:row.processOrigin != nil, relatedAttachments:row.relatedAttachments, agents: agents, humans: humans,
                                    searchSummary:match,elapsed:turnDurations[row.id],control:row.id == actionRow ? selected : nil,
                                    managerInput:manager,secureMarker:markers[message.id],peer:peer,groupReadStatus:showGroupReads,
-                                   groupChat:groupChat, historicalAnswer:(groupChat || message.sender == peer) && index < historyEnd)
+                                   groupChat:groupChat, historicalAnswer:fold)
                                 .padding(.top,replyInset(messages,at:index,assistant:assistant != nil))
                                 .background {
                                     if index < 3 || draft.reply == message.id || message.content["url"]?.string?.hasPrefix("mxc://") == true {
@@ -729,10 +779,17 @@ struct ChatView: View {
                         } action: { legacyAtTop = $0 }
                         .onDisappear { legacyAtTop = false }
                     }
+                    #if os(iOS)
+                    if boundary > 0 {
+                        LazyVStack(spacing:7) { rows(0..<boundary) }.id("older")
+                    }
+                    rows(boundary..<messages.count)
+                    #else
                     rows(0..<boundary)
                     ForEach(pages,id:\.id) { page in
                         VStack(spacing:7) { rows(page.range) }.id(page.id)
                     }
+                    #endif
                     Color.clear.frame(height: 1).id("bottom")
                         // The lazy sentinel can repeatedly mount and disappear while
                         // the keyboard resizes the scroll view. Only user scroll phases
@@ -768,7 +825,9 @@ struct ChatView: View {
                 }
             }
             .onChange(of:messages.first?.id,initial:true) { _, _ in
-                if !messages.isEmpty, measuredTaskLayout == nil { measuredTaskLayout = measureRows }
+                #if !os(iOS)
+                if !messages.isEmpty, measuredLayout == nil { measuredLayout = measureRows }
+                #endif
                 if boundary < messages.count, tailStart != messages[boundary].id { tailStart = messages[boundary].id }
             }
             .accessibilityIdentifier("chat.timeline")
@@ -782,17 +841,22 @@ struct ChatView: View {
                                      previewAnchor = nil
                                  }, jump:scrollTarget == "bottom",
                                  first:first, latest:last, opening:jumpAnchor ?? readPosition.target,
+                                 progressive:assistant != nil && timelineCache.progressiveID != nil,
                                  recover:{ preferred, retry in
                                      guard restoreAnchor == nil, visible, phase == .active,
                                            let last = messages.last else { return }
                                      let target = preferred.flatMap { id in
                                          messages.first { $0.id == id || $0.eventIDs.contains(id) }
                                      }
+                                     #if os(iOS)
+                                     proxy.scrollTo(target?.id ?? last.id,anchor:target == nil ? .bottom : (retry ? .top : .center))
+                                     #else
                                      if let preferred, pages.contains(where:{ $0.id == preferred }) {
                                          proxy.scrollTo(preferred,anchor:.center)
                                      } else {
                                          proxy.scrollTo(target?.id ?? pages.last?.id ?? last.id,anchor:target == nil ? .bottom : (retry ? .top : .center))
                                      }
+                                     #endif
                                  },
                                  track:ready && !loadingHistory && !locating && thread == nil && !timelineCovered &&
                                     scrollTarget == nil && store.path.last == .room(destination)) {
@@ -874,6 +938,7 @@ struct ChatView: View {
                 if !locating || following || openingHistory { mentionTarget = nil }
                 await Task.yield()
                 guard !Task.isCancelled, target == scrollTarget else { return }
+                #if !os(iOS)
                 // Materialize a lazy page before asking its nested row to scroll.
                 if !following, let index = messages.firstIndex(where:{ $0.id == anchor }),
                    let page = pages.first(where:{ $0.range.contains(index) }) {
@@ -881,6 +946,7 @@ struct ChatView: View {
                     await Task.yield()
                     guard !Task.isCancelled, target == scrollTarget else { return }
                 }
+                #endif
                 let search = searchTarget != nil
                 let targetingTool = search && pendingToolJump
                 let alignTop = size.isAccessibilitySize && (search || destination.event == target)
@@ -929,7 +995,12 @@ struct ChatView: View {
 
     private func bubble(_ message: ChatMessage, process: RunProcess?, showsProcessBody: Bool, relatedAttachments: [ChatMessage], agents: Set<String>, humans: Set<String>,
                         searchSummary: String?, elapsed: String?, control: Execution?, managerInput: ManagerChatContext?,
-                        secureMarker: SecureInputMarker?, peer: String?, groupReadStatus: Bool, groupChat: Bool, historicalAnswer: Bool) -> some View {
+                        secureMarker: SecureInputPresentation?, peer: String?, groupReadStatus: Bool, groupChat: Bool, historicalAnswer: Bool) -> some View {
+        #if os(iOS)
+        let allowReports = groupChat || message.sender == peer
+        #else
+        let allowReports = false
+        #endif
         let mine = message.sender == store.session?.userID
         let readers = mine ? room?.readers(of:message,agents:agents,humans:humans,includeUnconfirmed:groupReadStatus) ?? [] : []
         let results = mine ? room?.supplementReceipts(for:message) ?? [] : []
@@ -941,7 +1012,7 @@ struct ChatView: View {
                       managerInput:managerInput,secureMarker:secureMarker,
                       assistantPeer:peer,
                       groupChat:groupChat,
-                      historicalAnswer:historicalAnswer && !message.streaming && !message.stopped && message.content["msgtype"] == .string("m.text") && message.content["org.agentteams.progress_only"] != .bool(true) && message.content["org.agentteams.answer_preview"] != .bool(true),
+                      historicalAnswer:historicalAnswer && message.canFoldHistory(includeProgress:allowReports),
                       progressive:following && ready && !loadingHistory && timelineCache.progressiveID == message.id,
                       actions:control.map { AnyView(executionActions($0)) },
                       receipt:mine ? (results.supplementSummary ?? (groupReadStatus ? readers.groupSummary : readers.summary)) : nil,
@@ -992,7 +1063,7 @@ struct ChatView: View {
         return VStack(spacing: 0) {
             let target = route
             let retryQueue = draft.failedQueue
-            let permitted = retryQueue != nil ? writable : store.canPost(destination.id,event:target.eventType)
+            let permitted = destination.newTopic || retryQueue != nil ? writable : store.canPost(destination.id,event:target.eventType)
             let canCompose = permitted || writable
             if ready {
                 controls
@@ -1325,10 +1396,25 @@ struct ChatView: View {
             store.error = "执行状态已变化，请重新确认排队。"
             return
         }
+        var created: RoomDestination?
+        if destination.newTopic {
+            creatingTopic = true
+            do {
+                created = try await store.createTopic(destination,text:text.isEmpty ? outgoing.attachment?.name ?? "文件讨论" : text)
+            } catch {
+                creatingTopic = false
+                if sessionID == store.session?.id { store.error = connectionMessage(error) }
+                return
+            }
+        }
+        defer { creatingTopic = false }
+        let sendID = created?.id ?? destination.id
+        guard sessionID == store.session?.id, visible, store.path.last == .room(destination),
+              store.drafts[originalKey]?.transaction == outgoing.transaction else { return }
         if let attachment = outgoing.attachment {
             guard outgoing.edit == nil else { roomError = "编辑消息时请先移除附件。"; return }
             do {
-                let file = try await store.uploadAttachment(attachment,for:originalKey,room:destination.id,route:target,queue:queue)
+                let file = try await store.uploadAttachment(attachment,for:originalKey,room:sendID,route:target,queue:queue)
                 guard sessionID == store.session?.id, store.drafts[originalKey]?.transaction == outgoing.transaction,
                       visible, key == originalKey, store.path.last == .room(destination) else { return }
                 guard target == route else { store.error = "执行目标已变化，请确认后重新发送。"; return }
@@ -1351,7 +1437,7 @@ struct ChatView: View {
             extra[TeamFile.contentKey] = payload
             text = TeamFile.body(text,references:outgoing.references)
         }
-        guard let room, let user = store.session?.userID else { return }
+        guard let room = store.matrix.rooms[sendID], let user = store.session?.userID else { return }
         outgoing.address(&text,extra:&extra,room:room,user:user,leader:destination.team != nil ? destination.target : nil)
         if outgoing.edit == nil, let parent = outgoing.reply ?? thread {
             var relation: [String: JSONValue] = ["m.in_reply_to": .object(["event_id": .string(parent)])]
@@ -1370,12 +1456,15 @@ struct ChatView: View {
         } else if case .supplement(let run,let others) = target {
             success = await store.control(run,room:destination.id,stop:false,text:text,transaction:outgoing.transaction,extra:extra,others:others)
         } else {
-            success = await store.send(room: destination.id, text: text, target: nil,
+            success = await store.send(room: sendID, text: text, target: nil,
                                        transactionID: outgoing.transaction, extra: extra)
         }
         guard sessionID == store.session?.id, store.drafts[originalKey]?.transaction == outgoing.transaction else { return }
         if success {
             store.drafts[originalKey] = outgoing.restoredDraft
+            if let created, visible, store.path.last == .room(destination) {
+                store.showTopic(created,replacing:true)
+            }
             if visible && key == originalKey && outgoing.restoredDraft == nil { composerFocused = false }
             showMentions = false
             if !following || thread != nil { scrollTarget = "bottom" }
@@ -1489,6 +1578,7 @@ struct ChatView: View {
                 catch { if !Task.isCancelled { roomError = connectionMessage(error) } }
             }
             guard !Task.isCancelled else { return }
+            readOnEntry = room?.fullyRead.flatMap { room?.events[$0]?.timestamp }
             locating = destination.event != nil || destination.mention || readPosition != .latest
             following = !locating
             ready = true
@@ -1550,7 +1640,7 @@ final class TimelineCache {
             directRuns = [:]
             return room?.conversation(agents:agents,thread:thread,combineSupplements:assistant) ?? []
         }
-        if let snapshot, snapshot.revision == revision, snapshot.agents == agents, snapshot.thread == thread, snapshot.assistant == assistant {
+        if let snapshot, snapshot.room == room.id, snapshot.revision == revision, snapshot.agents == agents, snapshot.thread == thread, snapshot.assistant == assistant {
             return snapshot.rows
         }
         let rows = room.conversation(agents:agents,thread:thread,combineSupplements:assistant)
@@ -1689,6 +1779,20 @@ final class HistoryFrames {
         rows.prefix(3).sorted { $0.process == nil && $1.process != nil }.map(\.id)
     }
 
+    // Move only complete pages into history. Appending a single row should
+    // never create a lazy page with the estimated height of a full page.
+    static func tailBoundary(count: Int, start: Int, pageSize: Int) -> Int {
+        start + max(0, count - start - pageSize) / pageSize * pageSize
+    }
+
+    // "Near enough to resume following" is a gesture policy. Once following,
+    // an overestimated offset past the end is drift just like a missed append.
+    static func needsTailCorrection(contentHeight: CGFloat, visibleEnd: CGFloat,
+                                    bottomInset: CGFloat, viewport: CGFloat, topInset: CGFloat) -> Bool {
+        guard viewport > 0, contentHeight + topInset + bottomInset > viewport else { return false }
+        return abs(contentHeight + bottomInset - visibleEnd) > 10
+    }
+
     static func isNearBottom(contentHeight: CGFloat, visibleEnd: CGFloat, bottomInset: CGFloat) -> Bool {
         // SwiftUI includes the area under the composer and keyboard in visibleRect.
         contentHeight + bottomInset - visibleEnd <= 28
@@ -1786,7 +1890,8 @@ struct TailCorrection: Equatable {
     init?(contentHeight: CGFloat, visibleEnd: CGFloat, bottomInset: CGFloat,
           viewport: CGFloat, topInset: CGFloat) {
         let end = contentHeight + bottomInset
-        guard viewport > 0, end + topInset > viewport, abs(end - visibleEnd) > 10 else { return nil }
+        guard HistoryFrames.needsTailCorrection(contentHeight:contentHeight, visibleEnd:visibleEnd,
+            bottomInset:bottomInset, viewport:viewport, topInset:topInset) else { return nil }
         self.viewport = viewport
         self.end = end
     }
@@ -1871,6 +1976,7 @@ private struct ChatScroll: ViewModifier {
     let reachedTop, startedScrolling: () -> Void
     let jump: Bool
     let first, latest, opening: String?
+    let progressive: Bool
     let recover: (String?,Bool) -> Void
     let track: Bool
     let reachedBottom: () -> Void
@@ -1898,16 +2004,22 @@ private struct ChatScroll: ViewModifier {
             .onChange(of:jump) { _, requested in
                 if requested { activeDisclosure = nil }
             }
+            #if !os(iOS)
             // Lazy row estimates can change after the initial bottom alignment.
             // Bound the checks per incoming event, never from the layout callback.
             .task(id:autoFollow ? latest : nil) {
                 guard autoFollow, latest != nil else { return }
-                do { try await Task.sleep(for:.milliseconds(160)) } catch { return }
-                guard !Task.isCancelled, following, !interacting, !readingProcess,
-                      !viewport.nearBottom, !viewport.visible.isEmpty,
-                      !viewport.visible.contains("bottom") else { return }
-                recover(nil,false)
+                // AgentText may still be revealing a long reply at the first check.
+                // Check once more after its 40 x 24 ms reveal, only while following.
+                for delay in (progressive ? [160,1000] : [160]) {
+                    do { try await Task.sleep(for:.milliseconds(delay)) } catch { return }
+                    guard !Task.isCancelled, following, !interacting, !readingProcess else { return }
+                    if !viewport.nearBottom && !viewport.visible.isEmpty && !viewport.visible.contains("bottom") {
+                        recover(nil,false)
+                    }
+                }
             }
+            #endif
             .onScrollTargetVisibilityChange(idType:String.self,threshold:0.001) { ids in
                 emptyViewport = viewport.update(ids)
             }
@@ -1949,11 +2061,14 @@ private struct ChatScroll: ViewModifier {
                         reachedTop()
                     }
                 }
-            }.onScrollGeometryChange(for: Bool.self) { geometry in
+            }
+            #if !os(iOS)
+            .onScrollGeometryChange(for: Bool.self) { geometry in
                 isNearBottom(geometry)
             } action: { _, atBottom in
                 viewport.nearBottom = atBottom
             }
+            #endif
         } else {
             timeline.simultaneousGesture(DragGesture().onChanged { _ in activeDisclosure = nil }.onEnded { drag in
                 legacyPull = drag.translation.height > abs(drag.translation.width) ? Date() : nil
@@ -2083,7 +2198,7 @@ private struct MessageBubble: View {
     var directRun: TimelineCache.DirectRun? = nil
     let assistant: Bool
     var managerInput: ManagerChatContext? = nil
-    var secureMarker: SecureInputMarker? = nil
+    var secureMarker: SecureInputPresentation? = nil
     var assistantPeer: String? = nil
     let groupChat: Bool
     let historicalAnswer: Bool
@@ -2172,8 +2287,10 @@ private struct MessageBubble: View {
                 if process == nil || showsProcessBody {
                     let assistantAnswer = (assistantPeer == message.sender || (groupChat && agent && !mine)) &&
                         (message.attachment != nil || (message.content["msgtype"] == .string("m.text")
-                            && message.content["org.agentteams.progress_only"] != .bool(true)))
-                    if let secureMarker, let managerInput {
+                            && (message.content["org.agentteams.progress_only"] != .bool(true) || (assistantPeer == message.sender && message.canFoldHistory(includeProgress:true)))))
+                    if case let .repeated(marker) = secureMarker {
+                        AgentText(store:store,text:marker.message.isEmpty ? "请使用上方的安全输入卡。" : marker.message,sender:name,streaming:false)
+                    } else if case let .card(secureMarker) = secureMarker, let managerInput {
                         if !secureMarker.message.isEmpty {
                             AgentText(store:store,text:secureMarker.message,sender:name,streaming:false)
                         }

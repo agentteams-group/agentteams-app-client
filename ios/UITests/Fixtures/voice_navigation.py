@@ -4,7 +4,7 @@ from pathlib import Path
 import os
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 USER = '@qa:test.local'
 ASSISTANT = '@end-team:test.local'
@@ -48,11 +48,49 @@ TEAM_MESSAGE = WELCOME | {
 }
 
 
+def tail_events(phase):
+    now = int(time.time() * 1000)
+    def event(key, content, delta=0):
+        return WELCOME | {'event_id': '$' + key, 'origin_server_ts': now + delta,
+                                   'content': content}
+    if phase == 4:
+        text = '本次任务分为正反两方，双方依次发言并进行交叉质询。' * 8
+        return [event('speech', {'msgtype': 'm.text', 'body': text,
+                   'org.agentteams.progress_only': True,
+                   'org.agentteams.run': {'version': '1', 'run_id': 'debate',
+                       'blocks': [{'type': 'text', 'text': text}]}}),
+                ]
+    if phase == 3:
+        return [event('followup', {'msgtype': 'm.text', 'body': '补充消息'})]
+    if phase == 1:
+        history = [event('old-' + str(i), {'msgtype': 'm.text', 'body': 'Earlier message ' + str(i)},
+                         i - 30) for i in range(24)]
+        steps = [{'type': 'tool_call', 'tool_name': 'bash', 'tool_call_id': str(i),
+                  'status': 'failed' if i == 3 else 'succeeded'} for i in range(19)]
+        start = event('run', {'msgtype': 'm.notice', 'body': 'Running',
+            'com.agentteams.execution': {'run_id': 'tail', 'message_run_id': 'tail',
+                'controllers': [USER], 'status': 'running', 'capabilities': ['stop']}}, -1)
+        return history + [start, event('working', {'msgtype': 'm.notice', 'body': 'Working',
+            'org.agentteams.run_id': 'tail', 'org.agentteams.progress_only': True,
+            'org.agentteams.run': {'version': '1', 'run_id': 'tail', 'blocks': steps}})]
+    text = '检查完成\n\n|项目|检查结果|\n|---|---|\n' + ''.join(
+        f'|项目 {i}|检查结果已核对|\n' for i in range(26)) + '\n回复已完整显示'
+    return [event('final', {'msgtype': 'm.text', 'org.agentteams.run_id': 'tail', 'body': text}),
+            event('done', {'msgtype': 'm.notice', 'body': 'Completed', 'com.agentteams.execution':
+                  {'run_id': 'tail', 'message_run_id': 'tail', 'controllers': [USER],
+                   'status': 'completed'}}, 1)]
+
+
 class Fixture(BaseHTTPRequestHandler):
     avatar = 'open-peeps-1'
+    topics = {}
+    tail_phase = 0
+
 
     def do_PUT(self):
         body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
+        if '/send/m.room.message/' in self.path and '!topic-' in unquote(self.path):
+            return self.reply({'event_id':'$first'})
         if (self.path == '/dashboard/api/agentteams/avatars/human/qa/' and
                 self.headers.get('Cookie') == 'at_dash_sess=qa' and
                 self.headers.get('Authorization') == 'Bearer qa-fixture' and
@@ -85,11 +123,62 @@ class Fixture(BaseHTTPRequestHandler):
             self.send_header('Content-Type', 'image/png')
             self.end_headers()
             return self.wfile.write(data)
+        if url.path.startswith('/api/v1/secure-inputs/'):
+            return self.reply({}, 410)
+        if url.path == '/api/v1/assistant/conversations':
+            main = ROOM if 'team=' in url.query else PLATFORM_ROOM
+            return self.reply({'mainRoomId':main,'topics':list(Fixture.topics.get(main,{}).values())})
+        if url.path == '/fixture/archivedActive':
+            Fixture.active_archived = True
+            return self.reply({})
+        if url.path == '/fixture/reset':
+            Fixture.active_archived = False
         if url.path.endswith('/archive') and '/task-rooms/' in url.path:
-            return self.reply({'is_task_room': True, 'archived': False, 'can_archive': True, 'can_delete': True})
+            return self.reply({'is_task_room': True, 'archived': getattr(Fixture, 'active_archived', False), 'can_archive': True, 'can_delete': True})
+        phases = {'/fixture/start': 1, '/fixture/finish': 2, '/fixture/followup': 3, '/fixture/group': 4, '/fixture/longMain': 9, '/fixture/live': 6, '/fixture/tool': 7, '/fixture/finishTopic': 8, '/fixture/topic': 5, '/fixture/reset': 0}
+        if url.path in phases:
+            Fixture.tail_phase = phases[url.path]
+            return self.reply({})
         if url.path.endswith('/sync'):
             if 'since=' in url.query:
                 time.sleep(1)
+                phase = Fixture.tail_phase
+                if phase == 9:
+                    now = int(time.time()*1000)
+                    events = [PLATFORM_WELCOME | {'event_id':'$main'+str(i), 'origin_server_ts':now+i,
+                              'content':{'msgtype':'m.text','body':('历史回复 ' + str(i) + '。')*(i%15+1)}} for i in range(80)]
+                    events.append(PLATFORM_WELCOME | {'event_id':'$mainEnd','origin_server_ts':now+80,
+                                  'content':{'msgtype':'m.text','body':'主会话最后一条回复'}})
+                    return self.reply({'next_batch':'main', 'rooms':{'join':{PLATFORM_ROOM:{
+                        'timeline':{'events':[] if 'since=main' in url.query else events}}}}})
+                if phase in (6,7,8):
+                    item = next(iter(Fixture.topics[PLATFORM_ROOM].values()))
+                    cursor = 'live-' + str(phase)
+                    since = parse_qs(url.query)['since'][0]
+                    if phase == 6:
+                        events = [PLATFORM_WELCOME | {'event_id':'$first','sender':USER,'origin_server_ts':int(time.time()*1000)-10,
+                                  'content':{'msgtype':'m.text','body':'check'}}] + tail_events(1)[-2:]
+                        events[-1]['content']['org.agentteams.run']['blocks'] = [{'type':'thinking','content':'检查配置'}]
+                    elif phase == 7:
+                        tool = tail_events(1)[-1]
+                        tool['event_id'] = '$tool'
+                        tool['content'] = {'msgtype':'m.notice','body':'* Updated',
+                            'm.new_content':tool['content'],
+                            'm.relates_to':{'rel_type':'m.replace','event_id':'$working'}}
+                        events = [tool]
+                    else:
+                        events = tail_events(2)
+                        events[0]["content"]["org.agentteams.progress_only"] = True
+                    for event in events[1 if phase == 6 else 0:]:
+                        event['sender'] = PLATFORM_USER
+                    return self.reply({'next_batch':cursor, 'rooms':{'join':{item['roomId']:{
+                        'timeline':{'events':[] if since == cursor else events}}}}})
+                if phase and phase != 5:
+                    since = parse_qs(url.query)['since'][0]
+                    cursor = 'tail-' + str(phase)
+                    events = [] if since == cursor else tail_events(phase)
+                    return self.reply({'next_batch': cursor, 'rooms': {'join': {
+                        (TEAM_ROOM if phase == 4 else ROOM): {'timeline': {'events': events}}}}})
                 return self.reply({'next_batch': 'sync'})
             return self.reply({'next_batch': 'sync', 'rooms': {'join': {
                 ROOM: {'state': {'events': STATE}, 'timeline': {'events': [WELCOME]},
@@ -127,7 +216,7 @@ class Fixture(BaseHTTPRequestHandler):
                 TASK | {'task_id': f'clip-{i}', 'main_task_id': f'clip-{i}', 'title': f'视频片段 {i:02d}',
                         'created_at': f'2026-12-20T10:{i:02d}:00Z', 'completed_at': f'2026-12-20T10:{i:02d}:42Z'}
                 for i in range(1, 19))
-        state = STATE
+        state = PLATFORM_STATE if '!topic-' in unquote(url.path) else STATE
         for room_id, room_events in [(PLATFORM_ROOM, PLATFORM_STATE), (TEAM_ROOM, TEAM_STATE)]:
             if '/rooms/' + room_id + '/' in unquote(url.path):
                 state = room_events
@@ -136,13 +225,54 @@ class Fixture(BaseHTTPRequestHandler):
             return self.reply({'chunk': state[1:]})
         if url.path.endswith('/state'):
             return self.reply(state)
+        if url.path.endswith('/messages') and '!topic-' in unquote(url.path) and Fixture.tail_phase == 5:
+            now = int(time.time() * 1000)
+            messages = [PLATFORM_WELCOME | {'event_id': '$topic-' + str(i), 'origin_server_ts': now + i,
+                'sender': USER if i % 2 == 0 else PLATFORM_USER,
+                'content': {'msgtype':'m.text','body':'讨论记录 ' + str(i) + ('这是一条历史消息。' * (1 if i % 2 == 0 else 17))}} for i in range(33)]
+            messages.append(PLATFORM_WELCOME | {'event_id':'$card','origin_server_ts':now+33,
+                'content':{'msgtype':'m.text','body':'[secure_input:' + 'a' * 32 + ']'}})
+            messages.append(messages[-1] | {'event_id':'$repeat-card','origin_server_ts':now+34})
+            return self.reply({'chunk':messages[::-1]})
         if url.path.endswith('/messages'):
             return self.reply({'chunk': []})
         return self.reply(responses.get(url.path, {}))
 
+    def do_DELETE(self):
+        url = urlsplit(self.path)
+        query = parse_qs(url.query)
+        main = ROOM if 'team' in query else PLATFORM_ROOM
+        key = query['id'][0]
+        if query['mainRoomId'][0] != main or not Fixture.topics[main][key].get('archivedAt'):
+            return self.reply({},409)
+        del Fixture.topics[main][key]
+        return self.reply({'id':key,'deleted':True})
+
+    def do_PATCH(self):
+        url = urlsplit(self.path)
+        data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        main = ROOM if 'team=' in url.query else PLATFORM_ROOM
+        if url.path != '/api/v1/assistant/conversations' or data.get('mainRoomId') != main:
+            return self.reply({},403)
+        item = Fixture.topics[main][data['id']]
+        if 'title' in data:
+            item['title'] = data['title']
+            return self.reply(item)
+        item['archivedAt'] = time.time()*1000 if data['archived'] else 0
+        return self.reply(item)
+
     def do_POST(self):
         content = self.rfile.read(int(self.headers.get('Content-Length', 0)))
         url = urlsplit(self.path)
+        if url.path == '/api/v1/assistant/conversations':
+            value = json.loads(content)
+            main = ROOM if 'team=' in url.query else PLATFORM_ROOM
+            if value['mainRoomId'] != main:
+                return self.reply({},403)
+            key = value['id']
+            item = Fixture.topics.setdefault(main,{}).setdefault(key,{'id':key,'roomId':'!topic-'+key+':test.local',
+                'title':value['message'][:18],'createdAt':time.time()*1000})
+            return self.reply(item)
         if url.path == '/dashboard/api/auth/login/':
             self.send_response(200)
             self.send_header('Set-Cookie', 'at_dash_sess=qa; Path=/')
@@ -151,6 +281,8 @@ class Fixture(BaseHTTPRequestHandler):
                 'matrix': {'userId': USER, 'accessToken': 'dashboard-fixture'}}).encode())
         if url.path.endswith('/login'):
             return self.reply({'access_token': 'qa-fixture', 'user_id': USER})
+        if "/join/" in url.path:
+            return self.reply({"room_id":unquote(url.path.split("/join/")[1])})
         if url.path == '/_matrix/client/v3/search':
             return self.reply({'search_categories': {'room_events': {'results': [{'result': TEAM_MESSAGE}]}}})
         if url.path != '/api/v1/navigation/resolve':
@@ -185,4 +317,4 @@ class Fixture(BaseHTTPRequestHandler):
         return self.reply(response)
 
 
-ThreadingHTTPServer(('127.0.0.1', 19653), Fixture).serve_forever()
+ThreadingHTTPServer(('127.0.0.1', int(os.getenv('AT_FIXTURE_PORT','19653'))), Fixture).serve_forever()

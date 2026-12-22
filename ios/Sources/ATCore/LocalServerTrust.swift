@@ -28,16 +28,23 @@ package enum LocalServerTrust {
         UserDefaults.standard.dictionary(forKey:key) as? [String:String] ?? [:]
     }
 
-    // Enterprise LANs can use non-private addresses. Outside the usual LAN
-    // ranges require a QR fingerprint for enrollment and an exact origin pin
-    // for subsequent connections. DNS names always use system trust.
-    static func localHost(_ raw: String, pinned: Bool = false) -> String? {
+    // iPhone login can confirm the local CA fingerprint manually, including on
+    // enterprise LANs using public IP ranges. DNS names always use system trust.
+    static func loginHost(_ raw: String, scanned: Bool) -> String? {
+        #if os(iOS)
+        return localHost(raw, allowNonPrivate: true)
+        #else
+        return localHost(raw, allowNonPrivate: scanned)
+        #endif
+    }
+
+    static func localHost(_ raw: String, allowNonPrivate: Bool = false) -> String? {
         let host = raw.trimmingCharacters(in:CharacterSet(charactersIn:"[]"))
         if let ip = IPv4Address(host) {
             let b = ip.rawValue
-            if pinned || ip.isLoopback || ip.isLinkLocal || b[0] == 10 || (b[0] == 172 && (16...31).contains(b[1])) ||
+            if allowNonPrivate || ip.isLoopback || ip.isLinkLocal || b[0] == 10 || (b[0] == 172 && (16...31).contains(b[1])) ||
                 (b[0] == 192 && b[1] == 168) { return ip.debugDescription }
-        } else if let ip = IPv6Address(host), pinned || ip.isLoopback || ip.isLinkLocal || ip.rawValue[0] & 0xfe == 0xfc {
+        } else if let ip = IPv6Address(host), allowNonPrivate || ip.isLoopback || ip.isLinkLocal || ip.rawValue[0] & 0xfe == 0xfc {
             return ip.debugDescription
         }
         return nil
@@ -50,7 +57,7 @@ package enum LocalServerTrust {
 
     // Only an explicit login can enroll an origin. Never include credentials in discovery.
     package static func check(_ url: URL, expectedFingerprint: String?) async throws -> LocalTrustPrompt? {
-        guard url.scheme?.lowercased() == "https", let host = localHost(url.host ?? "", pinned: expectedFingerprint != nil) else {
+        guard url.scheme?.lowercased() == "https", let host = loginHost(url.host ?? "", scanned: expectedFingerprint != nil) else {
             if expectedFingerprint != nil { throw Failure.mismatch }
             return nil
         }
@@ -118,7 +125,7 @@ package enum LocalServerTrust {
                                completion: (URLSession.AuthChallengeDisposition,URLCredential?) -> Void) {
         let space = challenge.protectionSpace
         guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              let host = localHost(space.host, pinned: true), let pin = pins[origin(host,space.port)] else {
+              let host = localHost(space.host, allowNonPrivate: true), let pin = pins[origin(host,space.port)] else {
             return completion(.performDefaultHandling,nil)
         }
         guard let trust = space.serverTrust, (try? validate(trust,host:host)) == pin else {

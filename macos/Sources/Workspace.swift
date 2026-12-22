@@ -145,6 +145,8 @@ struct QueuedDraft: Identifiable {
     let messageImages = NSCache<NSString,CGImage>()
     let temporary: Bool
     var profile: Profile?
+    var topicDirectories: [String:[AssistantTopic]] = [:]
+    var topicRevision: [String:UUID] = [:]
     var matrix = MatrixState()
     var feeds: [String:RoomFeed] = [:]
     private struct HistoryGap:Equatable {
@@ -161,7 +163,7 @@ struct QueuedDraft: Identifiable {
     var humans: [Object] = []
     var inviters: [String:String] = [:]
     var invitationPictures: [String:Portrait] = [:]
-    private var knownPrivateRooms: Set<String> = []
+    var knownPrivateRooms: Set<String> = []
     var managers: [Object] = [] {
         didSet { knownPrivateRooms.formUnion((oldValue + managers).flatMap(managerRoomIDs)) }
     }
@@ -317,6 +319,9 @@ struct QueuedDraft: Identifiable {
     // A previous Team Admin may still be joined in Matrix after reassignment.
     func canAccessRoom(_ id:String) -> Bool {
         guard !checkingRoomAccess else { return false }
+        if let parent = topicParent(id) {
+            return topicDirectories[parent]?.contains { $0.roomId == id && !$0.archived } == true && canAccessRoom(parent)
+        }
         if let team = teams.first(where:{ $0.text("leaderDMRoomID") == id }) {
             return team.administered(by:user,account:profile?.name)
         }
@@ -330,6 +335,7 @@ struct QueuedDraft: Identifiable {
     }
 
     func assistantPeer(in room:ChatRoom) -> String? {
+        if let parent = topicParent(room.id), let main = matrix.rooms[parent] { return assistantPeer(in:main) }
         if let team = teams.first(where:{ $0.text("leaderDMRoomID") == room.id }) {
             let leaders = workers.filter {
                 $0.text("name") == team.text("leaderName") && room.members[$0.text("matrixUserID")] != nil
@@ -367,7 +373,7 @@ struct QueuedDraft: Identifiable {
 
     func listedRooms(_ rows:[Conversation]) -> [Conversation] {
         let groups = Set(teams.map { $0.text("teamRoomID") })
-        return rows.filter { $0.assistant || groups.contains($0.id) }
+        return rows.filter { ($0.assistant && topicParent($0.id) == nil) || groups.contains($0.id) }
     }
 
     func teamForGroup(_ id:String) -> String? {
@@ -388,6 +394,9 @@ struct QueuedDraft: Identifiable {
         func add(_ id: String, _ title: String, _ subtitle: String, _ assistant: Bool = false) {
             guard !id.isEmpty, matrix.rooms[id] != nil, used.insert(id).inserted,canAccessRoom(id) else { return }
             result.append(Conversation(id:id,title:title,subtitle:subtitle,assistant:assistant))
+        }
+        for (parent, topics) in topicDirectories where canAccessRoom(parent) {
+            for topic in topics where !topic.archived { add(topic.roomId,topic.title,"独立会话",true) }
         }
         for team in teams {
             let label = team["teamName"]?.string ?? team.text("name")
@@ -501,6 +510,8 @@ struct QueuedDraft: Identifiable {
         profile = nil
         homeCounts = [:]; previousVisit = nil
         selections = [:]; drafts = [:]; managers = []; workers = []; teams = []; tasks = []; taskIndexComplete = false
+        topicDirectories = [:]
+        topicRevision = [:]
         knownPrivateRooms = []
         otherDrafts = [:]
         submitted = [:]; hydrated = []; hydrating = []; roomLoadErrors = [:]; sending = []; uploads = [:]
@@ -797,6 +808,10 @@ struct QueuedDraft: Identifiable {
         for id in knownPrivateRooms where !canAccessRoom(id) { clearRoom(id,keepMembership:true) }
         if complete { taskUpdates.refresh(records.filter { !isArchived($0.room) }) }
         if oldAgents != agentIDs { for id in matrix.rooms.keys { rebuild(id) } }
+        for parent in Array(topicDirectories.keys) where canAccessRoom(parent) {
+            try? await loadTopics(parent)
+        }
+        guard session?.id == s.id,revision == resourceRevision else { return }
         resourceError = failures.isEmpty ? nil : failures.joined(separator:"\n")
         resourcesReady = true
         await restoreCache(s)
@@ -1119,7 +1134,7 @@ extension Workspace {
         history.removeAll { removed.contains($0.work.outputs.task) || removed.contains($0.work.task ?? "") }
     }
 
-    private func clearRoom(_ id:String,keepMembership:Bool = false) {
+    func clearRoom(_ id:String,keepMembership:Bool = false) {
         discardCache(id)
         history.removeAll { $0.section != .work && $0.room == id }
         if inboxJump?.room == id { inboxJump = nil }

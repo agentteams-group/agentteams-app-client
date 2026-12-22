@@ -7,6 +7,7 @@ struct AssistantIdentity: View {
     let name: String
     let role: String
     let online: Bool?
+    var staticAvatar = false
     let onTap: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scene
@@ -16,7 +17,7 @@ struct AssistantIdentity: View {
         let peer = store.assistantRooms.first { $0.id == roomID }?.target
         let agent = store.allAssistants.first { $0.matrixUserID == peer }
         let (mode,until) = activity(agent)
-        let still = reduceMotion || scene != .active || mode != .working
+        let still = staticAvatar || reduceMotion || scene != .active || mode != .working
         Button {
             onTap()
             guard !still, !nodding else { return }
@@ -35,6 +36,7 @@ struct AssistantIdentity: View {
                         .animation(.spring(duration:0.32),value:nodding)
                 }
                 Text(name).font(.meta).fontWeight(.semibold).lineLimit(1)
+                    .frame(maxWidth:staticAvatar ? 106 : nil)
                     .padding(.horizontal,9).padding(.vertical,2).foregroundStyle(Color.ink).background(Color.surface,in:Capsule())
                     .overlay { Capsule().strokeBorder(Color.line) }
             }.padding(.vertical,4).contentShape(Rectangle())

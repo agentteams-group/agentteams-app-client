@@ -36,9 +36,20 @@ struct TaskActions: View {
         return "已确认任务状态为已取消，已完成的结果仍保留。"
     }
 
+    private var unfinished: Bool {
+        guard let room else { return false }
+        return RoomArchiveStatus.hasUnfinishedTasks(room:room, tasks:store.tasks + [task].compactMap { $0 }, index:store.taskIndex)
+    }
+
+    private var deletionHint: String {
+        status?.permits(.unarchive) == true
+            ? "任务或子任务尚未结束，暂不能永久删除。可先恢复房间，再取消任务或等待完成。"
+            : "任务或子任务尚未结束，暂不能永久删除。请联系任务负责人。"
+    }
+
     private var roomActions: [RoomAction] {
         guard let status else { return [] }
-        return [.archive, .unarchive, .delete].filter(status.permits)
+        return [.archive, .unarchive, .delete].filter { status.permits($0) && ($0 != .delete || !unfinished) }
     }
 
     private var archiveButtons: some View {
@@ -150,9 +161,12 @@ struct TaskActions: View {
             if closeBar == nil, let cancellationStatus { Text(cancellationStatus).foregroundStyle(failed ? Color.waiting : Color.muted) }
             if let failure {
                 ErrorBanner(text: failure)
-                Button("刷新权限") { Task { await load() } }.buttonStyle(ActionStyle(primary: false))
+                Button("刷新状态") { Task { await store.refresh(); await load() } }.buttonStyle(ActionStyle(primary: false))
             }
             if closeBar == nil, status?.archived == true { Text("已归档 · 只读").foregroundStyle(Color.muted) }
+            if closeBar == nil, failure == nil, status?.permits(.delete) == true, unfinished {
+                Text(deletionHint).font(.copy).foregroundStyle(Color.muted)
+            }
             if task == nil {
                 HStack { archiveButtons }.labelStyle(.titleOnly).buttonStyle(ActionStyle(primary:false)).disabled(busy)
             }
@@ -175,9 +189,12 @@ struct TaskActions: View {
                     busy = true
                     defer { busy = false }
                     do {
+                        guard action != .delete || !unfinished else { failure = deletionHint; return }
                         try await store.mutate(room, name:name, action:action)
                         if closeBar != nil { closeBar?() }
                         else if action != .delete { await load() }
+                    } catch APIError.http(409, let detail) where action == .delete && detail.contains("cancel or finish the task") {
+                        failure = deletionHint
                     } catch { failure = error.localizedDescription }
                 }
             }
@@ -190,7 +207,9 @@ struct TaskActions: View {
         let detail: String
         switch action {
         case .delete: detail = "该房间的消息和关联任务文件将永久删除，无法恢复。请先保存需要的产物。"
-        case .archive: detail = "归档后所有成员将停止同步，消息与产物仍可查看。"
+        case .archive:
+            detail = "归档后所有成员将停止同步，消息与产物仍可查看。" +
+                (unfinished ? "归档不会取消任务。任务和子任务结束后才能永久删除。" : "")
         case .unarchive: detail = "恢复后可以继续协作。"
         }
         return "\(name)\n\(room ?? "")\n\(detail)"

@@ -189,9 +189,9 @@ struct HomeView: View {
         }.padding(.horizontal,15).padding(.bottom,6).background(Color.surface,in:RoundedRectangle(cornerRadius:15))
     }
 
-    private func lines(_ title:String,_ detail:String) -> some View {
+    private func lines(_ title:String,_ detail:String,titleLines:Int = 2) -> some View {
         VStack(alignment:.leading,spacing:4) {
-            Text(title).font(.subheadline).lineLimit(2)
+            Text(title).font(.subheadline).lineLimit(titleLines).truncationMode(.tail)
             Text(detail).font(.copy).foregroundStyle(Color.muted).lineLimit(1)
         }.frame(maxWidth:.infinity,minHeight:55,alignment:.leading).multilineTextAlignment(.leading)
     }
@@ -213,9 +213,9 @@ struct HomeView: View {
                         }
                     }.frame(width:19,height:19)
                 } else { Image(systemName:"clock").font(.title3).foregroundStyle(Color.waiting) }
-                lines(task.title,team.isEmpty ? status : "\(team) · \(status)")
+                lines(task.title,team.isEmpty ? status : "\(team) · \(status)",titleLines:1)
                 if !done, let progress, progress.total > 0 {
-                    Text("\(progress.completed)/\(progress.total)").font(.copy).foregroundStyle(Color.muted)
+                    Text("\(progress.completed)/\(progress.total)").font(.copy).foregroundStyle(Color.muted).fixedSize()
                 } else if let date {
                     Text(date,style:Calendar.current.isDateInToday(date) ? .time : .date).font(.meta).foregroundStyle(Color.muted)
                 }

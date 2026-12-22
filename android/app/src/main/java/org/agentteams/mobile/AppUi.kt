@@ -619,13 +619,26 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable private fun AssistantsScreen(state: AppState, model: AppViewModel) {
     val rooms = state.assistantRooms
+    var parent by remember { mutableStateOf<RoomDestination?>(null) }
+    var archive by remember { mutableStateOf(false) }
+    if (archive || parent != null) TopicBrowser(state,model,parent) { archive = false; parent = null }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp)) {
+        if (rooms.isNotEmpty()) item {
+            Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { archive = true }) { Text("已归档会话") }
+            }
+        }
         if (rooms.isEmpty()) item { EmptyRow(if (state.loading || state.matrix.nextBatch == null) "正在同步会话…" else "暂无可访问的助手。团队群聊可从我的团队进入。") }
         rooms.groupBy { dest -> if (state.teams.any { it.leaderDMRoomID == dest.id }) "团队助手" else "平台助手" }
             .forEach { (section, conversations) ->
                 item { SectionTitle(section) }
                 items(conversations, key = { it.id }) { destination ->
-                    ConversationRow(destination.name, state.matrix.rooms.getValue(destination.id), state.assistantAvatar(destination)) { model.openConversation(destination) }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) {
+                            ConversationRow(destination.name, state.matrix.rooms.getValue(destination.id), state.assistantAvatar(destination)) { model.openConversation(destination) }
+                        }
+                        IconButton(onClick = { parent = destination }) { Icon(Icons.Outlined.MoreHoriz, "切换或新建会话") }
+                    }
                 }
             }
     }

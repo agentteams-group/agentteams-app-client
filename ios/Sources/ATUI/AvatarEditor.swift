@@ -84,7 +84,7 @@ struct AvatarEditor<Current:View,Connection:View>: View {
                     self.crop = nil
                 }
             } else if expired {
-                Text("请连接 Dashboard 后更换头像")
+                Button("重试") { Task { await load() } }
                 connection()
                 Spacer()
             } else {

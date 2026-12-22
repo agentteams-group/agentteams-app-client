@@ -87,7 +87,8 @@ public struct AccountSession: Codable, Identifiable, Sendable {
     public let accessToken: String
     public let userID: String
     var dashboard: DashboardAccess?
-    public var dashboardID: UUID? { dashboard?.id }
+    public var unifiedGateway: Bool { matrix == controller }
+    public var dashboardID: UUID? { unifiedGateway ? id : dashboard?.id }
 
     public init(matrix: ServerAddress, controller: ServerAddress, accessToken: String, userID: String) {
         id = UUID(); self.matrix = matrix; self.controller = controller
@@ -235,4 +236,16 @@ public struct WorkItem: Identifiable, Sendable {
         id = "\(project.id)/\(item.task_id)/\(item.event_id ?? item.kind)"
         self.item = item; projectTitle = project.title
     }
+}
+
+public struct AssistantTopic: Decodable, Identifiable, Sendable {
+    public let id, roomId, title: String
+    public let createdAt: Double
+    public let archivedAt: Double?
+    public let deleting: Bool?
+    public var archived: Bool { (archivedAt ?? 0) > 0 }
+}
+public struct AssistantDirectory: Decodable, Sendable {
+    public let mainRoomId: String
+    public let topics: [AssistantTopic]
 }

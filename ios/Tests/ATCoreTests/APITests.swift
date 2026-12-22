@@ -490,6 +490,32 @@ struct APITests {
         await #expect(throws:APIError.self) { try await api.assistantPoses(s,name:"lead") }
     }
 
+    @Test func gatewayAvatarAndTeamFilesUseCurrentSession() async throws {
+        let address = try ServerAddress("https://gateway.example.com")
+        var s = AccountSession(matrix:address,controller:address,accessToken:"test-token",userID:"@alice:test")
+        s.dashboard = DashboardAccess(id:UUID(),cookie:"expired",matrixToken:"old")
+        let api = client { req in
+            #expect(req.value(forHTTPHeaderField:"Cookie") == nil)
+            #expect(req.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
+            switch req.url?.path {
+            case "/api/v1/avatars/presets":
+                return (200,#"{"series":[{"id":"qa","label":"QA"}],"presets":[{"id":"qa","label":"QA","series":"qa"}]}"#)
+            case "/api/v1/avatars/human/alice":
+                #expect(req.httpMethod == "PUT")
+                return (200,#"{"matrixSynced":true}"#)
+            case "/dashboard/api/agentteams/collaboration-files":
+                return (200,#"{"root":"teams/blue/shared/","objects":[]}"#)
+            default: Issue.record("unexpected gateway request"); return (404,"")
+            }
+        }
+        let library = AvatarLibrary(api:api,session:s)
+        _ = try await library.refresh()
+        let saved = try await library.save(.preset("qa"),name:"alice")
+        #expect(saved)
+        let team = try JSONDecoder().decode(Team.self,from:Data(#"{"name":"blue"}"#.utf8))
+        _ = try await api.teamFiles(s,team:team,folder:[])
+    }
+
     @Test func avatarLibraryUsesLinkedDashboardAndReportsPartialSync() async throws {
         let s = try session()
         let api = client { req in
@@ -747,6 +773,15 @@ struct APITests {
         ]
         """#.utf8))
         #expect(task("cancelled").unsettledExecutions(in:records).map(\.task_id) == ["d","e"])
+        func blocked(_ state:String, _ index:[TaskRecord] = []) -> Bool {
+            RoomArchiveStatus.hasUnfinishedTasks(room:"!test:server",tasks:[task(state)],index:index)
+        }
+        #expect(blocked("in_progress"))
+        #expect(blocked("submitted"))
+        #expect(blocked("cancelled",records))
+        #expect(!blocked("completed",Array(records.prefix(3))))
+        #expect(!blocked("blocked"))
+        #expect(!blocked("revision"))
         let t = task("submitted")
         #expect(t.mayCancel(profile:actor,userID:"@alice:s",teams:[team],main:true))
         #expect(!t.mayCancel(profile:actor,userID:"@alice:s",teams:[],main:true))

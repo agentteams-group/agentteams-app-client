@@ -3,6 +3,30 @@ import XCTest
 final class AssistantNavigationTests: XCTestCase {
     #if targetEnvironment(simulator)
     @MainActor
+    func testManualEnterpriseLoginAsksBeforeSendingCredentials() throws {
+        guard let address = ProcessInfo.processInfo.environment["AT_IOS_MANUAL_TLS_ENTRY"] else {
+            throw XCTSkip("Requires a fresh simulator and an AgentTeams HTTPS IP with a local CA.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-matrixAddress",address,"-controllerAddress",address]
+        app.launch()
+        let account = app.textFields["用户名或完整 Matrix ID"]
+        XCTAssertTrue(account.waitForExistence(timeout:8))
+        account.tap()
+        account.typeText("qa")
+        let password = app.secureTextFields["密码"]
+        password.tap()
+        password.typeText("qa")
+        app.buttons["进入工作区"].tap()
+        let prompt = app.alerts["信任此 AgentTeams 实例？"]
+        XCTAssertTrue(prompt.waitForExistence(timeout:15))
+        XCTAssertTrue(prompt.buttons["信任并登录"].exists)
+        prompt.buttons["取消"].tap()
+        XCTAssertTrue(account.waitForExistence(timeout:4))
+    }
+
+    @MainActor
     private func launchVoiceNavigation(_ commands: [String], continuous: String? = nil, home: Bool = false) throws -> XCUIApplication {
         guard let address = ProcessInfo.processInfo.environment["AT_IOS_VOICE_NAVIGATION_FIXTURE"] else {
             throw XCTSkip("Run UITests/Fixtures/voice_navigation.py and set AT_IOS_VOICE_NAVIGATION_FIXTURE.")
@@ -30,6 +54,229 @@ final class AssistantNavigationTests: XCTestCase {
             app.buttons["助手"].tap()
         }
         return app
+    }
+
+    private func phase(_ name: String) async throws {
+        let address = try XCTUnwrap(ProcessInfo.processInfo.environment["AT_IOS_VOICE_NAVIGATION_FIXTURE"])
+        let url = try XCTUnwrap(URL(string:address + "/fixture/" + name))
+        _ = try await URLSession.shared.data(from:url)
+    }
+
+    @MainActor
+    func testGroupHistoryFoldsCoordinationText() async throws {
+        let app = try launchVoiceNavigation(["查看 End Team 的消息已读状态"])
+        app.buttons["navigation.voice"].tap()
+        XCTAssertTrue(app.staticTexts["本周同步纪要"].waitForExistence(timeout:10))
+        try await phase("group")
+        let timeline = app.scrollViews["chat.timeline"]
+        let expand = timeline.buttons["展开全文"]
+        XCTAssertTrue(expand.waitForExistence(timeout:8))
+        try await phase("reset")
+        expand.tap()
+        XCTAssertTrue(timeline.buttons["收起"].waitForExistence(timeout:4))
+    }
+
+    @MainActor
+    func testCompletedAssistantFollowsTail() async throws {
+        let app = try launchVoiceNavigation([])
+        let entry = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "End Team助手")).firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout:12))
+        entry.tap()
+        let timeline = app.scrollViews["chat.timeline"]
+        XCTAssertTrue(timeline.waitForExistence(timeout:10))
+        try await phase("start")
+        let latest = app.buttons["新消息"]
+        if latest.waitForExistence(timeout:3) { latest.tap() }
+        let process = timeline.buttons["chat.process"].firstMatch
+        XCTAssertTrue(process.waitForExistence(timeout:10))
+        XCTAssertFalse(app.buttons["切换会话"].exists)
+        XCTAssertEqual(process.value as? String,"已展开")
+        try await phase("finish")
+        let end = timeline.staticTexts["回复已完整显示"]
+        XCTAssertTrue(end.waitForExistence(timeout:10))
+        XCTAssertTrue(end.wait(for:\.isHittable, toEqual:true, timeout:4))
+        XCTAssertLessThanOrEqual(end.frame.maxY, app.textFields["chat.composer"].frame.minY)
+        timeline.swipeDown()
+        XCTAssertEqual(process.value as? String,"已折叠")
+        process.tap()
+        XCTAssertEqual(process.value as? String,"已展开")
+        try await phase("followup")
+        XCTAssertTrue(latest.waitForExistence(timeout:6))
+        XCTAssertTrue(process.isHittable)
+        XCTAssertEqual(process.value as? String,"已展开")
+        try await phase("reset")
+    }
+
+    @MainActor
+    func testTopicRenameDelete() throws {
+        let app = try launchVoiceNavigation([])
+        let create = app.buttons.matching(identifier:"新建对话").firstMatch
+        XCTAssertTrue(create.waitForExistence(timeout:15))
+        create.tap()
+        let input = app.textFields["chat.composer"]
+        XCTAssertTrue(input.wait(for:\.isEnabled,toEqual:true,timeout:10))
+        input.tap()
+        input.typeText("Archive QA")
+        app.buttons["发送"].tap()
+        XCTAssertTrue(app.staticTexts["Archive QA"].waitForExistence(timeout:12))
+        app.navigationBars.buttons.firstMatch.tap()
+        let more = app.buttons["更多会话操作"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout:6))
+        more.tap()
+        app.buttons["重命名"].tap()
+        let field = app.alerts.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout:5))
+        field.tap()
+        field.typeText(" Updated")
+        app.alerts.buttons["保存"].tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label CONTAINS 'Updated'")).firstMatch.waitForExistence(timeout:6))
+        more.tap()
+        app.buttons["归档会话"].tap()
+        let archive = app.buttons["topics.archive.all"]
+        XCTAssertTrue(archive.waitForExistence(timeout:6))
+        XCTAssertTrue(more.waitForNonExistence(timeout:6))
+        XCTAssertFalse(app.buttons["已归档 (1)"].exists)
+        archive.tap()
+        let options = app.buttons["归档会话操作"]
+        XCTAssertTrue(options.waitForExistence(timeout:6))
+        options.tap()
+        app.buttons["永久删除"].tap()
+        app.alerts.buttons["取消"].tap()
+        options.tap()
+        app.buttons["永久删除"].tap()
+        app.alerts.buttons["永久删除"].tap()
+        XCTAssertTrue(app.staticTexts["暂无已归档会话"].waitForExistence(timeout:6))
+    }
+
+    @MainActor
+    func testTopicArchiveRestore() throws {
+        let app = try launchVoiceNavigation([])
+        let create = app.buttons.matching(identifier:"新建对话").firstMatch
+        XCTAssertTrue(create.waitForExistence(timeout:15))
+        create.tap()
+        let input = app.textFields["chat.composer"]
+        XCTAssertTrue(input.wait(for:\.isEnabled,toEqual:true,timeout:10))
+        input.tap()
+        input.typeText("Archive QA")
+        app.buttons["发送"].tap()
+        XCTAssertTrue(app.staticTexts["Archive QA"].waitForExistence(timeout:12))
+        app.navigationBars.buttons.firstMatch.tap()
+        let more = app.buttons["更多会话操作"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout:6))
+        more.tap()
+        app.buttons["归档会话"].tap()
+        let archive = app.buttons["topics.archive.all"]
+        XCTAssertTrue(archive.waitForExistence(timeout:6))
+        XCTAssertTrue(more.waitForNonExistence(timeout:6))
+        XCTAssertFalse(app.buttons["已归档 (1)"].exists)
+        archive.tap()
+        let restore = app.buttons["恢复会话"]
+        XCTAssertTrue(restore.waitForExistence(timeout:5))
+        app.buttons["完成"].tap()
+        let main = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "AgentTeams 助手")).firstMatch
+        XCTAssertTrue(main.waitForExistence(timeout:6))
+        main.tap()
+        let context = app.buttons["会话上下文"]
+        XCTAssertTrue(context.waitForExistence(timeout:10))
+        XCTAssertFalse(app.buttons["切换会话"].exists)
+        context.tap()
+        let current = app.descendants(matching:.any)["topics.archive.current"].firstMatch
+        XCTAssertTrue(current.waitForExistence(timeout:5),app.debugDescription)
+        current.tap()
+        XCTAssertTrue(restore.waitForExistence(timeout:5))
+        restore.tap()
+        XCTAssertTrue(restore.waitForNonExistence(timeout:6))
+        XCTAssertTrue(app.staticTexts["暂无已归档会话"].waitForExistence(timeout:6))
+    }
+
+    @MainActor
+    func testAssistantTopicSwitch() async throws {
+        let app = try launchVoiceNavigation([])
+        let create = app.buttons.matching(identifier:"新建对话").firstMatch
+        XCTAssertTrue(create.waitForExistence(timeout:15))
+        create.tap()
+        let input = app.textFields["chat.composer"]
+        XCTAssertTrue(input.wait(for:\.isEnabled,toEqual:true,timeout:10))
+        input.tap()
+        input.typeText("Topic QA planning")
+        app.buttons["发送"].tap()
+        XCTAssertTrue(app.staticTexts["Topic QA planning"].waitForExistence(timeout:12))
+        let toggle = app.buttons["切换会话"]
+        XCTAssertTrue(toggle.waitForExistence(timeout:5))
+        toggle.tap()
+        try await phase("longMain")
+        let main = app.buttons["topic.primary"]
+        XCTAssertTrue(main.waitForExistence(timeout:5))
+        main.tap()
+        XCTAssertTrue(app.textFields["chat.composer"].waitForExistence(timeout:8))
+        let mainEnd = app.staticTexts["主会话最后一条回复"]
+        XCTAssertTrue(mainEnd.waitForExistence(timeout:8))
+        XCTAssertTrue(mainEnd.wait(for:\.isHittable,toEqual:true,timeout:4))
+        XCTAssertLessThan(input.frame.minY - mainEnd.frame.maxY,100)
+        XCTAssertLessThanOrEqual(mainEnd.frame.maxY,input.frame.minY)
+        try await phase("topic")
+        toggle.tap()
+        let topic = app.buttons.matching(NSPredicate(format:"label BEGINSWITH 'Topic QA'")).firstMatch
+        XCTAssertTrue(topic.waitForExistence(timeout:6))
+        topic.tap()
+        let card = app.staticTexts["请求已过期，请让 Manager 重新发起。"]
+        XCTAssertTrue(card.waitForExistence(timeout:10))
+        XCTAssertTrue(card.wait(for:\.isHittable,toEqual:true,timeout:4))
+        XCTAssertTrue(app.staticTexts["请使用上方的安全输入卡。"].waitForExistence(timeout:4))
+        XCTAssertEqual(app.staticTexts.matching(identifier:"请求已过期，请让 Manager 重新发起。").count,1)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format:"label CONTAINS '[secure_input:'")).firstMatch.exists)
+        let heading = app.buttons["chat.heading"]
+        XCTAssertEqual(heading.frame.midX,app.frame.midX,accuracy:5)
+        input.tap()
+        input.typeText("check")
+        app.buttons["发送"].tap()
+        try await phase("live")
+        let timeline = app.scrollViews["chat.timeline"]
+        let process = timeline.buttons["chat.process"].firstMatch
+        XCTAssertTrue(process.waitForExistence(timeout:10))
+        XCTAssertTrue(process.wait(for:\.isHittable,toEqual:true,timeout:3))
+        try await phase("tool")
+        let tools = timeline.buttons.matching(NSPredicate(format:"identifier == 'chat.process' AND label CONTAINS '次工具'")).firstMatch
+        XCTAssertTrue(tools.waitForExistence(timeout:6))
+        XCTAssertTrue(tools.isHittable)
+        XCTAssertTrue(timeline.scrollViews["chat.process.steps"].firstMatch.isHittable)
+        try await phase("finishTopic")
+        let end = timeline.staticTexts["回复已完整显示"]
+        XCTAssertTrue(end.waitForExistence(timeout:10))
+        XCTAssertTrue(end.wait(for:\.isHittable,toEqual:true,timeout:4))
+        toggle.tap()
+        main.tap()
+        XCTAssertTrue(mainEnd.waitForExistence(timeout:8))
+        toggle.tap()
+        topic.tap()
+        XCTAssertTrue(timeline.staticTexts["检查完成"].waitForExistence(timeout:8))
+        let report = timeline.staticTexts["检查完成"]
+        XCTAssertTrue(report.wait(for:\.isHittable,toEqual:true,timeout:4))
+        let top = report.frame.maxY
+        let buttonsBelow = timeline.buttons.matching(identifier:"展开全文").allElementsBoundByIndex
+        let expand = try XCTUnwrap(buttonsBelow.first { $0.frame.midY > top && $0.isHittable })
+        expand.tap()
+        XCTAssertTrue(end.wait(for:\.isHittable,toEqual:true,timeout:5))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["展开或收起会话"].waitForExistence(timeout:8))
+        let buttons = app.buttons.matching(identifier:"新建对话")
+        XCTAssertTrue(buttons.element(boundBy:1).waitForExistence(timeout:6))
+        XCTAssertEqual(buttons.element(boundBy:0).frame.midX,buttons.element(boundBy:1).frame.midX,accuracy:1)
+        try await phase("reset")
+    }
+
+    @MainActor
+    func testArchivedActiveTaskCannotBeDeleted() async throws {
+        let app = try launchVoiceNavigation([],home:true)
+        try await phase("archivedActive")
+        let task = app.buttons.matching(NSPredicate(format:"label CONTAINS 'Proof'")).firstMatch
+        XCTAssertTrue(task.waitForExistence(timeout:10))
+        task.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS '暂不能永久删除'")).firstMatch.waitForExistence(timeout:8))
+        app.buttons["更多任务操作"].tap()
+        XCTAssertTrue(app.buttons["恢复"].waitForExistence(timeout:4))
+        XCTAssertFalse(app.buttons["永久删除"].exists)
+        try await phase("reset")
     }
 
     @MainActor

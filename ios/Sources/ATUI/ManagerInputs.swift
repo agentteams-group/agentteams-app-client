@@ -1,6 +1,10 @@
 import ATCore
 import SwiftUI
 
+enum SecureInputPresentation {
+    case card(SecureInputMarker), repeated(SecureInputMarker)
+}
+
 struct ManagerChatContext {
     let session: AccountSession
     let room: String
@@ -10,18 +14,18 @@ struct ManagerChatContext {
 
     var key: String { "\(session.id)|\(room)|\(manager)" }
 
-    func inputs(in messages: [ChatMessage], events: [String:MatrixEvent]) -> (markers: [String:SecureInputMarker], hidden: Set<String>) {
+    func inputs(in messages: [ChatMessage], events: [String:MatrixEvent]) -> (markers: [String:SecureInputPresentation], hidden: Set<String>) {
         var cards = [String:String]()
         var requests = [String:String]()
-        var markers = [String:SecureInputMarker]()
+        var markers = [String:SecureInputPresentation]()
         var hidden = Set<String>()
         for message in messages {
             if message.sender == session.userID {
                 guard let event = events[message.id], event.content["body"] == message.content["body"],
                       let receipt = SecureReceipt(event,user:session.userID,manager:manager,requests:requests),
-                      let card = cards[receipt.id], var marker = markers[card] else { continue }
+                      let card = cards[receipt.id], case .card(var marker) = markers[card] else { continue }
                 marker.receipt = receipt
-                markers[card] = marker
+                markers[card] = .card(marker)
                 hidden.insert(message.id)
                 continue
             }
@@ -29,7 +33,9 @@ struct ManagerChatContext {
             requests[message.id] = marker.id
             if cards[marker.id] == nil {
                 cards[marker.id] = message.id
-                markers[message.id] = marker
+                markers[message.id] = .card(marker)
+            } else {
+                markers[message.id] = .repeated(marker)
             }
         }
         return (markers,hidden)
