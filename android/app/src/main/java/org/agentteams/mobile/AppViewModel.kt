@@ -29,6 +29,7 @@ data class AppState(
     val session: AccountSession? = null, val loadingSession: Boolean = true, val profile: Profile? = null,
     val profileAvatar: String? = null,
     val matrix: MatrixState = MatrixState(), val managers: List<Assistant> = emptyList(), val workers: List<Assistant> = emptyList(),
+    val topics: Map<String,List<AssistantTopic>> = emptyMap(),
     val taskIndexComplete: Boolean = false,
     val tasks: List<BoardTask> = emptyList(), val attention: List<WorkItem> = emptyList(), val submitted: Set<String> = emptySet(),
     val loading: Boolean = false, val busy: Boolean = false, val sending: Boolean = false,
@@ -51,7 +52,10 @@ data class AppState(
     private fun Assistant.privateRooms() = (listOf(roomID, leaderDMRoomID) + matrix.directRooms[matrixUserID].orEmpty())
         .filter(String::isNotBlank)
 
+    fun topicParent(id: String): String? = topics.entries.firstOrNull { row -> row.value.any { it.roomId == id } }?.key
     fun canAccessRoom(id: String): Boolean {
+        val parent = topicParent(id)
+        if (parent != null) return topicParent(parent) == null && topics[parent].orEmpty().any { it.roomId == id && !it.archived } && canAccessRoom(parent)
         teams.firstOrNull { it.leaderDMRoomID == id }?.let { return it.isAdmin(profile, session?.userId) }
         if (managers.any { id in it.privateRooms() }) return profile?.isPlatformAdmin == true
         return id !in knownPrivateRooms
@@ -127,8 +131,8 @@ data class AppState(
     val approvals: List<Approval> get() = pendingApprovals(matrix, assistants, session?.userId.orEmpty(), submitted).filter { writable(it.roomId) }
     val assistantRooms: List<RoomDestination> get() {
         val platform = managers.mapNotNull { manager ->
-            val id = matrix.directRooms[manager.matrixUserID]?.firstOrNull { it in matrix.rooms }
-                ?: manager.roomID.takeIf { it in matrix.rooms } ?: return@mapNotNull null
+            val id = manager.roomID.takeIf { it in matrix.rooms }
+                ?: matrix.directRooms[manager.matrixUserID]?.firstOrNull { it in matrix.rooms && topicParent(it) == null } ?: return@mapNotNull null
             RoomDestination(id,
                 if (managers.size == 1) "AgentTeams助手" else "AgentTeams助手 · ${manager.name}", manager.matrixUserID)
         }
@@ -596,6 +600,10 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
         for (id in mutable.value.knownPrivateRooms.filterNot(mutable.value::canAccessRoom)) discardHistory(s, id)
         restoreCache(s)
         restorePosition(s)
+        for (parent in mutable.value.assistantRooms.filter { it.id in mutable.value.topics }) {
+            if (!current(s)) return
+            try { loadTopics(parent) } catch (e: Exception) { if (e is CancellationException) throw e }
+        }
     }
 
     private fun operation(block: suspend (AccountSession) -> Unit) {
@@ -782,6 +790,71 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
             }
             state.copy(queues = state.queues + (room to remaining))
         }
+    }
+
+    private val topicRevisions = mutableMapOf<String, String>()
+
+    private fun topicApi(s: AccountSession, parent: RoomDestination): TopicApi {
+        val state = mutable.value
+        check(current(s) && parent in state.assistantRooms)
+        val team = state.teams.firstOrNull { it.leaderDMRoomID == parent.id }
+        val scope = if (team != null) mapOf("team" to team.name)
+            else mapOf("manager" to state.managers.first { it.roomID == parent.id }.name)
+        return TopicApi(api,s,parent.id,scope)
+    }
+
+    suspend fun loadTopics(parent: RoomDestination) {
+        val s = activeSession()
+        val revision = java.util.UUID.randomUUID().toString()
+        topicRevisions[parent.id] = revision
+        val entries = topicApi(s,parent).list()
+        if (!current(s) || topicRevisions[parent.id] != revision || parent !in mutable.value.assistantRooms) return
+        val previous = mutable.value.topics[parent.id].orEmpty()
+        val gone = previous.map { it.roomId }.toSet() - entries.map { it.roomId }.toSet()
+        updateFor(s) { state ->
+            val selected = state.selectedRoom
+            val replacement = if (previous.none { it.roomId == selected?.id }) selected
+                else entries.find { !it.archived && it.roomId == selected?.id }?.let { RoomDestination(it.roomId,it.title,parent.target) } ?: parent
+            state.copy(topics = state.topics + (parent.id to entries),
+                knownPrivateRooms = state.knownPrivateRooms + entries.map { it.roomId },
+                matrix = state.matrix.copy(rooms = state.matrix.rooms - gone),
+                queues = state.queues - gone, attachments = state.attachments - gone,
+                selectedRoom = replacement)
+        }
+        gone.forEach { discardHistory(s,it) }
+    }
+
+    suspend fun changeTopic(parent: RoomDestination, topic: AssistantTopic, patch: JsonObject?) {
+        val s = activeSession()
+        check(topic in mutable.value.topics[parent.id].orEmpty())
+        val service = topicApi(s,parent)
+        if (patch == null) service.delete(topic)
+        else check(service.edit(topic.id,patch).roomId == topic.roomId)
+        if (current(s)) loadTopics(parent)
+    }
+
+    suspend fun openTopic(parent: RoomDestination, item: AssistantTopic?, draft: String, message: String) {
+        val s = activeSession()
+        val service = topicApi(s,parent)
+        val topic = item ?: service.edit(draft,buildJsonObject { put("message",message.take(300)) },true)
+        check(current(s))
+        if (item == null) loadTopics(parent)
+        val id = topic.roomId
+        fun valid() = current(s) && mutable.value.topicParent(id) == parent.id && mutable.value.canAccessRoom(id)
+        check(valid())
+        if (id !in mutable.value.matrix.rooms) api.join(s,id)
+        check(valid())
+        loadRoom(id)
+        check(valid())
+        if (mutable.value.matrix.rooms[id]?.messages?.isEmpty() == true) {
+            val page = api.messages(s,id,null)
+            updateFor(s) { state -> state.copy(matrix = state.matrix.updateRoom(id) {
+                if (it.messages.isEmpty()) it.copy(previousBatch = page.end).ingest(page.chunk.asReversed()) else it
+            }) }
+        }
+        check(valid())
+        if (item == null) check(send(id,message,parent.target,draft))
+        if (valid()) openConversation(RoomDestination(id,topic.title,parent.target))
     }
 
     fun join(id: String) = operation { s ->

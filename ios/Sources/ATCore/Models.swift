@@ -237,3 +237,15 @@ public struct WorkItem: Identifiable, Sendable {
         self.item = item; projectTitle = project.title
     }
 }
+
+public struct AssistantTopic: Decodable, Identifiable, Sendable {
+    public let id, roomId, title: String
+    public let createdAt: Double
+    public let archivedAt: Double?
+    public let deleting: Bool?
+    public var archived: Bool { (archivedAt ?? 0) > 0 }
+}
+public struct AssistantDirectory: Decodable, Sendable {
+    public let mainRoomId: String
+    public let topics: [AssistantTopic]
+}

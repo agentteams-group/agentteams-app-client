@@ -421,6 +421,7 @@ struct RoomList: View {
             HStack {
                 if embedded {
                     TextField("搜索助手",text:$store.search).textFieldStyle(.roundedBorder)
+                    TopicBrowserButton(store:store, parent:nil)
                 } else {
                     Text(store.section.rawValue).font(.system(size:18,weight:.medium))
                     Spacer()
@@ -441,7 +442,12 @@ struct RoomList: View {
                     ForEach(["平台助手","团队助手","团队群聊"],id:\.self) { group in
                         if let items = groups[group] {
                             Text(group).font(.system(size:12)).foregroundStyle(Color.muted).padding(.horizontal,8).padding(.top,9)
-                            ForEach(items) { item in roomButton(item) }
+                            ForEach(items) { item in
+                                HStack(spacing:0) {
+                                    roomButton(item)
+                                    if item.assistant { TopicBrowserButton(store:store,parent:item) }
+                                }
+                            }
                         }
                     }
                     if filtered.isEmpty { Text(store.matrix.nextBatch == nil ? "同步中…" : "暂无匹配会话").foregroundStyle(Color.muted).padding() }

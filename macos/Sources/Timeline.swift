@@ -163,12 +163,12 @@ struct Timeline: View {
     private var managerInput: ManagerChatContext? {
         guard !searching, draft.thread == nil, !room.encrypted, store.selected == room.id,
               let session = store.session, store.profile?.isControllerAdmin == true,
-              let manager = store.managers.first(where: { $0.text("name") == "default" && $0.text("roomID") == room.id }),
+              let manager = store.managers.first(where: { $0.text("roomID") == (store.topicParent(room.id) ?? room.id) && store.canAccessRoom(room.id) }),
               let target = manager["matrixUserID"]?.string, target.hasPrefix("@"), target.contains(":"), target != session.userID else { return nil }
         return ManagerChatContext(session:session,room:room.id,manager:target,api:store.api) {
             store.session?.id == session.id && store.profile?.isControllerAdmin == true && store.selected == room.id &&
             store.matrix.rooms[room.id]?.encrypted == false &&
-            store.managers.contains { $0.text("name") == "default" && $0.text("roomID") == room.id && $0.text("matrixUserID") == target }
+            store.managers.contains { $0.text("roomID") == (store.topicParent(room.id) ?? room.id) && store.canAccessRoom(room.id) && $0.text("matrixUserID") == target }
         }
     }
 
@@ -474,7 +474,7 @@ struct Timeline: View {
                                   group:store.matrix.usesGroupReadStatus(room:room.id,assistant:row.assistant)).id(draft.thread) }
             }
         }
-        .managerSquadCatalog(manager,templates:$squadTemplates,sent:$squadSent)
+        .managerSquadCatalog(store.topicParent(room.id) == nil ? manager : nil,templates:$squadTemplates,sent:$squadSent)
         .task(id:room.id) { await store.loadState(room.id) }
         .onChange(of:store.tasks) { _,_ in
             guard row.assistant,store.taskIndexComplete,store.selected == room.id else { return }
@@ -616,7 +616,7 @@ struct Timeline: View {
         }
         .frame(width:150,height:54)
         .overlay(alignment:.leading) {
-            if let manager = managerInput {
+            if let manager = managerInput, store.topicParent(room.id) == nil {
                 ManagerSquadEntry(context:manager,templates:$squadTemplates,sent:$squadSent).id(manager.key)
                     .opacity(hoverIdentity ? 1 : 0).allowsHitTesting(hoverIdentity)
             }
@@ -764,7 +764,7 @@ struct Timeline: View {
 
     func bubble(_ entry: ChatBubble, grouped:Bool, more:Bool, feed: RoomFeed, proxy: ScrollViewProxy,canWrite:Bool,canRedact:Bool,
                 live:Execution?,awaitingReply:Bool = false,managerInput:ManagerChatContext?,
-                secureMarker:SecureInputMarker?,historical:Bool,referenceTeams:[ATCore.Team]) -> some View {
+                secureMarker:SecureInputPresentation?,historical:Bool,referenceTeams:[ATCore.Team]) -> some View {
         let item = entry.message
         let file = store.chatFile(item,in:room.id)
         let all = feed.messages
@@ -773,7 +773,12 @@ struct Timeline: View {
         let recipient = item.redundantAssistantRecipient(user:store.user,peer:peer)
         let refs = TeamFile.references(in:item,teams:referenceTeams)
         let text = TeamFile.displayBody(entry.text,references:refs)
-        let visibleText = secureMarker?.message ?? item.hidingAssistantAddress(in:text,recipient:recipient)
+        let visibleText: String
+        switch secureMarker {
+        case .card(let marker): visibleText = marker.message
+        case .repeated(let marker): visibleText = marker.message.isEmpty ? "安全输入请求已在上方显示" : marker.message
+        case nil: visibleText = item.hidingAssistantAddress(in:text,recipient:recipient)
+        }
         let attachments = [file].compactMap { $0 } + refs.map { ref in
             WorkFile(source:.team(ref.team),path:ref.key,size:Int(ref.size ?? 0),
                      imageMessage:["jpg","jpeg","png","webp","gif"].contains((ref.name as NSString).pathExtension.lowercased()),
@@ -847,7 +852,7 @@ struct Timeline: View {
                 if !attachments.isEmpty {
                     TimelineFiles(store:store,files:attachments,mine:mine) { media in chatMedia(media,mine:mine) }
                 }
-                if let secureMarker, let managerInput {
+                if case .card(let secureMarker) = secureMarker, let managerInput {
                     ManagerSecureInputCard(context:managerInput,marker:secureMarker).id(managerInput.key + secureMarker.id)
                 }
                 if !mine && store.agentIDs.contains(item.sender) {

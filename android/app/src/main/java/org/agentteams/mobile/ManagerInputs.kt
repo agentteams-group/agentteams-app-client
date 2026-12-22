@@ -46,7 +46,8 @@ internal data class ManagerInputContext(val session: AccountSession, val room: S
 internal fun AppState.managerInput(room: String): ManagerInputContext? {
     val account = session ?: return null
     if (profile?.isPlatformAdmin != true || matrix.rooms[room]?.encrypted != false || archived(room)) return null
-    val target = managers.firstOrNull { it.name == "default" && it.roomID == room }?.matrixUserID ?: return null
+    if (!canAccessRoom(room)) return null
+    val target = managers.firstOrNull { it.roomID == (topicParent(room) ?: room) }?.matrixUserID ?: return null
     if (!target.startsWith("@") || ':' !in target || target == account.userId) return null
     return ManagerInputContext(account,room,target)
 }

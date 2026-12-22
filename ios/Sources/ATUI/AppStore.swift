@@ -152,7 +152,10 @@ public final class AppStore {
     private(set) var projects: [Project] = []
     private(set) var boardError: String?
     var reversed = false
-    var topics: [String:[AssistantTopic]] = [:]
+    @ObservationIgnored private var topicReads: [String:UUID] = [:]
+    var topics: [String:[AssistantTopic]] = [:] {
+        didSet { knownAssistantRooms.formUnion(topics.values.flatMap { $0.map(\.roomId) }) }
+    }
     var drafts: [String: Draft] = [:]
     private var expiredSession: (userID: String, matrix: ServerAddress, controller: ServerAddress)?
     private var restorePath: [Route] = []
@@ -212,6 +215,9 @@ public final class AppStore {
     }
 
     func allowsRoom(_ id: String) -> Bool {
+        if let parent = topics.first(where:{ $0.value.contains(where:{ $0.roomId == id }) }) {
+            return parent.value.contains { $0.roomId == id && !$0.archived } && assistantRooms.contains { $0.id == parent.key }
+        }
         if let team = teams.first(where: { $0.leaderDMRoomID == id }) { return isAdmin(team) }
         if managers.contains(where: { $0.roomID == id || $0.leaderDMRoomID == id }) {
             return profile?.permissionLevel == 1
@@ -584,6 +590,9 @@ public final class AppStore {
     func refreshContinuously(_ s: AccountSession) async {
         while !Task.isCancelled && session?.id == s.id {
             await refresh()
+            if case .room(let active) = path.last, let parent = topicParent(active), !active.newTopic {
+                await loadTopics(parent)
+            }
             do { try await Task.sleep(for: .seconds(15)) } catch { return }
         }
     }
@@ -760,6 +769,10 @@ public final class AppStore {
         guard let room = matrix.rooms[id] else { error = "尚未加入此房间。"; return }
         guard allowsRoom(id) else { error = "当前账号无权访问此助手会话。"; return }
         var destination = assistantRooms.first { $0.id == id } ?? RoomDestination(id: id, name: name ?? room.name, target: nil)
+        if let parent = assistantRooms.first(where:{ topics[$0.id]?.contains(where:{ $0.roomId == id }) == true }),
+           let topic = topics[parent.id]?.first(where:{ $0.roomId == id }) {
+            destination = RoomDestination(id:id,name:topic.title,target:parent.target,team:parent.team,parentID:parent.id)
+        }
         destination.event = event
         destination.mention = mention
         path.append(.room(destination))
@@ -1462,18 +1475,6 @@ struct RoomDestination: Identifiable, Hashable {
     var newTopic = false
 }
 
-struct AssistantTopic: Decodable, Identifiable {
-    let id, roomId, title: String
-    let createdAt: Double
-    let archivedAt: Double?
-    let deleting: Bool?
-    var archived: Bool { (archivedAt ?? 0) > 0 }
-}
-struct AssistantDirectory: Decodable {
-    let mainRoomId: String
-    let topics: [AssistantTopic]
-}
-
 extension AppStore {
     func topicScope(_ parent: RoomDestination) -> [String:String] {
         if let team = parent.team { return ["team":team] }
@@ -1482,14 +1483,29 @@ extension AppStore {
 
     func loadTopics(_ parent: RoomDestination) async {
         guard let s = session, assistantRooms.contains(parent) else { return }
+        let read = UUID()
+        topicReads[parent.id] = read
         do {
             let page = try await api.request(AssistantDirectory.self, server:s.controller,
                 path:["api","v1","assistant","conversations"],token:s.accessToken,query:topicScope(parent))
-            guard session?.id == s.id, assistantRooms.contains(parent), page.mainRoomId == parent.id else { return }
+            guard session?.id == s.id, topicReads[parent.id] == read, assistantRooms.contains(parent),
+                  page.mainRoomId == parent.id, page.topics.allSatisfy({ $0.roomId != parent.id }) else { return }
+            let previous = topics[parent.id] ?? []
             topics[parent.id] = page.topics
+            if case .room(let current) = path.last, current.parentID == parent.id, !current.newTopic,
+               previous.contains(where:{ $0.roomId == current.id }),
+               !page.topics.contains(where:{ $0.roomId == current.id && !$0.archived }) {
+                showTopic(parent,replacing:true)
+            }
+            let present = Set(page.topics.map(\.roomId))
+            for removed in previous where !present.contains(removed.roomId) {
+                revokeRoomAccess(removed.roomId)
+                matrix.rooms.removeValue(forKey:removed.roomId)
+            }
         } catch {
-            // Older controllers still support the primary conversation.
-            if session?.id == s.id { topics[parent.id] = nil }
+            // A failed refresh does not prove deletion. Retain the last verified
+            // directory while its parent is still authorized.
+            return
         }
     }
 
@@ -1528,6 +1544,7 @@ extension AppStore {
             body:["id":.string(item.id),"mainRoomId":.string(parent.id),"title":.string(title)])
         guard session?.id == s.id, assistantRooms.contains(parent), result.id == item.id,
               result.roomId == item.roomId else { throw CancellationError() }
+        topicReads[parent.id] = nil
         topics[parent.id] = topics[parent.id]?.map { $0.id == item.id ? result : $0 }
     }
 
@@ -1542,6 +1559,7 @@ extension AppStore {
         let result = try await api.request(Receipt.self, server:s.controller,
             path:["api","v1","assistant","conversations"],token:s.accessToken,method:"DELETE",query:query)
         guard session?.id == s.id, result.id == item.id, result.deleted else { throw APIError.invalidResponse }
+        topicReads[parent.id] = nil
         topics[parent.id]?.removeAll { $0.id == item.id }
         revokeRoomAccess(item.roomId)
         matrix.rooms.removeValue(forKey:item.roomId)
@@ -1559,6 +1577,7 @@ extension AppStore {
         guard result.id == item.id, result.roomId == item.roomId, result.archived == archived else {
             throw APIError.invalidResponse
         }
+        topicReads[parent.id] = nil
         topics[parent.id] = topics[parent.id]?.map { $0.id == item.id ? result : $0 }
         if archived, case .room(let current) = path.last, current.id == item.roomId {
             showTopic(parent,replacing:true)
@@ -1597,6 +1616,7 @@ extension AppStore {
             body:["id":.string(draft.id),"mainRoomId":.string(parent.id),"message":.string(String(text.prefix(300)))])
         guard session?.id == s.id, item.id == draft.id, item.roomId != parent.id else { throw CancellationError() }
         let dest = try await joinTopic(item,parent:parent,creating:true)
+        topicReads[parent.id] = nil
         topics[parent.id] = [item] + (topics[parent.id] ?? []).filter { $0.id != item.id }
         return dest
     }

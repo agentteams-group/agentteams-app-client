@@ -307,7 +307,9 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     val enteredAt = remember(destination.id) { Instant.now() }
     val noticedTasks = remember(destination.id) { mutableSetOf<String>() }
     var newTasks by remember(destination.id) { mutableStateOf(emptyList<BoardTask>()) }
-    val assistantRoom = state.assistantRooms.firstOrNull { it.id == destination.id }
+    val assistantRoom = state.assistantRooms.firstOrNull { it.id == (state.topicParent(destination.id) ?: destination.id) }
+    var topicsOpen by remember(destination.id) { mutableStateOf(false) }
+    if (topicsOpen && assistantRoom != null) TopicBrowser(state,model,assistantRoom) { topicsOpen = false }
     val assistant = assistantRoom != null
     val assistantPeer = assistantRoom?.let { it.target?.takeIf(String::isNotBlank)
         ?: members.keys.singleOrNull { id -> id in agents } }
@@ -770,7 +772,9 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                     DropdownMenu(actions, onDismissRequest = { actions = false }) {
                         Text(if (agent != null && !online) "$role · 助手不在线" else role,
                             Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall)
-                        managerInput?.let { context ->
+                        if (assistantRoom != null) DropdownMenuItem(text = { Text("切换与管理会话") },
+                            onClick = { actions = false; topicsOpen = true })
+                        managerInput?.takeIf { state.topicParent(destination.id) == null }?.let { context ->
                             ManagerSquadEntry(context,model,onSent = { squadSent = it })
                         }
                         DropdownMenuItem(text = { Text("提醒设置") },leadingIcon = { Icon(Icons.Outlined.Build,null) },
