@@ -65,12 +65,18 @@ enum Vault {
         session = Vault.read()
     }
 
+    @Published var trustPrompt: LocalTrustPrompt?
+
     func login(_ address: String, _ user: String, _ password: String) async {
         guard !busy, session == nil else { return }
         busy = true
         defer { busy = false }
         do {
             let host = try ServerAddress(address)
+            if let prompt = try await LocalServerTrust.check(host.base, expectedFingerprint: nil) {
+                trustPrompt = prompt
+                return
+            }
             let account = try await api.login(matrix: host, controller: host, username: user, password: password)
             do { try Vault.save(account) } catch {
                 try? await api.logout(account)

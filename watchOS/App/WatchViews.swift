@@ -110,6 +110,14 @@ struct Cards: View {
 }
 
 struct Detail: View {
+    @State private var expanded = false
+    private var heading: String {
+        let suffix = " · 待你确认"
+        if case .approval(let a) = card.kind, a.taskID != nil, card.title.hasSuffix(suffix) {
+            return String(card.title.dropLast(suffix.count))
+        }
+        return card.title
+    }
     let card: Card
     let approve: (Bool) -> Void
     let compose: () -> Void
@@ -119,7 +127,7 @@ struct Detail: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(card.route.name).padding(.horizontal, Layout.inset)
                 .foregroundStyle(Color.brand).font(.watchMeta)
-            Text(card.title).font(.watchBody).lineSpacing(2).padding(.horizontal, Layout.inset).fixedSize(
+            Text(heading).font(.watchBody).lineSpacing(2).padding(.horizontal, Layout.inset).fixedSize(
                 horizontal: false, vertical: true)
             switch card.kind {
             case .approval(let a):
@@ -127,7 +135,15 @@ struct Detail: View {
                     Text(reason).font(.watchMeta).lineSpacing(2).foregroundStyle(Color.quiet)
                         .padding(.horizontal, Layout.inset).fixedSize(horizontal: false, vertical: true)
                 }
-                if !a.parameters.isEmpty {
+                if a.taskID != nil {
+                    if let risk = a.riskDetails {
+                        let prefix = "是否批准「\(heading)」这份提交？"
+                        Text(risk.hasPrefix(prefix) ? String(risk.dropFirst(prefix.count)) : risk)
+                            .font(.watchMeta).foregroundStyle(Color.quiet).padding(.horizontal, Layout.inset)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if !a.parameters.isEmpty && a.taskID == nil {
                     Text(a.parameters).font(.system(size: 12, weight: .light, design: .monospaced)).fixedSize(
                         horizontal: false, vertical: true
                     )
@@ -136,7 +152,7 @@ struct Detail: View {
                     )
                     .background(Color.panel, in: RoundedRectangle(cornerRadius: 10))
                 }
-                if let risk = a.riskDetails {
+                if a.taskID == nil, let risk = a.riskDetails {
                     Text(risk).font(.watchMeta).lineSpacing(2).padding(.horizontal, Layout.inset).foregroundStyle(
                         Color.quiet)
                 }
@@ -155,6 +171,15 @@ struct Detail: View {
                     }.frame(maxWidth: .infinity).padding(.top, 3)
                 } else {
                     Text("请在 Web 或手机端核对后处理").foregroundStyle(Color.brand)
+                }
+                if a.taskID != nil && !a.parameters.isEmpty {
+                    Button(expanded ? "收起详情" : "提交详情") { expanded.toggle() }
+                        .buttonStyle(.plain).font(.watchMeta).foregroundStyle(Color.brand)
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                    if expanded {
+                        Text(a.parameters).font(.watchMeta.monospaced()).fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, Layout.inset)
+                    }
                 }
             case .run(let run):
                 if run.steer { Tile(icon: "waveform", color: .brand, title: "追加指令", action: compose) }

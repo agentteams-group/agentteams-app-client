@@ -28,10 +28,10 @@ package enum LocalServerTrust {
         UserDefaults.standard.dictionary(forKey:key) as? [String:String] ?? [:]
     }
 
-    // iPhone login can confirm the local CA fingerprint manually, including on
+    // iPhone and Apple Watch login can confirm the local CA fingerprint manually, including on
     // enterprise LANs using public IP ranges. DNS names always use system trust.
     static func loginHost(_ raw: String, scanned: Bool) -> String? {
-        #if os(iOS)
+        #if os(iOS) || os(watchOS)
         return localHost(raw, allowNonPrivate: true)
         #else
         return localHost(raw, allowNonPrivate: scanned)

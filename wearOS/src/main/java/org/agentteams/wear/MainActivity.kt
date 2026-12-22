@@ -145,7 +145,7 @@ class MainActivity : ComponentActivity() {
     val scope = rememberCoroutineScope()
     val scroll = rememberScrollState()
     val focus = remember { FocusRequester() }
-    LaunchedEffect(s.page, s.session?.id, s.issue) {
+    LaunchedEffect(s.page, s.session?.id, s.issue, s.prompt) {
         scroll.scrollTo(0)
         focus.requestFocus()
     }
@@ -170,7 +170,14 @@ class MainActivity : ComponentActivity() {
 
         if (s.busy && !roundHome) LinearProgressIndicator(Modifier.fillMaxWidth(0.52f))
         if (!roundHome && s.issue.isNotBlank()) Line(s.issue, Green, true)
-        if (s.session == null && !s.demo) {
+        val trust = s.prompt
+        if (trust != null) {
+            Line(if (trust.changed) "根证书已变更" else "核对根证书 SHA-256", Red, true)
+            Line(trust.address, Muted, true)
+            Line(trust.fingerprint.chunked(12).joinToString("\n"), Color.White, true)
+            Tile(Icons.AutoMirrored.Outlined.ArrowForward, "一致，信任") { s.confirm(true) }
+            Tile(Icons.Outlined.Close, "取消") { s.confirm(false) }
+        } else if (s.session == null && !s.demo) {
             var address by remember { mutableStateOf("https://") }
             var user by remember { mutableStateOf("") }
             var password by remember { mutableStateOf("") }
@@ -240,11 +247,16 @@ class MainActivity : ComponentActivity() {
     var confirm by remember(item) { mutableStateOf<Action?>(null) }
     Line(item.route.name, Green, true)
     if (item.question != null) { Questions(s, item, item.question); return }
-    Line(item.title)
+    val review = approval?.taskId != null
+    val title = if (review) item.title.removeSuffix(" · 待你确认") else item.title
+    Line(title)
     item.reason?.let { Line(it, Muted, true) }
     if (approval != null) {
-        if (approval.parameters.isNotBlank()) Line(approval.parameters, small = true)
-        approval.riskDetails?.let { Line(it, Muted, true) }
+        if (!review && approval.parameters.isNotBlank()) Line(approval.parameters, small = true)
+        approval.riskDetails?.let { risk ->
+            val impact = if (review) risk.removePrefix("是否批准「$title」这份提交？") else risk
+            Line(impact, Muted, true)
+        }
     }
     val action = confirm
     when {
@@ -272,6 +284,13 @@ class MainActivity : ComponentActivity() {
             if (run.stop) Tile(Stop, "停止执行", color = Red) { confirm = Action.Control(item, null) }
         }
         item.route.agent.isNotBlank() -> Tile(Icons.AutoMirrored.Outlined.ArrowBack, "语音回复") { s.page = Page.TALK }
+    }
+    if (review && approval.parameters.isNotBlank()) {
+        var expanded by remember(item) { mutableStateOf(false) }
+        TextButton(onClick = { expanded = !expanded }) {
+            Line(if (expanded) "收起详情" else "提交详情", Green, true)
+        }
+        if (expanded) Line(approval.parameters, small = true)
     }
 }
 

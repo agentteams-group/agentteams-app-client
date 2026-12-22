@@ -5,7 +5,6 @@ import android.app.job.*
 import android.content.*
 import kotlinx.coroutines.*
 import org.agentteams.mobile.SessionVault
-import org.agentteams.mobile.core.ApiClient
 
 internal fun Board.alertKeys() = items.filter { it.alert }.map { it.key }.toSet()
 
@@ -33,7 +32,7 @@ class Reminders : JobService() {
             try {
                 val vault = SessionVault(applicationContext)
                 val s = vault.load() ?: return@launch
-                val board = ApiClient().board(s)
+                val board = watchClient(this@Reminders).board(s)
                 val prefs = getSharedPreferences("alerts", 0)
                 val current = board.alertKeys()
                 val added = current - prefs.getStringSet("seen", emptySet()).orEmpty()

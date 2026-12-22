@@ -83,7 +83,40 @@ private struct SignIn: View {
     @State private var name = ""
     @State private var password = ""
 
+    private func submit() {
+        Task {
+            await store.login(address, name, password)
+            if store.trustPrompt == nil { password = "" }
+        }
+    }
+
     var body: some View {
+        if let prompt = store.trustPrompt {
+            VStack(spacing: Layout.gap) {
+                Text(prompt.changed ? "根证书已变更" : "核对根证书 SHA-256").foregroundStyle(Color.warning)
+                Text(prompt.address).font(.watchMeta)
+                Text(prompt.fingerprint).font(.watchMeta.monospaced()).fixedSize(horizontal: false, vertical: true)
+                Tile(icon: "checkmark", color: .brand, title: "一致，信任") {
+                    store.trustPrompt = nil
+                    do {
+                        try LocalServerTrust.accept(prompt)
+                        submit()
+                    } catch {
+                        password = ""
+                        store.notice = error.localizedDescription
+                    }
+                }
+                Tile(icon: "xmark", color: .quiet, title: "取消") {
+                    password = ""
+                    store.trustPrompt = nil
+                }
+            }
+        } else {
+            form
+        }
+    }
+
+    private var form: some View {
         VStack(spacing: Layout.gap) {
             TextField("实例地址", text: $address).textContentType(.URL).textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -94,10 +127,7 @@ private struct SignIn: View {
                 Text("HTTP 未加密，仅限可信局域网").font(.watchMeta).foregroundStyle(Color.warning)
             }
             Tile(icon: "arrow.right", color: .brand, title: "登录") {
-                Task {
-                    await store.login(address, name, password)
-                    password = ""
-                }
+                submit()
             }.disabled(store.busy || name.isEmpty || password.isEmpty)
         }
     }

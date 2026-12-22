@@ -16,9 +16,17 @@ enum class Page(val label: String) {
     DETAIL("详情"), TALK("语音指令"), CHOOSE("切换助手"), SETTINGS("设置")
 }
 
+fun watchClient(context: android.content.Context) = ApiClient(
+    context.noBackupFilesDir.resolve("roots.json"), "AgentTeams Wear OS", allowManualIpTrust = true
+)
+
 class WatchState(private val app: Application) : AndroidViewModel(app) {
     private val vault = SessionVault(app)
-    private val api = ApiClient(deviceName = "AgentTeams Wear OS")
+    private val api = watchClient(app)
+    var prompt by mutableStateOf<TrustPrompt?>(null)
+        private set
+    private var decision: CompletableDeferred<Boolean>? = null
+    fun confirm(accept: Boolean) { decision?.complete(accept) }
     var session by mutableStateOf<AccountSession?>(null)
     var board by mutableStateOf(Board())
     var busy by mutableStateOf(false)
@@ -65,7 +73,12 @@ class WatchState(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun login(address: String, name: String, password: String) = work {
-        val s = api.login(address, address, name, password)
+        val s = api.login(address, address, name, password) { challenge ->
+            val answer = CompletableDeferred<Boolean>()
+            decision = answer
+            prompt = challenge
+            try { answer.await() } finally { prompt = null; decision = null }
+        }
         try { vault.save(s) } catch (e: Exception) {
             runCatching { api.logout(s) }
             throw e

@@ -51,8 +51,9 @@ private fun loginFailure(service: LoginField, error: Exception): LoginFailure {
 class PreviewLimit internal constructor(val mime: String, val size: Long, val download: suspend (OutputStream) -> Unit) :
     IOException("文件过大，无法直接预览")
 
-class ApiClient(rootFile: java.io.File? = null, private val deviceName: String = "AgentTeams Android") {
-    private val lanTrust = LanTrust(rootFile)
+class ApiClient(rootFile: java.io.File? = null, private val deviceName: String = "AgentTeams Android",
+                allowManualIpTrust: Boolean = false) {
+    private val lanTrust = LanTrust(rootFile, allowManualIpTrust)
     private val client = OkHttpClient.Builder()
     .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).callTimeout(60, TimeUnit.SECONDS).build()

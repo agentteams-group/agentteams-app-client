@@ -14,7 +14,7 @@ adb -s "$WATCH_SERIAL" install -r ../wearOS/build/outputs/apk/debug/wearOS-debug
 
 启用手表无线调试后，用 adb pair 和 adb connect 配对并连接。发布版需要自行配置签名。请勿提交签名文件。
 
-使用实例完整地址、账号、密码登录。服务入口需同时提供 Matrix 与 Controller。请优先使用受信任的 HTTPS 地址，HTTP 仅限可信局域网。手表单独保存登录会话，退出时会删除凭证、清空通知并取消定时任务。
+使用实例完整地址、账号、密码登录。服务入口需同时提供 Matrix 与 Controller。使用 AgentTeams 局域网 IP 证书时，首次登录或根证书变更会显示 SHA-256 指纹。请和部署主机上的完整指纹核对，一致后再信任。HTTP 仅限可信局域网。手表单独保存登录会话，退出时会删除凭证、清空通知并取消定时任务。
 
 ## 交互和限制
 
