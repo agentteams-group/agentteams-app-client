@@ -8,6 +8,8 @@ Android、iOS 和 macOS 的共同实现目标和验收标准见 [App Client 功�
 
 [Apple Watch 客户端](watchOS/README.md) 可独立登录，在手表上处理审批、回答提问、听写指令及控制执行。支持 Xcode 开发者安装，无需安装 iPhone 客户端。
 
+[Wear OS 客户端](wearOS/README.md) 可单独安装到 Wear OS 3 及以上手表，复用 Android 的协议层和系统密钥库。
+
 ```text
 android/
   app/                        Kotlin / Jetpack Compose App、Keystore
@@ -20,6 +22,7 @@ ios/
   Sources/ATUI/                SwiftUI 页面、会话状态、钥匙串
   Tests/ATCoreTests/           接口契约与状态测试
 watchOS/                      独立 SwiftUI 手表应用、协议测试和可选开发推送网关
+wearOS/                       独立 Compose 手表应用、后台提醒与协议测试
 docs/                         共用接入说明
 scripts/check.sh              本地校验
 ```

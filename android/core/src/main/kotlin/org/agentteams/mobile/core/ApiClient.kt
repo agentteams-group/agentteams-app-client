@@ -51,7 +51,7 @@ private fun loginFailure(service: LoginField, error: Exception): LoginFailure {
 class PreviewLimit internal constructor(val mime: String, val size: Long, val download: suspend (OutputStream) -> Unit) :
     IOException("文件过大，无法直接预览")
 
-class ApiClient(rootFile: java.io.File? = null) {
+class ApiClient(rootFile: java.io.File? = null, private val deviceName: String = "AgentTeams Android") {
     private val lanTrust = LanTrust(rootFile)
     private val client = OkHttpClient.Builder()
     .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
@@ -174,7 +174,7 @@ class ApiClient(rootFile: java.io.File? = null) {
         val body = buildJsonObject {
             put("type", "m.login.password")
             putJsonObject("identifier") { put("type", "m.id.user"); put("user", username.trim()) }
-            put("password", password); put("initial_device_display_name", "AgentTeams Android")
+            put("password", password); put("initial_device_display_name", deviceName)
         }
         val login = try {
             json.decodeFromString<LoginResponse>(request(matrixAddress, listOf("_matrix", "client", "v3", "login"), method = "POST", body = body))
@@ -232,6 +232,11 @@ class ApiClient(rootFile: java.io.File? = null) {
     }
     suspend fun attention(s: AccountSession, project: Project): List<AttentionItem> =
         json.decodeFromString<AttentionResponse>(controller(s, listOf("projects", project.project_id, "attention"), project.scope)).items
+    suspend fun watchSnapshot(s: AccountSession): SyncResponse {
+        val filter = """{"room":{"timeline":{"limit":50},"state":{"types":["m.room.name","m.room.member","m.room.encryption","m.room.power_levels"]}},"presence":{"types":[]}}"""
+        return json.decodeFromString(matrix(s, listOf("sync"), query = mapOf("timeout" to "0", "filter" to filter)))
+    }
+
     suspend fun sync(s: AccountSession, since: String?, catchUp: Boolean = false): SyncResponse {
         val query = mutableMapOf("timeout" to if (since == null || catchUp) "0" else "30000",
             "filter" to """{"room":{"timeline":{"limit":50},"state":{"lazy_load_members":true}},"presence":{"types":[]}}""")

@@ -7,3 +7,5 @@ dependencyResolutionManagement {
 }
 rootProject.name = "AgentTeamsMobile"
 include(":core", ":app")
+include(":wearOS")
+project(":wearOS").projectDir = file("../wearOS")
