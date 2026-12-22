@@ -185,6 +185,22 @@ struct ConversationTests {
         #expect(room.memberAvatars.isEmpty)
     }
 
+    @Test func taskSourceDoesNotBecomeCollaborationRoom() throws {
+        let data = Data(#"""
+        {"tasks":[
+          {"task_id":"a","source_room_id":"!source:s","status":"planned"},
+          {"task_id":"b","room_id":"room:!source:s","source_room_id":"!source:s"},
+          {"task_id":"c","room_id":"room:!work:s","source_room_id":"!source:s","status":"planned"}
+        ]}
+        """#.utf8)
+        let records = try JSONDecoder().decode(TaskIndex.self, from:data).tasks ?? []
+        let tasks = TaskRecord.merge(records, workflow:[])
+        #expect(tasks.map(\.roomID) == [nil, nil, "!work:s"])
+        #expect(records.first?.source_room_id == "!source:s")
+        let failed = Data(#"{"task":{"id":"a","notifications":{"handoff":{"status":"failed"}}}}"#.utf8)
+        #expect(try JSONDecoder().decode(TaskSnapshot.self, from:failed).task.handoffFailed)
+    }
+
     @Test func taskRoomsComeFromMainTasks() throws {
         let data = Data(#"{"tasks":[{"task_id":"a","title":"主任务","team_id":"t","room_id":"room:!r:s","task_kind":"main","status":"completed"},{"task_id":"b","main_task_id":"a","task_kind":"execution","depends_on":null}]}"#.utf8)
         let tasks = try JSONDecoder().decode(TaskIndex.self, from: data)

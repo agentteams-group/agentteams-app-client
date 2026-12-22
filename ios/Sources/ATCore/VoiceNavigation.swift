@@ -223,18 +223,26 @@ package struct VoiceNavigationAction: Decodable, Equatable {
 
     // Only bypass the classifier for an explicit, read-only destination
     // that is present in this account's current index.
-    package static func quickNavigation(_ text:String, tasks:[BoardTask], assistants:[String]) -> Self? {
-        quickNavigation(text, titles:tasks.map(\.title), assistants:assistants)
+    package static func quickNavigation(_ text:String, tasks:[BoardTask], assistants:[String], hasCurrentTask:Bool = false) -> Self? {
+        quickNavigation(text, titles:tasks.map(\.title), assistants:assistants, hasCurrentTask:hasCurrentTask)
     }
 
-    package static func quickNavigation(_ text:String, titles:[String], assistants:[String]) -> Self? {
+    package static func quickNavigation(_ text:String, titles:[String], assistants:[String], hasCurrentTask:Bool = false) -> Self? {
         guard VoiceDraftCommand.content(text) == nil else { return nil }
+        if hasCurrentTask, let target = spokenTarget(normalized(text)) {
+            switch target {
+            case "拓扑","拓扑图","任务拓扑","任务拓扑图": return Self(action:.openTaskView,scope:"topology")
+            case "事件","任务事件","事件列表": return Self(action:.openTaskView,scope:"events")
+            case "概要","概览","任务概要","任务概览": return Self(action:.openTaskView,scope:"overview")
+            default: break
+            }
+        }
         if let action = local(text) { return action }
         guard var name = spokenTarget(normalized(text)), name.count <= 48 else { return nil }
         if name.hasSuffix("助手"), assistants.contains(where:{ normalized($0) == name }) {
             return Self(action:.openAssistant,target:name)
         }
-        guard let suffix = ["的任务详情","任务详情","的任务","任务"].first(where:{ name.hasSuffix($0) }) else { return nil }
+        guard let suffix = ["这个任务详情","那个任务详情","的任务详情","任务详情","这个任务","那个任务","的任务","任务"].first(where:{ name.hasSuffix($0) }) else { return nil }
         name.removeLast(suffix.count)
         guard name.count >= 2, !["当前","这个","上一个","最近","今天","昨天","所有","全部","我的","正在进行","未完成","已完成"].contains(name),
               !taskMatches(name,in:titles,title:{ $0 }).isEmpty else { return nil }
@@ -376,9 +384,9 @@ package struct VoiceIntent: Decodable {
 }
 
 extension APIClient {
-    package func classifySpeech(_ text: String, running: Bool, session: AccountSession) async throws -> VoiceIntent {
+    package func classifySpeech(_ text: String, running: Bool, hasCurrentTask: Bool = false, session: AccountSession) async throws -> VoiceIntent {
         try await request(VoiceIntent.self, server:session.controller,
             path:["api","v1","navigation","resolve"], token:session.accessToken, method:"POST",
-            body:["text":.string(text),"page":.string("chat"),"mode":.string("continuous"),"running":.bool(running)])
+            body:["text":.string(text),"page":.string("chat"),"mode":.string("continuous"),"running":.bool(running),"hasCurrentTask":.bool(hasCurrentTask)])
     }
 }

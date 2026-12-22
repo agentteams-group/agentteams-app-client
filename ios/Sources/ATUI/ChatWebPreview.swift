@@ -1,6 +1,21 @@
 import SwiftUI
 import WebKit
 
+// Only the app’s isolated world can remove a stale full-screen loading mask.
+let staticPageText = """
+(() => {
+    const body = document.body;
+    for (const el of body.children) {
+        if (getComputedStyle(el).position !== 'fixed') continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width < innerWidth * .9 || rect.height < innerHeight * .9) continue;
+        if (/^(loading|正在加载|加载中)[.…。 ]*$/i.test(el.innerText.trim()) && body.innerText.length > el.innerText.length + 20)
+            el.style.setProperty('display','none','important');
+    }
+    return body.innerText;
+})()
+"""
+
 // Render a static, offline first viewport. Never run scripts or follow links from an attachment.
 @MainActor private final class CoverNavigation: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
@@ -30,6 +45,9 @@ typealias ChatCoverImage = NSImage
         try? await Task.sleep(for:.milliseconds(50))
         guard !Task.isCancelled else { return nil }
         if !view.isLoading {
+            await withCheckedContinuation { (done: CheckedContinuation<Void,Never>) in
+                view.evaluateJavaScript(staticPageText,in:nil,in:.defaultClient) { _ in done.resume() }
+            }
             let options = WKSnapshotConfiguration()
             options.snapshotWidth = 160
             return try? await view.takeSnapshot(configuration:options)

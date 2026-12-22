@@ -587,6 +587,7 @@ internal class TaskStepOrder(graph: List<List<BoardTask>>, children: List<BoardT
             when (selected) {
                 0 -> {
                     TaskOverviewCard(task, state, children, meta, model::openTask)
+                    collaboration?.let { RoomTokenMeter(state, model.api, it) }
                     val blocked = task.stage.boardGroup == TaskStage.BLOCKED
                     if (!blocked) TaskDescription(task, meta)
                     TaskResult(task.stage, meta, showTime = false)
@@ -634,6 +635,26 @@ internal class TaskStepOrder(graph: List<List<BoardTask>>, children: List<BoardT
                     Tabs(listOf("子任务概要", "节点产物", "全部产物"), section) { section = it }
                     if (section == 0) {
                         Text("${node.assignee} · ${node.stage.label}")
+                        var requirement by remember(node.id, node.status) { mutableStateOf<TaskMetadata?>(null) }
+                        var failed by remember(node.id) { mutableStateOf(false) }
+                        var retry by remember(node.id) { mutableIntStateOf(0) }
+                        LaunchedEffect(node.id, node.status, retry) {
+                            failed = false
+                            try {
+                                requirement = model.taskMeta(node)
+                            } catch (e: Exception) {
+                                if (e is CancellationException) throw e
+                                failed = true
+                            }
+                        }
+                        SectionTitle("任务要求")
+                        val spec = requirement?.spec?.takeIf(String::isNotBlank)
+                        when {
+                            failed -> Action("未能获取最新要求，重试") { retry++ }
+                            requirement == null -> Text("正在加载任务要求…")
+                            spec == null -> Text("暂未填写节点说明")
+                            else -> MarkdownText(spec)
+                        }
                         val nodes = graph.flatten()
                         nodes.find { it.taskId == node.parentTaskId }?.let { Text("所属任务 · ${it.title}") }
                         Text("上游 · " + nodes.filter { it.taskId in node.dependencies }.joinToString { it.title }.ifBlank { "无" })

@@ -9,7 +9,6 @@ struct ChatView: View {
     var voiceAction: Binding<VoiceChatAction?>? = nil
     var listening: Binding<Bool>? = nil
     var navigating = false
-    @AppStorage("navigation.toolsCollapsed") private var toolsCollapsed = false
     private var continuous: Bool { listening?.wrappedValue == true }
     @Environment(\.colorScheme) private var appearance
     @FocusState private var composerFocused: Bool
@@ -295,6 +294,7 @@ struct ChatView: View {
                         assistantActions = true
                     }.popover(isPresented:$assistantActions) {
                         VStack(alignment:.leading,spacing:0) {
+                            RoomTokenMeter(api:store.api,session:store.session,room:destination.id).id(destination.id)
                             Text(online == false ? role + " · 助手不在线" : role)
                                 .font(.meta).foregroundStyle(Color.muted).padding(.vertical,8)
                             Divider()
@@ -323,7 +323,10 @@ struct ChatView: View {
                                 .accessibilityLabel(destination.name + "、" + role)
                                 .accessibilityAddTraits(.isHeader)
                                 .accessibilityIdentifier("chat.heading")
-                            Text(role).font(.meta).foregroundStyle(Color.muted).accessibilityHidden(true)
+                            HStack(spacing:6) {
+                                Text(role).font(.meta).foregroundStyle(Color.muted).accessibilityHidden(true)
+                                RoomTokenMeter(api:store.api,session:store.session,room:destination.id).id(destination.id)
+                            }.lineLimit(1).minimumScaleFactor(0.8)
                         }
                     }
                 }
@@ -343,7 +346,8 @@ struct ChatView: View {
         }
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(appearance == .dark ? Color.rgb(0x22252B) : Color.white, for: .navigationBar)
+        .toolbarBackground(isAssistant && !searching ? Color.clear :
+                           (appearance == .dark ? Color.rgb(0x22252B) : Color.white), for: .navigationBar)
         .toolbarBackground(isAssistant && !searching ? .hidden : .visible, for: .navigationBar)
         .toolbarColorScheme(appearance,for:.navigationBar)
         .navigationDestination(item:$previewDraft) { id in
@@ -658,7 +662,8 @@ struct ChatView: View {
         // Only older history is lazy. Keep the reply and bottom anchor in
         // the measured outer stack, including on the first nonempty render.
         let measureRows = true
-        let boundary = HistoryFrames.tailBoundary(count:messages.count,start:startIndex,pageSize:Self.pageSize)
+        // Keep short rooms in one measured stack as edits arrive.
+        let boundary = messages.count <= 64 ? 0 : HistoryFrames.tailBoundary(count:messages.count,start:startIndex,pageSize:Self.pageSize)
         #else
         let measureRows = measuredLayout ?? (!messages.isEmpty && messages.count <= 16 &&
             (destination.parentID != nil || (assistant == nil && store.tasks.contains { $0.roomID == destination.id })))
@@ -776,9 +781,6 @@ struct ChatView: View {
                         // Keep the gutter inside each row. The scroll target layout
                         // must span the viewport even as the bottom anchor changes.
                         .padding(.horizontal,12)
-                        #if os(iOS)
-                        .padding(.trailing,voiceNavigation != nil && !isAssistant ? (toolsCollapsed ? 12 : 36) : 0)
-                        #endif
                         .frame(maxWidth:.infinity,alignment:.leading)
                         .fixedSize(horizontal:false,vertical:true)
                         .id(row.id)
@@ -806,6 +808,9 @@ struct ChatView: View {
                             return geometry.frame(in:.global).minY >= frames.top - 4
                         } action: { legacyAtTop = $0 }
                         .onDisappear { legacyAtTop = false }
+                    } else if room?.historyExhausted == true, thread == nil, !messages.isEmpty {
+                        Text("已到会话开头").font(.meta).foregroundStyle(Color.muted)
+                            .frame(maxWidth:.infinity).padding(.vertical,4)
                     }
                     #if os(iOS)
                     if boundary > 0 {
@@ -830,11 +835,6 @@ struct ChatView: View {
                         }
                         .onDisappear { if #unavailable(iOS 18, macOS 15) { following = false } }
                 }.padding(.vertical, 7)
-                #if os(iOS)
-                // Assistant prose stays full-width. Its process buttons must clear the floating rail.
-                .environment(\.processDockInset,isAssistant && (showsConversationTools || voiceNavigation != nil)
-                             ? (toolsCollapsed ? 12 : 36) : 0)
-                #endif
                 .onGeometryChange(for:Int.self) { Int($0.size.height.rounded()) } action: { height in
                     frames.contentHeight = CGFloat(height)
                     if #available(iOS 18, macOS 15, *) { return }
@@ -892,7 +892,8 @@ struct ChatView: View {
                 acknowledge()
             })
             #if os(iOS)
-            .modifier(KeyboardViewport(following:following && thread == nil,focused:composerFocused,frames:frames))
+            .modifier(KeyboardViewport(following:following && thread == nil,focused:composerFocused,
+                                       floatingHeader:isAssistant && !searching && thread == nil,frames:frames))
             #endif
             .task(id:legacyAtTop ? legacyPull : nil) {
                 guard let pull = legacyPull, legacyAtTop, Date().timeIntervalSince(pull) < 2 else { return }
@@ -1041,7 +1042,7 @@ struct ChatView: View {
                       assistantPeer:peer,
                       groupChat:groupChat,
                       historicalAnswer:historicalAnswer && message.canFoldHistory(includeProgress:allowReports),
-                      progressive:following && ready && !loadingHistory && timelineCache.progressiveID == message.id,
+                      progressive:!groupChat && following && ready && !loadingHistory && timelineCache.progressiveID == message.id,
                       actions:control.map { AnyView(executionActions($0)) },
                       receipt:mine ? (results.supplementSummary ?? (groupReadStatus ? readers.groupSummary : readers.summary)) : nil,
                       openReading:mine && groupReadStatus && !readers.isEmpty ? { reading = message } : nil,
@@ -1928,6 +1929,7 @@ struct TailCorrection: Equatable {
 @available(iOS 18, macOS 15, *)
 struct BottomEdge: ViewModifier {
     let jump, track: Bool
+    var shortContentAlignment: UnitPoint = .top
     @State private var position = ScrollPosition(idType:String.self)
     #if os(iOS)
     @State private var correction: TailCorrection?
@@ -1936,7 +1938,7 @@ struct BottomEdge: ViewModifier {
     func body(content: Content) -> some View {
         content.defaultScrollAnchor(.bottom,for:.initialOffset)
             .defaultScrollAnchor(track ? .bottom : nil,for:.sizeChanges)
-            .defaultScrollAnchor(.top,for:.alignment)
+            .defaultScrollAnchor(shortContentAlignment,for:.alignment)
             .scrollPosition($position)
             #if os(iOS)
             // A live run can grow across multiple layouts while still away
@@ -1950,8 +1952,9 @@ struct BottomEdge: ViewModifier {
             }
             .task(id: track ? correction : nil) {
                 guard track, correction != nil else { return }
-                await Task.yield()
-                guard !Task.isCancelled, correction != nil else { return }
+                // Let the native size anchor settle through bursty edits.
+                do { try await Task.sleep(for:.milliseconds(90)) } catch { return }
+                guard !Task.isCancelled, track, correction != nil else { return }
                 position.scrollTo(edge:.bottom)
             }
             #endif
@@ -1979,7 +1982,7 @@ final class TimelineViewport {
 // Keep the lazy scroll view at its resting height while editing at the tail.
 // Short conversations and history readers need the actual viewport instead.
 private struct KeyboardViewport: ViewModifier {
-    let following, focused: Bool
+    let following, focused, floatingHeader: Bool
     let frames: HistoryFrames
     @State private var resting = CGSize.zero
     func body(content:Content) -> some View {
@@ -1987,9 +1990,21 @@ private struct KeyboardViewport: ViewModifier {
             let size = proxy.size
             let pinned = following && resting.width == size.width &&
                 resting.height > size.height && frames.contentHeight >= resting.height
-            content.frame(width:size.width,height:pinned ? resting.height : size.height)
+            // Keep the first row below the navigation bar at rest. Only the
+            // scrolling content can draw behind the floating controls.
+            let bleed: CGFloat = floatingHeader ? min(76,max(0,proxy.frame(in:.global).minY)) : 0
+            content.scrollClipDisabled(floatingHeader)
+                .frame(width:size.width,height:pinned ? resting.height : size.height)
                 .frame(width:size.width,height:size.height,alignment:.bottom)
-                .clipped()
+                .mask {
+                    VStack(spacing:0) {
+                        if bleed > 0 {
+                            LinearGradient(colors:[.clear,.black.opacity(0.25),.black],
+                                           startPoint:.top,endPoint:.bottom).frame(height:bleed)
+                        }
+                        Rectangle()
+                    }.padding(.top,-bleed)
+                }
                 .onChange(of:size, initial:true) { _, next in
                     if !focused && (next.width != resting.width || next.height > resting.height) { resting = next }
                 }
@@ -2025,7 +2040,7 @@ private struct ChatScroll: ViewModifier {
         }))
         if #available(iOS 18, macOS 15, *) {
             let autoFollow = track && following && !interacting && !readingProcess
-            timeline.modifier(BottomEdge(jump:jump,track:autoFollow))
+            timeline.modifier(BottomEdge(jump:jump,track:autoFollow,shortContentAlignment:.bottom))
             .onChange(of:track) { _, enabled in
                 if !enabled { activeDisclosure = nil }
             }
@@ -2098,9 +2113,10 @@ private struct ChatScroll: ViewModifier {
             }
             #endif
         } else {
-            timeline.simultaneousGesture(DragGesture().onChanged { _ in activeDisclosure = nil }.onEnded { drag in
-                legacyPull = drag.translation.height > abs(drag.translation.width) ? Date() : nil
-            })
+            timeline.defaultScrollAnchor(.bottom)
+                .simultaneousGesture(DragGesture().onChanged { _ in activeDisclosure = nil }.onEnded { drag in
+                    legacyPull = drag.translation.height > abs(drag.translation.width) ? Date() : nil
+                })
         }
     }
 

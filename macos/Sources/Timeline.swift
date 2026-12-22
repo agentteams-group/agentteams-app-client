@@ -548,6 +548,9 @@ struct Timeline: View {
             }
             Spacer()
             if !room.encrypted {
+                RoomTokenMeter(api:store.api,session:store.session,room:room.id).id(room.id)
+            }
+            if !room.encrypted {
                 if let boundary,search.isEmpty,draft.thread == nil {
                     Button("上次读到这里",systemImage:"arrow.up.to.line") {
                         self.boundary = nil

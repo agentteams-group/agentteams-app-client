@@ -98,6 +98,20 @@ final class VoiceNavigationTests: XCTestCase {
         }
     }
 
+    func testCurrentTaskTabsAndSpokenTitle() {
+        let titles = ["城市设计原稿 · 审核"]
+        func action(_ words:String, current:Bool = true) -> VoiceNavigationAction? {
+            VoiceNavigationAction.quickNavigation(words,titles:titles,assistants:[],hasCurrentTask:current)
+        }
+        XCTAssertEqual(action("打开城市设计原稿这个任务",current:false)?.target,"城市设计原稿")
+        for (words,scope) in [("打开拓扑","topology"),("查看任务事件","events"),("切换到概要","overview")] {
+            XCTAssertEqual(action(words),VoiceNavigationAction(action:.openTaskView,scope:scope))
+            XCTAssertNil(action(words,current:false))
+        }
+        XCTAssertNil(action("填入打开拓扑"))
+        XCTAssertNil(action("打开拓扑并取消任务"))
+    }
+
     func testSpokenTaskTitlesAndFollowUp() {
         let titles = ["制作春日南湖十景合集","南湖十景配乐制作","春日南湖短片"]
         for query in ["南湖十景","南湖市井的任务","南湖实景"] {

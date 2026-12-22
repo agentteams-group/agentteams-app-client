@@ -19,6 +19,7 @@ struct ArtifactOrganizer<Navigation: View>: View {
     @State private var name = ""
     @State private var creating = false
     @State private var moveAfterCreate: String?
+    @State private var deletion: String?
     @State private var importing = false
     @State private var ready = false
     @State private var busy = false
@@ -48,7 +49,7 @@ struct ArtifactOrganizer<Navigation: View>: View {
             guard WorkspaceFile.safeName(value), filter.matches(value) else { return nil }
             return WorkspaceFile(name:value,source:.personal(owner:owner,folder:[SaveDirectory.task.rawValue]))
         }
-        let visible = (uploads + files).filter { filter.matches($0.name) && (library.locations[key($0)] ?? "") == path }
+        let visible = (uploads + files).filter { library.removed?.contains(key($0)) != true && filter.matches($0.name) && (library.locations[key($0)] ?? "") == path }
         return byName ? visible.sorted { BrowserFile.workspace($0).displayName.localizedStandardCompare(BrowserFile.workspace($1).displayName) == .orderedAscending } : visible
     }
 
@@ -96,8 +97,8 @@ struct ArtifactOrganizer<Navigation: View>: View {
             }
             ForEach(rows) { file in
                 movable(key(file)) {
-                    HStack(spacing:0) {
-                        FileRow(store:store,file:file,origin:origins?.title(file) ?? (key(file).hasPrefix("upload:") ? "个人上传" : nil),
+                    ZStack(alignment:.leading) {
+                        FileRow(store:store,file:file,inList:true,origin:origins?.title(file) ?? (key(file).hasPrefix("upload:") ? "个人上传" : nil),
                                 target:task.flatMap { origins?.target(file,in:$0) })
                         if let found = locations[file] {
                             ArtifactLocationButton(store:store,session:session,owner:owner,file:file,found:found) {
@@ -132,6 +133,12 @@ struct ArtifactOrganizer<Navigation: View>: View {
             }
                 .disabled(library.adding(name,in:path) == nil)
         } message: { Text("请输入不重复的名称，不能包含斜杠") }
+        .alert("从我的产物中删除？",isPresented:Binding(get:{deletion != nil},set:{if !$0 { deletion = nil }}),presenting:deletion) { item in
+            Button("取消",role:.cancel) {}
+            Button("删除",role:.destructive) { save(library.deleting(item)) }
+        } message: { item in
+            Text((item.hasPrefix("folder:") ? "将移除此文件夹和其中的全部产物。" : "") + "保留任务原件、聊天记录和文件区副本。")
+        }
         .fileImporter(isPresented:$importing,allowedContentTypes:[.data]) { result in
             do { try upload(result.get()) } catch { failure = error.localizedDescription }
         }
@@ -141,15 +148,18 @@ struct ArtifactOrganizer<Navigation: View>: View {
         HStack(spacing:0) {
             content().frame(maxWidth:.infinity,alignment:.leading).draggable(dragToken + item)
             Menu {
+                Menu("移动到…",systemImage:"folder") {
                 ForEach([""] + library.folders.sorted(),id:\.self) { target in
                     if let next = library.moving(item,to:target) {
                         Button(target.isEmpty ? "根目录" : target) { save(next) }
                     }
                 }
                 Button("新建文件夹并移入") { moveAfterCreate = item; name = ""; creating = true }
+                }
+                Button("删除",systemImage:"trash",role:.destructive) { deletion = item }
             } label: {
-                Image(systemName:"folder.badge.arrow.forward").frame(width:44,height:44)
-            }.accessibilityLabel("移动到").disabled(!ready || busy)
+                Image(systemName:"ellipsis").frame(width:44,height:44)
+            }.accessibilityLabel("产物操作").disabled(!ready || busy)
         }
     }
 

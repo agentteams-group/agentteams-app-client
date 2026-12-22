@@ -136,6 +136,17 @@ final class AssistantNavigationTests: XCTestCase {
         let expand = timeline.buttons["展开全文"]
         XCTAssertTrue(expand.waitForExistence(timeout:8))
         try await phase("reset")
+        let composer = app.textFields["chat.composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout:4))
+        func checkShortHistory() {
+            let gap = composer.frame.minY - expand.frame.maxY
+            XCTAssertGreaterThanOrEqual(gap,0)
+            XCTAssertLessThan(gap,100, "短会话应在输入框上方留出正常的消息间距")
+        }
+        checkShortHistory()
+        capture("short-history")
+        composer.tap()
+        checkShortHistory()
         expand.tap()
         XCTAssertTrue(timeline.buttons["收起"].waitForExistence(timeout:4))
     }
@@ -560,6 +571,32 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(step.label.contains("核对输入"))
         step.tap()
         XCTAssertTrue(app.staticTexts["节点详情"].waitForExistence(timeout:5))
+    }
+
+    @MainActor
+    func testPreparingTaskKeepsDetailOpen() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["AT_IOS_PREPARING_TASK"] == "1",
+                          "Launch a fresh voice_navigation.py with AT_IOS_PREPARING_TASK=1.")
+        let app = try launchVoiceNavigation([])
+        let entry = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "AgentTeams 助手")).firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout:12))
+        entry.tap()
+        XCTAssertTrue(app.buttons["chat.tasks"].waitForExistence(timeout:8))
+        app.buttons["chat.tasks"].tap()
+        let task = app.buttons.matching(NSPredicate(format:"label CONTAINS 'Release Task'")).firstMatch
+        XCTAssertTrue(task.waitForExistence(timeout:6))
+        task.tap()
+        let button = app.buttons["进入任务房间"]
+        XCTAssertTrue(button.waitForExistence(timeout:6))
+        button.tap()
+        XCTAssertTrue(app.staticTexts["任务正在初始化，请稍候"].waitForExistence(timeout:2))
+        capture("collaboration-wait")
+        XCTAssertTrue(app.staticTexts["任务详情"].exists)
+        XCTAssertTrue(app.buttons["进入来源会话"].exists)
+        XCTAssertTrue(app.staticTexts["任务正在初始化，请稍候"].waitForNonExistence(timeout:4))
+        button.tap()
+        XCTAssertTrue(app.staticTexts["任务详情"].waitForNonExistence(timeout:5))
+        capture("collaboration-ready")
     }
 
     @MainActor

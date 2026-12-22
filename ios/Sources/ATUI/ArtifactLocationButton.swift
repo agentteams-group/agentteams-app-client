@@ -16,7 +16,8 @@ struct ArtifactLocationButton: View {
     var body: some View {
         if found.count > 0 || showing {
             Button { showing = true } label: {
-                Image(systemName:"checkmark.circle.fill").font(.system(size:15))
+                Image(systemName:"checkmark").font(.system(size:12,weight:.bold))
+                    .offset(x:8,y:9)
                     .foregroundStyle(Color.tabIndicator).frame(width:44,height:44).contentShape(Rectangle())
             }
             .buttonStyle(.plain).accessibilityLabel("已保存，查看文件位置")

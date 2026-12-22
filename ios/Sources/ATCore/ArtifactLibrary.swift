@@ -6,7 +6,23 @@ package struct ArtifactLibrary: Codable, Equatable {
     package var folders: [String] = []
     package var locations: [String:String] = [:]
     package var uploads: [String] = []
+    package var removed: Set<String>?
     package init() {}
+
+    package func deleting(_ item: String) -> Self {
+        var next = self
+        if item.hasPrefix("folder:") {
+            let folder = String(item.dropFirst(7))
+            func inside(_ path: String) -> Bool { path == folder || path.hasPrefix(folder + "/") }
+            next.folders.removeAll(where:inside)
+            for (key,path) in locations where inside(path) { next = next.deleting(key) }
+        } else {
+            next.locations[item] = nil
+            if item.hasPrefix("upload:") { next.uploads.removeAll { $0 == String(item.dropFirst(7)) } }
+            else { next.removed = (removed ?? []).union([item]) }
+        }
+        return next
+    }
 
     package static func digest(_ fields: [String]) -> String {
         SHA256.hash(data:Data(fields.joined(separator:"\0").utf8)).map { String(format:"%02x",$0) }.joined()

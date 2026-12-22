@@ -1,6 +1,7 @@
 package org.agentteams.mobile
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -226,6 +227,34 @@ import org.agentteams.mobile.core.*
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable internal fun RoomTokenMeter(state: AppState, api: ApiClient, room: String) {
+    val session = state.session ?: return
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    key(session.id, room) {
+        var usage by remember { mutableStateOf<RoomUsage?>(null) }
+        var details by remember { mutableStateOf(false) }
+        LaunchedEffect(lifecycle) {
+            if (!lifecycle.isAtLeast(Lifecycle.State.STARTED)) return@LaunchedEffect
+            while (isActive) {
+                val next = try { api.roomUsage(session, room) }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { null }
+                ensureActive()
+                usage = next
+                delay(60_000)
+            }
+        }
+        usage?.let { u ->
+            Text("${u.summary} tokens", Modifier.clickable { details = true },
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            if (details) AlertDialog(onDismissRequest = { details = false },
+                title = { Text("会话用量 · ${u.turns} 轮") },
+                text = { Text("总计 ${u.total}\n输入 ${u.input}\n其中缓存命中 ${u.cached}\n输出 ${u.output}\n\n仅统计已上报的轮次，缓存已计入输入。") },
+                confirmButton = { TextButton(onClick = { details = false }) { Text("完成") } })
         }
     }
 }

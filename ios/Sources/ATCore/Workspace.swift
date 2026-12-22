@@ -5,6 +5,12 @@ public struct TaskSnapshot: Decodable, Sendable {
     public struct Detail: Decodable, Sendable {
         public let id: String
         public let title, team, roomId, status, spec, summary, assignedTo, originEventId, resultStatus: String?
+        private struct Notifications: Decodable {
+            struct Handoff: Decodable { let status: String? }
+            let handoff: Handoff?
+        }
+        private let notifications: Notifications?
+        package var handoffFailed: Bool { notifications?.handoff?.status == "failed" }
         public let nodes: [TaskNode]?
         public let artifacts: [Artifact]?
         private let projectId: String?

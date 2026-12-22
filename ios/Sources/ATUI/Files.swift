@@ -62,7 +62,7 @@ struct FileThumbnail: View {
         .task(id:visible) {
             guard visible else { deck = nil; return }
             guard cover == nil, deck == nil else { return }
-            guard file.hasThumbnail, let session = store.session, let size = file.size, size > 0, size <= 16 * 1024 * 1024,
+            guard file.hasThumbnail, let session = store.session, let size = file.size, size > 0, size <= (file.name.lowercased().hasSuffix(".pptx") ? 32 : 16) * 1024 * 1024,
                   let local = try? await file.original(in:store,session:session) else { return }
             defer { withExtendedLifetime(local) {} }
             if ["html","htm"].contains(local.url.pathExtension.lowercased()) {
@@ -106,8 +106,10 @@ struct FileRow: View {
     private var target: ArtifactTarget?
     private var imageURI: String?
     private var inList = false
+    private var organized = false
     init(store: AppStore, file: WorkspaceFile, imageURI: String? = nil, inList: Bool = false,
          origin: String? = nil, target: ArtifactTarget? = nil, showOrigin: Bool = true) {
+        self.organized = inList
         self.showOrigin = showOrigin
         self.target = target
         self.origin = origin
@@ -185,9 +187,11 @@ struct FileRow: View {
                 }.foregroundStyle(Color.muted).font(.meta)
             }.multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:largeText)
             Spacer()
-            if !inList { Image(systemName:chat && file.destination != nil ? "ellipsis" : "chevron.right").font(.meta).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
-        }.frame(minHeight: 44).padding(.horizontal, 8).padding(.vertical,chat ? 6 : 0)
-            .background(chat ? Color.surface : Color.canvas, in: RoundedRectangle(cornerRadius:chat ? 12 : 8))
+            if !inList && !browser { Image(systemName:chat && file.destination != nil ? "ellipsis" : "chevron.right").font(.meta).dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
+        }.frame(minHeight:browser || organized ? 54 : 44)
+            .padding(.horizontal,8).padding(.vertical,chat ? 6 : 0)
+            .contentShape(Rectangle())
+            .background(chat ? Color.surface : (browser || organized ? Color.clear : Color.canvas), in: RoundedRectangle(cornerRadius:chat ? 12 : 8))
             .overlay { if chat { RoundedRectangle(cornerRadius:12).stroke(Color.line) } }
     }
     private func extensionBadge(_ ext:String,tone:Color) -> some View {
@@ -218,6 +222,11 @@ struct FileRow: View {
 }
 
 enum PreviewLimit {
+    static let sourceLimit = 2_000_000
+    static func canDecode(_ ext: String, size: Int64) -> Bool {
+        size <= sourceLimit || (["html", "htm"].contains(ext.lowercased()) && !exceeded(ext, size:size))
+    }
+
     static func megabytes(_ ext: String) -> Int64 {
         ["pdf","ppt","pptx"].contains(ext.lowercased()) ? 50 : 5
     }
@@ -255,12 +264,12 @@ private struct PreviewContent: View {
     var body: some View {
         if let source {
             let html = ["html","htm"].contains(ext)
-            Tabs(labels: html ? ["网页","正文","源码"] : ["预览","源码"], selected: $mode)
+            Tabs(labels: html ? (source.utf8.count > PreviewLimit.sourceLimit ? ["网页","正文"] : ["网页","正文","源码"]) : ["预览","源码"], selected: $mode)
             #if os(iOS)
             if html && mode == 0 { SafeHTML(source: source, readable: $readable) }
             else if html && mode == 1 {
                 ScrollView {
-                    Text(readable ?? "暂无可提取的正文，请切换至源码。")
+                    Text(readable ?? "暂无可提取的正文。")
                         .frame(maxWidth: .infinity, alignment: .leading).lineSpacing(4).textSelection(.enabled)
                 }
             } else { text(source) }
@@ -271,7 +280,7 @@ private struct PreviewContent: View {
             #if os(iOS)
             if ext == "pdf" { PDFPages(url:url) }
             else if ["ppt","pptx"].contains(ext) { SlidesPreview(url:url) }
-            else if ["html","htm"].contains(ext) { Text("网页过大或编码不支持。") }
+            else if ["html","htm"].contains(ext) { Text("网页编码不支持，请使用 UTF-8 格式。") }
             else if QLPreviewController.canPreview(url as NSURL) { QuickPreview(url: url) }
             else { Text("此格式无法预览。") }
             #else
@@ -336,7 +345,7 @@ struct DraftPreview: View {
     }
 
     private var source: String? {
-        guard file.data.count <= 2_000_000, PreviewContent.isText(file.ext) || file.mime.hasPrefix("text/") else { return nil }
+        guard PreviewLimit.canDecode(file.ext,size:Int64(file.data.count)), PreviewContent.isText(file.ext) || file.mime.hasPrefix("text/") else { return nil }
         return String(data:file.data,encoding:.utf8)
     }
 }
@@ -564,7 +573,7 @@ private struct FilePreviewPage: View {
             guard let result = try await file.original(in:store,session:s) else { return }
             if !PreviewLimit.exceeded(ext,size:result.size),
                PreviewContent.isText(ext) {
-                if result.size <= 2_000_000 {
+                if PreviewLimit.canDecode(ext,size:result.size) {
                     source = try? String(contentsOf:result.url,encoding:.utf8)
                 } else { state = "文件较大，已关闭源码模式。" }
             }
@@ -645,7 +654,8 @@ private struct SafeHTML: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             // Read only the rendered text in an isolated world, never enable document scripts.
-            webView.evaluateJavaScript("document.body.innerText", in: nil, in: .defaultClient) { [weak self] result in
+            // Static snapshots can retain a full-screen loading mask after scripts are disabled.
+            webView.evaluateJavaScript(staticPageText, in: nil, in: .defaultClient) { [weak self] result in
                 if case .success(let value) = result, let text = value as? String, !text.isEmpty {
                     self?.output.wrappedValue = text
                 }
@@ -663,7 +673,7 @@ private struct SafeHTML: UIViewRepresentable {
         view.loadHTMLString("""
         <!doctype html>
         <meta charset="utf-8">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         \(source)
         <style>:lang(zh):not(code, pre, svg *) { font-family: "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif !important }</style>

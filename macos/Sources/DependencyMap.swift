@@ -13,7 +13,7 @@ private struct MapLayout {
         card = CGSize(width:Self.cardWidth * scale,height:68)
         let stride = card.width + Self.gap
         let width = CGFloat(max(1,graph.columns.count)) * stride - Self.gap
-        let height = CGFloat(graph.columns.map(\.count).max() ?? 1) * 96 - 20
+        let height = CGFloat(graph.columns.map(\.count).max() ?? 1) * 96 + 8
         size = CGSize(width:width,height:height)
         for (column,nodes) in graph.columns.enumerated() {
             for (row,node) in nodes.enumerated() {
@@ -154,6 +154,7 @@ struct DependencyMap: View {
             case "全部节点产物": NodeFiles(store:store,tasks:graph.nodes).id("all")
             default:
                 Text([current.owner.isEmpty ? "未分配" : current.owner,current.stage].joined(separator:" · ")).font(.callout)
+                NodeRequirement(store:store,item:current).id(current.id)
                 relationship("上游",nodes:graph.upstream(of:current))
                 relationship("下游",nodes:graph.downstream(of:current))
             }
@@ -199,7 +200,16 @@ struct DependencyMap: View {
                     let mid = (a.x + b.x)/2
                     var path = Path()
                     path.move(to:a)
-                    path.addCurve(to:b,control1:CGPoint(x:mid,y:a.y),control2:CGPoint(x:mid,y:b.y))
+                    if b.x - a.x > MapLayout.gap + 1 {
+                        let y: CGFloat = b.y >= a.y ? layout.size.height - 7 : 7
+                        path.addLine(to:CGPoint(x:a.x+14,y:a.y))
+                        path.addLine(to:CGPoint(x:a.x+14,y:y))
+                        path.addLine(to:CGPoint(x:b.x-14,y:y))
+                        path.addLine(to:CGPoint(x:b.x-14,y:b.y))
+                        path.addLine(to:b)
+                    } else {
+                        path.addCurve(to:b,control1:CGPoint(x:mid,y:a.y),control2:CGPoint(x:mid,y:b.y))
+                    }
                     path.move(to:CGPoint(x:b.x-6,y:b.y-4))
                     path.addLine(to:b)
                     path.addLine(to:CGPoint(x:b.x-6,y:b.y+4))
@@ -305,5 +315,35 @@ private struct NodeFiles: View {
             files[task.id] = result
             failed.remove(task.id)
         } catch { if !Task.isCancelled { failed.insert(task.id) } }
+    }
+}
+
+private struct NodeRequirement: View {
+    let store: Workspace
+    let item: WorkItemRecord
+    @State private var spec: String?
+    @State private var failed = false
+    @State private var retry = 0
+    @State private var loading = true
+    var body: some View {
+        VStack(alignment:.leading,spacing:6) {
+            Text("任务要求").font(.headline)
+            if let text = spec ?? item.raw["spec"]?.string, !text.isEmpty {
+                MarkdownDocument(text:text).textSelection(.enabled)
+            } else if loading { ProgressView().controlSize(.small) }
+            else if !failed { Text("暂未填写节点说明").foregroundStyle(.secondary) }
+            if failed { Button("未能获取最新要求，重试") { retry += 1 }.buttonStyle(.link) }
+        }.task(id:retry) {
+            loading = true
+            failed = false
+            defer { loading = false }
+            guard let s = store.session, !item.projectSummary else { return }
+            do {
+                let meta = try await store.api.controllerJSON(s,item.path + (item.workflowNode ? [] : ["meta"]),query:item.query)
+                guard !Task.isCancelled, store.session?.id == s.id else { return }
+                if let id = meta["task_id"]?.string, id != item.key { throw APIError.invalidResponse }
+                spec = meta["spec"]?.string ?? meta["spec"]?.object?["note"]?.string
+            } catch { if !Task.isCancelled { failed = true } }
+        }
     }
 }
