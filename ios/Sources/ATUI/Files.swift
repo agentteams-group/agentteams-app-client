@@ -51,6 +51,12 @@ private struct ChatDocumentCover: View {
             guard let session = store.session, let size = file.size, size > 0, size <= 16 * 1024 * 1024,
                   let local = try? await file.original(in:store,session:session) else { return }
             defer { withExtendedLifetime(local) {} }
+            if ["html","htm"].contains(local.url.pathExtension.lowercased()) {
+                guard size <= 8*1024*1024, let bytes = try? Data(contentsOf:local.url,options:.mappedIfSafe) else { return }
+                let image = await chatHTMLCover(bytes)
+                if !Task.isCancelled && store.session?.id == session.id { cover = image }
+                return
+            }
             if local.url.pathExtension.lowercased() == "pdf" {
                 cover = PDFDocument(url:local.url)?.page(at:0)?.thumbnail(of:CGSize(width:240,height:156),for:.cropBox)
                 return
@@ -98,7 +104,7 @@ struct FileRow: View {
                 Group {
                     #if os(iOS)
                     Color.canvas.aspectRatio(16/9,contentMode:.fit)
-                        .frame(maxWidth:512)
+                        .frame(maxWidth:320)
                         .overlay { ImageThumbnail(source:.matrix(store,imageURI)) }
                     #else
                     ImageThumbnail(source:.matrix(store,imageURI))
@@ -125,7 +131,7 @@ struct FileRow: View {
                 default: .muted
                 }
                 #if os(iOS)
-                if ["PDF","PPT","PPTX"].contains(ext) {
+                if ["PDF","PPT","PPTX","HTML","HTM"].contains(ext) {
                     ChatDocumentCover(store:store,file:file).id(file)
                 } else {
                     extensionBadge(ext,tone:tone)

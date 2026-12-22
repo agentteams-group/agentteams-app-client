@@ -1,6 +1,43 @@
 import SwiftUI
 import WebKit
 
+// Render a static, offline first viewport. Never run scripts or follow links from an attachment.
+@MainActor private final class CoverNavigation: NSObject, WKNavigationDelegate {
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        decisionHandler(action.request.url?.absoluteString == "about:blank" && action.navigationType == .other ? .allow : .cancel)
+    }
+}
+
+#if os(iOS)
+typealias ChatCoverImage = UIImage
+#else
+typealias ChatCoverImage = NSImage
+#endif
+
+@MainActor func chatHTMLCover(_ data: Data) async -> ChatCoverImage? {
+    guard !data.isEmpty, data.count <= 8 * 1024 * 1024 else { return nil }
+    let config = WKWebViewConfiguration()
+    config.websiteDataStore = .nonPersistent()
+    config.defaultWebpagePreferences.allowsContentJavaScript = false
+    let view = WKWebView(frame: CGRect(x:0,y:0,width:800,height:800),configuration:config)
+    let navigation = CoverNavigation()
+    view.navigationDelegate = navigation
+    defer { view.stopLoading(); withExtendedLifetime(navigation) {} }
+    let policy = #"<meta charset="utf-8"><meta name="viewport" content="width=800"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">"#
+    view.loadHTMLString(policy + String(decoding:data,as:UTF8.self),baseURL:nil)
+    for _ in 0..<60 {
+        try? await Task.sleep(for:.milliseconds(50))
+        guard !Task.isCancelled else { return nil }
+        if !view.isLoading {
+            let options = WKSnapshotConfiguration()
+            options.snapshotWidth = 160
+            return try? await view.takeSnapshot(configuration:options)
+        }
+    }
+    return nil
+}
+
 struct ChatWebLink: Identifiable, Equatable {
     let id: URL
     init?(_ url: URL) {

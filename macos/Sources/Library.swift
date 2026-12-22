@@ -33,10 +33,15 @@ private struct ChatFileIcon: View {
         }.frame(width:44,height:44).clipShape(RoundedRectangle(cornerRadius:8))
             .task(id:file.id) {
                 thumbnail = nil
-                guard !file.sensitive, ["ppt","pptx","pdf"].contains(file.type),
+                guard !file.sensitive, ["ppt","pptx","pdf","html","htm"].contains(file.type),
                       file.size > 0, file.size <= 16*1024*1024, let login = store?.signed,
-                      let bytes = try? await file.read(login,limit:16*1024*1024), !Task.isCancelled,
-                      let local = try? FileDownload(previewing:bytes,name:file.name) else { return }
+                      let bytes = try? await file.read(login,limit:16*1024*1024), !Task.isCancelled else { return }
+                if ["html","htm"].contains(file.type) {
+                    let image = await chatHTMLCover(bytes)
+                    if !Task.isCancelled && store?.signed?.account.id == login.account.id { thumbnail = image }
+                    return
+                }
+                guard let local = try? FileDownload(previewing:bytes,name:file.name) else { return }
                 defer { withExtendedLifetime(local) {} }
                 let request = QLThumbnailGenerator.Request(fileAt:local.url,size:CGSize(width:160,height:160),
                     scale:1,representationTypes:.thumbnail)
