@@ -70,13 +70,12 @@ struct WorkspaceSearchField: View {
     let shortTitle: String
     @Binding var text: String
     @FocusState private var focused: Bool
-    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         HStack {
             Image(systemName:"magnifyingglass").foregroundStyle(Color.muted)
                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge).accessibilityHidden(true)
-            TextField(title,text:$text,prompt:Text(size.isAccessibilitySize ? shortTitle : title).foregroundColor(.muted))
+            TextField(title,text:$text,prompt:Text(shortTitle).foregroundColor(.muted))
                 .textFieldStyle(.plain).accessibilityLabel(title).focused($focused)
         }.frame(minWidth:44,minHeight:44).contentShape(Rectangle())
             .onTapGesture { focused = true }

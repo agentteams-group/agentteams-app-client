@@ -191,7 +191,7 @@ class Fixture(BaseHTTPRequestHandler):
             '/api/v1/teams': {'teams': [{'name': 'end-team', 'teamName': 'End Team', 'admin': {'name': 'qa', 'matrixUserId': USER},
                                         'leaderName': 'end-team-leader', 'leaderDMRoomID': ROOM, 'teamRoomID': TEAM_ROOM}]},
             '/api/v1/managers': {'managers': [
-                {'name': 'default', 'phase': 'Running', 'matrixUserID': PLATFORM_USER, 'roomID': PLATFORM_ROOM},
+                {'name': 'default', 'phase': 'Running', 'agentStatus': 'running', 'matrixUserID': PLATFORM_USER, 'roomID': PLATFORM_ROOM},
                 {'name': 'end-team-leader', 'phase': 'Running', 'state': 'Sleeping', 'matrixUserID': ASSISTANT, 'leaderDMRoomID': ROOM},
             ]},
             '/api/v1/workers': {'workers': []},

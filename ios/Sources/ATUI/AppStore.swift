@@ -705,7 +705,7 @@ public final class AppStore {
             } else if TaskBoardFilter.mayUseCachedWorkflow(after:error) {
                 cachedWorkflowIDs = Set(tasks.filter { !$0.projectID.isEmpty }.map(\.id))
             }
-            failures.append("任务看板：\(error.localizedDescription)")
+            failures.append("任务：\(error.localizedDescription)")
         }
         guard session?.id == s.id, !Task.isCancelled else { return }
         boardError = boardFailure

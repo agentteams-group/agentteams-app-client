@@ -561,7 +561,7 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
                 catch (error: ApiException) { if (error.status == 403) emptyList() else throw error }
             }?.let { value -> updateFor(s) { it.updatePrivateDirectories(teams = value) } }
             load("归档房间") { loadArchived() }
-            load("任务看板") { api.projects(s) }?.let { projects ->
+            load("任务") { api.projects(s) }?.let { projects ->
                 val tasks = mutableListOf<BoardTask>()
                 val attention = mutableListOf<WorkItem>()
                 projects.forEach { project ->
@@ -627,6 +627,23 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
 
     suspend fun taskMeta(task: BoardTask) = api.taskMeta(activeSession(), task)
     suspend fun taskTraces(task: BoardTask) = api.taskTraces(activeSession(), task)
+    suspend fun artifactLibrary(session: AccountSession, scope: String, save: ArtifactLibrary? = null): ArtifactLibrary {
+        check(session.id == activeSession().id)
+        return api.artifactLibrary(session, scope, save)
+    }
+    suspend fun uploadArtifact(session: AccountSession, name: String, file: FilePayload): String {
+        check(session.id == activeSession().id)
+        return api.uploadArtifact(session, humanName(session), name, file)
+    }
+    suspend fun artifactLocations(session: AccountSession, task: BoardTask, files: List<TaskFile>): Map<TaskFile, ArtifactLocations> {
+        check(current(session))
+        val teams = mutable.value.teams
+        val result = api.artifactLocations(session, humanName(session), teams, task, files)
+        check(current(session) && mutable.value.teams == teams && mutable.value.session?.dashboard == session.dashboard) {
+            "文件区已变化，请重新查找"
+        }
+        return result
+    }
     suspend fun taskFiles(task: BoardTask) = api.taskFiles(activeSession(), task)
     internal fun taskPreview(task: BoardTask, file: TaskFile): PreviewRequest {
         val session = activeSession()

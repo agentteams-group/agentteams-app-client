@@ -4,6 +4,7 @@ import ATCore
 
 final class VoiceNavigationTests: XCTestCase {
     func testFixedDestinationsResolveLocally() {
+        XCTAssertEqual(VoiceNavigationAction.local("打开文件"), .init(action:.openPage,target:"files"))
         XCTAssertEqual(VoiceNavigationAction.local("  打开产物。 "), .init(action:.openArtifacts))
         XCTAssertEqual(VoiceNavigationAction.local("打开我的产物"), .init(action:.openArtifacts))
         XCTAssertEqual(VoiceNavigationAction.local("打开任务首页"), .init(action:.openTaskBoard))
@@ -26,6 +27,7 @@ final class VoiceNavigationTests: XCTestCase {
             VoiceNavigationAction.quickNavigation(text,tasks:tasks,assistants:["Sample 助手"])
         }
         XCTAssertEqual(quick("帮我进一下任务看板吧")?.action,.openTaskBoard)
+        XCTAssertEqual(quick("打开任务")?.action,.openTaskBoard)
         XCTAssertEqual(quick("打开会话文件")?.target,"chat_files")
         XCTAssertEqual(quick("请帮我打开南湖市井的任务。")?.action,.openTask)
         XCTAssertEqual(quick("打开 Sample 助手")?.action,.openAssistant)

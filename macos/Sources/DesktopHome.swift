@@ -230,7 +230,7 @@ struct DesktopHome: View {
             HStack {
                 Text("任务动态").font(.system(size:19))
                 Spacer()
-                Button("任务看板 ›") { store.work.page = .tasks; store.switchSection(.work) }.foregroundStyle(.secondary)
+                Button("任务 ›") { store.work.page = .tasks; store.switchSection(.work) }.foregroundStyle(.secondary)
             }.padding(.bottom,10)
             if tasks.isEmpty { Text(!store.resourcesReady ? "正在加载任务…" : store.resourceError == nil ? "暂无任务动态" : "任务暂时无法加载").foregroundStyle(.secondary).padding(.vertical) }
             ForEach(tasks) { item in

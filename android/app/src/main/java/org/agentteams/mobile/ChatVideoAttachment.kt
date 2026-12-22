@@ -78,11 +78,28 @@ import org.agentteams.mobile.core.FilePayload
 import java.io.File
 import java.util.UUID
 
+internal fun videoPoster(temporary: File): Pair<Bitmap?, Long?> {
+    val reader = MediaMetadataRetriever()
+    return try {
+        reader.setDataSource(temporary.absolutePath)
+        val frame = if (Build.VERSION.SDK_INT >= 27)
+            reader.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 536, 302)
+        else reader.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        val seconds = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.div(1000)
+        frame to seconds
+    } catch (_: RuntimeException) {
+        null to null // A device may still be able to play media it cannot thumbnail.
+    } finally {
+        reader.release()
+    }
+}
+
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 internal fun ChatVideoAttachment(
     name: String,
     size: Long? = null,
+    autoPlay: Boolean = false,
     actions: @Composable () -> Unit = {},
     load: suspend () -> FilePayload,
 ) {
@@ -91,7 +108,7 @@ internal fun ChatVideoAttachment(
     val temporary = remember { File(context.cacheDir, "chat-video-${UUID.randomUUID()}.mp4") }
     var ready by remember { mutableStateOf(false) }
     var buffered by remember { mutableStateOf(false) }
-    var requested by remember { mutableStateOf(false) }
+    var requested by remember { mutableStateOf(autoPlay) }
     var poster by remember { mutableStateOf<Bitmap?>(null) }
     var duration by remember { mutableStateOf<Long?>(null) }
     var loading by remember { mutableStateOf(false) }
@@ -105,19 +122,7 @@ internal fun ChatVideoAttachment(
             val video = load()
             val preview = withContext(Dispatchers.IO) {
                 temporary.writeBytes(video.bytes)
-                val reader = MediaMetadataRetriever()
-                try {
-                    reader.setDataSource(temporary.absolutePath)
-                    val frame = if (Build.VERSION.SDK_INT >= 27)
-                        reader.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 536, 302)
-                    else reader.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    val seconds = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.div(1000)
-                    frame to seconds
-                } catch (_: RuntimeException) {
-                    null to null // A device may still be able to play media it cannot thumbnail.
-                } finally {
-                    reader.release()
-                }
+                videoPoster(temporary)
             }
             poster = preview.first
             duration = preview.second
@@ -133,9 +138,9 @@ internal fun ChatVideoAttachment(
     }
 
     LaunchedEffect(temporary) {
-        if (size != null && size in 1L..(16L * 1024 * 1024) && !buffered && !loading) loadVideo()
+        if ((requested || (size != null && size in 1L..(16L * 1024 * 1024))) && !buffered && !loading) loadVideo()
     }
-    val card = Modifier.widthIn(max = 320.dp).fillMaxWidth().aspectRatio(16f / 9).clip(RoundedCornerShape(10.dp))
+    val card = (if (autoPlay) Modifier else Modifier.widthIn(max = 320.dp)).fillMaxWidth().aspectRatio(16f / 9).clip(RoundedCornerShape(10.dp))
     var fullscreen by remember { mutableStateOf(false) }
     var active by remember { mutableStateOf<VideoView?>(null) }
     var position by remember { mutableStateOf(0) }

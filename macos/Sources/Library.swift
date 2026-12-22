@@ -4,6 +4,11 @@ import Quartz
 import PDFKit
 import QuickLookThumbnailing
 import WebKit
+import AVKit
+
+private extension WorkFile {
+    var movie: Bool { videoMessage || ["mp4","mov","m4v"].contains(type) }
+}
 
 private struct ChatFileIcon: View {
     let file:WorkFile
@@ -31,9 +36,10 @@ private struct ChatFileIcon: View {
                 }.foregroundStyle(tone)
             }
         }.frame(width:44,height:44).clipShape(RoundedRectangle(cornerRadius:8))
+            .overlay { if file.movie && !file.sensitive { Image(systemName:"play.circle.fill").foregroundStyle(.white).shadow(radius:2) } }
             .task(id:file.id) {
                 thumbnail = nil
-                guard !file.sensitive, ["ppt","pptx","pdf","html","htm"].contains(file.type),
+                guard !file.sensitive, file.movie || file.category == "图片" || ["ppt","pptx","pdf","html","htm"].contains(file.type),
                       file.size > 0, file.size <= 16*1024*1024, let login = store?.signed,
                       let bytes = try? await file.read(login,limit:16*1024*1024), !Task.isCancelled else { return }
                 if ["html","htm"].contains(file.type) {
@@ -70,11 +76,11 @@ struct FileRow: View {
     var body: some View {
         Button(action:action) {
             HStack(spacing:9) {
-                if chat {
+                if chat || (chatStore != nil && !file.directory) {
                     ChatFileIcon(file:file,store:chatStore)
                 } else {
                     Image(systemName:file.sensitive ? "exclamationmark.shield" : file.icon)
-                        .frame(width:columns ? 20 : 28,height:columns ? 20 : 28)
+                        .frame(width:chatStore != nil ? 44 : 28,height:chatStore != nil ? 44 : 28)
                         .background(columns ? Color.clear : .canvas,in:RoundedRectangle(cornerRadius:6))
                 }
                 VStack(alignment:.leading,spacing:2) {
@@ -91,7 +97,7 @@ struct FileRow: View {
                     }.font(.system(size:12)).foregroundStyle(Color.muted).lineLimit(1)
                 }
                 Image(systemName:chat ? "ellipsis" : "chevron.right").font(.caption).foregroundStyle(Color.muted)
-            }.padding(.vertical,columns ? 0 : 4).padding(.horizontal,chat ? 8 : 0).frame(minHeight:chat ? 44 : 32)
+            }.padding(.vertical,chatStore == nil && columns ? 0 : 5).padding(.horizontal,chat ? 8 : 0).frame(minHeight:chat ? 44 : 32)
                 .frame(maxWidth:chat ? 320 : .infinity,alignment:.leading)
                 .background(chat ? Color.canvas : .clear,in:RoundedRectangle(cornerRadius:8)).contentShape(Rectangle())
         }.buttonStyle(.plain).help(file.path)
@@ -120,6 +126,7 @@ private struct FileBrowser: View {
     @State private var wide = false
     @State private var files: [WorkFile] = []
     @State private var pages: [String:[WorkFile]] = [:]
+    @State private var copies: [String:[WorkFile]] = [:]
     @State private var loading = true
     @State private var failure: String?
     var team: String { location.team }
@@ -136,16 +143,29 @@ private struct FileBrowser: View {
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             HStack {
-                Picker("范围",selection:Binding(get:{ team },set:{ scope in
-                    location.switchTeam(scope)
-                    files = []; pages = [:]
-                })) {
-                    Text(outputs ? "全部团队" : "个人文件").tag("")
-                    ForEach(store.teams.map { $0.text("name") },id:\.self) { id in
-                        Text(store.teams.first { $0.text("name") == id }?["teamName"]?.string ?? id).tag(id)
-                    }
-                }.labelsHidden().frame(maxWidth:160)
-                TextField("搜索文件名或路径",text:$location.search).textFieldStyle(.roundedBorder)
+                if outputs {
+                    Picker("文件类型",selection:$location.category) {
+                        Text("全部").tag("")
+                        ForEach(["图片","文档","数据","代码","其他"],id:\.self) { Text($0) }
+                    }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                }
+                if !outputs && !store.teams.isEmpty {
+                    Picker("文件范围",selection:Binding(get:{ !team.isEmpty },set:{ shared in
+                        switchScope(shared ? (store.teams.first?.text("name") ?? "") : "")
+                    })) {
+                        Text("个人文件").tag(false)
+                        Text("团队文件").tag(true)
+                    }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                }
+                if outputs || (!team.isEmpty && store.teams.count > 1) {
+                    Picker("团队",selection:Binding(get:{ team },set:switchScope)) {
+                        if outputs { Text("全部团队").tag("") }
+                        ForEach(store.teams.map { $0.text("name") },id:\.self) { id in
+                            Text(store.teams.first { $0.text("name") == id }?["teamName"]?.string ?? id).tag(id)
+                        }
+                    }.labelsHidden().frame(maxWidth:135,alignment:.leading)
+                }
+                TextField("搜索文件",text:$location.search).textFieldStyle(.roundedBorder).frame(minWidth:90)
                 if !outputs {
                     Picker("视图",selection:$location.layout) {
                         Label("列表",systemImage:"list.bullet").tag("列表")
@@ -164,10 +184,12 @@ private struct FileBrowser: View {
                     }.buttonStyle(.plain)
                 }
                 if loading { ProgressView().controlSize(.small) }
-                Picker("文件类型",selection:$location.category) {
-                    Text("全部类型").tag("")
-                    ForEach(["图片","文档","数据","代码","其他"],id:\.self) { Text($0) }
-                }.labelsHidden().fixedSize()
+                if !outputs {
+                    Picker("文件类型",selection:$location.category) {
+                        Text("全部类型").tag("")
+                        ForEach(["图片","文档","数据","代码","其他"],id:\.self) { Text($0) }
+                    }.labelsHidden().fixedSize()
+                }
             }
             if let failure {
                 HStack {
@@ -179,8 +201,13 @@ private struct FileBrowser: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     if outputs && location.task.isEmpty { buckets }
+                    else if outputs, let task = selectedTask {
+                        TaskFileFolders(store:store,task:task,files:location.results(files),location:location) { file in
+                            row(FileRowItem(file:file,depth:0))
+                        }.id(task.id)
+                    }
                     else { fileRows }
-                }
+                }.padding(.trailing,32)
                 .onChange(of:loading) { _,value in
                     if !value,let id = location.selected { proxy.scrollTo(id,anchor:.center) }
                 }
@@ -194,7 +221,28 @@ private struct FileBrowser: View {
             location.switchTeam("")
             files = []; pages = [:]
         }
-        .task(id:request) { await load() }
+        .task(id:request) { copies = [:]; await load() }
+        .task(id:lookupKey) { await findCopies() }
+    }
+
+    private func switchScope(_ scope:String) {
+        location.switchTeam(scope)
+        files = []; pages = [:]
+    }
+
+    private var lookupKey:[String] {
+        guard outputs, !location.task.isEmpty, !loading, store.preview == nil else { return [] }
+        return [location.task,store.session?.id.uuidString ?? "",store.profile?.name ?? ""] +
+            store.teams.map { $0.text("name") } + files.map(\.id)
+    }
+
+    private func findCopies() async {
+        copies = [:]
+        guard !lookupKey.isEmpty, let login = store.signed, let owner = store.profile?.name else { return }
+        let targets = files.filter { $0.task?.id == location.task && !$0.sensitive }
+        let found = await store.api.matchCopies(login,owner:owner,teams:store.teams,targets:targets)
+        guard !Task.isCancelled, store.session?.id == login.account.id else { return }
+        copies = found
     }
 
     @ViewBuilder var outputPath: some View {
@@ -214,7 +262,7 @@ private struct FileBrowser: View {
     }
 
     @ViewBuilder var workspacePath: some View {
-        Button(team.isEmpty ? "我的文件" : team) { location.enter("") }
+        Button("根目录") { location.enter("") }
         let pieces = prefix.split(separator:"/")
         ForEach(pieces.indices,id:\.self) { i in
             Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
@@ -286,10 +334,18 @@ private struct FileBrowser: View {
                         }.labelStyle(.iconOnly).buttonStyle(.plain).frame(width:18)
                     } else { Color.clear.frame(width:18,height:1) }
                 }
-                FileRow(file:file,columns:columns) {
+                FileRow(file:file,columns:columns,chatStore:store) {
                     if file.directory { location.enter(file.path) }
                     else if let choose { choose(file) }
                     else { location.selected = file.id; store.preview = file }
+                }
+                if let matches = copies[file.id], !matches.isEmpty {
+                    Menu {
+                        ForEach(matches) { copy in Button(copy.origin) { store.showCopy(copy) } }
+                    } label: {
+                        Image(systemName:"checkmark.circle.fill").foregroundStyle(.green)
+                    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        .accessibilityLabel("已保存，查看文件位置")
                 }
             }.padding(.leading,CGFloat(entry.depth)*18)
         }.padding(.horizontal,6)
@@ -392,6 +448,9 @@ struct FilePreview: View {
     @State private var retryPreview = false
     @State private var attempt = 0
     @State private var office: OfficePreview?
+    @State private var choosingVideoSpace = false
+    @State private var movieFile: FileDownload?
+    @State private var player: AVPlayer?
     @State private var loading = true
     private var slides: Bool { ["pptx","ppt"].contains(file.type) }
     var body: some View {
@@ -474,6 +533,7 @@ struct FilePreview: View {
         } message: {
             Text("保存后团队成员可查看“\(file.name)”。")
         }
+        .onDisappear { player?.pause(); player = nil; movieFile = nil }
         .task(id:attempt) {
             if file.sensitive { loading = false }
             else { await load() }
@@ -486,7 +546,14 @@ struct FilePreview: View {
         Task { await save(data) }
     }
     @ViewBuilder func content(_ data: Data) -> some View {
-        if file.type == "pdf" {
+        if let player {
+            ChatMoviePlayer(player:player,download:{ Task { await download() } },save:{ choosingVideoSpace = true })
+                .confirmationDialog("保存副本",isPresented:$choosingVideoSpace) {
+                    Button("个人文件") { requestCopy(data,to:"") }
+                    ForEach(destinations,id:\.self) { team in Button(team) { requestCopy(data,to:team) } }
+                }
+                .frame(maxWidth:.infinity,maxHeight:.infinity)
+        } else if file.type == "pdf" {
             if let pdf = PDFDocument(data:data),!pdf.isLocked,pdf.pageCount > 0 { PDFReader(document:pdf) }
             else { ContentUnavailableView("PDF 已加密或无法读取，请下载原文件",systemImage:"doc.questionmark") }
         } else if file.imageMessage || file.category == "图片",let image = NSImage(data:data) {
@@ -523,7 +590,13 @@ struct FilePreview: View {
             let bytes = try await file.read(login,limit:WorkFile.previewLimit)
             try Task.checkCancellation()
             guard login.account.id == store.session?.id else { return }
-            if ["pptx","ppt","docx","xlsx"].contains(file.type) {
+            if file.movie {
+                let local = try FileDownload(previewing:bytes,name:file.name)
+                movieFile = local
+                let video = AVPlayer(url:local.url)
+                player = video
+                video.play()
+            } else if ["pptx","ppt","docx","xlsx"].contains(file.type) {
                 let preview = try await OfficePreview(bytes,type:file.type,name:file.displayName)
                 try Task.checkCancellation()
                 guard login.account.id == store.session?.id else { return }

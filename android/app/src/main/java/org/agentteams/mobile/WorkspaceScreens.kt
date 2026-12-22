@@ -33,9 +33,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -52,6 +54,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.agentteams.mobile.core.*
 import java.io.File
@@ -149,17 +152,36 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
     val teams = state.teams.sortedBy { it.name }
     val team = teams.find { it.name == selected }
     val holder = rememberSaveableStateHolder()
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-        Tabs(listOf("个人文件") + teams.map { it.title }, teams.indexOf(team) + 1) {
-            voice?.let(model::consumeVoice)
-            selected = teams.getOrNull(it - 1)?.name
+    val scopes: @Composable () -> Unit = {
+        var choosing by remember { mutableStateOf(false) }
+        Box {
+            val labels = if (teams.isEmpty()) listOf("个人文件") else listOf("个人文件", "团队文件")
+            Tabs(labels, if (selected == null) 0 else 1, divider = false) { index ->
+                voice?.let(model::consumeVoice)
+                when {
+                    index == 0 -> selected = null
+                    teams.size == 1 -> selected = teams.first().name
+                    else -> choosing = true
+                }
+            }
+            DropdownMenu(choosing, { choosing = false }) {
+                teams.forEach { item ->
+                    DropdownMenuItem(text = { Text(item.title) }, trailingIcon = {
+                        if (item.name == selected) Icon(Icons.Outlined.Check, "已选")
+                    }, onClick = { choosing = false; selected = item.name })
+                }
+            }
         }
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         if (selected != null && team == null) {
+            scopes()
             Text("团队文件区已不可访问")
         } else if (team != null && (state.session?.dashboard == null || state.storageExpired)) {
+            scopes()
             Column(Modifier.verticalScroll(rememberScrollState())) { StorageConnection(state, model::loginStorage) }
         } else holder.SaveableStateProvider(team?.name ?: "") {
-            Directory(model, team?.name, select, voice = voice?.takeIf { it.id == team?.name.orEmpty() })
+            Directory(model, team?.name, select, voice = voice?.takeIf { it.id == team?.name.orEmpty() }, scopes = scopes)
         }
     }
 }
@@ -202,7 +224,8 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
 
 @Composable private fun Directory(
     model: AppViewModel, team: String?, select: (suspend (List<String>, String?) -> Unit)?,
-    voice: VoiceTarget? = null, selectedKeys: Set<String> = emptySet(), toggle: ((WorkspaceFile) -> String?)? = null,
+    voice: VoiceTarget? = null, selectedKeys: Set<String> = emptySet(), scopes: (@Composable () -> Unit)? = null,
+    toggle: ((WorkspaceFile) -> String?)? = null,
 ) {
     var directory by rememberSaveable { mutableStateOf(listOf<String>()) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -219,6 +242,9 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
     var preview by remember { mutableStateOf<PreviewRequest?>(null) }
     var selectedPath by rememberSaveable { mutableStateOf<List<String>?>(null) }
     var generation by remember { mutableIntStateOf(0) }
+    val account by model.state.collectAsStateWithLifecycle()
+    val thumbnails = remember(account.session?.id, account.session?.dashboard, team, generation) { ChatThumbnails() }
+    val thumbnailSlots = remember { kotlinx.coroutines.sync.Semaphore(2) }
     val scope = rememberCoroutineScope()
     BackHandler((query.isNotEmpty() || directory.isNotEmpty()) && preview == null) {
         if (query.isNotEmpty()) query = "" else directory = directory.dropLast(1)
@@ -278,16 +304,26 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
             } finally { pending = null }
         }
     }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        if (scopes != null) Box(Modifier.widthIn(max = 158.dp).padding(end = 6.dp)) { scopes() }
+        SearchField(query, if (scopes == null) "搜索文件或路径" else "搜索文件", Modifier.weight(1f)) { query = it }
+        Box(Modifier.size(48.dp).clickable(enabled = query.isNotEmpty() || (pending == null && !fetching),
+            role = androidx.compose.ui.semantics.Role.Button) {
+            if (query.isNotEmpty()) query = "" else {
+                folders.clear()
+                index = null
+                generation++
+            }
+        }, contentAlignment = Alignment.Center) {
+            if (query.isNotEmpty()) Icon(Icons.Outlined.Close, "清空搜索", Modifier.size(19.dp))
+            else Icon(Icons.Outlined.Refresh, "刷新", Modifier.size(20.dp))
+        }
+    }
     if (directory.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState())) {
         TextButton(onClick = { query = ""; directory = emptyList() }) { Text("根目录") }
         directory.forEachIndexed { index, part ->
             TextButton(onClick = { query = ""; directory = directory.take(index + 1) }) { Text("/ $part") }
         }
-    }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (directory.isEmpty()) TextButton(onClick = { query = "" }, modifier = Modifier.heightIn(min = 48.dp)) { Text("根目录") }
-        SearchField(query, "搜索文件或路径", Modifier.weight(1f)) { query = it }
-        Action("刷新", pending == null && !fetching) { folders.clear(); index = null; generation++ }
     }
     Tabs(listOf("列表", "目录树", "网格"), mode) { mode = it }
     var previewQuery by remember { mutableStateOf<String?>(null) }
@@ -332,18 +368,27 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
     }
     if (!loading && error == null && matches.isEmpty() && (!searching || active && index != null && !more)) Text(if (!searching) "文件夹为空" else "没有匹配文件", Modifier.padding(12.dp))
     val browsingGrid = rememberLazyGridState()
+    val context = LocalContext.current
     val searchGrid = rememberLazyGridState()
     LaunchedEffect(query) { if (searching) searchGrid.scrollToItem(0) }
     LazyVerticalGrid(columns = GridCells.Fixed(if (mode == 2) 2 else 1), modifier = Modifier.fillMaxWidth(),
         state = if (searching) searchGrid else browsingGrid) {
         items(matches, key = { (path, entry) -> path.joinToString("/") + if (entry.isDirectory) "/" else "" }) { (path, entry) ->
-            val meta = if (entry.isDirectory) "文件夹" else entry.size?.let { "$it B" } ?: "文件"
+            val meta = if (entry.isDirectory) "文件夹" else entry.size?.let { android.text.format.Formatter.formatShortFileSize(context, it) } ?: "文件"
             val prefix = if (searching && path.size > 1) path.dropLast(1).joinToString("/") + " · " else ""
             val activeFile = if (toggle == null) selectedPath == path && !entry.isDirectory else entry.reference?.key in selectedKeys
             val row = Modifier.semantics { selected = activeFile }.clickable { open(entry, path) }
                 .then(if (activeFile) Modifier.background(MaterialTheme.colorScheme.primaryContainer) else Modifier)
-            if (mode == 2) Column(row.heightIn(min = 48.dp).padding(12.dp)) {
-                Icon(if (entry.isDirectory) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile, null)
+            @Composable fun thumbnail() {
+                if (entry.isDirectory) Box(if (mode == 2) Modifier.fillMaxWidth().aspectRatio(1.6f) else Modifier.size(44.dp),
+                    contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.Folder, null, Modifier.size(if (mode == 2) 42.dp else 28.dp), tint = actionPrimary)
+                } else FileThumbnail(entry.name, entry.size, thumbnails, path.joinToString("/") + ":" + entry.size, mode == 2) {
+                    thumbnailSlots.withPermit { model.workspaceFile(path, team).bytes }
+                }
+            }
+            if (mode == 2) Column(row.heightIn(min = 48.dp).padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                thumbnail()
                 Text(if (toggle != null && activeFile) "✓ ${entry.name}" else entry.name)
                 Text(prefix + meta, style = MaterialTheme.typography.bodySmall)
             } else {
@@ -352,8 +397,7 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
                 Row(row.fillMaxWidth().heightIn(min = 52.dp)
                     .padding(start = (depth * 14).dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Icon(if (entry.isDirectory) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile,
-                        null, Modifier.size(21.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    thumbnail()
                     Column {
                         Text(if (toggle != null && activeFile) "✓ ${entry.name}" else arrow + entry.name)
                         Text(prefix + meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -398,8 +442,8 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
         } else null
     }
     val size = file.limit?.size ?: file.payload.bytes.size.toLong()
-    val format = if (ext in setOf("pptx", "ppt", "pdf")) ext.uppercase() else mime
-    val metadata = if (size >= 0) "$format · $size B" else format
+    val format = if (ext in setOf("pptx", "ppt", "pdf") || isVideoFile(file.name) || isImage) ext.uppercase() else mime
+    val metadata = if (size >= 0) "$format · ${android.text.format.Formatter.formatShortFileSize(context, size)}" else format
     if (!slides) Text(metadata, style = MaterialTheme.typography.bodySmall)
     if (file.limit == null && ext in setOf("md", "json", "html", "htm")) Tabs(listOf("预览", "源码"), if (source) 1 else 0) { source = it == 1 }
     val writeOriginal: suspend (java.io.OutputStream) -> Unit = { stream ->
@@ -432,6 +476,9 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
     } else Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (file.limit != null) Text("超出预览大小限制，可直接下载原文件。")
+        else if (isVideoFile(file.name) || mime.startsWith("video/")) {
+            ChatVideoAttachment(file.name, size, autoPlay = true) { file.payload }
+        }
         else if (text != null) when {
             source -> Text(text, fontFamily = FontFamily.Monospace)
             ext == "md" -> MarkdownText(text)

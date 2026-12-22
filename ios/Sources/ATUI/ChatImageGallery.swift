@@ -53,7 +53,7 @@ struct ChatReferenceList: View {
     @State private var expanded = false
 
     private func video(_ file: TeamFile) -> Bool {
-        ["mp4","mov","m4v"].contains((file.name as NSString).pathExtension.lowercased())
+        BrowserFile.team(file).isVideo
     }
 
     var body: some View {

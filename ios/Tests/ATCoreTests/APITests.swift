@@ -4,6 +4,89 @@ import Testing
 
 @Suite(.serialized)
 struct APITests {
+    @Test func artifactLocationsUseContentAndReportIncompleteAreas() async throws {
+        var s = try session()
+        s.dashboard = DashboardAccess(id:UUID(),cookie:"at_dash_sess=test",matrixToken:"token")
+        let teams = try JSONDecoder().decode([Team].self,from:Data(#"[{"name":"dev"},{"name":"blocked"}]"#.utf8))
+        let version = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        let file = WorkspaceFile(name:"result.md",source:.artifact(task:"t",team:"dev",
+            id:String(repeating:"1",count:64),version:version),size:3)
+        let api = client { request in
+            let url = try #require(request.url)
+            let query = url.query ?? ""
+            if query.contains("team=blocked") { return (403,"{}") }
+            if query.contains("key=docs/new.md") { return (200,"abc") }
+            if query.contains("prefix=docs") {
+                return (200,#"{"root":"teams/dev/shared/","objects":[{"key":"docs/new.md","isPrefix":false,"size":3}]}"#)
+            }
+            if query.contains("team=dev") {
+                return (200,#"{"root":"teams/dev/shared/","objects":[{"key":"docs/","isPrefix":true}]}"#)
+            }
+            if query.contains("cursor=next") {
+                return (200,#"{"entries":[{"path":"files/old/renamed.md","size":3}]}"#)
+            }
+            if query.contains("recursive=1") {
+                return (200,#"{"entries":[{"path":"files/result.md","size":3},{"path":"files/large","size":90000}],"nextKey":"next"}"#)
+            }
+            if url.path.hasSuffix("/old/renamed.md") { return (200,"abc") }
+            if url.path.hasSuffix("/files/result.md") { return (200,"xyz") }
+            Issue.record("Unexpected download \(url)")
+            return (404,"{}")
+        }
+        let other = WorkspaceFile(name:"other.md",source:.artifact(task:"t",team:"dev",
+            id:String(repeating:"2",count:64),version:String(repeating:"0",count:64)),size:3)
+        let batch = try await api.artifactLocations(s,files:[file,other],owner:"alice",teams:teams)
+        #expect(batch[other]?.count == 0)
+        let result = try #require(batch[file])
+        #expect(result.personal.map(\.name) == ["renamed.md"])
+        #expect(result.shared.map(\.key) == ["docs/new.md"])
+        #expect(result.incomplete == ["blocked"])
+    }
+
+    @Test func artifactLocationsReadLegacyVersionAndExcludeOriginal() async throws {
+        let s = try session()
+        let file = WorkspaceFile(name:"old.txt",source:.artifact(task:"t",team:"dev",id:nil,version:"etag"))
+        let api = client { request in
+            if request.url?.path.contains("/tasks/t/") == true { return (200,"legacy") }
+            if request.url?.path.hasSuffix("/files/copy") == true { return (200,"legacy") }
+            return (200,#"{"entries":[{"path":"files/copy","size":6}]}"#)
+        }
+        let result = try await api.artifactLocations(s,file:file,owner:"alice",teams:[])
+        #expect(result.count == 1 && result.incomplete.isEmpty)
+        let team = try JSONDecoder().decode(Team.self,from:Data(#"{"name":"dev"}"#.utf8))
+        #expect(file.isSourcePath(["tasks","t","workspace","old.txt"],in:team))
+    }
+    @Test func privateArtifactFoldersAndUploadReceipt() async throws {
+        let s = try session()
+        let scope = ArtifactLibrary.digest(["team","project","task"])
+        #expect(scope == "74cfef7d96bef4c033558de8dcffc34ca8cd9fa6dcf73f1dee3190a512023295")
+        let api = client { request in
+            let path = try #require(request.url?.path)
+            if path.contains("/humans/alice/files/任务文件/") {
+                #expect(request.httpMethod == "PUT")
+                #expect(request.bodyData == Data([1,2]))
+                let file = path.split(separator:"/").last!
+                return (200,"{\"path\":\"files/任务文件/\(file)\",\"size\":2}")
+            }
+            #expect(path.hasSuffix("/user/@alice:example.com/account_data/org.agentteams.artifacts.v1." + scope))
+            if request.httpMethod == "GET" {
+                return (200,#"{"folders":["A","A/B","C"],"locations":{"x":"A/B"},"uploads":[]}"#)
+            }
+            let saved = try JSONDecoder().decode(ArtifactLibrary.self,from:request.bodyData)
+            #expect(saved.locations["x"] == "C/A/B")
+            return (200,"{}")
+        }
+        let library = try await api.artifactLibrary(s,scope:scope)
+        #expect(library.adding(" A ",in:"") == nil)
+        #expect(library.adding("../file",in:"A") == nil)
+        #expect(library.moving("folder:A",to:"A/B") == nil)
+        #expect(library.moving("folder:A",to:"A") == nil)
+        let next = try #require(library.moving("folder:A",to:"C"))
+        #expect(next.moving("x",to:"")?.locations.isEmpty == true)
+        _ = try await api.artifactLibrary(s,scope:scope,save:next)
+        _ = try await api.saveToPersonal(s,human:"alice",directory:.task,name:"报告.pdf",data:Data([1,2]),
+                                         mime:"application/pdf",verifyReceipt:true)
+    }
     private func client(_ handler: @escaping (URLRequest) throws -> (Int, String)) -> APIClient {
         StubProtocol.handler = handler
         let config = URLSessionConfiguration.ephemeral

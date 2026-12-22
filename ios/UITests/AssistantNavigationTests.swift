@@ -1057,18 +1057,17 @@ final class AssistantNavigationTests: XCTestCase {
         app.buttons["board.search.open"].tap()
         checkSearch(app.textFields["board.search"])
         app.buttons["产物"].tap()
-        XCTAssertTrue(app.buttons["刷新产物"].waitForExistence(timeout:10))
+        XCTAssertTrue(app.buttons["artifacts.options"].waitForExistence(timeout:10))
         try audit("artifacts")
-        app.buttons["我的文件"].tap()
+        app.buttons["文件"].tap()
         XCTAssertTrue(app.textFields["搜索文件名或路径"].waitForExistence(timeout:5))
         try audit("files")
         let scope = app.buttons["个人文件"]
         XCTAssertGreaterThanOrEqual(scope.frame.height,43.99)
         tapLowerEdge(scope)
-        let shared = app.buttons[team]
+        let shared = app.buttons["团队文件"]
         XCTAssertTrue(shared.waitForExistence(timeout:5))
-        app.coordinate(withNormalizedOffset:CGVector(dx:0.8,dy:0.15)).tap()
-        XCTAssertTrue(shared.waitForNonExistence(timeout:5))
+        XCTAssertEqual(shared.frame.midY,app.textFields["搜索文件名或路径"].frame.midY,accuracy:2)
         checkSearch(app.textFields["搜索文件名或路径"])
     }
 
@@ -1269,8 +1268,8 @@ final class AssistantNavigationTests: XCTestCase {
         app.buttons["添加附件"].tap()
         app.buttons["我的文件"].tap()
         XCTAssertTrue(app.buttons["个人文件"].waitForExistence(timeout:5))
-        app.buttons["个人文件"].tap()
-        app.buttons[team].tap()
+        app.buttons["团队文件"].tap()
+        if app.buttons[team].firstMatch.waitForExistence(timeout:1) { app.buttons[team].firstMatch.tap() }
         XCTAssertTrue(app.buttons["聊天附件"].waitForExistence(timeout:8))
         app.buttons["聊天附件"].tap()
         XCTAssertTrue(app.buttons[file].waitForExistence(timeout:8))
@@ -3379,10 +3378,9 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(app.buttons["工作台"].waitForExistence(timeout:12))
         app.buttons["工作台"].tap()
         app.buttons["产物"].tap()
-        let filter = app.buttons["artifacts.type"]
+        let filter = app.buttons["文档"]
         XCTAssertTrue(filter.waitForExistence(timeout:8))
         filter.tap()
-        app.buttons["文档"].tap()
         let group = button("独立任务 · " + team)
         XCTAssertTrue(group.waitForExistence(timeout:10))
         group.tap()
@@ -3497,19 +3495,18 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(app.buttons["工作台"].waitForExistence(timeout:12))
         app.buttons["工作台"].tap()
         app.buttons["产物"].tap()
-        let teamFilter = app.buttons["artifacts.team"]
-        let kind = app.buttons["artifacts.type"]
-        let sort = app.buttons["artifacts.sort"]
-        XCTAssertTrue(teamFilter.waitForExistence(timeout:8))
+        let options = app.buttons["artifacts.options"]
+        let kind = app.buttons["文档"]
+        XCTAssertTrue(options.waitForExistence(timeout:8))
         let title = "独立任务 · " + team
         let project = app.buttons.matching(NSPredicate(format:"label CONTAINS %@",title)).firstMatch
         XCTAssertTrue(project.waitForExistence(timeout:10))
         capture("artifactRoot")
-        teamFilter.tap()
+        options.tap()
+        app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "团队 · ")).firstMatch.tap()
         app.buttons[team].firstMatch.tap()
         kind.tap()
-        app.buttons["文档"].tap()
-        sort.tap()
+        options.tap()
         app.buttons["按名称"].tap()
         XCTAssertTrue(project.waitForExistence(timeout:10))
         project.tap()
@@ -3532,16 +3529,18 @@ final class AssistantNavigationTests: XCTestCase {
         capture("artifactHTML")
         edgeBack(app)
         XCTAssertTrue(row.waitForExistence(timeout:8))
-        XCTAssertEqual(teamFilter.label,team)
-        XCTAssertEqual(kind.label,"文档")
-        XCTAssertEqual(sort.label,"按名称")
-        app.buttons["我的文件"].tap()
+        XCTAssertTrue((options.value as? String)?.contains(team) == true)
+        XCTAssertTrue(kind.isSelected)
+        XCTAssertTrue((options.value as? String)?.contains("按名称") == true)
+        app.buttons["文件"].tap()
         app.buttons["产物"].tap()
         XCTAssertTrue(row.waitForExistence(timeout:12))
-        XCTAssertEqual(sort.label,"按名称")
+        XCTAssertTrue((options.value as? String)?.contains("按名称") == true)
         capture("artifactBack")
+        app.buttons["artifacts.location"].tap()
         app.buttons[title].tap()
         XCTAssertTrue(task.waitForExistence(timeout:8))
+        app.buttons["artifacts.location"].tap()
         app.buttons["全部产物"].tap()
         XCTAssertTrue(project.waitForExistence(timeout:8))
         XCTAssertFalse(row.exists)
@@ -3563,11 +3562,11 @@ final class AssistantNavigationTests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["工作台"].waitForExistence(timeout:10))
         app.buttons["工作台"].tap()
-        app.buttons["我的文件"].tap()
+        app.buttons["文件"].tap()
         if let team {
             XCTAssertTrue(app.buttons["个人文件"].waitForExistence(timeout:5))
-            app.buttons["个人文件"].tap()
-            app.buttons[team].tap()
+            app.buttons["团队文件"].tap()
+            if app.buttons[team].firstMatch.waitForExistence(timeout:1) { app.buttons[team].firstMatch.tap() }
         }
         let search = app.textFields["搜索文件名或路径"]
         XCTAssertTrue(search.waitForExistence(timeout:5))
@@ -3978,7 +3977,7 @@ final class AssistantNavigationTests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["工作台"].waitForExistence(timeout:10))
         app.buttons["工作台"].tap()
-        app.buttons["我的文件"].tap()
+        app.buttons["文件"].tap()
         let search = app.textFields["搜索文件名或路径"]
         XCTAssertTrue(search.waitForExistence(timeout:5))
         search.tap()

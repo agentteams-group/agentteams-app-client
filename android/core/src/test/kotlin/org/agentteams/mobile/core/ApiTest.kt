@@ -14,6 +14,78 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.*
 
 class ApiTest {
+    @Test fun artifactLocationsUseContentAndReportIncompleteAreas() = runBlocking {
+        val base = session()
+        val s = base.copy(dashboard = DashboardSession(base.userId, base.controller, "at_dash_sess=test", "token"))
+        val task = BoardTask("dev//t", "t", "", "dev", "任务", "", "completed", "qa", null, null)
+        val version = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        val file = TaskFile("result.md", "1".repeat(64), version, 3)
+        enqueue("""{"entries":[{"path":"files/result.md","size":3},{"path":"files/large","size":90000}],"nextKey":"next"}""")
+        enqueue("xyz")
+        enqueue("""{"entries":[{"path":"files/old/renamed.md","size":3}]}""")
+        enqueue("abc")
+        enqueue("""{"root":"teams/dev/shared/","objects":[{"key":"docs/","isPrefix":true}]}""")
+        enqueue("""{"root":"teams/dev/shared/","objects":[{"key":"docs/new.md","isPrefix":false,"size":3}]}""")
+        enqueue("abc")
+        server.enqueue(MockResponse().setResponseCode(403))
+        val other = file.copy(name = "other.md", version = "0".repeat(64))
+        val batch = api.artifactLocations(s, "alice", listOf(Team("dev"),Team("blocked")), task, listOf(file, other))
+        assertTrue(batch.getValue(other).matches.isEmpty())
+        val result = batch.getValue(file)
+        assertEquals(listOf("old/renamed.md", "docs/new.md"), result.matches.map { it.path.joinToString("/") })
+        assertEquals(listOf("个人文件", "dev"), result.matches.map { it.space })
+        assertEquals(listOf("blocked"), result.incomplete)
+        assertEquals(8, server.requestCount)
+    }
+
+    @Test fun artifactLocationsReadLegacyContentAndExcludeSource() = runBlocking {
+        val base = session()
+        val s = base.copy(dashboard = DashboardSession(base.userId, base.controller, "at_dash_sess=test", "token"))
+        val task = BoardTask("dev//t", "t", "", "dev", "任务", "", "completed", "qa", null, null)
+        enqueue("""{"entries":[{"path":"files/renamed","size":6}]}""")
+        enqueue("legacy")
+        enqueue("legacy")
+        enqueue("""{"objects":[{"key":"tasks/","isPrefix":true}]}""")
+        enqueue("""{"objects":[{"key":"tasks/t/","isPrefix":true}]}""")
+        enqueue("""{"objects":[{"key":"tasks/t/artifacts/","isPrefix":true},{"key":"tasks/t/old.txt","size":6}]}""")
+        val result = api.artifactLocations(s, "alice", listOf(Team("dev")), task, TaskFile("old.txt",version="etag"))
+        assertEquals(listOf(FileLocation(null,listOf("renamed"))), result.matches)
+        assertTrue(result.incomplete.isEmpty())
+        assertEquals(6, server.requestCount)
+    }
+    @Test fun privateArtifactFoldersAndUploadReceipt() = runBlocking {
+        val s = session()
+        val scope = ArtifactLibrary.digest("team", "project", "task")
+        assertEquals("74cfef7d96bef4c033558de8dcffc34ca8cd9fa6dcf73f1dee3190a512023295", scope)
+        server.enqueue(MockResponse().setBody("""{"folders":["A","A/B","C"],"locations":{"x":"A/B"},"uploads":[]}"""))
+        val library = api.artifactLibrary(s, scope)
+        assertTrue(server.takeRequest().requestUrl!!.pathSegments.takeLast(4) ==
+            listOf("user", s.userId, "account_data", "org.agentteams.artifacts.v1.$scope"))
+        assertNull(library.adding(" A ", ""))
+        assertNull(library.adding("../file", "A"))
+        assertNull(library.moving("folder:A", "A/B"))
+        assertNull(library.moving("folder:A", "A"))
+        val next = assertNotNull(library.moving("folder:A", "C"))
+        assertTrue(next.moving("x", "")!!.locations.isEmpty())
+        server.enqueue(MockResponse().setBody("{}"))
+        api.artifactLibrary(s, scope, next)
+        val request = server.takeRequest()
+        assertEquals("PUT", request.method)
+        assertEquals("C/A/B", json.decodeFromString<ArtifactLibrary>(request.body.readUtf8()).locations["x"])
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val stored = request.requestUrl!!.pathSegments.last()
+                return MockResponse().setBody("""{"path":"files/任务文件/$stored","size":2}""")
+            }
+        }
+        val file = FilePayload(byteArrayOf(1,2), "application/pdf")
+        val stored = api.uploadArtifact(s, "alice", "报告.pdf", file)
+        val put = server.takeRequest()
+        assertEquals(listOf("humans","alice","files","任务文件",stored), put.requestUrl!!.pathSegments.takeLast(5))
+        assertContentEquals(file.bytes, put.body.readByteArray())
+        assertFailsWith<IllegalStateException> { api.uploadArtifact(s, "alice", "报告.pdf", file.copy(bytes = byteArrayOf(1))) }
+        Unit
+    }
     @Test fun typingStopsAsSoonAsTheSyncListClears() {
         var state = MatrixState()
         for (users in listOf("""["@lead:s"]""", "[]")) {
@@ -351,6 +423,9 @@ class ApiTest {
     @Test fun previewBudgetMatchesDashboardDocumentAndArtifactRules() {
         assertEquals(50L shl 20, previewBytes("report.PDF"))
         assertEquals(50L shl 20, previewBytes("report.pptx", workspace = true))
+        assertEquals(64L shl 20, previewBytes("demo.MP4", workspace = true))
+        assertTrue(isVideoFile("演示.mov"))
+        assertFalse(isVideoFile("演示.mp4.txt"))
         assertEquals(1L shl 20, previewBytes("附件/a.md", workspace = true))
         assertEquals(5L shl 20, previewBytes("report.md"))
         assertEquals(64L shl 20, previewBytes("picture.png"))

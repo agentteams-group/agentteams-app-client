@@ -279,12 +279,7 @@ struct ChatView: View {
         }
         .safeAreaInset(edge:.top,spacing:0) {
             if isAssistant && !searching && !size.isAccessibilitySize {
-                Color.clear.frame(height:24)
-                    .background(alignment:.bottom) {
-                        LinearGradient(stops:[.init(color:.surface,location:0.87),.init(color:.surface.opacity(0),location:1)],
-                                       startPoint:.top,endPoint:.bottom)
-                            .frame(height:180)
-                    }.allowsHitTesting(false)
+                Color.clear.frame(height:24).allowsHitTesting(false)
             }
         }
         .managerSquadCatalog(managerInput,templates:$squadTemplates,sent:$squadSent)
@@ -349,7 +344,7 @@ struct ChatView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(appearance == .dark ? Color.rgb(0x22252B) : Color.white, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarBackground(isAssistant && !searching ? .hidden : .visible, for: .navigationBar)
         .toolbarColorScheme(appearance,for:.navigationBar)
         .navigationDestination(item:$previewDraft) { id in
             if let file = draft.attachment, file.id == id { DraftPreview(file:file) }

@@ -151,12 +151,18 @@ public enum SaveDirectory: String, Sendable {
 
 extension APIClient {
     public func saveToPersonal(_ session: AccountSession, human: String, directory: SaveDirectory,
-                               name: String, data: Data, mime: String) async throws -> WorkspaceFile {
+                               name: String, data: Data, mime: String, verifyReceipt: Bool = false) async throws -> WorkspaceFile {
         guard TeamFile.valid(human), TeamFile.valid(name) else { throw APIError.invalidAddress }
         // Controller putFile does not enforce If-None-Match on every deployment.
         let saved = WorkspaceFile(name:"\(UUID().uuidString)-\(name)",
                                   source:.personal(owner:human, folder:[directory.rawValue]), size:Int64(data.count))
-        _ = try await bytes(session, path:saved.path, data:data, mime:mime, createOnly:true)
+        let response = try await bytes(session, path:saved.path, data:data, mime:mime, createOnly:true)
+        if verifyReceipt {
+            struct Receipt: Decodable { let path: String; let size: Int }
+            guard let receipt = try? JSONDecoder().decode(Receipt.self,from:response),
+                  receipt.path == saved.path.suffix(3).joined(separator:"/"),
+                  receipt.size == data.count else { throw APIError.invalidResponse }
+        }
         return saved
     }
 

@@ -438,7 +438,7 @@ public struct RootView: View {
         } else if index == 2 && index == store.selectedTab {
             VStack(spacing: 0) {
                 HStack(spacing:0) {
-                    Tabs(labels:["任务看板","产物","我的文件"],selected:$store.workspace)
+                    Tabs(labels:["任务","产物","文件"],selected:$store.workspace)
                     if store.workspace == 0 {
                         Menu {
                             Button("按状态") { store.board.byProject = false }

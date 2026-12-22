@@ -106,7 +106,7 @@ data class TaskLink(val id: String, val room: String, val markdown: String) {
         it.taskId == id && it.executionRoomId == room && (it.sourceRoomId == source || source == room)
     }
 }
-private val artifactDigest = Regex("[a-f0-9]{64}")
+internal val artifactDigest = Regex("[a-f0-9]{64}")
 private val artifactTask = Regex("[a-zA-Z0-9][a-zA-Z0-9._-]*")
 private val ChatMessage.warning get() = content.obj("org.agentteams.task_artifact")?.takeIf {
     it["sensitive"] == JsonPrimitive(true) ||
@@ -235,11 +235,13 @@ suspend fun ApiClient.setArchived(s: AccountSession, room: String, archived: Boo
     check(status?.get("is_task_room") == JsonPrimitive(true) && status["archived"] == JsonPrimitive(archived)) { "房间归档状态未更新，请刷新后重试" }
 }
 // Dashboard document-preview.ts, preview-limit.ts and files/file-detail.tsx use separate inline limits.
+fun isVideoFile(name: String) = name.substringAfterLast('.', "").lowercase() in setOf("mp4", "mov", "m4v", "webm")
+
 internal fun previewBytes(name: String, workspace: Boolean = false): Long {
     val ext = name.substringAfterLast('.', "").lowercase()
     val mib = when {
         ext in setOf("pdf", "ppt", "pptx") -> 50L
-        ext in setOf("jpg", "jpeg", "png", "gif", "webp") -> 64L
+        isVideoFile(name) || ext in setOf("jpg", "jpeg", "png", "gif", "webp") -> 64L
         workspace -> 1L
         else -> 5L
     }
@@ -274,9 +276,10 @@ suspend fun ApiClient.taskFile(s: AccountSession, task: BoardTask, file: TaskFil
 suspend fun ApiClient.workspaceFiles(s: AccountSession, human: String, directory: List<String>): List<WorkspaceFile> =
     json.decodeFromString<WorkspaceFiles>(controller(s, listOf("humans", human, "files") + directory,
         if (directory.isEmpty()) emptyMap() else mapOf("list" to "1"))).entries
-suspend fun ApiClient.workspaceFile(s: AccountSession, human: String, path: List<String>, preview: Boolean = false): FilePayload =
+suspend fun ApiClient.workspaceFile(s: AccountSession, human: String, path: List<String>, preview: Boolean = false,
+                                    output: OutputStream? = null): FilePayload =
     transfer(ServerAddress(s.controller), listOf("api", "v1", "humans", human, "files") + path, s.accessToken, file = true,
-        maxBytes = if (preview) previewBytes(path.last(), workspace = true) else 64L shl 20)
+        output = output, maxBytes = if (output != null) Long.MAX_VALUE else if (preview) previewBytes(path.last(), workspace = true) else 64L shl 20)
 suspend fun ApiClient.attachment(s: AccountSession, mxc: String, thumbnail: Boolean = false): FilePayload {
     val parts = mxc.removePrefix("mxc://").split('/')
     require(mxc.startsWith("mxc://") && parts.size == 2 && parts.none { it.isEmpty() || it == "." || it == ".." }) { "附件地址无效" }

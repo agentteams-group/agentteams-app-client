@@ -51,7 +51,7 @@ internal val referenceSaver = Saver<List<FileReference>, String>(
     val canLoad = state.session?.dashboard != null && !state.storageExpired
     val media = refs.filter { canLoad && it.belongsTo(team) }
     val images = media.filter { it.name.substringAfterLast('.').lowercase() in setOf("jpg","jpeg","png","webp","gif") && (it.size ?: 0) in 1L..16_777_216L }
-    val videos = media.filter { it.name.substringAfterLast('.').lowercase() in setOf("mp4","mov","m4v","webm") }
+    val videos = media.filter { isVideoFile(it.name) }
     val files = refs.filter { it !in images && it !in videos }
     if (team != null && images.isNotEmpty()) {
         var selected by rememberSaveable(images.map { it.key }) { mutableIntStateOf(0) }
@@ -108,18 +108,27 @@ internal val referenceSaver = Saver<List<FileReference>, String>(
     if (files.size > 3) Action(if (expanded) "收起文件" else "展开其余 ${files.size-3} 个文件") { expanded = !expanded }
 }
 
-@Composable internal fun ChatFileIcon(name: String, size: Long?, thumbnails: ChatThumbnails, key: String, load: suspend () -> ByteArray) {
+@Composable internal fun FileThumbnail(name: String, size: Long?, thumbnails: ChatThumbnails, key: String, grid: Boolean = false, load: suspend () -> ByteArray) {
     val ext = name.substringAfterLast('.', "").uppercase()
     val cache = LocalContext.current.cacheDir
     val context = LocalContext.current
     val html = ext in setOf("HTML", "HTM")
     val limit = if (html) 8_388_608L else 16_777_216L
-    val cover = if ((html || ext in setOf("PDF","PPTX","PPT")) && (size ?: 0L) in 1L..limit) thumbnails.image("cover:$key") {
+    val video = isVideoFile(name)
+    val image = ext in setOf("PNG","JPG","JPEG","GIF","WEBP")
+    val cover = if ((image || video || html || ext in setOf("PDF","PPTX","PPT")) && (size ?: 0L) in 1L..limit) thumbnails.image("cover:$key") {
         val bytes = load()
         require(bytes.size <= limit)
         if (html || ext == "PPT") return@image documentCover(context, PreviewFile(name, FilePayload(bytes, if (html) "text/html" else "application/vnd.ms-powerpoint")), !html)
         withContext(Dispatchers.IO) {
-            if (ext == "PDF") {
+            if (image) decodeImage(bytes, 400)
+            else if (video) {
+                val file = File.createTempFile("poster", ".mp4", cache)
+                try {
+                    file.writeBytes(bytes)
+                    requireNotNull(videoPoster(file).first)
+                } finally { file.delete() }
+            } else if (ext == "PDF") {
                 val file = File.createTempFile("cover", ".pdf", cache)
                 try {
                     file.writeBytes(bytes)
@@ -165,12 +174,16 @@ internal val referenceSaver = Saver<List<FileReference>, String>(
         "PDF" -> Icons.Outlined.Description to MaterialTheme.colorScheme.error
         else -> Icons.Outlined.Description to MaterialTheme.colorScheme.onSurfaceVariant
     }
-    Box(Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)).background(tint.copy(alpha=.1f)),contentAlignment=Alignment.Center) {
-        if (cover != null) Image(cover.asImageBitmap(),null,Modifier.fillMaxSize(), contentScale=androidx.compose.ui.layout.ContentScale.Crop)
+    val frame = if (grid) Modifier.fillMaxWidth().aspectRatio(16f/10) else Modifier.size(44.dp)
+    Box(frame.clip(RoundedCornerShape(8.dp)).background(tint.copy(alpha=.1f)),contentAlignment=Alignment.Center) {
+        if (cover != null) Image(cover.asImageBitmap(),null,Modifier.fillMaxSize(),
+            contentScale = if (grid && !image && !video) androidx.compose.ui.layout.ContentScale.Fit else androidx.compose.ui.layout.ContentScale.Crop)
+        else if (video) Spacer(Modifier.fillMaxSize().background(Color.DarkGray))
         else Column(horizontalAlignment=Alignment.CenterHorizontally) {
             Icon(icon,null,Modifier.size(18.dp),tint=tint)
             if (ext.length in 1..4) Text(ext,style=MaterialTheme.typography.labelSmall,color=tint,maxLines=1)
         }
+        if (video) Icon(Icons.Outlined.PlayCircleFilled, null, Modifier.size(if (grid) 32.dp else 20.dp), tint = Color.White)
     }
 }
 
@@ -180,7 +193,7 @@ internal val referenceSaver = Saver<List<FileReference>, String>(
     OutlinedCard {
         Column(Modifier.padding(horizontal = 9.dp, vertical = 4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                ChatFileIcon(ref.name, ref.size, thumbnails, ref.key, load)
+                FileThumbnail(ref.name, ref.size, thumbnails, ref.key, load = load)
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
                     Text(ref.name, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, style = MaterialTheme.typography.labelMedium)
