@@ -26,13 +26,14 @@ fun localNavigation(text: String): NavigationAction? {
     val target = listOf("打开", "进入", "进一下", "跳转到", "切换到", "查看", "去看", "看看")
         .firstOrNull { clean.startsWith(it) }?.let { clean.removePrefix(it).removePrefix("一下") }
     return when (command) {
-        "任务看板", "打开任务首页", "打开任务看板", "任务首页" -> NavigationAction("open_task_board")
+        "任务", "任务看板", "打开任务首页", "打开任务看板", "任务首页" -> NavigationAction("open_task_board")
         "打开我的产物", "打开产物", "我的产物", "查看产物" -> NavigationAction("open_artifacts")
         "打开agentteams助手", "agentteams助手" -> NavigationAction("open_assistant", "AgentTeams助手")
         "打开我的团队", "我的团队" -> NavigationAction("open_page", "teams")
         "打开助手首页", "助手首页" -> NavigationAction("open_page", "assistants")
         "打开工作台", "工作台" -> NavigationAction("open_page", "workbench")
-        "打开我的文件", "我的文件" -> NavigationAction("open_page", "files")
+        "文件", "打开文件", "打开我的文件", "我的文件" -> NavigationAction("open_page", "files")
+        "产物" -> NavigationAction("open_artifacts")
         "打开我的待办", "查看待办" -> NavigationAction("open_page", "inbox")
         "查看未读消息", "哪些会话还有未读" -> NavigationAction("open_page", "unread")
         "有哪些问题等我回答" -> NavigationAction("open_page", "questions")
@@ -45,8 +46,9 @@ fun localNavigation(text: String): NavigationAction? {
         else -> when (target) {
             "会话文件", "当前会话文件" -> NavigationAction("open_page","chat_files")
             "会话任务", "当前会话任务" -> NavigationAction("open_page","chat_tasks")
-            "任务看板", "任务首页" -> NavigationAction("open_task_board")
+            "任务", "任务看板", "任务首页" -> NavigationAction("open_task_board")
             "工作台" -> NavigationAction("open_page","workbench")
+            "文件" -> NavigationAction("open_page","files")
             "我的团队" -> NavigationAction("open_page","teams")
             else -> null
         }

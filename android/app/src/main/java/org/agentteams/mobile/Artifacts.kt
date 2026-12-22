@@ -23,12 +23,14 @@ import org.agentteams.mobile.core.*
 
 @Composable internal fun BoxScope.Artifacts(state: AppState, model: AppViewModel) {
     var team by rememberSaveable { mutableStateOf("") }
+    var tab by rememberSaveable { mutableIntStateOf(0) }
     var selectedProject by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedTask by rememberSaveable { mutableStateOf<String?>(null) }
     var byName by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(state.voice) {
         val voice = state.voice?.takeIf { it.page == "artifacts" } ?: return@LaunchedEffect
         val task = state.tasks.find { it.id == voice.id }
+        tab = 0
         team = task?.teamId.orEmpty()
         selectedProject = task?.projectGroup
         selectedTask = task?.id
@@ -39,36 +41,106 @@ import org.agentteams.mobile.core.*
     val projects = if (byName) groups.entries.sortedBy { it.value.first().projectLabel }.associate { it.toPair() } else groups
     val tasks = projects[selectedProject].orEmpty()
     val task = tasks.find { it.id == selectedTask }
-    BackHandler(selectedProject != null) { if (selectedTask != null) selectedTask = null else selectedProject = null }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-        Row(Modifier.horizontalScroll(rememberScrollState())) {
-            TaskFilter(team.ifEmpty { "全部团队" }, listOf("" to "全部团队") + state.teams.map { it.name to it.title }) {
-                team = it; selectedProject = null; selectedTask = null
-            }
-            if (task == null) Action(if (byName) "按名称" else "最近活动") { byName = !byName }
-            else Action(if (byName) "按名称" else "原始顺序") { byName = !byName }
+    var type by rememberSaveable { mutableIntStateOf(0) }
+    val types = listOf("全部", "图片", "文档", "数据", "代码", "其他")
+    val personal = tab == 1
+    val listing = !personal && selectedTask == null
+    val candidates = if (selectedProject == null) visible else tasks
+    val kinds = remember(candidates, state.session?.id) { mutableStateMapOf<String, Set<String>>() }
+    var failed by remember(candidates) { mutableStateOf(false) }
+    var retry by remember { mutableIntStateOf(0) }
+    val filtering = listing && type != 0
+    LaunchedEffect(filtering, candidates, retry, state.session?.id) {
+        if (!filtering) return@LaunchedEffect
+        failed = false
+        for (entry in candidates) {
+            if (entry.id in kinds) continue
+            try { kinds[entry.id] = model.taskFiles(entry).map { category(it.displayName) }.toSet() }
+            catch (e: Exception) { if (e is CancellationException) throw e; failed = true }
         }
-        Row(Modifier.horizontalScroll(rememberScrollState())) {
-            TextButton(onClick = { selectedProject = null; selectedTask = null }) { Text("全部产物") }
-            tasks.firstOrNull()?.let { TextButton(onClick = { selectedTask = null }) { Text("/ ${it.projectLabel}") } }
-            if (task != null) TextButton(onClick = { model.openTask(task.id) }) { Text("/ ${task.title}") }
-        }
-        when {
-            task != null -> TaskFileRows(listOf(task), model, byName)
-            tasks.isNotEmpty() -> tasks.forEach { entry ->
-                SummaryRow(entry.title, entry.assignee.removePrefix("@").substringBefore(':'), entry.stage.label, account = state.taskAvatar(entry)) { selectedTask = entry.id }
+    }
+    fun matches(entry: BoardTask) = !filtering || types[type] in kinds[entry.id].orEmpty()
+    fun root() { selectedTask = null; selectedProject = null; tab = 0 }
+    BackHandler(selectedProject != null || personal) { if (selectedTask != null) selectedTask = null else root() }
+    val project = tasks.firstOrNull()
+    val title = when {
+        personal -> "我的产物"
+        task != null -> listOf(task.projectTitle, task.title).filter { it.isNotBlank() }.joinToString(" / ")
+        project != null -> project.projectLabel
+        team.isNotEmpty() -> state.teams.firstOrNull { it.name == team }?.title ?: team
+        else -> "全部产物"
+    }
+    val toolbar: @Composable RowScope.() -> Unit = {
+        var locations by remember { mutableStateOf(false) }
+        var options by remember { mutableStateOf(false) }
+        Box(Modifier.weight(1f)) {
+            Row(Modifier.heightIn(min = 48.dp).clickable { locations = true },
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                Icon(Icons.Outlined.ExpandMore, "切换位置", Modifier.size(18.dp))
             }
-            projects.isEmpty() -> Text(if (state.loading) "正在加载…" else "暂无可查看的任务")
-            else -> projects.forEach { (id, group) ->
-                val icon = state.teams.singleOrNull { it.matches(group.first().teamId) }?.icon
-                SummaryRow(group.first().projectLabel, "${group.size} 项任务", account = icon) { selectedProject = id }
+            DropdownMenu(locations, { locations = false }) {
+                DropdownMenuItem(text = { Text("全部产物") }, onClick = { locations = false; root() })
+                if (project != null) DropdownMenuItem(text = { Text(project.projectLabel) },
+                    onClick = { locations = false; selectedTask = null })
+                if (task != null) DropdownMenuItem(text = { Text("查看任务 · " + task.title) },
+                    onClick = { locations = false; model.openTask(task.id) })
+                DropdownMenuItem(text = { Text("我的产物") }, onClick = { locations = false; root(); tab = 1 })
+            }
+        }
+        Box {
+            IconButton({ options = true }) { Icon(Icons.Outlined.Tune, "筛选与排序", Modifier.size(20.dp)) }
+            DropdownMenu(options, { options = false }) {
+                val order = if (listing) "最近活动" else "原始顺序"
+                listOf(order, "按名称").forEachIndexed { index, label ->
+                    DropdownMenuItem(text = { Text(label) }, trailingIcon = {
+                        if ((index == 1) == byName) Icon(Icons.Outlined.Check, "已选")
+                    }, onClick = { options = false; byName = index == 1 })
+                }
+                if (!personal) {
+                    HorizontalDivider()
+                    (listOf("" to "全部团队") + state.teams.map { it.name to it.title }).forEach { (id, label) ->
+                        DropdownMenuItem(text = { Text(label) }, trailingIcon = {
+                            if (id == team) Icon(Icons.Outlined.Check, "已选")
+                        }, onClick = { options = false; if (team != id) { team = id; root() } })
+                    }
+                }
+            }
+        }
+    }
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Tabs(types, type) { type = it }
+        key(tab, selectedProject, selectedTask, state.session?.id) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 92.dp)) {
+                if (personal || task != null) {
+                    state.session?.let { ArtifactOrganizer(it, task, model, byName, types[type], { type = 0 }, toolbar) }
+                } else {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, content = toolbar)
+                    val pending = filtering && kinds.size < candidates.size
+                    if (filtering && failed) Action("部分任务加载失败，重试") { retry++ }
+                    else if (pending) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (selectedProject != null) {
+                        tasks.filter(::matches).forEach { entry ->
+                            SummaryRow(entry.title, entry.assignee.removePrefix("@").substringBefore(':'), entry.stage.label,
+                                account = state.taskAvatar(entry)) { selectedTask = entry.id }
+                        }
+                    } else projects.forEach { (id, group) ->
+                        val count = group.count(::matches)
+                        if (count > 0) {
+                            val icon = state.teams.singleOrNull { it.matches(group.first().teamId) }?.icon
+                            SummaryRow(group.first().projectLabel, "$count 项任务", account = icon) { selectedProject = id }
+                        }
+                    }
+                    if (!pending && candidates.none(::matches)) Text(if (state.loading) "正在加载…" else "暂无匹配的产物")
+                }
             }
         }
     }
     VoiceDock(state.copy(selectedTask = task?.id), model, "artifacts")
 }
 
-private fun category(name: String) = when (name.substringAfterLast('.').lowercase()) {
+internal fun category(name: String) = when (name.substringAfterLast('.').lowercase()) {
     "jpg", "jpeg", "png", "gif", "webp" -> "图片"
     "md", "txt", "pdf", "doc", "docx", "ppt", "pptx", "html" -> "文档"
     "json", "csv", "xlsx", "xml" -> "数据"
@@ -76,7 +148,8 @@ private fun category(name: String) = when (name.substringAfterLast('.').lowercas
     else -> "其他"
 }
 
-@Composable internal fun ArtifactRow(file: TaskFile, owner: String, active: Boolean, open: () -> Unit) {
+@Composable internal fun ArtifactRow(file: TaskFile, owner: String, active: Boolean,
+                                    badge: @Composable () -> Unit = {}, open: () -> Unit) {
     val type = category(file.displayName)
     val icon = when (type) {
         "图片" -> Icons.Outlined.Image
@@ -99,7 +172,11 @@ private fun category(name: String) = when (name.substringAfterLast('.').lowercas
         if (file.sensitive) Icon(Icons.Outlined.Warning, "可能含有敏感信息", Modifier.size(20.dp), tint = colors.error)
         else Icon(icon, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
         Column(Modifier.weight(1f)) {
-            Text(file.displayName, style = MaterialTheme.typography.labelMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(file.displayName, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                badge()
+            }
             Text("$type · $owner", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (file.directory.isNotEmpty()) Text(file.directory, style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)

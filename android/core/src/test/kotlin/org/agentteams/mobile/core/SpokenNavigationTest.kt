@@ -10,6 +10,8 @@ class SpokenNavigationTest {
         assertNull(spokenTask("打开当前任务"))
         assertNull(spokenTask("关闭南湖市井的任务"))
         assertEquals("open_task_board", localNavigation("请帮我打开任务看板")?.action)
+        assertEquals("files", localNavigation("打开文件")?.target)
+        assertEquals("open_task_board", localNavigation("打开任务")?.action)
     }
 
     @Test fun ambiguousChoicesNeedClarification() {

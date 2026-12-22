@@ -2,7 +2,7 @@ import SwiftUI
 import ATCore
 
 enum WorkPage: String, CaseIterable {
-    case tasks = "任务看板", outputs = "产物", files = "我的文件"
+    case tasks = "任务", outputs = "产物", files = "文件"
 }
 
 struct WorkSelection {
@@ -221,7 +221,7 @@ struct Workbench: View {
 
     private func boardFilters(_ records:[WorkItemRecord]) -> some View {
         HStack(spacing:10) {
-            Label("任务看板",systemImage:"rectangle.split.3x1").font(.headline).fixedSize()
+            Label("任务",systemImage:"rectangle.split.3x1").font(.headline).fixedSize()
             Spacer(minLength:0)
             if let label = store.work.stageFilter?.rawValue ?? store.work.ownerFilter {
                 Button {

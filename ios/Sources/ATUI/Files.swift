@@ -3,6 +3,7 @@ import ATCore
 import UniformTypeIdentifiers
 #if os(iOS)
 import QuickLook
+import AVFoundation
 import QuickLookThumbnailing
 import PDFKit
 import WebKit
@@ -11,34 +12,47 @@ import WebKit
 #if os(iOS)
 private let chatIconSize: CGFloat = 44
 
-private struct ChatDocumentCover: View {
+struct FileThumbnail: View {
     let store: AppStore
     let file: BrowserFile
+    var grid = false
+    private var width: CGFloat? { grid ? nil : chatIconSize }
+    private var height: CGFloat { grid ? 104 : chatIconSize }
     @State private var cover: UIImage?
     @State private var deck: FileDownload?
     @State private var visible = false
     @Environment(\.displayScale) private var scale
 
     var body: some View {
-        ZStack {
+        Color.clear.frame(width:width,height:height).overlay {
             if let cover {
                 Image(uiImage:cover).renderingMode(.original).resizable().scaledToFill()
-                    .frame(width:chatIconSize,height:chatIconSize)
+                    .frame(width:width,height:height)
                     .clipShape(RoundedRectangle(cornerRadius:8))
             } else {
                 if let deck {
                     SlideCover(file:deck) { image in
                         cover = image
                         self.deck = nil
-                    }.frame(width:980,height:551.25).scaleEffect(chatIconSize/551.25).frame(width:chatIconSize,height:chatIconSize).clipped()
+                    }.frame(width:980,height:551.25).scaleEffect(height/551.25).frame(width:width,height:height).clipped()
                         .allowsHitTesting(false)
                 } else {
-                    Text((file.name as NSString).pathExtension.uppercased()).font(.caption2.weight(.semibold))
-                        .foregroundStyle(Color.orange).frame(width:chatIconSize,height:chatIconSize)
-                        .background(Color.orange.opacity(0.1),in:RoundedRectangle(cornerRadius:8))
+                    let ext = (file.name as NSString).pathExtension.uppercased()
+                    let tone = file.isVideo ? Color.black : (["PPT","PPTX","PDF"].contains(ext) ? Color.orange : Color.blue)
+                    RoundedRectangle(cornerRadius:8).fill(tone.opacity(file.isVideo ? 0.6 : 0.1))
+                        .overlay {
+                            if !file.isVideo {
+                                Text(ext.isEmpty || ext.count > 5 ? "文件" : ext).font(.caption2.weight(.semibold)).foregroundStyle(tone)
+                            }
+                        }
                 }
             }
-        }.frame(width:chatIconSize,height:chatIconSize).clipShape(RoundedRectangle(cornerRadius:8))
+        }.frame(width:width,height:height).clipShape(RoundedRectangle(cornerRadius:8))
+        .overlay {
+            if file.isVideo {
+                Image(systemName:"play.circle.fill").font(.system(size:grid ? 32 : 18)).foregroundStyle(.white).shadow(radius:2)
+            }
+        }
         .overlay { RoundedRectangle(cornerRadius:8).strokeBorder(Color.line.opacity(0.7)) }
         .accessibilityHidden(true)
         .onGeometryChange(for:Bool.self) { proxy in
@@ -48,13 +62,19 @@ private struct ChatDocumentCover: View {
         .task(id:visible) {
             guard visible else { deck = nil; return }
             guard cover == nil, deck == nil else { return }
-            guard let session = store.session, let size = file.size, size > 0, size <= 16 * 1024 * 1024,
+            guard file.hasThumbnail, let session = store.session, let size = file.size, size > 0, size <= 16 * 1024 * 1024,
                   let local = try? await file.original(in:store,session:session) else { return }
             defer { withExtendedLifetime(local) {} }
             if ["html","htm"].contains(local.url.pathExtension.lowercased()) {
                 guard size <= 8*1024*1024, let bytes = try? Data(contentsOf:local.url,options:.mappedIfSafe) else { return }
                 let image = await chatHTMLCover(bytes)
                 if !Task.isCancelled && store.session?.id == session.id { cover = image }
+                return
+            }
+            if file.isVideo {
+                if let frame = await videoPoster(AVURLAsset(url:local.url)), !Task.isCancelled {
+                    cover = UIImage(cgImage:frame)
+                }
                 return
             }
             if local.url.pathExtension.lowercased() == "pdf" {
@@ -70,7 +90,7 @@ private struct ChatDocumentCover: View {
             let image = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for:request)
             if !Task.isCancelled && store.session?.id == session.id {
                 cover = image?.uiImage
-                if cover == nil { deck = local }
+                if cover == nil && local.url.pathExtension.lowercased() == "ppt" { deck = local }
             }
         }
     }
@@ -119,10 +139,10 @@ struct FileRow: View {
         }.buttonStyle(.plain)
     }
 
-    func metadata(largeText: Bool, chat: Bool = false) -> some View {
+    func metadata(largeText: Bool, chat: Bool = false, browser: Bool = false) -> some View {
         HStack(spacing: 8) {
             let ext = (file.name as NSString).pathExtension.uppercased()
-            if chat && !ext.isEmpty && ext.count <= 4 {
+            if browser || (chat && !ext.isEmpty && ext.count <= 4) {
                 let tone: Color = switch ext {
                 case "PDF": .danger
                 case "PPT","PPTX": .paired(0xB64B16,0xFFB37E)
@@ -131,8 +151,8 @@ struct FileRow: View {
                 default: .muted
                 }
                 #if os(iOS)
-                if ["PDF","PPT","PPTX","HTML","HTM"].contains(ext) {
-                    ChatDocumentCover(store:store,file:file).id(file)
+                if file.hasThumbnail {
+                    FileThumbnail(store:store,file:file).id(file).id(store.session?.dashboardID)
                 } else {
                     extensionBadge(ext,tone:tone)
                 }
@@ -441,7 +461,11 @@ private struct FilePreviewPage: View {
                     }
                 }
                 if linkDashboard { DashboardConnection(store:store,expired:true) }
-                if let failure {
+                if file.isVideo {
+                    #if os(iOS)
+                    ChatVideoAttachment(store:store,file:file,sourceTask:target?.task(in:store.tasks),autoPlay:true)
+                    #endif
+                } else if let failure {
                     switch failure {
                     case .denied:
                         DeniedPreview()
@@ -522,7 +546,7 @@ private struct FilePreviewPage: View {
         }
         .onChange(of:wideSlides) { _, _ in showingActions = false }
         #endif
-        .task(id: retry) { if download == nil { await load() } }
+        .task(id: retry) { if !file.isVideo && download == nil { await load() } }
         .onChange(of:store.session?.dashboardID) { _, id in
             guard id != nil else { return }
             if linkDashboard {

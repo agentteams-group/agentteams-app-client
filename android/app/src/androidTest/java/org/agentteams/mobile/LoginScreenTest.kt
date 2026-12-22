@@ -21,8 +21,8 @@ class LoginScreenTest {
     @Test fun resourceRefreshExplainsNetworkFailuresWithoutHidingPermissionErrors() {
         assertEquals("账号：连接已中断，请检查网络后刷新",
             refreshError("账号", java.net.SocketException("Software caused connection abort")))
-        assertEquals("任务看板：连接超时，请稍后刷新",
-            refreshError("任务看板", java.net.SocketTimeoutException("timeout")))
+        assertEquals("任务：连接超时，请稍后刷新",
+            refreshError("任务", java.net.SocketTimeoutException("timeout")))
         assertEquals("我的团队：无法连接服务，请检查网络和服务地址",
             refreshError("我的团队", java.net.UnknownHostException("example.invalid")))
         val denied = org.agentteams.mobile.core.ApiException(403, "cannot list manager")
@@ -51,12 +51,12 @@ class LoginScreenTest {
             AppTheme {
                 androidx.compose.foundation.layout.Column {
                     Action("发送", primary = true) {}
-                    Tabs(listOf("任务看板", "产物"), 0) {}
+                    Tabs(listOf("任务", "产物", "文件"), 0) {}
                 }
             }
         }
         compose.onNodeWithText("发送").assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
-        compose.onNodeWithText("任务看板").assertIsSelected()
+        compose.onNodeWithText("任务").assertIsSelected()
         compose.onNodeWithText("产物").assertIsNotSelected()
     }
 

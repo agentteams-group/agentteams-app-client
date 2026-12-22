@@ -181,7 +181,7 @@ public final class APIClient: @unchecked Sendable {
     private func controller<T: Decodable>(_ type: T.Type, _ s: AccountSession, _ path: [String], query: [String: String] = [:]) async throws -> T {
         try await request(type, server: s.controller, path: ["api", "v1"] + path, token: s.accessToken, query: query)
     }
-    private func matrix<T: Decodable>(_ type: T.Type, _ s: AccountSession, _ path: [String], method: String = "GET",
+    func matrix<T: Decodable>(_ type: T.Type, _ s: AccountSession, _ path: [String], method: String = "GET",
                                       query: [String: String] = [:], body: [String: JSONValue]? = nil) async throws -> T {
         try await request(type, server: s.matrix, path: ["_matrix", "client", "v3"] + path,
                           token: s.accessToken, method: method, query: query, body: body)

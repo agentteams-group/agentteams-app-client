@@ -35,6 +35,7 @@ enum ArtifactFilter: Equatable {
 }
 
 struct ArtifactSelection {
+    var tab = 0
     var team = "" { didSet { if team != oldValue { project = nil } } }
     var project: String? { didSet { task = nil } }
     var task: String?
@@ -136,7 +137,7 @@ struct Artifacts: View {
                                       rooms:store.matrix.rooms,archived:[]).groups
         return groups.compactMap { group in
             var visible = group
-            visible.rows = group.rows.filter { entries[$0.id] == nil || entries[$0.id]?.error != nil || !files($0).isEmpty }
+            visible.rows = group.rows.filter { selection.format == .all || selection.task == $0.id || entries[$0.id] == nil || entries[$0.id]?.error != nil || !files($0).isEmpty }
             return visible.rows.isEmpty && group.id != selection.project ? nil : visible
         }
     }
@@ -145,12 +146,15 @@ struct Artifacts: View {
         let projects = groups
         let group = projects.first { $0.id == selection.project }
         VStack(alignment:.leading,spacing:0) {
-            filters
-            Divider()
-            if selection.project != nil { breadcrumbs(group) }
+            typeTabs
+            if selection.tab == 0 && (selection.task == nil || group?.rows.contains(where:{ $0.id == selection.task }) != true || store.profile == nil) {
+                controls(group,nil)
+            }
             ScrollView {
                 LazyVStack(alignment:.leading,spacing:0) {
-                    if selection.project == nil {
+                    if selection.tab == 1 {
+                        organizer(nil,nil)
+                    } else if selection.project == nil {
                         if projects.isEmpty { empty }
                         ForEach(projects) { project in
                             Button { selection.project = project.id } label: {
@@ -160,7 +164,7 @@ struct Artifacts: View {
                         }
                     } else if let group, !group.rows.isEmpty {
                         if let selected = selection.task {
-                            if let task = group.rows.first(where:{ $0.id == selected }) { outputs(task) }
+                            if let task = group.rows.first(where:{ $0.id == selected }) { outputs(task,group) }
                             else { empty }
                         } else {
                             ForEach(sorted(group.rows)) { task in
@@ -175,71 +179,73 @@ struct Artifacts: View {
             }.id(selection.task ?? selection.project ?? "all")
         }.padding(.horizontal,14)
         .task(id:revision) { await load() }
+        .onChange(of:selection.project) { _, project in
+            if project != nil { selection.tab = 0 }
+        }
     }
 
-    private var filters: some View {
-        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:0)) : AnyLayout(HStackLayout(spacing:10))
-        return layout {
-            HStack(spacing:10) {
-                Menu {
-                    Button("全部团队") { selection.team = "" }
-                    ForEach(store.teams) { team in Button(team.title) { selection.team = team.id } }
-                } label: {
-                    Text(store.teams.first { $0.id == selection.team }?.title ?? (selection.team.isEmpty ? "全部团队" : selection.team))
-                        .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
-                }.accessibilityIdentifier("artifacts.team")
-                Menu {
-                    Button("全部类型") { selection.format = .all }
-                    ForEach(ArtifactKind.allCases,id:\.self) { kind in
-                        Button(kind.rawValue) { selection.format = .category(kind) }
+    private var typeTabs: some View {
+        let kinds = ArtifactKind.allCases
+        let labels = ["全部"] + kinds.map(\.rawValue)
+        let active = Binding<Int>(get:{
+            switch selection.format {
+            case .all: return 0
+            case .category(let kind): return (kinds.firstIndex(of:kind) ?? 0) + 1
+            case .suffix: return -1
+            }
+        },set:{ index in selection.format = index == 0 ? .all : .category(kinds[index - 1]) })
+        return ScrollView(.horizontal,showsIndicators:false) {
+            Tabs(labels:labels,selected:active).fixedSize(horizontal:true,vertical:false)
+        }.background(alignment:.bottom) { Color.line.frame(height:0.5) }
+    }
+
+    private func controls(_ group: TaskBoardListing.Group?, _ task: BoardTask?) -> some View {
+        let personal = selection.tab == 1
+        let team = store.teams.first { $0.id == selection.team }?.title ?? selection.team
+        let title = task.map { [$0.projectTitle,$0.title].filter { !$0.isEmpty }.joined(separator:" / ") }
+            ?? (personal ? "我的产物" : group?.title ?? (team.isEmpty ? "全部产物" : team))
+        return HStack(spacing:0) {
+            Menu {
+                Button("全部产物") { selection.tab = 0; selection.project = nil }
+                if let group { Button(group.title) { selection.task = nil } }
+                if let task { Button("查看任务 · " + task.title) { store.path.append(.task(task.id)) } }
+                Button("我的产物") { selection.project = nil; selection.tab = 1; selection.format = .all }
+            } label: {
+                HStack(spacing:4) {
+                    Text(title).lineLimit(1).truncationMode(.middle).font(.copy.weight(.medium))
+                    Image(systemName:"chevron.down").font(.meta)
+                }.foregroundStyle(Color.ink).frame(minHeight:44).contentShape(Rectangle())
+            }.accessibilityIdentifier("artifacts.location")
+            Spacer(minLength:0)
+            if case .suffix = selection.format {
+                Button(selection.format.title) { selection.format = .all }.font(.meta).lineLimit(1)
+            }
+            Menu {
+                Picker("排序",selection:$selection.order) {
+                    ForEach(TaskBoardFilter.Order.allCases,id:\.self) { order in
+                        Text(order.rawValue).tag(order)
                     }
-                    let extensions = Set(tasks.flatMap { (entries[$0.id]?.files ?? []).map { ($0.name as NSString).pathExtension.lowercased() } })
+                }
+                if !personal {
+                    Menu("团队 · " + (team.isEmpty ? "全部团队" : team)) {
+                        Button("全部团队") { selection.team = "" }
+                        ForEach(store.teams) { team in Button(team.title) { selection.team = team.id } }
+                    }
+                    let extensions = Set(tasks.flatMap { (entries[$0.id]?.files ?? []).map { ($0.name as NSString).pathExtension.lowercased() } }).filter { !$0.isEmpty }
                     if !extensions.isEmpty {
                         Menu("按扩展名") {
                             ForEach(extensions.sorted(),id:\.self) { ext in
-                                if !ext.isEmpty { Button(ext.uppercased()) { selection.format = .suffix(ext) } }
+                                Button(ext.uppercased()) { selection.format = .suffix(ext) }
                             }
                         }
                     }
-                } label: {
-                    Text(selection.format.title).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
-                }.accessibilityIdentifier("artifacts.type")
-            }
-            if !size.isAccessibilitySize { Spacer(minLength:0) }
-            HStack(spacing:10) {
-                Menu {
-                    ForEach(TaskBoardFilter.Order.allCases,id:\.self) { order in
-                        Button(order.rawValue) { selection.order = order }
-                    }
-                } label: {
-                    Text(selection.order.rawValue).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
-                }.accessibilityIdentifier("artifacts.sort")
-                if size.isAccessibilitySize { Spacer() }
-                Button { retry += 1 } label: {
-                    Image(systemName:"arrow.clockwise").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width:44,height:44)
-                }.accessibilityLabel("刷新产物")
-            }
-        }.lineLimit(size.isAccessibilitySize ? 2 : 1).frame(minHeight:44)
-    }
-
-    private func breadcrumbs(_ group: TaskBoardListing.Group?) -> some View {
-        let path = HStack(spacing:7) {
-            Button { selection.project = nil } label: {
-                Text("全部产物").fixedSize().frame(minHeight:44).contentShape(Rectangle())
-            }
-            Image(systemName:"chevron.right").font(.meta).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-            Button { selection.task = nil } label: {
-                Text(group?.title ?? "所属项目").lineLimit(1).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
-            }.disabled(selection.task == nil)
-            if selection.task != nil {
-                Image(systemName:"chevron.right").font(.meta).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                Text("任务文件").foregroundStyle(Color.muted).fixedSize()
-            }
-        }.frame(minHeight:44)
-        return ViewThatFits(in:.horizontal) {
-            path.fixedSize()
-            ScrollView(.horizontal) { path }
-        }
+                }
+                Button("刷新产物",systemImage:"arrow.clockwise") { retry += 1 }
+            } label: {
+                Image(systemName:"slider.horizontal.3").frame(width:44,height:44)
+            }.accessibilityLabel("筛选与排序").accessibilityIdentifier("artifacts.options")
+                .accessibilityValue([team,selection.order.rawValue].joined(separator:" "))
+        }.foregroundStyle(Color.ink)
     }
 
     private var empty: some View {
@@ -272,18 +278,24 @@ struct Artifacts: View {
         }.frame(minHeight:54).contentShape(Rectangle())
     }
 
-    @ViewBuilder private func outputs(_ task: BoardTask) -> some View {
-        Button { store.path.append(.task(task.id)) } label: {
-            row(task.title,icon:"list.bullet.rectangle",subtitle:"查看任务详情")
-        }.buttonStyle(.plain)
+    @ViewBuilder private func outputs(_ task: BoardTask, _ group: TaskBoardListing.Group) -> some View {
         if let error = entries[task.id]?.error {
             ErrorBanner(text:error)
             Button("重试") { retry += 1 }.frame(minHeight:44)
         } else if entries[task.id] == nil { ProgressView() }
-        ForEach(files(task)) { file in
-            let origins = entries[task.id]?.origins
-            FileRow(store:store,file:file,origin:origins?.title(file),target:origins?.target(file,in:task))
-                .padding(.vertical,3)
+        organizer(task,group)
+    }
+
+    @ViewBuilder private func organizer(_ task: BoardTask?, _ group: TaskBoardListing.Group?) -> some View {
+        if let session = store.session, let owner = store.profile?.name {
+            let scope = task.map { ArtifactLibrary.digest([$0.teamID ?? "",$0.projectID,$0.taskID]) } ?? "personal"
+            ArtifactOrganizer(store:store,session:session,owner:owner,scope:scope,task:task,
+                origins:task.flatMap { entries[$0.id]?.origins },files:task.map { entries[$0.id]?.files ?? $0.projectFiles } ?? [],
+                filter:selection.format, refresh:retry, byName:selection.order == .name,
+                onUpload:{ selection.format = .all }, navigation:{ controls(group,task) })
+                .id(session.id.uuidString + scope)
+        } else if let task {
+            ForEach(files(task)) { file in FileRow(store:store,file:file) }
         }
     }
 

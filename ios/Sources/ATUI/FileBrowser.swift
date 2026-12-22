@@ -20,6 +20,17 @@ enum BrowserFile: Hashable, Identifiable {
     case team(TeamFile)
 
     var id: Self { self }
+    var isVideo: Bool {
+        #if os(iOS)
+        if case let .workspace(file) = self, file.isVideo { return true }
+        return ["mp4","mov","m4v"].contains((name as NSString).pathExtension.lowercased())
+        #else
+        return false
+        #endif
+    }
+    var hasThumbnail: Bool {
+        isVideo || ["pdf","ppt","pptx","html","htm","jpg","jpeg","png","gif","webp","heic"].contains((name as NSString).pathExtension.lowercased())
+    }
     var name: String {
         switch self { case let .workspace(file): file.name; case let .team(file): file.name }
     }
@@ -80,24 +91,16 @@ struct FileBrowser: View {
 
     var body: some View {
         VStack(alignment:.leading, spacing:0) {
-            Menu {
-                Button("个人文件") { selection = "" }
-                ForEach(store.teams) { team in
-                    Button(team.title) { selection = team.name }
-                }
-            } label: {
-                HStack {
-                    Label(selection.isEmpty ? "个人文件" : team?.title ?? selection, systemImage:selection.isEmpty ? "person" : "person.2")
-                    Image(systemName:"chevron.down").font(.meta).accessibilityHidden(true)
-                }.frame(minWidth:44,minHeight:44).contentShape(Rectangle())
-            }
+            let scopes = FileScopes(teams:store.teams,selection:Binding(get:{ selection },set:{ selection = $0 }))
             if !selection.isEmpty && team == nil {
+                scopes
                 Text("当前团队不可访问，请切换文件区。")
             } else if team != nil && store.session?.dashboardID == nil {
+                scopes
                 DashboardConnection(store:store)
             } else {
                 let scope = selection
-                FileListing(store:store, team:team, pick:pick, folder:Binding(get:{
+                FileListing(store:store, team:team, scopes:scopes, pick:pick, folder:Binding(get:{
                     (pick == nil ? store.fileFolders : pickerFolders)[scope] ?? []
                 }, set:{
                     if pick == nil { store.fileFolders[scope] = $0 } else { pickerFolders[scope] = $0 }
@@ -107,7 +110,39 @@ struct FileBrowser: View {
     }
 }
 
+private struct FileScopes: View {
+    let teams: [Team]
+    @Binding var selection: String
+
+    private func tab(_ title: String, selected: Bool) -> some View {
+        Text(title).font(.copy.weight(selected ? .medium : .regular)).lineLimit(1)
+            .foregroundStyle(selected ? Color.ink : Color.muted)
+            .padding(.horizontal,7).frame(minWidth:44,minHeight:44)
+            .overlay(alignment:.bottom) { if selected { Color.tabIndicator.frame(height:2) } }
+            .contentShape(Rectangle())
+    }
+
+    var body: some View {
+        HStack(spacing:0) {
+            Button { selection = "" } label: { tab("个人文件",selected:selection.isEmpty) }
+            if let first = teams.first {
+                if teams.count == 1 {
+                    Button { selection = first.name } label: { tab("团队文件",selected:!selection.isEmpty) }
+                } else {
+                    Menu {
+                        Picker("团队文件",selection:$selection) {
+                            ForEach(teams) { team in Text(team.title).tag(team.name) }
+                        }
+                    } label: { tab("团队文件",selected:!selection.isEmpty) }
+                    .accessibilityValue(teams.first { $0.name == selection }?.title ?? "")
+                }
+            }
+        }.buttonStyle(.plain)
+    }
+}
+
 private struct FileListing: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     struct Entry: Identifiable {
         let name: String
         let file: BrowserFile?
@@ -115,6 +150,7 @@ private struct FileListing: View {
     }
     let store: AppStore
     let team: Team?
+    let scopes: FileScopes
     let pick: ((BrowserFile) -> Void)?
     @Binding var folder: [String]
     var voiceSearch: Binding<VoiceFileRequest?>?
@@ -136,19 +172,24 @@ private struct FileListing: View {
 
     var body: some View {
         VStack(alignment:.leading, spacing:0) {
-            HStack {
+            HStack(spacing:0) {
+                ScrollView(.horizontal,showsIndicators:false) { scopes }
+                    .frame(maxWidth:158).padding(.trailing,6)
                 WorkspaceSearchField(title:"搜索文件名或路径",shortTitle:"搜索文件",text:$search)
                     .focused($searchFocused)
                 if !search.isEmpty {
                     Button { search = "" } label: { Image(systemName:"xmark.circle.fill").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width:44,height:44) }
                         .accessibilityLabel("清空搜索")
                 } else {
-                    Button { tree.toggle(); grid = false } label: {
-                        Image(systemName:tree ? "list.bullet" : "list.bullet.indent").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width:44,height:44)
-                    }.accessibilityLabel(tree ? "目录列表" : "目录树")
-                    Button { grid.toggle(); tree = false } label: {
-                        Image(systemName:grid ? "list.bullet" : "square.grid.2x2").dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width:44,height:44)
-                    }.accessibilityLabel(grid ? "列表" : "网格")
+                    Menu {
+                        Button("列表",systemImage:"list.bullet") { tree = false; grid = false }
+                        Button("目录树",systemImage:"list.bullet.indent") { tree = true; grid = false }
+                        Button("网格",systemImage:"square.grid.2x2") { grid = true; tree = false }
+                        Button("刷新",systemImage:"arrow.clockwise") { Task { await load() } }
+                    } label: {
+                        Image(systemName:grid ? "square.grid.2x2" : (tree ? "list.bullet.indent" : "list.bullet"))
+                            .frame(width:44,height:44)
+                    }.accessibilityLabel("文件视图")
                 }
             }
             if search.isEmpty && !folder.isEmpty {
@@ -210,7 +251,25 @@ private struct FileListing: View {
                 Label(file.displayName,systemImage:team == nil ? "paperclip" : "link")
                     .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
             }
-        } else { FileRow(store:store,item:file) }
+        } else {
+            NavigationLink { FilePreview(store:store,file:file) } label: {
+                #if os(iOS)
+                if grid {
+                    VStack(alignment:.leading,spacing:5) {
+                        FileThumbnail(store:store,file:file,grid:true).id(file).id(store.session?.dashboardID)
+                        Text(file.displayName).font(.copy).lineLimit(2).truncationMode(.middle)
+                        if let size = file.size {
+                            Text(ByteCountFormatter.string(fromByteCount:size,countStyle:.file)).font(.meta).foregroundStyle(Color.muted)
+                        }
+                    }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+                } else {
+                    FileRow(store:store,item:file).metadata(largeText:typeSize.isAccessibilitySize,browser:true)
+                }
+                #else
+                FileRow(store:store,item:file).metadata(largeText:false)
+                #endif
+            }.buttonStyle(.plain)
+        }
     }
 
     private func rows(_ prefix: [String]) -> AnyView {

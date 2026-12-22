@@ -39,8 +39,9 @@ suspend fun ApiClient.dashboardLogout(s: AccountSession, view: DashboardSession)
 
 class StorageLoginRequired : java.io.IOException("团队文件连接已过期，请在我的文件中重新连接。")
 
-private suspend fun ApiClient.teamRequest(s: AccountSession, view: DashboardSession, team: String,
-                                          path: List<String>, download: Boolean = false, preview: Boolean = false, upload: AttachmentDraftFile? = null): FilePayload {
+internal suspend fun ApiClient.teamRequest(s: AccountSession, view: DashboardSession, team: String,
+                                          path: List<String>, download: Boolean = false, preview: Boolean = false,
+                                          upload: AttachmentDraftFile? = null, output: java.io.OutputStream? = null): FilePayload {
     require(s.userId == view.userId && s.controller == view.controller)
     require((path + team).all { it.isNotBlank() && it != "." && it != ".." && '/' !in it && '\\' !in it })
     val key = path.joinToString("/")
@@ -52,7 +53,8 @@ private suspend fun ApiClient.teamRequest(s: AccountSession, view: DashboardSess
     }
     return try {
         transfer(ServerAddress(s.controller), filesRoute, null, if (body == null) "GET" else "POST",
-            query, body, download, view.cookie, maxBytes = if (preview) previewBytes(path.last(), workspace = true) else 64L shl 20)
+            query, body, download, view.cookie, output = output,
+            maxBytes = if (output != null) Long.MAX_VALUE else if (preview) previewBytes(path.last(), workspace = true) else 64L shl 20)
     } catch (error: ApiException) {
         if (error.status == 401) throw StorageLoginRequired()
         throw error

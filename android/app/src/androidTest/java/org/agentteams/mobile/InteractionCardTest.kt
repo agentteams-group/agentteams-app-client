@@ -360,20 +360,24 @@ class InteractionCardTest {
     @Test fun assistantIdentityKeepsActionsWhileSleeping() {
         val model = offlineModel()
         val room = RoomDestination("r", "AgentTeams助手", "@manager:s")
-        val manager = Assistant("default", phase = "Running", matrixUserID = "@manager:s", roomID = room.id)
-        val state = AppState(session = AccountSession("matrix", "controller", "", "@me:s"),
+        val manager = Assistant("default", phase = "Running", matrixUserID = "@manager:s", roomID = room.id, agentStatus = "running")
+        val state = AppState(session = AccountSession("matrix", "controller", "", "@me:s"), syncReady = true,
             profile = Profile("me", 1), selectedRoom = room, matrix = MatrixState(rooms = mapOf(room.id to ChatRoom(room.id))))
         var sleeping by mutableStateOf(false)
+        // Start the infinite transition under manual time so Compose doesn't cancel it at idle.
+        compose.mainClock.autoAdvance = false
         compose.setContent {
             val agent = manager.copy(state = if (sleeping) "Sleeping" else null)
             AppTheme { ChatScreen(state.copy(managers = listOf(agent)), model, room) }
         }
+        compose.mainClock.advanceTimeBy(64)
         fun avatarChanges(): Boolean {
             val avatar = compose.onNodeWithText(room.name)
             compose.mainClock.autoAdvance = false
             try {
+                compose.mainClock.advanceTimeBy(64)
                 val before = avatar.captureToImage().asAndroidBitmap()
-                compose.mainClock.advanceTimeBy(1400)
+                compose.mainClock.advanceTimeBy(464)
                 return !before.sameAs(avatar.captureToImage().asAndroidBitmap())
             } finally {
                 compose.mainClock.autoAdvance = true
@@ -822,17 +826,18 @@ class InteractionCardTest {
         }
     }
 
-    @Test fun rootFolderSearchAndRefreshShareOneRow() {
+    @Test fun fileScopeSearchAndRefreshShareOneRow() {
         val model = offlineModel()
         compose.setContent { AppTheme { WorkspaceFilesScreen(model) } }
         val search = compose.onNode(hasSetTextAction()).assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
-        val root = compose.onNodeWithText("根目录").assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
-        val refresh = compose.onNodeWithText("刷新").assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
+        compose.onNodeWithText("根目录").assertDoesNotExist()
+        val root = compose.onNodeWithText("个人文件").assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
+        val refresh = compose.onNodeWithContentDescription("刷新").assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
         assertEquals(root.top, search.top)
         assertEquals(search.top, refresh.top)
         assertTrue(root.right <= search.left && search.right <= refresh.left)
         compose.onNode(hasSetTextAction()).performTextInput("x")
-        compose.onNodeWithText("根目录").performClick()
+        compose.onNodeWithContentDescription("清空搜索").performClick()
         compose.onNode(hasSetTextAction()).assertTextEquals("")
     }
 

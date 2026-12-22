@@ -22,6 +22,13 @@ struct ChatMediaActions: View {
     }
 }
 
+func videoPoster(_ asset: AVURLAsset) async -> CGImage? {
+    let generator = AVAssetImageGenerator(asset:asset)
+    generator.appliesPreferredTrackTransform = true
+    generator.maximumSize = CGSize(width:448,height:252)
+    return try? await generator.image(at:.zero).image
+}
+
 struct ChatVideoAttachment: View {
     let store: AppStore
     let file: BrowserFile
@@ -32,7 +39,14 @@ struct ChatVideoAttachment: View {
     @State private var player: AVPlayer?
     @State private var duration: Duration?
     @State private var fullscreen = false
-    @State private var requested = false
+    @State private var requested: Bool
+
+    init(store: AppStore, file: BrowserFile, sourceTask: BoardTask? = nil, autoPlay: Bool = false) {
+        self.store = store
+        self.file = file
+        self.sourceTask = sourceTask
+        _requested = State(initialValue:autoPlay)
+    }
     @State private var failed = false
     @State private var retry = 0
     @State private var exporting = false
@@ -141,10 +155,7 @@ struct ChatVideoAttachment: View {
                 let asset = AVURLAsset(url:result.url)
                 if requested { startPlaying(result) }
                 else {
-                    let generator = AVAssetImageGenerator(asset:asset)
-                    generator.appliesPreferredTrackTransform = true
-                    generator.maximumSize = CGSize(width:448,height:252)
-                    let frame = try? await generator.image(at:.zero).image
+                    let frame = await videoPoster(asset)
                     if !Task.isCancelled { poster = frame }
                 }
                 if let time = try? await asset.load(.duration), time.seconds.isFinite, time.seconds > 0, !Task.isCancelled {

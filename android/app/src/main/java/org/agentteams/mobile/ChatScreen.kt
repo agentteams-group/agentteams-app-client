@@ -10,7 +10,6 @@ import android.graphics.Bitmap
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
-import android.provider.OpenableColumns
 import android.util.LruCache
 import android.view.View
 import android.widget.TextView
@@ -23,6 +22,8 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -391,25 +392,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
             sendingFile = true
             scope.launch {
                 try {
-                    val (name, file) = withContext(Dispatchers.IO) {
-                        val resolver = context.contentResolver
-                        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-                            if (it.moveToFirst()) it.getString(0) else null
-                        } ?: "附件"
-                        val input = resolver.openInputStream(uri) ?: error("无法打开附件")
-                        val bytes = input.use {
-                            val output = java.io.ByteArrayOutputStream()
-                            val buffer = ByteArray(8192)
-                            var count = it.read(buffer)
-                            while (count != -1) {
-                                require(output.size() + count <= 64 * 1024 * 1024) { "文件超过 64 MB" }
-                                output.write(buffer, 0, count)
-                                count = it.read(buffer)
-                            }
-                            output.toByteArray()
-                        }
-                        name to FilePayload(bytes, resolver.getType(uri) ?: "application/octet-stream")
-                    }
+                    val (name, file) = readLocalFile(context, uri)
                     model.attach(destination.id, AttachmentDraft(name, file))
                     transaction = UUID.randomUUID().toString()
                 } catch (failure: Exception) {
@@ -936,7 +919,16 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
             }
         }
     }) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
+        // Let only the timeline scroll under the assistant controls. Banners and
+        // search results still need the whole toolbar inset.
+        val floating = assistant && thread == null && query == null && ready && room?.encrypted != true &&
+            state.syncError == null && roomError == null && seek == null && !squadSent && panel == null
+        val direction = LocalLayoutDirection.current
+        val top = padding.calculateTopPadding()
+        val overlap = if (floating) (top - WindowInsets.statusBars.asPaddingValues().calculateTopPadding()).coerceAtLeast(0.dp) else 0.dp
+        val background = MaterialTheme.colorScheme.background
+        Box(Modifier.fillMaxSize().padding(start = padding.calculateStartPadding(direction),
+            end = padding.calculateEndPadding(direction), top = top - overlap, bottom = padding.calculateBottomPadding())) {
             Column(Modifier.fillMaxSize()) {
                 query?.let { term ->
                     SearchField(term, "搜索当前房间", Modifier.padding(horizontal = 12.dp)) { query = it }
@@ -971,9 +963,17 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                     if (state.syncError == null && !ready && roomError == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                     val (today, zone) = rememberChatDay()
                     LazyColumn(Modifier.fillMaxSize().historyAnchor(list, follow).nestedScroll(historyScroll)
+                        .then(if (overlap > 0.dp) Modifier.drawWithCache {
+                            val height = (overlap + 16.dp).toPx()
+                            val fade = Brush.verticalGradient(0f to background,
+                                overlap.toPx() / height to background.copy(alpha = .93f),
+                                1f to Color.Transparent, endY = height)
+                            onDrawWithContent { drawContent(); drawRect(fade) }
+                        } else Modifier)
                         .pointerInput(focus) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false); focus.clearFocus() } },
                         state = list,
-                        reverseLayout = true, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                        reverseLayout = true, contentPadding = PaddingValues(start = 12.dp, end = 12.dp,
+                            top = 12.dp + overlap, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                         if (summaryId == null && runLabel != null && thread == null) item(key = "current-run") {
                             RunSteps(emptyList(), true, runLabel, stop = stop)
                         }
@@ -1755,7 +1755,7 @@ internal class ChatThumbnails {
                 Row(Modifier.weight(1f).heightIn(min = 56.dp).clickable(enabled = !working) { open() }.padding(horizontal = 9.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                     val colors = MaterialTheme.colorScheme
-                    ChatFileIcon(filename, size, thumbnails, url) { model.attachment(url).bytes }
+                    FileThumbnail(filename, size, thumbnails, url) { model.attachment(url).bytes }
                     Column {
                         Text(filename, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, style = MaterialTheme.typography.labelLarge)
                         Text(listOfNotNull(ext.takeIf { it.isNotEmpty() }, formattedSize).joinToString(" · "),

@@ -119,7 +119,7 @@ class ApiClient(rootFile: java.io.File? = null, private val deviceName: String =
             })
         }
         response.use {
-            if (file && it.isSuccessful && it.code != 200 && path.take(4) == listOf("_matrix", "client", "v1", "media")) {
+            if (file && it.isSuccessful && it.code != 200 && (output != null || path.take(4) == listOf("_matrix", "client", "v1", "media"))) {
                 throw IOException("附件下载不完整")
             }
             if (!it.isSuccessful) {
@@ -192,7 +192,7 @@ class ApiClient(rootFile: java.io.File? = null, private val deviceName: String =
     internal suspend fun controller(s: AccountSession, path: List<String>, query: Map<String, String> = emptyMap(),
         method: String = "GET", body: JsonObject? = null): String =
         request(ServerAddress(s.controller), listOf("api", "v1") + path, s.accessToken, method, query, body)
-    private suspend fun matrix(s: AccountSession, path: List<String>, method: String = "GET",
+    internal suspend fun matrix(s: AccountSession, path: List<String>, method: String = "GET",
                                query: Map<String, String> = emptyMap(), body: JsonObject? = null): String =
         request(ServerAddress(s.matrix), listOf("_matrix", "client", "v3") + path, s.accessToken, method, query, body)
 

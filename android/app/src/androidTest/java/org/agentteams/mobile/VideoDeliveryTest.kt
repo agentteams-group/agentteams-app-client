@@ -24,6 +24,21 @@ import java.io.File
 class VideoDeliveryTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
+    @Test fun videoPreviewStartsWithoutAnotherTap() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val fixture = File(context.cacheDir, "video-delivery-fixture.mp4")
+        assumeTrue("Requires the local video delivery fixture", fixture.isFile)
+        val request = PreviewRequest("demo.MP4") { FilePayload(fixture.readBytes(), "application/octet-stream") }
+        compose.setContent { AppTheme { FilePreviewDialog(request) {} } }
+        compose.waitUntil(12000) {
+            compose.onAllNodes(androidx.compose.ui.test.hasContentDescription("暂停视频")).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithContentDescription("播放进度").assertIsDisplayed()
+        compose.onNodeWithContentDescription("暂停视频").performClick()
+        compose.onNodeWithContentDescription("继续播放").assertIsDisplayed()
+        compose.onNodeWithContentDescription("全屏播放").assertIsDisplayed()
+    }
+
     @Test fun videoPlaysInTheChatCardBelowItsCaption() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val fixture = File(instrumentation.targetContext.cacheDir, "video-delivery-fixture.mp4")

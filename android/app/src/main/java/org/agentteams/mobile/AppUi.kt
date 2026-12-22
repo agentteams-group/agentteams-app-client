@@ -452,7 +452,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
         state.syncError?.let { SyncStatus(it) } ?: ResourceErrors(state.resourceErrors)
         if (!pending && tab == 2) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { Tabs(listOf("任务看板", "产物", "我的文件"), work, divider = false) { work = it } }
+                Box(Modifier.weight(1f)) { Tabs(listOf("任务", "产物", "文件"), work, divider = false) { work = it } }
                 if (onBoard) {
                     var show by remember { mutableStateOf(false) }
                     Box {

@@ -89,14 +89,14 @@ package struct VoiceNavigationAction: Decodable, Equatable {
         switch key {
         case "打开agentteams助手", "agentteams助手":
             return Self(action:.openAssistant,target:"AgentTeams 助手")
-        case "任务首页", "打开任务首页", "任务看板", "打开任务看板", "查看任务列表", "opentaskboard":
+        case "任务", "打开任务", "任务首页", "打开任务首页", "任务看板", "打开任务看板", "查看任务列表", "opentaskboard":
             return Self(action:.openTaskBoard)
         case "产物", "打开产物", "打开产物页面", "跳转到产物界面", "查看产物", "看一下产物", "我的产物", "打开我的产物", "openartifacts":
             return Self(action:.openArtifacts)
         case "助手首页", "打开助手首页", "回到助手首页": return page(.assistants)
         case "我的团队", "打开我的团队", "团队列表", "打开团队列表": return page(.teams)
         case "工作台", "打开工作台", "返回工作台": return page(.workbench)
-        case "我的文件", "打开我的文件", "个人文件", "打开个人文件": return page(.files)
+        case "文件", "打开文件", "我的文件", "打开我的文件", "个人文件", "打开个人文件": return page(.files)
         case "账号与连接", "打开账号与连接": return page(.account)
         case "我的待办", "打开我的待办", "待处理与提醒", "查看待办": return page(.inbox)
         case "待审批", "打开待审批", "查看待审批": return page(.approvals)

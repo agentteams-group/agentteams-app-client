@@ -37,8 +37,7 @@ struct AssistantIdentity: View {
                 }
                 Text(name).font(.meta).fontWeight(.semibold).lineLimit(1)
                     .frame(maxWidth:staticAvatar ? 106 : nil)
-                    .padding(.horizontal,9).padding(.vertical,2).foregroundStyle(Color.ink).background(Color.surface,in:Capsule())
-                    .overlay { Capsule().strokeBorder(Color.line) }
+                    .padding(.horizontal,9).padding(.vertical,2).foregroundStyle(Color.ink)
             }.padding(.vertical,4).contentShape(Rectangle())
         }.buttonStyle(.plain)
             .fixedSize(horizontal:true,vertical:true)
