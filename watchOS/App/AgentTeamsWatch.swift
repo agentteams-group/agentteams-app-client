@@ -133,6 +133,40 @@ private struct SignIn: View {
     }
 }
 
+private struct AccountIdentity: View {
+    @EnvironmentObject var store: WatchStore
+    @State private var displayName: String?
+    @State private var picture: UIImage?
+
+    var body: some View {
+        let user = store.session?.userID.dropFirst().prefix { $0 != ":" }.description ?? "预览"
+        let name = displayName ?? user
+        HStack(spacing: 7) {
+            ZStack {
+                if let picture {
+                    Image(uiImage: picture).resizable().scaledToFill()
+                } else {
+                    Color.panel
+                    Text(name.prefix(1).uppercased()).foregroundStyle(Color.brand)
+                }
+            }.frame(width: 28, height: 28).clipShape(Circle())
+            Text(name).font(.watchBody).lineLimit(1)
+        }.frame(maxWidth: .infinity).task {
+            guard let session = store.session else { return }
+            let profile = try? await store.api.ownProfile(session)
+            if let label = profile?.name?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !label.isEmpty, label != session.userID { displayName = label }
+            if let url = profile?.avatar, url.hasPrefix("mxc://"),
+                let data = try? await store.api.thumbnail(session, mxc: url),
+                let image = UIImage(data: data) {
+                picture = image
+            } else if let data = try? await store.api.dashboardAvatar(session, name: user, agent: false) {
+                picture = UIImage(data: data)
+            }
+        }
+    }
+}
+
 private struct Page: View {
     @EnvironmentObject var store: WatchStore
     let screen: Screen
@@ -167,7 +201,7 @@ private struct Page: View {
                     }
                 }
             case .settings:
-                Text(store.session?.userID ?? "预览").font(.watchMeta)
+                AccountIdentity().id(store.session?.userID)
                 PushSettings()
                 Tile(icon: "rectangle.portrait.and.arrow.right", color: .warning, title: "退出登录") {
                     Task { await store.logout() }

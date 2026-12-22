@@ -7,6 +7,7 @@ import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
+import kotlinx.serialization.json.*
 import org.agentteams.mobile.SessionVault
 import org.agentteams.mobile.core.*
 import java.util.UUID
@@ -107,6 +108,14 @@ class WatchState(private val app: Application) : AndroidViewModel(app) {
     private fun update(value: Board) {
         board = value.copy(items = value.items.filterNot { it.key in submitted })
         if (chosen !in board.routes) chosen = null
+    }
+
+    suspend fun loadIdentity(account: AccountSession, onName: (String) -> Unit): ByteArray {
+        val profile = api.ownProfile(account)
+        val name = profile["displayname"]?.jsonPrimitive?.contentOrNull?.trim()
+        if (!name.isNullOrBlank() && name != account.userId) onName(name)
+        val user = account.userId.removePrefix("@").substringBefore(':')
+        return api.avatar(account, AvatarKey("human", user, profile["avatar_url"]?.jsonPrimitive?.contentOrNull))
     }
 
     fun refresh() = work { session?.let { update(api.board(it)) } }

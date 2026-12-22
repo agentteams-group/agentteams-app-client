@@ -342,7 +342,28 @@ class MainActivity : ComponentActivity() {
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         if (it) toggle() else s.issue = "请允许通知"
     }
-    Line(s.session?.userId ?: "预览", Muted, true)
+    val account = s.session
+    var name by remember(account) { mutableStateOf(account?.userId?.removePrefix("@")?.substringBefore(':') ?: "预览") }
+    var avatar by remember(account) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(account) {
+        if (account != null) {
+            try {
+                val bytes = s.loadIdentity(account) { name = it }
+                avatar = withContext(Dispatchers.Default) {
+                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* The account initial remains available offline. */ }
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        Box(Modifier.size(28.dp).clip(CircleShape).background(Panel), contentAlignment = Alignment.Center) {
+            val picture = avatar
+            if (picture == null) Line(name.take(1).uppercase(), Green)
+            else Image(picture, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+        }
+        Line(name, lines = 1)
+    }
     if (!s.demo) {
         Tile(Icons.Outlined.Notifications, if (enabled) "关闭提醒" else "开启提醒") {
             if (!enabled && Build.VERSION.SDK_INT >= 33) permission.launch(Manifest.permission.POST_NOTIFICATIONS)

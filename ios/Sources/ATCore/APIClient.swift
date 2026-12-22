@@ -186,6 +186,11 @@ public final class APIClient: @unchecked Sendable {
         try await request(type, server: s.matrix, path: ["_matrix", "client", "v3"] + path,
                           token: s.accessToken, method: method, query: query, body: body)
     }
+    package func ownProfile(_ s: AccountSession) async throws -> (name: String?, avatar: String?) {
+        let profile = try await matrix([String: JSONValue].self, s, ["profile", s.userID])
+        return (profile["displayname"]?.string, profile["avatar_url"]?.string)
+    }
+
     package func profileAvatar(_ s: AccountSession) async throws -> String? {
         do {
             let result = try await matrix([String:JSONValue].self, s, ["profile", s.userID, "avatar_url"])

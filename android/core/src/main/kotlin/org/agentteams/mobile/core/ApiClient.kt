@@ -196,6 +196,9 @@ class ApiClient(rootFile: java.io.File? = null, private val deviceName: String =
                                query: Map<String, String> = emptyMap(), body: JsonObject? = null): String =
         request(ServerAddress(s.matrix), listOf("_matrix", "client", "v3") + path, s.accessToken, method, query, body)
 
+    suspend fun ownProfile(s: AccountSession): JsonObject =
+        json.decodeFromString(matrix(s, listOf("profile", s.userId)))
+
     suspend fun profileAvatar(s: AccountSession): String? = try {
         json.decodeFromString<JsonObject>(matrix(s, listOf("profile", s.userId, "avatar_url"))).text("avatar_url")
     } catch (error: ApiException) {
