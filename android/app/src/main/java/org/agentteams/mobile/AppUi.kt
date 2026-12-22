@@ -515,7 +515,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     var editing by remember { mutableStateOf(false) }
     var updated by remember { mutableStateOf(false) }
     val session = state.session ?: return
-    val connected = session.dashboard != null && !state.storageExpired
+    val connected = session.unifiedAvatarGateway || (session.dashboard != null && !state.storageExpired)
     if (editing && connected) {
         AvatarEditor(state, model) { editing = false; updated = it }
         return
@@ -540,7 +540,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
             Text(state.session?.controller.orEmpty())
             if (state.session?.dashboard == null || state.storageExpired) {
                 Column { StorageConnection(state, model::loginStorage) }
-            } else Text("Dashboard 已连接 · 账号头像和团队文件", style = MaterialTheme.typography.bodySmall)
+            } else Text("Dashboard 已连接 · 团队文件", style = MaterialTheme.typography.bodySmall)
             Text("登录凭据由 Android Keystore 加密保护，密码不会保存。", style = MaterialTheme.typography.bodySmall)
             OutlinedButton(onClick = model::clearMessageCache, enabled = !state.busy) { Text("清除消息缓存") }
             OutlinedButton(onClick = { confirm = true }, enabled = !state.busy) { Text("退出登录") }

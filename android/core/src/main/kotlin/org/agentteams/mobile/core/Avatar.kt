@@ -2,6 +2,9 @@ package org.agentteams.mobile.core
 
 import java.io.IOException
 
+val AccountSession.unifiedAvatarGateway: Boolean
+    get() = ServerAddress(controller).base == ServerAddress(matrix).base
+
 data class AvatarKey(val kind: String, val name: String, val mxc: String? = null) {
     init {
         require(kind in setOf("agent", "human") && name.isNotBlank() && name != "." && name != "..")
@@ -37,6 +40,9 @@ suspend fun ApiClient.avatar(s: AccountSession, key: AvatarKey, expired: () -> U
         }
     }
     val server = ServerAddress(s.controller)
+    if (s.unifiedAvatarGateway) {
+        return transfer(server, listOf("api", "v1", "avatars", key.kind, key.name), s.accessToken, file = true).bytes
+    }
     val view = s.dashboard
     if (view != null && view.userId == s.userId && view.controller == s.controller) {
         try {
