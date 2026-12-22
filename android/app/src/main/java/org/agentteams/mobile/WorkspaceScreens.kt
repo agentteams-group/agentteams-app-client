@@ -361,7 +361,7 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
         if (scopes != null) Box(Modifier.weight(2.5f,fill = false).padding(end = 6.dp)) { scopes() }
         SearchField(query, if (scopes == null) "搜索文件或路径" else "搜索文件", Modifier.weight(1f)) { query = it }
         if (editable && !searching && source == null) Box {
-            IconButton({ adding = true }, enabled = pending == null) { Icon(Icons.Outlined.MoreHoriz,"文件操作") }
+            Box(Modifier.size(48.dp).clickable(enabled = pending == null, role = androidx.compose.ui.semantics.Role.Button) { adding = true }, contentAlignment = Alignment.Center) { Icon(Icons.Outlined.MoreHoriz,"文件操作") }
             DropdownMenu(adding,{ adding = false }) {
                 DropdownMenuItem({ Text("新建文件夹") },{ adding = false; name = "" })
                 DropdownMenuItem({ Text("上传文件") },{ adding = false; picker.launch(arrayOf("*/*")) })
