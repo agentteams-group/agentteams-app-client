@@ -58,6 +58,29 @@ class ApiTest {
         assertEquals("sheet", api.assistantPoses(linked, "lead")?.decodeToString())
     }
 
+    @Test fun unifiedAvatarGatewayDoesNotRequireDashboard() = runBlocking {
+        val original = session()
+        val s = original.copy(matrix = original.controller, dashboard = null)
+        val library = AvatarLibrary(api, s)
+        enqueue("""{"series":[{"id":"qa","label":"QA"}],"presets":[{"id":"local-qa","label":"QA","series":"qa"}]}""")
+        library.refresh()
+        enqueue("picture")
+        library.image("local-qa")
+        enqueue("", 204)
+        library.save("alice", AvatarSelection.Preset("local-qa"))
+        enqueue("agent")
+        api.avatar(s, AvatarKey("agent", "lead"))
+        enqueue("poses")
+        api.assistantPoses(s, "lead")
+        for (tail in listOf("presets?kind=human","presets/local-qa.png","human/alice","agent/lead","agent/lead?motion=poses-v2")) {
+            server.takeRequest().apply {
+                assertEquals("/controller/api/v1/avatars/$tail", path)
+                assertEquals("Bearer test-token", getHeader("Authorization"))
+                assertNull(getHeader("Cookie"))
+            }
+        }
+    }
+
     @Test fun avatarLibraryFollowsDashboardCatalogAndSyncResult() = runBlocking {
         val s = session()
         val view = DashboardSession(s.userId, s.controller, "at_dash_sess=qa", "device")

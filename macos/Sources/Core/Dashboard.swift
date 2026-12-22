@@ -137,6 +137,10 @@ enum Dashboard {
 
     static func avatar(_ portrait: Portrait,session: AccountSession,cookie: String?) async throws -> Data {
         guard let kind = portrait.kind,!portrait.name.isEmpty,![".",".."].contains(portrait.name) else { throw APIError.invalidResponse }
+        if session.unifiedGateway {
+            let url = session.controller.url(["api","v1","avatars",kind,portrait.name])
+            return try await fetch(url,token:session.accessToken).0
+        }
         let url = session.controller.url(["dashboard","api","agentteams","avatars",kind,portrait.name,""])
         return try await fetch(url,token:cookie == nil ? session.accessToken : nil,cookie:cookie).0
     }
@@ -246,8 +250,8 @@ struct Portrait: Hashable {
             } catch {}
         }
         guard kind != nil, !name.isEmpty else { return nil }
-        let url = s.controller.url(["dashboard","avatars",preset + ".png"])
-        guard let data = try? await Dashboard.fetch(url).0 else { return nil }
+        let url = s.controller.url((s.unifiedGateway ? ["api","v1","avatars","presets"] : ["dashboard","avatars"]) + [preset + ".png"])
+        guard let data = try? await Dashboard.fetch(url,token:s.unifiedGateway ? s.accessToken : nil).0 else { return nil }
         return Self.thumbnail(data)
     }
 }

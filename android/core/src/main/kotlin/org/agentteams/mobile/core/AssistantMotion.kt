@@ -34,11 +34,13 @@ enum class AssistantMotion {
 suspend fun ApiClient.assistantPoses(s: AccountSession, name: String): ByteArray? {
     require(name.isNotBlank() && name !in setOf(".", "..") && '/' !in name && '\\' !in name)
     val server = ServerAddress(s.controller)
-    val cookie = s.dashboard?.takeIf { it.userId == s.userId && it.controller == s.controller }?.cookie
+    val cookie = s.dashboard?.takeIf { !s.unifiedAvatarGateway && it.userId == s.userId && it.controller == s.controller }?.cookie
     val token = s.accessToken.takeIf { cookie == null && server.base == ServerAddress(s.matrix).base }
     if (cookie == null && token == null) return null
     var supported = false
-    val response = transfer(server, listOf("dashboard","api","agentteams","avatars","agent",name,""),
+    val route = if (s.unifiedAvatarGateway) listOf("api","v1","avatars","agent",name)
+        else listOf("dashboard","api","agentteams","avatars","agent",name,"")
+    val response = transfer(server, route,
         token, query = mapOf("motion" to "poses-v2"), cookie = cookie, file = true, maxBytes = 524288) {
         supported = it["x-agentteams-avatar-motion"] == "poses-v2"
     }

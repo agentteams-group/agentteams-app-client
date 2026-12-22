@@ -24,21 +24,24 @@ sealed interface AvatarSelection {
 
 class AvatarLibrary(private val api: ApiClient, private val session: AccountSession) {
     private val server = ServerAddress(session.controller)
-    private val route = listOf("dashboard", "api", "agentteams", "avatars")
-    private val cookie get() = requireNotNull(session.dashboard).also {
+    private val unified = session.unifiedAvatarGateway
+    private val token = session.accessToken.takeIf { unified }
+    private fun route(vararg parts: String) = if (unified) listOf("api", "v1", "avatars") + parts else listOf("dashboard", "api", "agentteams", "avatars") + parts + ""
+    private val cookie get() = if (unified) null else requireNotNull(session.dashboard).also {
         require(it.userId == session.userId && it.controller == session.controller)
     }.cookie
     var cached: AvatarCatalog? = null
         private set
 
     suspend fun refresh(): AvatarCatalog {
-        val data = api.transfer(server, route + listOf("presets", ""), null, query = mapOf("kind" to "human"),
+        val data = api.transfer(server, route("presets"), token, query = mapOf("kind" to "human"),
             cookie = cookie, file = true, maxBytes = 1048576)
         return json.decodeFromString<AvatarCatalog>(data.bytes.decodeToString()).also { cached = it }
     }
 
     suspend fun image(id: String): ByteArray {
         require(cached?.presets?.any { it.id == id } == true)
+        if (unified) return api.transfer(server, route("presets", "$id.png"), token, file = true, maxBytes = 2097152).bytes
         val path = listOf("dashboard", "avatars") + (if (id.startsWith("local-")) listOf("local") else emptyList())
         return api.transfer(server, path + "$id.png", null, file = true, maxBytes = 2097152).bytes
     }
@@ -55,8 +58,7 @@ class AvatarLibrary(private val api: ApiClient, private val session: AccountSess
                 choice.bytes.toRequestBody(choice.mime.toMediaType())
             }
         }
-        val token = session.accessToken.takeIf { server.base == ServerAddress(session.matrix).base }
-        val bytes = api.transfer(server, route + listOf("human", name, ""), token, "PUT", content = body, cookie = cookie).bytes
+        val bytes = api.transfer(server, route("human", name), token, "PUT", content = body, cookie = cookie).bytes
         return bytes.isEmpty() || json.parseToJsonElement(bytes.decodeToString()).jsonObject["matrixSynced"] == JsonPrimitive(true)
     }
 }
