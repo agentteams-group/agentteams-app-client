@@ -1,0 +1,139 @@
+// !$*UTF8*$!
+{
+ archiveVersion = 1;
+ objectVersion = 77;
+ objects = {
+ AAAAAAAAAAAAAAAAAAAAAAA1 = {
+   isa = PBXProject;
+   buildConfigurationList = AAAAAAAAAAAAAAAAAAAAAA10;
+   compatibilityVersion = "Xcode 16.0";
+   developmentRegion = en;
+   knownRegions = (en, Base, "zh-Hans");
+   mainGroup = AAAAAAAAAAAAAAAAAAAAAAA2;
+   targets = (AAAAAAAAAAAAAAAAAAAAAAA3, BBBBBBBBBBBBBBBBBBBBBBB1);
+ };
+ AAAAAAAAAAAAAAAAAAAAAAA2 = { isa = PBXGroup; children = (AAAAAAAAAAAAAAAAAAAAAAA4, AAAAAAAAAAAAAAAAAAAAAAA5, AAAAAAAAAAAAAAAAAAAAAAA6, BBBBBBBBBBBBBBBBBBBBBBB2, BBBBBBBBBBBBBBBBBBBBBBB3); sourceTree = "<group>"; };
+ AAAAAAAAAAAAAAAAAAAAAAA3 = {
+   isa = PBXNativeTarget;
+   buildConfigurationList = AAAAAAAAAAAAAAAAAAAAAA20;
+   buildPhases = (AAAAAAAAAAAAAAAAAAAAAAA7, AAAAAAAAAAAAAAAAAAAAAAA8, AAAAAAAAAAAAAAAAAAAAAAA9);
+   fileSystemSynchronizedGroups = (AAAAAAAAAAAAAAAAAAAAAAA4, AAAAAAAAAAAAAAAAAAAAAAA5);
+   name = AgentTeamsWatch;
+   productReference = AAAAAAAAAAAAAAAAAAAAAAA6;
+   productType = "com.apple.product-type.application";
+ };
+ AAAAAAAAAAAAAAAAAAAAAAA4 = { isa = PBXFileSystemSynchronizedRootGroup; path = App; sourceTree = "<group>"; };
+ AAAAAAAAAAAAAAAAAAAAAAA5 = { isa = PBXFileSystemSynchronizedRootGroup; path = ../ios/Sources/ATCore; sourceTree = "<group>"; };
+ AAAAAAAAAAAAAAAAAAAAAAA6 = { isa = PBXFileReference; explicitFileType = wrapper.application; path = AgentTeamsWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
+ AAAAAAAAAAAAAAAAAAAAAAA7 = { isa = PBXSourcesBuildPhase; files = (); };
+ AAAAAAAAAAAAAAAAAAAAAAA8 = { isa = PBXFrameworksBuildPhase; files = (); };
+ AAAAAAAAAAAAAAAAAAAAAAA9 = { isa = PBXResourcesBuildPhase; files = (); };
+ AAAAAAAAAAAAAAAAAAAAAA10 = { isa = XCConfigurationList; buildConfigurations = (AAAAAAAAAAAAAAAAAAAAAA11, AAAAAAAAAAAAAAAAAAAAAA12); defaultConfigurationName = Release; };
+AAAAAAAAAAAAAAAAAAAAAA11 = {
+  isa = XCBuildConfiguration;
+  name = Debug;
+  buildSettings = {
+    SDKROOT = watchos;
+    WATCHOS_DEPLOYMENT_TARGET = 11.0;
+    SWIFT_VERSION = 5.0;
+    CLANG_ENABLE_MODULES = YES;
+    SWIFT_OPTIMIZATION_LEVEL = "-Onone"; SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+  };
+};
+AAAAAAAAAAAAAAAAAAAAAA12 = {
+  isa = XCBuildConfiguration;
+  name = Release;
+  buildSettings = {
+    SDKROOT = watchos;
+    WATCHOS_DEPLOYMENT_TARGET = 11.0;
+    SWIFT_VERSION = 5.0;
+    CLANG_ENABLE_MODULES = YES;
+    SWIFT_OPTIMIZATION_LEVEL = "-O";
+  };
+};
+ AAAAAAAAAAAAAAAAAAAAAA20 = { isa = XCConfigurationList; buildConfigurations = (AAAAAAAAAAAAAAAAAAAAAA21, AAAAAAAAAAAAAAAAAAAAAA22); defaultConfigurationName = Release; };
+AAAAAAAAAAAAAAAAAAAAAA21 = {
+  isa = XCBuildConfiguration;
+  name = Debug;
+  buildSettings = {
+    PRODUCT_BUNDLE_IDENTIFIER = org.agentteams.watch;
+    ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+    PRODUCT_NAME = AgentTeamsWatch;
+    TARGETED_DEVICE_FAMILY = 4;
+    SUPPORTED_PLATFORMS = "watchos watchsimulator";
+    OTHER_SWIFT_FLAGS = "-package-name AgentTeams";
+    GENERATE_INFOPLIST_FILE = YES;
+    INFOPLIST_KEY_CFBundleDisplayName = AgentTeams;
+    INFOPLIST_KEY_WKApplication = YES;
+    INFOPLIST_KEY_WKWatchOnly = YES;
+    INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接局域网内的 AgentTeams 实例";
+    CURRENT_PROJECT_VERSION = 1;
+    MARKETING_VERSION = 1.0;
+    CODE_SIGN_STYLE = Automatic;
+    SWIFT_OPTIMIZATION_LEVEL = "-Onone"; SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+  };
+};
+AAAAAAAAAAAAAAAAAAAAAA22 = {
+  isa = XCBuildConfiguration;
+  name = Release;
+  buildSettings = {
+    PRODUCT_BUNDLE_IDENTIFIER = org.agentteams.watch;
+    ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+    PRODUCT_NAME = AgentTeamsWatch;
+    TARGETED_DEVICE_FAMILY = 4;
+    SUPPORTED_PLATFORMS = "watchos watchsimulator";
+    OTHER_SWIFT_FLAGS = "-package-name AgentTeams";
+    GENERATE_INFOPLIST_FILE = YES;
+    INFOPLIST_KEY_CFBundleDisplayName = AgentTeams;
+    INFOPLIST_KEY_WKApplication = YES;
+    INFOPLIST_KEY_WKWatchOnly = YES;
+    INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接局域网内的 AgentTeams 实例";
+    CURRENT_PROJECT_VERSION = 1;
+    MARKETING_VERSION = 1.0;
+    CODE_SIGN_STYLE = Automatic;
+    SWIFT_OPTIMIZATION_LEVEL = "-O";
+  };
+};
+ BBBBBBBBBBBBBBBBBBBBBBB1 = {
+   isa = PBXNativeTarget;
+   buildConfigurationList = BBBBBBBBBBBBBBBBBBBBBBB4;
+   buildPhases = (BBBBBBBBBBBBBBBBBBBBBBB5, BBBBBBBBBBBBBBBBBBBBBBB6);
+   dependencies = (BBBBBBBBBBBBBBBBBBBBBBB7);
+   fileSystemSynchronizedGroups = (BBBBBBBBBBBBBBBBBBBBBBB2);
+   name = WatchUITests;
+   productReference = BBBBBBBBBBBBBBBBBBBBBBB3;
+   productType = "com.apple.product-type.bundle.ui-testing";
+ };
+ BBBBBBBBBBBBBBBBBBBBBBB2 = { isa = PBXFileSystemSynchronizedRootGroup; path = UITests; sourceTree = "<group>"; };
+ BBBBBBBBBBBBBBBBBBBBBBB3 = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = WatchUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+ BBBBBBBBBBBBBBBBBBBBBBB4 = { isa = XCConfigurationList; buildConfigurations = (BBBBBBBBBBBBBBBBBBBBBBB8, BBBBBBBBBBBBBBBBBBBBBBB9); defaultConfigurationName = Release; };
+ BBBBBBBBBBBBBBBBBBBBBBB5 = { isa = PBXSourcesBuildPhase; files = (); };
+ BBBBBBBBBBBBBBBBBBBBBBB6 = { isa = PBXFrameworksBuildPhase; files = (); };
+ BBBBBBBBBBBBBBBBBBBBBBB7 = { isa = PBXTargetDependency; target = AAAAAAAAAAAAAAAAAAAAAAA3; };
+ BBBBBBBBBBBBBBBBBBBBBBB8 = {
+   isa = XCBuildConfiguration;
+   name = Debug;
+   buildSettings = {
+     GENERATE_INFOPLIST_FILE = YES;
+     PRODUCT_BUNDLE_IDENTIFIER = org.agentteams.watch.uitests;
+     PRODUCT_NAME = WatchUITests;
+     TARGETED_DEVICE_FAMILY = 4;
+     SUPPORTED_PLATFORMS = "watchos watchsimulator";
+     TEST_TARGET_NAME = AgentTeamsWatch;
+   };
+ };
+ BBBBBBBBBBBBBBBBBBBBBBB9 = {
+   isa = XCBuildConfiguration;
+   name = Release;
+   buildSettings = {
+     GENERATE_INFOPLIST_FILE = YES;
+     PRODUCT_BUNDLE_IDENTIFIER = org.agentteams.watch.uitests;
+     PRODUCT_NAME = WatchUITests;
+     TARGETED_DEVICE_FAMILY = 4;
+     SUPPORTED_PLATFORMS = "watchos watchsimulator";
+     TEST_TARGET_NAME = AgentTeamsWatch;
+   };
+ };
+ };
+ rootObject = AAAAAAAAAAAAAAAAAAAAAAA1;
+}

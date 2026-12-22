@@ -34,7 +34,7 @@ private fun HttpUrl.canProbeLocalRoot(pinned: Boolean): Boolean {
         val parts = host.split('.')
         if (parts.size != 4 || parts.any { it.toIntOrNull() !in 0..255 || it.toInt().toString() != it }) return false
     }
-    // An enterprise LAN can use non-private IPs. Only a QR pin opts them in.
+    // An enterprise LAN can use non-private IPs. Require a QR pin or an explicit fingerprint confirmation flow.
     if (pinned) return true
     val ip = InetAddress.getByName(host)
     return ip.isSiteLocalAddress || ip.isLoopbackAddress || ip.isLinkLocalAddress ||
@@ -105,7 +105,7 @@ private class PinnedRoot(val certificate: X509Certificate) {
     val factory = sockets(manager)
 }
 
-internal class LanTrust(private val file: File?) {
+internal class LanTrust(private val file: File?, private val allowManualIpTrust: Boolean = false) {
     private val roots by lazy {
         if (file != null && file.exists()) json.decodeFromString<MutableMap<String, String>>(file.readText())
         else mutableMapOf()
@@ -114,7 +114,7 @@ internal class LanTrust(private val file: File?) {
     private val HttpUrl.origin get() = newBuilder().encodedPath("/").build().toString().removeSuffix("/")
 
     suspend fun prepare(url: HttpUrl, expected: String?, confirm: suspend (TrustPrompt) -> Boolean) {
-        if (!url.canProbeLocalRoot(pinned = expected != null)) {
+        if (!url.canProbeLocalRoot(pinned = expected != null || allowManualIpTrust)) {
             require(expected == null)
             return
         }
