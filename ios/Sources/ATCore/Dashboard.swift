@@ -46,7 +46,7 @@ extension APIClient {
         return request
     }
 
-    private func dashboardRequest(_ session: AccountSession, route: [String], query: [String:String] = [:],
+    func dashboardRequest(_ session: AccountSession, route: [String], query: [String:String] = [:],
                                   data: Data? = nil, mime: String = "application/json") async throws -> (Data, HTTPURLResponse) {
         var request = try dashboardURLRequest(session,route:route,query:query)
         if let data {
@@ -101,7 +101,7 @@ extension APIClient {
         try await dashboardRequest(session, route:["agentteams","avatars",agent ? "agent" : "human",name]).0
     }
 
-    public func teamFiles(_ session: AccountSession, team: Team, folder: [String]) async throws -> [TeamFile] {
+    public func teamFiles(_ session: AccountSession, team: Team, folder: [String], includeMarkers: Bool = false) async throws -> [TeamFile] {
         struct Listing: Decodable {
             struct Item: Decodable {
                 let key: String
@@ -121,7 +121,7 @@ extension APIClient {
         return list.objects.compactMap { item in
             var path = item.key.components(separatedBy:"/")
             if item.isPrefix && path.last == "" { path.removeLast() }
-            if !item.isPrefix && item.size == 0 && (path.last == ".keep" || path.last == ".agentteams-keep") { return nil }
+            if !includeMarkers && !item.isPrefix && item.size == 0 && (path.last == ".keep" || path.last == ".agentteams-keep") { return nil }
             guard path.count == folder.count + 1,
                   path.starts(with:folder), path.allSatisfy(TeamFile.valid) else { return nil }
             return TeamFile(team:team.name, root:list.root, components:path, directory:item.isPrefix, size:item.size)
@@ -143,7 +143,11 @@ public enum SaveDirectory: String, Sendable {
 
     public static func displayName(for path: [String]) -> String? {
         guard path.count == 2, SaveDirectory(rawValue:path[0]) != nil else { return nil }
-        let name = path[1]
+        return storedName(path[1])
+    }
+
+    // A saved file keeps its collision-resistant storage key when moved.
+    package static func storedName(_ name: String) -> String? {
         guard name.count > 37, name.dropFirst(36).first == "-", UUID(uuidString:String(name.prefix(36))) != nil else { return nil }
         return String(name.dropFirst(37))
     }

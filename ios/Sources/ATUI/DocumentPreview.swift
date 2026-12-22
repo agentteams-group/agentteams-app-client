@@ -260,12 +260,22 @@ struct SlideCover: View {
     let finish: (UIImage?) -> Void
     @State private var view: WKWebView?
     @State private var pages: Int?
+    @State private var compatible: FileDownload?
 
     var body: some View {
-        SlideCanvas(url:file.url,view:$view,count:$pages,overlappingText:.constant(""))
+        SlideCanvas(url:compatible?.url ?? file.url,view:$view,count:$pages,overlappingText:.constant(""))
+            .id(compatible?.url ?? file.url)
             .allowsHitTesting(false)
             .task(id:pages) {
                 guard let pages else { return }
+                if pages == 0, compatible == nil,
+                   let copy = try? await PresentationPreview.compatibleCopy(file.url) {
+                    guard !Task.isCancelled else { return }
+                    view = nil
+                    self.pages = nil
+                    compatible = copy
+                    return
+                }
                 guard pages > 0, let view else { finish(nil); return }
                 // Wait for the importer to paint embedded images after fitting the page.
                 do { try await Task.sleep(for:.milliseconds(350)) } catch { return }
@@ -292,6 +302,13 @@ private struct SlideCanvas: UIViewRepresentable {
         (() => {
             const pages = document.querySelectorAll('body > div.slide');
             if (!pages.length) return 0;
+            let viewport = document.querySelector('meta[name=viewport]');
+            if (!viewport) {
+                viewport = document.createElement('meta');
+                viewport.name = 'viewport';
+                document.head.appendChild(viewport);
+            }
+            viewport.content = 'width=device-width,initial-scale=1,minimum-scale=1,maximum-scale=5';
             const body = document.body;
             body.style.cssText = 'margin:0;width:100vw;height:100vh;overflow:clip;display:grid;grid-template:100% / 100%;place-items:center;background:transparent';
             for (const node of body.children) {
@@ -301,11 +318,13 @@ private struct SlideCanvas: UIViewRepresentable {
             const current = pages[\(index)];
             if (!current) return 0;
             // The importer sizes pages for their paper dimensions, even after rotation.
+            current.style.cssText += ';position:absolute;left:50%;top:50%;margin:0;transform-origin:center center';
             const fit = () => {
                 const scale = Math.min(body.clientWidth / current.offsetWidth, body.clientHeight / current.offsetHeight);
-                if (Number.isFinite(scale) && scale > 0) current.style.transform = 'scale(' + scale + ')';
+                if (Number.isFinite(scale) && scale > 0) current.style.transform = 'translate(-50%,-50%) scale(' + scale + ')';
             };
             window.onresize = fit;
+            requestAnimationFrame(fit);
             fit();
             current.style.willChange = 'transform';
             if (getComputedStyle(current).backgroundColor === 'rgba(0, 0, 0, 0)') {

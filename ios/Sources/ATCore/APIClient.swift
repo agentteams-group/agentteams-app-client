@@ -445,3 +445,13 @@ public final class APIClient: @unchecked Sendable {
         _ = try await matrix([String: JSONValue].self, s, ["logout"], method: "POST", body: [:])
     }
 }
+
+package struct RoomTokenUsage: Decodable, Sendable {
+    package let input, output, cached, turns, updated: Int
+}
+extension APIClient {
+    package func roomUsage(_ s: AccountSession, room: String) async throws -> RoomTokenUsage {
+        try await perform(RoomTokenUsage.self, server:s.controller,path:["api","v1","chat","usage"],
+                          token:s.accessToken,method:"GET",query:["room_id":room],body:nil,noStore:true)
+    }
+}

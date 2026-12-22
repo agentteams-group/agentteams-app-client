@@ -14,6 +14,37 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.*
 
 class ApiTest {
+    @Test fun moveVerifiesDestinationBeforeConditionalDelete() = runBlocking {
+        val editor = FileEditor(api,session(),"alice",null,null)
+        enqueue("""{"entries":[]}""")
+        enqueue("abc")
+        enqueue("{}")
+        enqueue("abc")
+        enqueue("{}")
+        editor.transfer(listOf("file"),false,listOf("dir"),false)
+        val calls = List(5) { server.takeRequest() }
+        assertEquals(listOf("GET","GET","PUT","GET","DELETE"), calls.map { it.method })
+        assertEquals("*",calls[2].getHeader("If-None-Match"))
+        assertEquals(calls[2].path,calls[3].path)
+        assertEquals(calls[1].path,calls[4].path)
+        assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",calls[4].getHeader("X-File-SHA256"))
+    }
+
+    @Test fun noDeleteAfterCollisionOrBadReadback() = runBlocking {
+        val editor = FileEditor(api,session(),"alice",null,null)
+        enqueue("""{"entries":[{"name":"file"}]}""")
+        assertFailsWith<IllegalArgumentException> { editor.transfer(listOf("file"),false,listOf("dir"),false) }
+        assertFailsWith<IllegalArgumentException> { editor.transfer(listOf(".agent-exports","private"),false,null,false) }
+        assertEquals(1,server.requestCount)
+        enqueue("""{"entries":[]}""")
+        enqueue("abc")
+        enqueue("{}")
+        enqueue("def")
+        assertFailsWith<IllegalStateException> { editor.transfer(listOf("file"),false,listOf("dir"),false) }
+        assertEquals(5,server.requestCount)
+    }
+
+
     @Test fun artifactLocationsUseContentAndReportIncompleteAreas() = runBlocking {
         val base = session()
         val s = base.copy(dashboard = DashboardSession(base.userId, base.controller, "at_dash_sess=test", "token"))
@@ -52,6 +83,13 @@ class ApiTest {
         assertEquals(listOf(FileLocation(null,listOf("renamed"))), result.matches)
         assertTrue(result.incomplete.isEmpty())
         assertEquals(6, server.requestCount)
+    }
+    @Test fun removingPersonalFolderRetainsOtherArtifacts() {
+        val lib = ArtifactLibrary(listOf("A","A/B","AA"), mapOf("task:x" to "A/B", "upload:file" to "A", "task:y" to "AA"), listOf("file"), setOf("old"))
+        val after = lib.deleting("folder:A")
+        assertEquals(ArtifactLibrary(listOf("AA"), mapOf("task:y" to "AA"), emptyList(), setOf("old","task:x")), after)
+        assertEquals(after, after.deleting("folder:A"))
+        assertEquals(listOf("file"), lib.uploads)
     }
     @Test fun privateArtifactFoldersAndUploadReceipt() = runBlocking {
         val s = session()
@@ -427,6 +465,7 @@ class ApiTest {
         assertTrue(isVideoFile("演示.mov"))
         assertFalse(isVideoFile("演示.mp4.txt"))
         assertEquals(1L shl 20, previewBytes("附件/a.md", workspace = true))
+        assertEquals(5L shl 20, previewBytes("附件/a.HTML", workspace = true))
         assertEquals(5L shl 20, previewBytes("report.md"))
         assertEquals(64L shl 20, previewBytes("picture.png"))
     }

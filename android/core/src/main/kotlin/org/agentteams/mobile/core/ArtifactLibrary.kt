@@ -13,12 +13,25 @@ data class ArtifactLibrary(
     val folders: List<String>,
     val locations: Map<String, String>,
     val uploads: List<String>,
+    val removed: Set<String> = emptySet(),
 ) {
     companion object {
         val empty = ArtifactLibrary(emptyList(), emptyMap(), emptyList())
         fun digest(vararg fields: String) = MessageDigest.getInstance("SHA-256")
             .digest(fields.joinToString("\u0000").toByteArray()).joinToString("") { "%02x".format(it) }
         fun child(parent: String, name: String) = if (parent.isEmpty()) name else "$parent/$name"
+    }
+
+    fun deleting(key: String): ArtifactLibrary {
+        if (key.startsWith("folder:")) {
+            val folder = key.removePrefix("folder:")
+            if (folder !in folders) return this
+            fun inside(path: String) = path == folder || path.startsWith("$folder/")
+            val remaining = copy(folders = folders.filterNot(::inside))
+            return locations.filterValues(::inside).keys.fold(remaining) { lib, id -> lib.deleting(id) }
+        }
+        return if (key.startsWith("upload:")) copy(locations = locations - key, uploads = uploads - key.removePrefix("upload:"))
+        else copy(locations = locations - key, removed = removed + key)
     }
 
     fun adding(input: String, parent: String): ArtifactLibrary? {

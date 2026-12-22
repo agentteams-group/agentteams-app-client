@@ -112,6 +112,13 @@ struct ContinuousSpeech: View {
     #endif
     private let scope = "continuous-chat"
     private var route: Route? { store.path.last }
+    private var hasCurrentTask: Bool {
+        switch route {
+        case .task, .taskSection: return true
+        case .room(let room): return store.tasks.filter { $0.roomID == room.id }.count == 1
+        default: return false
+        }
+    }
     private var currentAssistant: String? {
         guard case .room(let current) = route, current.id == destination?.id else { return nil }
         return current.id
@@ -199,7 +206,7 @@ struct ContinuousSpeech: View {
                     try await clock.sleep(until:start.advanced(by:.milliseconds(280)))
                     guard current() else { return }
                     let local = answer == nil ? VoiceNavigationAction.quickNavigation(snapshot,tasks:store.tasks,
-                        assistants:store.assistantRooms.map(\.name)) : nil
+                        assistants:store.assistantRooms.map(\.name),hasCurrentTask:hasCurrentTask) : nil
                     let delay = answer != nil ? 420 : local != nil ? 550 : 1000
                     try await clock.sleep(until:start.advanced(by:.milliseconds(delay)))
                     guard current(), let session = store.session else { return }
@@ -228,7 +235,7 @@ struct ContinuousSpeech: View {
                         navigate(action,snapshot)
                         return
                     }
-                    let result = try await store.api.classifySpeech(snapshot,running:target != nil,session:session)
+                    let result = try await store.api.classifySpeech(snapshot,running:target != nil,hasCurrentTask:hasCurrentTask,session:session)
                     guard current(), session.id == store.session?.id else { return }
                     if let action = result.navigation { restart(); navigate(action,snapshot); return }
                     if currentAssistant == nil && result.action != "hold" {
@@ -246,7 +253,17 @@ struct ContinuousSpeech: View {
                         suspend("请核对指令后确认",snapshot)
                     }
                 } catch {
-                    if current() { suspend("解析失败，未发送。继续可补充内容",snapshot) }
+                    guard current() else { return }
+                    // Navigation retries are fresh commands. Preserve unsent chat drafts.
+                    let retained = currentAssistant == nil ? "" : snapshot
+                    switch error {
+                    case APIError.http(504, _):
+                        suspend("理解指令超时，未发送。请重试",retained)
+                    case let failure as URLError where failure.code == .timedOut:
+                        suspend("理解指令超时，未发送。请重试",retained)
+                    default:
+                        suspend("无法解析指令，未发送。请重试",retained)
+                    }
                 }
             }
             .onChange(of:run) { _, current in

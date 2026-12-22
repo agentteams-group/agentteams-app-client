@@ -183,3 +183,74 @@ struct PreviewTests {
         #expect(!PreviewLimit.exceeded("md",size:5*1024*1024))
     }
 }
+
+extension PreviewTests {
+    @Test func notesCompatibilityKeepsMediaAndOriginal() async throws {
+        let archive = try Archive(accessMode:.create)
+        let path = "ppt/slides/_rels/slide1.xml.rels"
+        let notes = "ppt/notesSlides/notesSlide1.xml"
+        let photo = "ppt/media/image1.png"
+        let links = #"<Relationships><Relationship Type="x/notesSlide" Target="../notesSlides/notesSlide1.xml"/><Relationship Type="x/image" Target="../media/image1.png"/></Relationships>"#
+        for (name,data) in [(path,Data(links.utf8)),(notes,Data("speaker".utf8)),(photo,Data([0,255,2]))] {
+            try archive.addEntry(with:name,type:.file,uncompressedSize:Int64(data.count)) {
+                data.subdata(in:Int($0)..<(Int($0)+$1))
+            }
+        }
+        let bytes = try #require(archive.data)
+        let file = try FileDownload(previewing:bytes,name:"deck.pptx")
+        let result = try await PresentationPreview.compatibleCopy(file.url)
+        let copy = try #require(result)
+        #expect(try Data(contentsOf:file.url) == bytes)
+        let preview = try Archive(url:copy.url,accessMode:.read)
+        #expect(preview[photo]?.checksum == archive[photo]?.checksum)
+        #expect(preview[notes]?.checksum == archive[notes]?.checksum)
+        let part = try #require(preview[path])
+        var rels = Data()
+        _ = try preview.extract(part) { rels.append($0) }
+        #expect(!String(decoding:rels,as:UTF8.self).contains("notesSlide"))
+        #expect(String(decoding:rels,as:UTF8.self).contains("x/image"))
+    }
+}
+
+extension PreviewTests {
+    @Test func themeFallbackPreservesSourceAndSlideContent() async throws {
+        let archive = try Archive(accessMode:.create)
+        let theme = "ppt/slideMasters/theme/theme8.xml"
+        let xml = """
+        <d:theme xmlns:d="http://schemas.openxmlformats.org/drawingml/2006/main">
+        <d:themeElements><d:clrScheme name="Custom"/></d:themeElements>
+        <d:objectDefaults>
+        <d:txDef/>
+        </d:objectDefaults><d:extraClrSchemeLst/></d:theme>
+        """
+        let page = "ppt/slides/slide3.xml"
+        for (key,text) in [(theme,xml),(page,"<p:sld/>")] {
+            let bytes = Data(text.utf8)
+            try archive.addEntry(with:key,type:.file,uncompressedSize:Int64(bytes.count)) {
+                bytes.subdata(in:Int($0)..<(Int($0)+$1))
+            }
+        }
+        let original = try #require(archive.data)
+        let file = try FileDownload(previewing:original,name:"演示.PPTX")
+        let result = try await PresentationPreview.compatibleCopy(file.url)
+        let copy = try #require(result)
+        let preview = try Archive(url:copy.url,accessMode:.read)
+        var data = Data()
+        let part = try #require(preview[theme])
+        _ = try preview.extract(part) { data.append($0) }
+        let value = String(decoding:data,as:UTF8.self)
+        #expect(!value.contains("objectDefaults"))
+        #expect(value.contains("Custom") && value.contains("extraClrSchemeLst"))
+        #expect(preview[page]?.checksum == archive[page]?.checksum)
+        #expect(try Data(contentsOf:file.url) == original)
+    }
+
+    @Test func movedCopyUsesReadableName() {
+        let key = UUID().uuidString + "-文件.pptx"
+        for folder in [[],["聊天附件"],["新目录","资料"]] {
+            let file = BrowserFile.workspace(WorkspaceFile(name:key,source:.personal(owner:"test",folder:folder)))
+            #expect(file.displayName == "文件.pptx")
+            #expect(file.path.last == key)
+        }
+    }
+}

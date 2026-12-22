@@ -431,6 +431,24 @@ extension ChatRoom {
             rows[parent].eventIDs.formUnion(rows[index].eventIDs)
             joined.insert(index)
         }
+        // Parallel turns alternate their progress events. Keep a stable card
+        // per controlled run until actual chat or an interactive row intervenes.
+        var progressCards = [ProcessScope:Int]()
+        for index in rows.indices where !joined.contains(index) {
+            let row = rows[index]
+            guard let process = row.process, row.processOrigin == nil,
+                  row.relatedAttachments.isEmpty, let run = row.message.runID,
+                  row.message.content["org.agentteams.progress_only"] == .bool(true)
+            else { progressCards.removeAll(keepingCapacity:true); continue }
+            let scope = ProcessScope(row.message,run:run)
+            // A receipt changes the status, never the grouping of the run.
+            guard statusOwners.contains(scope.turn) || terminalRuns[scope.turn] != nil
+            else { continue }
+            guard let first = progressCards[scope] else { progressCards[scope] = index; continue }
+            for step in process.steps { rows[first].process?.append(step) }
+            rows[first].eventIDs.formUnion(row.eventIDs)
+            joined.insert(index)
+        }
         if combineSupplements {
             // Merge execution steps only. Preserve the positions of receipts and replies.
             var anchors = [RunKey:Int]()

@@ -98,11 +98,14 @@ class ApiClient(rootFile: java.io.File? = null, private val deviceName: String =
         query: Map<String, String> = emptyMap(), content: RequestBody? = null, file: Boolean = false,
         cookie: String? = null, maxBytes: Long = 64L * 1024 * 1024, output: OutputStream? = null,
         transport: OkHttpClient = if (method == "GET") reads else client, noStore: Boolean = false,
+        createOnly: Boolean = false, expectedDigest: String? = null,
         onHeaders: (Headers) -> Unit = {}): FilePayload = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(server.url(path, query)).header("Accept", if (file) "*/*" else "application/json")
             .apply {
                 if (token != null) header("Authorization", "Bearer $token")
                 if (cookie != null) header("Cookie", cookie)
+                if (createOnly) header("If-None-Match", "*")
+                if (expectedDigest != null) header("X-File-SHA256", expectedDigest)
                 if (noStore) cacheControl(CacheControl.Builder().noCache().noStore().build())
             }.method(method, content).build()
         val response = suspendCancellableCoroutine { continuation ->

@@ -120,7 +120,7 @@ struct MessageText: View {
             MarkdownContent(source:text).font(.callout).lineSpacing(3)
                 .fixedSize(horizontal:false,vertical:true)
                 .onGeometryChange(for:CGFloat.self) { $0.size.height } action: { height = $0 }
-                .frame(maxHeight:long && !expanded ? previewHeight : nil,alignment:.top)
+                .frame(maxHeight:(groupHistory ?? mine) && !voiceOver && !expanded ? previewHeight : nil,alignment:.top)
                 .clipped()
                 .mask {
                     if long && !expanded {
@@ -495,6 +495,13 @@ extension AppStore {
 }
 
 extension RunProcess {
+    // A tool receipt can arrive before the next heartbeat. Only a turn
+    // status can close an already visible process during that gap.
+    var autoExpansion: Bool? {
+        if active { return true }
+        return status == nil ? nil : false
+    }
+
     var detailSteps: [Step] {
         steps.filter { $0.data["activity_only"] != .bool(true) }
     }
@@ -641,7 +648,6 @@ extension View {
 }
 
 extension EnvironmentValues {
-    @Entry var processDockInset: CGFloat = 0
     @Entry var inspectingProcess: Binding<ProcessDisclosureAnchor?> = .constant(nil)
 }
 
@@ -659,7 +665,6 @@ struct ProcessView: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.inspectingProcess) private var inspectingProcess
-    @Environment(\.processDockInset) private var dockInset
 
     var body: some View {
         let failures = process.failures
@@ -760,15 +765,15 @@ struct ProcessView: View {
                     }
                 }
             }
-        }.padding(.trailing,dockInset)
+        }
         .processAnchor(disclosure)
-        .onChange(of:process.active,initial:true) { _, active in
+        .onChange(of:process.autoExpansion,initial:true) { _, desired in
             guard !manuallyToggled else { return }
             #if os(iOS)
             if let searchSummary, process.steps.contains(where:{ $0.id == searchSummary }) { return }
-            expanded = active
+            if let desired { expanded = desired }
             #else
-            if active { expanded = true }
+            if desired == true { expanded = true }
             #endif
         }.onChange(of:searchSummary,initial:true) { _, id in
             if let id, process.steps.contains(where:{ $0.id == id }) { expanded = true }
@@ -1188,7 +1193,7 @@ struct AgentText: View {
                 VStack(alignment:.leading,spacing:4) {
                     content
                         .onGeometryChange(for:CGFloat.self) { $0.size.height } action: { height = $0 }
-                        .frame(maxHeight:long && !expanded ? historyLimit : nil,alignment:.top)
+                        .frame(maxHeight:!expanded ? historyLimit : nil,alignment:.top)
                         .clipped()
                         .mask {
                             if long && !expanded {

@@ -119,6 +119,53 @@ struct Status: View {
     }
 }
 
+private struct GraphToolbar: View {
+    let zoom, minimum: CGFloat
+    let fit: () -> Void
+    let adjust: (CGFloat) -> Void
+
+    private var percentage: String { "\(Int((zoom * 100).rounded()))%" }
+
+    var body: some View {
+        HStack(spacing:0) {
+            Button(action:fit) {
+                Text("适配").foregroundStyle(Color.tabIndicator)
+                    .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+            }.accessibilityLabel("适配拓扑")
+            Button { adjust(-0.2) } label: {
+                Image(systemName:"minus").frame(width:44,height:44).contentShape(Rectangle())
+            }.disabled(zoom <= minimum).accessibilityLabel("缩小拓扑")
+            Text(percentage).monospacedDigit().frame(minWidth:38)
+                .accessibilityLabel("拓扑缩放比例").accessibilityValue(percentage)
+            Button { adjust(0.2) } label: {
+                Image(systemName:"plus").frame(width:44,height:44).contentShape(Rectangle())
+            }.disabled(zoom >= 2).accessibilityLabel("放大拓扑")
+        }.buttonStyle(.plain).font(.copy)
+            .frame(maxWidth:.infinity,alignment:.trailing)
+    }
+}
+
+enum TaskDiagram {
+    static func route(_ start: CGRect, _ end: CGRect, rows: [CGRect], from: Int, to: Int) -> [CGPoint] {
+        let a = CGPoint(x:start.midX,y:start.maxY)
+        let b = CGPoint(x:end.midX,y:end.minY)
+        guard to > from else { return [] }
+        let exit = rows[from].maxY + 9
+        let entry = rows[to].minY - 9
+        if to == from + 1 {
+            return [a, CGPoint(x:a.x,y:exit), CGPoint(x:b.x,y:exit), b]
+        }
+        let between = rows[(from+1)..<to]
+        let lane = b.x >= a.x ? between.map(\.maxX).max()! + 7 : between.map(\.minX).min()! - 7
+        return [a,CGPoint(x:a.x,y:exit),CGPoint(x:lane,y:exit),
+                CGPoint(x:lane,y:entry),CGPoint(x:b.x,y:entry),b]
+    }
+
+    static func requirement(_ current: String?, _ fallback: String?) -> String? {
+        [current,fallback].compactMap { $0?.trimmingCharacters(in:.whitespacesAndNewlines) }.first { !$0.isEmpty }
+    }
+}
+
 struct TaskGraphScale {
     private let nodeWidth: CGFloat
     let fit: CGFloat
@@ -169,9 +216,28 @@ struct TaskDetailView: View {
         _tab = State(initialValue:section.tab)
     }
 
+    @State private var hintID = 0
+    @State private var hint: String?
+    private var sourceRoom: String? { record?.source_room_id ?? meta["source_room_id"]?.string }
+    private var collaborationRoom: String? {
+        TaskRecord.collaborationRoom(record?.room_id ?? snapshot?.roomId ?? task.roomID, source:sourceRoom)
+    }
+    private func showPreparation() {
+        let stage = TaskStage(status:record?.status ?? snapshot?.status ?? task.status)
+        if snapshot?.handoffFailed == true && stage == .pending {
+            hint = "任务启动失败，请查看任务事件"
+        } else if stage == .pending || stage == .active {
+            hint = "任务正在初始化，请稍候"
+        } else {
+            hint = "暂无可用的协作会话"
+        }
+        hintID += 1
+        if !loading { refresh += 1 }
+    }
+
     private var revision: [String] {
         let records = store.taskIndex.filter { task.belongsToSameProject(as:$0) && $0.main_task_id == task.taskID }
-        return [String(refresh),task.status] + records.map { $0.task_id + "/" + ($0.status ?? "") }.sorted()
+        return [String(refresh),record?.status ?? task.status,record?.room_id ?? ""] + records.map { $0.task_id + "/" + ($0.status ?? "") }.sorted()
     }
     private var nodes: [TaskNode] { snapshot?.nodes ?? [] }
     private var record: TaskRecord? { store.taskIndex.first { task.belongsToSameProject(as:$0) && $0.task_id == task.taskID } }
@@ -192,9 +258,9 @@ struct TaskDetailView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if tab != 0 && !size.isAccessibilitySize { title.padding(.horizontal,14).padding(.top,6) }
-            TaskActions(store:store,room:task.roomID,name:task.title,task:task,main:record?.task_kind == "main",
-                        tab:$tab,source:record?.source_room_id ?? meta["source_room_id"]?.string,
-                        originEvent:snapshot?.originEventId)
+            TaskActions(store:store,room:collaborationRoom,name:task.title,task:task,main:record?.task_kind == "main",
+                        tab:$tab,source:sourceRoom,
+                        originEvent:snapshot?.originEventId,preparing:showPreparation)
                 .padding(.horizontal,14)
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -215,6 +281,18 @@ struct TaskDetailView: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(14)
             }.background(tab == 0 ? Color.canvas : Color.surface).id(tab).refreshable { refresh += 1 }
         }.background(Color.surface).detailBar("任务详情")
+        .overlay(alignment:.bottom) {
+            if let hint {
+                Text(hint).font(.copy).foregroundStyle(Color.ink)
+                    .padding(.horizontal,18).padding(.vertical,12)
+                    .background(.regularMaterial,in:Capsule()).shadow(color:.black.opacity(0.09),radius:8,y:3)
+                    .padding(20).allowsHitTesting(false)
+                    .task(id:hintID) {
+                        do { try await Task.sleep(for:.seconds(2)) } catch { return }
+                        withAnimation { self.hint = nil }
+                    }
+            }
+        }
         .task(id:revision) { await load() }
         .task(id:trace.request) { if let request = trace.request { await loadTrace(request) } }
         .onChange(of:store.session?.id) { trace = TaskTraceLoad() }
@@ -273,6 +351,7 @@ struct TaskDetailView: View {
                     }
                 }
             }.font(.copy).monospacedDigit()
+            if let room = collaborationRoom { RoomTokenMeter(api:store.api,session:store.session,room:room).id(room) }
             if let step = progress?.step(parent:state) {
                 Divider()
                 if let node = nodes.first(where:{ $0.id == progress?.currentNodeID }) {
@@ -335,7 +414,9 @@ struct TaskDetailView: View {
                 }.padding(4).panel()
             }
             if !nodes.isEmpty { nodeList(TaskNode.layers(nodes),title:"子任务").padding(4).panel() }
-            if task.roomID == nil { Text("此任务尚未关联协作房间。").font(.meta).foregroundStyle(Color.muted) }
+            if snapshot?.handoffFailed == true && stage == .pending {
+                ErrorBanner(text:"任务启动失败，请查看任务事件。")
+            }
         }
     }
 
@@ -382,28 +463,12 @@ struct TaskDetailView: View {
             let limits = TaskGraphScale(viewport:viewport,columns:layers.map(\.count).max() ?? 1,statusWidth:graphStatusWidth)
             let zoom = limits.clamp((scale ?? limits.fit) * pinch)
             let magnification = max(1,zoom)
-            HStack {
-                Button("适配") { scale = nil; panReset += 1 }.buttonStyle(ActionStyle(primary:false))
-                Spacer()
-                Button { scale = limits.clamp(zoom - 0.2) } label: {
-                    Image(systemName:"minus").frame(width:44,height:44)
-                }.disabled(zoom <= limits.minimum).accessibilityLabel("缩小拓扑")
-                let percentage = Int((zoom * 100).rounded()).description + "%"
-                Text(percentage).font(.copy.monospacedDigit())
-                    .frame(minWidth:42).accessibilityLabel("拓扑缩放比例")
-                    .accessibilityValue(percentage)
-                Button { scale = limits.clamp(zoom + 0.2) } label: {
-                    Image(systemName:"plus").frame(width:44,height:44)
-                }.disabled(zoom >= 2).accessibilityLabel("放大拓扑")
-            }
-            ScrollView(.horizontal) {
-                HStack(spacing:10) {
-                    ForEach(Set(nodes.map { $0.status ?? "" }).sorted(),id:\.self) { Status(value:$0) }
-                }
-            }
-            let canvasHeight = min(340,max(180,diagramSize.height))
+            GraphToolbar(zoom:zoom,minimum:limits.minimum,
+                         fit:{ scale = nil; panReset += 1 },
+                         adjust:{ scale = limits.clamp(zoom + $0) })
+            let canvasHeight = min(438,max(180,diagramSize.height))
             ScrollView([.horizontal,.vertical]) {
-                VStack(spacing: 18) {
+                VStack(spacing: 24) {
                     ForEach(layers.indices, id: \.self) { i in
                         HStack(alignment: .center, spacing: 8) {
                             ForEach(layers[i]) { node in
@@ -417,20 +482,23 @@ struct TaskDetailView: View {
                             }
                         }
                     }
-                }.padding(8).backgroundPreferenceValue(NodeAnchors.self) { anchors in
+                }.padding(.horizontal,10).padding(.vertical,16).backgroundPreferenceValue(NodeAnchors.self) { anchors in
                     GeometryReader { proxy in
                         Path { path in
+                            let rows = layers.map { layer in
+                                layer.compactMap { anchors[$0.taskId].map { proxy[$0] } }.reduce(CGRect.null) { $0.union($1) }
+                            }
+                            let levels = Dictionary(layers.enumerated().flatMap { i, layer in
+                                layer.map { ($0.taskId,i) }
+                            }, uniquingKeysWith: { first,_ in first })
                             for node in nodes {
-                                guard let anchor = anchors[node.taskId] else { continue }
-                                let end = proxy[anchor]
+                                guard let anchor = anchors[node.taskId], let to = levels[node.taskId] else { continue }
                                 for parent in node.dependsOn ?? [] {
-                                    guard let source = anchors[parent] else { continue }
-                                    let start = proxy[source]
-                                    path.move(to: CGPoint(x: start.midX,y: start.maxY))
-                                    path.addLine(to: CGPoint(x: end.midX,y: end.minY))
+                                    guard let source = anchors[parent], let from = levels[parent] else { continue }
+                                    path.addLines(TaskDiagram.route(proxy[source],proxy[anchor],rows:rows,from:from,to:to))
                                 }
                             }
-                        }.stroke(Color.muted, lineWidth: 1)
+                        }.stroke(Color.muted.opacity(0.65),style:StrokeStyle(lineWidth:1.2,lineCap:.round,lineJoin:.round))
                     }
                 }
                 .fixedSize()
@@ -439,11 +507,9 @@ struct TaskDetailView: View {
                 .frame(width:zoom > 1 ? diagramSize.width * magnification : nil,
                        height:zoom > 1 ? diagramSize.height * magnification : nil,alignment:.topLeading)
                 .frame(minWidth:viewport,minHeight:canvasHeight)
-                .padding(.horizontal,44)
-                .padding(.top,layers.count > 3 ? 10 : 44)
-                .padding(.bottom,44)
+
             }
-            .defaultScrollAnchor(layers.count > 3 ? .top : .center)
+            .defaultScrollAnchor(.top)
             .id(viewport == 0 ? -1 : panReset)
             .frame(height:canvasHeight)
             .background(Color.canvas,in:RoundedRectangle(cornerRadius:12))
@@ -464,40 +530,24 @@ struct TaskDetailView: View {
         let owner = node.assignedTo ?? ""
         let agent = store.allAssistants.first { !owner.isEmpty && ($0.matrixUserID == owner || $0.name == owner) }
         let name = agent?.name ?? String(owner.split(separator:":",maxSplits:1).first ?? "").trimmingCharacters(in:CharacterSet(charactersIn:"@"))
-        let style: (Color,String) = switch status {
-        case "completed","success","done": (.rgb(0x07C160),"checkmark.circle")
-        case "in_progress","in-progress","active","running": (.rgb(0xF4BD2B),"arrow.clockwise")
-        case "revision": (.rgb(0xEE7D89),"arrow.counterclockwise")
-        case "blocked","failed","error": (.rgb(0xEE7D89),"exclamationmark.circle")
-        default: (.rgb(0x94A3B8),"clock")
-        }
         let label = TaskStage.label(status)
-        return VStack(alignment:.leading,spacing:4) {
-            HStack(spacing:5) {
-                Image(systemName:style.1).foregroundStyle(stage.color).accessibilityHidden(true)
-                Text(node.title ?? node.id).font(.bar).lineLimit(2)
-                Spacer(minLength:0)
-            }.padding(.trailing,selected ? 8 : 0)
-            HStack(spacing:5) {
-                if name.isEmpty {
-                    Image(systemName:"person.crop.circle").accessibilityHidden(true)
-                } else {
+        return VStack(alignment:.leading,spacing:5) {
+            Text(node.title ?? node.id).font(.copy.weight(.semibold))
+                .multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
+            HStack(spacing:4) {
+                if !name.isEmpty && width >= 115 {
                     Avatar(store:store,roomID:task.roomID,userID:agent?.matrixUserID ?? owner,side:16,assignedAgent:name)
                 }
-                Text(name.isEmpty ? "待分配" : name).lineLimit(1)
-                if stage != .completed {
-                    Spacer(minLength:0)
-                    Text(label).lineLimit(1).padding(.horizontal,4)
-                        .background(style.0.opacity(0.13),in:Capsule())
-                }
+                Text(name.isEmpty ? "待分配" : name).fixedSize(horizontal:false,vertical:true)
             }.font(.meta).foregroundStyle(Color.muted)
-        }.padding(.horizontal,10).padding(.vertical,7).frame(minHeight:54)
+            HStack(spacing:4) {
+                Circle().fill(stage.color).frame(width:5,height:5)
+                Text(label).font(.meta).foregroundStyle(stage.color)
+            }
+        }.padding(.horizontal,10).padding(.vertical,8).frame(minHeight:54)
             .frame(width:width,alignment:.leading)
             .background(Color.surface,in:RoundedRectangle(cornerRadius:10))
-            .overlay(alignment:.leading) { style.0.frame(width:3) }
-            .overlay(alignment:.topTrailing) {
-                if selected { Circle().fill(Color.ink).frame(width:6,height:6).padding(7) }
-            }
+            .overlay { RoundedRectangle(cornerRadius:10).strokeBorder(stage.color.opacity(selected ? 1 : 0.26),lineWidth:selected ? 1.5 : 0.7) }
             .clipShape(RoundedRectangle(cornerRadius:10))
             .shadow(color:.black.opacity(0.08),radius:2,y:1)
             .accessibilityLabel(node.title ?? node.id)
@@ -623,6 +673,7 @@ private struct NodeSummary: View {
     let nodes: [TaskNode]
     let attempts: [TaskAttempt]
     @Environment(\.dynamicTypeSize) private var size
+    @State private var requirement: String?
     @State private var summary: String?
     @State private var summaryError: String?
     @State private var loading = true
@@ -637,9 +688,12 @@ private struct NodeSummary: View {
                     Status(value:node.status ?? "")
                     Text(node.assignedTo ?? "未分配").foregroundStyle(Color.muted)
                 }
-                Text(node.taskId).font(.meta.monospaced()).textSelection(.enabled)
-                if let spec = node.spec, !spec.isEmpty {
-                    DisclosureGroup { Text(spec).textSelection(.enabled) } label: { Text("节点说明").frame(minHeight:44) }
+                Divider().padding(.vertical,4)
+                Text("任务要求").font(.bar)
+                if let spec = TaskDiagram.requirement(requirement,node.spec) {
+                    MarkdownContent(source:spec).textSelection(.enabled)
+                } else if !loading && summaryError == nil {
+                    Text("暂未填写节点说明").font(.copy).foregroundStyle(Color.muted)
                 }
                 if let summary, !summary.isEmpty {
                     if TaskStage(status:node.status ?? "") == .blocked || node.status == "revision" {
@@ -650,21 +704,23 @@ private struct NodeSummary: View {
                     }
                 }
                 if let summaryError {
-                    ErrorBanner(text:"执行结果 · " + summaryError)
+                    ErrorBanner(text:"节点详情 · " + summaryError)
                     Button("重试") { retry += 1 }.buttonStyle(ActionStyle(primary:false))
                 }
                 PriorAttempts(store:store,task:task,attempts:attempts,history:[:])
                 dependencies("上游",ids:node.dependsOn ?? [])
                 dependencies("下游",ids:nodes.filter { $0.dependsOn?.contains(node.taskId) == true }.map(\.taskId))
                 if loading { ProgressView().controlSize(.small) }
+                Text("节点编号 · " + node.taskId).font(.meta.monospaced()).foregroundStyle(Color.muted).textSelection(.enabled)
             }.frame(maxWidth:.infinity,alignment:.leading).padding(14)
         }.task(id:[node.taskId,node.status ?? "",String(retry)]) {
             guard let s = store.session else { return }
-            loading = true; summaryError = nil
+            loading = true; summaryError = nil; requirement = nil; summary = nil
             defer { if !Task.isCancelled { loading = false } }
             do {
                 let meta = try await store.api.taskMetadata(s,task:task,node:node.taskId)
                 guard !Task.isCancelled, s.id == store.session?.id else { return }
+                requirement = meta["spec"]?.string
                 summary = meta["summary"]?.string
             } catch { if !Task.isCancelled { summaryError = connectionMessage(error) } }
         }

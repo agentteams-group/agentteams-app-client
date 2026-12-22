@@ -211,6 +211,14 @@ class Fixture(BaseHTTPRequestHandler):
             '/api/v1/tasks/release': {'task': TASK | {'id': 'release', 'team': 'end-team', 'nodes': [{'id': 'check', 'taskId': 'check', 'title': '回归测试'}], 'artifacts': FILES}},
             '/api/v1/tasks/release/files': {'files': FILES},
         }
+        if os.getenv('AT_IOS_PREPARING_TASK') == '1':
+            responses['/api/v1/tasks']['tasks'][0]['status'] = 'planned'
+            if url.path == '/api/v1/tasks/release':
+                detail = responses[url.path]['task']
+                detail['status'] = 'planned'
+                if getattr(Fixture, 'opened_release', False):
+                    detail['roomId'] = TEAM_ROOM
+                Fixture.opened_release = True
         if os.getenv('AT_IOS_BOARD_ROWS') == '1' and url.path == '/api/v1/tasks':
             responses[url.path]['tasks'].extend(
                 TASK | {'task_id': f'clip-{i}', 'main_task_id': f'clip-{i}', 'title': f'视频片段 {i:02d}',

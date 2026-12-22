@@ -205,8 +205,7 @@ public struct Workflow: Decodable, Sendable {
     public var boardTasks: [BoardTask] {
         (nodes ?? []).map { node in
             let detail = tasks_detail?.first { $0.task_id == node.id && ($0.project_id?.isEmpty != false || $0.project_id == project_id) }
-            let room = [detail?.room_id, detail?.source_room_id, source_room_id, reply_route?["room_id"]?.string]
-                .compactMap { $0 }.first { !$0.isEmpty }
+            let room = TaskRecord.collaborationRoom(detail?.room_id, source:detail?.source_room_id ?? source_room_id)
             return BoardTask(id: "\(team_id ?? "")/\(project_id)/\(node.id)", taskID: node.id,
                              projectID: project_id, teamID: team_id, title: node.name, projectTitle: title,
                              status: detail?.status ?? node.status, assignee: detail?.assigned_to ?? node.assignee ?? "未分配",

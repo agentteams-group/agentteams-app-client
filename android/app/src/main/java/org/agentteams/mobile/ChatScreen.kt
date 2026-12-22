@@ -826,8 +826,11 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                 else Avatar(destination.name, account = state.assistantAvatar(destination) ?: teamIcon)
                 Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                     Text(destination.name, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(if (thread != null) "话题" else if (destination.target != null) "助手" else "协作房间 · ${members.size + 1} 位成员",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(if (thread != null) "话题" else if (destination.target != null) "助手" else "${members.size + 1} 位成员",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        if (room?.encrypted == false) RoomTokenMeter(state, model.api, destination.id)
+                    }
                 }
             }
             IconButton(onClick = { query = if (query == null) "" else null }) { Icon(Icons.Outlined.Search, "搜索会话", Modifier.size(19.dp)) }

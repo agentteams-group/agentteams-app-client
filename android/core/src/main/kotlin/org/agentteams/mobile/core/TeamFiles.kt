@@ -63,7 +63,7 @@ internal suspend fun ApiClient.teamRequest(s: AccountSession, view: DashboardSes
 
 data class AttachmentDraftFile(val name: String, val payload: FilePayload)
 
-suspend fun ApiClient.teamFiles(s: AccountSession, view: DashboardSession, team: String, directory: List<String>): List<WorkspaceFile> {
+suspend fun ApiClient.teamFiles(s: AccountSession, view: DashboardSession, team: String, directory: List<String>, markers: Boolean = false): List<WorkspaceFile> {
     val body = teamRequest(s, view, team, directory)
     val listing = json.parseToJsonElement(body.bytes.decodeToString()).jsonObject
     val root = listing.text("root")
@@ -75,7 +75,7 @@ suspend fun ApiClient.teamFiles(s: AccountSession, view: DashboardSession, team:
         val prefix = row["isPrefix"] == JsonPrimitive(true)
         val size = (row["size"] as? JsonPrimitive)?.longOrNull
         val name = parts.last()
-        if (!prefix && size == 0L && (name == ".keep" || name == ".agentteams-keep")) return@mapNotNull null
+        if (!markers && !prefix && size == 0L && (name == ".keep" || name == ".agentteams-keep")) return@mapNotNull null
         val reference = if (prefix || root.isNullOrBlank()) null else
             FileReference(name, root + parts.joinToString("/"), size, FileReference.Scope("team", team))
         WorkspaceFile(name, if (prefix) "directory" else "file", size, reference)

@@ -826,16 +826,20 @@ class InteractionCardTest {
         }
     }
 
-    @Test fun fileScopeSearchAndRefreshShareOneRow() {
+    @Test fun fileScopeSearchAndActionsShareOneRow() {
         val model = offlineModel()
         compose.setContent { AppTheme { WorkspaceFilesScreen(model) } }
         val search = compose.onNode(hasSetTextAction()).assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
         compose.onNodeWithText("根目录").assertDoesNotExist()
         val root = compose.onNodeWithText("个人文件").assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
-        val refresh = compose.onNodeWithContentDescription("刷新").assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
+        val refresh = compose.onNodeWithContentDescription("文件操作").assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
         assertEquals(root.top, search.top)
         assertEquals(search.top, refresh.top)
         assertTrue(root.right <= search.left && search.right <= refresh.left)
+        compose.onNodeWithContentDescription("文件操作").performClick()
+        compose.onNodeWithText("新建文件夹").assertExists()
+        compose.onNodeWithText("上传文件").assertExists()
+        compose.onNodeWithText("刷新").performClick()
         compose.onNode(hasSetTextAction()).performTextInput("x")
         compose.onNodeWithContentDescription("清空搜索").performClick()
         compose.onNode(hasSetTextAction()).assertTextEquals("")

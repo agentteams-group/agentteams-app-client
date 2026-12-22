@@ -3,11 +3,64 @@ import Foundation
 import ZIPFoundation
 
 enum PresentationPreview {
+    // OfficeImport can reject otherwise readable slides when traversing notes
+    // or optional shape defaults. Work only on an ephemeral archive after failure.
+    // Keep slide XML, media, fonts and the theme's color and format schemes intact.
+    private static func slideOnlyCopy(_ archive: Archive, name: String) throws -> FileDownload? {
+        var paths = Set<String>()
+        var remaining = 96 * 1024 * 1024
+        var changed = false
+        let output = try Archive(accessMode:.create)
+        for entry in archive {
+            try Task.checkCancellation()
+            let path = entry.path
+            if entry.type == .directory { continue }
+            guard paths.count < 2048, entry.type == .file, path.utf8.count <= 512,
+                  path.components(separatedBy:"/").allSatisfy(WorkspaceFile.safeName),
+                  paths.insert(path).inserted, entry.uncompressedSize <= min(remaining,32 * 1024 * 1024) else { return nil }
+            var bytes = Data()
+            let crc = try archive.extract(entry) { chunk in
+                try Task.checkCancellation()
+                guard chunk.count <= remaining else { throw CocoaError(.fileReadTooLarge) }
+                remaining -= chunk.count
+                bytes.append(chunk)
+            }
+            guard bytes.count == entry.uncompressedSize, crc == entry.checksum else { return nil }
+            if path.hasPrefix("ppt/"), path.contains("/theme/"), path.hasSuffix(".xml"),
+               bytes.count <= 2 * 1024 * 1024, let xml = String(data:bytes,encoding:.utf8),
+               xml.contains("http://schemas.openxmlformats.org/drawingml/2006/main") {
+                let clean = xml.replacingOccurrences(
+                    of:#"(?s)<((?:[A-Za-z_][\w.-]*:)?objectDefaults)\s*>.*?</\1\s*>"#,
+                    with:"", options:.regularExpression)
+                if clean != xml {
+                    changed = true
+                    bytes = Data(clean.utf8)
+                }
+            }
+            if path.hasPrefix("ppt/slides/_rels/"), path.hasSuffix(".rels"),
+               bytes.count <= 512 * 1024, let xml = String(data:bytes,encoding:.utf8) {
+                let clean = xml.replacing(#/<Relationship\s[^<>]*\bType\s*=\s*["'][^"'<>]*\/notesSlide["'][^<>]*\/>/#,with:"")
+                if clean != xml {
+                    changed = true
+                    bytes = Data(clean.utf8)
+                }
+            }
+            try output.addEntry(with:path,type:.file,uncompressedSize:Int64(bytes.count),
+                                compressionMethod:path.hasPrefix("ppt/media/") ? .none : .deflate) {
+                bytes.subdata(in:Int($0)..<(Int($0) + $1))
+            }
+        }
+        guard changed, let data = output.data else { return nil }
+        return try FileDownload(previewing:data,name:name)
+    }
+
     // Some generated, single-layout decks link the layout directly to a theme.
     // Only retry this shape after the system importer rejects the original.
     static func compatibleCopy(_ url: URL) async throws -> FileDownload? {
         guard url.pathExtension.lowercased() == "pptx" else { return nil }
         let archive = try Archive(url:url,accessMode:.read)
+        if archive.contains(where:{ $0.path.hasPrefix("ppt/notesSlides/") || $0.path.contains("/theme/") }),
+           let copy = try slideOnlyCopy(archive,name:url.lastPathComponent) { return copy }
         var parts = [String:String]()
         var remaining = 16 * 1024 * 1024
         for entry in archive {

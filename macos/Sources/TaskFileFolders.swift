@@ -12,6 +12,7 @@ struct TaskFileFolders<Row:View>:View {
     @State private var folder = ""
     @State private var ready = false
     @State private var saving = false
+    @State private var removing:String?
     @State private var creating = false
     @State private var importing = false
     @State private var name = ""
@@ -30,7 +31,7 @@ struct TaskFileFolders<Row:View>:View {
                   (location.search.isEmpty || file.displayName.localizedCaseInsensitiveContains(location.search)) else { return nil }
             return file
         }
-        return (uploads + files).filter { (library.locations[key($0)] ?? "") == folder }
+        return (uploads + files).filter { library.removed?.contains(key($0)) != true && (library.locations[key($0)] ?? "") == folder }
     }
     private var folders:[String] {
         library.folders.filter { $0.split(separator:"/").dropLast().joined(separator:"/") == folder }.sorted()
@@ -89,6 +90,12 @@ struct TaskFileFolders<Row:View>:View {
                 else { failure = "请使用有效且不重复的文件夹名称" }
             }
         }
+        .alert("从我的产物移除？", isPresented:Binding(get:{ removing != nil },set:{ if !$0 { removing = nil } }), presenting:removing) { id in
+            Button("移除",role:.destructive) { save(library.deleting(id)) }
+            Button("取消",role:.cancel) {}
+        } message: { _ in
+            Text("仅移除你的整理记录，含文件夹内的记录。任务原件和文件区副本会保留。")
+        }
         .fileImporter(isPresented:$importing,allowedContentTypes:[.data]) { result in
             if case .success(let url) = result { save(library,upload:url) }
         }
@@ -103,8 +110,10 @@ struct TaskFileFolders<Row:View>:View {
                     }
                 }
                 if library.folders.isEmpty { Button("新建文件夹") { name = ""; creating = true } }
-            } label: { Image(systemName:"folder.badge.arrow.forward") }
-                .fixedSize().menuStyle(.borderlessButton).menuIndicator(.hidden).help("移动到").disabled(!ready || saving)
+                Divider()
+                Button("从产物移除", role:.destructive) { removing = id }
+            } label: { Image(systemName:"ellipsis.circle") }
+                .fixedSize().menuStyle(.borderlessButton).menuIndicator(.hidden).help("移动或移除").disabled(!ready || saving)
         }
         Divider()
     }

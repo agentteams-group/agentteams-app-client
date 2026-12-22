@@ -773,6 +773,13 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
         else storage(s) { api.teamIndex(s, it, team, previous) }
     }
 
+    suspend fun editFiles(team: String?, operation: suspend FileEditor.() -> Unit) {
+        val s = activeSession()
+        val owner = humanName(s)
+        if (team == null) FileEditor(api, s, owner, null, null).operation()
+        else storage(s) { FileEditor(api, s, owner, team, it).operation() }
+    }
+
     suspend fun workspaceFiles(directory: List<String>, team: String? = null): List<WorkspaceFile> {
         val s = activeSession()
         if (team != null) return storage(s) { api.teamFiles(s, it, team, directory) }

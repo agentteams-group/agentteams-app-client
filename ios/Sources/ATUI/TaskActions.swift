@@ -10,6 +10,7 @@ struct TaskActions: View {
     var tab: Binding<Int>?
     var source: String?
     var originEvent: String?
+    var preparing: (() -> Void)?
     var closeBar: (() -> Void)?
     @State private var loaded = false
     @State private var status: RoomArchiveStatus?
@@ -64,8 +65,14 @@ struct TaskActions: View {
 
     private var shortcuts: some View {
         HStack(spacing:0) {
-            if let room, !store.readOnly.contains(room) {
-                Button { store.openRoom(room,name:name) } label: {
+            if room.map({ !store.readOnly.contains($0) }) ?? (preparing != nil) {
+                Button {
+                    if let room, store.matrix.rooms[room] != nil {
+                        store.openRoom(room,name:name)
+                    } else {
+                        preparing?()
+                    }
+                } label: {
                     shortcut("进入任务房间","text.bubble")
                 }
             }
@@ -216,6 +223,8 @@ struct TaskActions: View {
     }
 
     private func load() async {
+        status = nil
+        failure = nil
         defer { loaded = true }
         guard let room, let session = store.session else { return }
         do {

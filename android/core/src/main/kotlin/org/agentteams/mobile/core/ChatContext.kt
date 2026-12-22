@@ -62,3 +62,19 @@ suspend fun ApiClient.chatContext(session: AccountSession, room: String, agent: 
         method = if (action == null) "GET" else "POST", query = if (action == null) ids else emptyMap(),
         body = action?.let { JsonObject(ids.mapValues { JsonPrimitive(it.value) }) }, noStore = true))
 }
+
+@Serializable data class RoomUsage(val input: Long, val output: Long, val cached: Long, val turns: Long) {
+    init {
+        require(input in 0..Long.MAX_VALUE/2 && output in 0..Long.MAX_VALUE/2 && cached in 0..input && turns > 0)
+    }
+    val total get() = input + output
+    val summary get() = when {
+        total >= 1_000_000 -> String.format(Locale.US, "%.1fM", total / 1e6)
+        total >= 1_000 -> String.format(Locale.US, "%.1fK", total / 1e3)
+        else -> total.toString()
+    }
+}
+
+suspend fun ApiClient.roomUsage(s: AccountSession, room: String): RoomUsage =
+    json.decodeFromString(request(ServerAddress(s.controller), listOf("api","v1","chat","usage"),
+        s.accessToken, query = mapOf("room_id" to room), noStore = true))

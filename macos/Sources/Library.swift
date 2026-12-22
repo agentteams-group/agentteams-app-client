@@ -123,6 +123,18 @@ private struct FileBrowser: View {
     @Binding var location: FileLocation
     let outputs: Bool
     let choose: ((WorkFile)->Void)?
+    @State private var creating = false
+    @State private var importing = false
+    @State private var changing = false
+    @State private var newName = ""
+    @State private var deleting: WorkFile?
+    @State private var transfer: WorkFile?
+    @State private var copying = false
+    private var agent:Bool { team.isEmpty && prefix.hasPrefix(".agent-exports/") }
+    private var editable:Bool {
+        !outputs && choose == nil && !agent && (team.isEmpty || !["tasks","projects"].contains(prefix.components(separatedBy:"/")[0]))
+    }
+    private var components:[String] { prefix.split(separator:"/").map(String.init) }
     @State private var wide = false
     @State private var files: [WorkFile] = []
     @State private var pages: [String:[WorkFile]] = [:]
@@ -136,7 +148,7 @@ private struct FileBrowser: View {
     var request: [String] {
         let refresh = location.refresh
         if outputs { return [refresh.uuidString,team] + store.records.map { $0.id + "/" + $0.status } }
-        if team.isEmpty { return [refresh.uuidString,store.profile?.name ?? ""] }
+        if team.isEmpty { return [refresh.uuidString,store.profile?.name ?? "",prefix] }
         return [refresh.uuidString,team,prefix,location.searching ? "search" : "browse"] + (tree ? location.expanded.sorted() : [])
     }
 
@@ -149,12 +161,15 @@ private struct FileBrowser: View {
                         ForEach(["图片","文档","数据","代码","其他"],id:\.self) { Text($0) }
                     }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 }
-                if !outputs && !store.teams.isEmpty {
-                    Picker("文件范围",selection:Binding(get:{ !team.isEmpty },set:{ shared in
-                        switchScope(shared ? (store.teams.first?.text("name") ?? "") : "")
+                if !outputs {
+                    Picker("文件范围",selection:Binding(get:{ agent ? 2 : team.isEmpty ? 0 : 1 },set:{ index in
+                        switchScope(index == 1 ? (store.teams.first?.text("name") ?? "") : "")
+                        if index != 1 { location.enter(index == 2 ? ".agent-exports/" : "") }
+                        location.refresh = UUID()
                     })) {
-                        Text("个人文件").tag(false)
-                        Text("团队文件").tag(true)
+                        Text("个人文件").tag(0)
+                        if !store.teams.isEmpty { Text("团队文件").tag(1) }
+                        Text("Agent 文件").tag(2)
                     }.labelsHidden().pickerStyle(.segmented).fixedSize()
                 }
                 if outputs || (!team.isEmpty && store.teams.count > 1) {
@@ -183,7 +198,17 @@ private struct FileBrowser: View {
                         if outputs { outputPath } else { workspacePath }
                     }.buttonStyle(.plain)
                 }
-                if loading { ProgressView().controlSize(.small) }
+                if loading || changing { ProgressView().controlSize(.small) }
+                if editable {
+                    Button { newName = ""; creating = true } label: { Image(systemName:"folder.badge.plus") }.help("新建文件夹")
+                    if let file = transfer {
+                        Button(copying ? "复制到此处" : "移动到此处") { apply(file,to:components,copy:copying) }
+                            .disabled(FileArea.destination(parts(file),in:components,copying:copying) == nil)
+                        Button("取消") { transfer = nil }
+                    } else {
+                        Button { importing = true } label: { Image(systemName:"square.and.arrow.up") }.help("上传文件")
+                    }
+                }
                 if !outputs {
                     Picker("文件类型",selection:$location.category) {
                         Text("全部类型").tag("")
@@ -213,6 +238,28 @@ private struct FileBrowser: View {
                 }
             }
         }.padding(20).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+        .disabled(changing)
+        .onChange(of:team) { transfer = nil }
+        .onChange(of:agent) { transfer = nil }
+        .alert("新建文件夹",isPresented:$creating) {
+            TextField("文件夹名称",text:$newName)
+            Button("取消",role:.cancel) {}
+            Button("创建") { create(newName,bytes:nil) }
+        }
+        .alert("删除所选项目？",isPresented:Binding(get:{deleting != nil},set:{if !$0 {deleting = nil}}),presenting:deleting) { file in
+            Button("删除",role:.destructive) { apply(file,to:nil,copy:false) }
+            Button("取消",role:.cancel) {}
+        } message: { file in Text(file.directory ? "将删除“"+file.name+"”及其内容。" : file.name) }
+        .fileImporter(isPresented:$importing,allowedContentTypes:[.data]) { result in
+            if case .success(let url) = result {
+                let access = url.startAccessingSecurityScopedResource()
+                defer { if access { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    guard (try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? Int.max) <= 64*1024*1024 else { throw APIError.http(413,"文件过大") }
+                    create(url.lastPathComponent,bytes:try Data(contentsOf:url))
+                } catch { failure = error.localizedDescription }
+            }
+        }
         .onGeometryChange(for:Bool.self) { $0.size.width >= 680 } action: { wide = $0 }
         .onChange(of:location.refresh) { _,_ in pages = [:] }
         .onChange(of:store.teams.map { $0.text("name") },initial:true) { _,allowed in
@@ -262,11 +309,12 @@ private struct FileBrowser: View {
     }
 
     @ViewBuilder var workspacePath: some View {
-        Button("根目录") { location.enter("") }
-        let pieces = prefix.split(separator:"/")
+        let root = agent ? ".agent-exports/" : ""
+        Button("根目录") { location.enter(root) }
+        let pieces = prefix.dropFirst(root.count).split(separator:"/")
         ForEach(pieces.indices,id:\.self) { i in
             Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
-            Button(String(pieces[i])) { location.enter(pieces[...i].joined(separator:"/") + "/") }
+            Button(String(pieces[i])) { location.enter(root + pieces[...i].joined(separator:"/") + "/") }
         }
     }
 
@@ -339,6 +387,15 @@ private struct FileBrowser: View {
                     else if let choose { choose(file) }
                     else { location.selected = file.id; store.preview = file }
                 }
+                if editable && (team.isEmpty || !["tasks","projects"].contains(parts(file).first ?? "")) {
+                    Menu {
+                        Button("移动到…") { transfer = file; copying = false }
+                        Button("复制到…") { transfer = file; copying = true }
+                        Divider()
+                        Button("删除",role:.destructive) { deleting = file }
+                    } label: { Image(systemName:"ellipsis") }
+                    .fixedSize().menuStyle(.borderlessButton).menuIndicator(.hidden)
+                }
                 if let matches = copies[file.id], !matches.isEmpty {
                     Menu {
                         ForEach(matches) { copy in Button(copy.origin) { store.showCopy(copy) } }
@@ -351,6 +408,43 @@ private struct FileBrowser: View {
         }.padding(.horizontal,6)
             .background(location.selected == file.id ? Color.chosen : .clear,in:RoundedRectangle(cornerRadius:8))
             .id(file.id)
+    }
+
+    private func parts(_ file:WorkFile) -> [String] { file.path.split(separator:"/").map(String.init) }
+
+    private func change(_ operation:@escaping (AccountSession,FileArea) async throws -> Void) {
+        guard editable,!changing,let session = store.session,let owner = store.profile?.name else { return }
+        let scope = team
+        changing = true
+        Task {
+            defer { changing = false }
+            do {
+                let target:Team?
+                if scope.isEmpty { target = nil }
+                else {
+                    guard let row = store.teams.first(where:{$0.text("name") == scope}) else { throw APIError.invalidAddress }
+                    target = try JSONDecoder().decode(Team.self,from:JSONEncoder().encode(row))
+                }
+                try await operation(session,FileArea(owner:owner,team:target))
+                transfer = nil
+                location.refresh = UUID()
+            } catch { failure = error.localizedDescription }
+        }
+    }
+
+    private func create(_ name:String,bytes:Data?) {
+        let path = components + [name]
+        guard FileArea.validName(name),path.first != ".agent-exports",
+              !files.contains(where:{ parts($0).starts(with:path) }) else { failure = "名称无效或已有同名项目"; return }
+        change { session,area in
+            try await store.api.createFile(session,area:area,path:bytes == nil ? path + [".keep"] : path,data:bytes ?? Data())
+        }
+    }
+
+    private func apply(_ file:WorkFile,to target:[String]?,copy:Bool) {
+        change { session,area in
+            try await store.api.transferEntry(session,area:area,source:parts(file),directory:file.directory,to:target,copy:copy)
+        }
     }
 
     func load() async {
@@ -373,7 +467,13 @@ private struct FileBrowser: View {
                 if !Task.isCancelled && failed > 0 { failure = "\(failed) 个任务的产物未能加载" }
             } else if team.isEmpty {
                 guard let owner = store.profile?.name else { throw APIError.invalidResponse }
-                loaded = try await store.api.personalFiles(login.account,owner:owner)
+                loaded = try await store.api.personalFiles(login.account,owner:owner).filter { $0.path.hasPrefix(".agent-exports/") == agent }
+                let dir = try await store.api.request(Directory.self,server:login.account.controller,
+                    path:["api","v1","humans",owner,"files"] + components, token:login.account.accessToken,
+                    query:components.isEmpty ? [:] : ["list":"1"])
+                for entry in dir.entries ?? [] where entry.type == "directory" && entry.name != ".agent-exports" && FileArea.validName(entry.name) {
+                    loaded.append(WorkFile(source:.personal(owner),path:prefix + entry.name + "/",size:0,directory:true))
+                }
             } else {
                 if location.searching { try await Task.sleep(for:.milliseconds(300)) }
                 var folders = [prefix]
@@ -561,6 +661,9 @@ struct FilePreview: View {
         } else if let office {
             if ["pptx","ppt"].contains(file.type) { SlideReader(url:office.url) }
             else { QuickPreview(url:office.url) }
+        } else if ["html","htm"].contains(file.type), data.count > 2_000_000, data.count <= 5 * 1024 * 1024,
+                  let text = String(data:data,encoding:.utf8), !text.contains("\0") {
+            OfflineHTML(text:text)
         } else if data.count <= 2_000_000, let text = String(data:data,encoding:.utf8), !text.contains("\0") {
             Toggle("源码",isOn:$source).toggleStyle(.button)
             if !source && ["html","htm"].contains(file.type) {

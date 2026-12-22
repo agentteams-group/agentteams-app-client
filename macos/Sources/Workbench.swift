@@ -465,6 +465,9 @@ struct TaskPanel: View {
         }
         Text([item.owner,item.team].filter { !$0.isEmpty }.joined(separator:"  ·  "))
             .font(.callout).foregroundStyle(Color.muted).textSelection(.enabled)
+        if !item.room.isEmpty {
+            RoomTokenMeter(api:store.api,session:store.session,room:item.room).id(item.room)
+        }
         DisclosureGroup("任务说明") {
             VStack(alignment:.leading,spacing:6) {
                 Text(item.key).font(.caption.monospaced()).textSelection(.enabled)

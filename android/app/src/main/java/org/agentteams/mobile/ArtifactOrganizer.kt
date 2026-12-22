@@ -124,7 +124,7 @@ private data class LibraryRow(val key: String, val file: TaskFile, val stored: S
         val uploads = library.uploads.filter { it.length > 37 && displayFilename(it) == it }
             .map { LibraryRow("upload:$it", TaskFile(it.drop(37)), it) }
         val matches = (uploads + files).filter {
-            library.locations[it.key].orEmpty() == path && (type == "全部" || category(it.file.displayName) == type)
+            it.key !in library.removed && library.locations[it.key].orEmpty() == path && (type == "全部" || category(it.file.displayName) == type)
         }
         if (byName) matches.sortedBy { it.file.displayName.lowercase() } else matches
     }
@@ -218,6 +218,13 @@ private data class LibraryRow(val key: String, val file: TaskFile, val stored: S
             } },
             dismissButton = { TextButton({ creating = false }) { Text("取消") } })
     }
+    var removing by remember(libraryId) { mutableStateOf<String?>(null) }
+    removing?.let { id ->
+        AlertDialog(onDismissRequest = { removing = null }, title = { Text("从我的产物移除？") },
+            text = { Text("仅移除你在此目录中的记录，文件夹内的记录也会移除。任务原件和文件区副本会保留。") },
+            confirmButton = { TextButton({ removing = null; save { library.deleting(id) } }) { Text("移除") } },
+            dismissButton = { TextButton({ removing = null }) { Text("取消") } })
+    }
     move?.let { item ->
         AlertDialog(onDismissRequest = { move = null }, title = { Text("移动到") }, text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -228,7 +235,8 @@ private data class LibraryRow(val key: String, val file: TaskFile, val stored: S
                 }
                 TextButton({ moveAfterCreate = item; move = null; name = ""; creating = true }) { Text("新建文件夹并移入") }
             }
-        }, confirmButton = { TextButton({ move = null }) { Text("取消") } })
+        }, dismissButton = { TextButton({ move = null; removing = item }) { Text("从产物移除", color = MaterialTheme.colorScheme.error) } },
+            confirmButton = { TextButton({ move = null }) { Text("取消") } })
     }
     preview?.let { FilePreviewDialog(it) { preview = null } }
 }

@@ -178,6 +178,28 @@ struct ProcessTests {
         #expect(process.steps.last?.data["arguments"] == start["arguments"])
     }
 
+    @Test(arguments:["running","stopping","failed","stopped","completed"])
+    func parallelExecutionsKeepOneCardEach(_ phase: String) {
+        var room = ChatRoom(id:"!room:s")
+        let other = "@other:s"
+        let status: [String:JSONValue] = ["com.agentteams.execution":.object([
+            "status":.string("running"),"message_run_id":.string(run),"run_id":.string("control")])]
+        room.ingest([event(1,[],extra:status),event(2,[],sender:other,extra:status),
+                     event(3,[thinking]),event(4,[thinking],sender:other),
+                     event(5,[start]),event(6,[start],sender:other)])
+        if phase != "running" {
+            let end: [String:JSONValue] = ["com.agentteams.execution":.object([
+                "status":.string(phase),"message_run_id":.string(run),"run_id":.string("control")])]
+            room.ingest([event(7,[],extra:end),event(8,[],sender:other,extra:end)])
+        }
+        let rows = room.conversation(agents:[agent,other])
+        #expect(rows.compactMap { $0.process?.status } == [phase,phase])
+        #expect(rows.map(\.id) == ["$3","$4"])
+        #expect(rows.compactMap(\.process).map { $0.steps.count } == [2,2])
+        #expect(rows.first?.eventIDs.contains("$5") == true)
+        #expect(rows.last?.eventIDs.contains("$6") == true)
+    }
+
     @Test func interleavedAgentsAndInteractiveBlocksStaySeparate() {
         var room = ChatRoom(id:"!room:s")
         let text: [String: JSONValue] = ["type":.string("text"),"text":.string("正文")]

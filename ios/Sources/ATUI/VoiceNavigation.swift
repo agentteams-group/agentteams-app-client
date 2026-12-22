@@ -250,7 +250,7 @@ struct VoiceNavigationBubble: View {
                 let start = ContinuousClock.now
                 try await Task.sleep(for:.milliseconds(280))
                 let quick = choices.isEmpty ? VoiceNavigationAction.quickNavigation(words,tasks:store.tasks,
-                    assistants:store.assistantRooms.map(\.name)) : nil
+                    assistants:store.assistantRooms.map(\.name),hasCurrentTask:currentContext.task != nil) : nil
                 let delay = !choices.isEmpty ? 420 : quick != nil ? 550 : 1000
                 try await ContinuousClock().sleep(until:start.advanced(by:.milliseconds(delay)))
                 guard !Task.isCancelled, tick == speech.waveform.speechTick, words == speech.draft.text,
@@ -282,7 +282,7 @@ struct VoiceNavigationBubble: View {
             let context = currentContext
             defer { if !Task.isCancelled { self.command = nil } }
             do {
-                if let local = VoiceNavigationAction.quickNavigation(command,tasks:store.tasks,assistants:store.assistantRooms.map(\.name)) {
+                if let local = VoiceNavigationAction.quickNavigation(command,tasks:store.tasks,assistants:store.assistantRooms.map(\.name),hasCurrentTask:context.task != nil) {
                     resolve(local,currentTask:context.task)
                     return
                 }

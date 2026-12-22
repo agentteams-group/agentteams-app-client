@@ -14,17 +14,28 @@ public struct TaskRecord: Decodable, Sendable, Equatable {
     package let created_at: JSONValue?
     package var completed_at, cancelled_at: JSONValue?
 
+    // The source is the conversation that requested work, never a fallback collaboration room.
+    package static func collaborationRoom(_ value: String?, source: String?) -> String? {
+        func normalize(_ raw: String?) -> String? {
+            guard let raw else { return nil }
+            let id = raw.hasPrefix("room:") ? String(raw.dropFirst(5)) : raw
+            return id.isEmpty ? nil : id
+        }
+        guard let room = normalize(value), room != normalize(source) else { return nil }
+        return room
+    }
+
     public static func merge(_ index: [Self], workflow: [BoardTask]) -> [BoardTask] {
         var result = workflow
         for task in index where task.task_kind != "execution" && (task.parent_task_id ?? "").isEmpty {
             let project = task.project_id ?? ""
             let key = "\(task.team_id ?? "")/\(project)/\(task.task_id)"
             guard !result.contains(where: { $0.id == key }) else { continue }
-            let room = [task.room_id, task.source_room_id].compactMap { $0 }.first { !$0.isEmpty }
+            let room = collaborationRoom(task.room_id, source:task.source_room_id)
             result.append(BoardTask(id: key, taskID: task.task_id, projectID: project, teamID: task.team_id,
                                     title: task.title ?? task.task_id, projectTitle: project.isEmpty ? task.team_id ?? "" : project,
                                     status: task.status ?? "", assignee: task.assigned_to ?? "未分配",
-                                    roomID: room.map { $0.hasPrefix("room:") ? String($0.dropFirst(5)) : $0 }, summary: nil))
+                                    roomID: room, summary: nil))
         }
         return result
     }

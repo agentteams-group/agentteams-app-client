@@ -285,3 +285,43 @@ private struct ContextControl<Picture:View>: View {
         }
     }
 }
+
+struct RoomTokenMeter: View {
+    let api: APIClient
+    let session: AccountSession?
+    let room: String
+    @State private var usage: RoomTokenUsage?
+    @State private var details = false
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        HStack(spacing:0) {
+            if let u = usage {
+                let total = u.input + u.output
+                Button { details = true } label: {
+                    Text("\(total.formatted(.number.notation(.compactName).precision(.fractionLength(0...1)).locale(Locale(identifier:"en_US")))) tokens")
+                        .font(.caption).monospacedDigit().foregroundStyle(Color.muted).lineLimit(1)
+                }.buttonStyle(.plain).popover(isPresented:$details) {
+                    VStack(alignment:.leading,spacing:10) {
+                        Text("会话用量 · \(u.turns) 轮").font(.headline)
+                        LabeledContent("总计",value:total.formatted())
+                        LabeledContent("输入",value:u.input.formatted())
+                        LabeledContent("其中缓存命中",value:u.cached.formatted())
+                        LabeledContent("输出",value:u.output.formatted())
+                        Text("仅统计已上报的轮次。缓存已包含在输入中，实际费用以服务商为准。")
+                            .font(.caption).foregroundStyle(Color.muted).fixedSize(horizontal:false,vertical:true)
+                        Text("最近记录 \(Date(timeIntervalSince1970:Double(u.updated)).formatted())").font(.caption)
+                    }.padding().frame(idealWidth:285).presentationCompactAdaptation(.popover)
+                }
+            }
+        }.task(id:phase == .active ? room + (session?.id.description ?? "") : "") {
+            guard phase == .active, let session else { return }
+            repeat {
+                let result = try? await api.roomUsage(session,room:room)
+                guard !Task.isCancelled else { return }
+                usage = result
+                do { try await Task.sleep(for:.seconds(60)) } catch { return }
+            } while !Task.isCancelled
+        }
+    }
+}
