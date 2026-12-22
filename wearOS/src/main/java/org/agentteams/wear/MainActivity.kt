@@ -111,9 +111,37 @@ class MainActivity : ComponentActivity() {
         decorationBox = { inner -> Box { if (text.isEmpty()) Line(hint, Muted); inner() } })
 }
 
+// Keep the primary controls inside the dial. The next group starts below the fold.
+@Composable private fun RoundHome(s: WatchState) {
+    val diameter = LocalConfiguration.current.screenWidthDp.dp
+    val gap = if (diameter < 210.dp) 4.dp else 6.dp
+    Column(Modifier.fillMaxWidth().heightIn(min = diameter - (if (diameter < 210.dp) 44.dp else 51.dp)),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(gap)) {
+        Tile(Wave, "语音", s.target?.name ?: "选择助手", voice = true) {
+            s.page = if (s.target == null) Page.CHOOSE else Page.TALK
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+            for ((page, count) in listOf(Page.PENDING to s.board.pending.size, Page.RUNS to s.board.active.size)) {
+                Column(Modifier.weight(1f).clip(RoundedCornerShape(17.dp)).background(Panel)
+                    .clickable { s.page = page }.padding(vertical = gap),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    Line(count.toString(), Green)
+                    Line(page.label, small = true)
+                }
+            }
+        }
+        Box(Modifier.widthIn(max = diameter * 0.65f)) {
+            Tile(Icons.Outlined.Notifications, "消息与提醒") { s.page = Page.RECENT }
+        }
+    }
+}
+
 @Composable private fun Watch(s: WatchState, roundDemo: Boolean) {
     BackHandler(s.page != Page.HOME) { s.back() }
     val round = LocalConfiguration.current.isScreenRound || roundDemo
+    val roundHome = round && s.page == Page.HOME && (s.demo || s.session != null)
+    val compact = roundHome && LocalConfiguration.current.screenWidthDp < 210
+    val edge = if (compact) 12.dp else if (round) 19.dp else 8.dp
     val scope = rememberCoroutineScope()
     val scroll = rememberScrollState()
     val focus = remember { FocusRequester() }
@@ -131,14 +159,17 @@ class MainActivity : ComponentActivity() {
     Column(Modifier.fillMaxSize().then(backGesture).clip(if (roundDemo) CircleShape else RectangleShape).background(Color.Black).onRotaryScrollEvent {
         scope.launch { scroll.scrollBy(it.verticalScrollPixels) }; true
     }.focusRequester(focus).focusable().verticalScroll(scroll)
-        .padding(horizontal = if (round) 25.dp else 10.dp, vertical = if (round) 19.dp else 8.dp),
+        .padding(horizontal = if (round) 25.dp else 10.dp)
+        .padding(top = edge, bottom = if (roundHome) 0.dp else edge),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (s.page == Page.HOME) Image(painterResource(R.drawable.brand), null, Modifier.size(20.dp))
-            Line(if (s.page == Page.DETAIL) s.item?.label.orEmpty() else s.page.label, Muted, true)
+            if (s.busy && roundHome) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.dp)
+            else if (s.page == Page.HOME) Image(painterResource(R.drawable.brand), null, Modifier.size(20.dp))
+            Line(if (roundHome && s.issue == "已提交") s.issue else if (s.page == Page.DETAIL) s.item?.label.orEmpty() else s.page.label, Muted, true)
         }
-        if (s.busy) LinearProgressIndicator(Modifier.fillMaxWidth(0.52f))
-        if (s.issue.isNotBlank()) Line(s.issue, Green, true)
+
+        if (s.busy && !roundHome) LinearProgressIndicator(Modifier.fillMaxWidth(0.52f))
+        if (!roundHome && s.issue.isNotBlank()) Line(s.issue, Green, true)
         if (s.session == null && !s.demo) {
             var address by remember { mutableStateOf("https://") }
             var user by remember { mutableStateOf("") }
@@ -155,17 +186,26 @@ class MainActivity : ComponentActivity() {
             }
         } else when (s.page) {
             Page.HOME -> {
-                Tile(Wave, "语音", s.target?.name ?: "选择助手", voice = true) {
-                    s.page = if (s.target == null) Page.CHOOSE else Page.TALK
-                }
-                Tile(Icons.Outlined.MailOutline, "待处理", s.board.pending.size.toString()) { s.page = Page.PENDING }
-                Tile(Bolt, "执行中", s.board.active.size.toString()) { s.page = Page.RUNS }
-                Box(Modifier.padding(horizontal = if (round) 12.dp else 0.dp)) {
+                if (round) {
+                    if (s.issue.isNotBlank() && s.issue != "已提交") Line(s.issue, Green, true)
+                    RoundHome(s)
+                } else {
+                    Tile(Wave, "语音", s.target?.name ?: "选择助手", voice = true) {
+                        s.page = if (s.target == null) Page.CHOOSE else Page.TALK
+                    }
+                    Tile(Icons.Outlined.MailOutline, "待处理", s.board.pending.size.toString()) { s.page = Page.PENDING }
+                    Tile(Bolt, "执行中", s.board.active.size.toString()) { s.page = Page.RUNS }
                     Tile(Icons.Outlined.Notifications, "消息与提醒") { s.page = Page.RECENT }
                 }
-                Tile(Icons.Outlined.Person, "切换助手", color = Muted) { s.page = Page.CHOOSE }
-                Tile(Icons.Outlined.Settings, "设置", color = Muted) { s.page = Page.SETTINGS }
-                Tile(Icons.Outlined.Refresh, "刷新", color = Muted) { s.refresh() }
+                val height = if (round) LocalConfiguration.current.screenHeightDp.dp else 0.dp
+                Column(Modifier.fillMaxWidth().heightIn(min = height),
+                    verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    val outer = Modifier.fillMaxWidth(if (round) 0.88f else 1f)
+                    Box(outer) { Tile(Icons.Outlined.Person, "切换助手", color = Muted) { s.page = Page.CHOOSE } }
+                    Tile(Icons.Outlined.Settings, "设置", color = Muted) { s.page = Page.SETTINGS }
+                    Box(outer) { Tile(Icons.Outlined.Refresh, "刷新", color = Muted) { s.refresh() } }
+                }
             }
             Page.PENDING, Page.RUNS, Page.RECENT -> {
                 val items = when (s.page) {
@@ -190,7 +230,7 @@ class MainActivity : ComponentActivity() {
             Page.DETAIL -> s.item?.let { Detail(s, it) }
             Page.TALK -> Talk(s)
         }
-        if (round) Spacer(Modifier.height(20.dp))
+        if (round && !roundHome) Spacer(Modifier.height(20.dp))
     }
 }
 
