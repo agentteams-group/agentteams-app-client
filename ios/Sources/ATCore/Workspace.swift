@@ -1,10 +1,28 @@
 import Foundation
 
+public struct TaskPersist: Decodable, Sendable, Equatable {
+    public let mode, state, generation: String
+    public let goal, checkedAt, startedAt: String?
+    public struct Details: Decodable, Sendable, Equatable {
+        public let done, total: Int?
+    }
+    public let details: Details?
+    public var progress: String {
+        if state == "pending" { return "等待巡检" }
+        if state == "unavailable" { return "暂时不可用" }
+        if let done = details?.done, let total = details?.total, total > 0, done >= 0, done <= total {
+            return done == total ? "核对目标" : "步骤 \(done)/\(total)"
+        }
+        return state == "checking" ? "核对目标" : "跟进中"
+    }
+}
+
 public struct TaskSnapshot: Decodable, Sendable {
     public let task: Detail
     public struct Detail: Decodable, Sendable {
         public let id: String
         public let title, team, roomId, status, spec, summary, assignedTo, originEventId, resultStatus: String?
+        public let persist: TaskPersist?
         private struct Notifications: Decodable {
             struct Handoff: Decodable { let status: String? }
             let handoff: Handoff?
@@ -189,6 +207,16 @@ extension APIClient {
             throw APIError.invalidResponse
         }
         return items.filter { $0.kind != "input" }.map { $0.file(task:id,team:task.teamID) }
+    }
+
+    package func setPersist(_ s: AccountSession, task: BoardTask, mode: String, goal: String) async throws -> TaskSnapshot.Detail {
+        let team = task.teamID ?? ""
+        let result = try await request(TaskSnapshot.self, server: s.controller,
+            path: ["api","v1","tasks",task.taskID,"persist"], token: s.accessToken, method: "POST",
+            query: team.isEmpty ? [:] : ["team":team], body: ["mode":.string(mode),"goal":.string(goal)])
+        guard result.task.matches(task), (result.task.persist?.mode ?? "off") == mode,
+              (goal.isEmpty || result.task.persist?.goal == goal) else { throw APIError.invalidResponse }
+        return result.task
     }
 
     public func detail<T: Decodable>(_ type: T.Type, _ session: AccountSession, task: BoardTask,

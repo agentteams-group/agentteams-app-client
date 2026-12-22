@@ -388,6 +388,12 @@ struct TaskDetailView: View {
         let stage = TaskStage(status:snapshot?.status ?? task.status)
         return VStack(alignment: .leading, spacing: 12) {
             overviewCard
+            #if os(iOS)
+            if (meta["task_kind"]?.string ?? record?.task_kind) == "main", snapshot != nil,
+               stage != .completed, stage != .cancelled {
+                PersistControls(store:store, task:task, snapshot:$snapshot).id(task.id)
+            }
+            #endif
             if stage != .blocked { taskDescription }
             if let dependencies = record?.depends_on, !dependencies.isEmpty {
                 let names = dependencies.map { id in

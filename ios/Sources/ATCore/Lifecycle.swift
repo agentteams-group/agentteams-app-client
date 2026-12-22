@@ -26,6 +26,10 @@ extension BoardTask {
 
     public func mayCancel(profile: Profile, userID: String, teams: [Team], main: Bool) -> Bool {
         guard cancellable, main || !projectID.isEmpty else { return false }
+        return mayManageTask(profile:profile,userID:userID,teams:teams)
+    }
+
+    package func mayManageTask(profile: Profile, userID: String, teams: [Team]) -> Bool {
         if profile.permissionLevel == 1 { return true }
         guard profile.permissionLevel == 2, let teamID, !teamID.isEmpty else { return false }
         let accessible = profile.accessibleTeams ?? []

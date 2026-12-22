@@ -41,6 +41,8 @@ struct Card: Identifiable, Equatable {
     let event: String
     let title: String
     var reason: String? = nil
+    var trackedTask: TaskRecord? = nil
+    var managesTask = false
     var id: String {
         if case .question(let q) = kind { return "question/" + q.id + "/" + event }
         return label + "/" + route.id + "/" + event

@@ -32,6 +32,19 @@ import java.text.Collator
 
 @Serializable data class TeamList(val teams: List<Team> = emptyList())
 
+@Serializable data class PersistWatch(
+    val mode: String, val state: String, val generation: String, val goal: String = "",
+    val checkedAt: String? = null, val details: Details? = null,
+) {
+    @Serializable data class Details(val done: Int = 0, val total: Int = 0)
+    val label get() = when (state) {
+        "pending" -> "等待首次巡检"
+        "checking" -> "核对目标"
+        "unavailable" -> "暂时不可用"
+        else -> details?.takeIf { it.total > 0 }?.let { "步骤 ${it.done}/${it.total}" } ?: "跟进中"
+    }
+}
+
 @Serializable data class TaskList(val tasks: List<Record> = emptyList(), val complete: Boolean = true) {
     @Serializable data class Record(
         val task_id: String, val title: String, val status: String, val assigned_to: String = "",
@@ -39,7 +52,7 @@ import java.text.Collator
         val parent_task_id: String? = null, val task_kind: String? = null, val depends_on: List<String>? = null,
         val room_id: String? = null, val source_room_id: String? = null, val spec: String? = null,
         val created_at: String = "", val run_id: String = "", val revision_of: String? = null,
-        val completed_at: String? = null, val cancelled_at: String? = null,
+        val completed_at: String? = null, val cancelled_at: String? = null, val persist: PersistWatch? = null,
     ) {
         fun boardTask(project: Project?, previous: BoardTask?): BoardTask {
             val room = matrixRoomId(room_id) ?: previous?.executionRoomId
@@ -64,6 +77,7 @@ import java.text.Collator
     val title: String? = null, val assigned_to: String? = null,
     val submission_id: String? = null, val submitted_at: String? = null, val reviewed_at: String? = null,
     val task_review: JsonObject? = null, val cancelled_at: String? = null, val cancel_reason: String? = null,
+    val persist: PersistWatch? = null,
 ) {
     @Serializable data class Transition(val ts: String? = null, val actor: String? = null, val action: String? = null,
         val to: String? = null, val note: String? = null, val from: String? = null, val seq: Int? = null)
@@ -211,6 +225,17 @@ suspend fun ApiClient.teams(s: AccountSession): List<Team> =
 suspend fun ApiClient.tasks(s: AccountSession): TaskList = json.decodeFromString(controller(s, listOf("tasks")))
 suspend fun ApiClient.taskMeta(s: AccountSession, task: BoardTask): TaskMetadata =
     json.decodeFromString(controller(s, listOf("tasks", task.taskId, "meta"), task.scope))
+suspend fun ApiClient.setPersist(s: AccountSession, task: BoardTask, mode: String, goal: String = ""): PersistWatch? {
+    require(task.kind == "main" && mode in setOf("off", "follow_up"))
+    val response = controller(s, listOf("tasks", task.taskId, "persist"), task.scope, "POST",
+        buildJsonObject { put("mode", mode); put("goal", goal) })
+    val saved = json.parseToJsonElement(response).jsonObject.getValue("task").jsonObject
+    val watch = saved["persist"]?.let { json.decodeFromJsonElement<PersistWatch>(it) }
+    check(saved.text("id") == task.taskId && saved.text("team") == task.teamId &&
+        (watch?.mode ?: "off") == mode && (goal.isEmpty() || watch?.goal == goal)) { "无法确认持续模式，请刷新" }
+    return watch
+}
+
 suspend fun ApiClient.cancelTask(s: AccountSession, task: BoardTask, reason: String): String? {
     require(reason.isNotBlank() && task.canCancel) { "请填写取消原因并确认任务尚未结束" }
     val path = if (task.kind == "main") listOf("tasks", task.taskId, "cancel") else listOf("projects", task.projectId, "tasks", task.taskId, "cancel")

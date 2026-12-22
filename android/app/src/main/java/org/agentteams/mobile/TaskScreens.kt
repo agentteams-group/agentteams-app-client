@@ -485,6 +485,14 @@ internal class TaskStepOrder(graph: List<List<BoardTask>>, children: List<BoardT
             if ((failure as? ApiException)?.status != 404) error = failure.localizedMessage
         }
     }
+    if (closeBar == null && task.kind == "main" && active && !working) LaunchedEffect(task.id, meta?.persist?.generation) {
+        while (true) {
+            delay(if (meta?.persist == null) 15000L else 5000L)
+            try { meta = model.taskMeta(indexed) }
+            catch (failure: CancellationException) { throw failure }
+            catch (_: Exception) { error = "任务状态刷新失败，将自动重试" }
+        }
+    }
     if (closeBar == null) LaunchedEffect(task.id, task.status) {
         try { files = model.taskFiles(task) }
         catch (failure: Exception) { if (failure is CancellationException) throw failure; filesError = failure.localizedMessage }
@@ -587,6 +595,15 @@ internal class TaskStepOrder(graph: List<List<BoardTask>>, children: List<BoardT
             when (selected) {
                 0 -> {
                     TaskOverviewCard(task, state, children, meta, model::openTask)
+                    if (task.kind == "main" && meta != null && task.status in setOf("planned","assigned","in_progress","submitted","blocked")) {
+                        PersistPanel(meta?.persist, task.status == "blocked", !working && !archived && (canCancel || (task.status == "blocked" && meta?.persist != null &&
+                            (state.profile?.isPlatformAdmin == true || state.teams.any { it.matches(task.teamId) && it.isAdmin(state.profile,state.session?.userId) })))) { mode, url ->
+                            perform {
+                                val saved = model.setPersist(task, mode, url)
+                                meta = meta?.copy(persist = saved)
+                            }
+                        }
+                    }
                     collaboration?.let { RoomTokenMeter(state, model.api, it) }
                     val blocked = task.stage.boardGroup == TaskStage.BLOCKED
                     if (!blocked) TaskDescription(task, meta)

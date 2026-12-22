@@ -1096,6 +1096,11 @@ struct ChatView: View {
             let canCompose = permitted || writable
             if ready {
                 controls
+                #if os(iOS)
+                if thread == nil, !isAssistant, !recordingBar, !showMentions {
+                    RoomPersistControl(store:store,roomID:destination.id).id(destination.id)
+                }
+                #endif
                 if !permitted {
                     Label(target != .message && writable ? "当前执行不允许补充" : "当前账号没有发言权限",
                           systemImage:"lock").font(.meta).foregroundStyle(Color.muted)
