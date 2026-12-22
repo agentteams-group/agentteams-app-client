@@ -251,6 +251,7 @@ private struct CardPage: View {
                         await store.submit(intent, transaction: transaction + "-" + action.rawValue)
                     }
                 }
+                .toolbar(.hidden, for: .navigationBar)
             }
         }
     }
