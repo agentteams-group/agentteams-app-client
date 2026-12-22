@@ -95,7 +95,15 @@ private final class Stub: URLProtocol {
         let review = Card(
             kind: .approval(Approval(message: reviewMessage, roomID: route.id)!), route: route, event: "$review",
             title: "确认任务交付")
+        precondition(review.confirmation(allow: true) == .deliver && review.confirmation(allow: false) == .reject)
+        precondition(a.confirmation(allow: true) == .approve && !WatchConfirmation.stop.positive)
         try await service.perform(.decide(review, true), on: Board(cards: [review]), transaction: "review")
+        let userID = "@admin:matrix.example:18080"
+        precondition(watchDisplayName(userID: userID, profile: " Admin ") == "Admin")
+        for label in [nil, " ", userID, "@other:example"] {
+            precondition(watchDisplayName(userID: userID, profile: label) == "admin")
+        }
+        precondition(Board.sampleReview.heading == "手表提醒验证")
         let sample = Board.sample
         let run = sample.active[0]
         let question = sample.pending[1]

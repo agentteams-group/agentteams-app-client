@@ -109,15 +109,38 @@ struct Cards: View {
     }
 }
 
+struct ConfirmationPanel: View {
+    let action: WatchConfirmation
+    let title: String
+    let respond: (Bool) -> Void
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Text(action.title + "？").font(.watchBody).foregroundStyle(.white)
+            Text(title).font(.watchMeta).foregroundStyle(Color.quiet).lineLimit(2)
+            HStack(spacing: 24) {
+                ForEach([false, true], id: \.self) { accept in
+                    let tint = action.positive ? Color.brand : Color.warning
+                    Button { respond(accept) } label: {
+                        Image(systemName: accept ? "checkmark" : "xmark")
+                            .font(.system(size: 20, weight: .light))
+                            .foregroundStyle(accept ? tint : Color.quiet)
+                            .frame(width: 48, height: 48)
+                            .background(accept ? tint.opacity(0.16) : Color.panel, in: Circle())
+                            .contentShape(Circle())
+                    }.buttonStyle(.plain).accessibilityLabel(accept ? action.title : "取消")
+                }
+            }.padding(.top, 4)
+        }
+        .multilineTextAlignment(.center).padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.ignoresSafeArea())
+    }
+}
+
 struct Detail: View {
     @State private var expanded = false
-    private var heading: String {
-        let suffix = " · 待你确认"
-        if case .approval(let a) = card.kind, a.taskID != nil, card.title.hasSuffix(suffix) {
-            return String(card.title.dropLast(suffix.count))
-        }
-        return card.title
-    }
+    private var heading: String { card.heading }
     let card: Card
     let approve: (Bool) -> Void
     let compose: () -> Void

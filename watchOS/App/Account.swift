@@ -51,6 +51,10 @@ enum Vault {
                 demo = true
                 board = .sample
                 switch CommandLine.arguments.dropFirst(index + 1).first {
+                case "review":
+                    board.cards[0] = Board.sampleReview
+                    path = [.detail(board.cards[0].id)]
+                case "settings": path = [.settings]
                 case "pending": path = [.pending]
                 case "approval": path = [.detail(board.pending[0].id)]
                 case "question": path = [.detail(board.pending[1].id)]

@@ -7,6 +7,7 @@
 在 Mac 上安装带 watchOS SDK 的 Xcode 和 Node.js 22+。从本目录执行以下命令。
 
 ```sh
+make ui-check WATCH_ID="$WATCH_ID"  # 滚动详情后取消、拒绝和确认，使用示例数据
 make check       # 模拟 HTTP 的协议测试和推送筛选测试
 make preview     # 用 SwiftUI 在 build/ 输出两种尺寸的组件图
 make simulator   # 为模拟器编译
@@ -21,7 +22,7 @@ make install-watch WATCH_ID=设备标识 TEAM_ID=开发团队标识 BUNDLE_ID=�
 
 在手表填写完整实例地址、账号和密码。使用 AgentTeams 局域网 IP 证书时，首次登录或根证书变更会显示 SHA-256 指纹。请和部署主机上的完整指纹核对，一致后再信任。HTTP 仅适用于可信局域网，连接仍受系统网络策略约束。登录只保存会话凭证。退出会先删除本机凭证，再尝试注销服务端会话。
 
-Debug 构建可用启动参数 `-demo home` 查看示例，替换 home 为 pending、approval、question、talk、control 或 recent 可直达对应页面。预览模式不会提交操作。组件图中的时间、表框和数据均为模拟。模拟器上可用以下命令启动。
+Debug 构建可用启动参数 `-demo home` 查看示例，替换 home 为 pending、approval、review、settings、question、talk、control 或 recent 可直达对应页面。预览模式不会提交操作。组件图中的时间、表框和数据均为模拟。模拟器上可用以下命令启动。
 
 ```sh
 xcrun simctl install "$WATCH_ID" build/Build/Products/Debug-watchsimulator/AgentTeamsWatch.app

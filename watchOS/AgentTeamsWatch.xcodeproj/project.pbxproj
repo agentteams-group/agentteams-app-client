@@ -10,9 +10,9 @@
    developmentRegion = en;
    knownRegions = (en, Base, "zh-Hans");
    mainGroup = AAAAAAAAAAAAAAAAAAAAAAA2;
-   targets = (AAAAAAAAAAAAAAAAAAAAAAA3);
+   targets = (AAAAAAAAAAAAAAAAAAAAAAA3, BBBBBBBBBBBBBBBBBBBBBBB1);
  };
- AAAAAAAAAAAAAAAAAAAAAAA2 = { isa = PBXGroup; children = (AAAAAAAAAAAAAAAAAAAAAAA4, AAAAAAAAAAAAAAAAAAAAAAA5, AAAAAAAAAAAAAAAAAAAAAAA6); sourceTree = "<group>"; };
+ AAAAAAAAAAAAAAAAAAAAAAA2 = { isa = PBXGroup; children = (AAAAAAAAAAAAAAAAAAAAAAA4, AAAAAAAAAAAAAAAAAAAAAAA5, AAAAAAAAAAAAAAAAAAAAAAA6, BBBBBBBBBBBBBBBBBBBBBBB2, BBBBBBBBBBBBBBBBBBBBBBB3); sourceTree = "<group>"; };
  AAAAAAAAAAAAAAAAAAAAAAA3 = {
    isa = PBXNativeTarget;
    buildConfigurationList = AAAAAAAAAAAAAAAAAAAAAA20;
@@ -94,6 +94,46 @@ AAAAAAAAAAAAAAAAAAAAAA22 = {
     SWIFT_OPTIMIZATION_LEVEL = "-O";
   };
 };
+ BBBBBBBBBBBBBBBBBBBBBBB1 = {
+   isa = PBXNativeTarget;
+   buildConfigurationList = BBBBBBBBBBBBBBBBBBBBBBB4;
+   buildPhases = (BBBBBBBBBBBBBBBBBBBBBBB5, BBBBBBBBBBBBBBBBBBBBBBB6);
+   dependencies = (BBBBBBBBBBBBBBBBBBBBBBB7);
+   fileSystemSynchronizedGroups = (BBBBBBBBBBBBBBBBBBBBBBB2);
+   name = WatchUITests;
+   productReference = BBBBBBBBBBBBBBBBBBBBBBB3;
+   productType = "com.apple.product-type.bundle.ui-testing";
+ };
+ BBBBBBBBBBBBBBBBBBBBBBB2 = { isa = PBXFileSystemSynchronizedRootGroup; path = UITests; sourceTree = "<group>"; };
+ BBBBBBBBBBBBBBBBBBBBBBB3 = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = WatchUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+ BBBBBBBBBBBBBBBBBBBBBBB4 = { isa = XCConfigurationList; buildConfigurations = (BBBBBBBBBBBBBBBBBBBBBBB8, BBBBBBBBBBBBBBBBBBBBBBB9); defaultConfigurationName = Release; };
+ BBBBBBBBBBBBBBBBBBBBBBB5 = { isa = PBXSourcesBuildPhase; files = (); };
+ BBBBBBBBBBBBBBBBBBBBBBB6 = { isa = PBXFrameworksBuildPhase; files = (); };
+ BBBBBBBBBBBBBBBBBBBBBBB7 = { isa = PBXTargetDependency; target = AAAAAAAAAAAAAAAAAAAAAAA3; };
+ BBBBBBBBBBBBBBBBBBBBBBB8 = {
+   isa = XCBuildConfiguration;
+   name = Debug;
+   buildSettings = {
+     GENERATE_INFOPLIST_FILE = YES;
+     PRODUCT_BUNDLE_IDENTIFIER = org.agentteams.watch.uitests;
+     PRODUCT_NAME = WatchUITests;
+     TARGETED_DEVICE_FAMILY = 4;
+     SUPPORTED_PLATFORMS = "watchos watchsimulator";
+     TEST_TARGET_NAME = AgentTeamsWatch;
+   };
+ };
+ BBBBBBBBBBBBBBBBBBBBBBB9 = {
+   isa = XCBuildConfiguration;
+   name = Release;
+   buildSettings = {
+     GENERATE_INFOPLIST_FILE = YES;
+     PRODUCT_BUNDLE_IDENTIFIER = org.agentteams.watch.uitests;
+     PRODUCT_NAME = WatchUITests;
+     TARGETED_DEVICE_FAMILY = 4;
+     SUPPORTED_PLATFORMS = "watchos watchsimulator";
+     TEST_TARGET_NAME = AgentTeamsWatch;
+   };
+ };
  };
  rootObject = AAAAAAAAAAAAAAAAAAAAAAA1;
 }

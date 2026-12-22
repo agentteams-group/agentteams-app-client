@@ -24,6 +24,14 @@ class BoardTest {
     private fun load(matrix: MatrixState = state, admin: Int = 1, archived: Set<String> = emptySet()) =
         assemble(matrix, user, Profile("Alice", admin), listOf(manager), emptyList(), emptyList(), archived, emptyList())
 
+    @Test fun accountShowsOnlyTheDisplayNameOrLocalPart() {
+        val id = "@admin:matrix.example:18080"
+        assertEquals("Admin", watchDisplayName(id, " Admin "))
+        for (label in listOf(null, " ", id, "@other:example")) {
+            assertEquals("admin", watchDisplayName(id, label))
+        }
+    }
+
     @Test fun roomAndRoleBoundaries() {
         val room = state.rooms.getValue("!room")
         val board = load()

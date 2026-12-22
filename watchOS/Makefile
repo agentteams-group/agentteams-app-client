@@ -1,13 +1,17 @@
 PROJECT = -project AgentTeamsWatch.xcodeproj -scheme AgentTeamsWatch -configuration Debug -derivedDataPath build
 CORE = ../ios/Sources/ATCore/*.swift
 MODEL = App/Policy.swift App/WatchModel.swift
-.PHONY: check simulator device install-watch preview
+.PHONY: check ui-check simulator device install-watch preview
 
 check:
 	mkdir -p build
 	swiftc -j 4 -D DEBUG -package-name AgentTeams $(CORE) $(MODEL) App/WatchService.swift Tests/Checks.swift -o build/Checks
 	build/Checks
 	node --test Relay/gateway.test.mjs
+
+ui-check:
+	@test -n "$(WATCH_ID)" || (echo "Set WATCH_ID to a watchOS simulator UDID"; exit 1)
+	xcodebuild -project AgentTeamsWatch.xcodeproj -scheme WatchUITests -configuration Debug -derivedDataPath build -destination 'platform=watchOS Simulator,id=$(WATCH_ID)' -parallel-testing-enabled NO test
 
 simulator:
 	xcodebuild $(PROJECT) -destination 'generic/platform=watchOS Simulator' CODE_SIGNING_ALLOWED=NO build

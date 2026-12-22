@@ -59,7 +59,7 @@ struct PushSettings: View {
     var body: some View {
         #if WATCH_PUSH
             Text("开启后，实例内的推送网关会读取消息来筛选提醒。仅在信任该网关时开启。").font(.watchMeta)
-            Tile(icon: "bell", color: .brand, title: "开启通知") {
+            Tile(icon: "bell", color: .brand, title: "开启提醒") {
                 Task {
                     do {
                         guard

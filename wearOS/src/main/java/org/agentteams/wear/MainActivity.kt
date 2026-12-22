@@ -234,14 +234,14 @@ class MainActivity : ComponentActivity() {
                 for (route in s.board.routes) Tile(Icons.Outlined.Person, route.name) { s.chosen = route; s.home() }
             }
             Page.SETTINGS -> Settings(s)
-            Page.DETAIL -> s.item?.let { Detail(s, it) }
+            Page.DETAIL -> s.item?.let { Detail(s, it, roundDemo) }
             Page.TALK -> Talk(s)
         }
         if (round && !roundHome) Spacer(Modifier.height(20.dp))
     }
 }
 
-@Composable private fun Detail(s: WatchState, item: Item) {
+@Composable private fun Detail(s: WatchState, item: Item, roundDemo: Boolean) {
     val approval = item.approval
     val run = item.run
     var confirm by remember(item) { mutableStateOf<Action?>(null) }
@@ -258,16 +258,48 @@ class MainActivity : ComponentActivity() {
             Line(impact, Muted, true)
         }
     }
-    val action = confirm
-    when {
-        action != null -> {
-            val label = when (action) {
-                is Action.Decision -> if (!action.allow) "确认拒绝" else if (approval?.taskId == null) "批准一次" else "批准交付"
-                else -> "确认停止"
-            }
-            Tile(Icons.Outlined.Check, label) { s.submit(action) }
-            Tile(Icons.Outlined.Close, "取消", color = Muted) { confirm = null }
+    confirm?.let { action ->
+        val allow = action is Action.Decision && action.allow
+        val question = when {
+            action is Action.Control -> "确认停止执行？"
+            !allow -> "确认拒绝？"
+            review -> "确认批准交付？"
+            else -> "确认批准一次？"
         }
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { confirm = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Column(
+                Modifier.fillMaxSize().clip(if (roundDemo) CircleShape else RectangleShape)
+                    .background(Color.Black).padding(horizontal = 24.dp)
+                    .verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(9.dp, Alignment.CenterVertically)
+            ) {
+                Text(question, style = Type, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                Text(title, style = Type.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Muted,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Row(horizontalArrangement = Arrangement.spacedBy(22.dp)) {
+                    IconButton(onClick = { confirm = null }, modifier = Modifier.size(48.dp)
+                        .background(Panel, CircleShape)) {
+                        Icon(Icons.Outlined.Close, "取消", tint = Muted)
+                    }
+                    val tint = if (allow) Green else Red
+                    IconButton(onClick = {
+                        if (confirm == action && !s.busy) {
+                            confirm = null
+                            s.submit(action)
+                        }
+                    }, modifier = Modifier.size(48.dp).background(tint.copy(alpha = .16f), CircleShape)) {
+                        Icon(Icons.Outlined.Check, question.removeSuffix("？"), tint = tint)
+                    }
+                }
+            }
+        }
+    }
+    when {
         approval != null && approval.allowed() -> Row(horizontalArrangement = Arrangement.spacedBy(22.dp)) {
             for (allow in listOf(false, true)) {
                 val color = if (allow) Green else Red
@@ -343,7 +375,7 @@ class MainActivity : ComponentActivity() {
         if (it) toggle() else s.issue = "请允许通知"
     }
     val account = s.session
-    var name by remember(account) { mutableStateOf(account?.userId?.removePrefix("@")?.substringBefore(':') ?: "预览") }
+    var name by remember(account) { mutableStateOf(account?.let { watchDisplayName(it.userId) } ?: "预览") }
     var avatar by remember(account) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(account) {
         if (account != null) {

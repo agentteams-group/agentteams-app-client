@@ -33,4 +33,4 @@ adb -s "$WATCH_SERIAL" install -r ../wearOS/build/outputs/apk/debug/wearOS-debug
 adb -s "$WATCH_SERIAL" shell am start -S -n org.agentteams.wear/.MainActivity --es demo home
 ```
 
-可将 home 换成 pending、approval、voice、run、recent。在方形 Android 模拟器上追加 `--ez round true` 可以检查圆屏裁切。实际 Wear OS 的输入法、语音、后台调度和表冠需要在对应设备上验证。
+可将 home 换成 pending、approval、review、settings、voice、run、recent。在方形 Android 模拟器上追加 `--ez round true` 可以检查圆屏裁切。实际 Wear OS 的输入法、语音、后台调度和表冠需要在对应设备上验证。

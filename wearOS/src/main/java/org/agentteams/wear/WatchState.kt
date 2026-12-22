@@ -49,7 +49,14 @@ class WatchState(private val app: Application) : AndroidViewModel(app) {
             demo = true
             board = sample()
             when (example) {
+                "settings" -> page = Page.SETTINGS
                 "approval" -> detail(board.pending.first())
+                "review" -> {
+                    val item = board.pending.first()
+                    detail(item.copy(title = "手表提醒验证 · 待你确认", reason = null,
+                        approval = item.approval!!.copy(runtime = "task", taskId = "demo",
+                            parameters = "执行节点 demo", riskDetails = "队长验收通过后将启动后续步骤，可能产生费用。拒绝会暂停后续执行。")))
+                }
                 "voice" -> { draft = "查一下昨天的 PR 通过测试了吗？"; page = Page.TALK }
                 "pending" -> page = Page.PENDING
                 "run" -> detail(board.active.first())
@@ -113,8 +120,8 @@ class WatchState(private val app: Application) : AndroidViewModel(app) {
     suspend fun loadIdentity(account: AccountSession, onName: (String) -> Unit): ByteArray {
         val profile = api.ownProfile(account)
         val name = profile["displayname"]?.jsonPrimitive?.contentOrNull?.trim()
-        if (!name.isNullOrBlank() && name != account.userId) onName(name)
-        val user = account.userId.removePrefix("@").substringBefore(':')
+        onName(watchDisplayName(account.userId, name))
+        val user = watchDisplayName(account.userId)
         return api.avatar(account, AvatarKey("human", user, profile["avatar_url"]?.jsonPrimitive?.contentOrNull))
     }
 

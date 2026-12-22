@@ -139,7 +139,7 @@ private struct AccountIdentity: View {
     @State private var picture: UIImage?
 
     var body: some View {
-        let user = store.session?.userID.dropFirst().prefix { $0 != ":" }.description ?? "预览"
+        let user = watchDisplayName(userID: store.session?.userID ?? "预览", profile: nil)
         let name = displayName ?? user
         HStack(spacing: 7) {
             ZStack {
@@ -154,8 +154,7 @@ private struct AccountIdentity: View {
         }.frame(maxWidth: .infinity).task {
             guard let session = store.session else { return }
             let profile = try? await store.api.ownProfile(session)
-            if let label = profile?.name?.trimmingCharacters(in: .whitespacesAndNewlines),
-                !label.isEmpty, label != session.userID { displayName = label }
+            displayName = watchDisplayName(userID: session.userID, profile: profile?.name)
             if let url = profile?.avatar, url.hasPrefix("mxc://"),
                 let data = try? await store.api.thumbnail(session, mxc: url),
                 let image = UIImage(data: data) {
@@ -227,7 +226,7 @@ private struct CardPage: View {
     @EnvironmentObject var store: WatchStore
     let item: Card
     @State private var compose = false
-    @State private var confirmation: String?
+    @State private var confirmation: WatchConfirmation?
     @State private var transaction = UUID().uuidString
 
     var body: some View {
@@ -235,22 +234,21 @@ private struct CardPage: View {
             Questions(card: item, request: q)
         } else {
             Detail(
-                card: item, approve: { confirmation = $0 ? "批准" : "拒绝" }, compose: { compose = true },
-                stop: { confirmation = "停止执行" }
+                card: item, approve: { confirmation = item.confirmation(allow: $0) }, compose: { compose = true },
+                stop: { confirmation = .stop }
             )
             .disabled(store.busy)
             .navigationDestination(isPresented: $compose) {
                 ScrollView { DraftView(route: item.route, parent: item) }
             }
-            .confirmationDialog(
-                "确认操作", isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } })
-            ) {
-                if let action = confirmation {
-                    Button("确认" + action, role: action == "批准" ? nil : .destructive) {
-                        let intent: Intent = item.active ? .control(item, nil) : .decide(item, action == "批准")
-                        Task {
-                            await store.submit(intent, transaction: transaction + (action == "批准" ? "-yes" : "-no"))
-                        }
+            .fullScreenCover(item: $confirmation) { action in
+                ConfirmationPanel(action: action, title: item.heading) { accept in
+                    guard confirmation == action else { return }
+                    confirmation = nil
+                    guard accept, !store.busy else { return }
+                    let intent: Intent = action == .stop ? .control(item, nil) : .decide(item, action.positive)
+                    Task {
+                        await store.submit(intent, transaction: transaction + "-" + action.rawValue)
                     }
                 }
             }

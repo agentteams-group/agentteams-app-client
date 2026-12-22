@@ -17,12 +17,14 @@ import SwiftUI
             ("语音指令", AnyView(Composer(name: "Manager", text: .constant("查一下昨天的 PR 通过测试了吗？"), dictate: {}, send: {}))),
             ("执行中", AnyView(Detail(card: board.active[0], approve: { _ in }, compose: {}, stop: {}))),
             ("消息与提醒", AnyView(Cards(cards: board.recent) { _ in })),
+            ("", AnyView(ConfirmationPanel(action: .deliver, title: "手表提醒验证") { _ in })),
+            ("", AnyView(ConfirmationPanel(action: .reject, title: "手表提醒验证") { _ in })),
         ]
         for size in [42, 46] {
             for i in pages.indices {
                 let sheet = Group {
                     VStack(spacing: size == 42 ? 6 : 10) {
-                        HStack(spacing: 4) {
+                        if !pages[i].0.isEmpty { HStack(spacing: 4) {
                             if i == 0, let logo = NSImage(contentsOfFile: "ios/Sources/ATUI/Brand/AgentTeamsBrand.png")
                             {
                                 Image(nsImage: logo).resizable().frame(width: 28, height: 28).padding(-6)
@@ -30,7 +32,7 @@ import SwiftUI
                             Text(pages[i].0).lineLimit(1).minimumScaleFactor(0.82).foregroundStyle(Color.white)
                             Spacer()
                             Text("10:09").foregroundStyle(Color.quiet)
-                        }.font(.watchMeta).padding(.horizontal, 10)
+                        }.font(.watchMeta).padding(.horizontal, 10) }
                         pages[i].1
                         Spacer(minLength: 0)
                     }.padding(.horizontal, 10).padding(.top, size == 42 ? 10 : 12).frame(

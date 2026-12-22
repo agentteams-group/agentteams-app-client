@@ -6,6 +6,29 @@ struct Destination: Identifiable, Equatable {
     let agent: String
 }
 
+func watchDisplayName(userID: String, profile: String?) -> String {
+    let label = profile?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if !label.isEmpty && label != userID && !(label.hasPrefix("@") && label.contains(":")) {
+        return label
+    }
+    let local = userID.hasPrefix("@") ? userID.dropFirst() : userID[...]
+    return String(local.prefix { $0 != ":" })
+}
+
+enum WatchConfirmation: String, Identifiable {
+    case approve, deliver, reject, stop
+    var id: String { rawValue }
+    var positive: Bool { self == .approve || self == .deliver }
+    var title: String {
+        switch self {
+        case .approve: return "确认批准一次"
+        case .deliver: return "确认批准交付"
+        case .reject: return "确认拒绝"
+        case .stop: return "确认停止执行"
+        }
+    }
+}
+
 struct Card: Identifiable, Equatable {
     enum Kind: Equatable {
         case approval(Approval)
@@ -21,6 +44,18 @@ struct Card: Identifiable, Equatable {
     var id: String {
         if case .question(let q) = kind { return "question/" + q.id + "/" + event }
         return label + "/" + route.id + "/" + event
+    }
+    var heading: String {
+        let suffix = " · 待你确认"
+        if case .approval(let a) = kind, a.taskID != nil, title.hasSuffix(suffix) {
+            return String(title.dropLast(suffix.count))
+        }
+        return title
+    }
+    func confirmation(allow: Bool) -> WatchConfirmation {
+        guard allow else { return .reject }
+        if case .approval(let a) = kind, a.taskID != nil { return .deliver }
+        return .approve
     }
     var pending: Bool {
         switch kind {
@@ -55,6 +90,21 @@ struct Board {
 
 #if DEBUG
     extension Board {
+        static var sampleReview: Card {
+            let agent = Destination(id: "!dev", name: "Engineer", agent: "@dev:demo")
+            let message = ChatMessage(
+                id: "$review", sender: agent.agent, timestamp: 1, body: "手表提醒验证 · 待你确认",
+                content: ["org.agentteams.approval": .object([
+                    "version": .number(1), "runtime": .string("task"), "status": .string("pending"),
+                    "request_id": .string("task-review-v1:demo"), "context_id": .string("v1"),
+                    "tool_name": .string("确认任务交付"), "parameters": .string("执行节点 demo"),
+                    "task_id": .string("demo"), "reply_format": .string("task_review"),
+                    "risk_details": .string("队长验收通过后将启动后续步骤，可能产生费用。拒绝会暂停后续执行。")
+                ])])
+            return Card(kind: .approval(Approval(message: message, roomID: agent.id)!), route: agent,
+                        event: message.id, title: message.body)
+        }
+
         static var sample: Board {
             let route = Destination(id: "!demo", name: "Manager", agent: "@manager:demo")
             let agent = Destination(id: "!dev", name: "Engineer", agent: "@dev:demo")

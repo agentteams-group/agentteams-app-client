@@ -4,6 +4,10 @@ import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import org.agentteams.mobile.core.*
 
+internal fun watchDisplayName(userId: String, profile: String? = null): String =
+    profile?.trim()?.takeIf { it.isNotEmpty() && it != userId && !(it.startsWith("@") && ':' in it) }
+        ?: userId.removePrefix("@").substringBefore(':')
+
 data class Route(val room: String, val name: String, val agent: String)
 
 data class Item(
