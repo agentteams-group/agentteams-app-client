@@ -564,46 +564,7 @@ private extension FileListing {
 
     func transfer(_ item: Item, to target: [String]?, copy: Bool = false) {
         perform { session,area in
-            var destination: [String]?
-            if let target {
-                guard let dest = FileArea.destination(item.path,in:target,copying:copy),
-                      !managed(dest), !(team == nil && dest.first == agentRoot),
-                      !(try await list(session,target)).contains(where:{ $0.name == dest.last }) else {
-                    throw APIError.http(409,"目标不可用或已有同名项目。")
-                }
-                destination = dest
-            }
-            var pending = item.directory ? [item.path] : []
-            var paths = item.directory ? [] : [item.path]
-            while let dir = pending.popLast() {
-                if let team {
-                    for file in try await store.api.teamFiles(session,team:team,folder:dir,includeMarkers:true) {
-                        if file.directory { pending.append(file.components) }
-                        else { paths.append(file.components) }
-                    }
-                    continue
-                }
-                for entry in try await list(session,dir) {
-                    if entry.file == nil { pending.append(dir + [entry.name]) }
-                    else { paths.append(dir + [entry.name]) }
-                }
-                paths.append(dir + [".keep"])
-            }
-            // Verify all destination objects before removing any source.
-            var originals: [([String],String)] = []
-            for path in paths {
-                let bytes: Data
-                do { bytes = try await store.api.fileRequest(session,area:area,path:path) }
-                catch APIError.http(404,_) where path.last == ".keep" { continue }
-                if let destination {
-                    let dest = destination + path.dropFirst(item.path.count)
-                    try await store.api.createFile(session,area:area,path:Array(dest),data:bytes)
-                }
-                if !copy { originals.append((path,APIClient.fileDigest(bytes))) }
-            }
-            for (path,digest) in originals {
-                _ = try await store.api.fileRequest(session,area:area,path:path,method:"DELETE",digest:digest)
-            }
+            try await store.api.transferEntry(session,area:area,source:item.path,directory:item.directory,to:target,copy:copy)
         }
     }
 }

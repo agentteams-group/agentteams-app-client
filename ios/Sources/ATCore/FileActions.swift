@@ -71,3 +71,61 @@ extension APIClient {
         guard saved == data else { throw APIError.http(409,"写入校验失败，已保留原件。") }
     }
 }
+
+extension APIClient {
+    private func children(_ session: AccountSession, area: FileArea, at path: [String]) async throws -> [(String, Bool)] {
+        if let team = area.team {
+            return try await teamFiles(session,team:team,folder:path,includeMarkers:true).map { ($0.name,$0.directory) }
+        }
+        let result = try await request(Directory.self,server:session.controller,
+            path:["api","v1","humans",area.owner,"files"] + path,token:session.accessToken,query:path.isEmpty ? [:] : ["list":"1"])
+        return try (result.entries ?? []).map {
+            guard TeamFile.valid($0.name) else { throw APIError.invalidResponse }
+            return ($0.name,$0.type == "directory")
+        }
+    }
+
+    package func transferEntry(_ session:AccountSession, area:FileArea, source:[String], directory:Bool,
+                               to target:[String]?, copy:Bool) async throws {
+        func managed(_ path:[String]) -> Bool {
+            area.team == nil ? path.first == ".agent-exports" : ["tasks","projects"].contains(path.first ?? "")
+        }
+        guard !source.isEmpty,source.allSatisfy(FileArea.validName),!managed(source),!copy || target != nil else {
+            throw APIError.invalidAddress
+        }
+        var destination:[String]?
+        if let target {
+            guard let dest = FileArea.destination(source,in:target,copying:copy),!managed(dest),
+                  !(try await children(session,area:area,at:target)).contains(where:{ $0.0 == dest.last }) else {
+                throw APIError.http(409,"目标不可用或已有同名项目。")
+            }
+            destination = dest
+        }
+        var pending = directory ? [source] : []
+        var paths = directory ? [] : [source]
+        while let dir = pending.popLast() {
+            try Task.checkCancellation()
+            let items = try await children(session,area:area,at:dir)
+            for (name,folder) in items {
+                if folder { pending.append(dir + [name]) } else { paths.append(dir + [name]) }
+            }
+            if area.team == nil && !items.contains(where: { $0.0 == ".keep" }) { paths.append(dir + [".keep"]) }
+        }
+        // Verify all destination objects before removing any source.
+        var originals: [([String],String)] = []
+        for path in paths {
+            let bytes: Data
+            do { bytes = try await fileRequest(session,area:area,path:path) }
+            catch APIError.http(404,_) where path.last == ".keep" { continue }
+            if let destination {
+                let dest = destination + path.dropFirst(source.count)
+                try await createFile(session,area:area,path:Array(dest),data:bytes)
+            }
+            if !copy { originals.append((path,APIClient.fileDigest(bytes))) }
+        }
+        for (path,digest) in originals {
+            try Task.checkCancellation()
+            _ = try await fileRequest(session,area:area,path:path,method:"DELETE",digest:digest)
+        }
+    }
+}

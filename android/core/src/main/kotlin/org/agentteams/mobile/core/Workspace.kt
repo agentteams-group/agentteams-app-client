@@ -242,6 +242,7 @@ internal fun previewBytes(name: String, workspace: Boolean = false): Long {
     val mib = when {
         ext in setOf("pdf", "ppt", "pptx") -> 50L
         isVideoFile(name) || ext in setOf("jpg", "jpeg", "png", "gif", "webp") -> 64L
+        ext == "html" || ext == "htm" -> 5L
         workspace -> 1L
         else -> 5L
     }

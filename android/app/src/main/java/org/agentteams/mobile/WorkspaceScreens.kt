@@ -151,15 +151,17 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
     }
     val teams = state.teams.sortedBy { it.name }
     val team = teams.find { it.name == selected }
+    val agent = selected == ".agent-exports"
     val holder = rememberSaveableStateHolder()
     val scopes: @Composable () -> Unit = {
         var choosing by remember { mutableStateOf(false) }
         Box {
-            val labels = if (teams.isEmpty()) listOf("个人文件") else listOf("个人文件", "团队文件")
-            Tabs(labels, if (selected == null) 0 else 1, divider = false) { index ->
+            val labels = listOfNotNull("个人文件", "团队文件".takeIf { teams.isNotEmpty() }, "Agent 文件")
+            Tabs(labels, if (agent) labels.lastIndex else if (selected == null) 0 else 1, divider = false) { index ->
                 voice?.let(model::consumeVoice)
                 when {
                     index == 0 -> selected = null
+                    index == labels.lastIndex -> selected = ".agent-exports"
                     teams.size == 1 -> selected = teams.first().name
                     else -> choosing = true
                 }
@@ -174,14 +176,14 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
         }
     }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-        if (selected != null && team == null) {
+        if (!agent && selected != null && team == null) {
             scopes()
             Text("团队文件区已不可访问")
         } else if (team != null && (state.session?.dashboard == null || state.storageExpired)) {
             scopes()
             Column(Modifier.verticalScroll(rememberScrollState())) { StorageConnection(state, model::loginStorage) }
-        } else holder.SaveableStateProvider(team?.name ?: "") {
-            Directory(model, team?.name, select, voice = voice?.takeIf { it.scope in setOf("up_folder","root_folder","folder") || it.id == team?.name.orEmpty() }, scopes = scopes)
+        } else holder.SaveableStateProvider(selected ?: "") {
+            Directory(model, team?.name, select, agent = agent, voice = voice?.takeIf { it.scope in setOf("up_folder","root_folder","folder") || it.id == team?.name.orEmpty() }, scopes = scopes)
         }
     }
 }
@@ -224,10 +226,11 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
 
 @Composable private fun Directory(
     model: AppViewModel, team: String?, select: (suspend (List<String>, String?) -> Unit)?,
-    voice: VoiceTarget? = null, selectedKeys: Set<String> = emptySet(), scopes: (@Composable () -> Unit)? = null,
+    agent: Boolean = false, voice: VoiceTarget? = null, selectedKeys: Set<String> = emptySet(), scopes: (@Composable () -> Unit)? = null,
     toggle: ((WorkspaceFile) -> String?)? = null,
 ) {
-    var directory by rememberSaveable { mutableStateOf(listOf<String>()) }
+    val root = if (agent) listOf(".agent-exports") else emptyList()
+    var directory by rememberSaveable { mutableStateOf(root) }
     var query by rememberSaveable { mutableStateOf("") }
     var mode by rememberSaveable { mutableIntStateOf(0) }
     val folders = remember { mutableStateMapOf<List<String>, List<WorkspaceFile>>() }
@@ -246,7 +249,7 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
     val thumbnails = remember(account.session?.id, account.session?.dashboard, team, generation) { ChatThumbnails() }
     val thumbnailSlots = remember { kotlinx.coroutines.sync.Semaphore(2) }
     val scope = rememberCoroutineScope()
-    BackHandler((query.isNotEmpty() || directory.isNotEmpty()) && preview == null) {
+    BackHandler((query.isNotEmpty() || directory != root) && preview == null) {
         if (query.isNotEmpty()) query = "" else directory = directory.dropLast(1)
     }
     LaunchedEffect(directory, generation, searching) {
@@ -292,7 +295,7 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
         selectedPath = path
         if (select == null) {
             model.rememberVoiceFile(team,path)
-            preview = PreviewRequest(entry.name, origin = team ?: "个人文件") { model.workspaceFile(path, team) }
+            preview = PreviewRequest(entry.name, origin = if (agent) "Agent 文件" else team ?: "个人文件") { model.workspaceFile(path, team) }
             return
         }
         pending = entry.name
@@ -305,10 +308,66 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
             } finally { pending = null }
         }
     }
+    val editable = !agent && select == null && toggle == null && scopes != null &&
+        (team == null || directory.firstOrNull() !in setOf("tasks","projects"))
+    val local = LocalContext.current
+    var adding by remember { mutableStateOf(false) }
+    var name by remember { mutableStateOf<String?>(null) }
+    var deleting by remember { mutableStateOf<Pair<List<String>,Boolean>?>(null) }
+    var source by remember { mutableStateOf<Pair<List<String>,Boolean>?>(null) }
+    var copy by remember { mutableStateOf(false) }
+    var actionError by remember(directory) { mutableStateOf<String?>(null) }
+    fun edit(action: suspend FileEditor.() -> Unit) {
+        if (!editable || pending != null) return
+        pending = "edit"
+        actionError = null
+        scope.launch {
+            try { model.editFiles(team, action); source = null; query = "" }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { actionError = e.localizedMessage ?: "操作失败" }
+            finally { pending = null; folders.clear(); index = null; generation++ }
+        }
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val target = directory
+        if (uri != null) edit {
+            val (filename,payload) = readLocalFile(local,uri)
+            create(target + filename,payload.bytes)
+        }
+    }
+    name?.let { value ->
+        AlertDialog(onDismissRequest = { name = null }, title = { Text("新建文件夹") },
+            text = { OutlinedTextField(value,{ name = it },singleLine = true,label = { Text("文件夹名称") }) },
+            confirmButton = { TextButton({ val path = directory + value.trim(); name = null; edit { create(path) } }, enabled = value.isNotBlank()) { Text("创建") } },
+            dismissButton = { TextButton({ name = null }) { Text("取消") } })
+    }
+    deleting?.let { (path,folder) ->
+        AlertDialog(onDismissRequest = { deleting = null }, title = { Text("删除“" + path.last() + "”？") },
+            text = { Text(if (folder) "文件夹中的内容也将删除。" else "将从当前文件区删除。") },
+            confirmButton = { TextButton({ deleting = null; edit { transfer(path,folder,null,false) } }) { Text("删除") } },
+            dismissButton = { TextButton({ deleting = null }) { Text("取消") } })
+    }
+    source?.let { (path,folder) ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(path.last(),Modifier.weight(1f),maxLines = 1)
+            TextButton({ val to = directory; val duplicate = copy; edit { transfer(path,folder,to,duplicate) } },
+                enabled = editable && !searching && pending == null && (copy || path.dropLast(1) != directory) && directory.take(path.size) != path) {
+                Text(if (copy) "复制到此处" else "移动到此处")
+            }
+            TextButton({ source = null },enabled = pending == null) { Text("取消") }
+        }
+    }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        if (scopes != null) Box(Modifier.widthIn(max = 158.dp).padding(end = 6.dp)) { scopes() }
+        if (scopes != null) Box(Modifier.weight(2.5f,fill = false).padding(end = 6.dp)) { scopes() }
         SearchField(query, if (scopes == null) "搜索文件或路径" else "搜索文件", Modifier.weight(1f)) { query = it }
-        Box(Modifier.size(48.dp).clickable(enabled = query.isNotEmpty() || (pending == null && !fetching),
+        if (editable && !searching && source == null) Box {
+            IconButton({ adding = true }, enabled = pending == null) { Icon(Icons.Outlined.MoreHoriz,"文件操作") }
+            DropdownMenu(adding,{ adding = false }) {
+                DropdownMenuItem({ Text("新建文件夹") },{ adding = false; name = "" })
+                DropdownMenuItem({ Text("上传文件") },{ adding = false; picker.launch(arrayOf("*/*")) })
+                DropdownMenuItem({ Text("刷新") },{ adding = false; folders.clear(); index = null; generation++ })
+            }
+        } else Box(Modifier.size(48.dp).clickable(enabled = query.isNotEmpty() || (pending == null && !fetching),
             role = androidx.compose.ui.semantics.Role.Button) {
             if (query.isNotEmpty()) query = "" else {
                 folders.clear()
@@ -320,9 +379,10 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
             else Icon(Icons.Outlined.Refresh, "刷新", Modifier.size(20.dp))
         }
     }
-    if (directory.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState())) {
-        TextButton(onClick = { query = ""; directory = emptyList() }) { Text("根目录") }
+    if (directory != root) Row(Modifier.horizontalScroll(rememberScrollState())) {
+        TextButton(onClick = { query = ""; directory = root }) { Text("根目录") }
         directory.forEachIndexed { index, part ->
+            if (index < root.size) return@forEachIndexed
             TextButton(onClick = { query = ""; directory = directory.take(index + 1) }) { Text("/ $part") }
         }
     }
@@ -330,7 +390,7 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
     var previewQuery by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(voice) {
         if (voice != null) {
-            directory = if (voice.scope == "up_folder") directory.dropLast(1) else emptyList()
+            directory = if (voice.scope == "up_folder" && directory != root) directory.dropLast(1) else root
             query = voice.query
             previewQuery = voice.query.takeIf { voice.scope == "preview" }
             model.consumeVoice(voice)
@@ -338,8 +398,8 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
     }
     val loading = if (searching) fetching else directory !in folders
     if ((loading && error == null) || pending != null) LinearProgressIndicator(Modifier.fillMaxWidth())
-    error?.let { ErrorBanner(it) }
-    val results = remember(query, index) { if (active) index?.matches(query).orEmpty() else emptyList() }
+    (actionError ?: error)?.let { ErrorBanner(it) }
+    val results = remember(query, index) { if (active) index?.matches(query).orEmpty().filter { team != null || (it.first.firstOrNull() == ".agent-exports") == agent } else emptyList() }
     val more = active && index?.hasMore == true
     LaunchedEffect(previewQuery, query, index, fetching) {
         val requested = previewQuery ?: return@LaunchedEffect
@@ -358,7 +418,8 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
     }
     val matches = if (searching) results.take(200) else buildList {
         fun addFolder(parent: List<String>) {
-            for (entry in folders[parent].orEmpty()) {
+            for (entry in folders[parent].orEmpty().sortedBy { !it.isDirectory }) {
+                if (team == null && parent.isEmpty() && entry.name == ".agent-exports") continue
                 val path = parent + entry.name
                 val key = path.joinToString("/")
                 add(path to entry)
@@ -388,10 +449,24 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
                     thumbnailSlots.withPermit { model.workspaceFile(path, team).bytes }
                 }
             }
+            @Composable fun menu() {
+                if (!editable || source != null || (team != null && path.firstOrNull() in setOf("projects","tasks"))) return
+                var visible by remember(path) { mutableStateOf(false) }
+                Box {
+                    IconButton({ visible = true },enabled = pending == null) { Icon(Icons.Outlined.MoreHoriz,"管理" + entry.name) }
+                    DropdownMenu(visible,{ visible = false }) {
+                        for (duplicate in listOf(false,true)) DropdownMenuItem({ Text(if (duplicate) "复制到" else "移动到") },{
+                            visible = false; source = path to entry.isDirectory; copy = duplicate; query = ""; mode = 0
+                        })
+                        DropdownMenuItem({ Text("删除",color = MaterialTheme.colorScheme.error) },{ visible = false; deleting = path to entry.isDirectory })
+                    }
+                }
+            }
             if (mode == 2) Column(row.heightIn(min = 48.dp).padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 thumbnail()
                 Text(if (toggle != null && activeFile) "✓ ${entry.name}" else entry.name)
                 Text(prefix + meta, style = MaterialTheme.typography.bodySmall)
+                menu()
             } else {
                 val depth = if (mode == 1 && !searching) (path.size - directory.size - 1).coerceIn(0, 6) else 0
                 val arrow = if (mode != 1 || searching || !entry.isDirectory) "" else if (path.joinToString("/") in expanded) "▾ " else "▸ "
@@ -399,10 +474,11 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
                     .padding(start = (depth * 14).dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     thumbnail()
-                    Column {
+                    Column(Modifier.weight(1f)) {
                         Text(if (toggle != null && activeFile) "✓ ${entry.name}" else arrow + entry.name)
                         Text(prefix + meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    menu()
                 }
                 HorizontalDivider()
             }
@@ -446,7 +522,7 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
     val format = if (ext in setOf("pptx", "ppt", "pdf") || isVideoFile(file.name) || isImage) ext.uppercase() else mime
     val metadata = if (size >= 0) "$format · ${android.text.format.Formatter.formatShortFileSize(context, size)}" else format
     if (!slides) Text(metadata, style = MaterialTheme.typography.bodySmall)
-    if (file.limit == null && ext in setOf("md", "json", "html", "htm")) Tabs(listOf("预览", "源码"), if (source) 1 else 0) { source = it == 1 }
+    if (file.limit == null && size <= 2_000_000 && ext in setOf("md", "json", "html", "htm")) Tabs(listOf("预览", "源码"), if (source) 1 else 0) { source = it == 1 }
     val writeOriginal: suspend (java.io.OutputStream) -> Unit = { stream ->
         file.limit?.download?.invoke(stream) ?: stream.write(file.payload.bytes)
     }
