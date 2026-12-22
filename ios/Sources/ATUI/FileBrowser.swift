@@ -201,6 +201,13 @@ private struct FileListing: View {
     private var editing: Bool { pick == nil && !agent && (team == nil || store.profile?.permissionLevel == 1) }
     private var showSearch: Bool { searching || !search.isEmpty }
 
+    private func deletionWarning(for item: Item) -> String {
+        let filename = item.path.last ?? ""
+        let contents = item.directory ? "及其全部内容" : ""
+        let recovery = team == nil ? "可从回收站恢复文件。" : "所有团队成员都将无法访问，无法撤销。"
+        return "将删除「\(filename)」\(contents)，\(recovery)"
+    }
+
     var body: some View {
         content
             .tint(Color.tabIndicator)
@@ -220,7 +227,7 @@ private struct FileListing: View {
                 Button("取消",role:.cancel) {}
                 Button("删除",role:.destructive) { transfer(item,to:nil) }
             } message: { item in
-                Text("将删除「" + (item.path.last ?? "") + "」" + (item.directory ? "及其全部内容" : "") + (team == nil ? "，可从回收站恢复文件。" : "，所有团队成员都将无法访问，无法撤销。"))
+                Text(deletionWarning(for: item))
             }
             .fileImporter(isPresented:$importing,allowedContentTypes:[.data]) { result in
                 guard case let .success(url) = result else {
