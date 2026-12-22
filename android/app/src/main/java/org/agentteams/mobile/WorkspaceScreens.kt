@@ -147,7 +147,7 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
         onDispose { voice?.let(model::consumeVoice) }
     }
     LaunchedEffect(voice) {
-        if (voice != null) selected = voice.id.ifEmpty { null }
+        if (voice != null && voice.scope !in setOf("up_folder","root_folder","folder")) selected = voice.id.ifEmpty { null }
     }
     val teams = state.teams.sortedBy { it.name }
     val team = teams.find { it.name == selected }
@@ -181,7 +181,7 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
             scopes()
             Column(Modifier.verticalScroll(rememberScrollState())) { StorageConnection(state, model::loginStorage) }
         } else holder.SaveableStateProvider(team?.name ?: "") {
-            Directory(model, team?.name, select, voice = voice?.takeIf { it.id == team?.name.orEmpty() }, scopes = scopes)
+            Directory(model, team?.name, select, voice = voice?.takeIf { it.scope in setOf("up_folder","root_folder","folder") || it.id == team?.name.orEmpty() }, scopes = scopes)
         }
     }
 }
@@ -291,6 +291,7 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
         }
         selectedPath = path
         if (select == null) {
+            model.rememberVoiceFile(team,path)
             preview = PreviewRequest(entry.name, origin = team ?: "个人文件") { model.workspaceFile(path, team) }
             return
         }
@@ -329,7 +330,7 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
     var previewQuery by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(voice) {
         if (voice != null) {
-            directory = emptyList()
+            directory = if (voice.scope == "up_folder") directory.dropLast(1) else emptyList()
             query = voice.query
             previewQuery = voice.query.takeIf { voice.scope == "preview" }
             model.consumeVoice(voice)

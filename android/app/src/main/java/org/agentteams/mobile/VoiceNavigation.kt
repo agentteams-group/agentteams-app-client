@@ -31,7 +31,7 @@ data class VoiceTarget(
 
 internal data class VoiceChoice(val title: String, val target: VoiceTarget)
 internal val inboxPages = setOf("inbox", "approvals", "questions", "mentions", "reminders", "expiring", "unread", "failed_messages")
-private val homePages = inboxPages + setOf("assistants", "teams", "workbench", "files", "account", "archived_tasks")
+private val homePages = inboxPages + setOf("home", "archived_chats", "assistants", "teams", "workbench", "files", "account", "archived_tasks")
 private const val unsupported = "当前版本暂不支持该项能力"
 
 internal fun AppState.voiceTask(): BoardTask? {
@@ -59,10 +59,77 @@ internal fun AppState.voiceChoices(command: NavigationAction): List<VoiceChoice>
     fun roomPage(page: String, query: String = "") =
         selectedRoom?.let { one("room", it.id, query, page) }.orEmpty()
     when (action) {
+        "locate" -> return when (scope) {
+            "back" -> one("back")
+            "previous_chat" -> previousChat?.takeIf { id -> rooms.any { it.id == id } }?.let { one("room", it) }.orEmpty()
+            "new_chat","main_chat" -> {
+                val parent = selectedRoom?.id?.let { topicParent(it) ?: it }
+                val candidates = assistantRooms.filter { it.id == parent }.ifEmpty { if (scope == "new_chat") assistantRooms else emptyList() }
+                candidates.map { VoiceChoice(it.name, VoiceTarget("room",it.id,scope = if (scope == "new_chat") "chat_topics" else "")) }
+            }
+            "topic" -> topics.values.flatten().filter { !it.archived && canAccessRoom(it.roomId) && it.roomId in matrix.rooms }
+                .matching(target) { listOf(it.title) }.map { VoiceChoice(it.title,VoiceTarget("room",it.roomId)) }
+            "all_messages" -> rooms.filter { !it.encrypted && target.isNotBlank() && it.messages.any { msg -> msg.body.contains(target,true) } }
+                .map { VoiceChoice(it.name,VoiceTarget("room",it.id,target,"search")) }
+            "team_members" -> voiceChoices(NavigationAction("open_team",target))
+            "offline" -> {
+                val names = assistants.filter { it.phase != "Running" || it.state in setOf("Stopped","Sleeping") }.map { it.name }
+                error(if (names.isEmpty()) "暂无离线助手" else "离线助手：" + names.joinToString("、"))
+            }
+            "next_approval","next_question","next_reminder" -> {
+                val items = when (scope) {
+                    "next_approval" -> approvals.map { it.roomId to it.eventId }
+                    "next_question" -> questions.map { it.roomId to it.eventId }
+                    else -> reminders.map { it.first to it.second.id }
+                }.filter { it.first in matrix.rooms && canAccessRoom(it.first) }
+                if (items.isEmpty()) emptyList() else {
+                    val next = (items.indexOfFirst { it.second == voiceEvents[scope] } + 1) % items.size
+                    val (id,event) = items[next]
+                    listOf(VoiceChoice("",VoiceTarget("room",id,scope=scope,event=event)))
+                }
+            }
+            "members" -> roomPage("chat_context")
+            "gallery" -> roomPage("chat_files")
+            "queue","latest_message","first_unread","latest_reply","thread","readers","activity","reply","attach","mention" -> roomPage(scope,target)
+            "up_folder","root_folder","folder" -> one("files",query=target,filter=scope)
+            "recent_file" -> lastFile?.let { listOf(VoiceChoice("",it)) }.orEmpty()
+            "latest_artifact","artifact_type" -> one("artifacts",query=target,filter=scope)
+            "node_outputs" -> voiceTask()?.let { one("artifacts",it.id) }.orEmpty()
+            "by_project","by_status","reset_board" -> one("board",filter=scope)
+            "completed","failed","cancelled","pending","today","yesterday","today_completed","recent_task",
+            "parent_task","active_node","failed_node","team_tasks","project_tasks" -> {
+                val current = voiceTask()
+                val zone = java.time.ZoneId.systemDefault()
+                val date = java.time.LocalDate.now(zone).minusDays(if (scope == "yesterday") 1 else 0)
+                fun time(value: String?) = value?.let { runCatching { java.time.Instant.parse(it) }.getOrNull() }
+                val latest = if (scope == "recent_task") tasks.mapNotNull { time(it.created) }.maxOrNull() else null
+                tasks.filter { task ->
+                    when (scope) {
+                        "completed","failed","cancelled","pending" -> task.stage.name.equals(scope,true)
+                        "recent_task" -> latest != null && time(task.created) == latest
+                        "today","yesterday","today_completed" -> time(if (scope == "today_completed") task.finished else task.created)?.atZone(zone)?.toLocalDate() == date &&
+                            (scope != "today_completed" || task.stage == TaskStage.COMPLETED)
+                        "team_tasks" -> task.teamId.contains(target,true) || teams.any { it.name == task.teamId && it.title.contains(target,true) }
+                        "project_tasks" -> task.projectId.contains(target,true) || task.projectTitle.contains(target,true)
+                        else -> current != null && task.id != current.id && task.teamId == current.teamId && task.projectId == current.projectId &&
+                            (if (scope == "parent_task") task.taskId == (current.parentTaskId ?: current.mainTaskId)
+                            else (task.parentTaskId ?: task.mainTaskId) == current.taskId &&
+                                (if (scope == "failed_node") task.stage == TaskStage.FAILED else task.stage in setOf(TaskStage.ACTIVE,TaskStage.ASSIGNED)))
+                    }
+                }.map { VoiceChoice(it.title + " · " + it.id,VoiceTarget("task",it.id)) }
+            }
+            else -> error(unsupported)
+        }
         "open_task_board" -> return one("board")
         "open_artifacts" -> return one("artifacts")
         "open_page" -> return when (target) {
             in homePages -> one(target)
+            "recent_chat" -> HomeDigest(this).recent.firstOrNull()?.let { one("room", it.id) }.orEmpty()
+            "chat_topics", "reminder_settings" -> {
+                val id = selectedRoom?.id ?: error("请先打开助手会话。")
+                if (assistantRooms.none { it.id == (topicParent(id) ?: id) }) error("请先打开助手会话。")
+                roomPage(if (target == "chat_topics") target else "chat_context")
+            }
             "chat_tasks", "chat_files", "chat_context" -> roomPage(target)
             else -> error(unsupported)
         }
@@ -236,6 +303,11 @@ internal fun VoiceNavigation(state: AppState, model: AppViewModel, page: String)
     }
     LaunchedEffect(transcript, picked) {
         val text = transcript ?: return@LaunchedEffect
+        voiceDraftContent(text)?.let { content ->
+            if (speech?.fill(state.selectedRoom?.id, content) == true) close()
+            else notice = "请在可用的助手输入框中填入内容，未发送。"
+            return@LaunchedEffect
+        }
         try {
             val selection = picked ?: run {
                 val session = state.session ?: error("请先登录。")

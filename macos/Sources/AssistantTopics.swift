@@ -103,7 +103,7 @@ struct TopicBrowserButton: View {
     }
 }
 
-private struct TopicBrowser:View {
+struct TopicBrowser:View {
     let store:Workspace
     let parent:Conversation?
     @Environment(\.dismiss) var dismiss

@@ -25,6 +25,49 @@ class VoiceNavigationTest {
 
     private fun model() = AppViewModel(SessionVault(InstrumentationRegistry.getInstrumentation().targetContext))
 
+    @Test fun spokenFiltersAndViews() {
+        fun route(text: String) = initial.voiceChoices(requireNotNull(initial.quickVoice(text))).single().target
+        assertEquals("red//b", route("帮我看看已完成的任务吧").id)
+        assertEquals("by_project", route("按项目展示").scope)
+    }
+
+    @Test fun homeAndAssistantShortcutsUseVisibleRooms() {
+        val state = initial.copy(profile = Profile("me", 1),
+            managers = listOf(Assistant("bot", matrixUserID = "@bot:s", roomID = "!a:s")),
+            selectedRoom = RoomDestination("!a:s", "助手"))
+        fun route(text: String) = state.voiceChoices(requireNotNull(state.quickVoice(text))).single().target
+        assertEquals("home", route("前往首页").page)
+        assertEquals("board", route("跳到任务首页").page)
+        assertEquals("archived_chats", route("打开已归档会话").page)
+        assertEquals("archived_tasks", route("打开已归档任务").page)
+        assertEquals("!a:s", route("继续对话").id)
+        assertEquals("chat_topics", route("切换会话").scope)
+        assertEquals("chat_context", route("打开提醒设置").scope)
+        assertTrue(state.copy(profile = null).voiceChoices(requireNotNull(localNavigation("继续对话"))).isEmpty())
+    }
+
+    @Test fun continuousFillStopsBeforeClassificationOrDelivery() {
+        val speech = NavigationSpeech().apply { start() }
+        val model = model()
+        var draft = "原文"
+        speech.insertDraft = { room, content ->
+            assertEquals("!a:s", room)
+            draft += content
+            true
+        }
+        val state = initial.copy(session = AccountSession("matrix","controller","","@me:s"),
+            selectedRoom = RoomDestination("!a:s","助手"))
+        compose.setContent {
+            Box { NavigationSpeechHost(state,model,speech,"room:!a:s") { receive, _, _ ->
+                LaunchedEffect(Unit) { receive("填入：停止当前执行") }
+            } }
+        }
+        compose.runOnIdle {
+            assertFalse(speech.enabled)
+            assertEquals("原文停止当前执行", draft)
+        }
+    }
+
     @Test fun captionStaysAtTheTopWhenDockMoves() {
         for (y in listOf(0, 800, 1600)) {
             assertEquals(IntOffset(220, 0), VoiceCaptionPosition.calculatePosition(

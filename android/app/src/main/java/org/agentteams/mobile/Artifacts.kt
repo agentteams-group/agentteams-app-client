@@ -27,10 +27,15 @@ import org.agentteams.mobile.core.*
     var selectedProject by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedTask by rememberSaveable { mutableStateOf<String?>(null) }
     var byName by rememberSaveable { mutableStateOf(false) }
+    var format by rememberSaveable { mutableStateOf("") }
+    var type by rememberSaveable { mutableIntStateOf(0) }
     LaunchedEffect(state.voice) {
         val voice = state.voice?.takeIf { it.page == "artifacts" } ?: return@LaunchedEffect
         val task = state.tasks.find { it.id == voice.id }
         tab = 0
+        format = voice.query
+        type = 0
+        byName = false
         team = task?.teamId.orEmpty()
         selectedProject = task?.projectGroup
         selectedTask = task?.id
@@ -41,7 +46,7 @@ import org.agentteams.mobile.core.*
     val projects = if (byName) groups.entries.sortedBy { it.value.first().projectLabel }.associate { it.toPair() } else groups
     val tasks = projects[selectedProject].orEmpty()
     val task = tasks.find { it.id == selectedTask }
-    var type by rememberSaveable { mutableIntStateOf(0) }
+
     val types = listOf("全部", "图片", "文档", "数据", "代码", "其他")
     val personal = tab == 1
     val listing = !personal && selectedTask == null
@@ -110,10 +115,14 @@ import org.agentteams.mobile.core.*
         }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Tabs(types, type) { type = it }
+        if (format.isEmpty()) Tabs(types, type) { type = it }
         key(tab, selectedProject, selectedTask, state.session?.id) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 92.dp)) {
-                if (personal || task != null) {
+                if (format.isNotEmpty()) {
+                    TextButton(onClick = { format = "" }) { Text("$format · 清除筛选") }
+                    Text("查找最近 20 个任务的产物")
+                    TaskFileRows(sortedTasks(visible, state, false).take(20), model, format = format)
+                } else if (personal || task != null) {
                     state.session?.let { ArtifactOrganizer(it, task, model, byName, types[type], { type = 0 }, toolbar) }
                 } else {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, content = toolbar)
@@ -186,7 +195,7 @@ internal fun category(name: String) = when (name.substringAfterLast('.').lowerca
     HorizontalDivider()
 }
 
-@Composable internal fun TaskFileRows(tasks: List<BoardTask>, model: AppViewModel, byName: Boolean = false) {
+@Composable internal fun TaskFileRows(tasks: List<BoardTask>, model: AppViewModel, byName: Boolean = false, format: String = "") {
     var entries by remember(tasks) { mutableStateOf<List<Pair<BoardTask, TaskFile>>?>(null) }
     var type by rememberSaveable { mutableIntStateOf(0) }
     var retry by remember { mutableIntStateOf(0) }
@@ -207,7 +216,20 @@ internal fun category(name: String) = when (name.substringAfterLast('.').lowerca
         }
         entries = result
     }
-    val matches = entries.orEmpty().filter { type == 0 || category(it.second.displayName) == types[type] }
+    val matches = entries.orEmpty().filter {
+        val name = it.second.displayName
+        val ext = name.substringAfterLast('.', "").lowercase()
+        val accepted = when (format) {
+            "" -> true
+            "图片" -> category(name) == "图片"
+            "视频" -> ext in setOf("mp4","mov","webm")
+            "word" -> ext in setOf("doc","docx")
+            "excel" -> ext in setOf("xls","xlsx")
+            "ppt" -> ext in setOf("ppt","pptx")
+            else -> ext == format.lowercase()
+        }
+        accepted && (type == 0 || category(name) == types[type])
+    }
     if (entries == null) LinearProgressIndicator(Modifier.fillMaxWidth())
     error?.let { ErrorBanner(it); Action("重试") { retry++ } }
     if (entries != null && matches.isEmpty() && error == null) Text("暂无匹配产物")

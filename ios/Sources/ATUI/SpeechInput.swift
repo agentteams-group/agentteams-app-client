@@ -1,4 +1,5 @@
 import Foundation
+import ATCore
 import SwiftUI
 import AVFoundation
 import Accelerate
@@ -341,8 +342,13 @@ struct VoiceStatus: View {
     }
 
     private func append(usePartial: Bool) {
-        let send = voice.draft.pendingSend
+        let content = VoiceDraftCommand.content(voice.draft.text)
+        let send = content == nil ? voice.draft.pendingSend : nil
         guard let text = voice.draft.takeTranscript(for:scope,addingTo:original,usePartial:usePartial) else { return }
+        if let content {
+            if !content.isEmpty { apply(original + (original.isEmpty ? "" : " ") + content,nil) }
+            return
+        }
         apply(text,send)
     }
 }

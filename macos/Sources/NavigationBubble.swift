@@ -197,7 +197,7 @@ struct NavigationBubble: View {
     }
 
     private func deliver(_ room:String,_ text:String,_ run:Execution?,queue:Bool,stop:Bool = false) async {
-        guard presented, store.session?.id == signed.account.id, store.section == .assistant,
+        guard VoiceDraftCommand.content(text) == nil, presented, store.session?.id == signed.account.id, store.section == .assistant,
               store.selected == room, store.hydrated.contains(room), !store.missingHistory(room),
               store.conversations.contains(where:{ $0.id == room && $0.assistant }),
               !store.isArchived(room), store.canAccessRoom(room), store.canPost(room),
@@ -223,6 +223,22 @@ struct NavigationBubble: View {
         let text = words
         let run = room.flatMap(active)
         do {
+            if let content = VoiceDraftCommand.content(text) {
+                pause()
+                guard !content.isEmpty, let room, store.session?.id == signed.account.id, store.section == .assistant,
+                      store.conversations.contains(where:{ $0.id == room && $0.assistant }),
+                      store.canPost(room), !store.isArchived(room), !store.sending.contains(room),
+                      store.drafts[room]?.edit == nil, store.drafts[room]?.attempt == nil else {
+                    notice = "请在可用的助手输入框中填入内容，未发送。"
+                    return
+                }
+                var draft = store.drafts[room] ?? Draft()
+                draft.text += (draft.text.isEmpty ? "" : " ") + content
+                draft.transaction = UUID().uuidString
+                store.drafts[room] = draft
+                dismiss()
+                return
+            }
             if continuous && ["结束语音","退出持续语音","停止监听"].contains(text.filter(\.isLetter)) { dismiss(); return }
             if continuous && text.filter(\.isLetter) == "暂停监听" { pause(); return }
             if !choices.isEmpty {

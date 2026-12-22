@@ -576,18 +576,58 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
             else if (!away) follow = true
         }
     }
+    var voiceQueue by remember(destination.id) { mutableIntStateOf(0) }
+    var voiceReaders by remember(destination.id) { mutableStateOf<ChatMessage?>(null) }
+    voiceReaders?.let { event ->
+        if (room != null) ReadingDetails(room.readMembers(event,state.agentIds,state.humanIds,includeUnconfirmed = !assistant),
+            state, { model.loadReceipts(room.id,event.revisionId) }) { voiceReaders = null }
+    }
     val atEnd = follow
     var panel by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(state.voice) {
         val voice = state.voice?.takeIf { it.page == "room" && it.id == destination.id } ?: return@LaunchedEffect
         topicAnchor = null
         contextOpen = voice.scope == "chat_context"
+        topicsOpen = voice.scope == "chat_topics" && assistantRoom != null
         query = voice.query.takeIf { voice.scope == "search" && room?.encrypted == false }
         panel = when {
             room?.encrypted != false -> null
             voice.scope == "chat_tasks" -> "任务"
             voice.scope == "chat_files" -> "文件"
             else -> null
+        }
+        if (room != null && !room.encrypted) {
+            val mine = state.session?.userId
+            val last = messages.lastOrNull { it.sender != mine }
+            when (voice.scope) {
+                "latest_message","activity" -> { follow = true; if (messages.isNotEmpty()) list.requestScrollToItem(0) }
+                "latest_reply" -> last?.let { locate(it.id) } ?: run { inputError = "没有已加载的回复" }
+                "first_unread" -> {
+                    val marker = room.fullyRead?.let { room.events[it]?.origin_server_ts }
+                    val incoming = messages.filter { it.sender != mine }
+                    val first = if (marker != null) incoming.firstOrNull { it.timestamp > marker }
+                        else incoming.getOrNull(incoming.size - room.unread)
+                    if (first != null && room.unread > 0) locate(first.id) else inputError = "没有可定位的未读消息"
+                }
+                "queue" -> if (queue.isEmpty()) inputError = "没有排队消息" else voiceQueue++
+                "readers" -> {
+                    voiceReaders = messages.lastOrNull { it.sender == mine && room.events[it.id]?.content?.obj(READ_AUDIENCE) != null }
+                    if (voiceReaders == null) inputError = "没有可查看阅读状态的消息"
+                }
+                "thread" -> topicAnchor = messages.lastOrNull { it.threadId != null }?.threadId ?: messages.lastOrNull()?.id
+                "attach" -> if (writable && !state.sending && editing == null) attachmentsOpen = true
+                "reply" -> if (writable && !state.sending && editing == null && reply == null && !failed && last != null) {
+                    reply = last.id
+                    transaction = UUID.randomUUID().toString()
+                }
+                "mention" -> {
+                    val id = members.keys.singleOrNull { it.contains(voice.query,true) || members[it]?.contains(voice.query,true) == true }
+                    if (writable && editing == null && id != null && target.isBlank() && !failed && !state.sending) {
+                        target = id
+                        transaction = UUID.randomUUID().toString()
+                    } else inputError = "请确认提及对象"
+                }
+            }
         }
         model.consumeVoice(voice)
     }
@@ -689,6 +729,22 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     }
     val sendEnabled = valid && (!canSteer || (synced && controlAllowed))
     var voiceSend by remember { mutableStateOf<String?>(null) }
+    val navigationSpeech = LocalNavigationSpeech.current
+    val insertDraft by rememberUpdatedState<(String, String) -> Boolean> { roomId, content ->
+        if (roomId != destination.id || !assistant || !ready || !writable || state.sending ||
+            sendingFile || failed || editing != null || !unobscured) false
+        else {
+            voiceSend = null
+            draft += (if (draft.isEmpty()) "" else " ") + content
+            transaction = UUID.randomUUID().toString()
+            true
+        }
+    }
+    DisposableEffect(navigationSpeech, destination.id) {
+        val handler: (String, String) -> Boolean = { roomId, content -> insertDraft(roomId, content) }
+        navigationSpeech?.insertDraft = handler
+        onDispose { if (navigationSpeech?.insertDraft === handler) navigationSpeech.insertDraft = null }
+    }
     LaunchedEffect(voiceSend) {
         val pending = voiceSend ?: return@LaunchedEffect
         voiceSend = null
@@ -838,7 +894,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                     Action("移除", !state.sending) { inputError = null; model.attach(destination.id, null); transaction = UUID.randomUUID().toString() }
                 }
             }
-            if (queue.isNotEmpty()) QueuedMessages(queue, members,
+            if (queue.isNotEmpty()) QueuedMessages(queue, members, expandRequest = voiceQueue,
                 canSend = { ready && state.queuedExecution(destination.id, it) != null }, sending = state.sending,
                 dispatch = { entry -> scope.launch { model.dispatchQueued(destination.id, entry) } },
                 remove = { model.removeQueued(destination.id, it) })
@@ -853,9 +909,11 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                 verticalAlignment = Alignment.CenterVertically) {
                 key(destination.id, target, thread, reply, editing) {
                     SpeechInput(ready && writable && !state.sending && !sendingFile && !failed, model, transaction to execution, append = { text, send ->
-                        draft = listOf(draft, text).filter { it.isNotBlank() }.joinToString(" ")
+                        val content = voiceDraftContent(text)
+                        if (content != null && content.isBlank()) return@SpeechInput
+                        draft = listOf(draft, content ?: text).filter { it.isNotBlank() }.joinToString(" ")
                         transaction = UUID.randomUUID().toString()
-                        if (send) voiceSend = transaction
+                        if (send && content == null) voiceSend = transaction
                     }, error = { inputError = it }) { mic ->
                         ChatComposer(draft, if (canSteer) "补充当前任务…" else "输入消息…",
                             onDraft = { draft = it; inputError = null; transaction = UUID.randomUUID().toString() },
@@ -1214,9 +1272,10 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
 
 private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
 
-@Composable internal fun QueuedMessages(queue: List<QueuedMessage>, members: Map<String, String>,
+@Composable internal fun QueuedMessages(queue: List<QueuedMessage>, members: Map<String, String>, expandRequest: Int = 0,
     canSend: (QueuedMessage) -> Boolean, sending: Boolean, dispatch: (QueuedMessage) -> Unit, remove: (QueuedMessage) -> Unit) {
     var expanded by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(expandRequest) { if (expandRequest > 0) expanded = true }
     TextButton(onClick = { expanded = !expanded }) { Text("排队的消息 · ${queue.size} 条") }
     if (!expanded) return
     LazyColumn(Modifier.heightIn(max = 180.dp)) {
