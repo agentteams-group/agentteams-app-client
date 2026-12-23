@@ -4,6 +4,21 @@ import Testing
 @testable import ATUI
 
 struct ToolPresentationTests {
+    @Test func explicitImageAlbumPreservesOrderAndRejectsExternalURLs() {
+        func message(_ second:String) -> ChatMessage {
+            ChatMessage(id:"$p",sender:"@a:s",timestamp:1,body:"Set",content:[
+                "msgtype":.string("m.image"),"url":.string("mxc://s/first"),"filename":.string("1.png"),
+                "com.agentteams.image_album":.object(["version":.number(1),"images":.array([
+                    .object(["url":.string("mxc://s/first"),"filename":.string("1.png")]),
+                    .object(["url":.string(second),"filename":.string("2.png"),"caption":.string("Detail")])
+                ])])])
+        }
+        let album = message("mxc://s/second").imageAlbum
+        #expect(album.map(\.file.name) == ["1.png","2.png"])
+        #expect(album.last?.caption == "Detail")
+        #expect(message("https://example.org/img").imageAlbum.isEmpty)
+    }
+
     @Test func coordinationAndAssistantReportsCanFoldProseButNotLivePreviewsOrToolSteps() {
         func message(_ extra: [String:JSONValue]) -> ChatMessage {
             let base: [String:JSONValue] = ["msgtype":.string("m.text"), "org.agentteams.progress_only":.bool(true)]

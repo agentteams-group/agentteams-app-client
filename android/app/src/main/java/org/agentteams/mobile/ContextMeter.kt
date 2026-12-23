@@ -237,23 +237,96 @@ import org.agentteams.mobile.core.*
     key(session.id, room) {
         var usage by remember { mutableStateOf<RoomUsage?>(null) }
         var details by remember { mutableStateOf(false) }
-        LaunchedEffect(lifecycle) {
+        var failures by remember { mutableIntStateOf(0) }
+        var retry by remember { mutableIntStateOf(0) }
+        LaunchedEffect(lifecycle, retry) {
             if (!lifecycle.isAtLeast(Lifecycle.State.STARTED)) return@LaunchedEffect
-            while (isActive) {
-                val next = try { api.roomUsage(session, room) }
-                catch (e: CancellationException) { throw e }
-                catch (_: Exception) { null }
-                ensureActive()
-                usage = next
-                delay(60_000)
+            while (isActive && failures < 3) {
+                try {
+                    val next = api.roomUsage(session, room)
+                    ensureActive()
+                    usage = next
+                    failures = 0
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    ensureActive()
+                    if (e is ApiException && (e.status == 401 || e.status == 403)) {
+                        usage = null
+                        details = false
+                        return@LaunchedEffect
+                    }
+                    failures++
+                }
+                delay(RoomUsage.refreshDelayMillis(failures) ?: break)
             }
         }
+        if (usage == null && failures >= 3) {
+            TextButton(onClick = { failures = 0; retry++ }) { Text("重新加载用量") }
+        }
         usage?.let { u ->
-            Text("${u.summary} tokens", Modifier.clickable { details = true },
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            val tint = if (androidx.compose.foundation.isSystemInDarkTheme()) Color(0xffa5b4fc) else Color(0xff4338ca)
+            Surface(onClick = {
+                if (!details && failures == 0) retry++
+                details = true
+            }, shape = androidx.compose.foundation.shape.CircleShape,
+                color = tint.copy(alpha = .10f), contentColor = tint,
+                modifier = Modifier.semantics { contentDescription = "查看 Token 用量，累计 ${u.total}" }) {
+                Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Canvas(Modifier.size(16.dp)) {
+                        for (i in 1..3) {
+                            val x = size.width * i / 4
+                            drawLine(tint, Offset(x, size.height * 0.86f), Offset(x, size.height * (0.86f - i * .22f)), 2.dp.toPx(), StrokeCap.Round)
+                        }
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Text(u.summary, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
+            }
             if (details) AlertDialog(onDismissRequest = { details = false },
                 title = { Text("会话用量 · ${u.turns} 轮") },
-                text = { Text("总计 ${u.total}\n输入 ${u.input}\n其中缓存命中 ${u.cached}\n输出 ${u.output}\n\n仅统计已上报的轮次，缓存已计入输入。") },
+                text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    fun percent(value: Double) = "%.1f%%".format(value * 100)
+                    val number = java.text.NumberFormat.getIntegerInstance()
+                    listOf("总计" to number.format(u.total), "输入" to number.format(u.input), "输出" to number.format(u.output),
+                        "缓存命中率" to (u.hitRate?.let(::percent) ?: "—")).forEach { (label,value) ->
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceBetween) { Text(label); Text(value) }
+                    }
+                    val shares = u.shares
+                    if (shares.isNotEmpty()) {
+                        HorizontalDivider()
+                        Text("Worker Token 占比",style = MaterialTheme.typography.titleSmall)
+                        val colors = listOf(Color(0xff6366f1),Color(0xff0d9488),Color(0xfff59e0b),Color(0xffe45278),Color(0xff469be1),Color(0xffa855f7))
+                        fun color(i:Int) = if (i < 0) Color.Gray else colors.getOrElse(i) { Color.hsv((i*137.5f)%360f,0.7f,0.85f) }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Canvas(Modifier.size(82.dp)) {
+                                var start = -90f
+                                shares.forEach {
+                                    val sweep = (it.fraction * 360).toFloat()
+                                    drawArc(color(it.index), start, sweep, true)
+                                    start += sweep
+                                }
+                            }
+                            Column(Modifier.weight(1f),verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                shares.forEach { item ->
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Canvas(Modifier.padding(top=4.dp).size(8.dp)) { drawCircle(color(item.index)) }
+                                        Column {
+                                            Text(item.name, style = MaterialTheme.typography.labelMedium)
+                                            Text(number.format(item.tokens) + " · " + percent(item.fraction),style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Text("统计截至 ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(u.updated * 1000L))}" +
+                    when {
+                        failures >= 3 -> "\n连续刷新失败，已暂停更新。"
+                        failures > 0 -> "\n刷新失败，30 秒后重试。"
+                        else -> ""
+                    }, style = MaterialTheme.typography.bodySmall) } },
+                dismissButton = { if (failures >= 3) TextButton(onClick = { failures = 0; retry++ }) { Text("重新加载") } },
                 confirmButton = { TextButton(onClick = { details = false }) { Text("完成") } })
         }
     }

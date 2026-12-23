@@ -61,11 +61,14 @@ public struct TaskNode: Decodable, Sendable, Identifiable {
 }
 
 public struct Artifact: Decodable, Sendable {
+    public let sensitive: Bool?
     public let taskId, artifactId, version, kind: String?
     public let name: String
     public let size: Int64?
     public func file(task: String, team: String?) -> WorkspaceFile {
-        WorkspaceFile(name: name, source: .artifact(task: taskId ?? task, team: team, id: artifactId, version: version), size: size)
+        var file = WorkspaceFile(name: name, source: .artifact(task: taskId ?? task, team: team, id: artifactId, version: version), size: size)
+        file.sensitive = sensitive == true
+        return file
     }
 }
 
@@ -109,6 +112,7 @@ public struct WorkspaceFile: Identifiable, Hashable, Sendable {
     fileprivate var project: String?
     fileprivate var declaredPath: String?
     package fileprivate(set) var isResult = false
+    package fileprivate(set) var sensitive = false
     public let size: Int64?
     public let isVideo: Bool
     public var id: Self { self }
@@ -237,6 +241,25 @@ extension ChatMessage {
     public var imageURI: String? {
         guard content["msgtype"] == .string("m.image"), case let .matrix(uri) = attachment?.source else { return nil }
         return uri
+    }
+
+    // Only a complete, explicitly grouped event may replace the standard Matrix cover.
+    public var imageAlbum: [(file: WorkspaceFile, caption: String)] {
+        guard content["msgtype"] == .string("m.image"), let cover = attachment,
+              let album = content["com.agentteams.image_album"]?.object, album["version"] == .number(1),
+              case .array(let images) = album["images"], (2...20).contains(images.count) else { return [] }
+        var result = [(WorkspaceFile, String)]()
+        for image in images {
+            guard let fields = image.object, let uri = fields["url"]?.string,
+                  uri.range(of:"^mxc://[A-Za-z0-9.:-]+/[A-Za-z0-9_-]+$",options:.regularExpression) != nil,
+                  let name = fields["filename"]?.string, WorkspaceFile.safeName(name),
+                  !result.isEmpty || fields["url"] == content["url"] else { return [] }
+            var size: Int64?
+            if case .number(let n) = fields["info"]?.object?["size"] { size = Int64(exactly:n) }
+            let file = result.isEmpty ? cover : WorkspaceFile(name:name, source:.matrix(uri), size:size)
+            result.append((file, fields["caption"]?.string ?? ""))
+        }
+        return result
     }
 
     public var attachment: WorkspaceFile? {

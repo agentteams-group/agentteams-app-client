@@ -604,6 +604,12 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                 }
             }
         }
+        val health = state.managers.healthNotices(userId)
+        if (health.isNotEmpty()) item { SectionTitle("模型健康提醒") }
+        items(health, key = { "health:" + it.id }) { item ->
+            ListItem(headlineContent = { Text(item.title) }, supportingContent = { Text(item.detail) },
+                overlineContent = { Text(java.text.DateFormat.getDateTimeInstance().format(java.util.Date.from(item.instant))) })
+        }
         item { SectionTitle("助手提醒") }
         if (state.reminders.isEmpty()) item { EmptyRow("没有未读的助手提醒") }
         items(state.reminders, key = { "reminder:${it.first}:${it.second.id}" }) { (roomId, message) ->

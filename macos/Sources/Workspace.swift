@@ -128,6 +128,7 @@ struct QueuedDraft: Identifiable {
 }
 
 @MainActor @Observable final class Workspace {
+    @ObservationIgnored var deliveryCovers = DeliveryCovers()
     let api: APIClient
     let mediaTransport: URLSession
     private let vault = SessionVault()
@@ -513,6 +514,7 @@ struct QueuedDraft: Identifiable {
         resourcesReady = false
         checkingRoomAccess = false
         signed = nil
+        deliveryCovers = DeliveryCovers()
         cancelCacheWrites()
         messageCache.removeAccount(previous.account.id)
         Task { await ChatMediaCache.shared.clear(previous.account.id) }
@@ -911,26 +913,30 @@ struct QueuedDraft: Identifiable {
         let request = UUID()
         historyRequests[id] = request
         defer { if historyRequests[id] == request { historyRequests[id] = nil } }
-        func visibleIDs() -> Set<String> {
-            Set((feeds[id]?.bubbles ?? []).filter {
+        func readableIDs() -> [String] {
+            (feeds[id]?.bubbles ?? []).filter {
+                guard $0.message.readableHistoryItem else { return false }
                 guard let thread else { return true }
                 return $0.message.id == thread || ($0.message.content.thread ?? matrix.rooms[id]?.events[$0.message.id]?.content.thread) == thread
-            }.map(\.id))
+            }.map(\.message.id)
         }
-        let visible = skipInvisiblePages ? visibleIDs() : []
+        let visible = Set(skipInvisiblePages ? readableIDs() : [])
+        var seen = Set<String>()
         do {
-            for _ in 0..<(skipInvisiblePages ? 8 : 1) {
-                guard let cursor = matrix.rooms[id]?.previousBatch else { return true }
-                let page = try await api.messages(s,room:id,from:cursor)
+            repeat {
+                guard !Task.isCancelled, !skipInvisiblePages || selected == id,
+                      let cursor = matrix.rooms[id]?.previousBatch,
+                      seen.insert(cursor).inserted else { return true }
+                let page = try await api.messages(s,room:id,from:cursor,limit:seen.count > 1 ? 200 : 50)
                 guard !Task.isCancelled,s.id == session?.id,canAccessRoom(id),
                       cursor == matrix.rooms[id]?.previousBatch else { return true }
                 let events = (page.chunk ?? []).filter { $0.isTimelineEvent }
-                matrix.rooms[id]?.prepend(events,end:page.end,from:cursor)
+                matrix.rooms[id]?.prepend(page.chunk ?? [],end:page.end,from:cursor)
                 matrix.rooms[id]?.retainRoomDetails(events)
                 rebuild(id)
                 scheduleCacheWrite(id)
-                if skipInvisiblePages,!visibleIDs().isSubset(of:visible) { return true }
-            }
+                if skipInvisiblePages, readableIDs().prefix(while:{ !visible.contains($0) }).count >= ChatMessage.historyPageTarget { return true }
+            } while skipInvisiblePages
             return true
         } catch {
             guard !Task.isCancelled,s.id == session?.id else { return true }

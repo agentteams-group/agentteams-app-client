@@ -4,6 +4,18 @@ import ATCore
 @testable import ATUI
 
 struct TaskTraceTests {
+    @Test func countsAggregateToolsOnceAndDistinguishesMissingTelemetry() throws {
+        let data = try JSONDecoder().decode(JSONValue.self,from:Data(#"""
+        {"task_id":"root","traces":[
+          {"trace":{"id":"a","metadata":{"agentteams.tool_calls":7}},"observations":[{"id":"call","type":"TOOL"}]},
+          {"trace":{"id":"b","metadata":{"attributes":{"agentteams.tool_calls":"3"}}}},
+          {"trace":{"id":"c"}}]}
+        """#.utf8))
+        let report = try TaskTraceReport(data,taskID:"root",teamID:nil)
+        #expect(report.usage.tools == 10)
+        #expect(TaskTraceReport.Usage([report.entries[2]]).toolCountText == "未上报")
+    }
+
     @Test func traceTimelineOrdersParentsFirstAndSharesOneScaleWithinARun() throws {
         let data = try JSONDecoder().decode(JSONValue.self,from:Data(#"""
         {"task_id":"root","traces":[

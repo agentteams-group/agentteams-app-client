@@ -603,11 +603,10 @@ struct Timeline: View {
         let agent = (store.managers + store.workers).first { $0.text("matrixUserID") == peer }
         let online = agent?.text("phase") == "Running" && !["Stopped","Sleeping"].contains(agent?.text("state") ?? "")
         let agentName = agent?.text("name") ?? ""
-        let count: Int? = if case let .number(n) = agent?["runningTaskCount"] { n > 0 ? 1 : 0 } else { nil }
         let busy = active.contains { $0.agent == peer } || (latest?.sender == peer && latest?.streaming == true)
         let until = max(room.typingUntil[peer ?? ""] ?? .distantPast,pending?.assistantWaitDeadline ?? .distantPast)
         let mode = AssistantMotion.resolve(online:online && store.syncError == nil && store.hydrated.contains(room.id),
-            status:agent?["agentStatus"]?.string,count:count,active:busy,
+            status:agent?["agentStatus"]?.string,active:busy,
             waiting:store.inbox(room.id).contains { $0.pending && $0.message.sender == peer })
         let still = reduceMotion || phase != .active || mode != .working
         let identityHint = agent != nil && !online ? row.subtitle + " · 助手不在线" : row.subtitle
@@ -788,7 +787,12 @@ struct Timeline: View {
         case .repeated(let marker): visibleText = marker.message.isEmpty ? "安全输入请求已在上方显示" : marker.message
         case nil: visibleText = item.hidingAssistantAddress(in:text,recipient:recipient)
         }
-        let attachments = [file].compactMap { $0 } + refs.map { ref in
+        let album = file?.imageMessage == true ? item.imageAlbum : []
+        let photos = album.compactMap { entry -> WorkFile? in
+            guard case .matrix(let uri) = entry.file.source else { return nil }
+            return WorkFile(source:.media(uri),path:entry.file.name,size:Int(entry.file.size ?? 0),imageMessage:true)
+        }
+        let attachments = (photos.isEmpty ? [file].compactMap { $0 } : photos) + refs.map { ref in
             WorkFile(source:.team(ref.team),path:ref.key,size:Int(ref.size ?? 0),
                      imageMessage:["jpg","jpeg","png","webp","gif"].contains((ref.name as NSString).pathExtension.lowercased()),
                      videoMessage:["mp4","m4v","mov","webm"].contains((ref.name as NSString).pathExtension.lowercased()))
@@ -816,7 +820,7 @@ struct Timeline: View {
                         }
                         else if entry.streaming && live == nil { Text("正在输出…").foregroundStyle(.secondary) }
                         if let notice = item.notice(for:store.user) {
-                            if notice.reminder != nil { Label("主动提醒",systemImage:"bell") }
+                            if notice.reminder != nil && AssistantReminder(item,user:store.user) == nil { Label("主动提醒",systemImage:"bell") }
                             if notice.isMention { Text("@你") }
                         }
                     }.font(.system(size:13))
@@ -834,7 +838,12 @@ struct Timeline: View {
                     process(feed.process[item.id] ?? [],id:entry.id,phase:feed.phases[item.id],live:live,
                             streaming:entry.streaming,continued:feed.continued.contains(item.id))
                 }
-                if store.agentIDs.contains(item.sender), let title = item.modelHealthTitle {
+                if let reminder = AssistantReminder(item,user:store.user) {
+                    AssistantReminderCard(reminder:reminder,message:item,canFill:canWrite && draft.text.isEmpty && draft.file == nil && draft.edit == nil && draft.quote == nil) { text in
+                        store.drafts[room.id,default:Draft()].text = text
+                        store.drafts[room.id]?.transaction = UUID().uuidString
+                    }.frame(maxWidth:520,alignment:.leading).id(item.id)
+                } else if store.agentIDs.contains(item.sender), let title = item.modelHealthTitle {
                     DisclosureGroup(title) { Text(item.body).textSelection(.enabled) }
                         .font(.caption).foregroundStyle(.secondary)
                 } else if !visibleText.isEmpty && file?.name != entry.text && file?.path != entry.text && !(item.processOnly && feed.process[item.id] != nil)
@@ -859,7 +868,7 @@ struct Timeline: View {
                         })
                 }
                 if !attachments.isEmpty {
-                    TimelineFiles(store:store,files:attachments,mine:mine) { media in chatMedia(media,mine:mine) }
+                    TimelineFiles(store:store,files:attachments,mine:mine,captions:album.map(\.caption)) { media in chatMedia(media,mine:mine) }
                 }
                 if case .card(let secureMarker) = secureMarker, let managerInput {
                     ManagerSecureInputCard(context:managerInput,marker:secureMarker).id(managerInput.key + secureMarker.id)
@@ -938,6 +947,7 @@ private struct TimelineFiles<Content:View>:View {
     let store:Workspace
     let files:[WorkFile]
     let mine:Bool
+    let captions:[String]
     @ViewBuilder let render:(WorkFile) -> Content
     @State private var expanded = false
     @State private var selection:String?
@@ -954,6 +964,9 @@ private struct TimelineFiles<Content:View>:View {
                                 .padding(5).background(.black.opacity(0.6),in:Capsule()).padding(7)
                         }
                     }
+                if let i = images.firstIndex(where: { $0.id == current.id }), captions.indices.contains(i), !captions[i].isEmpty {
+                    Text(verbatim:captions[i]).font(.callout).foregroundStyle(.secondary)
+                }
                 if images.count > 1 {
                     ScrollView(.horizontal) {
                         HStack(spacing:5) {

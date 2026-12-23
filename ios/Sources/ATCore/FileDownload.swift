@@ -51,7 +51,22 @@ extension APIClient {
         if case let .matrix(mxc) = file.source {
             return try await ChatMediaCache.shared.original(session,mxc:mxc,name:name) {
                 try await self.media(mxc:mxc,operation:"download") { path in
-                    try await self.downloadFile(self.fileRequest(session,path:path,query:[:],matrix:true),name:name)
+                    let request = try self.fileRequest(session,path:path,query:[:],matrix:true)
+                    // Only retry reads of immutable Matrix media. Never cache a partial original.
+                    for attempt in 0...2 {
+                        try Task.checkCancellation()
+                        do {
+                            let result = try await self.downloadFile(request,name:name)
+                            if let expected = file.size, expected > 0, result.size != expected {
+                                throw URLError(.badServerResponse)
+                            }
+                            return result
+                        } catch let error as URLError where attempt < 2 &&
+                            (error.code == .networkConnectionLost || error.code == .timedOut) {
+                            try await Task.sleep(for:.milliseconds(attempt == 0 ? 300 : 900))
+                        }
+                    }
+                    throw APIError.invalidResponse
                 }
             }
         }

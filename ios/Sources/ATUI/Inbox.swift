@@ -104,12 +104,20 @@ struct InboxSheet: View {
 
     var body: some View {
         let inbox = store.inboxItems
+        let health = ModelHealthNotice.collect(store.managers, user: store.session?.userID ?? "")
         NavigationStack {
             TimelineView(.explicit([Date.distantPast] + inbox.compactMap(\.deadline).sorted())) { _ in
                 let visible = inbox.visible(at:.now)
                 ScrollView {
                     LazyVStack(alignment:.leading,spacing:10) {
-                        if visible.isEmpty { Text("暂无待处理与提醒").foregroundStyle(Color.muted) }
+                        ForEach(health) { notice in
+                            VStack(alignment: .leading) {
+                                Text(notice.title).font(.headline)
+                                Text(notice.detail)
+                                Text(notice.date, format: .dateTime).font(.caption).foregroundStyle(.secondary)
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        if visible.isEmpty && health.isEmpty { Text("暂无待处理与提醒").foregroundStyle(Color.muted) }
                         section("待处理",visible.filter { $0.kind == .decision || $0.kind == .work })
                         section("提醒",visible.filter { $0.kind == .mention || $0.kind == .reminder })
                     }.padding(16)

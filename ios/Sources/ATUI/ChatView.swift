@@ -36,6 +36,7 @@ struct ChatView: View {
     @State private var ready = false
     @State private var roomError: String?
     @State private var loadingHistory = false
+    @State private var historyPull: Task<Void,Never>?
     @State private var failedHistoryCursor: String?
     @State private var legacyPull: Date?
     @State private var legacyAtTop = false
@@ -290,7 +291,7 @@ struct ChatView: View {
                         store.allAssistants.first { $0.matrixUserID == target }?.isOnline
                     }
                     let role = identity?.team.map { "团队助手 · " + $0 } ?? "平台助手"
-                    AssistantIdentity(store:store,roomID:destination.parentID ?? destination.id,name:displayTitle,role:destination.parentID == nil ? role : identity?.name ?? role,online:online,staticAvatar:destination.parentID != nil) {
+                    AssistantIdentity(store:store,roomID:destination.id,parentID:destination.parentID,name:displayTitle,role:destination.parentID == nil ? role : identity?.name ?? role,online:online) {
                         assistantActions = true
                     }.popover(isPresented:$assistantActions) {
                         VStack(alignment:.leading,spacing:0) {
@@ -408,7 +409,8 @@ struct ChatView: View {
                 restoreAnchor = previewAnchor
             }
         }
-        .onDisappear { visible = false; showMentions = false; restoreAnchor = nil }
+        .onDisappear { historyPull?.cancel(); visible = false; showMentions = false; restoreAnchor = nil }
+        .onChange(of:key) { _,_ in historyPull?.cancel() }
         .onChange(of:voiceAction?.wrappedValue, initial:true) { _, action in
             guard let action,
                   case .room(let current) = store.path.last, current.id == destination.id else { return }
@@ -790,7 +792,7 @@ struct ChatView: View {
                     if let cursor = room?.previousBatch {
                         Group {
                             if loadingHistory {
-                                HStack(spacing:6) { ProgressView().controlSize(.small); Text("加载中…") }
+                                HStack(spacing:6) { ProgressView().controlSize(.small); Text("正在查找更早消息…") }
                             } else if failedHistoryCursor == cursor {
                                 Button { pageBack(firstIDs,before:first,retry:true) } label: {
                                     Text("加载失败，点按重试").frame(minHeight:44).contentShape(Rectangle())
@@ -1521,11 +1523,11 @@ struct ChatView: View {
         let gesture = frames.gesture
         loadingHistory = true
         failedHistoryCursor = nil
-        Task {
-            defer { loadingHistory = false }
-            do { try await store.loadEarlierRows(destination.id,before:first,thread:thread,assistant:isAssistant,cache:timelineCache) }
+        historyPull = Task {
+            defer { loadingHistory = false; historyPull = nil }
+            do { try await store.loadEarlierRows(destination.id,before:first,thread:thread,assistant:isAssistant,cache:timelineCache,manager:secureInput) }
             catch {
-                if key == scope { failedHistoryCursor = room?.previousBatch }
+                if !Task.isCancelled && key == scope { failedHistoryCursor = room?.previousBatch }
                 return
             }
             // The final spring-back layout can arrive after the idle phase. Read the
@@ -2291,6 +2293,7 @@ private struct MessageBubble: View {
     }
 
     var body: some View {
+        let reminder = AssistantReminder(message,user:store.session?.userID ?? "")
         let name = mine ? "你" : room?.members[message.sender] ?? message.sender.components(separatedBy: ":").first ?? message.sender
         let recipient = message.redundantAssistantRecipient(user:store.session?.userID,peer:assistantPeer)
         let mentions = MessageMentions(members:room?.members ?? [:],explicit:message.mentionedUsers.filter { $0 != recipient })
@@ -2323,7 +2326,9 @@ private struct MessageBubble: View {
                     }
                 }
                 let references = TeamFile.references(in:message,teams:store.teams)
-                let gallery = chatGalleryImages(references,photo:message.imageURI == nil ? nil : message.attachment)
+                let album = message.imageAlbum
+                let gallery = album.isEmpty ? chatGalleryImages(references,photo:message.imageURI == nil ? nil : message.attachment)
+                    : album.map { BrowserFile.workspace($0.file) }
                 let approval = agent ? Approval(message:message,roomID:roomID) : nil
                 let prompt = approval?.codexPrompt(message.body)
                 let displayText = prompt == nil
@@ -2350,6 +2355,12 @@ private struct MessageBubble: View {
                                 assistantAnswer:assistantAnswer,historicalAnswer:historicalAnswer)
                     } else if agent, let id = message.assignment, let task = store.tasks.first(where: { $0.taskID == id && $0.roomID == roomID }) {
                         TaskCard(store: store, task: task, sender: name)
+                    } else if let reminder {
+                        AssistantReminderCard(reminder:reminder,message:message,
+                            canFill:draft.canBeginEditing && draft.text.isEmpty && draft.reply == nil) { text in
+                            draft.text = text
+                            draft.transaction = UUID().uuidString
+                        }.id(message.id)
                     } else if agent, let title = message.modelHealthTitle {
                         DisclosureGroup(title) { Text(message.body).textSelection(.enabled) }
                             .font(.meta).foregroundStyle(Color.muted)
@@ -2361,7 +2372,7 @@ private struct MessageBubble: View {
                     }
                 }
                 if !gallery.isEmpty {
-                    ChatImageGallery(store:store,files:gallery).id(store.session?.dashboardID)
+                    ChatImageGallery(store:store,files:gallery,captions:album.map(\.caption)).id(store.session?.dashboardID)
                         .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
                 }
                 #if os(iOS)
@@ -2402,7 +2413,7 @@ private struct MessageBubble: View {
                 ForEach(relatedAttachments,id:\.id) { item in
                     if let file = item.attachment { attachmentView(file,imageURI:item.imageURI,delivery:agent ? item.delivery : nil).padding(.top,assistant ? 6 : 0) }
                 }
-                if mine || elapsed != nil || (assistant && process == nil && message.execution == nil && !message.hasSeparateRunStatus) {
+                if reminder == nil && (mine || elapsed != nil || (assistant && process == nil && message.execution == nil && !message.hasSeparateRunStatus)) {
                     MessageHeader(message:message,name:name,process:false,receipt:receipt,elapsed:elapsed,hideName:assistant,openReading:openReading)
                 }
                 if let approval {

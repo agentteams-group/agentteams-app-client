@@ -4,20 +4,21 @@ import ATCore
 struct AssistantIdentity: View {
     let store: AppStore
     let roomID: String
+    let parentID: String?
     let name: String
     let role: String
     let online: Bool?
-    var staticAvatar = false
     let onTap: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scene
     @State private var nodding = false
 
     var body: some View {
-        let peer = store.assistantRooms.first { $0.id == roomID }?.target
+        let identityID = parentID ?? roomID
+        let peer = store.assistantRooms.first { $0.id == identityID }?.target
         let agent = store.allAssistants.first { $0.matrixUserID == peer }
         let (mode,until) = activity(agent)
-        let still = staticAvatar || reduceMotion || scene != .active || mode != .working
+        let still = reduceMotion || scene != .active || mode != .working
         Button {
             onTap()
             guard !still, !nodding else { return }
@@ -27,7 +28,7 @@ struct AssistantIdentity: View {
                 TimelineView(.animation(minimumInterval:1/24,paused:still)) { clock in
                     let phase = still ? 0 : clock.date.timeIntervalSinceReferenceDate * .pi / 0.945
                     AssistantMotionView(api:store.api,session:store.session,name:agent?.name ?? "",motion:mode,workingUntil:until,size:32) {
-                        Avatar(store:store,roomID:roomID,side:32)
+                        Avatar(store:store,roomID:identityID,side:32)
                     }.id([roomID,agent?.name,store.session?.id.uuidString,store.session?.dashboardID?.uuidString])
                         .shadow(color:.black.opacity(0.12),radius:5,y:2)
                         .rotation3DEffect(.degrees(14 * sin(phase)),axis:(x:0,y:1,z:0))
@@ -36,7 +37,7 @@ struct AssistantIdentity: View {
                         .animation(.spring(duration:0.32),value:nodding)
                 }
                 Text(name).font(.meta).fontWeight(.semibold).lineLimit(1)
-                    .frame(maxWidth:staticAvatar ? 106 : nil)
+                    .frame(maxWidth:parentID != nil ? 106 : nil)
                     .padding(.horizontal,9).padding(.vertical,2).foregroundStyle(Color.ink)
             }.padding(.vertical,4).contentShape(Rectangle())
         }.buttonStyle(.plain)
@@ -64,7 +65,7 @@ struct AssistantIdentity: View {
         let pending = room.awaitingAssistantReply(in:messages,user:user,agents:[peer])
         let busy = !runs.isEmpty || (messages.last?.sender == peer && messages.last?.streaming == true)
         let until = max(room.typingUntil[peer] ?? .distantPast,pending?.assistantWaitDeadline ?? .distantPast)
-        return (.resolve(online:true,status:agent.agentStatus,count:agent.runningTaskCount,active:busy,waiting:waiting),until)
+        return (.resolve(online:true,status:agent.agentStatus,active:busy,waiting:waiting),until)
     }
 }
 

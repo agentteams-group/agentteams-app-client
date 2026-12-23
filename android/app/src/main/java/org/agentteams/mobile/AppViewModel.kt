@@ -322,6 +322,8 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
             try {
                 vault.clear()
                 clearHistory(s.id)
+                coverAccount = null
+                artifactCovers = ChatThumbnails()
                 returnTo = null
                 mutable.value = AppState(loadingSession = false)
                 try {
@@ -664,6 +666,23 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
         return result
     }
     suspend fun taskFiles(task: BoardTask) = api.taskFiles(activeSession(), task)
+    private var artifactCovers = ChatThumbnails()
+    private var coverAccount: AccountSession? = null
+    internal fun taskCovers(): ChatThumbnails {
+        val account = mutable.value.session
+        if (coverAccount != account) {
+            coverAccount = account
+            artifactCovers = ChatThumbnails()
+        }
+        return artifactCovers
+    }
+    internal suspend fun taskCover(task: BoardTask, file: TaskFile): ByteArray {
+        val session = activeSession()
+        check(!api.taskFileSensitive(session, task, file) && current(session))
+        val payload = api.taskFile(session, task, file)
+        check(current(session))
+        return payload.bytes
+    }
     internal fun taskPreview(task: BoardTask, file: TaskFile): PreviewRequest {
         val session = activeSession()
         return PreviewRequest(file.name, { api.taskFileSensitive(session, task, file) }, task.title) {
@@ -801,7 +820,7 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
             storage(s) { api.saveTeamFile(s, it, team, AttachmentDraftFile(name, file)) }
         }
     }
-    suspend fun attachment(url: String, thumbnail: Boolean = false) = vault.mediaCache.attachment(api, activeSession(), url, thumbnail)
+    suspend fun attachment(url: String, thumbnail: Boolean = false, expectedSize: Long? = null) = vault.mediaCache.attachment(api, activeSession(), url, thumbnail, expectedSize)
     fun attach(room: String, file: AttachmentDraft?) {
         mutable.update { it.copy(attachments = if (file == null) it.attachments - room else it.attachments + (room to file)) }
     }
@@ -964,21 +983,25 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
         val request = s.id to id
         if (!historyRequests.add(request)) return
         try {
-            fun visibleIds(state: AppState): Set<String> {
+            fun readableIds(state: AppState): List<String> {
                 val messages = state.matrix.rooms[id]?.timeline?.visibleMessages(state.agentIds).orEmpty()
-                return (topic?.let { messages.topic(it).messages } ?: messages).mapTo(mutableSetOf()) { it.id }
+                return (topic?.let { messages.topic(it).messages } ?: messages)
+                    .filter { it.readableHistoryItem() }.map { it.id }.distinct()
             }
-            val visible = if (skipInvisiblePages) visibleIds(mutable.value) else emptySet()
-            repeat(if (skipInvisiblePages) 8 else 1) {
+            val visible = if (skipInvisiblePages) readableIds(mutable.value).toSet() else emptySet()
+            val seen = mutableSetOf<String>()
+            do {
                 if (!current(s) || !mutable.value.canAccessRoom(id)) return
+                if (skipInvisiblePages && mutable.value.selectedRoom?.id != id) return
                 val from = mutable.value.matrix.rooms[id]?.previousBatch ?: return
-                val page = api.messages(s, id, from, limit)
+                if (!seen.add(from)) return
+                val page = api.messages(s, id, from, if (seen.size > 1) 200 else limit)
                 updateFor(s) { state ->
                     if (state.canAccessRoom(id)) state.copy(matrix = state.matrix.updateRoom(id) { it.withHistory(from, page) }) else state
                 }
                 scheduleHistoryWrite(id)
-                if (skipInvisiblePages && visibleIds(mutable.value).any { it !in visible }) return
-            }
+                if (skipInvisiblePages && readableIds(mutable.value).takeWhile { it !in visible }.size >= HISTORY_PAGE_TARGET) return
+            } while (skipInvisiblePages)
         } finally {
             historyRequests.remove(request)
         }

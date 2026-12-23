@@ -222,7 +222,13 @@ class MainActivity : ComponentActivity() {
                     Page.RUNS -> s.board.active
                     else -> s.board.recent
                 }
-                if (items.isEmpty()) Line("暂无内容", Muted)
+                val health = if (s.page == Page.RECENT) s.board.health else emptyList()
+                for (notice in health) {
+                    Line(notice.title, Green, true, 2)
+                    Line(notice.detail, lines = 3)
+                    Line(java.text.DateFormat.getDateTimeInstance().format(java.util.Date.from(notice.instant)), Muted)
+                }
+                if (items.isEmpty() && health.isEmpty()) Line("暂无内容", Muted)
                 for (card in items) {
                     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Panel)
                         .clickable { s.detail(card) }.padding(10.dp)) {

@@ -294,7 +294,7 @@ private struct NodeFiles: View {
                 }
                 if let group = files[task.id],!group.isEmpty {
                     if tasks.count > 1 { Text(task.title).font(.callout).foregroundStyle(.secondary) }
-                    ForEach(group) { file in FileRow(file:file) { store.preview = file } }
+                    ForEach(group) { file in FileRow(file:file,chatStore:store) { store.preview = file } }
                 }
             }
         }.task(id:tasks.map(\.id)) {

@@ -212,8 +212,8 @@ public final class APIClient: @unchecked Sendable {
         return try await perform(SyncResponse.self,server:s.matrix,path:["_matrix","client","v3","sync"],
                                  token:s.accessToken,method:"GET",query:query,body:nil)
     }
-    public func messages(_ s: AccountSession, room: String, from: String? = nil) async throws -> MessagePage {
-        var query = ["dir":"b", "limit":"50"]
+    public func messages(_ s: AccountSession, room: String, from: String? = nil, limit: Int = 50) async throws -> MessagePage {
+        var query = ["dir":"b", "limit":String(limit)]
         if let from { query["from"] = from }
         return try await matrix(MessagePage.self, s, ["rooms", room, "messages"], query: query)
     }
@@ -447,11 +447,41 @@ public final class APIClient: @unchecked Sendable {
 }
 
 package struct RoomTokenUsage: Decodable, Sendable {
+    package static func refreshDelay(failures: Int) -> Int? {
+        failures >= 3 ? nil : (failures == 0 ? 10 : 30)
+    }
     package let input, output, cached, turns, updated: Int
+    package let workers: [String:Int]?
+    package var hitRate: Double? { input > 0 ? Double(cached) / Double(input) : nil }
+    package struct Share: Identifiable {
+        package let id: String
+        package let tokens: Int
+        package let fraction: Double
+        package let colorIndex: Int
+    }
+    package var shares: [Share] {
+        guard let workers, !workers.isEmpty, input >= 0, output >= 0, input <= Int.max - output else { return [] }
+        let total = input + output
+        var remaining = total
+        var result: [Share] = []
+        for (index, name) in workers.keys.sorted().enumerated() {
+            guard let tokens = workers[name], tokens > 0, tokens <= remaining else { return [] }
+            remaining -= tokens
+            result.append(Share(id:name,tokens:tokens,fraction:Double(tokens)/Double(total),colorIndex:index))
+        }
+        if remaining > 0 {
+            result.append(Share(id:"未归属",tokens:remaining,fraction:Double(remaining)/Double(total),colorIndex:-1))
+        }
+        return result.sorted { $0.tokens > $1.tokens }
+    }
 }
 extension APIClient {
     package func roomUsage(_ s: AccountSession, room: String) async throws -> RoomTokenUsage {
-        try await perform(RoomTokenUsage.self, server:s.controller,path:["api","v1","chat","usage"],
+        let result = try await perform(RoomTokenUsage.self, server:s.controller,path:["api","v1","chat","usage"],
                           token:s.accessToken,method:"GET",query:["room_id":room],body:nil,noStore:true)
+        guard result.updated > 0, result.updated <= 8_640_000_000_000, result.turns >= 0,
+              result.input >= 0, result.output >= 0, result.input <= Int.max - result.output,
+              result.cached >= 0, result.cached <= result.input else { throw APIError.invalidResponse }
+        return result
     }
 }

@@ -24,8 +24,9 @@ enum class AssistantMotion {
         private val yawnTime = longArrayOf(90,110,160,180,770,180,160,110,90)
 
         fun resolve(online: Boolean, agent: Assistant?, active: Boolean, waiting: Boolean) = when {
-            !online || agent == null || waiting || agent.agentStatus in setOf("waiting_user", "disabled") -> STILL
-            active || agent.agentStatus == "running" || (agent.runningTaskCount ?: 0) > 0 -> WORKING
+            !online || agent == null || waiting || agent.agentStatus == "disabled" -> STILL
+            // Agent-wide activity and approval waits can belong to another room.
+            active -> WORKING
             else -> IDLE
         }
     }

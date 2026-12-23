@@ -4,6 +4,38 @@ import Testing
 
 @Suite(.serialized)
 struct APITests {
+    @Test func workerSharesUseRoomTotalAndCachedInputUsesInputOnly() throws {
+        let usage = try JSONDecoder().decode(RoomTokenUsage.self,from:Data(#"{"input":80,"output":20,"cached":60,"turns":3,"updated":1,"workers":{"leader":50,"writer":30}}"#.utf8))
+        #expect(usage.hitRate == 0.75)
+        #expect(usage.shares.map(\.fraction) == [0.5,0.3,0.2])
+        #expect(usage.shares.last?.id == "未归属")
+        let old = try JSONDecoder().decode(RoomTokenUsage.self,from:Data(#"{"input":0,"output":0,"cached":0,"turns":1,"updated":1}"#.utf8))
+        #expect(old.hitRate == nil && old.shares.isEmpty)
+        let invalid = RoomTokenUsage(input:1,output:1,cached:0,turns:1,updated:1,workers:["worker":3])
+        #expect(invalid.shares.isEmpty)
+    }
+
+    @Test func healthEventsAreScopedDatedAndUnique() throws {
+        let data = Data("""
+        {"name":"lead","modelHealthReminders":[
+          {"id":"b","at":"2026-12-23T01:00:01Z","recipient":"other","reason":"timeout"},
+          {"id":"a","at":"invalid","recipient":"admin","reason":"timeout"},
+          {"id":"a","at":"2026-12-23T09:00:00+08:00","recipient":"admin","reason":"network"},
+          {"id":"b","at":"2026-12-23T01:00:00.123Z","recipient":"admin","reason":"timeout"}
+        ]}
+        """.utf8)
+        let manager = try JSONDecoder().decode(Assistant.self, from: data)
+        let notices = ModelHealthNotice.collect([manager, manager], user: "admin")
+        #expect(notices.map(\.id) == ["b", "a"])
+        #expect(ModelHealthNotice.collect([manager], user: "").isEmpty)
+        #expect(ModelHealthNotice.collect([manager], user: "guest").isEmpty)
+        #expect(ModelHealthNotice.collect([], user: "admin").isEmpty)
+    }
+
+    @Test func usageBacksOffAndPausesUntilReset() {
+        #expect([0,1,2,3,4,0].map { RoomTokenUsage.refreshDelay(failures: $0) } == [10,30,30,nil,nil,10])
+    }
+
     @Test func persistUsesMainTaskAndChecksSavedMode() async throws {
         let task = BoardTask(id:"blue//main",taskID:"main",projectID:"",teamID:"blue",title:"Test",
                              projectTitle:"",status:"in_progress",assignee:"lead",roomID:nil,summary:nil)
@@ -530,6 +562,25 @@ struct APITests {
         await ChatMediaCache.shared.clear(s.id)
         #expect(Set(paths).count == 4)
         #expect(paths.allSatisfy { !FileManager.default.fileExists(atPath:$0.path) })
+    }
+
+    @Test func chatOriginalRecoversLostConnectionAndRejectsShortBody() async throws {
+        let s = try session()
+        var attempts = 0
+        let api = client { request in
+            attempts += 1
+            if attempts == 1 { throw URLError(.networkConnectionLost) }
+            return (200, attempts == 2 ? "short" : "complete")
+        }
+        let file = WorkspaceFile(name:"image.png",source:.matrix("mxc://host/photo"),size:8)
+        do {
+            _ = try await api.localFile(s,file:file)
+            Issue.record("Short original was cached")
+        } catch let error as URLError { #expect(error.code == .badServerResponse) }
+        let original = try await api.localFile(s,file:file)
+        #expect(original.size == 8)
+        #expect(attempts == 3)
+        await ChatMediaCache.shared.clear(s.id)
     }
 
     @Test func fullFileDownloadRejectsPartialAndEmptyHTTPResponsesBeforeRetry() async throws {

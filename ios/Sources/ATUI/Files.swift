@@ -1,6 +1,7 @@
 import SwiftUI
 import ATCore
 import UniformTypeIdentifiers
+import Observation
 #if os(iOS)
 import QuickLook
 import AVFoundation
@@ -8,6 +9,46 @@ import QuickLookThumbnailing
 import PDFKit
 import WebKit
 #endif
+
+// Slide covers need a mounted WebView. Only one visible row owns the renderer.
+@MainActor @Observable final class CoverSlot<Value> {
+    private(set) var image: Value?
+    private(set) var owner: UUID?
+    func claim(_ id: UUID) -> Bool {
+        guard owner == nil, image == nil else { return false }
+        owner = id
+        return true
+    }
+    func finish(_ id: UUID, _ result: Value? = nil) {
+        guard owner == id else { return }
+        image = result
+        owner = nil
+    }
+}
+
+@MainActor final class ArtifactCoverCache<Value> {
+    private struct Key: Hashable {
+        let account: UUID
+        let dashboard: UUID?
+        let file: WorkspaceFile
+    }
+    private var entries: [Key: CoverSlot<Value>] = [:]
+    private var order: [Key] = []
+    func slot(_ file: WorkspaceFile, account: UUID, dashboard: UUID?) -> CoverSlot<Value> {
+        let key = Key(account:account,dashboard:dashboard,file:file)
+        order.removeAll { $0 == key }
+        order.append(key)
+        if let entry = entries[key] { return entry }
+        if order.count > 48 { entries.removeValue(forKey:order.removeFirst()) }
+        let entry = CoverSlot<Value>()
+        entries[key] = entry
+        return entry
+    }
+    func clear() {
+        entries.removeAll()
+        order.removeAll()
+    }
+}
 
 #if os(iOS)
 private let chatIconSize: CGFloat = 44
@@ -18,21 +59,22 @@ struct FileThumbnail: View {
     var grid = false
     private var width: CGFloat? { grid ? nil : chatIconSize }
     private var height: CGFloat { grid ? 104 : chatIconSize }
-    @State private var cover: UIImage?
+    @State private var slot = CoverSlot<UIImage>()
+    @State private var owner = UUID()
     @State private var deck: FileDownload?
     @State private var visible = false
     @Environment(\.displayScale) private var scale
 
     var body: some View {
         Color.clear.frame(width:width,height:height).overlay {
-            if let cover {
+            if let cover = slot.image {
                 Image(uiImage:cover).renderingMode(.original).resizable().scaledToFill()
                     .frame(width:width,height:height)
                     .clipShape(RoundedRectangle(cornerRadius:8))
             } else {
                 if let deck {
                     SlideCover(file:deck) { image in
-                        cover = image
+                        slot.finish(owner,image)
                         self.deck = nil
                     }.frame(width:980,height:551.25).scaleEffect(height/551.25).frame(width:width,height:height).clipped()
                         .allowsHitTesting(false)
@@ -59,38 +101,47 @@ struct FileThumbnail: View {
             guard let bounds = proxy.bounds(of:.scrollView) else { return true }
             return bounds.intersects(CGRect(origin:.zero,size:proxy.size))
         } action: { visible = $0 }
-        .task(id:visible) {
-            guard visible else { deck = nil; return }
-            guard cover == nil, deck == nil else { return }
-            guard file.hasThumbnail, let session = store.session, let size = file.size, size > 0, size <= (file.name.lowercased().hasSuffix(".pptx") ? 32 : 16) * 1024 * 1024,
-                  let local = try? await file.original(in:store,session:session) else { return }
+        .onDisappear { deck = nil; slot.finish(owner) }
+        .task(id:visible && (slot.owner == nil || slot.owner == owner)) {
+            guard visible else { deck = nil; slot.finish(owner); return }
+            guard file.hasThumbnail, let session = store.session, let size = file.size, size > 0,
+                  size <= (file.name.lowercased().hasSuffix(".pptx") ? 32 : 16) * 1024 * 1024 else { return }
+            if case .workspace(let item) = file, case .artifact = item.source {
+                slot = store.artifactCovers.slot(item,account:session.id,dashboard:session.dashboardID)
+            }
+            let entry = slot
+            let request = UUID()
+            guard entry.claim(request) else { return }
+            owner = request
+            defer { if deck == nil { entry.finish(request) } }
+            guard let local = try? await file.original(in:store,session:session) else { return }
             defer { withExtendedLifetime(local) {} }
             if ["html","htm"].contains(local.url.pathExtension.lowercased()) {
                 guard size <= 8*1024*1024, let bytes = try? Data(contentsOf:local.url,options:.mappedIfSafe) else { return }
                 let image = await chatHTMLCover(bytes)
-                if !Task.isCancelled && store.session?.id == session.id { cover = image }
+                if !Task.isCancelled && store.session?.id == session.id { entry.finish(request,image) }
                 return
             }
             if file.isVideo {
                 if let frame = await videoPoster(AVURLAsset(url:local.url)), !Task.isCancelled {
-                    cover = UIImage(cgImage:frame)
+                    entry.finish(request,UIImage(cgImage:frame))
                 }
                 return
             }
             if local.url.pathExtension.lowercased() == "pdf" {
-                cover = PDFDocument(url:local.url)?.page(at:0)?.thumbnail(of:CGSize(width:240,height:156),for:.cropBox)
+                entry.finish(request,PDFDocument(url:local.url)?.page(at:0)?.thumbnail(of:CGSize(width:240,height:156),for:.cropBox))
                 return
             }
             if local.url.pathExtension.lowercased() == "pptx" {
                 deck = local
                 return
             }
-            let request = QLThumbnailGenerator.Request(fileAt:local.url,size:CGSize(width:120,height:78),
+            let quickLook = QLThumbnailGenerator.Request(fileAt:local.url,size:CGSize(width:120,height:78),
                                                        scale:scale,representationTypes:.thumbnail)
-            let image = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for:request)
+            let image = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for:quickLook)
             if !Task.isCancelled && store.session?.id == session.id {
-                cover = image?.uiImage
-                if cover == nil && local.url.pathExtension.lowercased() == "ppt" { deck = local }
+                if let image { entry.finish(request,image.uiImage) }
+                else if local.url.pathExtension.lowercased() == "ppt" { deck = local }
             }
         }
     }
@@ -144,7 +195,7 @@ struct FileRow: View {
     func metadata(largeText: Bool, chat: Bool = false, browser: Bool = false) -> some View {
         HStack(spacing: 8) {
             let ext = (file.name as NSString).pathExtension.uppercased()
-            if browser || (chat && !ext.isEmpty && ext.count <= 4) {
+            if browser || file.destination == .task || (chat && !ext.isEmpty && ext.count <= 4) {
                 let tone: Color = switch ext {
                 case "PDF": .danger
                 case "PPT","PPTX": .paired(0xB64B16,0xFFB37E)
@@ -154,7 +205,7 @@ struct FileRow: View {
                 }
                 #if os(iOS)
                 if file.hasThumbnail {
-                    FileThumbnail(store:store,file:file).id(file).id(store.session?.dashboardID)
+                    FileThumbnail(store:store,file:file).id(file).id(store.session?.dashboardID).id(store.session?.id)
                 } else {
                     extensionBadge(ext,tone:tone)
                 }

@@ -24,7 +24,7 @@ extension Board {
         _ matrix: MatrixState, user: String, profile: Profile, managers: [Assistant],
         workers: [Assistant], teams: [Team], tasks: [TaskRecord]
     ) -> Board {
-        var board = Board()
+        var board = Board(health: ModelHealthNotice.collect(managers, user: user))
         let known = managers + workers + teams.flatMap { $0.workerMembers ?? [] }
         let agents = Set(known.compactMap(\.matrixUserID)).subtracting([user])
         let joined = Set(matrix.rooms.keys)

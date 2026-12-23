@@ -334,9 +334,16 @@ internal class TaskStepOrder(graph: List<List<BoardTask>>, children: List<BoardT
         }
         Text(task.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge.copy(
             lineBreak = androidx.compose.ui.text.style.LineBreak.Heading))
+        fun account(value: String?) = value?.takeIf { it.isNotBlank() }?.let { "@" + it.removePrefix("@").substringBefore(':') }
+        val admin = state.teams.firstOrNull { it.matches(task.teamId) }?.admin
+        val person = account(admin?.matrixUserID ?: admin?.matrixUserId ?: admin?.name)
+        val source = account(meta?.initiatedBy)
+        Text(if (person != null && person == source) "负责人兼发起人 $person"
+            else "负责人 " + (person ?: "未指定") + (source?.let { "  ·  发起人 $it" } ?: ""),
+            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             Avatar(task.assignee, true, state.taskAvatar(task))
-            Text(task.assignee.substringBefore(':').removePrefix("@").ifBlank { "未分配" }, Modifier.weight(1f),
+            Text("负责 Agent " + (account(meta?.assigned_to ?: task.assignee) ?: "未分配"), Modifier.weight(1f),
                 style = MaterialTheme.typography.bodyMedium)
             (taskStamp(task.created) ?: taskStamp(meta?.created_at))?.let {
                 Text("创建 $it", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
@@ -526,6 +533,20 @@ internal class TaskStepOrder(graph: List<List<BoardTask>>, children: List<BoardT
     var deleting by remember(deletable) { mutableStateOf(false) }
     val canChat = collaboration != null && collaboration in state.matrix.rooms && collaboration !in state.deletedRooms &&
         state.canAccessRoom(collaboration) && !state.archived(collaboration) && archives[collaboration]?.archived != true
+    val showChat = collaboration != null && collaboration !in state.deletedRooms &&
+        !state.archived(collaboration) && archives[collaboration]?.archived != true
+    val enterChat: () -> Unit = {
+        if (collaboration != null && canChat) {
+            closeBar?.invoke()
+            model.openRoom(collaboration, task.title)
+        } else if (collaboration != null) {
+            error = when (collaboration) {
+                in state.matrix.invites -> "已收到协作房间邀请，请先接受邀请"
+                in state.matrix.rooms -> "暂时无法访问协作房间，请检查访问权限"
+                else -> "你可以查看任务，但尚未加入协作房间。请联系团队负责人邀请你加入。"
+            }
+        }
+    }
     if (deleting && deletable != null) {
         DeleteRoomDialog(state.archivedRooms.first { it.room_id == deletable }, state, { deleting = false }) {
             perform { model.deleteArchived(deletable); if (closeBar != null) closeBar() else model.back() }
@@ -557,15 +578,15 @@ internal class TaskStepOrder(graph: List<List<BoardTask>>, children: List<BoardT
             }
         }) { Text("确认") } }, dismissButton = { TextButton(onClick = { archive = false }) { Text("关闭") } })
     if (closeBar != null) {
-        TaskQuickBar(canChat, archiveReady && canArchive && !archived, canCancel, deletable != null,
+        TaskQuickBar(showChat, archiveReady && canArchive && !archived, canCancel, deletable != null,
             working || !archiveReady && error == null, cancellation ?: error,
-            chat = { if (collaboration != null) { closeBar(); model.openRoom(collaboration, task.title) } },
+            chat = enterChat,
             archive = { archive = true }, cancel = { cancel = true }, delete = { deleting = true })
         return
     }
     TaskTabs(page, { page = it }) {
-        if (canChat && collaboration != null) {
-            IconButton(onClick = { model.openRoom(collaboration, task.title) }) {
+        if (showChat) {
+            IconButton(onClick = enterChat) {
                 Icon(Icons.AutoMirrored.Outlined.Chat, "进入任务房间", Modifier.size(19.dp))
             }
         }
@@ -625,7 +646,7 @@ internal class TaskStepOrder(graph: List<List<BoardTask>>, children: List<BoardT
                         filesError?.let { ErrorBanner(it) }
                         if (files == null && filesError == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                         files.orEmpty().forEach { file ->
-                            ArtifactRow(file, task.title, selectedFile == file.name) {
+                            DeliveryRow(model, task, file, selectedFile == file.name) {
                                 if (!working) {
                                     selectedFile = file.name
                                     preview = model.taskPreview(task, file)
@@ -681,7 +702,7 @@ internal class TaskStepOrder(graph: List<List<BoardTask>>, children: List<BoardT
                     } else TaskFileRows(if (section == 1) listOf(node) else graph.flatten(), model)
                 }
                 2 -> {
-                    Action(if (showTrace) "收起 Trace" else "查看 Trace") { showTrace = !showTrace }
+                    Action(if (showTrace) "收起执行分析" else "查看执行分析") { showTrace = !showTrace }
                     if (showTrace) TaskTracePanel(task, model)
                     TaskTimeline(task, meta, children, model)
                 }

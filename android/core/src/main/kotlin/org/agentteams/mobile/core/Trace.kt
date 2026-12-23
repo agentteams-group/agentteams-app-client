@@ -65,25 +65,44 @@ fun JsonObject.traceFailure(): String? {
     }
 }
 
-fun traceTokens(models: List<JsonObject>): String {
+fun TraceRow.toolCount(): Long? {
+    val spans = steps.count { it.data.text("type") == "TOOL" ||
+        it.data.traceField("gen_ai.operation.name") == "execute_tool" }.toLong()
+    val declared = trace.traceField("agentteams.tool_calls")?.toLongOrNull()?.takeIf { it >= 0 }
+    return declared?.coerceAtLeast(spans) ?: spans.takeIf { it > 0 }
+}
+
+data class TraceUsage(val tokens: Long?, val complete: Boolean) {
+    val label get() = when {
+        tokens == null -> "Token 未上报"
+        complete -> "$tokens Token"
+        else -> "至少 $tokens Token · 部分未上报"
+    }
+}
+
+fun traceTokens(models: List<JsonObject>) = traceUsage(models).label
+
+fun List<TraceRow>.usage() = traceUsage(flatMap { it.steps }.map { it.data }.filter { it.text("type") == "GENERATION" })
+
+fun List<TraceRow>.workerUsage() = groupBy {
+    it.trace.text("userId")?.takeIf(String::isNotBlank) ?: it.trace.traceField("agentteams.worker.name") ?: "未知成员"
+}.mapValues { it.value.usage() }.toList().sortedByDescending { it.second.tokens }
+
+private fun traceUsage(models: List<JsonObject>): TraceUsage {
     var sum = 0L
     var reported = false
     var complete = true
     for (model in models) {
         fun count(key: String) = (model.obj("usageDetails")?.get(key) as? JsonPrimitive)?.longOrNull
             ?: (model.obj("usage")?.get(key) as? JsonPrimitive)?.longOrNull
-        val input = count("input")
-        val output = count("output")
-        val total = count("total")
+        val input = count("input")?.takeIf { it >= 0 }
+        val output = count("output")?.takeIf { it >= 0 }
+        val total = count("total")?.takeIf { it >= 0 }
         if (total == null && (input == null || output == null)) complete = false
         if (total != null || input != null || output != null) reported = true
         sum += total ?: ((input ?: 0L) + (output ?: 0L))
     }
-    return when {
-        !reported -> "Token 未上报"
-        complete -> "$sum Token"
-        else -> "至少 $sum Token · 部分未上报"
-    }
+    return TraceUsage(sum.takeIf { reported }, reported && complete)
 }
 
 // Keep each Compose text layout bounded without splitting a surrogate pair.

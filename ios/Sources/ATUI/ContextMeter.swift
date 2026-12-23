@@ -290,37 +290,130 @@ struct RoomTokenMeter: View {
     let api: APIClient
     let session: AccountSession?
     let room: String
+
+    var body: some View {
+        RoomTokenContent(api: api, session: session, room: room)
+            .id(session?.id)
+            .id(room)
+    }
+}
+
+private struct WorkerTokenPie: View {
+    let shares: [RoomTokenUsage.Share]
+
+    private func color(_ index:Int) -> Color {
+        let palette: [Color] = [.indigo,.teal,.orange,.pink,.blue,.purple]
+        if index < 0 { return .gray }
+        if index < palette.count { return palette[index] }
+        return Color(hue:(Double(index)*0.382).truncatingRemainder(dividingBy:1),saturation:0.7,brightness:0.84)
+    }
+
+    var body: some View {
+        HStack(spacing:12) {
+            Canvas { context, size in
+                var start = -90.0
+                let center = CGPoint(x:size.width/2,y:size.height/2)
+                for share in shares {
+                    let end = start + 360 * share.fraction
+                    var sector = Path()
+                    sector.move(to:center)
+                    sector.addArc(center:center,radius:size.width/2,startAngle:.degrees(start),endAngle:.degrees(end),clockwise:false)
+                    sector.closeSubpath()
+                    context.fill(sector,with:.color(color(share.colorIndex)))
+                    start = end
+                }
+            }.frame(width:86,height:86).accessibilityHidden(true)
+            ScrollView {
+                VStack(alignment:.leading,spacing:9) {
+                    ForEach(shares) { share in
+                        HStack(alignment:.firstTextBaseline,spacing:6) {
+                            Circle().fill(color(share.colorIndex)).frame(width:8,height:8)
+                            VStack(alignment:.leading,spacing:1) {
+                                Text(share.id).lineLimit(2).truncationMode(.middle)
+                                HStack(spacing:4) {
+                                    Text(share.tokens.formatted()).foregroundStyle(.secondary)
+                                    Spacer(minLength:0)
+                                    Text(share.fraction.formatted(.percent.precision(.fractionLength(1)))).bold()
+                                }.monospacedDigit()
+                            }
+                        }.accessibilityElement(children:.combine)
+                    }
+                }
+            }.frame(maxHeight:190).scrollBounceBehavior(.basedOnSize)
+        }.font(.caption)
+    }
+}
+
+private struct RoomTokenContent: View {
+    let api: APIClient
+    let session: AccountSession?
+    let room: String
     @State private var usage: RoomTokenUsage?
     @State private var details = false
+    @State private var failures = 0
+    @State private var retryID = 0
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
         HStack(spacing:0) {
-            if let u = usage {
+            if usage == nil && failures >= 3 {
+                Button("重新加载用量") { failures = 0; retryID += 1 }.font(.caption)
+            } else if let u = usage {
                 let total = u.input + u.output
-                Button { details = true } label: {
-                    Text("\(total.formatted(.number.notation(.compactName).precision(.fractionLength(0...1)).locale(Locale(identifier:"en_US")))) tokens")
-                        .font(.caption).monospacedDigit().foregroundStyle(Color.muted).lineLimit(1)
+                Button {
+                    if !details && failures == 0 { retryID += 1 }
+                    details = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chart.bar.fill")
+                        Text("\(total.formatted(.number.notation(.compactName).precision(.fractionLength(0...1)).locale(Locale(identifier:"en_US"))))")
+                    }
+                    .font(.caption.weight(.semibold)).monospacedDigit().lineLimit(1)
+                    .foregroundStyle(Color.indigo).padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(Color.indigo.opacity(0.1), in: Capsule())
+                    .accessibilityLabel("查看 Token 用量，累计 \(total)")
                 }.buttonStyle(.plain).popover(isPresented:$details) {
                     VStack(alignment:.leading,spacing:10) {
                         Text("会话用量 · \(u.turns) 轮").font(.headline)
                         LabeledContent("总计",value:total.formatted())
                         LabeledContent("输入",value:u.input.formatted())
-                        LabeledContent("其中缓存命中",value:u.cached.formatted())
                         LabeledContent("输出",value:u.output.formatted())
-                        Text("仅统计已上报的轮次。缓存已包含在输入中，实际费用以服务商为准。")
-                            .font(.caption).foregroundStyle(Color.muted).fixedSize(horizontal:false,vertical:true)
-                        Text("最近记录 \(Date(timeIntervalSince1970:Double(u.updated)).formatted())").font(.caption)
-                    }.padding().frame(idealWidth:285).presentationCompactAdaptation(.popover)
+                        LabeledContent("缓存命中率",value:u.hitRate?.formatted(.percent.precision(.fractionLength(1))) ?? "—")
+                        let shares = u.shares
+                        if !shares.isEmpty {
+                            Divider()
+                            Text("Worker Token 占比").font(.subheadline.weight(.semibold))
+                            WorkerTokenPie(shares:shares)
+                        }
+                        Text("统计截至 \(Date(timeIntervalSince1970:Double(u.updated)).formatted(date: .abbreviated, time: .standard))").font(.caption)
+                        if failures >= 3 {
+                            Text("连续刷新失败，已暂停更新。").font(.caption)
+                            Button("重新加载") { failures = 0; retryID += 1 }
+                        } else if failures > 0 {
+                            Text("刷新失败，30 秒后重试。").font(.caption)
+                        }
+                    }.padding().frame(idealWidth:330).presentationCompactAdaptation(.popover)
                 }
             }
-        }.task(id:phase == .active ? room + (session?.id.description ?? "") : "") {
-            guard phase == .active, let session else { return }
+        }.task(id: "\(phase == .active)-\(room)-\(session?.id.description ?? "")-\(retryID)") {
+            guard phase == .active, let session, failures < 3 else { return }
             repeat {
-                let result = try? await api.roomUsage(session,room:room)
-                guard !Task.isCancelled else { return }
-                usage = result
-                do { try await Task.sleep(for:.seconds(60)) } catch { return }
+                do {
+                    let next = try await api.roomUsage(session, room: room)
+                    guard !Task.isCancelled else { return }
+                    usage = next
+                    failures = 0
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    if case APIError.http(let code, _) = error, code == 401 || code == 403 {
+                        usage = nil
+                        details = false
+                        return
+                    }
+                    failures += 1
+                }
+                guard let delay = RoomTokenUsage.refreshDelay(failures: failures) else { return }
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             } while !Task.isCancelled
         }
     }

@@ -222,12 +222,17 @@ struct TaskDetailView: View {
     private var collaborationRoom: String? {
         TaskRecord.collaborationRoom(record?.room_id ?? snapshot?.roomId ?? task.roomID, source:sourceRoom)
     }
+    @State private var roomCheck = 0
     private func showPreparation() {
+        if collaborationRoom != nil {
+            roomCheck += 1
+            return
+        }
         let stage = TaskStage(status:record?.status ?? snapshot?.status ?? task.status)
         if snapshot?.handoffFailed == true && stage == .pending {
             hint = "任务启动失败，请查看任务事件"
-        } else if stage == .pending || stage == .active {
-            hint = "任务正在初始化，请稍候"
+        } else if stage == .pending {
+            hint = "协作房间尚未创建，请稍后重试"
         } else {
             hint = "暂无可用的协作会话"
         }
@@ -283,15 +288,32 @@ struct TaskDetailView: View {
         }.background(Color.surface).detailBar("任务详情")
         .overlay(alignment:.bottom) {
             if let hint {
-                Text(hint).font(.copy).foregroundStyle(Color.ink)
+                Text(hint).font(.copy).multilineTextAlignment(.center).foregroundStyle(Color.ink)
                     .padding(.horizontal,18).padding(.vertical,12)
-                    .background(.regularMaterial,in:Capsule()).shadow(color:.black.opacity(0.09),radius:8,y:3)
+                    .background(.regularMaterial,in:RoundedRectangle(cornerRadius:18)).shadow(color:.black.opacity(0.09),radius:8,y:3)
                     .padding(20).allowsHitTesting(false)
                     .task(id:hintID) {
-                        do { try await Task.sleep(for:.seconds(2)) } catch { return }
+                        do { try await Task.sleep(for:.seconds(4)) } catch { return }
                         withAnimation { self.hint = nil }
                     }
             }
+        }
+        .task(id:roomCheck) {
+            guard roomCheck > 0, let room = collaborationRoom, let session = store.session else { return }
+            do {
+                let joined = try await store.api.joinedRooms(session).contains(room)
+                guard !Task.isCancelled, store.session?.id == session.id, collaborationRoom == room else { return }
+                if joined && store.matrix.rooms[room] != nil {
+                    store.openRoom(room,name:task.title)
+                    return
+                }
+                hint = TaskRecord.roomAccessHint(joined:joined,invited:store.matrix.invites[room] != nil)
+                if joined { store.syncRetry = UUID() }
+            } catch {
+                guard !Task.isCancelled, store.session?.id == session.id, collaborationRoom == room else { return }
+                hint = "暂时无法确认房间权限，请检查连接后重试"
+            }
+            hintID += 1
         }
         .task(id:revision) { await load() }
         .task(id:trace.request) { if let request = trace.request { await loadTrace(request) } }
@@ -310,6 +332,12 @@ struct TaskDetailView: View {
         let detail = BoardDates.detail(meta,stage:stage)
         let dates = BoardDates(created:detail.created ?? TaskEvent.date(record?.created_at),
                                finished:detail.finished ?? TaskEvent.date(record?.completed_at ?? record?.cancelled_at))
+        let admin = store.teams.first { team in
+            guard let id = task.teamID, !id.isEmpty else { return false }
+            return team.name == id || team.teamName == id
+        }?.admin
+        let people = TaskAccounts(admin: admin?.matrixUserId ?? admin?.name,
+            requester: meta["task_origin"]?.object?["requester"]?.string ?? meta["requester"]?.string)
         let owner = snapshot?.assignedTo ?? task.assignee
         let group = task.projectID.isEmpty ? task.teamID ?? "" : task.projectTitle
         let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading)) : AnyLayout(HStackLayout())
@@ -325,10 +353,12 @@ struct TaskDetailView: View {
             }
             Text(snapshot?.title ?? task.title).font(.title3.weight(.semibold))
                 .fixedSize(horizontal:false,vertical:true).accessibilityAddTraits(.isHeader)
+            Text(people.summary).font(.meta).foregroundStyle(Color.muted)
             layout {
                 HStack(spacing:6) {
+                    Text("负责 Agent").foregroundStyle(Color.muted)
                     Avatar(store:store,roomID:task.roomID,userID:owner,side:22)
-                    Text(owner.components(separatedBy:":").first ?? owner).accessibilityLabel("负责人 \(owner)")
+                    Text(TaskAccounts.account(owner) ?? "未分配")
                 }
                 if let created = dates.created {
                     if !size.isAccessibilitySize { Spacer() }

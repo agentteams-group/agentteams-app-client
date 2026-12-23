@@ -73,6 +73,7 @@ import java.text.Collator
     val result_summary: String? = null, val history: List<Transition> = emptyList(), val room_id: String? = null,
     val created_at: String? = null, val completed_at: String? = null, val result_status: String? = null,
     val task_origin: JsonObject? = null,
+    val requester: String? = null,
     val task_id: String? = null, val main_task_id: String? = null, val team_id: String = "", val project_id: String = "",
     val title: String? = null, val assigned_to: String? = null,
     val submission_id: String? = null, val submitted_at: String? = null, val reviewed_at: String? = null,
@@ -85,6 +86,7 @@ import java.text.Collator
     val reviewNote get() = task_review?.takeIf {
         !submission_id.isNullOrBlank() && it.text("submissionId") == submission_id && status != null && it.text("status") == status
     }?.text("note")?.takeIf(String::isNotBlank)
+    val initiatedBy get() = task_origin?.text("requester")?.takeIf(String::isNotBlank) ?: requester
     val originRoomId: String? get() = matrixRoomId(task_origin?.text("room_id"))
     fun originEvent(room: String) = task_origin?.takeIf { originRoomId == room }
         ?.text("event_id")?.takeIf(String::isNotBlank)

@@ -6,6 +6,17 @@ import kotlin.test.*
 class TraceTest {
     private fun span(raw: String) = json.parseToJsonElement(raw).jsonObject
 
+    @Test fun summaryGroupsWorkersAndDoesNotDoubleCountToolSpans() {
+        val row = TraceRow(TaskTraceBundle.Trace(
+            trace = span("""{"metadata":{"attributes":{"agentteams.worker.name":"a","agentteams.tool_calls":3}}}"""),
+            observations = listOf(span("""{"type":"GENERATION","usage":{"total":20}}"""), span("""{"type":"TOOL"}"""))))
+        val empty = TraceRow(TaskTraceBundle.Trace(trace = span("""{"userId":"b"}"""), observations = emptyList()))
+        assertEquals(3L, row.toolCount())
+        assertNull(empty.toolCount())
+        assertEquals(listOf("a" to TraceUsage(40L, true), "b" to TraceUsage(null, false)),
+            listOf(empty, row, row).workerUsage())
+    }
+
     @Test fun tracesSortByRealStartAndDeduplicateOnlyWithinOneTrace() {
         val run = span("""{"id":"a","timestamp":"2026-12-12T22:30:41Z","name":"worker.turn"}""")
         val read = span("""{"id":"step","level":"ERROR","startTime":"2026-12-12T22:30:38Z","endTime":"2026-12-12T22:30:41Z"}""")

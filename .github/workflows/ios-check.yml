@@ -14,8 +14,9 @@ permissions:
 
 jobs:
   ios:
-    runs-on: macos-latest
-    timeout-minutes: 15
+    # Retry on a separate hosted pool if the arm64 queue cannot allocate a runner.
+    runs-on: ${{ github.run_attempt > 1 && 'macos-26-intel' || 'macos-latest' }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Require the iOS Simulator SDK

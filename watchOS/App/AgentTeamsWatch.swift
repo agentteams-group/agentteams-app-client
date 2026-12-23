@@ -174,11 +174,20 @@ private struct Page: View {
         ScrollView {
             switch screen {
             case .pending, .running, .recent:
-                Cards(
+                if screen == .recent {
+                    ForEach(store.board.health) { notice in
+                        Text(notice.title).font(.headline)
+                        Text(notice.detail)
+                        Text(notice.date, format: .dateTime).font(.caption)
+                    }
+                }
+                if screen != .recent || store.board.health.isEmpty || !store.board.recent.isEmpty {
+                    Cards(
                     cards: screen == .pending
                         ? store.board.pending : screen == .running ? store.board.active : store.board.recent
                 ) {
                     store.path.append(.detail($0.id))
+                }
                 }
             case .talk:
                 if let route = store.assistant { DraftView(route: route, parent: nil) }
