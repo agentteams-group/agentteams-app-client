@@ -14,7 +14,8 @@ permissions:
 
 jobs:
   ios:
-    runs-on: macos-latest
+    # Retry on a separate hosted pool if the arm64 queue cannot allocate a runner.
+    runs-on: ${{ github.run_attempt > 1 && 'macos-26-intel' || 'macos-latest' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
