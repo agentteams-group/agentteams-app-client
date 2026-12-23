@@ -947,17 +947,38 @@ public final class AppStore {
         guard matrix.rooms[id]?.pendingHistory == nil,
               tasks.contains(where:{ $0.roomID == id }), !readOnly.contains(id) else { return }
         let agents = Set(allAssistants.compactMap(\.matrixUserID))
-        try await olderMessages(id) { room in
+        try await olderMessages(id, while: { room in
             !self.readOnly.contains(id) && room.conversation(agents:agents).allSatisfy {
                 $0.process != nil || $0.message.execution != nil
             }
-        }
+        })
     }
 
     func loadEarlierRows(_ id: String, before first: String?, thread: String?, assistant:Bool = false,
-                         cache:TimelineCache? = nil) async throws {
+                         cache:TimelineCache? = nil, manager:ManagerChatContext? = nil) async throws {
         let agents = Set(allAssistants.compactMap(\.matrixUserID))
-        try await olderMessages(id,history:HistoryRequest(first:first,agents:agents,thread:thread,assistant:assistant),cache:cache)
+        guard let account = session?.id, let initial = matrix.rooms[id] else { return }
+        let request = HistoryRequest(first:first,agents:agents,thread:thread,assistant:assistant)
+        var seen = Set<String>()
+        while session?.id == account, let cursor = matrix.rooms[id]?.previousBatch, seen.insert(cursor).inserted {
+            try Task.checkCancellation()
+            var complete = false
+            try await olderMessages(id,history:request,cache:cache,pageComplete: { room, rows in
+                let hidden = manager?.inputs(in:rows.map(\.message),events:room.events).hidden ?? []
+                let earlier = rows.prefix { row in
+                    guard let first else { return true }
+                    return row.id != first && !row.eventIDs.contains(first)
+                }
+                let readable = earlier.lazy.filter { row in
+                    initial.events[row.message.id] == nil && !hidden.contains(row.message.id)
+                        && row.message.readableHistoryItem
+                }
+                complete = readable.prefix(ChatMessage.historyPageTarget).count == ChatMessage.historyPageTarget
+                return complete
+            })
+            if complete { return }
+            await Task.yield()
+        }
     }
 
     struct HistoryRequest: Sendable {
@@ -966,8 +987,8 @@ public final class AppStore {
         let thread:String?
         let assistant:Bool
 
-        // Run the fold outside the main actor. A page can contain just edits or
-        // reactions, so stop only when the first visible message actually moves.
+        // Run the fold outside the main actor. Tool edits can change a row ID
+        // while the same answer remains on screen.
         nonisolated func prepare(_ base:ChatRoom, events:[MatrixEvent], cursor:String?, start:String) async -> (ChatRoom,[ConversationRow]) {
             var room = base
             room.prepend(events,end:cursor,from:start)
@@ -976,6 +997,7 @@ public final class AppStore {
     }
 
     func olderMessages(_ id: String, until target: String? = nil, history:HistoryRequest? = nil, cache:TimelineCache? = nil,
+                       pageComplete: ((ChatRoom,[ConversationRow]) -> Bool)? = nil,
                        while needsMore: ((ChatRoom) -> Bool)? = nil) async throws {
         guard let s = session, let start = matrix.rooms[id]?.previousBatch else { return }
         var cursor: String? = start
@@ -1019,7 +1041,7 @@ public final class AppStore {
                    events.allSatisfy({ $0.state_key != nil || ["m.room.message","com.agentteams.group_control","m.reaction"].contains($0.type) }) {
                     prepared = (revision,room,rows)
                 }
-                guard seen.count < 8, rows.first?.id == history.first else { return }
+                if pageComplete?(room, rows) == true || room.previousBatch != cursor || seen.count >= 8 { return }
                 continue
             }
             guard let target, !chunk.contains(where:{ $0.event_id == target && $0.state_key == nil }) else { return }

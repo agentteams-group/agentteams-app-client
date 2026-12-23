@@ -1,5 +1,25 @@
 import Foundation
 
+extension ChatMessage {
+    // Count the rendered answer, never the first event of its process card.
+    public static let historyPageTarget = 5
+    public var readableHistoryItem: Bool {
+        if attachment != nil || content["org.agentteams.approval"]?.object != nil { return true }
+        if !blocks.isEmpty {
+            return segments.contains { segment in
+                guard segment.process == nil else { return false }
+                switch segment.block["type"]?.string {
+                case "text": return !(segment.block["text"]?.string ?? body).trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+                case "confirmation", "review.report", "card", "image", "file": return true
+                default: return false
+                }
+            }
+        }
+        return execution == nil && content["org.agentteams.progress_only"] != .bool(true)
+            && !body.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+    }
+}
+
 package struct CachedHistory: Codable, Sendable {
     package let roomID, latest: String
     package let events: [String:MatrixEvent]

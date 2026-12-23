@@ -259,6 +259,21 @@ data class RoomTimeline(val events: Map<String, MatrixEvent> = emptyMap(), priva
     }
 }
 
+const val HISTORY_PAGE_TARGET = 5
+
+fun ChatMessage.readableHistoryItem(): Boolean {
+    if (hasFile || fileRefs.isNotEmpty() || content.obj("org.agentteams.approval") != null) return true
+    if (blocks.isNotEmpty()) return blocks.any { block ->
+        when (block.text("type")) {
+            "text" -> (block.text("text") ?: body).isNotBlank()
+            "confirmation", "review.report", "image", "file" -> true
+            "card" -> block.obj("payload")?.let { it.text("type") != "tool_call" && it.text("tool_name") == null } ?: true
+            else -> false
+        }
+    }
+    return executionNotice == null && content["org.agentteams.progress_only"] != JsonPrimitive(true) && body.isNotBlank()
+}
+
 data class StopRequest(val id: String, val rejection: String?)
 
 data class ChatRoom(

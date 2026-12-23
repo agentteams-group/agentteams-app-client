@@ -36,6 +36,7 @@ struct ChatView: View {
     @State private var ready = false
     @State private var roomError: String?
     @State private var loadingHistory = false
+    @State private var historyPull: Task<Void,Never>?
     @State private var failedHistoryCursor: String?
     @State private var legacyPull: Date?
     @State private var legacyAtTop = false
@@ -408,7 +409,8 @@ struct ChatView: View {
                 restoreAnchor = previewAnchor
             }
         }
-        .onDisappear { visible = false; showMentions = false; restoreAnchor = nil }
+        .onDisappear { historyPull?.cancel(); visible = false; showMentions = false; restoreAnchor = nil }
+        .onChange(of:key) { _,_ in historyPull?.cancel() }
         .onChange(of:voiceAction?.wrappedValue, initial:true) { _, action in
             guard let action,
                   case .room(let current) = store.path.last, current.id == destination.id else { return }
@@ -790,7 +792,7 @@ struct ChatView: View {
                     if let cursor = room?.previousBatch {
                         Group {
                             if loadingHistory {
-                                HStack(spacing:6) { ProgressView().controlSize(.small); Text("加载中…") }
+                                HStack(spacing:6) { ProgressView().controlSize(.small); Text("正在查找更早消息…") }
                             } else if failedHistoryCursor == cursor {
                                 Button { pageBack(firstIDs,before:first,retry:true) } label: {
                                     Text("加载失败，点按重试").frame(minHeight:44).contentShape(Rectangle())
@@ -1521,11 +1523,11 @@ struct ChatView: View {
         let gesture = frames.gesture
         loadingHistory = true
         failedHistoryCursor = nil
-        Task {
-            defer { loadingHistory = false }
-            do { try await store.loadEarlierRows(destination.id,before:first,thread:thread,assistant:isAssistant,cache:timelineCache) }
+        historyPull = Task {
+            defer { loadingHistory = false; historyPull = nil }
+            do { try await store.loadEarlierRows(destination.id,before:first,thread:thread,assistant:isAssistant,cache:timelineCache,manager:secureInput) }
             catch {
-                if key == scope { failedHistoryCursor = room?.previousBatch }
+                if !Task.isCancelled && key == scope { failedHistoryCursor = room?.previousBatch }
                 return
             }
             // The final spring-back layout can arrive after the idle phase. Read the

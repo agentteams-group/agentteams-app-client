@@ -14,6 +14,15 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.*
 
 class ApiTest {
+    @Test fun historySkipsProcessFallbackTextButCountsAnswersAndCards() {
+        fun row(json: String) = ChatMessage("e", "a", 0, "fallback", Json.parseToJsonElement(json).jsonObject)
+        assertEquals(5, HISTORY_PAGE_TARGET)
+        assertFalse(row("""{"org.agentteams.progress_only":true}""").readableHistoryItem())
+        assertFalse(row("""{"org.agentteams.run":{"version":"1","blocks":[{"type":"tool_call"},{"type":"thinking"}]}}""").readableHistoryItem())
+        assertTrue(row("""{"org.agentteams.run":{"version":"1","blocks":[{"type":"tool_call"},{"type":"text","text":"ok"}]}}""").readableHistoryItem())
+        assertTrue(row("""{"org.agentteams.approval":{"id":"a"}}""").readableHistoryItem())
+    }
+
     @Test fun healthEventsAreScopedDatedAndUnique() {
         val manager = Assistant("lead", modelHealthReminders = listOf(
             ModelHealthReminder("b", "timeout", "2026-12-23T01:00:01Z", "other"),

@@ -964,21 +964,25 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
         val request = s.id to id
         if (!historyRequests.add(request)) return
         try {
-            fun visibleIds(state: AppState): Set<String> {
+            fun readableIds(state: AppState): List<String> {
                 val messages = state.matrix.rooms[id]?.timeline?.visibleMessages(state.agentIds).orEmpty()
-                return (topic?.let { messages.topic(it).messages } ?: messages).mapTo(mutableSetOf()) { it.id }
+                return (topic?.let { messages.topic(it).messages } ?: messages)
+                    .filter { it.readableHistoryItem() }.map { it.id }.distinct()
             }
-            val visible = if (skipInvisiblePages) visibleIds(mutable.value) else emptySet()
-            repeat(if (skipInvisiblePages) 8 else 1) {
+            val visible = if (skipInvisiblePages) readableIds(mutable.value).toSet() else emptySet()
+            val seen = mutableSetOf<String>()
+            do {
                 if (!current(s) || !mutable.value.canAccessRoom(id)) return
+                if (skipInvisiblePages && mutable.value.selectedRoom?.id != id) return
                 val from = mutable.value.matrix.rooms[id]?.previousBatch ?: return
+                if (!seen.add(from)) return
                 val page = api.messages(s, id, from, limit)
                 updateFor(s) { state ->
                     if (state.canAccessRoom(id)) state.copy(matrix = state.matrix.updateRoom(id) { it.withHistory(from, page) }) else state
                 }
                 scheduleHistoryWrite(id)
-                if (skipInvisiblePages && visibleIds(mutable.value).any { it !in visible }) return
-            }
+                if (skipInvisiblePages && readableIds(mutable.value).takeWhile { it !in visible }.size >= HISTORY_PAGE_TARGET) return
+            } while (skipInvisiblePages)
         } finally {
             historyRequests.remove(request)
         }

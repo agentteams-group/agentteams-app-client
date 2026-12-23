@@ -1048,7 +1048,7 @@ struct QueueTests {
             case "b":
                 QueueProtocol.state = #"{"chunk":[{"type":"m.room.message","sender":"@a:s","event_id":"$edit","origin_server_ts":1,"content":{"m.relates_to":{"rel_type":"m.replace","event_id":"$root"},"m.new_content":{"msgtype":"m.text","body":"final"}}}],"end":"c"}"#
             case "c":
-                QueueProtocol.state = #"{"chunk":[{"type":"m.room.message","sender":"@a:s","event_id":"$root","origin_server_ts":0,"content":{"msgtype":"m.text","body":"draft"}}],"end":"d"}"#
+                QueueProtocol.state = #"{"chunk":[{"type":"m.room.message","sender":"@a:s","event_id":"$root","origin_server_ts":0,"content":{"msgtype":"m.text","body":"draft"}}]}"#
             default: return 503
             }
             return 200
@@ -1057,11 +1057,43 @@ struct QueueTests {
         try await store.loadEarlierRows(room,before:"$1",thread:nil)
         let loaded = try #require(store.matrix.rooms[room])
         #expect(cursors == ["a","b","c"])
-        #expect(loaded.previousBatch == "d")
+        #expect(loaded.previousBatch == nil)
         #expect(loaded.conversation(agents:["@a:s"]).first?.message.body == "final")
     }
 
-    @Test func historyPullBoundsHiddenPagesAndRetriesFromTheFailedPage() async throws {
+    @Test func onePullSkipsToolsAndKeepsTheWholePageContainingTheFifthAnswer() async throws {
+        let store = try setup()
+        store.matrix.rooms[room]?.previousBatch = "0"
+        var count = 0
+        QueueProtocol.handle = { _ in
+            count += 1
+            guard count <= 10 else { return 503 }
+            let rows: [String]
+            if count <= 8 {
+                rows = ["""
+                {"type":"m.room.message","sender":"@a:s","event_id":"$tool\(count)","origin_server_ts":0,"content":{"msgtype":"m.notice","body":"tool","org.agentteams.progress_only":true}}
+                """]
+            } else {
+                rows = (0..<(count == 9 ? 4 : 3)).map { index in
+                    """
+                    {"type":"m.room.message","sender":"@u:s","event_id":"$answer\(count)-\(index)","origin_server_ts":0,"content":{"msgtype":"m.text","body":"answer"}}
+                    """
+                }
+            }
+            QueueProtocol.state = """
+            {"chunk":[\(rows.joined(separator:","))],"end":"\(count)"}
+            """
+            return 200
+        }
+        defer { QueueProtocol.handle = nil; QueueProtocol.state = nil }
+        try await store.loadEarlierRows(room,before:"$1",thread:nil)
+        let loaded = try #require(store.matrix.rooms[room])
+        #expect(count == 10)
+        #expect(loaded.previousBatch == "10")
+        #expect(loaded.messages.filter { $0.body == "answer" }.count == 7)
+    }
+
+    @Test func historyPullContinuesPastEightHiddenPagesAndRetriesFromTheFailedPage() async throws {
         let store = try setup()
         store.matrix.rooms[room]?.previousBatch = "0"
         var cursors = [String]()
@@ -1071,14 +1103,13 @@ struct QueueTests {
             let n = cursors.count
             if n == 10 { return 503 }
             QueueProtocol.state = """
-            {"chunk":[{"type":"m.reaction","event_id":"$r\(n)","content":{}}],"end":"\(n)"}
+            {"chunk":[{"type":"m.reaction","event_id":"$r\(n)","content":{}}],"end":"\(min(n,11))"}
             """
             return 200
         }
         defer { QueueProtocol.handle = nil; QueueProtocol.state = nil }
-        try await store.loadEarlierRows(room,before:"$1",thread:nil)
-        #expect(cursors == (0..<8).map(String.init))
         await #expect(throws:APIError.self) { try await store.loadEarlierRows(room,before:"$1",thread:nil) }
+        #expect(cursors == (0..<10).map(String.init))
         #expect(store.matrix.rooms[room]?.previousBatch == "9")
         try await store.loadEarlierRows(room,before:"$1",thread:nil)
         #expect(Array(cursors.dropFirst(8).prefix(3)) == ["8","9","9"])
