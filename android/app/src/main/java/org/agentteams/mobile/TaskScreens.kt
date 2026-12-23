@@ -702,7 +702,7 @@ internal class TaskStepOrder(graph: List<List<BoardTask>>, children: List<BoardT
                     } else TaskFileRows(if (section == 1) listOf(node) else graph.flatten(), model)
                 }
                 2 -> {
-                    Action(if (showTrace) "收起 Trace" else "查看 Trace") { showTrace = !showTrace }
+                    Action(if (showTrace) "收起执行分析" else "查看执行分析") { showTrace = !showTrace }
                     if (showTrace) TaskTracePanel(task, model)
                     TaskTimeline(task, meta, children, model)
                 }
