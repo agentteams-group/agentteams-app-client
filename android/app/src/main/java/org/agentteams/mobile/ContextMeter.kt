@@ -237,23 +237,58 @@ import org.agentteams.mobile.core.*
     key(session.id, room) {
         var usage by remember { mutableStateOf<RoomUsage?>(null) }
         var details by remember { mutableStateOf(false) }
-        LaunchedEffect(lifecycle) {
+        var failures by remember { mutableIntStateOf(0) }
+        var retry by remember { mutableIntStateOf(0) }
+        LaunchedEffect(lifecycle, retry) {
             if (!lifecycle.isAtLeast(Lifecycle.State.STARTED)) return@LaunchedEffect
-            while (isActive) {
-                val next = try { api.roomUsage(session, room) }
-                catch (e: CancellationException) { throw e }
-                catch (_: Exception) { null }
-                ensureActive()
-                usage = next
-                delay(60_000)
+            while (isActive && failures < 3) {
+                try {
+                    val next = api.roomUsage(session, room)
+                    ensureActive()
+                    usage = next
+                    failures = 0
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    ensureActive()
+                    if (e is ApiException && (e.status == 401 || e.status == 403)) {
+                        usage = null
+                        details = false
+                        return@LaunchedEffect
+                    }
+                    failures++
+                }
+                delay(RoomUsage.refreshDelayMillis(failures) ?: break)
             }
         }
+        if (usage == null && failures >= 3) {
+            TextButton(onClick = { failures = 0; retry++ }) { Text("重新加载用量") }
+        }
         usage?.let { u ->
-            Text("${u.summary} tokens", Modifier.clickable { details = true },
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            val tint = if (androidx.compose.foundation.isSystemInDarkTheme()) Color(0xffa5b4fc) else Color(0xff4338ca)
+            Surface(onClick = { details = true }, shape = androidx.compose.foundation.shape.CircleShape,
+                color = tint.copy(alpha = .10f), contentColor = tint,
+                modifier = Modifier.semantics { contentDescription = "查看 Token 用量，累计 ${u.total}" }) {
+                Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Canvas(Modifier.size(16.dp)) {
+                        for (i in 1..3) {
+                            val x = size.width * i / 4
+                            drawLine(tint, Offset(x, size.height * 0.86f), Offset(x, size.height * (0.86f - i * .22f)), 2.dp.toPx(), StrokeCap.Round)
+                        }
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Text(u.summary, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
+            }
             if (details) AlertDialog(onDismissRequest = { details = false },
                 title = { Text("会话用量 · ${u.turns} 轮") },
-                text = { Text("总计 ${u.total}\n输入 ${u.input}\n其中缓存命中 ${u.cached}\n输出 ${u.output}\n\n仅统计已上报的轮次，缓存已计入输入。") },
+                text = { Text("总计 ${u.total}\n输入 ${u.input}\n其中缓存命中 ${u.cached}\n输出 ${u.output}\n\n统计截至 ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(u.updated * 1000L))}\n仅统计已上报的用量，数据可能有延迟。缓存已计入输入。" +
+                    when {
+                        failures >= 3 -> "\n连续刷新失败，已暂停更新。"
+                        failures > 0 -> "\n刷新失败，30 秒后重试。"
+                        else -> ""
+                    }) },
+                dismissButton = { if (failures >= 3) TextButton(onClick = { failures = 0; retry++ }) { Text("重新加载") } },
                 confirmButton = { TextButton(onClick = { details = false }) { Text("完成") } })
         }
     }

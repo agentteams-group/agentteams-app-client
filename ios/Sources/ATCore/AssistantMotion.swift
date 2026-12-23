@@ -3,9 +3,10 @@ import Foundation
 public enum AssistantMotion: Equatable, Sendable {
     case still, working, idle
 
-    public static func resolve(online: Bool, status: String?, count: Int?, active: Bool, waiting: Bool) -> Self {
-        if !online || waiting || status == "waiting_user" || status == "disabled" { return .still }
-        return active || status == "running" || (count ?? 0) > 0 ? .working : .idle
+    // Only availability is global. Runs and pending decisions belong to the visible room.
+    public static func resolve(online: Bool, status: String?, active: Bool, waiting: Bool) -> Self {
+        if !online || waiting || status == "disabled" { return .still }
+        return active ? .working : .idle
     }
 
     // Dashboard poses-v2: row-major 4 × 5 atlas with 96 px cells.

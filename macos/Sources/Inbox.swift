@@ -112,12 +112,23 @@ struct InboxList: View {
     let select: (InboxEntry) -> Void
 
     var body: some View {
+        let health = ModelHealthNotice.collect(store.managers.compactMap { manager -> Assistant? in
+            guard manager["modelHealthReminders"] != nil, let data = try? JSONEncoder().encode(manager) else { return nil }
+            return try? JSONDecoder().decode(Assistant.self, from: data)
+        }, user: store.user)
         VStack(alignment:.leading,spacing:10) {
             Text("待处理与提醒").fontWeight(.medium)
-            if entries.isEmpty && reviews.isEmpty { Text("已加载的消息中暂无待处理项或提醒").foregroundStyle(.secondary) }
+            if health.isEmpty && entries.isEmpty && reviews.isEmpty { Text("已加载的消息中暂无待处理项或提醒").foregroundStyle(.secondary) }
             else {
                 ScrollView {
                     LazyVStack(spacing:12) {
+                        ForEach(health) { notice in
+                            VStack(alignment: .leading) {
+                                Text(notice.title).font(.headline)
+                                Text(notice.detail)
+                                Text(notice.date, format: .dateTime).font(.caption).foregroundStyle(.secondary)
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                        }
                         ForEach(reviews) { task in
                             Button { dismiss(); store.openTask(task) } label: {
                                 HStack {

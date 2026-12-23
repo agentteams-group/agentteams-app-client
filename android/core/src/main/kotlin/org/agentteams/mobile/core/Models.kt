@@ -53,6 +53,32 @@ class ServerAddress(raw: String) {
 @Serializable data class Profile(val name: String, val permissionLevel: Int) {
     val isPlatformAdmin: Boolean get() = permissionLevel == 1
 }
+@Serializable data class ModelHealthReminder(val id: String, val reason: String, val at: String, val recipient: String) {
+    val detail: String get() = when (reason) {
+        "network" -> "网络连接失败，请检查网关连接。"
+        "timeout" -> "请求超时，请检查模型服务和网关连接。"
+        "authentication" -> "身份验证失败，请检查模型凭据。"
+        "billing_or_quota" -> "请检查模型服务余额和配额。"
+        "rate_limit_or_quota" -> "请检查模型服务限流和配额。"
+        "model_or_endpoint" -> "请检查模型名称和服务地址。"
+        "upstream_unavailable" -> "模型服务暂时不可用。"
+        else -> "请检查模型配置和网关连接。"
+    }
+}
+
+data class ModelHealthNotice(val id: String, val title: String, val detail: String, val instant: java.time.Instant)
+
+fun List<Assistant>.healthNotices(user: String): List<ModelHealthNotice> {
+    if (user.isEmpty()) return emptyList()
+    return flatMap { manager ->
+        manager.modelHealthReminders.mapNotNull { item ->
+            if (item.recipient != user || item.id.isEmpty()) return@mapNotNull null
+            val at = runCatching { java.time.Instant.parse(item.at) }.getOrNull() ?: return@mapNotNull null
+            ModelHealthNotice(item.id, manager.name + " · 模型健康检查失败", item.detail, at)
+        }
+    }.distinctBy { it.id }.sortedByDescending { it.instant }
+}
+
 @Serializable data class Assistant(
     val name: String,
     val phase: String = "",
@@ -65,6 +91,7 @@ class ServerAddress(raw: String) {
     val state: String? = null,
     val agentStatus: String? = null,
     val runningTaskCount: Int? = null,
+    val modelHealthReminders: List<ModelHealthReminder> = emptyList(),
 ) { val id: String get() = matrixUserID.ifEmpty { name } }
 @Serializable data class ManagerList(val managers: List<Assistant> = emptyList())
 @Serializable data class WorkerList(val workers: List<Assistant> = emptyList())

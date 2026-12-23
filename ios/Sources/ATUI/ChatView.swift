@@ -290,7 +290,7 @@ struct ChatView: View {
                         store.allAssistants.first { $0.matrixUserID == target }?.isOnline
                     }
                     let role = identity?.team.map { "团队助手 · " + $0 } ?? "平台助手"
-                    AssistantIdentity(store:store,roomID:destination.parentID ?? destination.id,name:displayTitle,role:destination.parentID == nil ? role : identity?.name ?? role,online:online,staticAvatar:destination.parentID != nil) {
+                    AssistantIdentity(store:store,roomID:destination.id,parentID:destination.parentID,name:displayTitle,role:destination.parentID == nil ? role : identity?.name ?? role,online:online) {
                         assistantActions = true
                     }.popover(isPresented:$assistantActions) {
                         VStack(alignment:.leading,spacing:0) {
@@ -2291,6 +2291,7 @@ private struct MessageBubble: View {
     }
 
     var body: some View {
+        let reminder = AssistantReminder(message,user:store.session?.userID ?? "")
         let name = mine ? "你" : room?.members[message.sender] ?? message.sender.components(separatedBy: ":").first ?? message.sender
         let recipient = message.redundantAssistantRecipient(user:store.session?.userID,peer:assistantPeer)
         let mentions = MessageMentions(members:room?.members ?? [:],explicit:message.mentionedUsers.filter { $0 != recipient })
@@ -2323,7 +2324,9 @@ private struct MessageBubble: View {
                     }
                 }
                 let references = TeamFile.references(in:message,teams:store.teams)
-                let gallery = chatGalleryImages(references,photo:message.imageURI == nil ? nil : message.attachment)
+                let album = message.imageAlbum
+                let gallery = album.isEmpty ? chatGalleryImages(references,photo:message.imageURI == nil ? nil : message.attachment)
+                    : album.map { BrowserFile.workspace($0.file) }
                 let approval = agent ? Approval(message:message,roomID:roomID) : nil
                 let prompt = approval?.codexPrompt(message.body)
                 let displayText = prompt == nil
@@ -2350,6 +2353,12 @@ private struct MessageBubble: View {
                                 assistantAnswer:assistantAnswer,historicalAnswer:historicalAnswer)
                     } else if agent, let id = message.assignment, let task = store.tasks.first(where: { $0.taskID == id && $0.roomID == roomID }) {
                         TaskCard(store: store, task: task, sender: name)
+                    } else if let reminder {
+                        AssistantReminderCard(reminder:reminder,message:message,
+                            canFill:draft.canBeginEditing && draft.text.isEmpty && draft.reply == nil) { text in
+                            draft.text = text
+                            draft.transaction = UUID().uuidString
+                        }.id(message.id)
                     } else if agent, let title = message.modelHealthTitle {
                         DisclosureGroup(title) { Text(message.body).textSelection(.enabled) }
                             .font(.meta).foregroundStyle(Color.muted)
@@ -2361,7 +2370,7 @@ private struct MessageBubble: View {
                     }
                 }
                 if !gallery.isEmpty {
-                    ChatImageGallery(store:store,files:gallery).id(store.session?.dashboardID)
+                    ChatImageGallery(store:store,files:gallery,captions:album.map(\.caption)).id(store.session?.dashboardID)
                         .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
                 }
                 #if os(iOS)
@@ -2402,7 +2411,7 @@ private struct MessageBubble: View {
                 ForEach(relatedAttachments,id:\.id) { item in
                     if let file = item.attachment { attachmentView(file,imageURI:item.imageURI,delivery:agent ? item.delivery : nil).padding(.top,assistant ? 6 : 0) }
                 }
-                if mine || elapsed != nil || (assistant && process == nil && message.execution == nil && !message.hasSeparateRunStatus) {
+                if reminder == nil && (mine || elapsed != nil || (assistant && process == nil && message.execution == nil && !message.hasSeparateRunStatus)) {
                     MessageHeader(message:message,name:name,process:false,receipt:receipt,elapsed:elapsed,hideName:assistant,openReading:openReading)
                 }
                 if let approval {

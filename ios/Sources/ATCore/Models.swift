@@ -107,7 +107,44 @@ public struct Profile: Decodable, Sendable, Equatable {
     public let accessibleTeams: [String]?
 }
 
+public struct ModelHealthReminder: Decodable, Equatable, Sendable {
+    public let id, reason, at, recipient: String
+
+    var detail: String {
+        switch reason {
+        case "network": return "网络连接失败，请检查网关连接。"
+        case "timeout": return "请求超时，请检查模型服务和网关连接。"
+        case "authentication": return "身份验证失败，请检查模型凭据。"
+        case "billing_or_quota": return "请检查模型服务余额和配额。"
+        case "rate_limit_or_quota": return "请检查模型服务限流和配额。"
+        case "model_or_endpoint": return "请检查模型名称和服务地址。"
+        case "upstream_unavailable": return "模型服务暂时不可用。"
+        default: return "请检查模型配置和网关连接。"
+        }
+    }
+}
+
+public struct ModelHealthNotice: Identifiable, Sendable {
+    public let id, title, detail: String
+    public let date: Date
+
+    public static func collect(_ managers: [Assistant], user: String) -> [Self] {
+        guard !user.isEmpty else { return [] }
+        var seen = Set<String>()
+        var result: [Self] = []
+        for manager in managers {
+            for item in manager.modelHealthReminders ?? [] where item.recipient == user && !item.id.isEmpty {
+                guard let date = (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(item.at))
+                    ?? (try? Date.ISO8601FormatStyle().parse(item.at)), seen.insert(item.id).inserted else { continue }
+                result.append(Self(id: item.id, title: manager.name + " · 模型健康检查失败", detail: item.detail, date: date))
+            }
+        }
+        return result.sorted { $0.date > $1.date }
+    }
+}
+
 public struct Assistant: Decodable, Identifiable, Sendable, Equatable {
+    public var modelHealthReminders: [ModelHealthReminder]? = nil
     public var agentStatus: String? = nil
     public var runningTaskCount: Int? = nil
     public let state: String?

@@ -19,7 +19,6 @@ private struct PersistSymbol: View {
             }
         }
         .frame(width:24,height:24)
-        .foregroundStyle(Color.primary)
         .accessibilityHidden(true)
     }
 }
@@ -44,6 +43,7 @@ private struct PersistChip: View {
     let store: AppStore
     let task: BoardTask
     let record: TaskRecord
+    @Environment(\.colorScheme) private var scheme
     @State private var snapshot: TaskSnapshot.Detail?
     @State private var showing = false
     @State private var failed = false
@@ -63,7 +63,9 @@ private struct PersistChip: View {
     }
 
     var body: some View {
-        let color = Color.primary
+        let inactive = failed || paused || watch?.state == "unavailable"
+        let color = inactive ? (scheme == .dark ? Color.orange : Color(red:0.57,green:0.30,blue:0.02))
+            : (scheme == .dark ? Color.mint : Color(red:0.02,green:0.40,blue:0.29))
         HStack {
             if let watch, !["completed","cancelled","revision"].contains(status) {
                 Button { showing = true } label: {
@@ -74,7 +76,7 @@ private struct PersistChip: View {
                         Image(systemName:"chevron.right").font(.caption2.bold()).opacity(0.7)
                     }
                     .foregroundStyle(color).padding(.leading,9).padding(.trailing,12).padding(.vertical,4)
-                    .background(color.opacity(0.065),in:Capsule())
+                    .background((inactive ? Color.orange : Color.mint).opacity(scheme == .dark ? 0.15 : 0.11),in:Capsule())
                     .frame(minHeight:44).contentShape(Rectangle())
                 }.buttonStyle(.plain)
                 .accessibilityIdentifier("chat.persist")

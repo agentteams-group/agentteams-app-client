@@ -401,8 +401,15 @@ struct TaskPanel: View {
         let event = detail["originEventId"]?.string ?? (WorkItemRecord.roomID(origin?.text("room_id") ?? "") == source
             ? origin?.text("event_id") ?? "" : "")
         return HStack {
-            if !archived,store.conversations.contains(where:{ $0.id == taskRoom }) {
-                Button { store.openRoom(taskRoom) } label: {
+            if !archived, !taskRoom.isEmpty {
+                Button {
+                    if store.conversations.contains(where:{ $0.id == taskRoom }) {
+                        store.openRoom(taskRoom)
+                    } else {
+                        store.error = TaskRecord.roomAccessHint(joined: store.matrix.rooms[taskRoom] != nil,
+                                                                invited: store.matrix.invites[taskRoom] != nil)
+                    }
+                } label: {
                     Image(systemName:"text.bubble").frame(width:22,height:24)
                 }.help("进入任务房间").accessibilityLabel("进入任务房间")
             }
@@ -529,6 +536,11 @@ struct TaskPanel: View {
         }
     }
 
+    private func account(_ raw: String?) -> String {
+        guard let raw, !raw.isEmpty else { return "" }
+        let name = raw.components(separatedBy: ":")[0]
+        return name.hasPrefix("@") ? name : "@" + name
+    }
     @ViewBuilder var overview: some View {
         if item.main, detail.text("kind") == "main", !archived,
            ["planned","assigned","in_progress","submitted"].contains(detail.text("status")) || detail["persist"]?.object != nil {
@@ -539,7 +551,13 @@ struct TaskPanel: View {
         if let total = progress.total {
             ProgressView("子任务进度 · \(progress.done) / \(total)",value:Double(progress.done),total:Double(total)).tint(Color.running)
         }
-        Text([item.owner,item.team].filter { !$0.isEmpty }.joined(separator:"  ·  "))
+        let admin = store.teams.first { !item.team.isEmpty && ($0.text("name") == item.team || $0.text("teamName") == item.team) }?["admin"]?.object
+        let person = account(admin?.text("matrixUserId").nonEmptyValue ?? admin?.text("name"))
+        let source = account(meta["task_origin"]?.object?.text("requester").nonEmptyValue ?? meta.text("requester"))
+        Text(!person.isEmpty && person == source ? "负责人兼发起人 " + person :
+             "负责人 " + (person.isEmpty ? "未指定" : person) + (source.isEmpty ? "" : "  ·  发起人 " + source))
+            .font(.callout).foregroundStyle(Color.muted).textSelection(.enabled)
+        Text(["负责 Agent " + (item.owner.isEmpty ? "未分配" : account(item.owner)),item.team].filter { !$0.isEmpty }.joined(separator:"  ·  "))
             .font(.callout).foregroundStyle(Color.muted).textSelection(.enabled)
         if !item.room.isEmpty {
             RoomTokenMeter(api:store.api,session:store.session,room:item.room).id(item.room)
@@ -644,3 +662,5 @@ struct TaskPanel: View {
         catch { traceError = error.localizedDescription }
     }
 }
+
+private extension String { var nonEmptyValue: String? { isEmpty ? nil : self } }

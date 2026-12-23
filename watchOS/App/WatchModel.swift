@@ -83,6 +83,7 @@ struct Card: Identifiable, Equatable {
 }
 
 struct Board {
+    var health: [ModelHealthNotice] = []
     var destinations: [Destination] = []
     var cards: [Card] = []
     var pending: [Card] { cards.filter(\.pending) }

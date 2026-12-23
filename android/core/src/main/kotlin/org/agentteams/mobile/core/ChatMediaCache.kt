@@ -20,8 +20,9 @@ class ChatMediaCache(private val root: File, private val budget: Long = 512L * 1
         }
     }
 
-    suspend fun attachment(api: ApiClient, session: AccountSession, url: String, thumbnail: Boolean = false): FilePayload =
+    suspend fun attachment(api: ApiClient, session: AccountSession, url: String, thumbnail: Boolean = false, expectedSize: Long? = null): FilePayload =
         withContext(Dispatchers.IO) {
+            val expected = expectedSize?.takeIf { !thumbnail && it > 0 }
             val directory = File(root, digest(session.id))
             val target = File(directory, digest(listOf(session.matrix, session.userId, url).joinToString("\u0000")))
             val stamp = synchronized(this@ChatMediaCache) { generation }
@@ -32,7 +33,7 @@ class ChatMediaCache(private val root: File, private val budget: Long = 512L * 1
                     if (length in 1..(if (thumbnail) 4 else 64) * 1024 * 1024) {
                         val bytes = ByteArray(length)
                         input.readFully(bytes)
-                        if (input.read() == -1) {
+                        if ((expected == null || expected == length.toLong()) && input.read() == -1) {
                             target.setLastModified(System.currentTimeMillis())
                             return@withContext FilePayload(bytes, mime)
                         }
@@ -40,7 +41,8 @@ class ChatMediaCache(private val root: File, private val budget: Long = 512L * 1
                 }
             } catch (_: IOException) { /* Missing or incomplete. */ }
 
-            val payload = api.attachment(session, url, thumbnail)
+            val payload = readOriginal(thumbnail) { api.attachment(session, url, thumbnail) }
+            if (expected != null && payload.bytes.size.toLong() != expected) throw IOException("附件下载不完整，请重试")
             if (payload.bytes.isEmpty() || payload.bytes.size > budget) return@withContext payload
             try {
                 directory.mkdirs()
@@ -65,5 +67,19 @@ class ChatMediaCache(private val root: File, private val budget: Long = 512L * 1
             .sortedByDescending { it.lastModified() }.forEachIndexed { index, file ->
                 if (index >= 512 || file.length() > remaining) file.delete() else remaining -= file.length()
             }
+    }
+}
+
+// Only replay immutable reads on transient transport errors. HTTP failures and cancellation propagate.
+internal suspend fun readOriginal(thumbnail: Boolean, read: suspend () -> FilePayload): FilePayload {
+    var attempt = 0
+    while (true) {
+        try {
+            return read()
+        } catch (failure: IOException) {
+            if (thumbnail || attempt >= 2 || (failure !is java.net.SocketTimeoutException &&
+                    failure !is java.net.SocketException && failure !is EOFException)) throw failure
+            kotlinx.coroutines.delay(if (attempt++ == 0) 300L else 900L)
+        }
     }
 }

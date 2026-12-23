@@ -1069,7 +1069,12 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                             }) { time ->
                                 val waitingForDecision = runLabel != null && execution?.appliesTo(message) == true
                                 Column {
-                                    MessageBubble(message, messages.lastIndex - index < historyEnd && hit == null && !message.streaming && !message.stopped, time, elapsed[message.id], state, model, thumbnails, previous, inlineReply, compactApproval, waitingForDecision, runLabel.takeIf { message.id == summaryId }, focusedCall, focusedActivity, stop, ::locate, assistantPeer, groupReadStatus, managerInput, secureMarkers[message.id], preview = { referencePreview = it }, review = { text ->
+                                    MessageBubble(message, messages.lastIndex - index < historyEnd && hit == null && !message.streaming && !message.stopped, time, elapsed[message.id], state, model, thumbnails, previous, inlineReply, compactApproval, waitingForDecision, runLabel.takeIf { message.id == summaryId }, focusedCall, focusedActivity, stop, ::locate, assistantPeer, groupReadStatus, managerInput, secureMarkers[message.id],
+                                        fillReminder = if (!writable || !canReplaceDraft() || draft.isNotEmpty()) null else { value ->
+                                            draft = value
+                                            inputError = null
+                                            transaction = UUID.randomUUID().toString()
+                                        }, preview = { referencePreview = it }, review = { text ->
                                         if (!canReplaceDraft()) {
                                             inputError = "请先处理当前草稿或引用，再选择审查问题"
                                         } else {
@@ -1179,7 +1184,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                 }
             }
             item { SectionTitle("会话文件") }
-            val files = visible.flatMap { if (it.hasFile) listOf(it) else it.relatedFiles }
+            val files = visible.flatMap { if (it.hasFile) it.imageAlbum.ifEmpty { listOf(it) } else it.relatedFiles }
             items(files.asReversed()) { entry ->
                 SummaryRow(entry.flaggedArtifact?.name ?: entry.content.text("filename") ?: entry.body, entry.sender, account = state.avatarKey(entry.sender)) {
                     contextOpen = false
@@ -1375,7 +1380,10 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
     return null
 }
 
-@Composable private fun MessageBubble(message: ChatMessage, historical: Boolean, time: String, elapsed: Long?, state: AppState, model: AppViewModel, thumbnails: ChatThumbnails, previous: ChatMessage?, inlineReply: String?, compactApproval: Boolean, waitingForDecision: Boolean, runLabel: String?, focusedCall: String?, focusedActivity: String?, stop: (() -> Unit)?, locate: (String) -> Unit, assistantPeer: String?, groupReadStatus: Boolean, managerInput: ManagerInputContext?, secureMarker: SecureInputMarker?, preview: (FileReference) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
+@Composable private fun MessageBubble(message: ChatMessage, historical: Boolean, time: String, elapsed: Long?, state: AppState, model: AppViewModel, thumbnails: ChatThumbnails, previous: ChatMessage?, inlineReply: String?, compactApproval: Boolean, waitingForDecision: Boolean, runLabel: String?, focusedCall: String?, focusedActivity: String?, stop: (() -> Unit)?, locate: (String) -> Unit, assistantPeer: String?, groupReadStatus: Boolean, managerInput: ManagerInputContext?, secureMarker: SecureInputMarker?, fillReminder: ((String) -> Unit)?, preview: (FileReference) -> Unit, review: (String) -> Unit, action: (String) -> Unit) {
+    val reminder = message.isReminderFor(state.session?.userId.orEmpty()) &&
+        message.content.text("msgtype") == "m.text" &&
+        !message.content.obj("org.agentteams.assistant_reminder")?.text("requestId").isNullOrBlank()
     val mine = message.sender == state.session?.userId
     val room = state.matrix.rooms[state.selectedRoom?.id]
     val name = if (mine) "你" else room?.members?.get(message.sender)?.removePrefix("@")?.substringBefore(':') ?: message.sender
@@ -1465,6 +1473,9 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
                     key(managerInput,secureMarker.id) { ManagerSecureInputCard(managerInput,secureMarker,model) }
                 }
                 else if (message.blocks.isNotEmpty() || message.runProcess != null) RunContent(message, state, model, link, linkedTask != null, runLabel, focusedCall, review, focusedActivity, stop, recipient, historical) { menu = true }
+                else if (reminder && request == null) {
+                    ReminderCard(message, time, fillReminder) { menu = true }
+                }
                 else if (healthTitle != null) {
                     var expanded by remember(message.id) { mutableStateOf(false) }
                     Text(if (expanded) "▾ $healthTitle" else "▸ $healthTitle",
@@ -1515,7 +1526,8 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
                 val owner = room?.let { state.referenceTeam(it.id) }
                 ReferenceList(message.fileRefs, owner, state, model, thumbnails, preview)
             }
-            if (message.hasFile) ChatAttachment(message, state, model, thumbnails)
+            if (message.imageAlbum.isNotEmpty()) ChatGallery(message.imageAlbum, state, model, thumbnails, showCaption = true)
+            else if (message.hasFile) ChatAttachment(message, state, model, thumbnails)
             val images = message.relatedFiles.filter {
                 it.content.text("msgtype") == "m.image" && it.attachment != null && it.flaggedArtifact == null
             }
@@ -1535,7 +1547,7 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
                     state.writable(room.id))
                 ApprovalCard(request, state.sending, status, message.decisionActivity, focusedActivity) { approve, txn -> model.answer(request, approve, txn) }
             }
-            if (!process) Row(Modifier.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (!process && !reminder) Row(Modifier.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 val muted = MaterialTheme.colorScheme.onSurfaceVariant
                 val style = MaterialTheme.typography.bodyMedium
                 if (mine && groupReadStatus) {
@@ -1634,7 +1646,7 @@ internal class ChatThumbnails {
     }
 }
 
-@Composable private fun ChatGallery(images: List<ChatMessage>, state: AppState, model: AppViewModel, thumbnails: ChatThumbnails) {
+@Composable private fun ChatGallery(images: List<ChatMessage>, state: AppState, model: AppViewModel, thumbnails: ChatThumbnails, showCaption: Boolean = false) {
     var selected by rememberSaveable { mutableStateOf(images.first().id) }
     val current = images.find { it.id == selected } ?: images.first()
     var viewing by rememberSaveable { mutableStateOf(false) }
@@ -1648,6 +1660,7 @@ internal class ChatThumbnails {
             .background(Color.Black.copy(alpha=.6f), RoundedCornerShape(12.dp)).padding(horizontal=8.dp,vertical=3.dp),
             style=MaterialTheme.typography.labelSmall,color=Color.White)
     }
+    if (showCaption && current.body.isNotBlank()) Text(current.body, style = MaterialTheme.typography.bodySmall)
     LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         itemsIndexed(images, key = { _, image -> image.id }) { index, image ->
             val url = requireNotNull(image.attachment)
@@ -1718,7 +1731,7 @@ internal class ChatThumbnails {
         team.humanMembers.any { it.name == state.profile?.name } }
     val savedTeams = remember(message.id, url) { mutableStateMapOf<String, List<String>>() }
     val personalLabel = if (saved == null) "保存到我的文件" else "已保存 · 打开个人文件"
-    val original = remember(message.id, url, filename) { PreviewRequest(filename, origin = "会话附件") { model.attachment(url) } }
+    val original = remember(message.id, url, filename, size) { PreviewRequest(filename, origin = "会话附件") { model.attachment(url, expectedSize = size) } }
     fun open() { error = null; if (view == null) originalOpen = true else view(true) }
     fun personal(payload: FilePayload? = null) = attachmentAction {
         val path = saved
@@ -1783,9 +1796,9 @@ internal class ChatThumbnails {
                                 val label = if (team.name in savedTeams) "打开 ${team.title}" else team.title
                                 label to { teamFile(team, null) }
                             },
-                            share = { attachmentAction { openAttachment(context, filename, model.attachment(url), share = true) } })
-                    }) { output -> output.write(model.attachment(url).bytes) }
-            }) { model.attachment(url) }
+                            share = { attachmentAction { openAttachment(context, filename, model.attachment(url, expectedSize = size), share = true) } })
+                    }) { output -> output.write(model.attachment(url, expectedSize = size).bytes) }
+            }) { model.attachment(url, expectedSize = size) }
         }
     } else if (artifact != null && !image) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1817,7 +1830,7 @@ internal class ChatThumbnails {
                 Row(Modifier.weight(1f).heightIn(min = 56.dp).clickable(enabled = !working) { open() }.padding(horizontal = 9.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                     val colors = MaterialTheme.colorScheme
-                    FileThumbnail(filename, size, thumbnails, url) { model.attachment(url).bytes }
+                    FileThumbnail(filename, size, thumbnails, url) { model.attachment(url, expectedSize = size).bytes }
                     Column {
                         Text(filename, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, style = MaterialTheme.typography.labelLarge)
                         Text(listOfNotNull(ext.takeIf { it.isNotEmpty() }, formattedSize).joinToString(" · "),
@@ -2159,4 +2172,61 @@ internal fun markdownRenderer(context: android.content.Context, tables: Boolean,
             view.setOnLongClickListener { onMessage(); true }
         }
     })
+}
+
+@Composable
+private fun ReminderCard(message: ChatMessage, time: String, fill: ((String) -> Unit)?, menu: () -> Unit) {
+    val card = message.content.obj("org.agentteams.assistant_reminder")?.obj("card")
+        ?.takeIf { it["version"] == JsonPrimitive(1) }
+    var expanded by rememberSaveable(message.id) { mutableStateOf(false) }
+    val dark = isSystemInDarkTheme()
+    val ink = if (dark) Color(0xff90c4ff) else Color(0xff285e9f)
+    val uri = androidx.compose.ui.platform.LocalUriHandler.current
+    Column(Modifier.widthIn(max = 520.dp).fillMaxWidth()
+        .background(if (dark) Color(0xff17293d) else Color(0xffeff5fd), RoundedCornerShape(18.dp))
+        .padding(start = 16.dp, end = 16.dp, top = 15.dp, bottom = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.Notifications, null, Modifier.size(17.dp), tint = ink)
+            Spacer(Modifier.width(5.dp))
+            Text("主动提醒", color = ink, style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.weight(1f))
+            Text(time, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        card?.text("headline")?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
+        if (expanded) {
+            SelectionContainer { Text(message.body) }
+            card?.text("contextSummary")?.takeIf { it.isNotBlank() }?.let {
+                Text("为什么提醒你", style = MaterialTheme.typography.labelLarge)
+                Text(it, style = MaterialTheme.typography.bodyMedium)
+            }
+            val links = (card?.get("sources") as? JsonArray).orEmpty().take(5).mapNotNull {
+                val source = it as? JsonObject ?: return@mapNotNull null
+                val label = source.text("label") ?: return@mapNotNull null
+                val url = source.text("url") ?: return@mapNotNull null
+                val parsed = runCatching { java.net.URI(url) }.getOrNull() ?: return@mapNotNull null
+                if (parsed.scheme == "https" && !parsed.host.isNullOrBlank() && parsed.userInfo == null) label to url else null
+            }
+            if (links.isNotEmpty()) Text("信息来源", style = MaterialTheme.typography.labelLarge)
+            links.forEach { (name, url) ->
+                Text("$name ↗", Modifier.clickable { runCatching { uri.openUri(url) } }, color = ink)
+            }
+        } else {
+            Text(card?.text("preview") ?: message.body, Modifier.combinedClickable(onClick = { expanded = true }, onLongClick = menu),
+                maxLines = 3, overflow = TextOverflow.Ellipsis)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            TextButton(onClick = { expanded = !expanded }, contentPadding = PaddingValues(0.dp)) {
+                Text(if (expanded) "收起详情 ⌃" else "查看详情 ﹀", color = ink)
+            }
+            val action = (card?.get("actions") as? JsonArray)?.firstOrNull() as? JsonObject
+            val label = action?.text("label")
+            val value = action?.text("draft")
+            if (!label.isNullOrBlank() && label.length <= 24 && !value.isNullOrBlank() && value.length <= 500) {
+                TextButton(enabled = fill != null, onClick = { fill?.invoke(value) }, contentPadding = PaddingValues(0.dp)) {
+                    Text("$label ↗", color = ink.copy(alpha = if (fill == null) .5f else 1f))
+                }
+            }
+        }
+    }
 }

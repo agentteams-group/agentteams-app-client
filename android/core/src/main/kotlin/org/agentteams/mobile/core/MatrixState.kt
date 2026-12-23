@@ -87,6 +87,28 @@ data class ChatMessage(val id: String, val sender: String, val timestamp: Long, 
     val continuedToolActive: Boolean = false,
     internal val replacesQwenPlaceholder: Boolean = false,
 ) {
+    // View-only attachment descriptors. The room still has exactly one Matrix event.
+    val imageAlbum: List<ChatMessage> by lazy {
+        val album = content.obj("com.agentteams.image_album") ?: return@lazy emptyList()
+        val images = album["images"] as? JsonArray ?: return@lazy emptyList()
+        if (content.text("msgtype") != "m.image" || attachment == null ||
+            album["version"] != JsonPrimitive(1) || images.size !in 2..20) return@lazy emptyList()
+        val media = Regex("mxc://[A-Za-z0-9.:-]+/[A-Za-z0-9_-]+")
+        images.mapIndexed { index, row ->
+            val image = row as? JsonObject ?: return@lazy emptyList()
+            val name = image.text("filename") ?: return@lazy emptyList()
+            val uri = image.text("url") ?: return@lazy emptyList()
+            if (!media.matches(uri) || index == 0 && uri != attachment ||
+                name.isBlank() || name in setOf(".", "..") || name.any { it == '/' || it == '\\' || it.isISOControl() })
+                return@lazy emptyList()
+            ChatMessage(id + "/album/" + index, sender, timestamp, image.text("caption").orEmpty(), buildJsonObject {
+                put("msgtype", "m.image")
+                put("url", uri)
+                put("filename", name)
+                image.obj("info")?.let { put("info", it) }
+            })
+        }
+    }
     val fileRefs by lazy { content.fileReferences(body) }
     val displayBody get() = withoutQuote(body).withoutReferenceSuffix(fileRefs)
     fun withoutQuote(text: String) = if (replyId != null && text.startsWith("> <@"))

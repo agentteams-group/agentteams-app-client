@@ -801,7 +801,7 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
             storage(s) { api.saveTeamFile(s, it, team, AttachmentDraftFile(name, file)) }
         }
     }
-    suspend fun attachment(url: String, thumbnail: Boolean = false) = vault.mediaCache.attachment(api, activeSession(), url, thumbnail)
+    suspend fun attachment(url: String, thumbnail: Boolean = false, expectedSize: Long? = null) = vault.mediaCache.attachment(api, activeSession(), url, thumbnail, expectedSize)
     fun attach(room: String, file: AttachmentDraft?) {
         mutable.update { it.copy(attachments = if (file == null) it.attachments - room else it.attachments + (room to file)) }
     }

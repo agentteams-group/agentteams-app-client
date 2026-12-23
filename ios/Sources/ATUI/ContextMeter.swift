@@ -290,17 +290,39 @@ struct RoomTokenMeter: View {
     let api: APIClient
     let session: AccountSession?
     let room: String
+
+    var body: some View {
+        RoomTokenContent(api: api, session: session, room: room)
+            .id(session?.id)
+            .id(room)
+    }
+}
+
+private struct RoomTokenContent: View {
+    let api: APIClient
+    let session: AccountSession?
+    let room: String
     @State private var usage: RoomTokenUsage?
     @State private var details = false
+    @State private var failures = 0
+    @State private var retryID = 0
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
         HStack(spacing:0) {
-            if let u = usage {
+            if usage == nil && failures >= 3 {
+                Button("重新加载用量") { failures = 0; retryID += 1 }.font(.caption)
+            } else if let u = usage {
                 let total = u.input + u.output
                 Button { details = true } label: {
-                    Text("\(total.formatted(.number.notation(.compactName).precision(.fractionLength(0...1)).locale(Locale(identifier:"en_US")))) tokens")
-                        .font(.caption).monospacedDigit().foregroundStyle(Color.muted).lineLimit(1)
+                    HStack(spacing: 4) {
+                        Image(systemName: "chart.bar.fill")
+                        Text("\(total.formatted(.number.notation(.compactName).precision(.fractionLength(0...1)).locale(Locale(identifier:"en_US"))))")
+                    }
+                    .font(.caption.weight(.semibold)).monospacedDigit().lineLimit(1)
+                    .foregroundStyle(Color.indigo).padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(Color.indigo.opacity(0.1), in: Capsule())
+                    .accessibilityLabel("查看 Token 用量，累计 \(total)")
                 }.buttonStyle(.plain).popover(isPresented:$details) {
                     VStack(alignment:.leading,spacing:10) {
                         Text("会话用量 · \(u.turns) 轮").font(.headline)
@@ -308,19 +330,37 @@ struct RoomTokenMeter: View {
                         LabeledContent("输入",value:u.input.formatted())
                         LabeledContent("其中缓存命中",value:u.cached.formatted())
                         LabeledContent("输出",value:u.output.formatted())
-                        Text("仅统计已上报的轮次。缓存已包含在输入中，实际费用以服务商为准。")
+                        Text("仅统计已上报的用量，数据可能有延迟。缓存已包含在输入中。")
                             .font(.caption).foregroundStyle(Color.muted).fixedSize(horizontal:false,vertical:true)
-                        Text("最近记录 \(Date(timeIntervalSince1970:Double(u.updated)).formatted())").font(.caption)
+                        Text("统计截至 \(Date(timeIntervalSince1970:Double(u.updated)).formatted(date: .abbreviated, time: .standard))").font(.caption)
+                        if failures >= 3 {
+                            Text("连续刷新失败，已暂停更新。").font(.caption)
+                            Button("重新加载") { failures = 0; retryID += 1 }
+                        } else if failures > 0 {
+                            Text("刷新失败，30 秒后重试。").font(.caption)
+                        }
                     }.padding().frame(idealWidth:285).presentationCompactAdaptation(.popover)
                 }
             }
-        }.task(id:phase == .active ? room + (session?.id.description ?? "") : "") {
-            guard phase == .active, let session else { return }
+        }.task(id: "\(phase == .active)-\(room)-\(session?.id.description ?? "")-\(retryID)") {
+            guard phase == .active, let session, failures < 3 else { return }
             repeat {
-                let result = try? await api.roomUsage(session,room:room)
-                guard !Task.isCancelled else { return }
-                usage = result
-                do { try await Task.sleep(for:.seconds(60)) } catch { return }
+                do {
+                    let next = try await api.roomUsage(session, room: room)
+                    guard !Task.isCancelled else { return }
+                    usage = next
+                    failures = 0
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    if case APIError.http(let code, _) = error, code == 401 || code == 403 {
+                        usage = nil
+                        details = false
+                        return
+                    }
+                    failures += 1
+                }
+                guard let delay = RoomTokenUsage.refreshDelay(failures: failures) else { return }
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             } while !Task.isCancelled
         }
     }

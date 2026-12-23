@@ -15,6 +15,12 @@ public struct TaskRecord: Decodable, Sendable, Equatable {
     package let created_at: JSONValue?
     package var completed_at, cancelled_at: JSONValue?
 
+    package static func roomAccessHint(joined: Bool, invited: Bool) -> String {
+        if joined { return "已加入协作房间，正在同步，请稍后重试" }
+        if invited { return "已收到协作房间邀请，请先接受邀请" }
+        return "你可以查看任务，但尚未加入协作房间。请联系团队负责人邀请你加入。"
+    }
+
     // The source is the conversation that requested work, never a fallback collaboration room.
     package static func collaborationRoom(_ value: String?, source: String?) -> String? {
         func normalize(_ raw: String?) -> String? {
@@ -61,5 +67,23 @@ public struct TaskLink: Sendable {
     public func resolve(in tasks: [BoardTask]) -> BoardTask? {
         let matches = tasks.filter { $0.taskID == taskID && $0.roomID == roomID }
         return matches.count == 1 ? matches.first : nil
+    }
+}
+
+package struct TaskAccounts {
+    package static func account(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let name = raw.components(separatedBy: ":")[0]
+        return name.hasPrefix("@") ? name : "@" + name
+    }
+    package let summary: String
+    package init(admin: String?, requester: String?) {
+        let person = Self.account(admin)
+        let source = Self.account(requester)
+        if let person, person == source {
+            summary = "负责人兼发起人 " + person
+        } else {
+            summary = "负责人 " + (person ?? "未指定") + (source.map { "  ·  发起人 " + $0 } ?? "")
+        }
     }
 }

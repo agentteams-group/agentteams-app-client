@@ -27,7 +27,8 @@ fun Approval.allowed(): Boolean {
         tool.lowercase() in setOf("read", "read_file", "list_files")
 }
 
-data class Board(val routes: List<Route> = emptyList(), val items: List<Item> = emptyList()) {
+data class Board(val routes: List<Route> = emptyList(), val items: List<Item> = emptyList(),
+                 val health: List<ModelHealthNotice> = emptyList()) {
     val pending get() = items.filter { it.pending }
     val active get() = items.filter { it.run != null }
     val recent get() = items.filter { !it.pending && it.run == null }
@@ -118,7 +119,7 @@ fun assemble(state: MatrixState, user: String, profile: Profile, managers: List<
             task = task.takeIf { it.task_kind == "main" && (label in setOf("进行中", "待执行", "待验收") || it.persist != null) },
             mayManage = profile.isPlatformAdmin || teams.any { it.matches(task.team_id) && it.isAdmin(profile, user) })
     }
-    return Board(routes, items.distinctBy { it.key })
+    return Board(routes, items.distinctBy { it.key }, managers.healthNotices(user))
 }
 
 suspend fun ApiClient.board(s: AccountSession): Board = coroutineScope {

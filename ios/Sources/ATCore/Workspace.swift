@@ -239,6 +239,25 @@ extension ChatMessage {
         return uri
     }
 
+    // Only a complete, explicitly grouped event may replace the standard Matrix cover.
+    public var imageAlbum: [(file: WorkspaceFile, caption: String)] {
+        guard content["msgtype"] == .string("m.image"), let cover = attachment,
+              let album = content["com.agentteams.image_album"]?.object, album["version"] == .number(1),
+              case .array(let images) = album["images"], (2...20).contains(images.count) else { return [] }
+        var result = [(WorkspaceFile, String)]()
+        for image in images {
+            guard let fields = image.object, let uri = fields["url"]?.string,
+                  uri.range(of:"^mxc://[A-Za-z0-9.:-]+/[A-Za-z0-9_-]+$",options:.regularExpression) != nil,
+                  let name = fields["filename"]?.string, WorkspaceFile.safeName(name),
+                  !result.isEmpty || fields["url"] == content["url"] else { return [] }
+            var size: Int64?
+            if case .number(let n) = fields["info"]?.object?["size"] { size = Int64(exactly:n) }
+            let file = result.isEmpty ? cover : WorkspaceFile(name:name, source:.matrix(uri), size:size)
+            result.append((file, fields["caption"]?.string ?? ""))
+        }
+        return result
+    }
+
     public var attachment: WorkspaceFile? {
         let file = content["org.agentteams.task_artifact"]?.object
         if let file, file["referenceOnly"] == .bool(true) {

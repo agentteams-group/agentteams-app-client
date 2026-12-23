@@ -12,7 +12,11 @@ func roomFiles(_ rows: [ConversationRow], teams: [Team]) -> (items:[BrowserFile]
     for row in rows {
         let message = row.message
         var photos = [BrowserFile]()
-        if let attachment = message.attachment {
+        let album = message.imageAlbum
+        if !album.isEmpty {
+            photos = album.map { .workspace($0.file) }
+            items.append(contentsOf:photos)
+        } else if let attachment = message.attachment {
             items.append(.workspace(attachment))
             if message.imageURI != nil { photos.append(.workspace(attachment)) }
         }
@@ -35,7 +39,7 @@ func roomFiles(_ rows: [ConversationRow], teams: [Team]) -> (items:[BrowserFile]
     return (items,photos)
 }
 
-// Matrix carries a single m.image. Only explicit file references belong to the same message.
+// A standard single image can also have explicit workspace references.
 func chatGalleryImages(_ references: [TeamFile], photo: WorkspaceFile?) -> [BrowserFile] {
     guard !references.isEmpty else { return [] }
     var files = photo.map { [BrowserFile.workspace($0)] } ?? []
@@ -90,6 +94,7 @@ struct ChatReferenceList: View {
 struct ChatImageGallery: View {
     let store: AppStore
     let files: [BrowserFile]
+    var captions: [String] = []
     @State private var selected: BrowserFile?
     @State private var previews = [BrowserFile:Image]()
     @State private var unavailable = Set<BrowserFile>()
@@ -146,6 +151,9 @@ struct ChatImageGallery: View {
                     if files.indices.contains(next) { selected = files[next] }
                 })
                 #endif
+                if let i = files.firstIndex(of:current), captions.indices.contains(i), !captions[i].isEmpty {
+                    Text(verbatim:captions[i]).font(.subheadline).foregroundStyle(.secondary)
+                }
                 if files.count > 1 {
                     ScrollViewReader { proxy in
                         ScrollView(.horizontal) {

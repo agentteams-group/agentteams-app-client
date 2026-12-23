@@ -14,6 +14,49 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.*
 
 class ApiTest {
+    @Test fun healthEventsAreScopedDatedAndUnique() {
+        val manager = Assistant("lead", modelHealthReminders = listOf(
+            ModelHealthReminder("b", "timeout", "2026-12-23T01:00:01Z", "other"),
+            ModelHealthReminder("a", "timeout", "invalid", "admin"),
+            ModelHealthReminder("a", "network", "2026-12-23T09:00:00+08:00", "admin"),
+            ModelHealthReminder("b", "timeout", "2026-12-23T01:00:00.123Z", "admin")
+        ))
+        val managers = listOf(manager, manager)
+        assertEquals(listOf("b", "a"), managers.healthNotices("admin").map { it.id })
+        assertTrue(managers.healthNotices("").isEmpty())
+        assertTrue(managers.healthNotices("guest").isEmpty())
+        assertTrue(emptyList<Assistant>().healthNotices("admin").isEmpty())
+    }
+
+    @Test fun usageBacksOffAndPausesUntilReset() {
+        assertEquals(listOf(10000L,30000L,30000L,null,null,10000L),
+            listOf(0,1,2,3,4,0).map { RoomUsage.refreshDelayMillis(it) })
+    }
+
+    @Test fun originalRecoveryOnlyRetriesTransientReads() = runBlocking {
+        var calls = 0
+        val result = readOriginal(false) {
+            if (++calls == 1) throw java.net.SocketTimeoutException()
+            FilePayload(byteArrayOf(1), "image/png")
+        }
+        assertEquals(1, result.bytes.size)
+        assertEquals(2, calls)
+        assertFailsWith<java.io.IOException> { readOriginal(false) { calls++; throw java.io.IOException() } }
+        assertEquals(3, calls)
+    }
+
+    @Test fun incompleteOriginalDoesNotPoisonCache() = runBlocking {
+        val root = kotlin.io.path.createTempDirectory().toFile()
+        try {
+            val cache = ChatMediaCache(root)
+            enqueue("a")
+            enqueue("abc")
+            assertFailsWith<java.io.IOException> { cache.attachment(api, session(), "mxc://s/file", expectedSize = 3) }
+            assertEquals("abc", cache.attachment(api, session(), "mxc://s/file", expectedSize = 3).bytes.decodeToString())
+            assertEquals(2, server.requestCount)
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun moveVerifiesDestinationBeforeConditionalDelete() = runBlocking {
         val editor = FileEditor(api,session(),"alice",null,null)
         enqueue("""{"entries":[]}""")
@@ -133,6 +176,14 @@ class ApiTest {
         }
     }
 
+    @Test fun assistantUsesOnlyRoomActivity() {
+        val agent = Assistant("lead").copy(agentStatus="running", runningTaskCount=1)
+        assertEquals(AssistantMotion.IDLE, AssistantMotion.resolve(true, agent, false, false))
+        assertEquals(AssistantMotion.WORKING, AssistantMotion.resolve(true, agent.copy(agentStatus="waiting_user"), true, false))
+        assertEquals(AssistantMotion.STILL, AssistantMotion.resolve(true, agent, true, true))
+        assertEquals(AssistantMotion.STILL, AssistantMotion.resolve(true, agent.copy(agentStatus="disabled"), true, false))
+    }
+
     @Test fun assistantMotionSeparatesWorkingFromContinuousIdle() {
         val agent = Assistant("lead")
         val idle = AssistantMotion.resolve(true, agent, false, false)
@@ -145,9 +196,9 @@ class ApiTest {
         assertTrue((0 until 200).all { work.step(it).first in 6..11 })
         assertEquals(6, work.step(0).first)
         assertEquals(0, idle.step(0).first)
-        assertEquals(work, AssistantMotion.resolve(true, agent.copy(agentStatus="running"), false, false))
-        assertEquals(work, AssistantMotion.resolve(true, agent.copy(runningTaskCount=1), false, false))
-        assertEquals(AssistantMotion.STILL, AssistantMotion.resolve(true, agent.copy(agentStatus="waiting_user"), true, false))
+        assertEquals(idle, AssistantMotion.resolve(true, agent.copy(agentStatus="running"), false, false))
+        assertEquals(idle, AssistantMotion.resolve(true, agent.copy(runningTaskCount=1), false, false))
+        assertEquals(work, AssistantMotion.resolve(true, agent.copy(agentStatus="waiting_user"), true, false))
         assertEquals(AssistantMotion.STILL, AssistantMotion.resolve(false, agent, true, false))
         assertEquals(AssistantMotion.STILL, AssistantMotion.resolve(true, agent, true, true))
     }

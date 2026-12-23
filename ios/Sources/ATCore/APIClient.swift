@@ -447,11 +447,18 @@ public final class APIClient: @unchecked Sendable {
 }
 
 package struct RoomTokenUsage: Decodable, Sendable {
+    package static func refreshDelay(failures: Int) -> Int? {
+        failures >= 3 ? nil : (failures == 0 ? 10 : 30)
+    }
     package let input, output, cached, turns, updated: Int
 }
 extension APIClient {
     package func roomUsage(_ s: AccountSession, room: String) async throws -> RoomTokenUsage {
-        try await perform(RoomTokenUsage.self, server:s.controller,path:["api","v1","chat","usage"],
+        let result = try await perform(RoomTokenUsage.self, server:s.controller,path:["api","v1","chat","usage"],
                           token:s.accessToken,method:"GET",query:["room_id":room],body:nil,noStore:true)
+        guard result.updated > 0, result.updated <= 8_640_000_000_000, result.turns >= 0,
+              result.input >= 0, result.output >= 0, result.input <= Int.max - result.output,
+              result.cached >= 0, result.cached <= result.input else { throw APIError.invalidResponse }
+        return result
     }
 }

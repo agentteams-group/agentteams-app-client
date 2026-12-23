@@ -63,9 +63,16 @@ suspend fun ApiClient.chatContext(session: AccountSession, room: String, agent: 
         body = action?.let { JsonObject(ids.mapValues { JsonPrimitive(it.value) }) }, noStore = true))
 }
 
-@Serializable data class RoomUsage(val input: Long, val output: Long, val cached: Long, val turns: Long) {
+@Serializable data class RoomUsage(val input: Long, val output: Long, val cached: Long, val turns: Long, val updated: Long) {
+    companion object {
+        fun refreshDelayMillis(failures: Int): Long? = when {
+            failures >= 3 -> null
+            failures == 0 -> 10_000L
+            else -> 30_000L
+        }
+    }
     init {
-        require(input in 0..Long.MAX_VALUE/2 && output in 0..Long.MAX_VALUE/2 && cached in 0..input && turns > 0)
+        require(input in 0..Long.MAX_VALUE/2 && output in 0..Long.MAX_VALUE/2 && cached in 0..input && turns >= 0 && updated in 1..8_640_000_000_000L)
     }
     val total get() = input + output
     val summary get() = when {
