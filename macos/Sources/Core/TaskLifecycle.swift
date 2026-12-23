@@ -53,7 +53,11 @@ extension WorkItemRecord {
     }
 
     func canCancel(_ detail:Object,level:Int?,teams:[Object]) -> Bool {
-        guard cancellable,!key.isEmpty,level == 1 || (level == 2 && !team.isEmpty &&
+        return cancellable && canManage(detail,level:level,teams:teams)
+    }
+
+    func canManage(_ detail:Object,level:Int?,teams:[Object]) -> Bool {
+        guard !key.isEmpty,level == 1 || (level == 2 && !team.isEmpty &&
             teams.contains { $0.text("name") == team || $0.text("teamName") == team }) else { return false }
         if workflowNode {
             return !project.isEmpty && detail.text("task_id") == key && detail.text("project_id") == project

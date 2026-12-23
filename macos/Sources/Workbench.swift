@@ -326,6 +326,7 @@ struct Workbench: View {
 }
 
 struct TaskPanel: View {
+    @Environment(\.accessibilityReduceMotion) private var reducePersistMotion
     @Bindable var store: Workspace
     let item: WorkItemRecord
     @State private var detail: Object = [:]
@@ -457,7 +458,82 @@ struct TaskPanel: View {
         catch { errors.append("产物 · " + error.localizedDescription) }
         #endif
     }
+    @State private var persistGoal = ""
+    @State private var savingWatch = false
+    @State private var watchError: String?
+    @State private var watchRevision = 0
+
+    func updateWatch(_ mode: String) async {
+        guard let session = store.session, !savingWatch else { return }
+        savingWatch = true
+        watchRevision += 1
+        defer { savingWatch = false }
+        let url = mode == "follow_up" ? persistGoal.trimmingCharacters(in:.whitespacesAndNewlines) : ""
+        do {
+            let response = try await store.api.controllerJSON(session,item.path + ["persist"],query:item.query,
+                method:"POST",body:["mode":.string(mode),"goal":.string(url)])
+            guard let task = response["task"]?.object,task.text("id") == item.key,task.text("team") == item.team,
+                  (task["persist"]?.object?.text("mode") ?? "off") == mode,
+                  (url.isEmpty || task["persist"]?.object?.text("goal") == url) else { throw APIError.invalidResponse }
+            detail = task
+            persistGoal = ""
+            watchError = nil
+        } catch { watchError = error.localizedDescription }
+    }
+
+    var persistPanel: some View {
+        let watch = detail["persist"]?.object
+        let labels = ["tracking":"跟进中","checking":"核对目标","pending":"等待首次巡检","unavailable":"读取失败"]
+        return VStack(alignment:.leading,spacing:6) {
+            HStack {
+                if let watch {
+                    let paused = reducePersistMotion || item.status == "blocked" || watch.text("state") == "unavailable"
+                    TimelineView(.animation(minimumInterval: 1.0 / 24, paused: paused)) { time in
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .foregroundStyle(Color.primary)
+                            .rotationEffect(.degrees(paused ? 0 : time.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 5) * 72))
+                            .accessibilityHidden(true)
+                    }.fixedSize()
+                }
+                Text("持续模式")
+                Text(item.status == "blocked" ? "已暂停" : labels[watch?.text("state") ?? ""] ?? "未开启")
+                    .foregroundStyle(Color.muted)
+                Spacer()
+                if item.canManage(detail,level:store.profile?.permissionLevel,teams:store.teams) {
+                    Button(watch == nil ? "开启巡检" : "关闭巡检") {
+                        let mode = watch != nil ? "off" : "follow_up"
+                        Task { await updateWatch(mode) }
+                    }
+                }
+            }
+            if let watch {
+                Text([watch.text("goal"),watch.text("checkedAt")]
+                    .filter { !$0.isEmpty }.joined(separator:" · ")).textSelection(.enabled)
+            } else if !targets.isEmpty {
+                TextField("目标与验收条件（留空沿用任务目标）",text:$persistGoal)
+            }
+            if let watchError { Text(watchError).foregroundStyle(.red) }
+        }.font(.callout).disabled(savingWatch).task(id:item.id) {
+            guard let session = store.session else { return }
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for:.seconds(5))
+                    if savingWatch { continue }
+                    let revision = watchRevision
+                    let info = try await store.api.controllerJSON(session,item.path,query:item.query)
+                    guard !Task.isCancelled,revision == watchRevision,let task = info["task"]?.object,
+                          task.text("id") == item.key,task.text("team") == item.team else { continue }
+                    detail = task
+                } catch { if Task.isCancelled { return } }
+            }
+        }
+    }
+
     @ViewBuilder var overview: some View {
+        if item.main, detail.text("kind") == "main", !archived,
+           ["planned","assigned","in_progress","submitted"].contains(detail.text("status")) || detail["persist"]?.object != nil {
+            persistPanel
+        }
         let children = related.filter { $0.parent == item.key }
         let progress = AssignmentProgress(task:item,records:children,complete:store.taskIndexComplete)
         if let total = progress.total {

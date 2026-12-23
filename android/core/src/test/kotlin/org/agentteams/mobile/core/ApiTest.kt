@@ -964,6 +964,19 @@ class ApiTest {
         assertEquals("/controller/api/v1/tasks/same/traces?team=blue", server.takeRequest().path)
     }
 
+    @Test fun persistValidatesScopeAndStopsWithoutCancellation() = runBlocking {
+        val task = BoardTask("blue//same", "same", "", "blue", "任务", "", "in_progress", "leader", null, null, kind = "main")
+        enqueue("""{"task":{"id":"same","team":"blue","persist":{"mode":"follow_up","state":"pending","generation":"g"}}}""")
+        assertEquals("g", api.setPersist(session(), task, "follow_up")?.generation)
+        val action = server.takeRequest()
+        assertEquals("/controller/api/v1/tasks/same/persist?team=blue", action.path)
+        assertEquals("POST", action.method)
+        enqueue("""{"task":{"id":"same","team":"other"}}""")
+        assertFailsWith<IllegalStateException> { api.setPersist(session(), task, "off") }
+        enqueue("""{"task":{"id":"same","team":"blue"}}""")
+        assertNull(api.setPersist(session(), task, "off"))
+    }
+
     @Test fun savingPreviewUploadsOriginalWithoutSecondMediaRequest() = runBlocking {
         val file = FilePayload(byteArrayOf(0, 10, -1), "image/png")
         val message = ChatMessage("event", "@worker:s", 0, "配文", buildJsonObject {

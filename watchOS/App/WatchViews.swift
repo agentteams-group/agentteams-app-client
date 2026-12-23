@@ -139,12 +139,15 @@ struct ConfirmationPanel: View {
 }
 
 struct Detail: View {
+    @Environment(\.accessibilityReduceMotion) private var reducePersistMotion
     @State private var expanded = false
     private var heading: String { card.heading }
     let card: Card
     let approve: (Bool) -> Void
     let compose: () -> Void
     let stop: () -> Void
+    var persist: (String, String) -> Void = { _, _ in }
+    @State private var target = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -207,7 +210,33 @@ struct Detail: View {
             case .run(let run):
                 if run.steer { Tile(icon: "waveform", color: .brand, title: "追加指令", action: compose) }
                 if run.stop { Tile(icon: "stop.fill", color: .warning, title: "停止执行", action: stop) }
-            case .task: EmptyView()
+            case .task:
+                if let task = card.trackedTask {
+                    HStack(spacing: 5) {
+                        if let watch = task.persist {
+                            let paused = reducePersistMotion || task.status == "blocked" || watch.state == "unavailable"
+                            TimelineView(.animation(minimumInterval: 1.0 / 15, paused: paused)) { time in
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                                    .foregroundStyle(Color.primary)
+                                    .rotationEffect(.degrees(paused ? 0 : time.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 5) * 72))
+                                    .accessibilityHidden(true)
+                            }.fixedSize()
+                        }
+                        Text("持续模式 · " + (task.persist != nil && task.status == "blocked" ? "已暂停" : task.persist?.progress ?? "已关闭"))
+                    }.font(.watchMeta)
+                    if let url = task.persist?.goal, !url.isEmpty { Text(url).font(.watchMeta) }
+                    if card.managesTask {
+                        if task.persist != nil {
+                            Tile(icon: "stop.fill", color: .warning, title: "关闭巡检") { persist("off", "") }
+                        } else {
+                            TextField("目标与验收条件", text: $target)
+                            Tile(icon: "repeat", color: .brand, title: "开启巡检") {
+                                let url = target.trimmingCharacters(in: .whitespacesAndNewlines)
+                                persist("follow_up", url)
+                            }
+                        }
+                    }
+                }
             default: Tile(icon: "arrowshape.turn.up.left.fill", color: .brand, title: "语音回复", action: compose)
             }
         }.frame(maxWidth: .infinity, alignment: .leading)

@@ -14,6 +14,8 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.animation.core.*
+import androidx.compose.ui.draw.rotate
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.*
@@ -314,6 +316,30 @@ class MainActivity : ComponentActivity() {
         run != null -> {
             if (run.steer) Tile(Wave, "追加指令") { s.page = Page.TALK }
             if (run.stop) Tile(Stop, "停止执行", color = Red) { confirm = Action.Control(item, null) }
+        }
+        item.task != null -> {
+            val watch = item.task.persist
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (watch != null) {
+                    val angle = if (item.task.status == "blocked" || watch.state == "unavailable") 0f else
+                        rememberInfiniteTransition(label = "persist").animateFloat(
+                            0f, 360f, infiniteRepeatable(tween(5000, easing = LinearEasing)), label = "rotation"
+                        ).value
+                    Icon(Icons.Outlined.Refresh, null, Modifier.size(16.dp).rotate(angle), tint = Color.White)
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text("持续模式 · " + (if (item.task.status == "blocked") "已暂停" else watch?.label ?: "已关闭"))
+            }
+            if (watch != null) {
+                if (watch.goal.isNotEmpty()) Text(watch.goal)
+                if (item.mayManage) Tile(Icons.Outlined.Close, "关闭巡检") { s.submit(Action.Persist(item, "off")) }
+            } else if (item.mayManage) {
+                var url by remember(item) { mutableStateOf("") }
+                Field("目标与验收条件", url) { url = it }
+                Tile(Icons.Outlined.Refresh, "开启巡检") {
+                    s.submit(Action.Persist(item, "follow_up", url.trim()))
+                }
+            }
         }
         item.route.agent.isNotBlank() -> Tile(Icons.AutoMirrored.Outlined.ArrowBack, "语音回复") { s.page = Page.TALK }
     }

@@ -7,6 +7,7 @@ public struct TaskIndex: Decodable, Sendable {
 
 public struct TaskRecord: Decodable, Sendable, Equatable {
     public let task_id: String
+    public var persist: TaskPersist? = nil
     public let parent_task_id, main_task_id, task_kind: String?
     public let title, status, assigned_to: String?
     public let team_id, project_id, room_id, source_room_id: String?

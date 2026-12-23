@@ -235,7 +235,10 @@ private struct CardPage: View {
         } else {
             Detail(
                 card: item, approve: { confirmation = item.confirmation(allow: $0) }, compose: { compose = true },
-                stop: { confirmation = .stop }
+                stop: { confirmation = .stop },
+                persist: { mode, target in
+                    Task { await store.submit(.persist(item, mode, target), transaction: transaction) }
+                }
             )
             .disabled(store.busy)
             .navigationDestination(isPresented: $compose) {

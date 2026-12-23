@@ -18,7 +18,10 @@ private final class Stub: URLProtocol {
             precondition(request.httpMethod == "POST" && url.path == "/api/v1/tasks/build/review-decision")
             result = #"{"status":"submitted"}"#
         case "archived": result = #"{"rooms":[]}"#
-        case "tasks": result = #"{"tasks":[{"title":"Build","status":"completed","task_id":"build"}]}"#
+        case "tasks": result = #"{"tasks":[{"title":"Build","status":"in_progress","task_id":"build","task_kind":"main","team_id":"dev","persist":{"mode":"follow_up","generation":"one","state":"tracking"}}]}"#
+        case "persist":
+            precondition(request.httpMethod == "POST" && url.path == "/api/v1/tasks/build/persist" && url.query == "team=dev")
+            result = #"{"task":{"id":"build","team":"dev"}}"#
         case "sync":
             result = #"""
                 {"next_batch":"1","rooms":{"join":{"!demo":{"state":{"events":[
@@ -75,6 +78,9 @@ private final class Stub: URLProtocol {
         let service = WatchService(api: APIClient(transport: URLSession(configuration: config)), session: session)
         let board = try await service.load()
         precondition(board.destinations.count == 1 && board.pending.count == 1 && board.recent.count == 2)
+        let task = board.recent.first { $0.trackedTask != nil }!
+        precondition(task.managesTask && task.trackedTask?.persist?.state == "tracking")
+        try await service.perform(.persist(task, "off", ""), on: board, transaction: "disable")
         let route = board.destinations[0]
         let a = board.pending[0]
         try await service.perform(.decide(a, true), on: board, transaction: "approve")

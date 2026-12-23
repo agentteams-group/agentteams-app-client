@@ -4,6 +4,28 @@ import Testing
 
 @Suite(.serialized)
 struct APITests {
+    @Test func persistUsesMainTaskAndChecksSavedMode() async throws {
+        let task = BoardTask(id:"blue//main",taskID:"main",projectID:"",teamID:"blue",title:"Test",
+                             projectTitle:"",status:"in_progress",assignee:"lead",roomID:nil,summary:nil)
+        let api = client { request in
+            #expect(request.httpMethod == "POST")
+            #expect(request.url?.path == "/prefix/api/v1/tasks/main/persist")
+            #expect(request.url?.query == "team=blue")
+            let body = try JSONDecoder().decode([String:String].self,from:request.bodyData)
+            if body["mode"] == "off" { return (200,#"{"task":{"id":"main","team":"blue"}}"#) }
+            if body["goal"] == "其他目标" { return (200,#"{"task":{"id":"main","team":"blue","persist":{"mode":"follow_up","state":"tracking","generation":"g","goal":"不匹配"}}}"#) }
+            if body["goal"] != "" { #expect(body["goal"] == "等待测试完成") }
+            return (200,#"{"task":{"id":"main","team":"blue","persist":{"mode":"follow_up","state":"tracking","details":{"done":2,"total":3},"generation":"g","goal":"等待测试完成"}}}"#)
+        }
+        let saved = try await api.setPersist(session(),task:task,mode:"follow_up",goal:"等待测试完成")
+        #expect(saved.persist?.progress == "步骤 2/3")
+        let stopped = try await api.setPersist(session(),task:task,mode:"off",goal:"")
+        #expect(stopped.persist == nil)
+        await #expect(throws:APIError.self) {
+            _ = try await api.setPersist(session(),task:task,mode:"follow_up",goal:"其他目标")
+        }
+    }
+
     @Test func artifactLocationsUseContentAndReportIncompleteAreas() async throws {
         var s = try session()
         s.dashboard = DashboardAccess(id:UUID(),cookie:"at_dash_sess=test",matrixToken:"token")

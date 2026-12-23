@@ -32,6 +32,16 @@ class BoardTest {
         }
     }
 
+    @Test fun watchShowsPersistOnlyForTheMainTaskAndRestrictsChanges() {
+        val task = TaskList.Record("main", "Build", "in_progress", team_id = "dev", task_kind = "main",
+            persist = PersistWatch("follow_up", "tracking", "g", details = PersistWatch.Details(1, 2)))
+        fun card(level: Int) = assemble(MatrixState(), user, Profile("Alice", level), emptyList(), emptyList(),
+            emptyList(), emptySet(), listOf(task, task.copy(task_kind = "execution"))).recent.single()
+        assertEquals("步骤 1/2", card(1).task?.persist?.label)
+        assertTrue(card(1).mayManage)
+        assertFalse(card(3).mayManage)
+    }
+
     @Test fun roomAndRoleBoundaries() {
         val room = state.rooms.getValue("!room")
         val board = load()

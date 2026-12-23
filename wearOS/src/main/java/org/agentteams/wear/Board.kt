@@ -13,7 +13,7 @@ data class Route(val room: String, val name: String, val agent: String)
 data class Item(
     val label: String, val route: Route, val event: String, val title: String, val reason: String? = null,
     val approval: Approval? = null, val question: QuestionRequest? = null, val run: ChatExecution? = null,
-    val revision: String = event
+    val revision: String = event, val task: TaskList.Record? = null, val mayManage: Boolean = false
 ) {
     val key get() = listOf(label, route.room, event, question?.id.orEmpty()).joinToString("/")
     val pending get() = approval != null || question != null
@@ -110,10 +110,13 @@ fun assemble(state: MatrixState, user: String, profile: Profile, managers: List<
             "failed", "error", "blocked" -> "受阻"
             "completed", "success", "done" -> "已完成"
             "running", "active", "in_progress" -> "进行中"
+            "assigned", "planned" -> "待执行"
             "submitted" -> "待验收"
             else -> continue
         }
-        items += Item(label, Route(task.team_id, task.assigned_to, ""), task.project_id + "/" + task.task_id, task.title)
+        items += Item(label, Route(task.team_id, task.assigned_to, ""), task.project_id + "/" + task.task_id, task.title,
+            task = task.takeIf { it.task_kind == "main" && (label in setOf("进行中", "待执行", "待验收") || it.persist != null) },
+            mayManage = profile.isPlatformAdmin || teams.any { it.matches(task.team_id) && it.isAdmin(profile, user) })
     }
     return Board(routes, items.distinctBy { it.key })
 }
@@ -130,6 +133,7 @@ suspend fun ApiClient.board(s: AccountSession): Board = coroutineScope {
 }
 
 sealed interface Action {
+    data class Persist(val item: Item, val mode: String, val target: String = ""): Action
     data class Message(val route: Route, val text: String, val parent: Item? = null): Action
     data class Decision(val item: Item, val allow: Boolean): Action
     data class Answer(val item: Item, val selected: Map<String, Set<String>>, val custom: Map<String, String>): Action
@@ -144,6 +148,11 @@ suspend fun ApiClient.perform(s: AccountSession, fresh: Board, action: Action, t
         send(s, route.room, "@$name $text", txn, route.agent, extra)
     }
     when (action) {
+        is Action.Persist -> {
+            current(action.item)
+            check(action.item.mayManage)
+            setPersist(s, requireNotNull(action.item.task).boardTask(null, null), action.mode, action.target)
+        }
         is Action.Message -> {
             if (action.parent == null) check(action.route in fresh.routes)
             else {
