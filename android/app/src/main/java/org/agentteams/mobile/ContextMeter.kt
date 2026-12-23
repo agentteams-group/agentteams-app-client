@@ -266,7 +266,10 @@ import org.agentteams.mobile.core.*
         }
         usage?.let { u ->
             val tint = if (androidx.compose.foundation.isSystemInDarkTheme()) Color(0xffa5b4fc) else Color(0xff4338ca)
-            Surface(onClick = { details = true }, shape = androidx.compose.foundation.shape.CircleShape,
+            Surface(onClick = {
+                if (!details && failures == 0) retry++
+                details = true
+            }, shape = androidx.compose.foundation.shape.CircleShape,
                 color = tint.copy(alpha = .10f), contentColor = tint,
                 modifier = Modifier.semantics { contentDescription = "查看 Token 用量，累计 ${u.total}" }) {
                 Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {

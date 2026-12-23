@@ -360,7 +360,10 @@ private struct RoomTokenContent: View {
                 Button("重新加载用量") { failures = 0; retryID += 1 }.font(.caption)
             } else if let u = usage {
                 let total = u.input + u.output
-                Button { details = true } label: {
+                Button {
+                    if !details && failures == 0 { retryID += 1 }
+                    details = true
+                } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "chart.bar.fill")
                         Text("\(total.formatted(.number.notation(.compactName).precision(.fractionLength(0...1)).locale(Locale(identifier:"en_US"))))")
