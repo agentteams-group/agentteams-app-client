@@ -4,6 +4,17 @@ import Testing
 
 @Suite(.serialized)
 struct APITests {
+    @Test func workerSharesUseRoomTotalAndCachedInputUsesInputOnly() throws {
+        let usage = try JSONDecoder().decode(RoomTokenUsage.self,from:Data(#"{"input":80,"output":20,"cached":60,"turns":3,"updated":1,"workers":{"leader":50,"writer":30}}"#.utf8))
+        #expect(usage.hitRate == 0.75)
+        #expect(usage.shares.map(\.fraction) == [0.5,0.3,0.2])
+        #expect(usage.shares.last?.id == "未归属")
+        let old = try JSONDecoder().decode(RoomTokenUsage.self,from:Data(#"{"input":0,"output":0,"cached":0,"turns":1,"updated":1}"#.utf8))
+        #expect(old.hitRate == nil && old.shares.isEmpty)
+        let invalid = RoomTokenUsage(input:1,output:1,cached:0,turns:1,updated:1,workers:["worker":3])
+        #expect(invalid.shares.isEmpty)
+    }
+
     @Test func healthEventsAreScopedDatedAndUnique() throws {
         let data = Data("""
         {"name":"lead","modelHealthReminders":[

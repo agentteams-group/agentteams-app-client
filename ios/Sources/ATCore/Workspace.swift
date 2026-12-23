@@ -61,11 +61,14 @@ public struct TaskNode: Decodable, Sendable, Identifiable {
 }
 
 public struct Artifact: Decodable, Sendable {
+    public let sensitive: Bool?
     public let taskId, artifactId, version, kind: String?
     public let name: String
     public let size: Int64?
     public func file(task: String, team: String?) -> WorkspaceFile {
-        WorkspaceFile(name: name, source: .artifact(task: taskId ?? task, team: team, id: artifactId, version: version), size: size)
+        var file = WorkspaceFile(name: name, source: .artifact(task: taskId ?? task, team: team, id: artifactId, version: version), size: size)
+        file.sensitive = sensitive == true
+        return file
     }
 }
 
@@ -109,6 +112,7 @@ public struct WorkspaceFile: Identifiable, Hashable, Sendable {
     fileprivate var project: String?
     fileprivate var declaredPath: String?
     package fileprivate(set) var isResult = false
+    package fileprivate(set) var sensitive = false
     public let size: Int64?
     public let isVideo: Bool
     public var id: Self { self }

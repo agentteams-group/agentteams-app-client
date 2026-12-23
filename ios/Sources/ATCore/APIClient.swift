@@ -451,6 +451,29 @@ package struct RoomTokenUsage: Decodable, Sendable {
         failures >= 3 ? nil : (failures == 0 ? 10 : 30)
     }
     package let input, output, cached, turns, updated: Int
+    package let workers: [String:Int]?
+    package var hitRate: Double? { input > 0 ? Double(cached) / Double(input) : nil }
+    package struct Share: Identifiable {
+        package let id: String
+        package let tokens: Int
+        package let fraction: Double
+        package let colorIndex: Int
+    }
+    package var shares: [Share] {
+        guard let workers, !workers.isEmpty, input >= 0, output >= 0, input <= Int.max - output else { return [] }
+        let total = input + output
+        var remaining = total
+        var result: [Share] = []
+        for (index, name) in workers.keys.sorted().enumerated() {
+            guard let tokens = workers[name], tokens > 0, tokens <= remaining else { return [] }
+            remaining -= tokens
+            result.append(Share(id:name,tokens:tokens,fraction:Double(tokens)/Double(total),colorIndex:index))
+        }
+        if remaining > 0 {
+            result.append(Share(id:"未归属",tokens:remaining,fraction:Double(remaining)/Double(total),colorIndex:-1))
+        }
+        return result.sorted { $0.tokens > $1.tokens }
+    }
 }
 extension APIClient {
     package func roomUsage(_ s: AccountSession, room: String) async throws -> RoomTokenUsage {

@@ -10,6 +10,22 @@ private extension WorkFile {
     var movie: Bool { videoMessage || ["mp4","mov","m4v"].contains(type) }
 }
 
+@MainActor final class DeliveryCovers {
+    private let images = NSCache<NSString,NSImage>()
+    private var pending: [String:Task<NSImage?,Never>] = [:]
+    init() { images.countLimit = 48 }
+    func cover(_ key:String, load:@escaping @MainActor () async -> NSImage?) async -> NSImage? {
+        if let image = images.object(forKey:key as NSString) { return image }
+        if let existing = pending[key] { return await existing.value }
+        let task = Task { await load() }
+        pending[key] = task
+        let result = await task.value
+        pending[key] = nil
+        if let result { images.setObject(result,forKey:key as NSString) }
+        return result
+    }
+}
+
 private struct ChatFileIcon: View {
     let file:WorkFile
     let store:Workspace?
@@ -40,20 +56,27 @@ private struct ChatFileIcon: View {
             .task(id:file.id) {
                 thumbnail = nil
                 guard !file.sensitive, file.movie || file.category == "图片" || ["ppt","pptx","pdf","html","htm"].contains(file.type),
-                      file.size > 0, file.size <= 16*1024*1024, let login = store?.signed,
-                      let bytes = try? await file.read(login,limit:16*1024*1024), !Task.isCancelled else { return }
-                if ["html","htm"].contains(file.type) {
-                    let image = await chatHTMLCover(bytes)
-                    if !Task.isCancelled && store?.signed?.account.id == login.account.id { thumbnail = image }
-                    return
+                      file.size > 0, file.size <= 16*1024*1024, let store, let login = store.signed else { return }
+                let image: NSImage?
+                if case .task = file.source {
+                    let key = "\(login.account.id)/\(file.size)/\(file.id)"
+                    image = await store.deliveryCovers.cover(key) { await render(login) }
+                } else {
+                    image = await render(login)
                 }
-                guard let local = try? FileDownload(previewing:bytes,name:file.name) else { return }
-                defer { withExtendedLifetime(local) {} }
-                let request = QLThumbnailGenerator.Request(fileAt:local.url,size:CGSize(width:160,height:160),
-                    scale:1,representationTypes:.thumbnail)
-                let image = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for:request)
-                if !Task.isCancelled && store?.signed?.account.id == login.account.id { thumbnail = image?.nsImage }
+                if !Task.isCancelled && store.signed?.account.id == login.account.id { thumbnail = image }
             }
+    }
+
+    private func render(_ login: LoginSession) async -> NSImage? {
+        guard let bytes = try? await file.read(login,limit:16*1024*1024), !Task.isCancelled else { return nil }
+        if ["html","htm"].contains(file.type) { return await chatHTMLCover(bytes) }
+        guard let local = try? FileDownload(previewing:bytes,name:file.name) else { return nil }
+        defer { withExtendedLifetime(local) {} }
+        let request = QLThumbnailGenerator.Request(fileAt:local.url,size:CGSize(width:160,height:160),
+            scale:1,representationTypes:.thumbnail)
+        let image = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for:request)
+        return image?.nsImage
     }
 }
 
@@ -77,7 +100,7 @@ struct FileRow: View {
         Button(action:action) {
             HStack(spacing:9) {
                 if chat || (chatStore != nil && !file.directory) {
-                    ChatFileIcon(file:file,store:chatStore)
+                    ChatFileIcon(file:file,store:chatStore).id(chatStore?.signed?.account.id)
                 } else {
                     Image(systemName:file.sensitive ? "exclamationmark.shield" : file.icon)
                         .frame(width:chatStore != nil ? 44 : 28,height:chatStore != nil ? 44 : 28)

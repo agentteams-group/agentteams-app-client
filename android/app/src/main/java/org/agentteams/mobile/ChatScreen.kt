@@ -87,6 +87,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.agentteams.mobile.core.*
 import java.text.DateFormat
 import java.time.Instant
@@ -1628,6 +1630,7 @@ internal fun List<ReadMember>.readSummary(group: Boolean = false): String {
 }
 
 internal class ChatThumbnails {
+    private val locks = Array(16) { Mutex() }
     private val cache = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
     }
@@ -1636,7 +1639,9 @@ internal class ChatThumbnails {
         val cached = remember { cache[url] }
         val thumb by produceState(cached) {
             if (value == null) value = try {
-                load().also { cache.put(url, it) }
+                locks[url.hashCode() and 15].withLock {
+                    cache[url] ?: load().also { cache.put(url, it) }
+                }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 null

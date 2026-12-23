@@ -322,6 +322,8 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
             try {
                 vault.clear()
                 clearHistory(s.id)
+                coverAccount = null
+                artifactCovers = ChatThumbnails()
                 returnTo = null
                 mutable.value = AppState(loadingSession = false)
                 try {
@@ -664,6 +666,23 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
         return result
     }
     suspend fun taskFiles(task: BoardTask) = api.taskFiles(activeSession(), task)
+    private var artifactCovers = ChatThumbnails()
+    private var coverAccount: AccountSession? = null
+    internal fun taskCovers(): ChatThumbnails {
+        val account = mutable.value.session
+        if (coverAccount != account) {
+            coverAccount = account
+            artifactCovers = ChatThumbnails()
+        }
+        return artifactCovers
+    }
+    internal suspend fun taskCover(task: BoardTask, file: TaskFile): ByteArray {
+        val session = activeSession()
+        check(!api.taskFileSensitive(session, task, file) && current(session))
+        val payload = api.taskFile(session, task, file)
+        check(current(session))
+        return payload.bytes
+    }
     internal fun taskPreview(task: BoardTask, file: TaskFile): PreviewRequest {
         val session = activeSession()
         return PreviewRequest(file.name, { api.taskFileSensitive(session, task, file) }, task.title) {

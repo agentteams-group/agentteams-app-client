@@ -158,6 +158,7 @@ internal fun category(name: String) = when (name.substringAfterLast('.').lowerca
 }
 
 @Composable internal fun ArtifactRow(file: TaskFile, owner: String, active: Boolean,
+                                    thumbnail: (@Composable () -> Unit)? = null,
                                     badge: @Composable () -> Unit = {}, open: () -> Unit) {
     val type = category(file.displayName)
     val icon = when (type) {
@@ -179,6 +180,7 @@ internal fun category(name: String) = when (name.substringAfterLast('.').lowerca
         .background(if (active) colors.primaryContainer else colors.surface).heightIn(min = 52.dp).padding(vertical = 6.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
         if (file.sensitive) Icon(Icons.Outlined.Warning, "可能含有敏感信息", Modifier.size(20.dp), tint = colors.error)
+        else if (thumbnail != null) thumbnail()
         else Icon(icon, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -193,6 +195,13 @@ internal fun category(name: String) = when (name.substringAfterLast('.').lowerca
         file.size?.let { Text("$it B", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant) }
     }
     HorizontalDivider()
+}
+
+@Composable internal fun DeliveryRow(model: AppViewModel, task: BoardTask, file: TaskFile, active: Boolean, open: () -> Unit) {
+    ArtifactRow(file, task.title, active, thumbnail = {
+        val key = listOf(task.id,task.teamId,task.taskId,file.name,file.artifactId,file.version,file.size).joinToString("\u0000")
+        FileThumbnail(file.displayName, file.size, model.taskCovers(), key) { model.taskCover(task,file) }
+    }, open = open)
 }
 
 @Composable internal fun TaskFileRows(tasks: List<BoardTask>, model: AppViewModel, byName: Boolean = false, format: String = "") {
@@ -236,7 +245,7 @@ internal fun category(name: String) = when (name.substringAfterLast('.').lowerca
     val sorted = if (byName) matches.sortedBy { it.second.displayName.lowercase() } else matches
     sorted.forEach { (task, file) ->
         val key = "${task.id}/${file.name}"
-        ArtifactRow(file, task.title, selectedFile == key) {
+        DeliveryRow(model, task, file, selectedFile == key) {
             selectedFile = key
             preview = model.taskPreview(task, file)
         }

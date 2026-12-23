@@ -298,6 +298,52 @@ struct RoomTokenMeter: View {
     }
 }
 
+private struct WorkerTokenPie: View {
+    let shares: [RoomTokenUsage.Share]
+
+    private func color(_ index:Int) -> Color {
+        let palette: [Color] = [.indigo,.teal,.orange,.pink,.blue,.purple]
+        if index < 0 { return .gray }
+        if index < palette.count { return palette[index] }
+        return Color(hue:(Double(index)*0.382).truncatingRemainder(dividingBy:1),saturation:0.7,brightness:0.84)
+    }
+
+    var body: some View {
+        HStack(spacing:12) {
+            Canvas { context, size in
+                var start = -90.0
+                let center = CGPoint(x:size.width/2,y:size.height/2)
+                for share in shares {
+                    let end = start + 360 * share.fraction
+                    var sector = Path()
+                    sector.move(to:center)
+                    sector.addArc(center:center,radius:size.width/2,startAngle:.degrees(start),endAngle:.degrees(end),clockwise:false)
+                    sector.closeSubpath()
+                    context.fill(sector,with:.color(color(share.colorIndex)))
+                    start = end
+                }
+            }.frame(width:86,height:86).accessibilityHidden(true)
+            ScrollView {
+                VStack(alignment:.leading,spacing:9) {
+                    ForEach(shares) { share in
+                        HStack(alignment:.firstTextBaseline,spacing:6) {
+                            Circle().fill(color(share.colorIndex)).frame(width:8,height:8)
+                            VStack(alignment:.leading,spacing:1) {
+                                Text(share.id).lineLimit(2).truncationMode(.middle)
+                                HStack(spacing:4) {
+                                    Text(share.tokens.formatted()).foregroundStyle(.secondary)
+                                    Spacer(minLength:0)
+                                    Text(share.fraction.formatted(.percent.precision(.fractionLength(1)))).bold()
+                                }.monospacedDigit()
+                            }
+                        }.accessibilityElement(children:.combine)
+                    }
+                }
+            }.frame(maxHeight:190).scrollBounceBehavior(.basedOnSize)
+        }.font(.caption)
+    }
+}
+
 private struct RoomTokenContent: View {
     let api: APIClient
     let session: AccountSession?
@@ -328,10 +374,14 @@ private struct RoomTokenContent: View {
                         Text("会话用量 · \(u.turns) 轮").font(.headline)
                         LabeledContent("总计",value:total.formatted())
                         LabeledContent("输入",value:u.input.formatted())
-                        LabeledContent("其中缓存命中",value:u.cached.formatted())
                         LabeledContent("输出",value:u.output.formatted())
-                        Text("仅统计已上报的用量，数据可能有延迟。缓存已包含在输入中。")
-                            .font(.caption).foregroundStyle(Color.muted).fixedSize(horizontal:false,vertical:true)
+                        LabeledContent("缓存命中率",value:u.hitRate?.formatted(.percent.precision(.fractionLength(1))) ?? "—")
+                        let shares = u.shares
+                        if !shares.isEmpty {
+                            Divider()
+                            Text("Worker Token 占比").font(.subheadline.weight(.semibold))
+                            WorkerTokenPie(shares:shares)
+                        }
                         Text("统计截至 \(Date(timeIntervalSince1970:Double(u.updated)).formatted(date: .abbreviated, time: .standard))").font(.caption)
                         if failures >= 3 {
                             Text("连续刷新失败，已暂停更新。").font(.caption)
@@ -339,7 +389,7 @@ private struct RoomTokenContent: View {
                         } else if failures > 0 {
                             Text("刷新失败，30 秒后重试。").font(.caption)
                         }
-                    }.padding().frame(idealWidth:285).presentationCompactAdaptation(.popover)
+                    }.padding().frame(idealWidth:330).presentationCompactAdaptation(.popover)
                 }
             }
         }.task(id: "\(phase == .active)-\(room)-\(session?.id.description ?? "")-\(retryID)") {

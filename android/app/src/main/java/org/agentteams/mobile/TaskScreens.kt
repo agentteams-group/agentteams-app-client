@@ -646,7 +646,7 @@ internal class TaskStepOrder(graph: List<List<BoardTask>>, children: List<BoardT
                         filesError?.let { ErrorBanner(it) }
                         if (files == null && filesError == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                         files.orEmpty().forEach { file ->
-                            ArtifactRow(file, task.title, selectedFile == file.name) {
+                            DeliveryRow(model, task, file, selectedFile == file.name) {
                                 if (!working) {
                                     selectedFile = file.name
                                     preview = model.taskPreview(task, file)

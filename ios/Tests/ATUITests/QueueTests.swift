@@ -5,6 +5,30 @@ import Testing
 
 @Suite(.serialized) @MainActor
 struct QueueTests {
+    @Test func artifactCoversShareOneRendererAndRespectSessionAndVersion() {
+        let cache = ArtifactCoverCache<Int>()
+        let user = UUID(), server = UUID(), first = UUID(), second = UUID()
+        func file(_ version:String) -> WorkspaceFile {
+            WorkspaceFile(name:"clip.mp4",source:.artifact(task:"t",team:"a",id:"video",version:version),size:8800000)
+        }
+        let slot = cache.slot(file("v1"),account:user,dashboard:server)
+        #expect(slot.claim(first))
+        let copy = cache.slot(file("v1"),account:user,dashboard:server)
+        #expect(!copy.claim(second))
+        slot.finish(first)
+        #expect(copy.claim(second))
+        slot.finish(first,1)
+        #expect(copy.image == nil)
+        copy.finish(second,2)
+        #expect(cache.slot(file("v1"),account:user,dashboard:server).image == 2)
+        #expect(!slot.claim(first))
+        #expect(cache.slot(file("v2"),account:user,dashboard:server).image == nil)
+        #expect(cache.slot(file("v1"),account:UUID(),dashboard:server).image == nil)
+        #expect(cache.slot(file("v1"),account:user,dashboard:UUID()).image == nil)
+        cache.clear()
+        #expect(cache.slot(file("v1"),account:user,dashboard:server).image == nil)
+    }
+
     let room = "!dm:s"
 
     private func setup() throws -> AppStore {

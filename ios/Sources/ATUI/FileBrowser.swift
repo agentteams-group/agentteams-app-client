@@ -34,7 +34,8 @@ enum BrowserFile: Hashable, Identifiable {
         #endif
     }
     var hasThumbnail: Bool {
-        isVideo || ["pdf","ppt","pptx","html","htm","jpg","jpeg","png","gif","webp","heic"].contains((name as NSString).pathExtension.lowercased())
+        if case .workspace(let item) = self, item.sensitive { return false }
+        return isVideo || ["pdf","ppt","pptx","html","htm","jpg","jpeg","png","gif","webp","heic"].contains((name as NSString).pathExtension.lowercased())
     }
     var name: String {
         switch self { case let .workspace(file): file.name; case let .team(file): file.name }

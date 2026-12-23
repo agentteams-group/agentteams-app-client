@@ -63,7 +63,22 @@ suspend fun ApiClient.chatContext(session: AccountSession, room: String, agent: 
         body = action?.let { JsonObject(ids.mapValues { JsonPrimitive(it.value) }) }, noStore = true))
 }
 
-@Serializable data class RoomUsage(val input: Long, val output: Long, val cached: Long, val turns: Long, val updated: Long) {
+@Serializable data class RoomUsage(val input: Long, val output: Long, val cached: Long, val turns: Long, val updated: Long,
+    val workers: Map<String,Long> = emptyMap()) {
+    data class Share(val name: String, val tokens: Long, val fraction: Double, val index: Int)
+    val hitRate get() = if (input > 0) cached.toDouble() / input else null
+    val shares: List<Share> get() {
+        if (workers.isEmpty()) return emptyList()
+        var remaining = total
+        val result = mutableListOf<Share>()
+        workers.toSortedMap().entries.forEachIndexed { index, (name, tokens) ->
+            if (tokens <= 0 || tokens > remaining) return emptyList()
+            remaining -= tokens
+            result += Share(name, tokens, tokens.toDouble() / total, index)
+        }
+        if (remaining > 0) result += Share("未归属", remaining, remaining.toDouble() / total, -1)
+        return result.sortedByDescending { it.tokens }
+    }
     companion object {
         fun refreshDelayMillis(failures: Int): Long? = when {
             failures >= 3 -> null

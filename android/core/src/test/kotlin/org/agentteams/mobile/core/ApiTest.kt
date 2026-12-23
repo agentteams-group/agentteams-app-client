@@ -14,6 +14,14 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.*
 
 class ApiTest {
+    @Test fun roomSharesUseTotalAndHitRateUsesInput() {
+        val usage = RoomUsage(80,20,60,3,1,mapOf("lead" to 50L,"writer" to 30L))
+        assertEquals(0.75, usage.hitRate)
+        assertEquals(listOf(0.5,0.3,0.2), usage.shares.map { it.fraction })
+        assertEquals("未归属", usage.shares.last().name)
+        assertTrue(usage.copy(workers=mapOf("lead" to 101L)).shares.isEmpty())
+        assertNull(RoomUsage(0,0,0,1,1).hitRate)
+    }
     @Test fun historySkipsProcessFallbackTextButCountsAnswersAndCards() {
         fun row(json: String) = ChatMessage("e", "a", 0, "fallback", Json.parseToJsonElement(json).jsonObject)
         assertEquals(5, HISTORY_PAGE_TARGET)

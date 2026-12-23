@@ -1,6 +1,9 @@
 import Foundation
 import Network
 import Observation
+#if os(iOS)
+import UIKit
+#endif
 import ATCore
 
 func connectionMessage(_ error: Error) -> String {
@@ -185,6 +188,9 @@ public final class AppStore {
     private var submittedApprovals: Set<String> = []
     private(set) var sendingDecisions = Set<String>()
     @ObservationIgnored let thumbnails = NSCache<NSString, NSData>()
+    #if os(iOS)
+    @ObservationIgnored let artifactCovers = ArtifactCoverCache<UIImage>()
+    #endif
     @ObservationIgnored let avatarImages = NSCache<NSString, NSData>()
     @ObservationIgnored let api: APIClient
     @ObservationIgnored private let vault: any SessionStorage
@@ -394,6 +400,9 @@ public final class AppStore {
         board = TaskBoardFilter(); projects = []; boardError = nil; reversed = false
         avatarImages.removeAllObjects()
         thumbnails.removeAllObjects()
+        #if os(iOS)
+        artifactCovers.clear()
+        #endif
         session = nil
         profile = nil
         profileAvatar = nil

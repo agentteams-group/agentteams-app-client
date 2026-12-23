@@ -128,6 +128,7 @@ struct QueuedDraft: Identifiable {
 }
 
 @MainActor @Observable final class Workspace {
+    @ObservationIgnored var deliveryCovers = DeliveryCovers()
     let api: APIClient
     let mediaTransport: URLSession
     private let vault = SessionVault()
@@ -513,6 +514,7 @@ struct QueuedDraft: Identifiable {
         resourcesReady = false
         checkingRoomAccess = false
         signed = nil
+        deliveryCovers = DeliveryCovers()
         cancelCacheWrites()
         messageCache.removeAccount(previous.account.id)
         Task { await ChatMediaCache.shared.clear(previous.account.id) }

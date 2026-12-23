@@ -611,7 +611,7 @@ struct TaskPanel: View {
         }
         if !files.isEmpty {
             Text("任务产物").fontWeight(.medium)
-            ForEach(files) { file in FileRow(file:file) { store.preview = file } }
+            ForEach(files) { file in FileRow(file:file,chatStore:store) { store.preview = file } }
         }
         ForEach(children) { child in node(child) }
     }
