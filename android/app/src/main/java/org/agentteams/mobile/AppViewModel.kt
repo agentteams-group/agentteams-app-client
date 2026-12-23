@@ -976,7 +976,7 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
                 if (skipInvisiblePages && mutable.value.selectedRoom?.id != id) return
                 val from = mutable.value.matrix.rooms[id]?.previousBatch ?: return
                 if (!seen.add(from)) return
-                val page = api.messages(s, id, from, limit)
+                val page = api.messages(s, id, from, if (seen.size > 1) 200 else limit)
                 updateFor(s) { state ->
                     if (state.canAccessRoom(id)) state.copy(matrix = state.matrix.updateRoom(id) { it.withHistory(from, page) }) else state
                 }

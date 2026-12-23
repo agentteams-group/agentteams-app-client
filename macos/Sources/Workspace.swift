@@ -925,7 +925,7 @@ struct QueuedDraft: Identifiable {
                 guard !Task.isCancelled, !skipInvisiblePages || selected == id,
                       let cursor = matrix.rooms[id]?.previousBatch,
                       seen.insert(cursor).inserted else { return true }
-                let page = try await api.messages(s,room:id,from:cursor)
+                let page = try await api.messages(s,room:id,from:cursor,limit:seen.count > 1 ? 200 : 50)
                 guard !Task.isCancelled,s.id == session?.id,canAccessRoom(id),
                       cursor == matrix.rooms[id]?.previousBatch else { return true }
                 let events = (page.chunk ?? []).filter { $0.isTimelineEvent }

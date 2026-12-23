@@ -958,7 +958,7 @@ public final class AppStore {
                          cache:TimelineCache? = nil, manager:ManagerChatContext? = nil) async throws {
         let agents = Set(allAssistants.compactMap(\.matrixUserID))
         guard let account = session?.id, let initial = matrix.rooms[id] else { return }
-        let request = HistoryRequest(first:first,agents:agents,thread:thread,assistant:assistant)
+        let request = HistoryRequest(first:first,agents:agents,thread:thread,assistant:assistant,initialCursor:initial.previousBatch)
         var seen = Set<String>()
         while session?.id == account, let cursor = matrix.rooms[id]?.previousBatch, seen.insert(cursor).inserted {
             try Task.checkCancellation()
@@ -986,6 +986,7 @@ public final class AppStore {
         let agents:Set<String>
         let thread:String?
         let assistant:Bool
+        var initialCursor:String? = nil
 
         // Run the fold outside the main actor. Tool edits can change a row ID
         // while the same answer remains on screen.
@@ -1028,7 +1029,7 @@ public final class AppStore {
             }
             if let target, matrix.rooms[id]?.events[target] != nil { return }
             seen.insert(from)
-            let page = try await api.messages(s,room:id,from:from)
+            let page = try await api.messages(s,room:id,from:from,limit:history.map { $0.initialCursor != from } == true ? 200 : 50)
             let chunk = page.chunk ?? []
             events += chunk
             cursor = chunk.isEmpty || page.end.map(seen.contains) == true ? nil : page.end

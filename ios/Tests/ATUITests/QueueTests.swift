@@ -1065,8 +1065,10 @@ struct QueueTests {
         let store = try setup()
         store.matrix.rooms[room]?.previousBatch = "0"
         var count = 0
-        QueueProtocol.handle = { _ in
+        QueueProtocol.handle = { request in
             count += 1
+            let items = URLComponents(url:request.url!,resolvingAgainstBaseURL:false)?.queryItems
+            #expect(items?.first(where:{ $0.name == "limit" })?.value == (count == 1 ? "50" : "200"))
             guard count <= 10 else { return 503 }
             let rows: [String]
             if count <= 8 {
