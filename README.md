@@ -104,3 +104,12 @@ bash scripts/check-android.sh
 - 暂不支持文件上传下载、语音输入、富交互卡片和话题线程。文本消息、结果摘要与结构化工具审批是首期交互范围。
 - 原生审批按钮识别 `org.agentteams.approval` v1；旧版纯文本审批可以在房间中按提示手动答复。
 - 待处理事项通过 Controller attention 接口读取；没有该接口的旧部署会显示接口错误，需要升级服务端。
+
+## 手表发版检查
+
+每次候选发版从同一提交执行以下两项，可分配给不同的构建机。
+
+- 在安装 watchOS SDK 和 Node.js 22+ 的 Mac 上运行 `bash scripts/check-watches.sh watchOS`，检查协议、推送筛选、模拟器及真机架构 Release 编译。
+- 在安装 JDK 17 和 Android SDK 35 的环境运行 `bash scripts/check-watches.sh wearOS`，检查共享核心、手表单测及 Debug、Release APK。
+
+两套环境齐备时可运行 `bash scripts/check-watches.sh all`。按平台记录版本、构建号、产物摘要和测试结果。签名、真机安装、保留登录升级、审批与通知回归及分发状态另外核验，脚本不执行安装或发布。

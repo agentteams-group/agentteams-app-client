@@ -450,7 +450,8 @@ package struct RoomTokenUsage: Decodable, Sendable {
     package static func refreshDelay(failures: Int) -> Int? {
         failures >= 3 ? nil : (failures == 0 ? 10 : 30)
     }
-    package let input, output, cached, turns, updated: Int
+    package let input, output, cached, turns: Int
+    package let updated: Int64
     package let workers: [String:Int]?
     package var hitRate: Double? { input > 0 ? Double(cached) / Double(input) : nil }
     package struct Share: Identifiable {
