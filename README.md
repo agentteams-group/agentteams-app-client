@@ -2,7 +2,19 @@
 
 AgentTeams 的多平台客户端。连接已有的 AT 服务，使用现有账号对话、查看任务、参与协作。这里不包含 Agent 运行内核、任务调度器或服务端部署。
 
-仓库已有 iOS 和 Android 原生客户端，App 显示名称为 **AgentTeams Mobile**。两个平台分别构建，共用接入约定。鸿蒙尚未实现，后续可在 `harmony/` 中维护 ArkTS 工程。
+## 客户端下载
+
+[0.0.2 测试版](https://github.com/agentteams-group/agentteams-app-client/releases/tag/v0.0.2) 配套 AgentTeams 1.3.1。手机和 Mac 的构建号为 36。下载后请在发布页核对 SHA-256。
+
+| 平台 | 安装包 | 安装要求 |
+| --- | --- | --- |
+| Android 8+ | Android APK | 使用原发布证书签名。应用 ID 和证书一致时可覆盖安装。 |
+| iOS 17+ | 未签名 IPA | 需使用自己的开发者身份重签，例如通过 AltStore。 |
+| macOS 14+ | Apple 芯片 DMG | 仅为临时签名，未经 Apple 公证。系统可能阻止打开，可按 [macOS 构建说明](macos/README.md) 从源码构建。 |
+| [watchOS 11+](watchOS/README.md) | 0.0.1 Preview · 未签名设备版 APP 压缩包 | 测试者需自行签名并配置描述文件。 |
+| [Wear OS 3+](wearOS/README.md) | 0.0.1 Preview · 独立 APK | 需在手表上安装，最低 API 30。 |
+
+两个手表应用独立登录。手机安装包不会自动安装手表应用。预览包尚未在所有设备上验证，推送和后台提醒限制见各平台说明。
 
 Android、iOS 和 macOS 的共同实现目标和验收标准见 [App Client 功能清单](docs/app-client-feature-scope.md)。
 

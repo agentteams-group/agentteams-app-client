@@ -2,6 +2,10 @@
 
 这是一个独立的 watchOS 11+ 应用。手表直接访问同一实例入口下的 Matrix 和 Controller，使用自己的设备登录和钥匙串。开发时 Xcode 可能需要借助配对的 iPhone 发现手表。使用时不需要安装 AgentTeams 手机应用。
 
+## 0.0.1 Preview
+
+[下载设备版 ZIP](https://github.com/agentteams-group/agentteams-app-client/releases/download/v0.0.2/AgentTeams-v0.0.1-preview-watchos-unsigned.zip)，并对照发布页核对 SHA-256。解压后得到未签名的 `AgentTeamsWatch.app`。只有适配手表的设备构建，不能直接点击安装或用于模拟器。需要自己的开发者签名和匹配该设备及应用标识的描述文件。建议从同一版本源码在 Xcode 选择自己的 Team 和唯一 Bundle ID，开启开发者模式后按下方说明安装。预览包不包含可用的 APNs 签名授权。
+
 ## 本地开发
 
 在 Mac 上安装带 watchOS SDK 的 Xcode 和 Node.js 22+。从本目录执行以下命令。
