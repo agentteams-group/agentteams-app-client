@@ -6,8 +6,8 @@
 <key>CFBundleName</key><string>AgentTeams</string>
 <key>CFBundleIconFile</key><string>AgentTeams.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>1</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleVersion</key><string>36</string>
+<key>CFBundleShortVersionString</key><string>0.0.2</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>点击语音输入或语音导航后录音，用于生成消息草稿或打开指定页面。</string>

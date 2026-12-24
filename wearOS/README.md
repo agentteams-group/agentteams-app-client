@@ -2,6 +2,17 @@
 
 适用于 Wear OS 3 及以上的独立手表应用，最低 API 30。Android 工程通过 Gradle 的 `:wearOS` 模块构建 APK，依赖 `:core` 和共享的 Android Keystore 实现。安装、登录、发消息不依赖手机应用。
 
+## 0.0.1 Preview
+
+[下载独立 APK](https://github.com/agentteams-group/agentteams-app-client/releases/download/v0.0.2/AgentTeams-v0.0.1-preview-wearos.apk)，并对照发布页核对 SHA-256。该 APK 使用发布证书签名。请在手表上开启无线调试并配对，仅选择目标手表运行以下命令。
+
+```sh
+adb devices
+adb -s "$WATCH_SERIAL" install -r AgentTeams-v0.0.1-preview-wearos.apk
+```
+
+将 `WATCH_SERIAL` 设为列表中的手表序列号。已安装的开发版如果签名不同，不能直接覆盖。请先保留所需数据。登录后按系统提示授权通知，后台提醒会受省电策略和网络连接影响。
+
 ## 开发和安装
 
 准备 JDK 17 和 Android SDK 35。从仓库根目录运行以下命令。
