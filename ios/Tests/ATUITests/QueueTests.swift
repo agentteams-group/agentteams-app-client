@@ -5,6 +5,16 @@ import Testing
 
 @Suite(.serialized) @MainActor
 struct QueueTests {
+    @Test func matrixVideoPreloadsFullHDPosterWithinBudget() {
+        func canLoad(_ size:Int64?) -> Bool {
+            BrowserFile.workspace(WorkspaceFile(name:"clip.mp4",source:.matrix("mxc://host/video"),size:size,isVideo:true)).canPreloadVideoPoster
+        }
+        #expect(canLoad(20_777_434))
+        #expect(!canLoad(nil))
+        #expect(!canLoad(0))
+        #expect(!canLoad(64 * 1024 * 1024 + 1))
+    }
+
     @Test func artifactCoversShareOneRendererAndRespectSessionAndVersion() {
         let cache = ArtifactCoverCache<Int>()
         let user = UUID(), server = UUID(), first = UUID(), second = UUID()

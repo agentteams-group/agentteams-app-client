@@ -33,6 +33,14 @@ enum BrowserFile: Hashable, Identifiable {
         return false
         #endif
     }
+    var canPreloadVideoPoster: Bool {
+        guard let size, size > 0 else { return false }
+        if case .workspace(let entry) = self {
+            guard !entry.sensitive else { return false }
+            if case .matrix = entry.source { return size <= 64 * 1024 * 1024 }
+        }
+        return size <= 16 * 1024 * 1024
+    }
     var hasThumbnail: Bool {
         if case .workspace(let item) = self, item.sensitive { return false }
         return isVideo || ["pdf","ppt","pptx","html","htm","jpg","jpeg","png","gif","webp","heic"].contains((name as NSString).pathExtension.lowercased())

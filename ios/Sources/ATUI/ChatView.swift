@@ -2268,7 +2268,7 @@ private struct MessageBubble: View {
         #if os(iOS)
         if file.isVideo {
             ChatVideoAttachment(store:store,file:.workspace(file),sourceTask:delivery?.resolve(room:roomID,index:store.taskIndex,tasks:store.tasks)?.task)
-                .id(store.session?.id)
+                .id(file).id(store.session?.id)
         } else {
             regularAttachmentView(file,imageURI:imageURI)
         }

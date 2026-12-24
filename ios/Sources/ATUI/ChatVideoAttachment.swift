@@ -26,6 +26,10 @@ func videoPoster(_ asset: AVURLAsset) async -> CGImage? {
     let generator = AVAssetImageGenerator(asset:asset)
     generator.appliesPreferredTrackTransform = true
     generator.maximumSize = CGSize(width:448,height:252)
+    generator.requestedTimeToleranceBefore = .zero
+    generator.requestedTimeToleranceAfter = .zero
+    if let first = try? await generator.image(at:.zero).image { return first }
+    generator.requestedTimeToleranceAfter = .positiveInfinity
     return try? await generator.image(at:.zero).image
 }
 
@@ -35,7 +39,9 @@ struct ChatVideoAttachment: View {
     var sourceTask: BoardTask?
     @State private var download: FileDownload?
     @State private var downloadSession: UUID?
-    @State private var poster: CGImage?
+    @State private var localPoster: CGImage?
+    @State private var posterSlot: CoverSlot<UIImage>?
+    private var poster: CGImage? { localPoster ?? posterSlot?.image?.cgImage }
     @State private var player: AVPlayer?
     @State private var duration: Duration?
     @State private var fullscreen = false
@@ -63,9 +69,7 @@ struct ChatVideoAttachment: View {
     }
 
     private var loadAttempt: Int? {
-        // Preload only small videos with a declared size. Larger videos load on tap.
-        let size = file.size ?? 0
-        return requested || (size > 0 && size <= 16 * 1024 * 1024) ? retry : nil
+        requested || file.canPreloadVideoPoster ? retry : nil
     }
 
     var body: some View {
@@ -145,18 +149,38 @@ struct ChatVideoAttachment: View {
                 Button("取消",role:.cancel) {}
             }
         .task(id:loadAttempt) {
-            guard loadAttempt != nil, download == nil, let session = store.session else { return }
+            guard loadAttempt != nil, let session = store.session else { return }
+            var slot: CoverSlot<UIImage>?
+            if case .workspace(let item) = file, case .matrix = item.source {
+                slot = store.artifactCovers.slot(item,account:session.id,dashboard:session.dashboardID)
+                posterSlot = slot
+                if slot?.image != nil {
+                    if !requested { return }
+                }
+            }
+            if download != nil && (poster != nil || player != nil) { return }
             failed = false
             do {
-                guard let result = try await file.original(in:store,session:session) else { failed = true; return }
+                let result: FileDownload
+                if let download, downloadSession == session.id { result = download }
+                else if let local = try await file.original(in:store,session:session) { result = local }
+                else { failed = true; return }
                 guard !Task.isCancelled, store.session?.id == session.id else { return }
                 download = result
                 downloadSession = session.id
                 let asset = AVURLAsset(url:result.url)
                 if requested { startPlaying(result) }
-                else {
-                    let frame = await videoPoster(asset)
-                    if !Task.isCancelled { poster = frame }
+                if poster == nil {
+                    let owner = UUID()
+                    if slot?.claim(owner) != false {
+                        let frame = await videoPoster(asset)
+                        guard !Task.isCancelled, store.session?.id == session.id else {
+                            slot?.finish(owner)
+                            return
+                        }
+                        localPoster = frame
+                        slot?.finish(owner,frame.map { UIImage(cgImage:$0) })
+                    }
                 }
                 if let time = try? await asset.load(.duration), time.seconds.isFinite, time.seconds > 0, !Task.isCancelled {
                     duration = .seconds(time.seconds)
@@ -288,7 +312,7 @@ struct ChatVideoAttachment: View {
     private func play() {
         requested = true
         if let download { startPlaying(download) }
-        else if failed { failed = false; retry += 1 }
+        else if failed || poster != nil { failed = false; retry += 1 }
     }
 
     private func startPlaying(_ download: FileDownload) {
