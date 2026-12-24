@@ -4,6 +4,13 @@ import Testing
 
 @Suite(.serialized)
 struct APITests {
+    @Test func roomUsageSupportsDatesBeyondSigned32BitSeconds() throws {
+        let data = Data(#"{"input":1,"output":2,"cached":0,"turns":1,"updated":2147483648}"#.utf8)
+        let usage = try JSONDecoder().decode(RoomTokenUsage.self, from: data)
+        let seconds: Int64 = usage.updated
+        #expect(seconds == 2_147_483_648)
+    }
+
     @Test func workerSharesUseRoomTotalAndCachedInputUsesInputOnly() throws {
         let usage = try JSONDecoder().decode(RoomTokenUsage.self,from:Data(#"{"input":80,"output":20,"cached":60,"turns":3,"updated":1,"workers":{"leader":50,"writer":30}}"#.utf8))
         #expect(usage.hitRate == 0.75)
