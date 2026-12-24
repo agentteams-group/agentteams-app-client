@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-out="$PWD/../output/macos"
+out="${AGENTTEAMS_MACOS_OUTPUT:-$PWD/../output/macos}"
 app="$out/AgentTeams.app"
 sdk="${SDKROOT:-$(xcrun --sdk macosx --show-sdk-path)}"
 # Command Line Tools 27 ships SwiftUI interfaces without the State macro plugin.
@@ -15,7 +15,7 @@ if [[ ! -f "$out/libATCore.a" || build.sh -nt "$out/libATCore.a" || -n "$(find .
 fi
 swift build --package-path ../ios --scratch-path "$out/packages" --disable-automatic-resolution --target ZIPFoundation
 zip="$out/packages/debug"
-flags+=(-package-name AgentTeams -I "$out" -L "$out" -lATCore -I "$zip"
+flags+=(-package-name AgentTeams -I "$out" -L "$out" -lATCore -I "$zip" -I "$zip/Modules"
   ../ios/Sources/ATUI/PresentationPreview.swift ../ios/Sources/ATUI/MessageCache.swift ../ios/Sources/ATUI/MessageMentions.swift ../ios/Sources/ATUI/ManagerInputs.swift ../ios/Sources/ATUI/ContextMeter.swift ../ios/Sources/ATUI/ChatWebPreview.swift)
 flags+=(../ios/Sources/ATUI/AssistantReminderCard.swift ../ios/Sources/ATUI/SubagentDisclosure.swift ../ios/Sources/ATUI/JumpHighlight.swift ../ios/Sources/ATUI/AvatarEditor.swift ../ios/Sources/ATUI/AssistantMotionView.swift)
 if [[ -f "$zip/ZIPFoundation.o" ]]; then

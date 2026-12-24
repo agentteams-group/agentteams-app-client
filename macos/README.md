@@ -10,6 +10,20 @@
 
 登录失效时，本次运行期间在内存中暂存原位置和未发草稿。同一账号、同一 Matrix 和 Controller 地址重新登录后，仅恢复仍可访问的内容。排队和提交中的动作不会自动重放。主动退出时清除临时状态。
 
+## 打包官网 DMG
+
+开发构建使用临时签名，不能直接分发。正式打包前请核对 `Info.plist` 中的版本和构建主机架构，安装完整 Xcode，并在钥匙串中准备好 Developer ID Application 证书及私钥。用 `xcrun notarytool store-credentials agentteams-notary` 交互式保存公证凭据。
+
+从本目录运行以下命令。将证书示例替换为 `security find-identity -v -p codesigning` 输出中的完整证书名。
+
+```bash
+export MACOS_SIGN_IDENTITY='Developer ID Application: Example Inc. (TEAMID)'
+export MACOS_NOTARY_PROFILE='agentteams-notary'
+./package.sh
+```
+
+脚本独立构建并签名应用和磁盘映像，提交 Apple 公证。公证通过、票据装订和 Gatekeeper 检查成功后，脚本才会将 `AgentTeams-v<版本>-macos.dmg` 放到 `../output/macos/` 并输出 SHA-256。发布前用另一台 Mac 实测浏览器下载和首次启动，核对官网对应的校验值。脚本不会发布文件。
+
 ## 验收记录
 
 见 [F01–F50 阶段验收](ACCEPTANCE.md)。⌘F 搜索当前房间，服务端检索不可用时展示本地已加载范围。可以将单个文件拖到输入区域。
