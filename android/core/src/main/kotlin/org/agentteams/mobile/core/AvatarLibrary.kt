@@ -6,9 +6,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 
 @Serializable data class AvatarSeries(val id: String, val label: String)
-@Serializable data class AvatarPreset(val id: String, val label: String, val series: String) {
-    val male get() = id.removePrefix("open-peeps-").toIntOrNull() in setOf(4,5,6,9,11,12,14,17,18,21,23,24)
-}
+@Serializable data class AvatarPreset(val id: String, val label: String, val series: String)
 @Serializable data class AvatarCatalog(val series: List<AvatarSeries>, val presets: List<AvatarPreset>) {
     init {
         require(series.isNotEmpty() && series.distinctBy { it.id }.size == series.size)

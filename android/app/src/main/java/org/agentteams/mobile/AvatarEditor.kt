@@ -205,18 +205,11 @@ private fun photo(input: InputStream): Pair<Bitmap, AvatarSelection.Photo?> {
                         tabs.forEach { tab -> Tab(series == tab.id, { series = tab.id }, enabled = !busy, text = { Text(tab.label) }) }
                     } else if (!stale) LinearProgressIndicator()
                 }
-                val portraits = series == "open-peeps"
-                val rows = if (portraits) {
-                    item { Row(Modifier.fillMaxWidth()) { Text("男生", Modifier.weight(1f)); Text("女生", Modifier.weight(1f)) } }
-                    val men = options.filter { it.male }
-                    val women = options.filterNot { it.male }
-                    List((maxOf(men.size,women.size)+2)/3) { row ->
-                        List(6) { i -> (if (i < 3) men else women).getOrNull(row*3 + i%3) }
-                    }
-                } else List((options.size+4)/5) { row -> List(5) { options.getOrNull(row*5+it) } }
-                items(rows.size) { index ->
+                val columns = if (series == "open-peeps") 6 else 5
+                items((options.size + columns - 1) / columns) { index ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        rows[index].forEach { preset ->
+                        repeat(columns) { column ->
+                            val preset = options.getOrNull(index * columns + column)
                             if (preset == null) Spacer(Modifier.weight(1f))
                             else Tile(images, preset, preset.id == selected, Modifier.weight(1f)) { pick(preset) }
                         }

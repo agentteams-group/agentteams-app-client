@@ -108,12 +108,7 @@ struct AvatarEditor<Current:View,Connection:View>: View {
                                     }
                                 }.onAppear { proxy.scrollTo(series,anchor:.center) }
                             }
-                            if series == "open-peeps" {
-                                HStack(alignment:.top,spacing:14) {
-                                    grid("男生",items.filter(\.male),3)
-                                    grid("女生",items.filter { !$0.male },3)
-                                }
-                            } else { grid("",items,5) }
+                            grid(columns:series == "open-peeps" ? 6 : 5)
                         } else if !stale { ProgressView() }
                         if stale {
                             Button(catalog == nil ? "头像库加载失败，点击重试" : "正在显示缓存，点击重试") {
@@ -175,16 +170,13 @@ struct AvatarEditor<Current:View,Connection:View>: View {
             .background(Color.secondary.opacity(0.09),in:RoundedRectangle(cornerRadius:12))
     }
 
-    private func grid(_ title:String,_ options:[AvatarCatalog.Preset],_ columns:Int) -> some View {
-        VStack(alignment:.leading) {
-            if !title.isEmpty { Text(title).font(.caption).foregroundStyle(.secondary) }
-            LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:9),count:columns),spacing:10) {
-                ForEach(options) { item in
-                    Button { choice = .preset(item.id); error = "" } label: {
-                        PresetTile(library:library,item:item,selected:item.id == selected)
-                    }.accessibilityLabel(item.label).accessibilityIdentifier("avatar.preset." + item.id)
-                        .accessibilityAddTraits(selected == item.id ? .isSelected : [])
-                }
+    private func grid(columns:Int) -> some View {
+        LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:9),count:columns),spacing:10) {
+            ForEach(items) { item in
+                Button { choice = .preset(item.id); error = "" } label: {
+                    PresetTile(library:library,item:item,selected:item.id == selected)
+                }.accessibilityLabel(item.label).accessibilityIdentifier("avatar.preset." + item.id)
+                    .accessibilityAddTraits(selected == item.id ? .isSelected : [])
             }
         }
     }

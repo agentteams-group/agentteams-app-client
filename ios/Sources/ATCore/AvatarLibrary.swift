@@ -6,9 +6,6 @@ public struct AvatarCatalog: Decodable, Sendable {
     }
     public struct Preset: Decodable, Identifiable, Sendable {
         public let id, label, series: String
-        public var male: Bool {
-            [4,5,6,9,11,12,14,17,18,21,23,24].contains { id == "open-peeps-\($0)" }
-        }
     }
     public let series: [Series]
     public let presets: [Preset]
