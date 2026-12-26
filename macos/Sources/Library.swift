@@ -6,10 +6,6 @@ import QuickLookThumbnailing
 import WebKit
 import AVKit
 
-private extension WorkFile {
-    var movie: Bool { videoMessage || ["mp4","mov","m4v"].contains(type) }
-}
-
 @MainActor final class DeliveryCovers {
     private let images = NSCache<NSString,NSImage>()
     private var pending: [String:Task<NSImage?,Never>] = [:]
@@ -550,6 +546,7 @@ private struct SharedPreviewFile: Transferable {
 }
 
 struct FilePreview: View {
+    var embedded = false
     @Bindable var store: Workspace
     let file: WorkFile
     @Environment(\.dismiss) var dismiss
@@ -612,7 +609,7 @@ struct FilePreview: View {
                     }
                     Button(file.sensitive ? "确认下载" : "下载原文件") { Task { await download() } }.disabled(loading || saving)
                 }
-                Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)
+                if !embedded { Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving) }
             }
             Divider()
             if file.sensitive {
@@ -646,7 +643,7 @@ struct FilePreview: View {
                     Button("保存副本") { requestCopy(data,to:destination) }.buttonStyle(Primary()).disabled(saving || loading)
                 }
             }
-        }.padding(20).frame(minWidth:570,idealWidth:760,minHeight:460,idealHeight:620)
+        }.padding(embedded ? 12 : 20).frame(minWidth:embedded ? 0 : 570,idealWidth:760,minHeight:embedded ? 0 : 460,idealHeight:620)
         .interactiveDismissDisabled(saving)
         .alert("保存到“\(destination)”？",isPresented:$confirmingTeam) {
             Button("取消",role:.cancel) {}
@@ -721,7 +718,7 @@ struct FilePreview: View {
                 movieFile = local
                 let video = AVPlayer(url:local.url)
                 player = video
-                video.play()
+                if !embedded { video.play() }
             } else if ["pptx","ppt","docx","xlsx"].contains(file.type) {
                 let preview = try await OfficePreview(bytes,type:file.type,name:file.displayName)
                 try Task.checkCancellation()

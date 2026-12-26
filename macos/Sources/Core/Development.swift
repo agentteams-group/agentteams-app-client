@@ -1,23 +1,57 @@
 import ATCore
 import Foundation
 
-struct DevelopmentContext {
+enum TaskWorkspaceKind: String, CaseIterable {
+    case development, ppt, video
+    var title: String {
+        switch self {
+        case .development: "研发工作台"
+        case .ppt: "PPT 审稿"
+        case .video: "视频审片"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .development: "chevron.left.forwardslash.chevron.right"
+        case .ppt: "rectangle.on.rectangle"
+        case .video: "film"
+        }
+    }
+    func accepts(_ file: WorkFile) -> Bool {
+        guard !file.sensitive, !file.directory else { return false }
+        switch self {
+        case .development: return false
+        case .ppt: return ["ppt","pptx"].contains(file.type)
+        case .video: return file.movie || file.type == "webm"
+        }
+    }
+}
+
+struct TaskWorkspaceContext {
+    let kind: TaskWorkspaceKind
+    let files: [WorkFile]
     let item: WorkItemRecord
     let room: String
     let detail: Object
 
-    init?(_ item: WorkItemRecord, detail: Object) {
+    init?(_ item: WorkItemRecord, detail: Object, kind: TaskWorkspaceKind = .development, files: [WorkFile] = []) {
         guard !item.projectSummary, !detail.isEmpty else { return nil }
         let room = item.room.isEmpty ? WorkItemRecord.roomID(detail.text("roomId")) : item.room
         guard !room.isEmpty else { return nil }
         if let tags = detail["workbenches"] ?? item.raw["workbenches"] {
-            guard tags.strings.contains("development") else { return nil }
+            guard tags.strings.contains(kind.rawValue) else { return nil }
+        } else if kind != .development {
+            let names = detail.rows("artifacts").map { $0.text("name").lowercased() }
+            let suffixes = kind == .ppt ? [".ppt",".pptx"] : [".mp4",".mov",".m4v",".webm"]
+            guard files.contains(where:kind.accepts) || names.contains(where:{ name in suffixes.contains(where:name.hasSuffix) }) else { return nil }
         } else {
             let hints = [item.title,detail.text("spec"),detail.text("description")] +
                 detail.rows("nodes").map { $0.text("title") } + (detail["deliverables"]?.strings ?? [])
             let pattern = #"研发|开发|编程|代码|重构|单元测试|前端|后端|修复.{0,10}(问题|缺陷|故障)|\b(bugfix|bug|coding|refactor|implement|github|git|repository|pull request)\b|\.(tsx?|jsx?|go|py|rs|java|vue)\b"#
             guard hints.contains(where:{ $0.range(of:pattern,options:[.regularExpression,.caseInsensitive]) != nil }) else { return nil }
         }
+        self.kind = kind
+        self.files = files.filter(kind.accepts)
         self.item = item
         self.room = room
         self.detail = detail
