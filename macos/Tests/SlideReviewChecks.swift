@@ -22,6 +22,12 @@ func checkSlideReview() {
     precondition(SlideJump.parse("【审稿 第0页 · deck】") == nil)
     let receipt = Data(#"{"name":"preview/talk.pptx","version":"v2","location":{"page":3}}"#.utf8)
     precondition(first.reviewPage(receipt) == nil && next.reviewPage(receipt) == 3)
+    let edit = Data(#"{"name":"preview/talk.pptx","version":"v2","location":{"page":3,"editing":{"x":0.1,"y":0.3,"width":0.5,"height":0.2,"startedAt":100000}}}"#.utf8)
+    precondition(next.reviewPosition(edit,now:101)?.edit?.width == 0.5)
+    precondition(first.reviewPosition(edit,now:101) == nil)
+    precondition(next.reviewPosition(edit,now:160)?.edit == nil)
+    precondition(next.reviewPosition(edit,now:90)?.edit == nil)
+    precondition(next.reviewPosition(Data(String(decoding:edit,as:UTF8.self).replacingOccurrences(of:"0.5",with:"1").utf8),now:101)?.edit == nil)
     for field in ["0","-1","2.1","null","1,\"seconds\":0"] {
         let data = Data("{\"name\":\"preview/talk.pptx\",\"version\":\"v2\",\"page\":\(field)}".utf8)
         precondition(next.reviewPage(data) == nil)

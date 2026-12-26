@@ -21,6 +21,23 @@ struct SlideJump: Identifiable {
     }
 }
 
+struct SlideEdit {
+    let x, y, width, height, expires: Double
+
+    init?(_ value:Object?, now:Double) {
+        guard let value,case .number(let x) = value["x"],case .number(let y) = value["y"],
+              case .number(let width) = value["width"],case .number(let height) = value["height"],
+              case .number(let start) = value["startedAt"],Int(exactly:start) != nil,start > 0,
+              x >= 0,y >= 0,width > 0,height > 0,x + width <= 1,y + height <= 1,
+              start / 1000 <= now + 5,start / 1000 + 60 > now else { return nil }
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+        expires = start / 1000 + 60
+    }
+}
+
 extension WorkFile {
     var reviewLabel: String {
         guard case .task(_,let entry) = source else { return name }
@@ -42,7 +59,9 @@ extension WorkFile {
         return drafts.count == 1 ? drafts.first : nil
     }
 
-    func reviewPage(_ data:Data) -> Int? {
+    func reviewPage(_ data:Data) -> Int? { reviewPosition(data)?.page }
+
+    func reviewPosition(_ data:Data,now:Double = Date().timeIntervalSince1970) -> (page:Int,edit:SlideEdit?)? {
         guard data.count <= 4096,case .task(_,let entry) = source,
               let json = try? JSONDecoder().decode(Object.self,from:data),
               json.text("name") == path,!entry.text("version").isEmpty,
@@ -50,6 +69,6 @@ extension WorkFile {
         let location = json["location"] == nil ? json : json["location"]?.object
         guard let location, location["seconds"] == nil,location["endSeconds"] == nil,
               case .number(let number) = location["page"],let page = Int(exactly:number),page > 0 else { return nil }
-        return page
+        return (page,SlideEdit(location["editing"]?.object,now:now))
     }
 }

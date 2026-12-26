@@ -13,6 +13,7 @@ struct SlideReview: View {
     let loading, failed: Bool
     let refresh: () -> Void
     @State private var pinned: WorkFile?
+    @State private var editing: (id:String,page:Int,region:SlideEdit,owner:String)?
     @State private var following = true
     @State private var page = 1
     @State private var count = 0
@@ -43,7 +44,9 @@ struct SlideReview: View {
     var body: some View {
         Group {
             if let preview,let displayed,count >= 0 {
-                SlidePages(url:preview.url,focus:focus,page:$page,count:$count,turn:turn) {
+                SlidePages(url:preview.url,focus:focus,
+                           edit:editing.flatMap { $0.id == locator?.id && displayed.id == draft?.id && $0.page == page ? ($0.region,$0.owner) : nil },
+                           page:$page,count:$count,turn:turn) {
                     toolbar(displayed)
                 } controls: {
                     controls(displayed)
@@ -149,10 +152,16 @@ struct SlideReview: View {
         following = false
     }
     private func followPage() async {
+        editing = nil
         guard count > 0,displayed?.id == active?.id,let locator,let active,let login = store.signed,
               let data = try? await locator.read(login,limit:4096),!Task.isCancelled,
-              let next = active.reviewPage(data),next <= count else { return }
-        page = next
+              let next = active.reviewPosition(data),next.page <= count else { return }
+        page = next.page
+        guard let region = next.edit,case .task(let node,_) = active.source else { return }
+        let name = String(node.owner.split(separator:":").first ?? "").trimmingCharacters(in:CharacterSet(charactersIn:"@"))
+        editing = (locator.id,page,region,name.isEmpty ? "Agent" : name)
+        try? await Task.sleep(for:.seconds(max(0,region.expires - Date().timeIntervalSince1970)))
+        if !Task.isCancelled { editing = nil }
     }
     private func clearPreview() {
         preview = nil
@@ -182,6 +191,7 @@ struct SlideReview: View {
 private struct SlidePages<Header:View,Controls:View>: View {
     let url: URL
     let focus: Bool
+    let edit: (SlideEdit,String)?
     @Binding var page: Int
     @Binding var count: Int
     let turn: (Int) -> Void
@@ -229,7 +239,9 @@ private struct SlidePages<Header:View,Controls:View>: View {
                     }.allowsHitTesting(false).accessibilityHidden(true)
                     Color(nsColor:.windowBackgroundColor)
                     if let image,rendered == page {
-                        Image(nsImage:image).resizable().scaledToFit().padding(14).accessibilityLabel(pageText)
+                        Image(nsImage:image).resizable().scaledToFit()
+                            .overlay { if let edit { SlideEditOverlay(region:edit.0,owner:edit.1) } }
+                            .padding(14).accessibilityLabel(pageText)
                     } else { ProgressView("正在排版…") }
                 }.padding(.horizontal,14)
                 controls()
@@ -308,5 +320,38 @@ private extension NSImage {
         draw(in:CGRect(origin:.zero,size:thumbnail.size))
         thumbnail.unlockFocus()
         return thumbnail
+    }
+}
+
+private struct SlideEditOverlay: View {
+    let region: SlideEdit
+    let owner: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pulse = false
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width, h = geo.size.height
+            let color = Color(red:0,green:0.48,blue:0.4)
+            let right = w * (region.x + region.width) + 7
+            let beside = region.y <= 0.12 && right + 180 <= w
+            let labelY = h * region.y >= 26 ? h * region.y - 26 : h * (region.y + region.height) + 4
+            RoundedRectangle(cornerRadius:5)
+                .fill(color.opacity(pulse ? 0.09 : 0))
+                .overlay(RoundedRectangle(cornerRadius:5).stroke(color,lineWidth:2))
+                .shadow(color:color.opacity(0.4),radius:pulse ? 6 : 1)
+                .frame(width:w * region.width,height:h * region.height)
+                .offset(x:w * region.x,y:h * region.y)
+            Label(owner + " 正在编辑",systemImage:"pencil")
+                .font(.caption.bold()).foregroundStyle(.white).lineLimit(1)
+                .padding(.horizontal,7).frame(height:22).background(color,in:RoundedRectangle(cornerRadius:5))
+                .frame(width:min(180,w),alignment:.leading)
+                .offset(x:beside ? right : max(0,min(w - 180,w * region.x)),
+                        y:beside ? h * region.y : max(0,min(h - 22,labelY)))
+        }
+        .allowsHitTesting(false)
+        .onAppear {
+            if !reduceMotion { withAnimation(.easeInOut(duration:1.4).repeatForever()) { pulse = true } }
+        }
     }
 }
