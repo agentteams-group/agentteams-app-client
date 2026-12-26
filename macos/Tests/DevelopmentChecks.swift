@@ -32,6 +32,22 @@ func checkDevelopment() throws {
     precondition(TaskWorkspaceContext(item,detail:["id":.string("a")],kind:.music,files:[audio]) != nil)
     precondition(audio.musicMark(from:1.234,to:62) == "【改歌 00:01.234–01:02.000 · mix.mp3 · a · v2】")
     precondition(audio.musicMark(from:3,to:1) == nil && privateAudio.musicMark(from:1,to:2) == nil)
+    let replay = MusicJump.parse("请调整 【改歌 00:01.234–01:02.000 · mix.mp3 · a · v2】 请用 HappyShrimp 2.0 只修改该段")!
+    let oldMix = WorkFile(source:.task(item,["version":.string("v1")]),path:"mix.mp3",size:20)
+    precondition(replay.resolve([oldMix,audio])?.id == audio.id)
+    precondition(replay.resolve([oldMix]) == nil && replay.resolve([audio,audio]) == nil)
+    precondition(replay.start == 1.234 && replay.end == 62 && replay.fits(duration:62))
+    precondition(!replay.fits(duration:61) && !replay.fits(duration:.nan))
+    precondition(MusicJump.parse("【改歌 00:02.000–00:02.000 · mix.mp3 · a · v2】") == nil)
+    precondition(MusicJump.parse("【改歌 00:60.000–01:03.000 · mix.mp3 · a · v2】") == nil)
+    precondition(MusicJump.parse("【改歌 00:00.000–00:02.000 · secret.wav · a】")?.resolve([privateAudio]) == nil)
+    precondition(MusicJump.parse(audio.musicMark(from:0.025,to:1.5)!)?.resolve([audio])?.id == audio.id)
+    let score = WorkItemRecord(["task_id":.string("score"),"team_id":.string("dev"),"room_id":.string("!r:m")])
+    let take = WorkFile(source:.task(score,["version":.string("v1")]),path:"demo.wav",size:20)
+    let dashboardMark = "【改歌 00:10.500–01:25.200 · demo.wav · score · v1】"
+    precondition(take.musicMark(from:10.5,to:85.2) == dashboardMark)
+    precondition(MusicJump.parse("@leader " + dashboardMark + " 调整鼓点")?.resolve([take])?.id == take.id)
+    print("PASS · Dashboard music chat links, version ambiguity, privacy and duration bounds")
     print("PASS · music selection, preview privacy and Dashboard range references")
     let agents: Set<String> = ["@alice:m","@bob:m"]
     let now = Date(timeIntervalSince1970:100)

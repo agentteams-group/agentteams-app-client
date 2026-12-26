@@ -9,6 +9,7 @@ struct MediaReview: View {
     let jump: FilmJump?
     let focus: Bool
     let slideJump: SlideJump?
+    let musicJump: MusicJump?
     @State private var catalogs: [String:[WorkFile]] = [:]
     @State private var loaded: [String:String] = [:]
     @State private var refresh = 0
@@ -40,7 +41,7 @@ struct MediaReview: View {
         Group {
             if context.kind == .music {
                 MusicReview(store:store,room:context.room,files:choices,preferred:preferred(choices),
-                            loading:loading,failed:failed,refresh:{ refresh += 1 })
+                            jump:musicJump,loading:loading,failed:failed,refresh:{ refresh += 1 })
             } else if context.kind == .video {
                 FilmReview(store:store,room:context.room,files:choices,preferred:preferred(choices),layout:layout,
                            jump:jump,loading:loading,failed:failed,refresh:{ refresh += 1 },
