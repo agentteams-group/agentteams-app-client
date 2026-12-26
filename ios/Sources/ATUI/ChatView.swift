@@ -395,6 +395,11 @@ struct ChatView: View {
                 TopicSwitcher(store:store,parent:parent,selected:destination,expanded:$selectingTopic)
             }
         }
+        .onChange(of:!timelineCovered && thread == nil && !assistantSettings && !selectingTopic && previewFile == nil,
+                  initial:true) { _, open in
+            if open { store.visibleSpeechRoom = destination.id }
+            else if store.visibleSpeechRoom == destination.id { store.visibleSpeechRoom = nil }
+        }
         .onAppear { visible = true; acknowledge() }
         .onChange(of:runs.isEmpty) { _,finished in
             if finished, visible, phase == .active, isAssistant {
@@ -409,7 +414,10 @@ struct ChatView: View {
                 restoreAnchor = previewAnchor
             }
         }
-        .onDisappear { historyPull?.cancel(); visible = false; showMentions = false; restoreAnchor = nil }
+        .onDisappear {
+            if store.visibleSpeechRoom == destination.id { store.visibleSpeechRoom = nil }
+            historyPull?.cancel(); visible = false; showMentions = false; restoreAnchor = nil
+        }
         .onChange(of:key) { _,_ in historyPull?.cancel() }
         .onChange(of:voiceAction?.wrappedValue, initial:true) { _, action in
             guard let action,

@@ -86,6 +86,17 @@ struct VoiceRailControl: View {
     }
 }
 
+struct CloudSpeechPreference: View {
+    @AppStorage private var enabled: Bool
+    static func key(_ session:AccountSession) -> String {
+        "speech.\(session.controller.base.absoluteString).\(session.userID).continuous.dashscope"
+    }
+    init(session:AccountSession) {
+        _enabled = AppStorage(wrappedValue:false,Self.key(session))
+    }
+    var body:some View { Toggle("会话持续语音使用百炼",isOn:$enabled) }
+}
+
 struct ContinuousSpeech: View {
     let controls: VoiceRailState
     let store: AppStore
@@ -97,6 +108,10 @@ struct ContinuousSpeech: View {
     let insertDraft: (String) -> Void
     let submit: (String,String,Execution?) async -> Bool
     var fromComposer = false
+    private var cloud:Bool {
+        guard fromComposer, let session = store.session else { return false }
+        return UserDefaults.standard.bool(forKey:CloudSpeechPreference.key(session))
+    }
     private var input: SpeechInput { controls.input }
     @Environment(\.scenePhase) private var phase
     @AppStorage("speech.language") private var language = SpeechLanguage.chinese
@@ -157,14 +172,30 @@ struct ContinuousSpeech: View {
                     return
                 }
                 #endif
+                if cloud {
+                    status = "持续语音 · 百炼分段识别"
+                    await input.startCloud(language,scope:scope)
+                    return
+                }
                 input.prepare(language,scope:scope)
                 await input.start(localOnly:true,prompt:input.draft.id)
             }
             // Renew an idle on-device request independently of the composer deadline.
             .task(id:"\(input.draft.id)-\(input.draft.phase)") {
-                guard input.draft.scope == scope, input.draft.phase == .recording else { return }
+                guard input.draft.scope == scope else { return }
+                if cloud, input.draft.phase == .transcribing, let session = store.session {
+                    status = "正在百炼识别…"
+                    await input.transcribeCloud(api:store.api,session:session)
+                    return
+                }
+                guard input.draft.phase == .recording else { return }
                 do {
                     try await Task.sleep(for:.seconds(50))
+                    if cloud {
+                        if input.waveform.speechTick == 0 { restart(clear:false) }
+                        else { suspend("单段语音过长，未发送。请分段重说","") }
+                        return
+                    }
                     while !paused && !busy && input.draft.phase == .recording {
                         let tick = input.waveform.speechTick
                         let text = words
@@ -185,6 +216,13 @@ struct ContinuousSpeech: View {
                     return
                 }
                 guard [.recording,.editing].contains(input.draft.phase) else { return }
+                if cloud && input.draft.phase == .recording {
+                    let tick = input.waveform.speechTick
+                    guard tick > 0 else { return }
+                    do { try await Task.sleep(for:.milliseconds(850)) } catch { return }
+                    if !Task.isCancelled && tick == input.waveform.speechTick { input.stop() }
+                    return
+                }
                 if input.draft.text.isEmpty {
                     if input.draft.phase == .editing { restart(clear:false) }
                     return
@@ -204,12 +242,12 @@ struct ContinuousSpeech: View {
                     // revised transcript cancels both the lookup and its deadline.
                     let clock = ContinuousClock()
                     let start = clock.now
-                    try await clock.sleep(until:start.advanced(by:.milliseconds(280)))
+                    if !cloud { try await clock.sleep(until:start.advanced(by:.milliseconds(280))) }
                     guard current() else { return }
                     let local = !fromComposer && answer == nil ? VoiceNavigationAction.quickNavigation(snapshot,tasks:store.tasks,
                         assistants:store.assistantRooms.map(\.name),hasCurrentTask:hasCurrentTask) : nil
                     let delay = answer != nil ? 420 : local != nil ? 550 : 1000
-                    try await clock.sleep(until:start.advanced(by:.milliseconds(delay)))
+                    if !cloud { try await clock.sleep(until:start.advanced(by:.milliseconds(delay))) }
                     guard current(), let session = store.session else { return }
                     let command = input.draft.text.filter { $0.isLetter || $0.isNumber }
                     if ["结束语音","退出持续语音","停止监听"].contains(command) { close(); return }
@@ -287,7 +325,7 @@ struct ContinuousSpeech: View {
             .onChange(of:route) { _, _ in changedPage() }
             .onChange(of:store.selectedTab) { _, _ in changedPage() }
             .onDisappear { release() }
-            .onChange(of:phase) { _, value in if value == .background { close() } }
+            .onChange(of:phase) { _, value in if !fromComposer && value == .background { close() } }
             .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.interruptionNotification)) { note in
                 if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue { close() }
             }

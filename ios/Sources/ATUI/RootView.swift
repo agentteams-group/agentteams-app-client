@@ -15,6 +15,13 @@ public struct RootView: View {
     @State private var voiceChatAction: VoiceChatAction?
     @State private var continuous = false
     @State private var composerRoom: RoomDestination?
+    @State private var composerTab = 0
+    private var composerHere: Bool {
+        guard let room = composerRoom else { return true }
+        return store.visibleSpeechRoom == room.id && store.selectedTab == composerTab && store.path.last == .room(room) &&
+            scenePhase == .active && !accountPresented && !searching && !notifications &&
+            !showArchives && !showTopicArchives && !voiceArchivePresented && voiceRoom != nil
+    }
     @State private var railState = VoiceRailState()
     @State private var voiceWords = ""
     @State private var voiceJump: UUID?
@@ -170,7 +177,8 @@ public struct RootView: View {
                             switch route {
                             case .room(let room):
                                 #if os(iOS)
-                                ChatView(store:store,destination:room,voiceNavigation:presentVoiceNavigation,voiceAction:$voiceChatAction,listening:$continuous,navigating:resolvedVoice != nil)
+                                ChatView(store:store,destination:room,voiceNavigation:presentVoiceNavigation,voiceAction:$voiceChatAction,
+                                    listening:composerHere ? $continuous : nil,navigating:resolvedVoice != nil)
                                     .id(room.id)
                                 #else
                                 ChatView(store:store,destination:room)
@@ -205,20 +213,28 @@ public struct RootView: View {
                 }
                 .environment(\.startContinuousVoice, startContinuous)
                 .environment(\.startComposerVoice, {
-                    guard case .room(let room) = store.path.last, !continuous, !voiceNavigationPresented,
+                    guard case .room(let room) = store.path.last, (!continuous || !composerHere), !voiceNavigationPresented,
                           !speech.draft.busy, !room.newTopic else { return }
+                    if continuous { railState = VoiceRailState() }
                     composerRoom = room
+                    composerTab = store.selectedTab
                     startContinuous()
                 })
-                .onChange(of:store.path.last) { _, route in
-                    if let composerRoom, route != .room(composerRoom) { continuous = false }
+                .onChange(of:composerHere) { _, here in
+                    if !here, continuous {
+                        let manual = railState.paused
+                        railState.input.reset()
+                        railState = VoiceRailState()
+                        railState.paused = manual
+                        if manual { railState.status = "已暂停" }
+                    }
                 }
-                .environment(continuous ? railState : nil)
+                .environment(continuous && composerHere ? railState : nil)
                 .onChange(of:continuous) { _, active in
                     if !active { railState = VoiceRailState(); composerRoom = nil }
                 }
                 .overlay {
-                    if continuous {
+                    if continuous && composerHere {
                         ContinuousSpeech(controls:railState,store:store,answer:voiceNavigationPresented ? { voiceAnswer = $0 } : nil,destination:voiceRoom,run:voiceRun,finish:{ continuous = false },
                             navigate:{ voiceJump = nil; voiceWords = $1; resolvedVoice = $0; voiceNavigationPresented = true },
                             insertDraft:insertVoiceDraft,submit:submitVoice,fromComposer:composerRoom != nil)
@@ -239,7 +255,7 @@ public struct RootView: View {
                                 try? await Task.sleep(for:.milliseconds(650))
                                 if !Task.isCancelled && voiceJump == jump { voiceJump = nil; voiceWords = "" }
                             }
-                    } else if continuous {
+                    } else if continuous && composerHere {
                         ContinuousFeedback(state:railState).allowsHitTesting(false)
                     }
                 }
@@ -310,7 +326,7 @@ public struct RootView: View {
 
     private func submitVoice(_ words: String, _ intent: String, _ run: Execution?) async -> Bool {
         guard VoiceDraftCommand.content(words) == nil, let destination = voiceRoom, composerRoom == nil || composerRoom == destination,
-              continuous, run == voiceRun, !voiceNavigationPresented,
+              continuous, composerHere, run == voiceRun, !voiceNavigationPresented,
               let room = store.matrix.rooms[destination.id], let user = store.session?.userID,
               !store.sending(in:destination.id) else { return false }
         let id = UUID().uuidString
@@ -1013,6 +1029,13 @@ private struct AccountView: View {
                         } message: { Text("保留登录状态和服务端消息，最近消息会重新同步。") }
                     if let cacheResult { Text(cacheResult).font(.meta).foregroundStyle(Color.muted) }
                 } footer: { Text("每个房间最多缓存最近 2,000 条消息。上滑可加载更早的消息。") }
+                #if os(iOS)
+                if let session = store.session {
+                    Section {
+                        CloudSpeechPreference(session:session)
+                    } footer: { Text("默认使用本地识别。开启后长按会话麦克风，录音逐段上传至百炼并按量计费。离开会话时暂停。") }
+                }
+                #endif
                 Section {
                     PrivacyButton()
                     Button("退出登录", role: .destructive) { confirmLogout = true }

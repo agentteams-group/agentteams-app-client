@@ -732,6 +732,8 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     val sendEnabled = valid && (!canSteer || (synced && controlAllowed))
     var voiceSend by remember { mutableStateOf<String?>(null) }
     val navigationSpeech = LocalNavigationSpeech.current
+    val covered = !unobscured || thread != null || query != null || topicsOpen
+    SideEffect { navigationSpeech?.covered = covered }
     val insertDraft by rememberUpdatedState<(String, String) -> Boolean> { roomId, content ->
         if (roomId != destination.id || (!assistant && navigationSpeech?.composerRoom != roomId) || !ready || !writable || state.sending ||
             sendingFile || failed || editing != null || !unobscured) false
@@ -920,7 +922,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                         transaction = UUID.randomUUID().toString()
                         if (send && content == null) voiceSend = transaction
                     }, error = { inputError = it }, longPress = navigationSpeech?.takeIf {
-                        !it.enabled && editing == null && thread == null && reply == null &&
+                        !it.activeIn(destination.id) && editing == null && thread == null && reply == null &&
                             (assistant || state.tasks.any { task -> task.roomId == destination.id } || state.selectedTask != null)
                     }?.let { speech -> { speech.start(destination.id) } }) { mic ->
                         ChatComposer(draft, if (canSteer) "补充当前任务…" else "输入消息…",

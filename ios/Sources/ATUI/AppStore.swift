@@ -171,6 +171,7 @@ public final class AppStore {
     private var restorePath: [Route] = []
     var previousTab = 3
     var selectedTab = 3 { didSet { if oldValue != selectedTab { previousTab = oldValue } } }
+    var visibleSpeechRoom: String?
     private(set) var previousLogin: Date?
 
     private func startHomeSession(_ account: AccountSession) {

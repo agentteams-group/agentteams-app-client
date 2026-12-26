@@ -485,6 +485,10 @@ struct Timeline: View {
         }
         .managerSquadCatalog(store.topicParent(room.id) == nil ? manager : nil,templates:$squadTemplates,sent:$squadSent)
         .task(id:room.id) { await store.loadState(room.id) }
+        .onChange(of:viewing && draft.thread == nil && store.selected == room.id ? room.id : nil,initial:true) { _, visible in
+            if let visible { store.visibleSpeechRoom = visible }
+            else if store.visibleSpeechRoom == room.id { store.visibleSpeechRoom = nil }
+        }
         .onChange(of:store.tasks) { _,_ in
             guard row.assistant,store.taskIndexComplete,store.selected == room.id else { return }
             let fresh = store.records.filter { task in
@@ -500,7 +504,10 @@ struct Timeline: View {
             do { try await Task.sleep(for:.seconds(6)) } catch { return }
             withAnimation(reduceMotion ? nil : .easeOut(duration:0.15)) { newTasks = [] }
         }
-        .onDisappear { store.cacheRoom(room.id,trim:true) }
+        .onDisappear {
+            if store.visibleSpeechRoom == room.id { store.visibleSpeechRoom = nil }
+            store.cacheRoom(room.id,trim:true)
+        }
         .onChange(of:composerFocused) { _,focused in
             guard focused,appendOnFocus else { return }
             appendOnFocus = false

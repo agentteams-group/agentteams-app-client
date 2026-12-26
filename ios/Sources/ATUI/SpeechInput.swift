@@ -154,6 +154,7 @@ final class SpeechInput {
     var started: Date?
     var waveform = SpeechWaveform()
     private var engine: AVAudioEngine?
+    private var recording: SpeechWAV?
     private var recognizer: SFSpeechRecognizer?
     private var job: SFSpeechRecognitionTask?
     private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -200,6 +201,35 @@ final class SpeechInput {
             draft.fail("本地转写暂不可用，未开始录音。")
             return
         }
+        capture(recognizer,localOnly:localOnly)
+    }
+
+    func startCloud(_ language:SpeechLanguage,scope:String) async {
+        guard draft.phase == .ready, !Task.isCancelled else { return }
+        draft = SpeechDraft(scope:scope,language:language,phase:.requesting)
+        let id = draft.id
+        let allowed = await AVAudioApplication.requestRecordPermission()
+        guard draft.id == id, !Task.isCancelled else { return }
+        guard allowed else { denied("使用麦克风"); return }
+        capture(nil,localOnly:false)
+    }
+
+    func transcribeCloud(api:APIClient,session:AccountSession) async {
+        guard let recording, draft.phase == .transcribing else { return }
+        let id = draft.id
+        let language = draft.language == .system ? "auto" : draft.language == .chinese ? "zh" : "en"
+        do {
+            let text = try await api.transcribeSpeech(recording.data(),language:language,session:session)
+            guard id == draft.id, !Task.isCancelled else { return }
+            draft.receive(id:id,text:text,final:true)
+        } catch {
+            guard id == draft.id, !Task.isCancelled else { return }
+            draft.fail("百炼转写失败，未发送。请检查 Dashboard 登录、权限和语音配置。")
+        }
+        self.recording = nil
+    }
+
+    private func capture(_ recognizer:SFSpeechRecognizer?,localOnly:Bool) {
         do {
             let audio = AVAudioSession.sharedInstance()
             try audio.setCategory(.record,mode:.measurement)
@@ -209,20 +239,25 @@ final class SpeechInput {
             let input = engine.inputNode
             let format = input.outputFormat(forBus:0)
             guard format.sampleRate > 0, format.channelCount > 0 else { throw URLError(.resourceUnavailable) }
-            let request = SFSpeechAudioBufferRecognitionRequest()
-            request.requiresOnDeviceRecognition = localOnly || recognizer.supportsOnDeviceRecognition
-            request.shouldReportPartialResults = true
+            let request = recognizer.map { _ in SFSpeechAudioBufferRecognitionRequest() }
+            request?.requiresOnDeviceRecognition = localOnly || recognizer?.supportsOnDeviceRecognition == true
+            request?.shouldReportPartialResults = true
+            let wav = recognizer == nil ? SpeechWAV(format:format) : nil
+            guard request != nil || wav != nil else { throw SpeechWAV.Failure.conversion }
+            recording = wav
             let wave = SpeechWaveform()
             waveform = wave
             input.installTap(onBus:0,bufferSize:1024,format:format) { buffer, _ in
-                request.append(buffer)
+                request?.append(buffer)
+                wav?.append(buffer)
                 let level = SpeechWaveform.rms(buffer)
                 let seconds = Double(buffer.frameLength) / buffer.format.sampleRate
                 Task { @MainActor in wave.receive(rms:level,seconds:seconds) }
             }
             self.engine = engine
             try engine.start()
-            recognize(request,using:recognizer)
+            if let request, let recognizer { recognize(request,using:recognizer) }
+            else { started = Date(); draft.phase = .recording }
         } catch { draft.fail("无法开始录音，请检查麦克风。"); release() }
     }
 
@@ -269,6 +304,7 @@ final class SpeechInput {
 
     private func release() {
         endAudio()
+        recording = nil
         job?.cancel(); job = nil
     }
 

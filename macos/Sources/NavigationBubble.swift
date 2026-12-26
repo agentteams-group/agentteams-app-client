@@ -7,7 +7,14 @@ struct NavigationBubble: View {
     @Binding var presented: Bool
     let continuous: Bool
     @State private var cycle = UUID()
-    @State private var paused = false
+    @State private var navigationPaused = false
+    private var paused: Bool {
+        get { store.listeningRoom == nil ? navigationPaused : store.listeningPaused }
+        nonmutating set {
+            if store.listeningRoom == nil { navigationPaused = newValue }
+            else { store.listeningPaused = newValue }
+        }
+    }
     @State private var sending = false
     @State private var held = ""
     @State private var chinese = false
@@ -100,7 +107,7 @@ struct NavigationBubble: View {
             let settings = UserDefaults.standard
             let language = SpeechLanguage(rawValue:settings.string(forKey:key + ".language") ?? "") ?? .zh
             chinese = language == .zh
-            let cloud = !continuous && settings.bool(forKey:key + ".dashscope")
+            let cloud = (!continuous || store.listeningRoom != nil) && settings.bool(forKey:key + ".dashscope")
             let service = DashboardSpeech(signed:signed,level:store.profile?.permissionLevel)
             await voice.start(cloud:cloud ? service : nil,language:language)
         }
@@ -120,14 +127,14 @@ struct NavigationBubble: View {
             dismiss()
         }
         .onChange(of:phase) { _, next in
-            if next != .active && voice.session.phase != .authorizing { dismiss() }
+            if store.listeningRoom == nil && next != .active && voice.session.phase != .authorizing { dismiss() }
         }
         .onChange(of:store.section) { _,_ in
-            if store.listeningRoom != nil { dismiss(); return }
+            if store.listeningRoom != nil { return }
             if continuous && jump == nil && !sending { paused ? pause() : restart() }
         }
         .onChange(of:store.selected) { _,_ in
-            if store.listeningRoom != nil { dismiss(); return }
+            if store.listeningRoom != nil { return }
             if continuous && jump == nil && !sending { paused ? pause() : restart() }
         }
         .onChange(of:confirmation.flatMap { active($0.room) }) { _, current in
@@ -165,7 +172,9 @@ struct NavigationBubble: View {
                 if tick - lastSpeech >= 10 || !choices.isEmpty || quick(words) != nil { break }
             }
         }
-        if !Task.isCancelled { voice.stop() }
+        guard !Task.isCancelled else { return }
+        if continuous && lastSpeech == nil && voice.session.cloud { restart(keep:true) }
+        else { voice.stop() }
     }
 
     private var words: String {
@@ -223,6 +232,7 @@ struct NavigationBubble: View {
     }
 
     private func resolve() async {
+        guard !Task.isCancelled, store.listeningHere, phase == .active else { return }
         let context = store.navigationContext
         let room = store.selected
         let text = words

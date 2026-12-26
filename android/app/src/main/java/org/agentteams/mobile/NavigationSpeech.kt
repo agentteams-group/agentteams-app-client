@@ -10,12 +10,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.buildJsonObject
 import org.agentteams.mobile.core.*
 import java.util.UUID
+
+internal val AccountSession.cloudSpeechKey get() = "continuous.dashscope.$controller.$userId"
 
 internal class NavigationSpeech {
     var insertDraft: ((String, String) -> Boolean)? = null
@@ -26,10 +31,12 @@ internal class NavigationSpeech {
     var toolsPosition by mutableFloatStateOf(.5f)
     var enabled by mutableStateOf(false)
     var paused by mutableStateOf(false)
+    var covered by mutableStateOf(false)
     var expanded by mutableStateOf(false)
     var jump by mutableStateOf<String?>(null)
     var composerRoom by mutableStateOf<String?>(null)
         private set
+    fun activeIn(room: String?) = enabled && (composerRoom == null || composerRoom == room)
     fun start(room: String? = null) {
         composerRoom = room
         expanded = false; paused = false; enabled = true
@@ -65,8 +72,10 @@ internal fun BoxScope.NavigationSpeechHost(
     state: AppState, model: AppViewModel, speech: NavigationSpeech, route: String,
     listen: @Composable ((String) -> Unit, (String?) -> Unit, (String) -> Unit) -> Unit = { result, error, partial ->
         Row {
+            val cloud = state.session?.takeIf { speech.composerRoom != null &&
+                LocalContext.current.getSharedPreferences("speech",0).getBoolean(it.cloudSpeechKey,false) }
             SpeechInput(true,model,"navigation" to null,append = { text, _ -> result(text) },
-                error = error,navigation = true,continuous = true,feedback = partial) {}
+                error = error,navigation = true,continuous = true,feedback = partial,cloud = cloud) {}
         }
     },
 ) {
@@ -76,16 +85,15 @@ internal fun BoxScope.NavigationSpeechHost(
     if (jump != null) {
         SpeechCaption("正在跳转…",jump,true)
     }
-    if (!speech.enabled) return
+    if (!speech.activeIn(state.selectedRoom?.id) || (speech.composerRoom != null && speech.covered)) return
     val bound = speech.composerRoom
     val context = LocalContext.current
-    if (bound != null && bound != state.selectedRoom?.id) {
-        LaunchedEffect(bound) { speech.enabled = false }
-        return
-    }
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { speech.enabled = false }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val foreground by lifecycle.currentStateAsState()
+    if (foreground != Lifecycle.State.RESUMED) return
+    val cloud = bound != null && context.getSharedPreferences("speech",0).getBoolean(session.cloudSpeechKey,false)
     // Keep the listening mode above the route. Never take uncommitted words to a new room.
-    key(route) {
+    key(route,bound,session.id,cloud) {
         var cycle by remember { mutableIntStateOf(0) }
         var partial by remember { mutableStateOf("") }
         var held by remember { mutableStateOf("") }
@@ -104,6 +112,8 @@ internal fun BoxScope.NavigationSpeechHost(
             speech.paused = true; speech.expanded = true; notice = reason
         }
         suspend fun deliver(item: SpeechDelivery) {
+            currentCoroutineContext().ensureActive()
+            if (lifecycle.currentState != Lifecycle.State.RESUMED || !speech.activeIn(item.room)) return
             val current = model.state.value
             val room = item.room
             val run = item.run
@@ -188,7 +198,7 @@ internal fun BoxScope.NavigationSpeechHost(
                     val local = if (bound == null) state.quickVoice(text) else null
                     // The device recognizer uses the system language. Bundled Whisper uses Chinese.
                     val brief = if (bound != null && bound == room &&
-                        (java.util.Locale.getDefault().language == "zh" || !hasDeviceRecognizer(context))) {
+                        (cloud || java.util.Locale.getDefault().language == "zh" || !hasDeviceRecognizer(context))) {
                         state.matrix.rooms[bound]?.chineseSpeechContext(session.userId, state.tasks.firstOrNull {
                             it.roomId == bound || it.executionRoomId == bound
                         }?.title)
@@ -197,7 +207,9 @@ internal fun BoxScope.NavigationSpeechHost(
                     val action = local ?: model.api.resolveNavigation(session,text,"chat",state.voiceTask()!=null,
                         continuousRun = run != null, fromComposer = bound != null, context = brief,
                         assistantChat = parent != null && state.assistantRooms.any { it.id == parent })
-                    if (model.state.value.session?.id != session.id || model.state.value.selectedRoom?.id != state.selectedRoom?.id) return@LaunchedEffect
+                    currentCoroutineContext().ensureActive()
+                    if (lifecycle.currentState != Lifecycle.State.RESUMED || model.state.value.session?.id != session.id ||
+                        model.state.value.selectedRoom?.id != state.selectedRoom?.id) return@LaunchedEffect
                     if (action.action == "hold") { held = text; resume(true); return@LaunchedEffect }
                     if (action.action == "ignore") { resume(); return@LaunchedEffect }
                     if (action.action in setOf("confirm","send","queue","supplement")) {

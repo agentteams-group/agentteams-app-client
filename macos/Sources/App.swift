@@ -108,6 +108,7 @@ struct RootView: View {
     @State private var navigating = false
     @State private var editingAvatar = false
     @State private var continuousVoice = false
+    @Environment(\.scenePhase) private var voicePhase
     private var assistants:Bool { store.section == .assistant }
     private var narrow:Bool { !assistants && layout != .regular }
     private var compact:Bool { layout == .compact }
@@ -159,8 +160,10 @@ struct RootView: View {
                     navigating = true
                 }
             }
-            if navigating, let signed = store.signed {
-                NavigationBubble(store:store,signed:signed,presented:$navigating,continuous:continuousVoice).id(signed.account.id)
+            if navigating, let signed = store.signed, store.listeningHere,
+               store.listeningRoom == nil || voicePhase == .active {
+                NavigationBubble(store:store,signed:signed,presented:$navigating,continuous:continuousVoice)
+                    .id([signed.account.id.uuidString,store.listeningRoom ?? ""])
             }
         }
         .onChange(of:store.listeningRoom) { _,room in

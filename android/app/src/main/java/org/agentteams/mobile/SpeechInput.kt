@@ -35,12 +35,15 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.agentteams.mobile.core.ChatExecution
+import org.agentteams.mobile.core.AccountSession
+import org.agentteams.mobile.core.transcribeSpeech
 
 // Only use a speculative transcript after the full silence window. A resumed
 // phrase invalidates it even when the decoder has already finished.
 internal class LocalSpeechWindow(
     private val scope: CoroutineScope,
     private val continuous: Boolean,
+    private val speculative: Boolean = true,
     private val recognize: suspend (ShortArray) -> String,
 ) {
     private val inference = Mutex()
@@ -57,7 +60,7 @@ internal class LocalSpeechWindow(
             prediction = null
         } else if (heard) {
             quiet += read
-            if (quiet >= 5600 && prediction == null) {
+            if (speculative && quiet >= 5600 && prediction == null) {
                 val snapshot = samples.copyOf(end)
                 prediction = scope.async(Dispatchers.Default) {
                     inference.withLock {
@@ -107,6 +110,7 @@ internal fun hasDeviceRecognizer(context: android.content.Context) =
 @Composable internal fun RowScope.SpeechInput(enabled: Boolean, model: AppViewModel, route: Pair<String, ChatExecution?>, append: (String, Boolean) -> Unit,
     error: (String?) -> Unit, navigation: Boolean = false,
     continuous: Boolean = false, feedback: (String) -> Unit = {}, longPress: (() -> Unit)? = null,
+    cloud: AccountSession? = null,
     normal: @Composable RowScope.(@Composable () -> Unit) -> Unit) {
     val context = LocalContext.current
     val latestRoute by rememberUpdatedState(route)
@@ -159,7 +163,7 @@ internal fun hasDeviceRecognizer(context: android.content.Context) =
         partial = ""
         sendAfter = false
         levels = List(10) { 0f }
-        val local = hasDeviceRecognizer(context)
+        val local = cloud == null && hasDeviceRecognizer(context)
         if (!local) {
             recording = scope.launch {
                 val current = coroutineContext.job
@@ -173,27 +177,40 @@ internal fun hasDeviceRecognizer(context: android.content.Context) =
                         }
                     } }
                     suspend fun recognize(samples: ShortArray): String {
+                        if (cloud != null) {
+                            currentCoroutineContext().ensureActive()
+                            check(model.state.value.session?.id == cloud.id)
+                            return model.api.transcribeSpeech(cloud,samples)
+                        }
                         prepared.await().getOrThrow()
                         return transcribe(dir, samples)
                     }
-                    val window = if (navigation) LocalSpeechWindow(this,continuous,::recognize) else null
+                    val window = if (navigation) LocalSpeechWindow(this,continuous,cloud == null,::recognize) else null
                     val audio = recordAudio(window, { peak ->
                         if (current.isActive) level(peak)
-                        if (navigation && peak > 0.025f) prepared.start()
+                        if (cloud == null && navigation && peak > 0.025f) prepared.start()
                     }) { status != null }
+                    if (cloud != null && window?.finished != true) {
+                        error(if (audio.any { it > 200 || it < -200 }) "单段语音过长，未发送。请分段重说" else "未听到语音")
+                        return@launch
+                    }
                     if (audio.none { it > 128 || it < -128 }) {
                         error("未听到语音，请检查麦克风后重试")
                         return@launch
                     }
-                    status = "正在准备本地转写…"
-                    prepared.await().getOrThrow()
-                    status = "正在本地转写…"
+                    if (cloud != null) status = "正在百炼识别…" else {
+                        status = "正在准备本地转写…"
+                        prepared.await().getOrThrow()
+                        status = "正在本地转写…"
+                    }
                     val text = window?.transcript(audio) ?: recognize(audio)
+                    ensureActive()
                     if (text.isBlank()) error("未识别到文字，请重试") else if (latestRoute == recordedRoute) onResult(text, sendAfter)
                 } catch (failure: Exception) {
                     if (failure is CancellationException) throw failure
                     error(when {
                         status == null -> "录音失败，请检查麦克风后重试"
+                        cloud != null -> "百炼转写失败，未发送。请检查 Dashboard 登录、权限和语音配置。"
                         failure is java.io.IOException -> "无法加载本地模型，请检查 Dashboard 连接后重试"
                         else -> "本地转写失败，请重新录音"
                     })

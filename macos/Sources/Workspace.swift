@@ -189,10 +189,19 @@ struct QueuedDraft: Identifiable {
     var voiceRoom: VoiceRoomRequest?
     var voiceEvents: [String:String] = [:]
     var voiceComposer: VoiceRoomRequest?
-    var listeningRoom: String?
+    var listeningRoom: String? {
+        didSet { listeningSection = section; listeningPaused = false }
+    }
+    private var listeningSection = SectionID.home
+    var listeningPaused = false
+    var visibleSpeechRoom: String?
+    var listeningHere: Bool {
+        listeningRoom == nil || (listeningRoom == visibleSpeechRoom && listeningRoom == selected && section == listeningSection &&
+            !showAccountInfo && !showArchivedChats && voiceTopicParent == nil)
+    }
     func acceptsSpeech(_ room:String) -> Bool {
         guard selected == room else { return false }
-        if let bound = listeningRoom { return bound == room }
+        if let bound = listeningRoom { return bound == room && listeningHere }
         return section == .assistant && conversations.contains(where:{ $0.id == room && $0.assistant })
     }
     var lastVoiceFile: WorkFile?
