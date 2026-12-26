@@ -190,6 +190,21 @@ struct Execution: Equatable {
         }?.status
     }
 
+    // A second queued DM needs a new run, not another copy of the same receipt.
+    func nextDirectRun(in room:ChatRoom,user:String) -> Execution? {
+        guard !group, room.members.count == 2 else { return nil }
+        let events = Self.updates(room,user:user,agents:[agent])
+        guard let end = events.firstIndex(where:{
+            matches($0.run) && ["completed","stopped","failed"].contains($0.status)
+        }) else { return nil }
+        var seen = Set(events[...end].map { $0.run.id })
+        var next:Execution?
+        for (run,status) in events.dropFirst(end + 1) where !run.group && status == "running" {
+            if seen.insert(run.id).inserted { next = run }
+        }
+        return next
+    }
+
     static func active(_ room: ChatRoom, user: String, agents: Set<String>) -> [Execution] {
         var direct:Execution?
         var active: [String:Execution] = [:]

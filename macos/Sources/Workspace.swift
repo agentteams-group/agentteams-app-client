@@ -68,6 +68,7 @@ struct Draft {
 struct QueuedDraft: Identifiable {
     var draft: Draft
     let run: Execution
+    var releasedAfter: Execution?
     var failed = false
     var id: String { draft.transaction }
 }
@@ -1054,14 +1055,29 @@ struct QueuedDraft: Identifiable {
     func drain(_ id: String) async {
         guard canPost(id) else { pauseQueue(id); return }
         while !isArchived(id),let entry = queues[id]?.first,!entry.failed,let room = matrix.rooms[id],!sending.contains(id),gaps[id] == nil,
-              agentIDs.contains(entry.run.agent),let result = entry.run.confirmation(in:room,user:user) {
+              agentIDs.contains(entry.run.agent) {
+            let waiting:Execution
+            if let previous = entry.releasedAfter {
+                guard let next = previous.nextDirectRun(in:room,user:user) else { break }
+                waiting = next
+            } else { waiting = entry.run }
+            guard let result = waiting.confirmation(in:room,user:user) else { break }
             if result == "unavailable" {
                 queues[id]?[0].failed = true
                 error = "运行已不可用，排队消息尚未发送。"
                 break
             }
             guard !Execution.active(room,user:user,agents:agentIDs).contains(where:{ $0.agent == entry.run.agent }) else { break }
-            await send(id,queued:entry)
+            await send(id,queued:entry) { [self] in
+                // Mark the other queued DMs while the room send lock is still held.
+                // A failed upload must not make later entries wait for a nonexistent run.
+                guard !waiting.group, var pending = queues[id] else { return }
+                for index in pending.indices where pending[index].id != entry.id &&
+                    !pending[index].run.group && pending[index].run.agent == waiting.agent {
+                    pending[index].releasedAfter = waiting
+                }
+                queues[id] = pending
+            }
             if queues[id]?.first?.id == entry.id { break }
         }
     }
@@ -1119,9 +1135,10 @@ struct QueuedDraft: Identifiable {
         }
         var sent = false
         await perform { _ in
-            let peer = run == nil && draft.edit == nil && queued == nil && draft.target.isEmpty
+            let peer = run == nil && draft.edit == nil && queued?.run.group != true && draft.target.isEmpty
                 ? room.workerRecipient(user:user,directory:workers.map { ($0.text("roomID"),$0.text("matrixUserID")) })
                 : nil
+            if let queued, let peer, peer != queued.run.agent { return }
             let target = stop ? nil : (draft.target.isEmpty ? peer : draft.target)
             if !stop && draft.edit == nil && hydrated.contains(id) {
                 let agents = agentIDs
