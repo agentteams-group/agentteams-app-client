@@ -194,7 +194,7 @@ package struct VoiceNavigationAction: Decodable, Equatable {
         case "任务动态","任务进展","最近有什么进展": return Self(action:.openTaskBoard)
         default: break
         }
-        guard title.range(of:"然后|并且|删除|发送|取消|不要|不是|分享|转发|批准|拒绝|归档|别打开|别去|不要去|^(搜索|搜一下|搜|关闭|别|不)",options:.regularExpression) == nil else { return nil }
+        guard title.range(of:"然后|并且|删除|发送|取消|不要|不是|分享|转发|批准|拒绝|归档|别打开|别去|不要去|^(搜(?!索所有会话|全部消息)|关闭|别|不)",options:.regularExpression) == nil else { return nil }
         for (scope, pattern) in [
             ("all_messages",#"^(?:全局搜索|跨会话搜(?:索)?|搜索所有会话(?:里的)?|搜全部消息)(.+)$"#),
             ("team_members",#"^(.+?)团队的?成员$"#),
@@ -215,7 +215,16 @@ package struct VoiceNavigationAction: Decodable, Equatable {
 
     package static func local(_ text: String) -> Self? {
         let key = normalized(text)
-        if let action = shortcut(key) { return action }
+        if var action = shortcut(key) {
+            // Keep the intent checks on normalized text, but search the literal identifier.
+            if action.scope == "all_messages",
+               let prefix = text.range(of:"全局搜索|跨会话搜索?|搜索所有会话(?:里的)?|搜全部消息",options:.regularExpression) {
+                let edges = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn:"：:，,。！？!?"))
+                let term = String(text[prefix.upperBound...]).trimmingCharacters(in:edges)
+                if normalized(term) == action.target { action.target = term }
+            }
+            return action
+        }
         if let action = fixed(key) { return action }
         guard let target = spokenTarget(key) else { return nil }
         return fixed(target)
