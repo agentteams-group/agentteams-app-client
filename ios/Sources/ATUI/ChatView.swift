@@ -287,16 +287,17 @@ struct ChatView: View {
             ToolbarItem(placement: .principal) {
                 if isAssistant && !searching {
                     let identity = store.topicParent(destination)
-                    let online = identity?.target.flatMap { target in
-                        store.allAssistants.first { $0.matrixUserID == target }?.isOnline
+                    let agent = identity?.target.flatMap { target in
+                        store.allAssistants.first { $0.matrixUserID == target }
                     }
+                    let online = agent?.isOnline
                     let role = identity?.team.map { "团队助手 · " + $0 } ?? "平台助手"
                     AssistantIdentity(store:store,roomID:destination.id,parentID:destination.parentID,name:displayTitle,role:destination.parentID == nil ? role : identity?.name ?? role,online:online) {
                         assistantActions = true
                     }.popover(isPresented:$assistantActions) {
                         VStack(alignment:.leading,spacing:0) {
                             RoomTokenMeter(api:store.api,session:store.session,room:destination.id).id(destination.id)
-                            Text(online == false ? role + " · 助手不在线" : role)
+                            Text(agent?.isSleeping == true ? role + " · 助手休眠中" : (online == false ? role + " · 助手不在线" : role))
                                 .font(.meta).foregroundStyle(Color.muted).padding(.vertical,8)
                             Divider()
                             if let managerInput {

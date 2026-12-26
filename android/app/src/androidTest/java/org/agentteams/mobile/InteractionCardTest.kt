@@ -361,8 +361,10 @@ class InteractionCardTest {
         val model = offlineModel()
         val room = RoomDestination("r", "AgentTeams助手", "@manager:s")
         val manager = Assistant("default", phase = "Running", matrixUserID = "@manager:s", roomID = room.id, agentStatus = "running")
+        // Only current-room activity animates the portrait. Global activity may belong to another chat.
+        val activeRoom = ChatRoom(room.id, typingUntil = mapOf("@manager:s" to System.currentTimeMillis() + 60_000))
         val state = AppState(session = AccountSession("matrix", "controller", "", "@me:s"), syncReady = true,
-            profile = Profile("me", 1), selectedRoom = room, matrix = MatrixState(rooms = mapOf(room.id to ChatRoom(room.id))))
+            profile = Profile("me", 1), selectedRoom = room, matrix = MatrixState(rooms = mapOf(room.id to activeRoom)))
         var sleeping by mutableStateOf(false)
         // Start the infinite transition under manual time so Compose doesn't cancel it at idle.
         compose.mainClock.autoAdvance = false
@@ -394,12 +396,13 @@ class InteractionCardTest {
         compose.waitUntil(5000) { compose.onAllNodesWithText("部署小队").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("提醒设置").assertIsDisplayed()
         compose.runOnIdle { sleeping = true }
-        compose.onNodeWithText("平台助手 · 助手不在线").assertIsDisplayed()
+        compose.onNodeWithText("平台助手 · 助手休眠中").assertIsDisplayed()
         compose.onNodeWithText("部署小队").assertIsDisplayed()
         compose.onNodeWithText("提醒设置").assertIsDisplayed()
         compose.runOnIdle { sleeping = false }
         compose.onNodeWithText("平台助手").assertIsDisplayed()
         compose.onNodeWithText("助手不在线", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("助手休眠中", substring = true).assertDoesNotExist()
     }
 
     @Test fun typingKeepsLatestAssistantReplyVisible() {
