@@ -115,6 +115,16 @@ import java.text.Collator
 @Serializable data class TaskFiles(val files: List<TaskFile> = emptyList())
 data class FilePayload(val bytes: ByteArray, val mime: String)
 
+// Some servers assign video/mp2t to TypeScript. Keep binary transport streams in the player.
+fun FilePayload.previewAsVideo(name: String): Boolean {
+    if (isVideoFile(name)) return true
+    if (!mime.startsWith("video/", ignoreCase = true)) return false
+    if (!name.endsWith(".ts", ignoreCase = true)) return true
+    val sample = bytes.decodeToString(endIndex = minOf(bytes.size, 8192))
+    val prefix = if (bytes.size > 8192) sample.removeSuffix("\uFFFD") else sample
+    return prefix.any { it == '\uFFFD' || (it.isISOControl() && !it.isWhitespace()) }
+}
+
 // Harness common/task_native.py emits the Dashboard collaboration hash in acceptance messages.
 private val collaboration = Regex("""\[[^\]]+\]\(#workbench/tasks/([^/]+)/collaboration\?room=([^)]*)\)""")
 data class TaskLink(val id: String, val room: String, val markdown: String) {
@@ -263,12 +273,13 @@ suspend fun ApiClient.setArchived(s: AccountSession, room: String, archived: Boo
 }
 // Dashboard document-preview.ts, preview-limit.ts and files/file-detail.tsx use separate inline limits.
 fun isVideoFile(name: String) = name.substringAfterLast('.', "").lowercase() in setOf("mp4", "mov", "m4v", "webm")
+fun isAudioFile(name: String) = name.substringAfterLast('.', "").lowercase() in setOf("mp3", "wav", "flac", "m4a", "ogg", "aac")
 
 internal fun previewBytes(name: String, workspace: Boolean = false): Long {
     val ext = name.substringAfterLast('.', "").lowercase()
     val mib = when {
         ext in setOf("pdf", "ppt", "pptx") -> 50L
-        isVideoFile(name) || ext in setOf("jpg", "jpeg", "png", "gif", "webp") -> 64L
+        isVideoFile(name) || isAudioFile(name) || ext in setOf("jpg", "jpeg", "png", "gif", "webp") -> 64L
         ext == "html" || ext == "htm" -> 5L
         workspace -> 1L
         else -> 5L

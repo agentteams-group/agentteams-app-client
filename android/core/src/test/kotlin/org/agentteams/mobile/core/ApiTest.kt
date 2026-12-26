@@ -560,12 +560,26 @@ class ApiTest {
         assertEquals(bytes, api.workspaceFile(account, "alice", path).bytes.decodeToString())
     }
 
+    @Test fun distinguishTypeScriptFromTransportStreams() {
+        val script = FilePayload("export const title = '你好';".encodeToByteArray(), "video/mp2t")
+        assertFalse(script.previewAsVideo("src/index.TS"))
+        assertTrue(script.copy(bytes = byteArrayOf(0x47, 0, 0x11)).previewAsVideo("clip.ts"))
+        assertTrue(script.previewAsVideo("movie.mpeg"))
+        assertTrue(script.copy(mime = "application/octet-stream").previewAsVideo("movie.mp4"))
+    }
+
     @Test fun previewBudgetMatchesDashboardDocumentAndArtifactRules() {
         assertEquals(50L shl 20, previewBytes("report.PDF"))
         assertEquals(50L shl 20, previewBytes("report.pptx", workspace = true))
         assertEquals(64L shl 20, previewBytes("demo.MP4", workspace = true))
         assertTrue(isVideoFile("演示.mov"))
         assertFalse(isVideoFile("演示.mp4.txt"))
+        for (ext in listOf("MP3", "wav", "flac", "m4a", "ogg", "aac")) {
+            assertTrue(isAudioFile("mix.$ext"))
+            assertEquals(64L shl 20, previewBytes("mix.$ext"))
+            assertEquals(64L shl 20, previewBytes("mix.$ext", workspace = true))
+        }
+        assertFalse(isAudioFile("mix.mp3.txt"))
         assertEquals(1L shl 20, previewBytes("附件/a.md", workspace = true))
         assertEquals(5L shl 20, previewBytes("附件/a.HTML", workspace = true))
         assertEquals(5L shl 20, previewBytes("report.md"))
