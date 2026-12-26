@@ -17,12 +17,41 @@ public struct TaskPersist: Decodable, Sendable, Equatable {
     }
 }
 
+public enum TaskWorkbench: String, CaseIterable, Sendable {
+    case development, ppt, video, music
+
+    public static func selected(_ tags: [String]) -> [Self] {
+        allCases.filter { tags.contains($0.rawValue) }
+    }
+
+    public var title: String {
+        switch self {
+        case .development: "研发"
+        case .ppt: "PPT 审稿"
+        case .video: "视频审片"
+        case .music: "音乐制作"
+        }
+    }
+
+    public func accepts(_ file: WorkspaceFile) -> Bool {
+        guard !file.sensitive else { return false }
+        let ext = (file.name as NSString).pathExtension.lowercased()
+        switch self {
+        case .development: return ["patch","diff","zip","tar","gz","go","py","rs","swift","kt","java","js","jsx","ts","tsx","html","css","json","yaml","yml","sh","sql"].contains(ext)
+        case .ppt: return ["ppt","pptx","pdf"].contains(ext)
+        case .video: return ["mp4","mov","m4v","webm"].contains(ext)
+        case .music: return ["mp3","wav","flac","m4a","ogg","aac"].contains(ext)
+        }
+    }
+}
+
 public struct TaskSnapshot: Decodable, Sendable {
     public let task: Detail
     public struct Detail: Decodable, Sendable {
         public let id: String
         public let title, team, roomId, status, spec, summary, assignedTo, originEventId, resultStatus: String?
         public let persist: TaskPersist?
+        public let workbenches: [String]?
         private struct Notifications: Decodable {
             struct Handoff: Decodable { let status: String? }
             let handoff: Handoff?
