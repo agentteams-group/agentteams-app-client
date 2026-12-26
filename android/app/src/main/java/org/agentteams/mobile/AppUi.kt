@@ -54,6 +54,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -515,6 +516,71 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     if (account) AccountSheet(state, model) { account = false }
 }
 
+@Composable private fun ReportingTimezoneSetting(api: ApiClient, session: AccountSession) {
+    val scope = rememberCoroutineScope()
+    var current by remember { mutableStateOf<ReportingTimezone?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    var choosing by remember { mutableStateOf(false) }
+    var selection by remember { mutableStateOf("") }
+    suspend fun sync(update: String? = null) {
+        if (busy) return
+        busy = true
+        failed = false
+        try {
+            val result = api.reportingTimezone(session, update)
+            current = result
+            selection = result.timezone
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            failed = true
+        } finally {
+            busy = false
+        }
+    }
+    LaunchedEffect(Unit) { sync() }
+    Text("Agent 回复时区", style = MaterialTheme.typography.titleMedium)
+    if (busy) LinearProgressIndicator()
+    if (failed) {
+        Text(if (current == null) "无法读取时区，请检查连接和服务版本" else "保存失败，请重试",
+            color = MaterialTheme.colorScheme.error)
+        if (current == null) TextButton(onClick = { scope.launch { sync() } }) { Text("重新加载") }
+    }
+    current?.let { value ->
+        val follow = "跟随实例 (${value.defaultTimezone})"
+        Text("当前生效 · ${value.effectiveTimezone}", style = MaterialTheme.typography.bodySmall)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(onClick = { choosing = true }, enabled = !busy, modifier = Modifier.weight(1f)) {
+                Text(selection.ifEmpty { follow })
+            }
+            TextButton(onClick = { scope.launch { sync(selection) } }, enabled = !busy && selection != value.timezone) {
+                Text("保存")
+            }
+        }
+        if (choosing) {
+            var filter by remember { mutableStateOf("") }
+            val zones = remember {
+                listOf("") + (java.util.TimeZone.getAvailableIDs().filter { '/' in it } + "UTC").distinct().sorted()
+            }
+            AlertDialog(onDismissRequest = { choosing = false }, title = { Text("回复时区") },
+                text = {
+                    Column {
+                        OutlinedTextField(filter, { filter = it }, label = { Text("搜索时区") }, singleLine = true)
+                        LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                            items(zones.filter { it.isEmpty() || it.contains(filter, ignoreCase = true) }) { zone ->
+                                Text(zone.ifEmpty { follow }, Modifier.fillMaxWidth().clickable {
+                                    selection = zone
+                                    choosing = false
+                                }.padding(vertical = 14.dp))
+                            }
+                        }
+                    }
+                }, confirmButton = { TextButton(onClick = { choosing = false }) { Text("取消") } })
+        }
+    }
+}
+
 @Composable private fun AccountSheet(state: AppState, model: AppViewModel, close: () -> Unit) {
     var editing by remember { mutableStateOf(false) }
     var updated by remember { mutableStateOf(false) }
@@ -528,6 +594,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.padding(24.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("账号与连接", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+            key(session) { ReportingTimezoneSetting(model.api, session) }
             val preferences = LocalContext.current.getSharedPreferences("speech",0)
             val key = session.cloudSpeechKey
             var cloud by remember(key) { mutableStateOf(preferences.getBoolean(key,false)) }

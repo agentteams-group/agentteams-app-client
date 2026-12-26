@@ -51,6 +51,9 @@ private fun loginFailure(service: LoginField, error: Exception): LoginFailure {
 class PreviewLimit internal constructor(val mime: String, val size: Long, val download: suspend (OutputStream) -> Unit) :
     IOException("文件过大，无法直接预览")
 
+@kotlinx.serialization.Serializable
+data class ReportingTimezone(val timezone: String, val defaultTimezone: String, val effectiveTimezone: String)
+
 class ApiClient(rootFile: java.io.File? = null, private val deviceName: String = "AgentTeams Android",
                 allowManualIpTrust: Boolean = false) {
     private val lanTrust = LanTrust(rootFile, allowManualIpTrust)
@@ -198,6 +201,11 @@ class ApiClient(rootFile: java.io.File? = null, private val deviceName: String =
     internal suspend fun matrix(s: AccountSession, path: List<String>, method: String = "GET",
                                query: Map<String, String> = emptyMap(), body: JsonObject? = null): String =
         request(ServerAddress(s.matrix), listOf("_matrix", "client", "v3") + path, s.accessToken, method, query, body)
+
+    suspend fun reportingTimezone(s: AccountSession, update: String? = null): ReportingTimezone =
+        json.decodeFromString(controller(s, listOf("chat", "timezone"),
+            method = if (update == null) "GET" else "PUT",
+            body = update?.let { buildJsonObject { put("timezone", it) } }))
 
     suspend fun ownProfile(s: AccountSession): JsonObject =
         json.decodeFromString(matrix(s, listOf("profile", s.userId)))

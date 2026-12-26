@@ -107,6 +107,7 @@ struct RootView: View {
     @State private var assistantOpen = true
     @State private var navigating = false
     @State private var editingAvatar = false
+    @State private var editingTimezone = false
     @State private var continuousVoice = false
     @Environment(\.scenePhase) private var voicePhase
     private var assistants:Bool { store.section == .assistant }
@@ -186,6 +187,15 @@ struct RootView: View {
                     Button("完成") { store.showAccountInfo = false }.keyboardShortcut(.defaultAction)
                 }.textSelection(.enabled).padding(24).frame(minWidth:400)
             }
+        }
+        .sheet(isPresented: $editingTimezone) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Agent 回复时区").font(.headline)
+                if let session = store.session {
+                    ReportingTimezoneView(api: store.api, session: session).id(session.id)
+                }
+                Button("关闭") { editingTimezone = false }.keyboardShortcut(.cancelAction)
+            }.padding(24).frame(width: 400)
         }
         .sheet(isPresented:$editingAvatar) {
             if let login = store.signed,let name = store.profile?.name {
@@ -273,6 +283,7 @@ struct RootView: View {
                     Text(session.userID)
                     Text(session.matrix.base.absoluteString)
                     Text(session.controller.base.absoluteString)
+                    Button("Agent 回复时区") { editingTimezone = true }
                     Button("更换头像") { editingAvatar = true }.disabled(store.profile == nil)
                     Button("刷新数据") { Task { await store.refresh(session) } }
                     Button("清除消息缓存") { Task { await store.clearMessageCache() } }

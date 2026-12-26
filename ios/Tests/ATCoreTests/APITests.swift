@@ -188,6 +188,25 @@ struct APITests {
         }
     }
 
+    @Test func reportingTimezoneReadsSetsAndClearsOnlyOwnPreference() async throws {
+        let account = try session()
+        for update: String? in [nil, "Asia/Tokyo", ""] {
+            let api = client { request in
+                #expect(request.url?.path == "/prefix/api/v1/chat/timezone")
+                #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
+                #expect(request.value(forHTTPHeaderField:"Cache-Control") == "no-store")
+                #expect(request.httpMethod == (update == nil ? "GET" : "PUT"))
+                if let update {
+                    let body = try JSONDecoder().decode([String:String].self, from:request.bodyData)
+                    #expect(body == ["timezone":update])
+                }
+                return (200, #"{"timezone":"","defaultTimezone":"UTC","effectiveTimezone":"UTC"}"#)
+            }
+            let result = try await api.reportingTimezone(account, update: update)
+            #expect(result.effectiveTimezone == "UTC")
+        }
+    }
+
     @Test func contextUsageIsScopedAndDoesNotGuessUnknownWindows() async throws {
         let session = try session()
         let ids = ["room_id":"!r+s:s", "agent_id":"@agent:s"]

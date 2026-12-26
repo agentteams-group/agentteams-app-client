@@ -14,6 +14,18 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.*
 
 class ApiTest {
+    @Test fun reportingTimezoneReadsSetsAndClearsOnlyOwnPreference() = runBlocking {
+        for (update in listOf(null, "Asia/Tokyo", "")) {
+            server.enqueue(MockResponse().setBody("""{"timezone":"","defaultTimezone":"UTC","effectiveTimezone":"UTC"}"""))
+            assertEquals("UTC", api.reportingTimezone(session(), update).effectiveTimezone)
+            val req = server.takeRequest()
+            assertEquals("/controller/api/v1/chat/timezone", req.path)
+            assertEquals("Bearer test-token", req.getHeader("Authorization"))
+            assertEquals(if (update == null) "GET" else "PUT", req.method)
+            if (update != null) assertEquals(buildJsonObject { put("timezone", update) },
+                Json.parseToJsonElement(req.body.readUtf8()))
+        }
+    }
     @Test fun roomSharesUseTotalAndHitRateUsesInput() {
         val usage = RoomUsage(80,20,60,3,1,mapOf("lead" to 50L,"writer" to 30L))
         assertEquals(0.75, usage.hitRate)
