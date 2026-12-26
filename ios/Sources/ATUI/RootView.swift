@@ -1031,6 +1031,9 @@ private struct AccountView: View {
                 } footer: { Text("每个房间最多缓存最近 2,000 条消息。上滑可加载更早的消息。") }
                 #if os(iOS)
                 if let session = store.session {
+                    Section("Agent 回复时区") {
+                        ReportingTimezoneView(api: store.api, session: session).id(session.id)
+                    }
                     Section {
                         CloudSpeechPreference(session:session)
                     } footer: { Text("默认使用本地识别。开启后长按会话麦克风，录音逐段上传至百炼并按量计费。离开会话时暂停。") }

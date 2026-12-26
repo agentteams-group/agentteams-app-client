@@ -1,5 +1,9 @@
 import Foundation
 
+package struct ReportingTimezone: Decodable, Sendable {
+    package let timezone, defaultTimezone, effectiveTimezone: String
+}
+
 public enum APIError: LocalizedError {
     case invalidAddress
     case http(Int, String)
@@ -105,6 +109,12 @@ public final class APIClient: @unchecked Sendable {
             throw APIError.http(http.statusCode, json?["error"]?.string ?? json?["message"]?.string ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode))
         }
         return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    package func reportingTimezone(_ session: AccountSession, update: String? = nil) async throws -> ReportingTimezone {
+        try await perform(ReportingTimezone.self, server: session.controller, path: ["api","v1","chat","timezone"],
+            token: session.accessToken, method: update == nil ? "GET" : "PUT", query: [:],
+            body: update.map { ["timezone": .string($0)] }, noStore: true)
     }
 
     package func chatContext(_ session: AccountSession, room: String, agent: String,
