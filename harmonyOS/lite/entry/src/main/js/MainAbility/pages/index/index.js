@@ -5,10 +5,34 @@ let session = ''
 let sequence = 0
 let ref = ''
 
+// Lite list items need an explicit height. Split long paths as well as prose before rendering.
+function displayLines(value) {
+  const rows = []
+  let line = ''
+  let width = 0
+  for (let i = 0; i < value.length; i++) {
+    let ch = value.charAt(i)
+    const code = value.charCodeAt(i)
+    if (code >= 0xD800 && code <= 0xDBFF && i + 1 < value.length) ch += value.charAt(++i)
+    const size = 'abcdefghijklmnopqrstuvwxyz0123456789 ._/:-'.indexOf(ch) >= 0 ? 2 : 3
+    if (ch === '\n' || width + size > 30) {
+      rows.push(line)
+      line = ''
+      width = 0
+    }
+    if (ch !== '\n') {
+      line += ch
+      width += size
+    }
+  }
+  if (line) rows.push(line)
+  return rows
+}
+
 export default {
   data: {
     mode: 'pin', pin: '', notice: '', busy: false, section: '', index: 0, count: 0,
-    title: '', detail: '', canDecide: false, choice: '', position: ''
+    title: '', detail: '', lines: [], canDecide: false, choice: '', position: ''
   },
 
   onDestroy() {
@@ -48,6 +72,7 @@ export default {
     this.choice = ''
     this.canDecide = false
     this.detail = ''
+    this.lines = []
     this.title = ''
     this.notice = ''
     this.mode = session ? 'home' : 'pin'
@@ -121,6 +146,7 @@ export default {
         this.count = result.count
         this.title = result.title || '暂无记录'
         this.detail = result.text
+        this.lines = displayLines(this.title + '\n' + this.detail)
         this.position = this.count ? (this.index + 1) + ' / ' + this.count : ''
         ref = result.ref
         this.canDecide = !!ref

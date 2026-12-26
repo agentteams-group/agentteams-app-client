@@ -1,7 +1,7 @@
 <list class="screen">
   <list-item class="line"><text class="brand">AgentTeams</text></list-item>
   <list-item class="line" if="{{notice}}"><text class="hint">{{notice}}</text></list-item>
-  <list-item class="line" if="{{mode === 'pin'}}"><text>配对码 {{pin}}</text></list-item>
+  <list-item class="line" if="{{mode === 'pin'}}"><text class="pin">配对码 {{pin}}</text></list-item>
   <list-item class="line" if="{{mode === 'pin'}}">
     <text class="key" onclick="digit('1')">1</text>
     <text class="key" onclick="digit('2')">2</text>
@@ -27,8 +27,7 @@
   <list-item class="line" if="{{mode === 'home'}}"><text class="button" onclick="open('tasks',0)">任务进度</text></list-item>
   <list-item class="line" if="{{mode === 'home'}}"><text class="button" onclick="exit">断开配对</text></list-item>
   <list-item class="line" if="{{mode === 'card'}}"><text class="brand">{{position}}</text></list-item>
-  <list-item class="line" if="{{mode === 'card'}}"><text class="copy">{{title}}</text></list-item>
-  <list-item class="line" if="{{mode === 'card'}}"><text class="copy">{{detail}}</text></list-item>
+  <list-item class="row" for="{{lines}}"><text class="copy">{{$item}}</text></list-item>
   <list-item class="line" if="{{canDecide}}">
     <text class="half red" onclick="choose('拒绝')">拒绝</text>
     <text class="half green" onclick="choose('批准')">批准</text>

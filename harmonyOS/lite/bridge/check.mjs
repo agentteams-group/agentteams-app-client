@@ -121,6 +121,8 @@ test('watch JS through HTTPS to the shared client and demo Matrix service', asyn
   page.open('approvals', 0)
   await pending
   assert.equal(page.canDecide, true)
+  assert.equal(page.lines.join(''), (page.title + page.detail).replace(/\n/g, ''))
+  assert.ok(page.lines.every(line => line.length <= 15))
   page.choose('批准')
   page.onHide()
   assert.equal(page.choice, '')

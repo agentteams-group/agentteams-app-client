@@ -20,6 +20,17 @@
 
 ## 验证
 
+在本目录和 `lite/` 分别执行 `hvigorw --mode module -p product=default -p module=entry@default assembleHap --no-daemon`。需先将 DevEco Studio 的 Node、Hvigor、OHPM 和 SDK 工具加入 PATH，并安装工程依赖。未配置签名时，产物位于各自的 `entry/build/default/outputs/default/entry-default-unsigned.hap`。
+
+全智能版可在 HarmonyOS 6.1 API 23 Wearable 模拟器上复测。仅连接一个模拟器时，在本目录执行以下命令。
+
+```sh
+hdc install entry/build/default/outputs/default/entry-default-unsigned.hap
+hdc shell aa start -a EntryAbility -b org.agentteams.watch
+```
+
+滚动登录页进入「离线体验」，核对审批二次确认后待处理数从 1 变为 0，向 Manager 发送 `status` 后检查最近消息，再查看任务进度。轻量版使用 Lite Wearable 预览器检查圆屏和方屏布局。离线体验和预览均不能验证真实账号或设备联网。
+
 使用 Node.js 22、TypeScript 5.8 和 OpenSSL 3（`tsc` 和 `openssl` 在 PATH 中）运行 `sh tests/run.sh`。测试覆盖会话、离线体验、消息路由、审批提交及权限变化，也包括轻量版页面逻辑与本地 HTTPS 中转的联调、销量加权计算。构建产物位于被忽略的 build 目录。
 
 分别在 WATCH 5（API 18）和 WATCH 6 系列上检查圆屏边缘、输入法和返回手势，在 Wi-Fi 和蜂窝网络登录测试实例。用测试账号验证登录接口返回 307 时不跟随跳转。锁屏再解锁、杀进程重开并退出，确认会话恢复和清除。用另一端处理同一审批后，再在手表确认，检查服务端没有重复决定。

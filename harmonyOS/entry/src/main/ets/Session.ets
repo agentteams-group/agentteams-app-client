@@ -19,7 +19,7 @@ export async function readSession(): Promise<string> {
     return util.TextDecoder.create('utf-8').decodeToString(bytes)
   } catch (error) {
     if ((error as BusinessError).code === 24000002) return ''
-    throw error
+    throw new Error('无法读取手表会话')
   }
 }
 
@@ -36,6 +36,6 @@ export async function clearSession(): Promise<void> {
   try {
     await asset.remove(lookup())
   } catch (error) {
-    if ((error as BusinessError).code !== 24000002) throw error
+    if ((error as BusinessError).code !== 24000002) throw new Error('无法清除手表会话')
   }
 }
