@@ -10,19 +10,32 @@ function displayLines(value) {
   const rows = []
   let line = ''
   let width = 0
+  let split = 0
+  let splitWidth = 0
   for (let i = 0; i < value.length; i++) {
     let ch = value.charAt(i)
     const code = value.charCodeAt(i)
     if (code >= 0xD800 && code <= 0xDBFF && i + 1 < value.length) ch += value.charAt(++i)
     const size = 'abcdefghijklmnopqrstuvwxyz0123456789 ._/:-'.indexOf(ch) >= 0 ? 2 : 3
-    if (ch === '\n' || width + size > 30) {
+    if (ch === '\n') {
       rows.push(line)
       line = ''
-      width = 0
+      width = split = splitWidth = 0
+      continue
     }
-    if (ch !== '\n') {
-      line += ch
-      width += size
+    // Keep words and path segments together. Avoid a final row of one character.
+    const twoLeft = i + 2 === value.length || value.charAt(i + 2) === '\n'
+    if (width + size > 30 || (twoLeft && width + size > 28)) {
+      rows.push(split ? line.slice(0, split) : line)
+      line = split ? line.slice(split) : ''
+      width = split ? width - splitWidth : 0
+      split = splitWidth = 0
+    }
+    line += ch
+    width += size
+    if (width >= 12 && (ch === ' ' || ch === '/')) {
+      split = line.length
+      splitWidth = width
     }
   }
   if (line) rows.push(line)
@@ -110,7 +123,13 @@ export default {
   },
 
   exit() {
-    if (!this.busy) this.call({ op: 'exit' })
+    if (this.busy || this.mode !== 'home') return
+    this.notice = '断开后需重新配对'
+    this.mode = 'disconnect'
+  },
+
+  disconnect() {
+    if (!this.busy && this.mode === 'disconnect') this.call({ op: 'exit' })
   },
 
   call(payload) {

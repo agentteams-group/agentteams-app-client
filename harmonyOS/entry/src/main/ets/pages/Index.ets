@@ -4,7 +4,7 @@ import { Network } from '../Network'
 import { Demo } from '../Demo'
 import { readSession, saveSession, clearSession } from '../Session'
 
-const accent = '#9AD8FF'
+const accent = '#86EDBD'
 const muted = '#B1BAC9'
 const panel = '#1D222C'
 
@@ -14,6 +14,10 @@ struct Index {
   private client: Client = new Client(new Network())
   private scroll: Scroller = new Scroller()
   private transaction: string = ''
+  private origin: string = '首页'
+  private composeOrigin: string = '首页'
+  private listOffset: number = 0
+  private restoreOffset: number = 0
   private timer: number = -1
   @State page: string = '登录'
   @State board: Board = new Board()
@@ -69,6 +73,7 @@ struct Index {
   }
 
   private go(page: string, notice: string = ''): void {
+    this.restoreOffset = 0
     this.page = page
     this.notice = notice
     this.decision = ''
@@ -79,13 +84,34 @@ struct Index {
     if (this.decision) {
       this.decision = ''
       this.notice = ''
+    } else if (this.page === '详情' || this.page === '审批详情') {
+      this.go(this.origin)
+      this.restoreOffset = this.listOffset
+    } else if (this.page === '写消息') {
+      this.go(this.composeOrigin)
     } else {
-      this.go(this.page === '审批详情' ? '待审批' : '首页')
+      this.go('首页')
     }
+  }
+
+  private compose(route: Route): void {
+    this.composeOrigin = this.page
+    if (this.route.room !== route.room || this.route.agent !== route.agent) {
+      this.draft = ''
+      this.transaction = ''
+    }
+    this.route = route
+    this.go('写消息')
   }
 
   private async login(): Promise<void> {
     if (this.busy) return
+    this.scroll.scrollTo({ xOffset: 0, yOffset: 0 })
+    if (!this.server.trim().startsWith('https://') || !this.user.trim() || !this.password) {
+      this.notice = !this.server.trim().startsWith('https://') ? '请填写 HTTPS 实例地址' :
+        (!this.user.trim() ? '请填写账号' : '请填写密码')
+      return
+    }
     this.busy = true
     const password = this.password
     this.password = ''
@@ -137,6 +163,7 @@ struct Index {
   private async submit(): Promise<void> {
     if (this.busy) return
     const sending = this.page === '写消息'
+    if (!sending && (!this.decision || this.page !== '审批详情')) return
     if (sending && !this.draft.trim()) {
       this.notice = '请输入消息'
       return
@@ -149,11 +176,12 @@ struct Index {
       } else {
         await this.client.decide(this.selected, this.decision === '批准', this.transaction)
       }
-      this.go('首页')
+      this.go(sending ? '最近消息' : '首页')
     } catch {
       this.decision = ''
       if (sending) {
         this.notice = '未确认发送结果，请检查最近消息'
+        this.scroll.scrollTo({ xOffset: 0, yOffset: 0 })
       } else {
         this.go('首页')
       }
@@ -194,12 +222,15 @@ struct Index {
   @Builder
   signIn() {
     TextInput({ placeholder: 'https://实例地址', text: this.server })
+      .height(34)
       .fontSize(14).fontColor(Color.White).backgroundColor(panel)
       .onChange((text: string) => { this.server = text })
     TextInput({ placeholder: '账号', text: this.user })
+      .height(34)
       .fontSize(14).fontColor(Color.White).backgroundColor(panel)
       .onChange((text: string) => { this.user = text })
     TextInput({ placeholder: '密码', text: this.password }).type(InputType.Password)
+      .height(34)
       .fontSize(14).fontColor(Color.White).backgroundColor(panel)
       .onChange((text: string) => { this.password = text })
     this.action('登录', accent, () => { this.login() })
@@ -209,18 +240,26 @@ struct Index {
 
   @Builder
   home() {
-    this.action('待审批  ' + this.board.approvals.length, '#FFD380', () => { this.go('待审批') })
-    this.action('写消息', accent, () => { this.go('选择助手') })
+    if (this.board.approvals.length > 0) {
+      Button('待审批  ' + this.board.approvals.length).width('100%').height(40)
+        .fontSize(16).fontColor('#FFD380').backgroundColor('#382910')
+        .onClick(() => { this.go('待审批') })
+    }
+    this.action('写消息', accent, () => {
+      if (this.board.routes.length === 1) this.compose(this.board.routes[0])
+      else this.go('选择助手')
+    })
     this.action('最近消息', '#FFFFFF', () => { this.go('最近消息') })
     this.action('任务进度', '#FFFFFF', () => { this.go('任务进度') })
     this.action('刷新', muted, () => { this.refresh() })
-    this.action('退出登录', '#FF9D97', () => { this.go('退出登录') })
+    this.action(this.demo ? '退出演示' : '退出登录', '#FF9D97', () => { this.go('退出登录') })
   }
 
   @Builder
   items(list: Item[]) {
     if (list.length === 0) {
-      Text('暂无记录').fontColor(muted).fontSize(15)
+      Text(this.page === '待审批' ? '暂无待审批事项' : this.page === '最近消息' ? '暂无消息' : '暂无任务')
+        .fontColor(muted).fontSize(15)
     }
     ForEach(list, (item: Item) => {
       Column({ space: 4 }) {
@@ -229,6 +268,8 @@ struct Index {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }.padding(12).width('100%').borderRadius(18).backgroundColor(panel)
       .onClick(() => {
+        this.origin = this.page
+        this.listOffset = this.scroll.currentOffset().yOffset
         this.selected = item
         this.go(item.approval ? '审批详情' : '详情')
       })
@@ -237,38 +278,52 @@ struct Index {
 
   @Builder
   detail() {
-    Text(this.selected.title).fontSize(14).fontColor(accent)
+    Text(this.selected.title).fontSize(14).fontColor(accent).textAlign(TextAlign.Center)
     Text(this.selected.text).fontSize(16).fontColor(Color.White).wordBreak(WordBreak.BREAK_ALL)
+      .textAlign(TextAlign.Center)
     if (this.selected.actionable) {
       if (this.decision) {
+        this.action('取消', muted, () => { this.back() })
         this.action('确认' + this.decision, this.decision === '批准' ? '#86EDBD' : '#FF9D97',
           () => { this.submit() })
       } else {
         Row({ space: 6 }) {
-          Button('拒绝').layoutWeight(1).fontSize(15).fontColor('#FF9D97').backgroundColor(panel)
+          Button('拒绝').layoutWeight(1).height(42).fontSize(15).fontColor('#FF9D97').backgroundColor('#351A20')
             .onClick(() => { this.decision = '拒绝'; this.transaction = util.generateRandomUUID() })
-          Button('批准').layoutWeight(1).fontSize(15).fontColor('#86EDBD').backgroundColor(panel)
+          Button('批准').layoutWeight(1).height(42).fontSize(15).fontColor('#86EDBD').backgroundColor('#0B3022')
             .onClick(() => { this.decision = '批准'; this.transaction = util.generateRandomUUID() })
         }.width('100%')
       }
     } else if (this.selected.approval) {
       Text('请在完整客户端核实并处理').fontColor('#FFD380').fontSize(14)
+    } else if (this.selected.route) {
+      this.action('写给 ' + this.selected.route.name, accent, () => {
+        const recipient = this.selected.route
+        if (recipient) this.compose(recipient)
+      })
     }
   }
 
   build() {
     Scroll(this.scroll) {
-      Column({ space: 8 }) {
-        Image($r('app.media.app_icon')).width(26).height(26).borderRadius(7)
-        if (this.demo) {
-          Text('离线演示').fontSize(12).fontColor('#FFD380')
+      Column({ space: 6 }) {
+        if (this.page === '首页' || this.page === '登录') {
+          Row({ space: 5 }) {
+            Image($r('app.media.app_icon')).width(19).height(19).borderRadius(5)
+            Text('AgentTeams').fontSize(16).fontWeight(FontWeight.Medium).fontColor(Color.White)
+          }
+        } else {
+          Text(this.page === '退出登录' && this.demo ? '退出演示' : this.page)
+            .fontSize(16).fontWeight(FontWeight.Medium).fontColor(Color.White)
         }
-        Text(this.page === '首页' || this.page === '登录' ? 'AgentTeams' : this.page)
-          .fontSize(18).fontWeight(FontWeight.Medium).fontColor(Color.White)
+        if (this.demo && this.page !== '退出登录') {
+          Text('离线演示').fontSize(11).fontColor('#FFD380')
+        }
         if (this.busy) {
           LoadingProgress().width(22).height(22).color(accent)
         } else if (this.notice) {
-          Text(this.notice).fontSize(14).fontColor('#FFD380').textAlign(TextAlign.Center)
+          Text(this.notice).fontSize(14).fontColor(this.notice.endsWith('已发送') || this.notice === '决定已提交' ?
+            accent : '#FFD380').textAlign(TextAlign.Center)
         }
         if (this.page === '登录') {
           this.signIn()
@@ -280,20 +335,20 @@ struct Index {
           }
           ForEach(this.board.routes, (route: Route) => {
             this.action(route.name, accent, () => {
-              this.route = route
-              this.draft = ''
-              this.go('写消息')
+              this.compose(route)
             })
           })
         } else if (this.page === '写消息') {
-          Text(this.route.name).fontColor(accent).fontSize(15)
+          Text('发给 ' + this.route.name).fontColor(accent).fontSize(14).textAlign(TextAlign.Center)
           TextArea({ placeholder: '输入指令', text: this.draft }).fontColor(Color.White)
-            .backgroundColor(panel).fontSize(15).height(82).maxLength(500)
+            .backgroundColor(panel).fontSize(15).height(60).maxLength(500)
             .onChange((value: string) => {
               this.draft = value
               this.transaction = util.generateRandomUUID()
             })
-          this.action('发送', accent, () => { this.submit() })
+          Button('发送').width('100%').height(40).fontSize(15).fontColor(accent)
+            .backgroundColor('#0B3022').enabled(!this.busy && this.draft.trim().length > 0)
+            .onClick(() => { this.submit() })
         } else if (this.page === '待审批') {
           this.items(this.board.approvals)
         } else if (this.page === '最近消息') {
@@ -301,15 +356,22 @@ struct Index {
         } else if (this.page === '任务进度') {
           this.items(this.board.tasks)
         } else if (this.page === '退出登录') {
-          Text(this.demo ? '离线演示' : this.user).fontColor(muted).fontSize(15)
+          Text(this.demo ? '结束本次离线体验？' : this.user).fontColor(muted).fontSize(15)
+          this.action('取消', muted, () => { this.back() })
           this.action('确认退出', '#FF9D97', () => { this.logout() })
         } else {
           this.detail()
         }
-        if (this.page !== '首页' && this.page !== '登录') {
-          this.action(this.decision ? '取消' : '返回', muted, () => { this.back() })
+        if (this.page !== '首页' && this.page !== '登录' && this.page !== '退出登录' && !this.decision) {
+          this.action('返回', muted, () => { this.back() })
         }
-      }.width('78%').padding({ top: 28, bottom: 48 }).enabled(!this.busy)
+      }.width('78%').padding({ top: 22, bottom: 40 }).enabled(!this.busy)
+      .onAreaChange(() => {
+        if (this.restoreOffset > 0) {
+          this.scroll.scrollTo({ xOffset: 0, yOffset: this.restoreOffset })
+          this.restoreOffset = 0
+        }
+      })
     }.width('100%').height('100%').backgroundColor(Color.Black).scrollBar(BarState.Off)
   }
 }

@@ -1,6 +1,6 @@
 <list class="screen">
   <list-item class="line"><text class="brand">AgentTeams</text></list-item>
-  <list-item class="line" if="{{notice}}"><text class="hint">{{notice}}</text></list-item>
+  <list-item class="line" if="{{notice !== ''}}"><text class="hint">{{notice}}</text></list-item>
   <list-item class="line" if="{{mode === 'pin'}}"><text class="pin">配对码 {{pin}}</text></list-item>
   <list-item class="line" if="{{mode === 'pin'}}">
     <text class="key" onclick="digit('1')">1</text>
@@ -26,17 +26,18 @@
   <list-item class="line" if="{{mode === 'home'}}"><text class="button" onclick="open('messages',0)">最近消息</text></list-item>
   <list-item class="line" if="{{mode === 'home'}}"><text class="button" onclick="open('tasks',0)">任务进度</text></list-item>
   <list-item class="line" if="{{mode === 'home'}}"><text class="button" onclick="exit">断开配对</text></list-item>
+  <list-item class="line" if="{{mode === 'disconnect'}}"><text class="button" onclick="home">取消</text></list-item>
+  <list-item class="line" if="{{mode === 'disconnect'}}"><text class="button red" onclick="disconnect">确认断开</text></list-item>
   <list-item class="line" if="{{mode === 'card'}}"><text class="brand">{{position}}</text></list-item>
   <list-item class="row" for="{{lines}}"><text class="copy">{{$item}}</text></list-item>
-  <list-item class="line" if="{{canDecide}}">
+  <list-item class="line" if="{{canDecide && !choice}}">
     <text class="half red" onclick="choose('拒绝')">拒绝</text>
     <text class="half green" onclick="choose('批准')">批准</text>
   </list-item>
-  <list-item class="line" if="{{choice}}"><text class="button hint" onclick="submit">确认{{choice}}</text></list-item>
-  <list-item class="line" if="{{mode === 'card'}}">
-    <text class="half" onclick="previous">上一条</text>
-    <text class="half" onclick="next">下一条</text>
-  </list-item>
+  <list-item class="line" if="{{choice !== ''}}"><text class="button" onclick="choose('')">取消</text></list-item>
+  <list-item class="line" if="{{choice !== ''}}"><text class="button hint" onclick="submit">确认{{choice}}</text></list-item>
+  <list-item class="line" if="{{mode === 'card' && !choice && index > 0}}"><text class="button" onclick="previous">上一条</text></list-item>
+  <list-item class="line" if="{{mode === 'card' && !choice && index + 1 < count}}"><text class="button" onclick="next">下一条</text></list-item>
   <list-item class="line" if="{{mode === 'card'}}"><text class="button" onclick="home">返回首页</text></list-item>
   <list-item class="space"><text> </text></list-item>
 </list>

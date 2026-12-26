@@ -169,6 +169,7 @@ private struct AccountIdentity: View {
 private struct Page: View {
     @EnvironmentObject var store: WatchStore
     let screen: Screen
+    @State private var confirmingLogout = false
 
     var body: some View {
         ScrollView {
@@ -212,8 +213,14 @@ private struct Page: View {
                 AccountIdentity().id(store.session?.userID)
                 PushSettings()
                 Tile(icon: "rectangle.portrait.and.arrow.right", color: .warning, title: "退出登录") {
-                    Task { await store.logout() }
+                    confirmingLogout = true
                 }.disabled(store.busy || store.demo)
+                .alert("退出手表登录？", isPresented: $confirmingLogout) {
+                    Button("取消", role: .cancel) {}
+                    Button("退出登录", role: .destructive) { Task { await store.logout() } }
+                } message: {
+                    Text("再次使用需要重新登录。")
+                }
             }
         }.navigationTitle { Text(title).font(.watchMeta) }.navigationBarTitleDisplayMode(.inline)
     }

@@ -105,6 +105,15 @@ test('watch JS through HTTPS to the shared client and demo Matrix service', asyn
     '\npage', { endpoint, fetch, setTimeout, clearTimeout })
   Object.assign(page, page.data)
   const hml = readFileSync(new URL(path + '.hml', import.meta.url), 'utf8')
+  // Lite list-item visibility needs a boolean, even when the underlying string is nonempty.
+  const visible = marker => {
+    const row = hml.split('</list-item>').find(part => part.includes(marker))
+    const expression = row?.match(/if="{{(.*?)}}"/)?.[1]
+    assert.ok(expression, marker)
+    const value = runInNewContext(expression, { ...page })
+    assert.equal(typeof value, 'boolean', marker)
+    return value
+  }
   for (const [, handler] of hml.matchAll(/onclick="(\w+)/g)) assert.equal(typeof page[handler], 'function', handler)
   for (const digit of pin) page.digit(digit)
   await pending
@@ -112,8 +121,12 @@ test('watch JS through HTTPS to the shared client and demo Matrix service', asyn
   page.open('tasks', 0)
   await pending
   assert.equal(page.count, 2)
+  assert.equal(visible('onclick="previous"'), false)
+  assert.equal(visible('onclick="next"'), true)
   page.next()
   await pending
+  assert.equal(visible('onclick="previous"'), true)
+  assert.equal(visible('onclick="next"'), false)
   assert.equal(page.title, '已完成')
   page.open('messages', 0)
   await pending
@@ -123,6 +136,15 @@ test('watch JS through HTTPS to the shared client and demo Matrix service', asyn
   assert.equal(page.canDecide, true)
   assert.equal(page.lines.join(''), (page.title + page.detail).replace(/\n/g, ''))
   assert.ok(page.lines.every(line => line.length <= 15))
+  assert.equal(visible('onclick="submit"'), false)
+  page.choose('批准')
+  assert.equal(visible('onclick="submit"'), true)
+  assert.equal(visible("choose('')"), true)
+  page.choose('')
+  assert.equal(visible('onclick="submit"'), false)
+  page.submit()
+  assert.equal(page.busy, false)
+  assert.equal(page.canDecide, true)
   page.choose('批准')
   page.onHide()
   assert.equal(page.choice, '')
@@ -135,7 +157,18 @@ test('watch JS through HTTPS to the shared client and demo Matrix service', asyn
   page.open('approvals', 0)
   await pending
   assert.equal(page.count, 0)
+  page.home()
   page.exit()
+  assert.equal(page.mode, 'disconnect')
+  assert.equal(visible('{{notice}}'), true)
+  assert.equal(visible('onclick="disconnect"'), true)
+  page.home()
+  assert.equal(visible('onclick="disconnect"'), false)
+  page.disconnect()
+  assert.equal(page.mode, 'home')
+  assert.equal(page.busy, false)
+  page.exit()
+  page.disconnect()
   await pending
   assert.equal(page.mode, 'pin')
 })
