@@ -171,7 +171,8 @@ struct NavigationBubble: View {
     }
 
     private func quick(_ text:String) -> VoiceNavigationAction? {
-        VoiceNavigationAction.quickNavigation(text,titles:store.records.map(\.title),
+        guard store.listeningRoom == nil else { return nil }
+        return VoiceNavigationAction.quickNavigation(text,titles:store.records.map(\.title),
             assistants:store.conversations.filter(\.assistant).map(\.title))
     }
 
@@ -262,9 +263,12 @@ struct NavigationBubble: View {
             let action: VoiceNavigationAction
             if let local = quick(text) { action = local }
             else if continuous {
-                let intent = try await store.api.classifySpeech(text,running:run != nil,session:signed.account)
+                let bound = store.listeningRoom
+                let intent = try await store.api.classifySpeech(text,running:run != nil,
+                    fromComposer:bound != nil,session:signed.account)
                 guard !Task.isCancelled, store.navigationContext == context, store.selected == room,
-                      store.session?.id == signed.account.id else { return }
+                      store.listeningRoom == bound, store.session?.id == signed.account.id else { return }
+                if bound != nil && intent.navigation != nil { restart(); return }
                 if let navigation = intent.navigation { action = navigation }
                 else {
                     if intent.action == "hold" { held = text; restart(keep:true); return }

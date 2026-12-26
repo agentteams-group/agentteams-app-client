@@ -343,6 +343,20 @@ class ApiTest {
     private val api = ApiClient()
     private fun session() = AccountSession(server.url("/matrix/").toString(), server.url("/controller/").toString(), "test-token", "@alice:s")
     private fun enqueue(body: String, code: Int = 200) { server.enqueue(MockResponse().setResponseCode(code).setBody(body).addHeader("Content-Type", "application/json")) }
+    @Test fun speechClassificationSeparatesComposerFromNavigation() = runBlocking {
+        for (composer in listOf(false, true)) {
+            enqueue("""{"action":"supplement"}""")
+            val result = api.resolveNavigation(session(), "标题居中", "chat", false, true, fromComposer = composer)
+            assertEquals("supplement", result.action)
+            val post = server.takeRequest()
+            assertEquals("/controller/api/v1/navigation/resolve", post.path)
+            val body = Json.parseToJsonElement(post.body.readUtf8()).jsonObject
+            assertEquals(if (composer) "composer" else "continuous", body["mode"]?.jsonPrimitive?.content)
+            assertEquals(true, body["running"]?.jsonPrimitive?.boolean)
+            assertEquals("标题居中", body["text"]?.jsonPrimitive?.content)
+        }
+    }
+
     @Test fun chatContextIsScopedAndHonorsReadOnly() = runBlocking {
         val ids = mapOf("room_id" to "!r+s:s", "agent_id" to "@agent:s")
         enqueue("""{"status":"ready","used_tokens":65,"window_tokens":100,"read_only":true}""")

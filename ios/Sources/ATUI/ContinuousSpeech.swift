@@ -206,7 +206,7 @@ struct ContinuousSpeech: View {
                     let start = clock.now
                     try await clock.sleep(until:start.advanced(by:.milliseconds(280)))
                     guard current() else { return }
-                    let local = answer == nil ? VoiceNavigationAction.quickNavigation(snapshot,tasks:store.tasks,
+                    let local = !fromComposer && answer == nil ? VoiceNavigationAction.quickNavigation(snapshot,tasks:store.tasks,
                         assistants:store.assistantRooms.map(\.name),hasCurrentTask:hasCurrentTask) : nil
                     let delay = answer != nil ? 420 : local != nil ? 550 : 1000
                     try await clock.sleep(until:start.advanced(by:.milliseconds(delay)))
@@ -236,9 +236,14 @@ struct ContinuousSpeech: View {
                         navigate(action,snapshot)
                         return
                     }
-                    let result = try await store.api.classifySpeech(snapshot,running:target != nil,hasCurrentTask:hasCurrentTask,session:session)
+                    let result = try await store.api.classifySpeech(snapshot,running:target != nil,hasCurrentTask:hasCurrentTask,
+                        fromComposer:fromComposer,session:session)
                     guard current(), session.id == store.session?.id else { return }
-                    if let action = result.navigation { restart(); navigate(action,snapshot); return }
+                    if let action = result.navigation {
+                        restart()
+                        if !fromComposer { navigate(action,snapshot) }
+                        return
+                    }
                     if currentAssistant == nil && result.action != "hold" {
                         restart()
                         return

@@ -7,13 +7,14 @@ import kotlinx.serialization.json.put
 @Serializable
 data class NavigationAction(val action: String, val target: String = "", val scope: String = "")
 
-suspend fun ApiClient.resolveNavigation(session: AccountSession, text: String, page: String, hasTask: Boolean, continuousRun: Boolean? = null): NavigationAction {
+suspend fun ApiClient.resolveNavigation(session: AccountSession, text: String, page: String, hasTask: Boolean,
+                                        continuousRun: Boolean? = null, fromComposer: Boolean = false): NavigationAction {
     val body = buildJsonObject {
         put("text", text)
         put("page", page)
         put("hasCurrentTask", hasTask)
         if (continuousRun != null) {
-            put("mode", "continuous")
+            put("mode", if (fromComposer) "composer" else "continuous")
             put("running", continuousRun)
         }
     }

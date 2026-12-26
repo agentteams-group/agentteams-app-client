@@ -160,6 +160,22 @@ struct APITests {
                        accessToken: "test-token", userID: "@alice:example.com")
     }
 
+    @Test func speechClassificationSeparatesComposerFromNavigation() async throws {
+        let session = try session()
+        for composer in [false, true] {
+            let api = client { request in
+                #expect(request.url?.path == "/prefix/api/v1/navigation/resolve")
+                let body = try #require(JSONSerialization.jsonObject(with:request.bodyData) as? [String:Any])
+                #expect(body["mode"] as? String == (composer ? "composer" : "continuous"))
+                #expect(body["running"] as? Bool == true)
+                #expect(body["text"] as? String == "标题居中")
+                return (200,#"{"action":"supplement"}"#)
+            }
+            let result = try await api.classifySpeech("标题居中",running:true,fromComposer:composer,session:session)
+            #expect(result.action == "supplement")
+        }
+    }
+
     @Test func contextUsageIsScopedAndDoesNotGuessUnknownWindows() async throws {
         let session = try session()
         let ids = ["room_id":"!r+s:s", "agent_id":"@agent:s"]

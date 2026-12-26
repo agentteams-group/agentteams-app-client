@@ -183,7 +183,9 @@ internal fun BoxScope.NavigationSpeechHost(
                         }
                         return@LaunchedEffect
                     }
-                    val action = state.quickVoice(text) ?: model.api.resolveNavigation(session,text,"chat",state.voiceTask()!=null,run!=null)
+                    val local = if (bound == null) state.quickVoice(text) else null
+                    val action = local ?: model.api.resolveNavigation(session,text,"chat",state.voiceTask()!=null,
+                        continuousRun = run != null, fromComposer = bound != null)
                     if (model.state.value.session?.id != session.id || model.state.value.selectedRoom?.id != state.selectedRoom?.id) return@LaunchedEffect
                     if (action.action == "hold") { held = text; resume(true); return@LaunchedEffect }
                     if (action.action == "ignore") { resume(); return@LaunchedEffect }
@@ -195,6 +197,7 @@ internal fun BoxScope.NavigationSpeechHost(
                         } else deliver(request)
                         return@LaunchedEffect
                     }
+                    if (bound != null) { resume(); return@LaunchedEffect }
                     val matches = state.voiceChoices(action)
                     if (matches.isEmpty()) { pause("未找到可访问的目标"); return@LaunchedEffect }
                     if (matches.size > 1) { held = ""; choices = matches; resume(true); return@LaunchedEffect }

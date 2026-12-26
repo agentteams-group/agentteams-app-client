@@ -384,9 +384,11 @@ package struct VoiceIntent: Decodable {
 }
 
 extension APIClient {
-    package func classifySpeech(_ text: String, running: Bool, hasCurrentTask: Bool = false, session: AccountSession) async throws -> VoiceIntent {
+    package func classifySpeech(_ text: String, running: Bool, hasCurrentTask: Bool = false,
+                                fromComposer: Bool = false, session: AccountSession) async throws -> VoiceIntent {
         try await request(VoiceIntent.self, server:session.controller,
             path:["api","v1","navigation","resolve"], token:session.accessToken, method:"POST",
-            body:["text":.string(text),"page":.string("chat"),"mode":.string("continuous"),"running":.bool(running),"hasCurrentTask":.bool(hasCurrentTask)])
+            body:["text":.string(text),"page":.string("chat"),"mode":.string(fromComposer ? "composer" : "continuous"),
+                  "running":.bool(running),"hasCurrentTask":.bool(hasCurrentTask)])
     }
 }
