@@ -119,4 +119,27 @@ class SecureInputProtocolTest {
         assertFails { ticket("https://secret@docs.example.test/mcp","basic").check(id,"@alice:test") }
         assertFails { ticket("https://docs.example.test/mcp","other").check(id,"@alice:test") }
     }
+
+    @Test fun nativeAccountRequiresMatchingMemberAndRecipient() {
+        for (provider in listOf("antigravity-manager","antigravity-worker")) {
+            fun ticket(endpoint: String) = SecureInputTicket(id,"@admin:s",provider,"demo","demo",
+                endpoint,"2030-01-01T00:00:00Z","verification_required",
+                verificationURL="https://accounts.google.com/v3/signin/challenge")
+            val card = ticket("native://$provider/demo")
+            card.check(id,"@admin:s")
+            assertNotNull(card.verificationLink)
+            assertFails { card.check(id,"@another:s") }
+            assertFails { ticket("native://$provider/other").check(id,"@admin:s") }
+        }
+    }
+
+    @Test fun browserHandoffRejectsSubstitutedOriginsAndPaths() {
+        val url = "https://accounts.google.com/o/oauth2/auth?client_id=test"
+        assertTrue(googleAccountLink(url,"/o/oauth2/"))
+        for (bad in listOf(url.replace("https","http"),url.replace(".com",".com.example"),
+            url.replace(".com",".com@evil.org"),url.replace("auth?","../other?"),
+            url.replace("auth?","%2e%2e/other?"),url.replace("auth?","auth\n?"))) {
+            assertFalse(googleAccountLink(bad,"/o/oauth2/"))
+        }
+    }
 }
