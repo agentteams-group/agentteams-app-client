@@ -1119,7 +1119,10 @@ struct QueuedDraft: Identifiable {
         }
         var sent = false
         await perform { _ in
-            let target = stop ? nil : (draft.target.isEmpty ? nil : draft.target)
+            let peer = run == nil && draft.edit == nil && queued == nil && draft.target.isEmpty
+                ? room.workerRecipient(user:user,directory:workers.map { ($0.text("roomID"),$0.text("matrixUserID")) })
+                : nil
+            let target = stop ? nil : (draft.target.isEmpty ? peer : draft.target)
             if !stop && draft.edit == nil && hydrated.contains(id) {
                 let agents = agentIDs
                 let people = humanIDs

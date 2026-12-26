@@ -1,5 +1,16 @@
 import Foundation
 
+extension ChatRoom {
+    // Only a directory-backed, two-party Worker room may gain an implicit mention.
+    package func workerRecipient(user: String, directory: [(room: String?, agent: String?)]) -> String? {
+        guard !id.isEmpty, !user.isEmpty, members.count == 2, members[user] != nil else { return nil }
+        let matches = directory.filter { $0.room == id }
+        guard matches.count == 1, let agent = matches.first?.agent, agent.hasPrefix("@"),
+              agent != user, members[agent] != nil else { return nil }
+        return agent
+    }
+}
+
 extension MatrixState {
     package func usesGroupReadStatus(room: String, assistant: Bool) -> Bool {
         !assistant && ((rooms[room]?.members.count ?? 0) > 2 ||

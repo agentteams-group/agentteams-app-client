@@ -1491,6 +1491,11 @@ struct ChatView: View {
         }
         guard let room = store.matrix.rooms[sendID], let user = store.session?.userID else { return }
         outgoing.address(&text,extra:&extra,room:room,user:user,leader:destination.team != nil ? destination.target : nil)
+        if outgoing.edit == nil, extra["m.mentions"] == nil, queue == nil,
+           case .message = target,
+           let peer = room.workerRecipient(user:user,directory:store.workers.map { ($0.roomID,$0.matrixUserID) }) {
+            extra["m.mentions"] = .object(["user_ids":.array([.string(peer)])])
+        }
         if outgoing.edit == nil, let parent = outgoing.reply ?? thread {
             var relation: [String: JSONValue] = ["m.in_reply_to": .object(["event_id": .string(parent)])]
             if let thread { relation["rel_type"] = .string("m.thread"); relation["event_id"] = .string(thread) }
