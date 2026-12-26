@@ -422,8 +422,14 @@ class InteractionCardTest {
         }
         val field = compose.onNodeWithContentDescription("消息输入框")
         fun checkReply() {
-            val reply = compose.onNodeWithText("最新回复").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-            assertTrue(reply.bottom <= field.fetchSemanticsNode().boundsInRoot.top)
+            val reply = compose.onNodeWithText("最新回复").assertIsDisplayed().fetchSemanticsNode()
+            val composer = field.fetchSemanticsNode()
+            // The keyboard moves both nodes. Compare their bounds in the same UI frame.
+            compose.runOnUiThread {
+                val bottom = reply.boundsInRoot.bottom
+                val top = composer.boundsInRoot.top
+                assertTrue("Reply bottom $bottom overlaps composer top $top", bottom <= top)
+            }
         }
         checkReply()
         repeat(5) {
