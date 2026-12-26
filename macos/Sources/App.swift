@@ -118,7 +118,10 @@ struct RootView: View {
                     let conversations = store.section == .work || store.section == .home ? [] : store.conversations.filter { $0.assistant == assistants }
                     sidebar(s,rooms:conversations)
                     Divider()
-                    if store.section == .home {
+                    if let context = store.development, let room = store.room, context.room == room.id,
+                       !room.encrypted, let row = conversations.first(where:{ $0.id == room.id }) {
+                        DevelopmentWorkbench(store:store,context:context,room:room,row:row).id(context.item.id)
+                    } else if store.section == .home {
                         DesktopHome(store:store).id(s.id)
                     } else if store.section == .work {
                         Workbench(store:store)

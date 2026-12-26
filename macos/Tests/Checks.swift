@@ -12,6 +12,7 @@ import ATCore
             return
         }
         try await checkVoiceNavigation()
+        try checkDevelopment()
         let events = #"""
         [
           {"event_id":"$a","type":"m.room.message","sender":"@bot:s","origin_server_ts":1,"content":{"body":"首段","org.agentteams.streaming":true}},
@@ -130,6 +131,13 @@ import ATCore
         let api = APIClient()
         let server = try ServerAddress(base)
         precondition(server.base.host == "127.0.0.1")
+        if let key = env["AT_TEST_DEVELOPMENT_TASK"],let team = env["AT_TEST_DEVELOPMENT_TEAM"] {
+            let login = try await Dashboard.login(server,user:name,password:password)
+            do { try await checkDevelopmentRoom(login,key:key,team:team) }
+            catch { await Dashboard.logout(login); throw error }
+            await Dashboard.logout(login)
+            return
+        }
         if env["AT_TEST_SPEECH_RECOVERY"] == "1" {
             try await checkSpeechRecovery(server:server,user:name,password:password)
             return

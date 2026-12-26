@@ -211,6 +211,7 @@ struct QueuedDraft: Identifiable {
     private var history: [(section:SectionID,room:String?,search:String,work:WorkSelection)] = []
     var canGoBack: Bool { !history.isEmpty }
     func switchSection(_ area: SectionID) {
+        development = nil
         history.removeAll()
         if section != area { search = "" }
         section = area
@@ -225,6 +226,7 @@ struct QueuedDraft: Identifiable {
         history.append((section,selected,search,work))
     }
     func goBack() {
+        development = nil
         while let previous = history.popLast() {
             if previous.section == .home { section = .home; search = ""; return }
             if previous.section == .work {
@@ -240,6 +242,7 @@ struct QueuedDraft: Identifiable {
         }
     }
     func openRoom(_ id: String) {
+        development = nil
         guard let row = conversations.first(where:{ $0.id == id }) else { error = "尚未加入该房间，或房间已不可用。"; return }
         if selected != id { remember() }
         section = row.assistant ? .assistant : .teams
@@ -292,7 +295,20 @@ struct QueuedDraft: Identifiable {
         work.page = .files
         section = .work
     }
-    var section = SectionID.home
+    var development: DevelopmentContext?
+    var developmentRevision = 0
+    func openDevelopment(_ context: DevelopmentContext) {
+        guard canAccessRoom(context.room), matrix.rooms[context.room]?.encrypted == false,
+              conversations.contains(where:{ $0.id == context.room && !$0.assistant }) else {
+            error = "研发工作台需要可访问的未加密任务会话。"
+            return
+        }
+        openRoom(context.room)
+        development = context
+    }
+    var section = SectionID.home {
+        didSet { if section != .teams { development = nil } }
+    }
     var selections: [SectionID:String] = [:]
     var drafts: [String:Draft] = [:]
     fileprivate var otherDrafts: [String:[String:Draft]] = [:]
@@ -328,7 +344,10 @@ struct QueuedDraft: Identifiable {
     var agentIDs: Set<String> { Set((managers + workers).compactMap { $0["matrixUserID"]?.string }) }
     var selected: String? {
         get { selections[section] }
-        set { selections[section] = newValue }
+        set {
+            if newValue != development?.room { development = nil }
+            selections[section] = newValue
+        }
     }
     var room: ChatRoom? { selected.flatMap { canAccessRoom($0) ? matrix.rooms[$0] : nil } }
 
@@ -513,6 +532,7 @@ struct QueuedDraft: Identifiable {
         expiredLocation = expired ? ExpiredLocation(self,account:previous.account) : nil
         resourcesReady = false
         checkingRoomAccess = false
+        development = nil
         signed = nil
         deliveryCovers = DeliveryCovers()
         cancelCacheWrites()
@@ -548,6 +568,7 @@ struct QueuedDraft: Identifiable {
     }
 
     func rebuild(_ id: String) {
+        if development?.room == id { developmentRevision += 1 }
         feeds[id] = matrix.rooms[id].map { RoomFeed($0,agents:agentIDs) }
         reconcileStops(id)
     }
@@ -927,7 +948,7 @@ struct QueuedDraft: Identifiable {
                 guard !Task.isCancelled, !skipInvisiblePages || selected == id,
                       let cursor = matrix.rooms[id]?.previousBatch,
                       seen.insert(cursor).inserted else { return true }
-                let page = try await api.messages(s,room:id,from:cursor,limit:seen.count > 1 ? 200 : 50)
+                let page = try await api.messages(s,room:id,from:cursor,limit:seen.count > 1 || development?.room == id ? 200 : 50)
                 guard !Task.isCancelled,s.id == session?.id,canAccessRoom(id),
                       cursor == matrix.rooms[id]?.previousBatch else { return true }
                 let events = (page.chunk ?? []).filter { $0.isTimelineEvent }
@@ -1160,6 +1181,7 @@ extension Workspace {
     }
 
     func clearRoom(_ id:String,keepMembership:Bool = false) {
+        if development?.room == id { development = nil }
         discardCache(id)
         history.removeAll { $0.section != .work && $0.room == id }
         if inboxJump?.room == id { inboxJump = nil }
