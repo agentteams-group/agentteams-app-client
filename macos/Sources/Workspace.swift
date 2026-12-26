@@ -68,6 +68,7 @@ struct Draft {
 struct QueuedDraft: Identifiable {
     var draft: Draft
     let run: Execution
+    var releasedAfter: Execution?
     var failed = false
     var id: String { draft.transaction }
 }
@@ -189,6 +190,21 @@ struct QueuedDraft: Identifiable {
     var voiceRoom: VoiceRoomRequest?
     var voiceEvents: [String:String] = [:]
     var voiceComposer: VoiceRoomRequest?
+    var listeningRoom: String? {
+        didSet { listeningSection = section; listeningPaused = false }
+    }
+    private var listeningSection = SectionID.home
+    var listeningPaused = false
+    var visibleSpeechRoom: String?
+    var listeningHere: Bool {
+        listeningRoom == nil || (listeningRoom == visibleSpeechRoom && listeningRoom == selected && section == listeningSection &&
+            !showAccountInfo && !showArchivedChats && voiceTopicParent == nil)
+    }
+    func acceptsSpeech(_ room:String) -> Bool {
+        guard selected == room else { return false }
+        if let bound = listeningRoom { return bound == room && listeningHere }
+        return section == .assistant && conversations.contains(where:{ $0.id == room && $0.assistant })
+    }
     var lastVoiceFile: WorkFile?
     var priorChat: String? { history.reversed().compactMap { $0.room }.first { $0 != selected && canAccessRoom($0) } }
     var showArchivedChats = false
@@ -211,6 +227,7 @@ struct QueuedDraft: Identifiable {
     private var history: [(section:SectionID,room:String?,search:String,work:WorkSelection)] = []
     var canGoBack: Bool { !history.isEmpty }
     func switchSection(_ area: SectionID) {
+        taskWorkspace = nil
         history.removeAll()
         if section != area { search = "" }
         section = area
@@ -225,6 +242,7 @@ struct QueuedDraft: Identifiable {
         history.append((section,selected,search,work))
     }
     func goBack() {
+        taskWorkspace = nil
         while let previous = history.popLast() {
             if previous.section == .home { section = .home; search = ""; return }
             if previous.section == .work {
@@ -240,6 +258,7 @@ struct QueuedDraft: Identifiable {
         }
     }
     func openRoom(_ id: String) {
+        taskWorkspace = nil
         guard let row = conversations.first(where:{ $0.id == id }) else { error = "尚未加入该房间，或房间已不可用。"; return }
         if selected != id { remember() }
         section = row.assistant ? .assistant : .teams
@@ -292,7 +311,28 @@ struct QueuedDraft: Identifiable {
         work.page = .files
         section = .work
     }
-    var section = SectionID.home
+    var taskNavigationExpanded = false
+    var focusedTask: String? {
+        if let taskWorkspace { return taskWorkspace.item.id }
+        guard section == .work, work.page == .tasks, let key = work.task,
+              records.contains(where:{ $0.id == key }) else { return nil }
+        return key
+    }
+    var taskWorkspace: TaskWorkspaceContext?
+    var speechFocus: (room: String, location: String)?
+    var developmentRevision = 0
+    func openWorkspace(_ context: TaskWorkspaceContext) {
+        guard canAccessRoom(context.room), matrix.rooms[context.room]?.encrypted == false,
+              conversations.contains(where:{ $0.id == context.room && !$0.assistant }) else {
+            error = "工作台需要可访问的未加密任务会话。"
+            return
+        }
+        openRoom(context.room)
+        taskWorkspace = context
+    }
+    var section = SectionID.home {
+        didSet { if section != .teams { taskWorkspace = nil } }
+    }
     var selections: [SectionID:String] = [:]
     var drafts: [String:Draft] = [:]
     fileprivate var otherDrafts: [String:[String:Draft]] = [:]
@@ -328,7 +368,10 @@ struct QueuedDraft: Identifiable {
     var agentIDs: Set<String> { Set((managers + workers).compactMap { $0["matrixUserID"]?.string }) }
     var selected: String? {
         get { selections[section] }
-        set { selections[section] = newValue }
+        set {
+            if newValue != taskWorkspace?.room { taskWorkspace = nil }
+            selections[section] = newValue
+        }
     }
     var room: ChatRoom? { selected.flatMap { canAccessRoom($0) ? matrix.rooms[$0] : nil } }
 
@@ -513,6 +556,7 @@ struct QueuedDraft: Identifiable {
         expiredLocation = expired ? ExpiredLocation(self,account:previous.account) : nil
         resourcesReady = false
         checkingRoomAccess = false
+        taskWorkspace = nil
         signed = nil
         deliveryCovers = DeliveryCovers()
         cancelCacheWrites()
@@ -548,6 +592,7 @@ struct QueuedDraft: Identifiable {
     }
 
     func rebuild(_ id: String) {
+        if taskWorkspace?.kind == .development, taskWorkspace?.room == id { developmentRevision += 1 }
         feeds[id] = matrix.rooms[id].map { RoomFeed($0,agents:agentIDs) }
         reconcileStops(id)
     }
@@ -927,7 +972,7 @@ struct QueuedDraft: Identifiable {
                 guard !Task.isCancelled, !skipInvisiblePages || selected == id,
                       let cursor = matrix.rooms[id]?.previousBatch,
                       seen.insert(cursor).inserted else { return true }
-                let page = try await api.messages(s,room:id,from:cursor,limit:seen.count > 1 ? 200 : 50)
+                let page = try await api.messages(s,room:id,from:cursor,limit:seen.count > 1 || taskWorkspace?.room == id ? 200 : 50)
                 guard !Task.isCancelled,s.id == session?.id,canAccessRoom(id),
                       cursor == matrix.rooms[id]?.previousBatch else { return true }
                 let events = (page.chunk ?? []).filter { $0.isTimelineEvent }
@@ -1010,14 +1055,34 @@ struct QueuedDraft: Identifiable {
     func drain(_ id: String) async {
         guard canPost(id) else { pauseQueue(id); return }
         while !isArchived(id),let entry = queues[id]?.first,!entry.failed,let room = matrix.rooms[id],!sending.contains(id),gaps[id] == nil,
-              agentIDs.contains(entry.run.agent),let result = entry.run.confirmation(in:room,user:user) {
+              agentIDs.contains(entry.run.agent) {
+            let waiting:Execution
+            if let previous = entry.releasedAfter {
+                guard let next = previous.nextDirectRun(in:room,user:user) else { break }
+                waiting = next
+            } else { waiting = entry.run }
+            guard let result = waiting.confirmation(in:room,user:user) else { break }
             if result == "unavailable" {
                 queues[id]?[0].failed = true
                 error = "运行已不可用，排队消息尚未发送。"
                 break
             }
+            if !waiting.group && result != "completed" {
+                pauseQueue(id)
+                error = "本轮已停止或失败，排队消息已保留。请手动重试或移除。"
+                break
+            }
             guard !Execution.active(room,user:user,agents:agentIDs).contains(where:{ $0.agent == entry.run.agent }) else { break }
-            await send(id,queued:entry)
+            await send(id,queued:entry) { [self] in
+                // Mark the other queued DMs while the room send lock is still held.
+                // A failed upload must not make later entries wait for a nonexistent run.
+                guard !waiting.group, var pending = queues[id] else { return }
+                for index in pending.indices where pending[index].id != entry.id &&
+                    !pending[index].run.group && pending[index].run.agent == waiting.agent {
+                    pending[index].releasedAfter = waiting
+                }
+                queues[id] = pending
+            }
             if queues[id]?.first?.id == entry.id { break }
         }
     }
@@ -1075,7 +1140,11 @@ struct QueuedDraft: Identifiable {
         }
         var sent = false
         await perform { _ in
-            let target = stop ? nil : (draft.target.isEmpty ? nil : draft.target)
+            let peer = run == nil && draft.edit == nil && queued?.run.group != true && draft.target.isEmpty
+                ? room.workerRecipient(user:user,directory:workers.map { ($0.text("roomID"),$0.text("matrixUserID")) })
+                : nil
+            if let queued, let peer, peer != queued.run.agent { return }
+            let target = stop ? nil : (draft.target.isEmpty ? peer : draft.target)
             if !stop && draft.edit == nil && hydrated.contains(id) {
                 let agents = agentIDs
                 let people = humanIDs
@@ -1160,6 +1229,7 @@ extension Workspace {
     }
 
     func clearRoom(_ id:String,keepMembership:Bool = false) {
+        if taskWorkspace?.room == id { taskWorkspace = nil }
         discardCache(id)
         history.removeAll { $0.section != .work && $0.room == id }
         if inboxJump?.room == id { inboxJump = nil }

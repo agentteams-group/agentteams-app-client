@@ -30,7 +30,7 @@ Debug 构建可用启动参数 `-demo home` 查看示例，替换 home 为 pendi
 
 ```sh
 xcrun simctl install "$WATCH_ID" build/Build/Products/Debug-watchsimulator/AgentTeamsWatch.app
-xcrun simctl launch "$WATCH_ID" org.agentteams.watch -demo home
+xcrun simctl launch "$WATCH_ID" org.agentteams.watch.watchkitapp -demo home
 ```
 
 ## 使用范围
@@ -41,9 +41,9 @@ xcrun simctl launch "$WATCH_ID" org.agentteams.watch -demo home
 - 打开应用及回到前台时刷新。首页每 45 秒更新一次，也可手动刷新。每个房间只取最近 50 条时间线事件，任务摘要取任务索引前 40 项。历史待办可能不完整。加密与已归档房间不提供操作。
 - 当前支持手动登录。未提供网页设备码授权、表盘组件和常驻语音。本应用不会在后台轮询。
 
-## 可选开发推送
+## 可选推送
 
-默认不要求推送签名。启用需要具备 Push Notifications 能力的签名团队、匹配应用标识的 APNs 沙箱提供者证书与私钥、支持 HTTP pusher 的 Matrix 实例以及自己管理的网关。此目录只提供开发环境的网关，未包含生产部署配置。
+默认不要求推送签名。启用需要具备 Push Notifications 能力的签名团队、匹配应用标识和环境的 APNs 提供者证书与私钥、支持 HTTP pusher 的 Matrix 实例以及自己管理的网关。网关默认连接沙箱。TestFlight 和商店版需配置生产证书、对应的手表 Bundle ID 和 APNS_ENV=production。详见[发布指南](../docs/apple-distribution.md)。
 
 1. 在实例信任边界内运行下方命令。将证书和私钥放在仓库外，限制文件访问权限。
 2. 将实例入口路径 `/_matrix/push/v1/notify` 反向代理到本机 8916 端口。仅允许本实例的 Matrix 服务访问，禁止公共访问和正文日志。确保 Matrix 允许向这个 HTTPS 地址投递。网关读取 Matrix 发送的事件正文以筛选审批、提问、助手提醒、执行结束、交付及明确提及。发给 APNs 的内容仅包含固定摘要和事件标识。

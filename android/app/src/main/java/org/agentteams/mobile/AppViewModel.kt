@@ -1023,9 +1023,12 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
         mutable.update { it.copy(sending = true) }
         try {
             val body = target?.let { "@${it.removePrefix("@").substringBefore(':')} $text" } ?: text
-            if (attachment == null) api.send(s, room, body, transactionId, target, fields)
+            val recipient = target ?: if (controlRun == null && type == "m.room.message" &&
+                "m.new_content" !in fields && "m.mentions" !in fields && "com.agentteams.control" !in fields &&
+                "com.agentteams.answer" !in fields) chat.workerRecipient(s.userId, snapshot.workers) else null
+            if (attachment == null) api.send(s, room, body, transactionId, recipient, fields)
             else {
-                val sent = api.sendFile(s, room, attachment, transactionId, target, body, fields, canSend = {
+                val sent = api.sendFile(s, room, attachment, transactionId, recipient, body, fields, canSend = {
                     val latest = mutable.value
                     current(s) && latest.writable(room, type) &&
                         (controlRun == null || latest.controlReady(room, controlRun))

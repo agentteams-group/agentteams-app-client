@@ -5,6 +5,9 @@ on:
     paths:
       - 'ios/**'
       - 'scripts/check.sh'
+      - 'watchOS/**'
+      - 'scripts/apple-release.sh'
+      - 'scripts/check-apple-archive.py'
       - '.github/workflows/ios-check.yml'
   push:
     branches: [main]
@@ -23,3 +26,9 @@ jobs:
         run: xcrun --sdk iphonesimulator --show-sdk-path
       - name: Test packages and build the iOS application
         run: bash scripts/check.sh
+      - name: Check iOS distribution archive without signing
+        run: bash scripts/apple-release.sh ios
+      - name: Test watch contracts and archive the Watch-only container
+        run: |
+          make -C watchOS check
+          PUSH=1 bash scripts/apple-release.sh watch

@@ -148,7 +148,8 @@ public struct Assistant: Decodable, Identifiable, Sendable, Equatable {
     public var agentStatus: String? = nil
     public var runningTaskCount: Int? = nil
     public let state: String?
-    public var isOnline: Bool { phase == "Running" && state != "Stopped" && state != "Sleeping" }
+    public var isSleeping: Bool { state == "Sleeping" || phase == "Sleeping" }
+    public var isOnline: Bool { phase == "Running" && state != "Stopped" && !isSleeping }
     public let name: String
     public let phase: String?
     public let runtime: String?

@@ -68,6 +68,19 @@ import java.text.Collator
     }
 }
 
+enum class TaskWorkbench(val key: String, val title: String, private vararg val extensions: String) {
+    DEVELOPMENT("development", "研发", "patch","diff","zip","tar","gz","go","py","rs","swift","kt","java","js","jsx","ts","tsx","html","css","json","yaml","yml","sh","sql"),
+    PPT("ppt", "PPT 审稿", "ppt","pptx","pdf"),
+    VIDEO("video", "视频审片", "mp4","mov","m4v","webm"),
+    MUSIC("music", "音乐制作", "mp3","wav","flac","m4a","ogg","aac");
+
+    fun accepts(file: TaskFile) = !file.sensitive && file.displayName.substringAfterLast('.', "").lowercase() in extensions
+
+    companion object {
+        fun selected(tags: List<String>?) = entries.filter { it.key in tags.orEmpty() }
+    }
+}
+
 @Serializable data class TaskMetadata(
     val status: String? = null, val spec: String? = null, val summary: String? = null,
     val result_summary: String? = null, val history: List<Transition> = emptyList(), val room_id: String? = null,
@@ -79,6 +92,7 @@ import java.text.Collator
     val submission_id: String? = null, val submitted_at: String? = null, val reviewed_at: String? = null,
     val task_review: JsonObject? = null, val cancelled_at: String? = null, val cancel_reason: String? = null,
     val persist: PersistWatch? = null,
+    val workbenches: List<String>? = null,
 ) {
     @Serializable data class Transition(val ts: String? = null, val actor: String? = null, val action: String? = null,
         val to: String? = null, val note: String? = null, val from: String? = null, val seq: Int? = null)
@@ -108,12 +122,22 @@ import java.text.Collator
 }
 @Serializable data class WorkspaceFiles(val entries: List<WorkspaceFile> = emptyList())
 @Serializable data class TaskFile(val name: String, val artifactId: String? = null, val version: String? = null,
-    val size: Long? = null, val sensitive: Boolean = false) {
+    val size: Long? = null, val sensitive: Boolean = false, val kind: String? = null) {
     val displayName get() = name.substringAfterLast('/')
     val directory get() = name.substringBeforeLast('/', "")
 }
 @Serializable data class TaskFiles(val files: List<TaskFile> = emptyList())
 data class FilePayload(val bytes: ByteArray, val mime: String)
+
+// Some servers assign video/mp2t to TypeScript. Keep binary transport streams in the player.
+fun FilePayload.previewAsVideo(name: String): Boolean {
+    if (isVideoFile(name)) return true
+    if (!mime.startsWith("video/", ignoreCase = true)) return false
+    if (!name.endsWith(".ts", ignoreCase = true)) return true
+    val sample = bytes.decodeToString(endIndex = minOf(bytes.size, 8192))
+    val prefix = if (bytes.size > 8192) sample.removeSuffix("\uFFFD") else sample
+    return prefix.any { it == '\uFFFD' || (it.isISOControl() && !it.isWhitespace()) }
+}
 
 // Harness common/task_native.py emits the Dashboard collaboration hash in acceptance messages.
 private val collaboration = Regex("""\[[^\]]+\]\(#workbench/tasks/([^/]+)/collaboration\?room=([^)]*)\)""")
@@ -263,12 +287,13 @@ suspend fun ApiClient.setArchived(s: AccountSession, room: String, archived: Boo
 }
 // Dashboard document-preview.ts, preview-limit.ts and files/file-detail.tsx use separate inline limits.
 fun isVideoFile(name: String) = name.substringAfterLast('.', "").lowercase() in setOf("mp4", "mov", "m4v", "webm")
+fun isAudioFile(name: String) = name.substringAfterLast('.', "").lowercase() in setOf("mp3", "wav", "flac", "m4a", "ogg", "aac")
 
 internal fun previewBytes(name: String, workspace: Boolean = false): Long {
     val ext = name.substringAfterLast('.', "").lowercase()
     val mib = when {
         ext in setOf("pdf", "ppt", "pptx") -> 50L
-        isVideoFile(name) || ext in setOf("jpg", "jpeg", "png", "gif", "webp") -> 64L
+        isVideoFile(name) || isAudioFile(name) || ext in setOf("jpg", "jpeg", "png", "gif", "webp") -> 64L
         ext == "html" || ext == "htm" -> 5L
         workspace -> 1L
         else -> 5L
@@ -278,6 +303,7 @@ internal fun previewBytes(name: String, workspace: Boolean = false): Long {
 
 suspend fun ApiClient.taskFiles(s: AccountSession, task: BoardTask): List<TaskFile> =
     json.decodeFromString<TaskFiles>(controller(s, listOf("tasks", task.taskId, "files"), task.scope)).files
+        .filterNot { it.kind == "input" }
 private fun TaskFile.query(task: BoardTask) = task.scope + buildMap {
     put("name", name)
     artifactId?.let { put("artifactId", it) }

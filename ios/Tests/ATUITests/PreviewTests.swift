@@ -174,6 +174,11 @@ struct PreviewTests {
     }
 
     @Test func previewUsesDocumentAndOrdinaryLimitsWithUnknownSizeAllowed() {
+        for ext in ["mp3","WAV","flac","m4a","ogg","aac"] {
+            #expect(!PreviewLimit.exceeded(ext,size:64*1024*1024))
+            #expect(PreviewLimit.exceeded(ext,size:64*1024*1024+1))
+            #expect(!PreviewLimit.canDecode(ext,size:6*1024*1024))
+        }
         for ext in ["PDF","PpT","pptx"] {
             #expect(!PreviewLimit.exceeded(ext,size:50*1024*1024))
             #expect(PreviewLimit.exceeded(ext,size:50*1024*1024+1))

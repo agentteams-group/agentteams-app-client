@@ -276,6 +276,12 @@ fun ChatMessage.readableHistoryItem(): Boolean {
 
 data class StopRequest(val id: String, val rejection: String?)
 
+fun ChatRoom.workerRecipient(user: String, workers: List<Assistant>): String? {
+    if (id.isBlank() || user.isBlank() || members.size != 2 || user !in members) return null
+    return workers.singleOrNull { it.roomID == id }?.matrixUserID
+        ?.takeIf { it.startsWith("@") && it != user && it in members }
+}
+
 data class ChatRoom(
     val id: String, val name: String = id, val members: Map<String, String> = emptyMap(),
     val encrypted: Boolean = false, val unread: Int = 0, val highlights: Int = 0,

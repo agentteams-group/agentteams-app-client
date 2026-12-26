@@ -279,7 +279,11 @@ enum PreviewLimit {
     }
 
     static func megabytes(_ ext: String) -> Int64 {
-        ["pdf","ppt","pptx"].contains(ext.lowercased()) ? 50 : 5
+        switch ext.lowercased() {
+        case "pdf", "ppt", "pptx": 50
+        case "mp3", "wav", "flac", "m4a", "ogg", "aac": 64
+        default: 5
+        }
     }
 
     static func exceeded(_ ext: String, size: Int64?) -> Bool {

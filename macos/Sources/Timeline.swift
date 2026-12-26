@@ -98,6 +98,10 @@ struct Timeline: View {
     let row: Conversation
     var compact = false
     @Binding var listHidden:Bool
+    var embedded = false
+    var slideJump: ((SlideJump) -> Void)?
+    var filmJump: ((FilmJump) -> Void)?
+    var musicJump: ((MusicJump) -> Void)?
     @State private var roomsOpen = false
     @State private var search = ""
     @State private var searching = false
@@ -476,12 +480,16 @@ struct Timeline: View {
                 } else { Composer(store:store,room:room,focused:$composerFocused,focusDraft:focusDraft,onSend:{
                                   guard draft.thread == nil else { return }
                                   destination = "end"
-                              },active:active,assistant:row.assistant,
+                              },active:active,assistant:row.assistant,embedded:embedded,
                                   group:store.matrix.usesGroupReadStatus(room:room.id,assistant:row.assistant)).id(draft.thread) }
             }
         }
         .managerSquadCatalog(store.topicParent(room.id) == nil ? manager : nil,templates:$squadTemplates,sent:$squadSent)
         .task(id:room.id) { await store.loadState(room.id) }
+        .onChange(of:viewing && draft.thread == nil && store.selected == room.id ? room.id : nil,initial:true) { _, visible in
+            if let visible { store.visibleSpeechRoom = visible }
+            else if store.visibleSpeechRoom == room.id { store.visibleSpeechRoom = nil }
+        }
         .onChange(of:store.tasks) { _,_ in
             guard row.assistant,store.taskIndexComplete,store.selected == room.id else { return }
             let fresh = store.records.filter { task in
@@ -497,7 +505,10 @@ struct Timeline: View {
             do { try await Task.sleep(for:.seconds(6)) } catch { return }
             withAnimation(reduceMotion ? nil : .easeOut(duration:0.15)) { newTasks = [] }
         }
-        .onDisappear { store.cacheRoom(room.id,trim:true) }
+        .onDisappear {
+            if store.visibleSpeechRoom == room.id { store.visibleSpeechRoom = nil }
+            store.cacheRoom(room.id,trim:true)
+        }
         .onChange(of:composerFocused) { _,focused in
             guard focused,appendOnFocus else { return }
             appendOnFocus = false
@@ -525,8 +536,8 @@ struct Timeline: View {
 
     private func header(active:[Execution],pending:ChatMessage?,latest:ChatMessage?) -> some View {
         HStack {
-            ReturnButton(store:store)
-            if !row.assistant && compact {
+            if !embedded { ReturnButton(store:store) }
+            if !embedded && !row.assistant && compact {
                 Button { roomsOpen.toggle() } label: { Image(systemName:"sidebar.left") }
                     .help("选择会话").accessibilityLabel("选择会话")
                     .popover(isPresented:$roomsOpen) {
@@ -534,7 +545,7 @@ struct Timeline: View {
                             roomsOpen = false
                         }.frame(width:285,height:395)
                     }
-            } else if !row.assistant {
+            } else if !embedded && !row.assistant {
                 let label = listHidden ? "显示会话列表" : "隐藏会话列表"
                 Button { listHidden.toggle() } label: { Image(systemName:"sidebar.left") }
                     .help(label).accessibilityLabel(label)
@@ -547,7 +558,7 @@ struct Timeline: View {
                 }
             }
             Spacer()
-            if !room.encrypted {
+            if !room.encrypted && !embedded {
                 RoomTokenMeter(api:store.api,session:store.session,room:room.id).id(room.id)
             }
             if !room.encrypted {
@@ -609,7 +620,9 @@ struct Timeline: View {
             status:agent?["agentStatus"]?.string,active:busy,
             waiting:store.inbox(room.id).contains { $0.pending && $0.message.sender == peer })
         let still = reduceMotion || phase != .active || mode != .working
-        let identityHint = agent != nil && !online ? row.subtitle + " · 助手不在线" : row.subtitle
+        let sleeping = agent?.text("state") == "Sleeping" || agent?.text("phase") == "Sleeping"
+        let identityHint = sleeping ? row.subtitle + " · 助手休眠中" :
+            (agent != nil && !online ? row.subtitle + " · 助手不在线" : row.subtitle)
         return VStack(spacing:2) {
             TimelineView(.animation(minimumInterval:1/24,paused:still)) { clock in
                 let phase = still ? 0 : clock.date.timeIntervalSinceReferenceDate * .pi / 0.945
@@ -824,6 +837,21 @@ struct Timeline: View {
                             if notice.isMention { Text("@你") }
                         }
                     }.font(.system(size:13))
+                }
+                if let slideJump, let link = SlideJump.parse(item.body) {
+                    Button("回看第 \(link.page) 页",systemImage:"rectangle.on.rectangle") {
+                        slideJump(link)
+                    }.buttonStyle(.link)
+                }
+                if let musicJump, let link = MusicJump.parse(item.body) {
+                    Button("回听 " + FilmPoint.clock(link.start) + "–" + FilmPoint.clock(link.end),systemImage:"headphones") {
+                        musicJump(link)
+                    }.buttonStyle(.link)
+                }
+                if let filmJump, let (reference,point) = FilmPoint.parse(item.body) {
+                    Button("定位到 " + FilmPoint.clock(point.seconds),systemImage:"play.rectangle") {
+                        filmJump(FilmJump(reference:reference,point:point))
+                    }.buttonStyle(.link)
                 }
                 if let ref = item.visibleReply(agent:store.agentIDs.contains(item.sender)) {
                     let original = all.first { $0.id == ref }
@@ -1076,6 +1104,7 @@ struct Composer: View {
     let onSend: () -> Void
     let active:[Execution]
     let assistant:Bool
+    var embedded = false
     let group:Bool
     @State private var voice = VoiceInput()
     @Environment(\.scenePhase) private var phase
@@ -1171,8 +1200,13 @@ struct Composer: View {
                     Self.handleReturn(in:NSApp.keyWindow?.firstResponder as? NSTextView,modifiers:key.modifiers,submit:submit)
                 }
             HStack(spacing:9) {
-                if let signed = store.signed {
-                    VoiceControls(store:store,voice:voice,signed:signed) {
+                if store.listeningRoom == room.id {
+                    Button("停止持续语音",systemImage:"stop.circle.fill") { store.listeningRoom = nil }
+                        .labelStyle(.iconOnly).foregroundStyle(.red).help("停止持续语音")
+                } else if let signed = store.signed {
+                    let allowed = (embedded || assistant || store.records.contains { $0.room == room.id }) &&
+                        draft.thread == nil && draft.edit == nil && draft.attempt == nil
+                    VoiceControls(store:store,voice:voice,signed:signed,room:allowed ? room.id : nil) {
                         if store.drafts[room.id] == nil { store.drafts[room.id] = Draft() }
                         recordingTarget = (signed.account.id,draft.transaction,destination)
                     }.disabled(voice.session.holdsSend || busy)

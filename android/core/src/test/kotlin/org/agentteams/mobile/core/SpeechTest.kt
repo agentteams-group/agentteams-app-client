@@ -9,6 +9,31 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 
 class SpeechTest {
+    @Test fun cloudSpeechUsesAccountAuthAndMonoPcm() = runBlocking {
+        MockWebServer().use { server ->
+            val host = server.url("/").toString()
+            val session = AccountSession(host,host,"fixture","@me:s")
+            val api = ApiClient()
+            server.enqueue(MockResponse().setBody("""{"text":"  调整第三页  "}"""))
+            val audio = ShortArray(16000) { 513 }
+            assertEquals("调整第三页",api.transcribeSpeech(session,audio))
+            val request = server.takeRequest()
+            assertEquals("/dashboard/api/agentteams/speech/?language=zh",request.path)
+            assertEquals("Bearer fixture",request.getHeader("Authorization"))
+            assertEquals("audio/wav",request.getHeader("Content-Type"))
+            val body = request.body.readByteArray()
+            assertEquals(32044,body.size)
+            assertEquals("RIFF",body.decodeToString(0,4))
+            assertEquals("data",body.decodeToString(36,40))
+            assertContentEquals(byteArrayOf(1,2),body.copyOfRange(44,46))
+            assertFailsWith<IllegalArgumentException> { speechWav(ShortArray(960001)) }
+            assertFailsWith<IllegalArgumentException> {
+                api.transcribeSpeech(session.copy(matrix = "https://matrix.example.org"),audio)
+            }
+            assertEquals(1,server.requestCount)
+        }
+    }
+
     @Test fun featuresMatchDashboardWhisperExtractor() {
         val tone = ShortArray(16000) { (16384 * sin(2 * PI * it * 440 / 16000)).toInt().toShort() }
         val values = whisperFeatures(tone)

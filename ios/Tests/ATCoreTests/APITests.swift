@@ -160,6 +160,53 @@ struct APITests {
                        accessToken: "test-token", userID: "@alice:example.com")
     }
 
+    @Test func speechClassificationSeparatesComposerFromNavigation() async throws {
+        #expect(VoiceDraftCommand.content("把输入框的边框改成圆角") == nil)
+        #expect(VoiceDraftCommand.content("在输入框写上明天再说") == "明天再说")
+        let session = try session()
+        var room = ChatRoom(id:"!chat",name:"演示")
+        let brief = room.chineseSpeechContext(user:session.userID,task:"演示",focus:"第3页")
+        room.encrypted = true
+        #expect(room.chineseSpeechContext(user:session.userID,task:"演示") == nil)
+        for conversation in [nil, "task", "assistant"] {
+            let composer = conversation != nil
+            let api = client { request in
+                #expect(request.url?.path == "/prefix/api/v1/navigation/resolve")
+                let body = try #require(JSONSerialization.jsonObject(with:request.bodyData) as? [String:Any])
+                #expect(body["conversation"] as? String == conversation)
+                #expect(body["mode"] as? String == (composer ? "composer" : "continuous"))
+                #expect(body["running"] as? Bool == true)
+                #expect(body["text"] as? String == "第三夜标题居中")
+                let context = body["context"] as? [String:Any]
+                #expect((context?["focus"] as? String) == (composer ? "第3页" : nil))
+                return (200,#"{"action":"supplement","correctedText":"第三页标题居中"}"#)
+            }
+            let result = try await api.classifySpeech("第三夜标题居中",running:true,fromComposer:composer,
+                assistantChat:conversation == "assistant",context:brief,session:session)
+            #expect(result.correctedText == "第三页标题居中")
+            #expect(result.action == "supplement")
+        }
+    }
+
+    @Test func reportingTimezoneReadsSetsAndClearsOnlyOwnPreference() async throws {
+        let account = try session()
+        for update: String? in [nil, "Asia/Tokyo", ""] {
+            let api = client { request in
+                #expect(request.url?.path == "/prefix/api/v1/chat/timezone")
+                #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
+                #expect(request.value(forHTTPHeaderField:"Cache-Control") == "no-store")
+                #expect(request.httpMethod == (update == nil ? "GET" : "PUT"))
+                if let update {
+                    let body = try JSONDecoder().decode([String:String].self, from:request.bodyData)
+                    #expect(body == ["timezone":update])
+                }
+                return (200, #"{"timezone":"","defaultTimezone":"UTC","effectiveTimezone":"UTC"}"#)
+            }
+            let result = try await api.reportingTimezone(account, update: update)
+            #expect(result.effectiveTimezone == "UTC")
+        }
+    }
+
     @Test func contextUsageIsScopedAndDoesNotGuessUnknownWindows() async throws {
         let session = try session()
         let ids = ["room_id":"!r+s:s", "agent_id":"@agent:s"]

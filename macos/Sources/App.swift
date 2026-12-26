@@ -107,7 +107,9 @@ struct RootView: View {
     @State private var assistantOpen = true
     @State private var navigating = false
     @State private var editingAvatar = false
+    @State private var editingTimezone = false
     @State private var continuousVoice = false
+    @Environment(\.scenePhase) private var voicePhase
     private var assistants:Bool { store.section == .assistant }
     private var narrow:Bool { !assistants && layout != .regular }
     private var compact:Bool { layout == .compact }
@@ -116,9 +118,14 @@ struct RootView: View {
             if let s = store.session {
                 HStack(spacing:0) {
                     let conversations = store.section == .work || store.section == .home ? [] : store.conversations.filter { $0.assistant == assistants }
-                    sidebar(s,rooms:conversations)
-                    Divider()
-                    if store.section == .home {
+                    if store.focusedTask == nil || store.taskNavigationExpanded {
+                        sidebar(s,rooms:conversations)
+                        Divider()
+                    }
+                    if let context = store.taskWorkspace, let room = store.room, context.room == room.id,
+                       !room.encrypted, let row = conversations.first(where:{ $0.id == room.id }) {
+                        TaskWorkspaceView(store:store,context:context,room:room,row:row).id([context.item.id,context.kind.rawValue])
+                    } else if store.section == .home {
                         DesktopHome(store:store).id(s.id)
                     } else if store.section == .work {
                         Workbench(store:store)
@@ -135,7 +142,8 @@ struct RootView: View {
                                 description:Text(store.matrix.nextBatch == nil ? "正在同步…" : "从左侧打开一个已加入的会话"))
                         }
                     }
-                }.onChange(of:store.section) { _,area in
+                }.onChange(of:store.focusedTask) { _,_ in store.taskNavigationExpanded = false }
+                .onChange(of:store.section) { _,area in
                     if area == .assistant { assistantOpen = true }
                     store.selectInitial()
                 }
@@ -153,11 +161,20 @@ struct RootView: View {
                     navigating = true
                 }
             }
-            if navigating, let signed = store.signed {
-                NavigationBubble(store:store,signed:signed,presented:$navigating,continuous:continuousVoice).id(signed.account.id)
+            if navigating, let signed = store.signed, store.listeningHere,
+               store.listeningRoom == nil || voicePhase == .active {
+                NavigationBubble(store:store,signed:signed,presented:$navigating,continuous:continuousVoice)
+                    .id([signed.account.id.uuidString,store.listeningRoom ?? ""])
             }
         }
-        .onChange(of:store.session?.id) { _,_ in navigating = false }
+        .onChange(of:store.listeningRoom) { _,room in
+            continuousVoice = room != nil
+            navigating = room != nil
+        }
+        .onChange(of:navigating) { _,active in
+            if !active { store.listeningRoom = nil }
+        }
+        .onChange(of:store.session?.id) { _,_ in navigating = false; store.listeningRoom = nil }
         .sheet(isPresented:$store.showArchivedChats) { TopicBrowser(store:store,parent:nil) }
         .sheet(item:$store.voiceTopicParent) { TopicBrowser(store:store,parent:$0) }
         .sheet(isPresented:$store.showAccountInfo) {
@@ -170,6 +187,15 @@ struct RootView: View {
                     Button("完成") { store.showAccountInfo = false }.keyboardShortcut(.defaultAction)
                 }.textSelection(.enabled).padding(24).frame(minWidth:400)
             }
+        }
+        .sheet(isPresented: $editingTimezone) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Agent 回复时区").font(.headline)
+                if let session = store.session {
+                    ReportingTimezoneView(api: store.api, session: session).id(session.id)
+                }
+                Button("关闭") { editingTimezone = false }.keyboardShortcut(.cancelAction)
+            }.padding(24).frame(width: 400)
         }
         .sheet(isPresented:$editingAvatar) {
             if let login = store.signed,let name = store.profile?.name {
@@ -257,6 +283,7 @@ struct RootView: View {
                     Text(session.userID)
                     Text(session.matrix.base.absoluteString)
                     Text(session.controller.base.absoluteString)
+                    Button("Agent 回复时区") { editingTimezone = true }
                     Button("更换头像") { editingAvatar = true }.disabled(store.profile == nil)
                     Button("刷新数据") { Task { await store.refresh(session) } }
                     Button("清除消息缓存") { Task { await store.clearMessageCache() } }

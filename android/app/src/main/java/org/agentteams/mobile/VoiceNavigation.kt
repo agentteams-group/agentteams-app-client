@@ -73,8 +73,7 @@ internal fun AppState.voiceChoices(command: NavigationAction): List<VoiceChoice>
                 .map { VoiceChoice(it.name,VoiceTarget("room",it.id,target,"search")) }
             "team_members" -> voiceChoices(NavigationAction("open_team",target))
             "offline" -> {
-                val names = assistants.filter { it.phase != "Running" || it.state in setOf("Stopped","Sleeping") }.map { it.name }
-                error(if (names.isEmpty()) "暂无离线助手" else "离线助手：" + names.joinToString("、"))
+                error(offlineAssistantSummary(assistants))
             }
             "next_approval","next_question","next_reminder" -> {
                 val items = when (scope) {
@@ -280,7 +279,7 @@ internal fun VoiceBubble(text: String, dismiss: () -> Unit, content: @Composable
 @Composable
 internal fun VoiceNavigation(state: AppState, model: AppViewModel, page: String) {
     val speech = LocalNavigationSpeech.current
-    if (speech != null && speech.enabled) {
+    if (speech != null && speech.activeIn(state.selectedRoom?.id)) {
         IconButton(onClick = { speech.expanded = !speech.expanded }) {
             if (!speech.paused) CircularProgressIndicator(Modifier.size(32.dp),color = Color(0xff19b85c),strokeWidth = 2.dp)
             Icon(Icons.Outlined.MicNone, "持续语音", Modifier.size(18.dp))

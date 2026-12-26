@@ -14,6 +14,18 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.*
 
 class ApiTest {
+    @Test fun reportingTimezoneReadsSetsAndClearsOnlyOwnPreference() = runBlocking {
+        for (update in listOf(null, "Asia/Tokyo", "")) {
+            server.enqueue(MockResponse().setBody("""{"timezone":"","defaultTimezone":"UTC","effectiveTimezone":"UTC"}"""))
+            assertEquals("UTC", api.reportingTimezone(session(), update).effectiveTimezone)
+            val req = server.takeRequest()
+            assertEquals("/controller/api/v1/chat/timezone", req.path)
+            assertEquals("Bearer test-token", req.getHeader("Authorization"))
+            assertEquals(if (update == null) "GET" else "PUT", req.method)
+            if (update != null) assertEquals(buildJsonObject { put("timezone", update) },
+                Json.parseToJsonElement(req.body.readUtf8()))
+        }
+    }
     @Test fun roomSharesUseTotalAndHitRateUsesInput() {
         val usage = RoomUsage(80,20,60,3,1,mapOf("lead" to 50L,"writer" to 30L))
         assertEquals(0.75, usage.hitRate)
@@ -343,6 +355,28 @@ class ApiTest {
     private val api = ApiClient()
     private fun session() = AccountSession(server.url("/matrix/").toString(), server.url("/controller/").toString(), "test-token", "@alice:s")
     private fun enqueue(body: String, code: Int = 200) { server.enqueue(MockResponse().setResponseCode(code).setBody(body).addHeader("Content-Type", "application/json")) }
+    @Test fun speechClassificationSeparatesComposerFromNavigation() = runBlocking {
+        val room = ChatRoom("!task", "演示")
+        val brief = room.chineseSpeechContext(session().userId, "演示")
+        assertEquals(null, room.copy(encrypted = true).chineseSpeechContext(session().userId, "演示"))
+        for (conversation in listOf(null, "task", "assistant")) {
+            val composer = conversation != null
+            enqueue("""{"action":"supplement","correctedText":"第三页标题居中"}""")
+            val result = api.resolveNavigation(session(), "第三夜标题居中", "chat", false, true, fromComposer = composer,
+                context = brief, assistantChat = conversation == "assistant")
+            assertEquals("第三页标题居中", result.correctedText)
+            assertEquals("supplement", result.action)
+            val post = server.takeRequest()
+            assertEquals("/controller/api/v1/navigation/resolve", post.path)
+            val body = Json.parseToJsonElement(post.body.readUtf8()).jsonObject
+            assertEquals(if (composer) "composer" else "continuous", body["mode"]?.jsonPrimitive?.content)
+            assertEquals(true, body["running"]?.jsonPrimitive?.boolean)
+            assertEquals("第三夜标题居中", body["text"]?.jsonPrimitive?.content)
+            assertEquals(if (composer) brief else null, body["context"])
+            assertEquals(conversation, body["conversation"]?.jsonPrimitive?.content)
+        }
+    }
+
     @Test fun chatContextIsScopedAndHonorsReadOnly() = runBlocking {
         val ids = mapOf("room_id" to "!r+s:s", "agent_id" to "@agent:s")
         enqueue("""{"status":"ready","used_tokens":65,"window_tokens":100,"read_only":true}""")
@@ -526,12 +560,26 @@ class ApiTest {
         assertEquals(bytes, api.workspaceFile(account, "alice", path).bytes.decodeToString())
     }
 
+    @Test fun distinguishTypeScriptFromTransportStreams() {
+        val script = FilePayload("export const title = '你好';".encodeToByteArray(), "video/mp2t")
+        assertFalse(script.previewAsVideo("src/index.TS"))
+        assertTrue(script.copy(bytes = byteArrayOf(0x47, 0, 0x11)).previewAsVideo("clip.ts"))
+        assertTrue(script.previewAsVideo("movie.mpeg"))
+        assertTrue(script.copy(mime = "application/octet-stream").previewAsVideo("movie.mp4"))
+    }
+
     @Test fun previewBudgetMatchesDashboardDocumentAndArtifactRules() {
         assertEquals(50L shl 20, previewBytes("report.PDF"))
         assertEquals(50L shl 20, previewBytes("report.pptx", workspace = true))
         assertEquals(64L shl 20, previewBytes("demo.MP4", workspace = true))
         assertTrue(isVideoFile("演示.mov"))
         assertFalse(isVideoFile("演示.mp4.txt"))
+        for (ext in listOf("MP3", "wav", "flac", "m4a", "ogg", "aac")) {
+            assertTrue(isAudioFile("mix.$ext"))
+            assertEquals(64L shl 20, previewBytes("mix.$ext"))
+            assertEquals(64L shl 20, previewBytes("mix.$ext", workspace = true))
+        }
+        assertFalse(isAudioFile("mix.mp3.txt"))
         assertEquals(1L shl 20, previewBytes("附件/a.md", workspace = true))
         assertEquals(5L shl 20, previewBytes("附件/a.HTML", workspace = true))
         assertEquals(5L shl 20, previewBytes("report.md"))
@@ -935,6 +983,17 @@ class ApiTest {
         assertFalse(request.path!!.contains("test-token"))
         assertEquals("a+b&/", request.requestUrl?.queryParameter("since"))
         assertEquals("30000", request.requestUrl?.queryParameter("timeout"))
+    }
+
+    @Test fun taskDeliveriesExcludeInputEvenWhenItSharesTheOutputName() = runBlocking {
+        enqueue("""{"files":[{"name":"sample.wav","artifactId":"source","kind":"input"},
+            {"name":"sample.wav","artifactId":"mix","kind":"output","version":"v2"},
+            {"name":"legacy.wav","artifactId":"legacy"}]}""")
+        val task = BoardTask("blue//qa", "qa", "", "blue", "验证", "", "completed", "qa", null, null)
+        val entries = api.taskFiles(session(), task)
+        assertEquals(listOf("mix", "legacy"), entries.map { it.artifactId })
+        assertEquals("v2", entries.first().version)
+        assertTrue(entries.all(TaskWorkbench.MUSIC::accepts))
     }
 
     @Test fun taskFileUsesOriginalNestedPathAndVersionEvenWhenNamesMatch() = runBlocking {

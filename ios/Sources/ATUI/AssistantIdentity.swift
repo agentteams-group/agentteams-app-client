@@ -44,7 +44,8 @@ struct AssistantIdentity: View {
             .fixedSize(horizontal:true,vertical:true)
             .offset(y:7)
             .accessibilityIdentifier("chat.heading").accessibilityLabel(name + "、" + role)
-            .accessibilityHint(online == false ? "助手不在线，轻点查看设置" : "助手设置")
+            .accessibilityHint(agent?.isSleeping == true ? "助手休眠中，轻点查看设置" :
+                (online == false ? "助手不在线，轻点查看设置" : "助手设置"))
             .task(id:nodding) {
                 guard nodding else { return }
                 try? await Task.sleep(for:.milliseconds(220))

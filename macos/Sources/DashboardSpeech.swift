@@ -11,7 +11,7 @@ struct DashboardSpeech {
         case available, denied, unconfigured, signIn, unavailable
         var hint:String {
             switch self {
-            case .available: return "录音结束后上传至百炼，按量计费。"
+            case .available: return "录音上传至百炼，按量计费。长按后逐段上传，离开会话时暂停。"
             case .denied: return "当前账号无权使用百炼，请使用本地识别。"
             case .unconfigured: return "管理员尚未配置百炼，请使用本地识别。"
             case .signIn: return "使用百炼需要登录 Dashboard。本地识别仍可用。"
@@ -64,60 +64,5 @@ struct DashboardSpeech {
         case is SpeechWAV.Failure: return error.localizedDescription
         default: return "百炼转写失败，请重试或切换到本地识别。"
         }
-    }
-}
-
-// Dashboard validates a fixed 44-byte WAV header, without optional Core Audio chunks.
-final class SpeechWAV {
-    enum Failure:LocalizedError {
-        case silent, conversion
-        var errorDescription:String? {
-            self == .silent ? "未检测到语音，请靠近麦克风后重试。" : "录音转换失败，请重试。"
-        }
-    }
-    private let converter: AVAudioConverter
-    private let lock = NSLock()
-    private var samples = Data()
-    private var audible = false
-    private var failed = false
-    private let limit = 16000 * 2 * 60
-
-    init?(format:AVAudioFormat) {
-        guard let target = AVAudioFormat(commonFormat:.pcmFormatInt16,sampleRate:16000,channels:1,interleaved:true),
-              let converter = AVAudioConverter(from:format,to:target) else { return nil }
-        converter.primeMethod = .none
-        self.converter = converter
-    }
-
-    func append(_ input:AVAudioPCMBuffer) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard samples.count < limit,!failed else { return }
-        guard let buffer = converter.speechPCM(input),let channel = buffer.int16ChannelData?[0] else {
-            failed = true; return
-        }
-        let count = min(Int(buffer.frameLength),(limit - samples.count)/2)
-        let frames = UnsafeBufferPointer(start:channel,count:count)
-        if !audible { audible = frames.contains { $0 > 32 || $0 < -32 } }
-        samples.append(UnsafeRawBufferPointer(frames).bindMemory(to:UInt8.self))
-    }
-
-    func data() throws -> Data {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !failed else { throw Failure.conversion }
-        guard audible else { throw Failure.silent }
-        var wav = Data("RIFF".utf8)
-        func write<T:FixedWidthInteger>(_ value:T) {
-            withUnsafeBytes(of:value.littleEndian) { wav.append(contentsOf:$0) }
-        }
-        write(UInt32(samples.count + 36))
-        wav.append(contentsOf:"WAVEfmt ".utf8)
-        write(UInt32(16)); write(UInt16(1)); write(UInt16(1))
-        write(UInt32(16000)); write(UInt32(32000)); write(UInt16(2)); write(UInt16(16))
-        wav.append(contentsOf:"data".utf8)
-        write(UInt32(samples.count))
-        wav.append(samples)
-        return wav
     }
 }

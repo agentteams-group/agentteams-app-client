@@ -448,7 +448,11 @@ private func handler(_ name:String,_ arguments:[String:String]) throws {
     else { throw CheckFailure("Codex \(action) execution sequence") }
     if action == "stop" {
         await store.drain(id)
-        guard !store.isStopping(run,in:id),store.queues[id]?.isEmpty == true else { throw CheckFailure("queue not released") }
+        guard !store.isStopping(run,in:id),let held = store.queues[id]?.first,held.failed else {
+            throw CheckFailure("stopped run did not hold the queued follow-up")
+        }
+        await store.send(id,queued:held)
+        guard store.queues[id]?.isEmpty == true else { throw CheckFailure("manual follow-up not sent") }
     }
     process.waitUntilExit()
     guard process.terminationStatus == 0 else { throw CheckFailure("Codex \(action) process") }

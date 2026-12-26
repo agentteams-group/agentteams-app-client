@@ -3,6 +3,17 @@ import Testing
 @testable import ATCore
 
 struct ConversationTests {
+    @Test func workerWakeRequiresAnUnambiguousDirectRoom() {
+        var room = ChatRoom(id:"!dm:s")
+        room.members = ["@me:s":"Me","@w:s":"Worker"]
+        let entry = ("!dm:s","@w:s")
+        #expect(room.workerRecipient(user:"@me:s",directory:[entry]) == "@w:s")
+        #expect(room.workerRecipient(user:"@me:s",directory:[entry,entry]) == nil)
+        #expect(room.workerRecipient(user:"@me:s",directory:[("!other:s","@w:s")]) == nil)
+        #expect(room.workerRecipient(user:"@me:s",directory:[("!dm:s","@gone:s")]) == nil)
+        room.members["@other:s"] = "Other"
+        #expect(room.workerRecipient(user:"@me:s",directory:[entry]) == nil)
+    }
     @Test func recoverMissingOriginalOnlyWhileAuthenticEditIsPresent() throws {
         var room = ChatRoom(id:"!r:s")
         let events = try JSONDecoder().decode([MatrixEvent].self, from:Data(#"""

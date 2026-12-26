@@ -107,16 +107,19 @@ struct SlideReader:View {
     }
 }
 
-private struct SlidePane:NSViewRepresentable {
+struct SlidePane:NSViewRepresentable {
     let url:URL
     let page:Int
     let zoom:Double
     @Binding var count:Int
     @Binding var pageText:String
 
+    var review: ((WKWebView) -> Void)?
+
     final class Delegate:NSObject,WKNavigationDelegate {
         let url:URL
         @Binding var count:Int
+        var review: ((WKWebView) -> Void)?
         init(_ url:URL,count:Binding<Int>) {
             self.url = url
             _count = count
@@ -129,7 +132,7 @@ private struct SlidePane:NSViewRepresentable {
 
         func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!) {
             webView.evaluateJavaScript("document.querySelectorAll('body > div.slide').length",in:nil,in:.defaultClient) { result in
-                if case .success(let value) = result,let pages = value as? Int,pages > 0 { self.count = pages }
+                if case .success(let value) = result,let pages = value as? Int,pages > 0 { self.count = pages; self.review?(webView) }
                 else { self.count = -1 }
             }
         }
@@ -145,13 +148,14 @@ private struct SlidePane:NSViewRepresentable {
         config.websiteDataStore = .nonPersistent()
         config.defaultWebpagePreferences.allowsContentJavaScript = false
         let view = WKWebView(frame:.zero,configuration:config)
+        context.coordinator.review = review
         view.navigationDelegate = context.coordinator
         view.loadFileURL(url,allowingReadAccessTo:url.deletingLastPathComponent())
         return view
     }
 
     func updateNSView(_ view:WKWebView,context:Context) {
-        guard count > 0 else { return }
+        guard review == nil, count > 0 else { return }
         // Only app code runs in this isolated world. Never evaluate scripts from the document.
         view.callAsyncJavaScript("""
             const slides = document.querySelectorAll('body > div.slide');

@@ -123,6 +123,7 @@ struct WorkFile: Identifiable {
         case .media(let url): return url
         }
     }
+    var movie: Bool { videoMessage || ["mp4","mov","m4v"].contains(type) }
     var type: String { (name as NSString).pathExtension.lowercased() }
     var detail: String {
         let label = type.isEmpty ? "文件" : type.uppercased()

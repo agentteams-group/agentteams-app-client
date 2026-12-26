@@ -1,21 +1,5 @@
 import AVFoundation
-
-extension AVAudioConverter {
-    func speechPCM(_ input:AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
-        let format = outputFormat
-        let frames = ceil(Double(input.frameLength) * format.sampleRate / input.format.sampleRate)
-        guard frames > 0,let pcm = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:AVAudioFrameCount(frames)+16) else { return nil }
-        var supplied = false
-        var error:NSError?
-        let status = convert(to:pcm,error:&error) { _,state in
-            if supplied { state.pointee = .noDataNow; return nil }
-            supplied = true
-            state.pointee = .haveData
-            return input
-        }
-        return status == .error ? nil : pcm
-    }
-}
+import ATCore
 
 #if compiler(>=6.2)
 import Speech

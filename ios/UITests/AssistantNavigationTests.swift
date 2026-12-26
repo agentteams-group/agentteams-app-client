@@ -3,6 +3,19 @@ import XCTest
 final class AssistantNavigationTests: XCTestCase {
     #if targetEnvironment(simulator)
     @MainActor
+    func testPrivacyBeforeSignIn() throws {
+        let app = XCUIApplication()
+        app.launch()
+        let policy = app.buttons["隐私政策"]
+        if app.buttons["账号与连接"].waitForExistence(timeout: 2) { throw XCTSkip("Requires a signed-out simulator") }
+        XCTAssertTrue(policy.waitForExistence(timeout: 10))
+        policy.tap()
+        XCTAssertTrue(app.buttons["完成"].waitForExistence(timeout: 5))
+        app.buttons["完成"].tap()
+        XCTAssertTrue(app.buttons["进入工作区"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testManualEnterpriseLoginAsksBeforeSendingCredentials() throws {
         guard let address = ProcessInfo.processInfo.environment["AT_IOS_MANUAL_TLS_ENTRY"] else {
             throw XCTSkip("Requires a fresh simulator and an AgentTeams HTTPS IP with a local CA.")
@@ -54,6 +67,38 @@ final class AssistantNavigationTests: XCTestCase {
             app.buttons["助手"].tap()
         }
         return app
+    }
+
+    @MainActor
+    func testComposerVoiceResumesOnlyAfterReturningToChat() throws {
+        let app = try launchVoiceNavigation(["打开 AgentTeams 助手"],continuous:"填入：返回后继续")
+        app.buttons["navigation.voice"].firstMatch.tap()
+        let input = app.textFields["chat.composer"]
+        XCTAssertTrue(input.wait(for:\.isEnabled,toEqual:true,timeout:10))
+        app.buttons["语音输入"].firstMatch.press(forDuration:0.85)
+        let stop = app.buttons["停止持续语音"]
+        XCTAssertTrue(stop.waitForExistence(timeout:3))
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for:.runningBackground,timeout:2) || app.wait(for:.runningBackgroundSuspended,timeout:6))
+        app.activate()
+        XCTAssertTrue(stop.waitForExistence(timeout:5))
+        wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@", "返回后继续"),object:input)],timeout:10)
+        stop.tap()
+        XCTAssertTrue(stop.waitForNonExistence(timeout:3))
+    }
+
+    @MainActor
+    func testComposerVoiceStaysActiveAfterReleaseAndDraft() throws {
+        let app = try launchVoiceNavigation(["打开 AgentTeams 助手"],continuous:"填入：调整第三页")
+        app.buttons["navigation.voice"].firstMatch.tap()
+        let input = app.textFields["chat.composer"]
+        XCTAssertTrue(input.wait(for:\.isEnabled,toEqual:true,timeout:10))
+        app.buttons["语音输入"].firstMatch.press(forDuration:0.85)
+        let stop = app.buttons["停止持续语音"]
+        XCTAssertTrue(stop.waitForExistence(timeout:3))
+        wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@", "调整第三页"),object:input)],timeout:10)
+        stop.tap()
+        XCTAssertTrue(stop.waitForNonExistence(timeout:3))
     }
 
     @MainActor
@@ -628,7 +673,10 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
-    func testAssistantIdentityOnlineAndSleeping() throws {
+    func testAssistantIdentityOnlineAndSleeping() async throws {
+        // The working animation follows activity in this room, not global status.
+        try await phase("workingAssistant")
+        addTeardownBlock { [self] in try await phase("reset") }
         let app = try launchVoiceNavigation([])
         for (name, role, online) in [("AgentTeams 助手","平台助手",true),("End Team助手","团队助手 · end-team",false)] {
             let entry = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",name)).firstMatch
@@ -647,13 +695,13 @@ final class AssistantNavigationTests: XCTestCase {
                 let crop = try XCTUnwrap(image.cgImage?.cropping(to:rect))
                 return try XCTUnwrap(UIImage(cgImage:crop).pngData())
             }
-            Thread.sleep(forTimeInterval:1)
+            try await Task.sleep(for: .seconds(1))
             let before = try portrait()
-            Thread.sleep(forTimeInterval:1.2)
+            try await Task.sleep(for: .milliseconds(1200))
             let after = try portrait()
             XCTAssertEqual(before != after, online && !UIAccessibility.isReduceMotionEnabled)
             heading.tap()
-            XCTAssertTrue(app.staticTexts[online ? role : role + " · 助手不在线"].waitForExistence(timeout:4))
+            XCTAssertTrue(app.staticTexts[online ? role : role + " · 助手休眠中"].waitForExistence(timeout:4))
             XCTAssertTrue(app.buttons["提醒设置"].exists)
             if online {
                 XCTAssertTrue(app.buttons["chat.squads.menu"].waitForExistence(timeout:5))

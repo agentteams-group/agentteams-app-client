@@ -5,6 +5,15 @@ import org.junit.Test
 import kotlin.test.*
 
 class ConversationTest {
+    @Test fun workerWakeRequiresAnUnambiguousDirectRoom() {
+        val room = ChatRoom("!dm:s", members = mapOf("@me:s" to "Me", "@w:s" to "Worker"))
+        val peer = Assistant("worker", matrixUserID = "@w:s", roomID = room.id)
+        assertEquals("@w:s", room.workerRecipient("@me:s", listOf(peer)))
+        assertNull(room.workerRecipient("@me:s", listOf(peer, peer)))
+        assertNull(room.workerRecipient("@me:s", listOf(peer.copy(roomID = "!other:s"))))
+        assertNull(room.workerRecipient("@me:s", listOf(peer.copy(matrixUserID = "@gone:s"))))
+        assertNull(room.copy(members = room.members + ("@other:s" to "Other")).workerRecipient("@me:s", listOf(peer)))
+    }
     private fun answer(sender: String = "@agent:s", text: String = "回复") =
         ChatMessage("e", sender, 1400, text, buildJsonObject {
             put("body", text)

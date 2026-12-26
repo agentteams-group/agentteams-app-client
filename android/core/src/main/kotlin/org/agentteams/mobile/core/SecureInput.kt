@@ -78,6 +78,7 @@ class SecureInputTicket(
     val target: String, val endpoint: String, val expiresAt: String, val status: String,
     val model: String? = null, val credentialType: String? = null,
     private val publicKey: String? = null, private val display: Display? = null, val field: String? = null,
+    private val verificationURL: String? = null,
 ) {
     @Serializable data class Display(val title: String? = null, val description: String? = null, val label: String? = null,
                                     val placeholder: String? = null, val submitLabel: String? = null)
@@ -87,6 +88,10 @@ class SecureInputTicket(
         "mcp" -> "用于更新此 MCP 连接的后端认证。"
         "github" -> "用于授权 GitHub 连接。"
         else -> "用于配置模型连接。"
+    }
+    val isAntigravity get() = provider == "antigravity-manager" || provider == "antigravity-worker"
+    val verificationLink get() = verificationURL?.takeIf {
+        isAntigravity && status == "verification_required" && googleAccountLink(it, "/v3/signin/")
     }
     val isMCPUpdate get() = provider == "mcp"
     val isBinding get() = provider in setOf("agent-env","mcp-header","model-key")
@@ -100,6 +105,8 @@ class SecureInputTicket(
     fun canEnter() = status == "pending" && expiration?.isAfter(Instant.now()) == true &&
         publicKey?.let { runCatching { SecureInputEnvelope.rsaKey(it) }.isSuccess } == true
     val statusLabel get() = when (status) {
+        "region_unavailable" -> "Google 提示当前地区无法使用 Antigravity。"
+        "verification_required" -> "请本人完成 Google 验证，再请 Manager 重新发起授权。"
         "pending" -> "等待输入"
         "processing" -> "正在保存…"
         "saved" -> "已保存，待验证"
@@ -121,7 +128,9 @@ class SecureInputTicket(
         val endpoints = mapOf("openai" to "https://api.openai.com/v1",
             "bailian" to "https://dashscope.aliyuncs.com/compatible-mode/v1",
             "github" to "https://api.githubcopilot.com/mcp/")
-        val destination = if (isBinding) {
+        val destination = if (isAntigravity) {
+            field == null && target == name && endpoint == "native://$provider/$name" && model.isNullOrEmpty()
+        } else if (isBinding) {
             val key = requireNotNull(field)
             require(target == "$name · $key")
             val http = endpoint.toHttpUrlOrNull()?.let {
@@ -139,10 +148,11 @@ class SecureInputTicket(
             } == true && credentialType in setOf("bearer","api-key","basic")
         } else endpoints[provider] == endpoint
         require(this.id == id && this.recipient == recipient && destination &&
-            expiration != null && status in setOf("pending","processing","saved","cancelled","conflict","failed") &&
+            expiration != null && (status in setOf("pending","processing","saved","cancelled","conflict","failed") ||
+                (isAntigravity && status in setOf("verification_required","region_unavailable"))) &&
             name.matches(Regex("[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")) &&
             target.isNotEmpty() && target.codePointCount(0,target.length) <= 256 && target.none(Char::isISOControl) &&
-            (if (showsDestination || provider == "github") model.isNullOrEmpty() else model?.let(SquadCatalog::modelName) == true))
+            (if (isAntigravity || showsDestination || provider == "github") model.isNullOrEmpty() else model?.let(SquadCatalog::modelName) == true))
     }
 
     fun seal(credential: String): SecureInputEnvelope {
@@ -242,4 +252,13 @@ fun secureInputs(messages: List<ChatMessage>, events: Map<String,MatrixEvent>, m
         hidden.add(message.id)
     }
     return SecureInputs(cards,hidden)
+}
+
+// Match the raw authority and the browser-normalized path before opening a system browser.
+internal fun googleAccountLink(raw: String, prefix: String): Boolean {
+    if (raw.length > 8192 || !raw.startsWith("https://accounts.google.com$prefix") ||
+        raw.any { it.isWhitespace() || it.isISOControl() || it == '\\' }) return false
+    val url = raw.toHttpUrlOrNull() ?: return false
+    return url.isHttps && url.host == "accounts.google.com" && url.encodedPath.startsWith(prefix) &&
+        '%' !in url.encodedPath && url.encodedPath == raw.substringBefore('?').substringBefore('#').removePrefix("https://accounts.google.com")
 }

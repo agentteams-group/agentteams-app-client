@@ -171,6 +171,7 @@ public final class AppStore {
     private var restorePath: [Route] = []
     var previousTab = 3
     var selectedTab = 3 { didSet { if oldValue != selectedTab { previousTab = oldValue } } }
+    var visibleSpeechRoom: String?
     private(set) var previousLogin: Date?
 
     private func startHomeSession(_ account: AccountSession) {
@@ -1156,7 +1157,13 @@ public final class AppStore {
             }
             sent = await control(target,room:room,stop:false,text:item.text,transaction:item.id,extra:item.extra)
         case .message:
-            sent = await send(room:room,text:item.text,target:item.mention,transactionID:item.id,extra:item.extra)
+            var extra = item.extra
+            if item.mention == nil, extra["m.mentions"] == nil, !run.group,
+               let recipient = chat.workerRecipient(user:s.userID,directory:workers.map { ($0.roomID,$0.matrixUserID) }),
+               recipient == run.agent {
+                extra["m.mentions"] = .object(["user_ids":.array([.string(recipient)])])
+            }
+            sent = await send(room:room,text:item.text,target:item.mention,transactionID:item.id,extra:extra)
         }
         guard session?.id == s.id, let index = queues[room]?.firstIndex(where: { $0.id == item.id }) else { return }
         if sent { removeQueued(item,room:room) }

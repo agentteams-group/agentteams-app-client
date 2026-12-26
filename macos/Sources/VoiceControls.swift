@@ -6,12 +6,14 @@ struct VoiceControls:View {
     let voice:VoiceInput
     let service:DashboardSpeech
     let prepare:() -> Void
+    let room: String?
     @AppStorage private var cloud:Bool
     @AppStorage private var language:SpeechLanguage
     @State private var showing = false
     @State private var access:DashboardSpeech.Access?
 
-    init(store:Workspace,voice:VoiceInput,signed:LoginSession,prepare:@escaping () -> Void) {
+    init(store:Workspace,voice:VoiceInput,signed:LoginSession,room:String?,prepare:@escaping () -> Void) {
+        self.room = room
         self.prepare = prepare
         self.store = store
         self.voice = voice
@@ -54,13 +56,29 @@ struct VoiceControls:View {
                     }
                 }
             }
-            Button {
-                prepare()
-                Task { await voice.start(cloud:cloud ? service : nil,language:language) }
-            } label: { Image(systemName:"mic").frame(width:22,height:24).contentShape(Rectangle()) }
-                .accessibilityLabel("语音输入")
-                .help(cloud ? "开始录音，结束后上传至百炼并按量计费" : "开始本地录音，音频不上传")
+            if let room {
+                Image(systemName:"mic").frame(width:22,height:24).contentShape(Rectangle())
+                    .gesture(LongPressGesture(minimumDuration:0.55).exclusively(before:TapGesture()).onEnded { result in
+                        switch result {
+                        case .first: store.listeningRoom = room
+                        case .second: record()
+                        }
+                    })
+                    .accessibilityLabel("语音输入").accessibilityAddTraits(.isButton)
+                    .accessibilityAction { record() }
+                    .accessibilityAction(named:"持续语音") { store.listeningRoom = room }
+                    .help("点击录音，长按开启持续语音，明确指令自动发送")
+            } else {
+                Button(action:record) { Image(systemName:"mic").frame(width:22,height:24).contentShape(Rectangle()) }
+                    .accessibilityLabel("语音输入")
+                    .help(cloud ? "开始录音，结束后上传至百炼并按量计费" : "开始本地录音，音频不上传")
+            }
         }.buttonStyle(.plain)
+    }
+
+    private func record() {
+        prepare()
+        Task { await voice.start(cloud:cloud ? service : nil,language:language) }
     }
 }
 

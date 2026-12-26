@@ -287,16 +287,17 @@ struct ChatView: View {
             ToolbarItem(placement: .principal) {
                 if isAssistant && !searching {
                     let identity = store.topicParent(destination)
-                    let online = identity?.target.flatMap { target in
-                        store.allAssistants.first { $0.matrixUserID == target }?.isOnline
+                    let agent = identity?.target.flatMap { target in
+                        store.allAssistants.first { $0.matrixUserID == target }
                     }
+                    let online = agent?.isOnline
                     let role = identity?.team.map { "团队助手 · " + $0 } ?? "平台助手"
                     AssistantIdentity(store:store,roomID:destination.id,parentID:destination.parentID,name:displayTitle,role:destination.parentID == nil ? role : identity?.name ?? role,online:online) {
                         assistantActions = true
                     }.popover(isPresented:$assistantActions) {
                         VStack(alignment:.leading,spacing:0) {
                             RoomTokenMeter(api:store.api,session:store.session,room:destination.id).id(destination.id)
-                            Text(online == false ? role + " · 助手不在线" : role)
+                            Text(agent?.isSleeping == true ? role + " · 助手休眠中" : (online == false ? role + " · 助手不在线" : role))
                                 .font(.meta).foregroundStyle(Color.muted).padding(.vertical,8)
                             Divider()
                             if let managerInput {
@@ -395,6 +396,11 @@ struct ChatView: View {
                 TopicSwitcher(store:store,parent:parent,selected:destination,expanded:$selectingTopic)
             }
         }
+        .onChange(of:!timelineCovered && thread == nil && !assistantSettings && !selectingTopic && previewFile == nil,
+                  initial:true) { _, open in
+            if open { store.visibleSpeechRoom = destination.id }
+            else if store.visibleSpeechRoom == destination.id { store.visibleSpeechRoom = nil }
+        }
         .onAppear { visible = true; acknowledge() }
         .onChange(of:runs.isEmpty) { _,finished in
             if finished, visible, phase == .active, isAssistant {
@@ -409,7 +415,10 @@ struct ChatView: View {
                 restoreAnchor = previewAnchor
             }
         }
-        .onDisappear { historyPull?.cancel(); visible = false; showMentions = false; restoreAnchor = nil }
+        .onDisappear {
+            if store.visibleSpeechRoom == destination.id { store.visibleSpeechRoom = nil }
+            historyPull?.cancel(); visible = false; showMentions = false; restoreAnchor = nil
+        }
         .onChange(of:key) { _,_ in historyPull?.cancel() }
         .onChange(of:voiceAction?.wrappedValue, initial:true) { _, action in
             guard let action,
@@ -1246,8 +1255,16 @@ struct ChatView: View {
                         Color.clear.frame(height:44)
                             .onGeometryChange(for:CGRect.self) { $0.frame(in:.named("composer")) } action: { composerSlot = $0 }
                         #if os(iOS)
-                        VoiceButton(voice:voice,scope:key)
-                            .id("voice/" + key).disabled(continuous || !voiceBusy && (!canCompose || !ready || draft.busy || sending || draft.edit != nil))
+                        if continuous {
+                            Button { listening?.wrappedValue = false } label: {
+                                Image(systemName:"stop.circle.fill").foregroundStyle(.red).composerToolTarget()
+                            }.accessibilityLabel("停止持续语音")
+                        } else {
+                            VoiceButton(voice:voice,scope:key)
+                                .environment(\.composerVoiceAllowed, !destination.newTopic && thread == nil &&
+                                    (isAssistant || store.tasks.contains { $0.roomID == destination.id }))
+                                .id("voice/" + key).disabled(!voiceBusy && (!canCompose || !ready || draft.busy || sending || draft.edit != nil))
+                        }
                         #endif
                     }
                     .opacity(recordingBar ? 0 : 1).allowsHitTesting(!recordingBar).accessibilityHidden(recordingBar)
@@ -1475,6 +1492,11 @@ struct ChatView: View {
         }
         guard let room = store.matrix.rooms[sendID], let user = store.session?.userID else { return }
         outgoing.address(&text,extra:&extra,room:room,user:user,leader:destination.team != nil ? destination.target : nil)
+        if outgoing.edit == nil, extra["m.mentions"] == nil, queue == nil,
+           case .message = target,
+           let peer = room.workerRecipient(user:user,directory:store.workers.map { ($0.roomID,$0.matrixUserID) }) {
+            extra["m.mentions"] = .object(["user_ids":.array([.string(peer)])])
+        }
         if outgoing.edit == nil, let parent = outgoing.reply ?? thread {
             var relation: [String: JSONValue] = ["m.in_reply_to": .object(["event_id": .string(parent)])]
             if let thread { relation["rel_type"] = .string("m.thread"); relation["event_id"] = .string(thread) }

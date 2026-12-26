@@ -32,6 +32,22 @@ private final class NavigationEndpoint: URLProtocol {
     store.teams = [["name":.string("red"),"teamName":.string("设计"),"teamRoomID":.string("!team:s"),"leaderDMRoomID":.string("!hidden:s")]]
     store.managers = [["name":.string("default"),"roomID":.string("!bot:s")]]
     for id in ["!task:s","!team:s","!hidden:s","!bot:s"] { store.matrix.rooms[id] = ChatRoom(id:id) }
+    store.selected = "!task:s"
+    precondition(!store.acceptsSpeech("!task:s"))
+    store.listeningRoom = "!task:s"
+    precondition(!store.listeningHere)
+    store.visibleSpeechRoom = "!task:s"
+    precondition(store.acceptsSpeech("!task:s"))
+    store.selected = "!team:s"
+    precondition(!store.acceptsSpeech("!task:s") && !store.acceptsSpeech("!team:s"))
+    store.selected = "!task:s"
+    precondition(store.listeningHere && store.acceptsSpeech("!task:s"))
+    store.showAccountInfo = true
+    precondition(!store.listeningHere && !store.acceptsSpeech("!task:s"))
+    store.showAccountInfo = false
+    precondition(store.listeningHere)
+    store.listeningRoom = nil
+    store.selected = nil
     func apply(_ action: VoiceNavigationAction) throws {
         let choices = try store.navigationChoices(action)
         precondition(choices.count == 1)
