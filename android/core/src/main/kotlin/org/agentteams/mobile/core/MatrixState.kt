@@ -276,6 +276,13 @@ fun ChatMessage.readableHistoryItem(): Boolean {
 
 data class StopRequest(val id: String, val rejection: String?)
 
+// A direct Worker already receives the structured mention. Leave empty captions
+// empty so sendFile uses the original filename as the Matrix message body.
+fun addressedBody(text: String, target: String?, directWorker: String?, hasAttachment: Boolean): String {
+    if (target == null || (hasAttachment && target == directWorker)) return text
+    return "@${target.removePrefix("@").substringBefore(':')} $text"
+}
+
 fun ChatRoom.workerRecipient(user: String, workers: List<Assistant>): String? {
     if (id.isBlank() || user.isBlank() || members.size != 2 || user !in members) return null
     return workers.singleOrNull { it.roomID == id }?.matrixUserID

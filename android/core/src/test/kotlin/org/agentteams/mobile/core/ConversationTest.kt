@@ -5,6 +5,17 @@ import org.junit.Test
 import kotlin.test.*
 
 class ConversationTest {
+    @Test fun preselectedWorkerDoesNotReplaceFileNameOrCaption() {
+        val worker = "@w:s"
+        assertEquals("", addressedBody("", worker, worker, true))
+        assertEquals("报告", addressedBody("报告", worker, worker, true))
+        assertEquals("@w 报告", addressedBody("@w 报告", worker, worker, true))
+        assertEquals("@w 报告", addressedBody("报告", worker, null, true))
+        assertEquals("@other 报告", addressedBody("报告", "@other:s", worker, true))
+        assertEquals("@w 你好", addressedBody("你好", worker, worker, false))
+        assertEquals("报告", addressedBody("报告", null, worker, true))
+    }
+
     @Test fun workerWakeRequiresAnUnambiguousDirectRoom() {
         val room = ChatRoom("!dm:s", members = mapOf("@me:s" to "Me", "@w:s" to "Worker"))
         val peer = Assistant("worker", matrixUserID = "@w:s", roomID = room.id)
