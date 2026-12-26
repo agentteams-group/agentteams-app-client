@@ -38,7 +38,10 @@ struct MediaReview: View {
         let choices = ready ? files : []
         let sources = tasks.flatMap { catalogs[$0.id] ?? [] }
         Group {
-            if context.kind == .video {
+            if context.kind == .music {
+                MusicReview(store:store,room:context.room,files:choices,preferred:preferred(choices),
+                            loading:loading,failed:failed,refresh:{ refresh += 1 })
+            } else if context.kind == .video {
                 FilmReview(store:store,room:context.room,files:choices,preferred:preferred(choices),layout:layout,
                            jump:jump,loading:loading,failed:failed,refresh:{ refresh += 1 },
                            sources:sources.filter { $0.type == "md" || $0.path == "preview/current.json" })

@@ -2,12 +2,14 @@ import ATCore
 import Foundation
 
 enum TaskWorkspaceKind: String, CaseIterable {
-    case development, ppt, video
+    case development, ppt, video, music
+    static let audioTypes = ["mp3","wav","flac","m4a","ogg","aac"]
     var title: String {
         switch self {
         case .development: "研发工作台"
         case .ppt: "PPT 审稿"
         case .video: "视频审片"
+        case .music: "音乐制作"
         }
     }
     var symbol: String {
@@ -15,11 +17,12 @@ enum TaskWorkspaceKind: String, CaseIterable {
         case .development: "chevron.left.forwardslash.chevron.right"
         case .ppt: "rectangle.on.rectangle"
         case .video: "film"
+        case .music: "music.note"
         }
     }
     func includesSource(_ file: WorkFile) -> Bool {
         if accepts(file) { return true }
-        guard self != .development, !file.sensitive, !file.directory else { return false }
+        guard self != .development, self != .music, !file.sensitive, !file.directory else { return false }
         return file.path == "preview/current.json" || (self == .video && file.type == "md" &&
             file.path.range(of:"storyboard|分镜",options:[.regularExpression,.caseInsensitive]) != nil)
     }
@@ -29,6 +32,7 @@ enum TaskWorkspaceKind: String, CaseIterable {
         case .development: return false
         case .ppt: return ["ppt","pptx"].contains(file.type)
         case .video: return file.movie || file.type == "webm"
+        case .music: return Self.audioTypes.contains(file.type)
         }
     }
 }
@@ -46,6 +50,13 @@ struct TaskWorkspaceContext {
         guard !room.isEmpty else { return nil }
         if let tags = detail["workbenches"] ?? item.raw["workbenches"] {
             guard tags.strings.contains(kind.rawValue) else { return nil }
+        } else if kind == .music {
+            let names = detail.rows("artifacts").map { $0.text("name") } + (detail["deliverables"]?.strings ?? [])
+            let titles = [item.title] + detail.rows("nodes").map { $0.text("title") }
+            guard files.contains(where:kind.accepts) ||
+                    names.contains(where:{ TaskWorkspaceKind.audioTypes.contains(($0 as NSString).pathExtension.lowercased()) }) ||
+                    titles.contains(where:{ $0.range(of:#"音乐制作|写歌|改歌|创作歌曲|制作配乐|\bmusic production\b"#,options:[.regularExpression,.caseInsensitive]) != nil })
+            else { return nil }
         } else if kind != .development {
             let names = detail.rows("artifacts").map { $0.text("name").lowercased() }
             let suffixes = kind == .ppt ? [".ppt",".pptx"] : [".mp4",".mov",".m4v",".webm"]
