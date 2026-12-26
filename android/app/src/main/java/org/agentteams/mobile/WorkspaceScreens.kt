@@ -553,8 +553,11 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
     } else Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (file.limit != null) Text("超出预览大小限制，可直接下载原文件。")
-        else if (isVideoFile(file.name) || mime.startsWith("video/")) {
+        else if (remember(file) { file.payload.previewAsVideo(file.name) }) {
             ChatVideoAttachment(file.name, size, autoPlay = true) { file.payload }
+        }
+        else if (isAudioFile(file.name) || mime.startsWith("audio/")) {
+            AudioPreview(file.payload.bytes) { openOriginal(false) }
         }
         else if (text != null) when {
             source -> Text(text, fontFamily = FontFamily.Monospace)

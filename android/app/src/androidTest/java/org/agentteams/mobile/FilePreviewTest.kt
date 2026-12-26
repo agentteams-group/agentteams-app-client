@@ -10,6 +10,31 @@ import org.junit.Test
 class FilePreviewTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun audioPreviewWaitsForPlayAndSupportsPauseAndSeek() {
+        // Four seconds of silent mono PCM, 8 kHz.
+        val samples = 64000
+        val wav = java.nio.ByteBuffer.allocate(44 + samples).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray()).putInt(36 + samples).put("WAVEfmt ".toByteArray())
+            putInt(16).putShort(1).putShort(1).putInt(8000).putInt(16000).putShort(2).putShort(16)
+            put("data".toByteArray()).putInt(samples)
+        }.array()
+        val request = PreviewRequest("mix.WAV") { FilePayload(wav, "application/octet-stream") }
+        compose.setContent { AppTheme { FilePreviewDialog(request) {} } }
+        compose.waitUntil(8000) { compose.onAllNodesWithText("播放").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("播放").performClick()
+        compose.onNodeWithText("暂停").performClick()
+        compose.onNodeWithText("播放").assertIsDisplayed()
+        compose.onNode(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsActions.SetProgress)).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(2000f) }
+        compose.onNodeWithText("00:02 / 00:04", substring = true).assertIsDisplayed()
+    }
+
+    @Test fun brokenAudioStillOffersExternalPreview() {
+        val request = PreviewRequest("broken.mp3") { FilePayload(byteArrayOf(1, 2, 3), "audio/mpeg") }
+        compose.setContent { AppTheme { FilePreviewDialog(request) {} } }
+        compose.waitUntil(8000) { compose.onAllNodesWithText("用系统应用预览").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("下载原文件").assertIsDisplayed()
+    }
+
     @Test fun imageZoomAndExportKeepTheOriginalAvailable() {
         val bitmap = android.graphics.Bitmap.createBitmap(128, 80, android.graphics.Bitmap.Config.ARGB_8888)
         val image = java.io.ByteArrayOutputStream().use { bytes ->
