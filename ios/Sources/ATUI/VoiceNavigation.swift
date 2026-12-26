@@ -514,8 +514,7 @@ struct VoiceNavigationBubble: View {
             }
             show(matches,empty:"已加载的会话中没有匹配消息")
         case "offline":
-            let names = store.allAssistants.filter { !$0.isOnline }.map(\.name)
-            message = names.isEmpty ? "暂无离线助手" : "离线助手：" + names.joined(separator:"、")
+            message = offlineAssistantSummary(store.allAssistants.map { ($0.name, $0.phase, $0.state) })
         case "team_members": resolve(.init(action:.openTeam,target:target),currentTask:nil)
         case "new_chat","main_chat":
             if case .room(let room) = store.path.last, let parent = store.topicParent(room) {

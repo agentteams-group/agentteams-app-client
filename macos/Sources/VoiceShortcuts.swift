@@ -36,8 +36,10 @@ extension Workspace {
             if case .inbox(_,let id) = item.destination { voiceEvents[scope] = id }
             return [item]
         case "offline":
-            let names = (managers + workers).filter { $0.text("phase") != "Running" || ["Stopped","Sleeping"].contains($0.text("state")) }.map { $0.text("name") }
-            throw NavigationFailure.clarify(names.isEmpty ? "暂无离线助手" : "离线助手：" + names.joined(separator:"、"))
+            let summary = offlineAssistantSummary((managers + workers).map {
+                ($0.text("name"), $0.text("phase"), $0.text("state"))
+            })
+            throw NavigationFailure.clarify(summary)
         case "by_project":
             let groups = Dictionary(grouping:records.filter { !$0.project.isEmpty },by:\.group)
             return groups.keys.sorted().map { MacChoice((groups[$0]?.first?.projectName ?? "") + " · " + $0,.shortcut("project",$0)) }

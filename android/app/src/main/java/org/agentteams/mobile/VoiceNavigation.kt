@@ -73,8 +73,7 @@ internal fun AppState.voiceChoices(command: NavigationAction): List<VoiceChoice>
                 .map { VoiceChoice(it.name,VoiceTarget("room",it.id,target,"search")) }
             "team_members" -> voiceChoices(NavigationAction("open_team",target))
             "offline" -> {
-                val names = assistants.filter { it.phase != "Running" || it.state in setOf("Stopped","Sleeping") }.map { it.name }
-                error(if (names.isEmpty()) "暂无离线助手" else "离线助手：" + names.joinToString("、"))
+                error(offlineAssistantSummary(assistants))
             }
             "next_approval","next_question","next_reminder" -> {
                 val items = when (scope) {
