@@ -23,6 +23,16 @@ func checkDevelopment() throws {
     precondition(TaskWorkspaceContext(item,detail:media,kind:.video)?.files.isEmpty == true)
     precondition(TaskWorkspaceContext(item,detail:["workbenches":.array([])],kind:.ppt,files:files) == nil)
     print("PASS · media tags, draft waiting, sensitive files and opt-out")
+    let audio = WorkFile(source:.task(item,["version":.string("v2")]),path:"mix.mp3",size:20)
+    let privateAudio = WorkFile(source:.task(item,["sensitive":.bool(true)]),path:"secret.wav",size:20)
+    let music: Object = ["workbenches":.array([.string("music")])]
+    precondition(TaskWorkspaceContext(item,detail:music,kind:.music)?.files.isEmpty == true)
+    precondition(TaskWorkspaceContext(item,detail:music,kind:.music,files:files+[audio,privateAudio])?.files.map(\.name) == ["mix.mp3"])
+    precondition(TaskWorkspaceContext(item,detail:["workbenches":.array([])],kind:.music,files:[audio]) == nil)
+    precondition(TaskWorkspaceContext(item,detail:["id":.string("a")],kind:.music,files:[audio]) != nil)
+    precondition(audio.musicMark(from:1.234,to:62) == "【改歌 00:01.234–01:02.000 · mix.mp3 · a · v2】")
+    precondition(audio.musicMark(from:3,to:1) == nil && privateAudio.musicMark(from:1,to:2) == nil)
+    print("PASS · music selection, preview privacy and Dashboard range references")
     let agents: Set<String> = ["@alice:m","@bob:m"]
     let now = Date(timeIntervalSince1970:100)
     var room = ChatRoom(id:"!r:m")

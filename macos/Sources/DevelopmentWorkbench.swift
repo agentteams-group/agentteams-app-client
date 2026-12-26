@@ -61,13 +61,13 @@ struct TaskWorkspaceView: View {
                     TaskNavigationButton(store:store)
                     ReturnButton(store:store)
                     if context.kind != .development {
-                        Text(context.kind == .ppt ? "任务详情  /  PPT 审稿  /" : "任务详情  /  短剧审片  /").foregroundStyle(Color.muted)
+                        Text("任务详情  /  \(context.kind.title)  /").foregroundStyle(Color.muted)
                         Text(current.title).lineLimit(1).bold().frame(maxWidth:240,alignment:.leading)
                         Spacer()
                         if context.kind == .ppt {
                             reviewTab("逐页审稿",selected:!focus) { focus = false }
                             reviewTab("专注阅读",selected:focus) { focus = true }
-                        } else {
+                        } else if context.kind == .video {
                             ForEach(FilmLayout.allCases,id:\.self) { mode in
                                 reviewTab(mode.rawValue,selected:layout == mode) { layout = mode }
                             }
