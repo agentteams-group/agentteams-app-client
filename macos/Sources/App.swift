@@ -116,11 +116,13 @@ struct RootView: View {
             if let s = store.session {
                 HStack(spacing:0) {
                     let conversations = store.section == .work || store.section == .home ? [] : store.conversations.filter { $0.assistant == assistants }
-                    sidebar(s,rooms:conversations)
-                    Divider()
-                    if let context = store.development, let room = store.room, context.room == room.id,
+                    if store.focusedTask == nil || store.taskNavigationExpanded {
+                        sidebar(s,rooms:conversations)
+                        Divider()
+                    }
+                    if let context = store.taskWorkspace, let room = store.room, context.room == room.id,
                        !room.encrypted, let row = conversations.first(where:{ $0.id == room.id }) {
-                        DevelopmentWorkbench(store:store,context:context,room:room,row:row).id(context.item.id)
+                        TaskWorkspaceView(store:store,context:context,room:room,row:row).id([context.item.id,context.kind.rawValue])
                     } else if store.section == .home {
                         DesktopHome(store:store).id(s.id)
                     } else if store.section == .work {
@@ -138,7 +140,8 @@ struct RootView: View {
                                 description:Text(store.matrix.nextBatch == nil ? "正在同步…" : "从左侧打开一个已加入的会话"))
                         }
                     }
-                }.onChange(of:store.section) { _,area in
+                }.onChange(of:store.focusedTask) { _,_ in store.taskNavigationExpanded = false }
+                .onChange(of:store.section) { _,area in
                     if area == .assistant { assistantOpen = true }
                     store.selectInitial()
                 }

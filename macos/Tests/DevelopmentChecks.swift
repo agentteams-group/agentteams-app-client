@@ -9,10 +9,20 @@ func checkDevelopment() throws {
     precondition(developmentFrame(wide,within:screen) == wide)
     precondition(developmentFrame(original,within:CGRect(x:0,y:0,width:1000,height:900)) == original)
     let item = WorkItemRecord(["task_id":.string("a"),"team_id":.string("dev"),"title":.string("代码"),"room_id":.string("!r:m")])
-    precondition(DevelopmentContext(item,detail:["workbenches":.array([])]) == nil)
-    precondition(DevelopmentContext(item,detail:["workbenches":.array([.string("ppt"),.string("video")])]) == nil)
-    precondition(DevelopmentContext(item,detail:["workbenches":.array([.string("development")])])?.room == "!r:m")
-    precondition(DevelopmentContext(item,detail:["id":.string("a")]) != nil)
+    precondition(TaskWorkspaceContext(item,detail:["workbenches":.array([])]) == nil)
+    precondition(TaskWorkspaceContext(item,detail:["workbenches":.array([.string("ppt"),.string("video")])]) == nil)
+    precondition(TaskWorkspaceContext(item,detail:["workbenches":.array([.string("development")])])?.room == "!r:m")
+    precondition(TaskWorkspaceContext(item,detail:["id":.string("a")]) != nil)
+    let media: Object = ["workbenches":.array([.string("ppt"),.string("video")])]
+    let deck = WorkFile(source:.task(item,[:]),path:"talk.pptx",size:20)
+    let movie = WorkFile(source:.task(item,[:]),path:"clip.mp4",size:20)
+    let hidden = WorkFile(source:.task(item,["sensitive":.bool(true)]),path:"secret.mp4",size:20)
+    let files = [deck,movie,hidden]
+    precondition(TaskWorkspaceContext(item,detail:media,kind:.ppt,files:files)?.files.map(\.name) == ["talk.pptx"])
+    precondition(TaskWorkspaceContext(item,detail:media,kind:.video,files:files)?.files.map(\.name) == ["clip.mp4"])
+    precondition(TaskWorkspaceContext(item,detail:media,kind:.video)?.files.isEmpty == true)
+    precondition(TaskWorkspaceContext(item,detail:["workbenches":.array([])],kind:.ppt,files:files) == nil)
+    print("PASS · media tags, draft waiting, sensitive files and opt-out")
     let agents: Set<String> = ["@alice:m","@bob:m"]
     let now = Date(timeIntervalSince1970:100)
     var room = ChatRoom(id:"!r:m")
@@ -71,10 +81,10 @@ func checkDevelopment() throws {
     let info = try await store.api.controllerJSON(session,item.path,query:item.query)
     guard let detail = info["task"]?.object,detail.text("id") == key,detail.text("team") == team,
           detail["workbenches"]?.strings.contains("development") == true,
-          let context = DevelopmentContext(item,detail:detail) else { throw APIError.invalidResponse }
+          let context = TaskWorkspaceContext(item,detail:detail) else { throw APIError.invalidResponse }
     store.openTask(item)
-    store.openDevelopment(context)
-    guard store.development?.room == context.room else { throw APIError.invalidResponse }
+    store.openWorkspace(context)
+    guard store.taskWorkspace?.room == context.room else { throw APIError.invalidResponse }
     for _ in 0..<4 {
         guard let cursor = store.room?.previousBatch,await store.older(context.room),
               store.room?.previousBatch != cursor else { break }
@@ -89,6 +99,6 @@ func checkDevelopment() throws {
         precondition(text.utf8.count <= 4096)
     }
     store.goBack()
-    precondition(store.section == .work && store.work.task == item.id && store.development == nil)
+    precondition(store.section == .work && store.work.task == item.id && store.taskWorkspace == nil)
     print("PASS · development room · \(authors.count) authors, \(edits.count) edits, \(min(3,outputs.count)) versioned reads and back navigation")
 }

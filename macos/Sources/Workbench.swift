@@ -99,11 +99,21 @@ enum BoardStage: String {
     }
 }
 
+struct TaskNavigationButton: View {
+    let store: Workspace
+    var body: some View {
+        let label = store.taskNavigationExpanded ? "收起导航" : "展开导航"
+        Button { store.taskNavigationExpanded.toggle() } label: { Image(systemName:"sidebar.left") }
+            .buttonStyle(.plain).help(label).accessibilityLabel(Text(label))
+    }
+}
+
 struct Workbench: View {
     @Bindable var store: Workspace
     var body: some View {
         VStack(spacing:0) {
             HStack(spacing:22) {
+                if store.focusedTask != nil { TaskNavigationButton(store:store) }
                 ReturnButton(store:store)
                 ForEach(WorkPage.allCases,id:\.self) { page in
                     Button(page.rawValue) {
@@ -355,9 +365,15 @@ struct TaskPanel: View {
                 let stage = BoardStage(item)
                 Text(stage.rawValue).font(.system(size:13)).foregroundStyle(stage.color)
             }
-            if !archived, let context = DevelopmentContext(item,detail:detail) {
-                Button { store.openDevelopment(context) } label: {
-                    Label("研发工作台",systemImage:"chevron.left.forwardslash.chevron.right")
+            if !archived {
+                HStack {
+                    ForEach(TaskWorkspaceKind.allCases,id:\.self) { kind in
+                        if let context = TaskWorkspaceContext(item,detail:detail,kind:kind,files:files) {
+                            Button { store.openWorkspace(context) } label: {
+                                Label(kind.title,systemImage:kind.symbol)
+                            }
+                        }
+                    }
                 }
             }
             ViewThatFits(in:.horizontal) {

@@ -1,9 +1,9 @@
 import SwiftUI
 import ATCore
 
-struct DevelopmentWorkbench: View {
+struct TaskWorkspaceView: View {
     @Bindable var store: Workspace
-    let context: DevelopmentContext
+    let context: TaskWorkspaceContext
     let room: ChatRoom
     let row: Conversation
     @State private var expanded = false
@@ -48,13 +48,16 @@ struct DevelopmentWorkbench: View {
             let narrow = geo.size.width < 980
             VStack(spacing:0) {
                 HStack {
+                    TaskNavigationButton(store:store)
                     ReturnButton(store:store)
-                    Text("研发工作台").bold()
-                    Divider().frame(height:16)
-                    branchPicker
+                    Text(context.kind.title).bold()
+                    if context.kind == .development {
+                        Divider().frame(height:16)
+                        branchPicker
+                    }
                     Spacer()
                     if narrow {
-                        Button(chat ? "返回代码" : "任务群聊") { chat.toggle() }
+                        Button(chat ? "返回预览" : "任务群聊") { chat.toggle() }
                     }
                     Button { store.goBack() } label: { Image(systemName:"xmark") }.help("返回任务")
                 }.padding(.horizontal,16).frame(height:48)
@@ -63,7 +66,11 @@ struct DevelopmentWorkbench: View {
                     if !narrow || !chat {
                         overview.frame(width:min(245,geo.size.width * 0.19))
                         Divider()
-                        center
+                        if context.kind == .development {
+                            center
+                        } else {
+                            MediaReview(store:store,context:context,children:children)
+                        }
                     }
                     if !narrow || chat {
                         Divider()
@@ -75,7 +82,7 @@ struct DevelopmentWorkbench: View {
         }.background(Color.surface)
         .background(DevelopmentWindow())
         .task(id:[store.developmentRevision,loading ? 1 : 0]) {
-            guard !loading else { return }
+            guard context.kind == .development, !loading else { return }
             let snapshot = room, agents = store.agentIDs
             try? await Task.sleep(for:.milliseconds(80))
             guard !Task.isCancelled else { return }
@@ -97,14 +104,14 @@ struct DevelopmentWorkbench: View {
             }
         }
         .task {
-            if room.events.count < 800 { await history() }
+            if context.kind == .development && room.events.count < 800 { await history() }
         }
         .task(id:[current.status] + accepted) {
             // Catalogs change on acceptance. Matrix updates alone never trigger a metadata request.
             let detail = updatedDetail ?? context.detail
             let known = Set(detail.rows("acceptedResults").map { $0.text("id") })
             let finished = current.finished && current.status != detail.text("status")
-            guard finished || !Set(accepted).isSubset(of:known), let s = store.session else { return }
+            guard context.kind == .development, finished || !Set(accepted).isSubset(of:known), let s = store.session else { return }
             let info = try? await store.api.controllerJSON(s,current.path,query:current.query)
             guard !Task.isCancelled, info?["task"]?.object?.text("id") == current.key else { return }
             updatedDetail = info?["task"]?.object
@@ -120,7 +127,7 @@ struct DevelopmentWorkbench: View {
     }
 
     private func history() async {
-        guard !loading else { return }
+        guard context.kind == .development, !loading else { return }
         loading = true
         defer { loading = false }
         for _ in 0..<4 {
@@ -175,7 +182,7 @@ struct DevelopmentWorkbench: View {
                     }
                 }
                 Divider()
-                HStack { Text("开发计划").bold(); Spacer(); Text("\(done)/\(count)").monospacedDigit() }
+                HStack { Text(context.kind == .development ? "开发计划" : "任务计划").bold(); Spacer(); Text("\(done)/\(count)").monospacedDigit() }
                 if count > 0 { ProgressView(value:Double(done),total:Double(count)).tint(Color.tabIndicator) }
                 if tasks.isEmpty {
                     ForEach(nodes.indices,id:\.self) { i in
@@ -209,45 +216,48 @@ struct DevelopmentWorkbench: View {
     }
 
     private var center: some View {
-        HStack(spacing:0) {
-            let all = files
-            ScrollView {
-                VStack(alignment:.leading,spacing:12) {
-                    Text("文件 · \(all.count)").bold()
-                    Button("跟随编辑") { selected = nil }.buttonStyle(.link).disabled(selected == nil)
-                    let folders = Dictionary(grouping:all) { $0.file.path.split(separator:"/").dropLast().joined(separator:"/") }
-                    let visible = Set(editors.map(\.file))
-                    ForEach(folders.keys.sorted(),id:\.self) { folder in
-                        if !folder.isEmpty {
-                            Label(folder,systemImage:"folder").lineLimit(1).truncationMode(.middle)
-                                .foregroundStyle(Color.muted).help(folder)
+        VStack(spacing:0) {
+            HStack(spacing:0) {
+                let all = files
+                ScrollView {
+                    VStack(alignment:.leading,spacing:12) {
+                        Text("文件 · \(all.count)").bold()
+                        Button("跟随编辑") { selected = nil }.buttonStyle(.link).disabled(selected == nil)
+                        let folders = Dictionary(grouping:all) { $0.file.path.split(separator:"/").dropLast().joined(separator:"/") }
+                        let visible = Set(editors.map(\.file))
+                        ForEach(folders.keys.sorted(),id:\.self) { folder in
+                            if !folder.isEmpty {
+                                Label(folder,systemImage:"folder").lineLimit(1).truncationMode(.middle)
+                                    .foregroundStyle(Color.muted).help(folder)
+                            }
+                            ForEach((folders[folder] ?? []).sorted { $0.file.path < $1.file.path },id:\.file) { edit in
+                                Button { selected = edit.file } label: {
+                                    Label(String(edit.file.path.split(separator:"/").last ?? ""),systemImage:"doc.text")
+                                        .foregroundStyle(visible.contains(edit.file) ? Color.running : Color.primary)
+                                        .lineLimit(1).truncationMode(.middle).padding(.leading,folder.isEmpty ? 0 : 10)
+                                }.buttonStyle(.plain).help([edit.name,edit.file.branch,edit.file.path].joined(separator:"  "))
+                            }
                         }
-                        ForEach((folders[folder] ?? []).sorted { $0.file.path < $1.file.path },id:\.file) { edit in
-                            Button { selected = edit.file } label: {
-                                Label(String(edit.file.path.split(separator:"/").last ?? ""),systemImage:"doc.text")
-                                    .foregroundStyle(visible.contains(edit.file) ? Color.running : Color.primary)
-                                    .lineLimit(1).truncationMode(.middle).padding(.leading,folder.isEmpty ? 0 : 10)
-                            }.buttonStyle(.plain).help([edit.name,edit.file.branch,edit.file.path].joined(separator:"  "))
+                        if room.previousBatch != nil {
+                            Button("更早记录") { Task { await history() } }.disabled(loading)
+                        }
+                    }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
+                }.frame(width:155).background(Color.canvas)
+                Divider()
+                VStack(spacing:0) {
+                    if edits.isEmpty {
+                        ContentUnavailableView(loading ? "正在读取编辑记录" : "暂无文件变更",systemImage:"chevron.left.forwardslash.chevron.right")
+                            .frame(maxWidth:.infinity,maxHeight:.infinity)
+                    } else {
+                        ForEach(editors,id:\.agent) { edit in
+                            EditorPane(store:store,room:room,edit:edit,preview:output(edit).flatMap { previews[$0] } ?? "")
+                            Divider()
                         }
                     }
-                    if room.previousBatch != nil {
-                        Button("更早记录") { Task { await history() } }.disabled(loading)
-                    }
-                }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
-            }.frame(width:155).background(Color.canvas)
+                }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            }
             Divider()
-            VStack(spacing:0) {
-                if edits.isEmpty {
-                    ContentUnavailableView(loading ? "正在读取编辑记录" : "暂无文件变更",systemImage:"chevron.left.forwardslash.chevron.right")
-                        .frame(maxWidth:.infinity,maxHeight:.infinity)
-                } else {
-                    ForEach(editors,id:\.agent) { edit in
-                        EditorPane(store:store,room:room,edit:edit,preview:output(edit).flatMap { previews[$0] } ?? "")
-                        Divider()
-                    }
-                }
-                activity.frame(height:134)
-            }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            activity.frame(height:134)
         }
     }
 
