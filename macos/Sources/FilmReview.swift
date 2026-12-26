@@ -249,10 +249,16 @@ struct FilmReview: View {
     }
     private func annotate(_ position:CGPoint?) {
         guard let active,canAnnotate,let player else { return }
+        if playing { player.pause() }
         let time = playing ? player.currentTime().seconds : elapsed
         guard time.isFinite else { return }
         let point = FilmPoint(seconds:time,position:position)
-        seek(time,point:point)
+        // Pin the displayed frame without seeking or replacing a paused poster.
+        playing = false
+        selection = active.id
+        following = false
+        elapsed = time
+        mark = point
         var draft = store.drafts[room] ?? Draft()
         let token = point.token(for:active)
         if !draft.text.contains(token) {
