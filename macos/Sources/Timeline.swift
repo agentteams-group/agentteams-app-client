@@ -619,7 +619,9 @@ struct Timeline: View {
             status:agent?["agentStatus"]?.string,active:busy,
             waiting:store.inbox(room.id).contains { $0.pending && $0.message.sender == peer })
         let still = reduceMotion || phase != .active || mode != .working
-        let identityHint = agent != nil && !online ? row.subtitle + " · 助手不在线" : row.subtitle
+        let sleeping = agent?.text("state") == "Sleeping" || agent?.text("phase") == "Sleeping"
+        let identityHint = sleeping ? row.subtitle + " · 助手休眠中" :
+            (agent != nil && !online ? row.subtitle + " · 助手不在线" : row.subtitle)
         return VStack(spacing:2) {
             TimelineView(.animation(minimumInterval:1/24,paused:still)) { clock in
                 let phase = still ? 0 : clock.date.timeIntervalSinceReferenceDate * .pi / 0.945

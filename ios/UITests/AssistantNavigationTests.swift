@@ -673,7 +673,10 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
-    func testAssistantIdentityOnlineAndSleeping() throws {
+    func testAssistantIdentityOnlineAndSleeping() async throws {
+        // The working animation follows activity in this room, not global status.
+        try await phase("workingAssistant")
+        addTeardownBlock { [self] in try await phase("reset") }
         let app = try launchVoiceNavigation([])
         for (name, role, online) in [("AgentTeams 助手","平台助手",true),("End Team助手","团队助手 · end-team",false)] {
             let entry = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",name)).firstMatch
@@ -692,13 +695,13 @@ final class AssistantNavigationTests: XCTestCase {
                 let crop = try XCTUnwrap(image.cgImage?.cropping(to:rect))
                 return try XCTUnwrap(UIImage(cgImage:crop).pngData())
             }
-            Thread.sleep(forTimeInterval:1)
+            try await Task.sleep(for: .seconds(1))
             let before = try portrait()
-            Thread.sleep(forTimeInterval:1.2)
+            try await Task.sleep(for: .milliseconds(1200))
             let after = try portrait()
             XCTAssertEqual(before != after, online && !UIAccessibility.isReduceMotionEnabled)
             heading.tap()
-            XCTAssertTrue(app.staticTexts[online ? role : role + " · 助手不在线"].waitForExistence(timeout:4))
+            XCTAssertTrue(app.staticTexts[online ? role : role + " · 助手休眠中"].waitForExistence(timeout:4))
             XCTAssertTrue(app.buttons["提醒设置"].exists)
             if online {
                 XCTAssertTrue(app.buttons["chat.squads.menu"].waitForExistence(timeout:5))

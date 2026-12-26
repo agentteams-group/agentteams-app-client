@@ -813,7 +813,11 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                             maxLines = 1,overflow = TextOverflow.Ellipsis)
                     }
                     DropdownMenu(actions, onDismissRequest = { actions = false }) {
-                        Text(if (agent != null && !online) "$role · 助手不在线" else role,
+                        Text(when {
+                            agent?.state == "Sleeping" || agent?.phase == "Sleeping" -> "$role · 助手休眠中"
+                            agent != null && !online -> "$role · 助手不在线"
+                            else -> role
+                        },
                             Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall)
                         if (assistantRoom != null) DropdownMenuItem(text = { Text("切换与管理会话") },
                             onClick = { actions = false; topicsOpen = true })

@@ -136,6 +136,7 @@ class Fixture(BaseHTTPRequestHandler):
         if url.path.endswith('/archive') and '/task-rooms/' in url.path:
             return self.reply({'is_task_room': True, 'archived': getattr(Fixture, 'active_archived', False), 'can_archive': True, 'can_delete': True})
         phases = {'/fixture/start': 1, '/fixture/finish': 2, '/fixture/followup': 3, '/fixture/group': 4, '/fixture/longMain': 9, '/fixture/live': 6, '/fixture/tool': 7, '/fixture/finishTopic': 8, '/fixture/topic': 5, '/fixture/reset': 0}
+        phases['/fixture/workingAssistant'] = 10
         if url.path in phases:
             Fixture.tail_phase = phases[url.path]
             return self.reply({})
@@ -143,6 +144,14 @@ class Fixture(BaseHTTPRequestHandler):
             if 'since=' in url.query:
                 time.sleep(1)
                 phase = Fixture.tail_phase
+                if phase == 10:
+                    working = PLATFORM_WELCOME | {
+                        'event_id': '$working-assistant', 'origin_server_ts': int(time.time() * 1000),
+                        'content': {'msgtype': 'm.notice', 'body': 'Running',
+                                    'com.agentteams.execution': {'run_id': 'portrait', 'message_run_id': 'portrait',
+                                        'controllers': [USER], 'status': 'running', 'capabilities': ['steer', 'stop']}}}
+                    return self.reply({'next_batch': 'portrait', 'rooms': {'join': {PLATFORM_ROOM: {
+                        'timeline': {'events': [] if 'since=portrait' in url.query else [working]}}}}})
                 if phase == 9:
                     now = int(time.time()*1000)
                     events = [PLATFORM_WELCOME | {'event_id':'$main'+str(i), 'origin_server_ts':now+i,
