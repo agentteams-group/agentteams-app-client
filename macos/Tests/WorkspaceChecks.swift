@@ -5,13 +5,15 @@ import ATCore
 private final class StubMatrix: URLProtocol {
     static var requests: [URL] = []
     static var decisions: [Object] = []
+    static var queuedBodies: [Object] = []
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         let url = request.url!
         precondition(url.host == "example.invalid")
         Self.requests.append(url)
-        if url.path.contains("!decisions:s") {
+        let queued = ["first","second"].contains(url.lastPathComponent)
+        if url.path.contains("!decisions:s") || queued {
             var data = request.httpBody ?? Data()
             if data.isEmpty,let stream = request.httpBodyStream {
                 stream.open()
@@ -23,7 +25,9 @@ private final class StubMatrix: URLProtocol {
                     data.append(contentsOf:bytes.prefix(count))
                 }
             }
-            Self.decisions.append(try! JSONDecoder().decode(Object.self,from:data))
+            let body = try! JSONDecoder().decode(Object.self,from:data)
+            if queued { Self.queuedBodies.append(body) }
+            else { Self.decisions.append(body) }
         }
         if Self.requests.count == 1 || Self.requests.count == 5 {
             client?.urlProtocol(self,didFailWithError:URLError(.timedOut))
@@ -281,17 +285,55 @@ private final class StubMatrix: URLProtocol {
     precondition(store.drafts[id]?.attempt == nil && store.drafts[id]?.text == pending.text)
     print("PASS · retry cannot silently switch between a message, a supplement, another run or queue")
     store.drafts["!other:s"] = Draft(text:"其他会话")
-    for text in ["first","second"] {
-        store.drafts[id] = Draft(text:text,transaction:text)
-        store.enqueue(id,run:run)
+    do {
+        let id = "!worker:s"
+        var dm = ChatRoom(id:id)
+        dm.members = ["@me:s":"用户","@bot:s":"助手"]
+        store.matrix.rooms[id] = dm
+        store.workers = [["roomID":.string(id),"matrixUserID":.string("@bot:s")]]
+        func direct(_ name:String, _ time:Int, _ id:String, _ status:String) throws -> MatrixEvent {
+            try sampleEvent(name,time,["com.agentteams.execution":.object(["run_id":.string(id),
+                "status":.string(status),"capabilities":.array([.string("stop"),.string("steer")])])],from:"@bot:s")
+        }
+        store.matrix.rooms[id]?.ingest([try direct("$running",1,"run","running")])
+        for text in ["first","second"] {
+            store.drafts[id] = Draft(text:text,transaction:text)
+            store.enqueue(id,run:run)
+        }
+        await store.drain(id)
+        precondition(StubMatrix.requests.count == 2)
+        let event = try direct("$end",2,"run","completed")
+        store.matrix.rooms[id]?.ingest([event])
+        await store.drain(id)
+        precondition(StubMatrix.requests.count == 3 && store.queues[id]?.first?.id == "second",
+                     "A single DM completion must release only one queued message")
+        store.matrix.rooms[id]?.ingest([event,try direct("$stale",3,"earlier","completed")])
+        await store.drain(id)
+        precondition(StubMatrix.requests.count == 3)
+        store.matrix.rooms[id]?.ingest([try direct("$next",4,"next","running")])
+        await store.drain(id)
+        precondition(StubMatrix.requests.count == 3)
+        store.matrix.rooms[id]?.ingest([try direct("$next-end",5,"next","completed")])
+        await store.drain(id)
+        precondition(StubMatrix.requests.suffix(2).map(\.lastPathComponent) == ["first","second"])
+        precondition(StubMatrix.queuedBodies.map { $0.text("body") } == ["first","second"])
+        precondition(StubMatrix.queuedBodies.allSatisfy { $0["m.mentions"]?.object?["user_ids"]?.strings == ["@bot:s"] })
+        store.workers = []
+        precondition(store.queues[id]?.isEmpty == true && store.drafts["!other:s"]?.text == "其他会话")
+        for status in ["stopped","failed"] {
+            let halted = Execution(id:status,agent:"@bot:s",group:false,capabilities:["stop","steer"])
+            store.matrix.rooms[id]?.ingest([try direct("$start-"+status,6,status,"running")])
+            store.drafts[id] = Draft(text:"hold "+status,transaction:"hold-"+status)
+            store.enqueue(id,run:halted)
+            store.matrix.rooms[id]?.ingest([try direct("$end-"+status,7,status,status)])
+            await store.drain(id)
+            precondition(StubMatrix.requests.count == 4 && store.queues[id]?.first?.id == "hold-"+status &&
+                         store.queues[id]?.first?.failed == true,
+                         "Stopped or failed DM runs must not auto-send")
+            store.queues[id] = nil
+        }
+        print("PASS · direct queue holds after stop or failure, one completion releases one addressed message")
     }
-    await store.drain(id)
-    precondition(StubMatrix.requests.count == 2)
-    let event = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"{"event_id":"$end","type":"m.room.message","sender":"@bot:s","content":{"com.agentteams.execution":{"run_id":"run","status":"completed","capabilities":["stop","steer"]}}}"#.utf8))
-    store.matrix.rooms[id]?.ingest([event])
-    await store.drain(id)
-    precondition(StubMatrix.requests.suffix(2).map(\.lastPathComponent) == ["first","second"])
-    precondition(store.queues[id]?.isEmpty == true && store.drafts["!other:s"]?.text == "其他会话")
     store.archived = [["room_id":.string(id)]]
     store.drafts[id] = Draft(text:"归档后不允许发送")
     await store.send(id)

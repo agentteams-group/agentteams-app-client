@@ -41,14 +41,15 @@ struct QueueTests {
 
     let room = "!dm:s"
 
-    private func setup() throws -> AppStore {
+    private func setup(worker: Bool = false) throws -> AppStore {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [QueueProtocol.self]
         let server = try ServerAddress("https://example.invalid")
         let session = AccountSession(matrix:server,controller:server,accessToken:"test",userID:"@u:s")
         let store = AppStore(session:session,api:APIClient(transport:URLSession(configuration:config)))
         store.profile = try JSONDecoder().decode(Profile.self,from:Data(#"{"name":"u","permissionLevel":1}"#.utf8))
-        store.managers = [try JSONDecoder().decode(Assistant.self,from:Data(#"{"name":"default","matrixUserID":"@a:s","roomID":"!dm:s"}"#.utf8))]
+        let peer = try JSONDecoder().decode(Assistant.self,from:Data(#"{"name":"default","matrixUserID":"@a:s","roomID":"!dm:s"}"#.utf8))
+        if worker { store.workers = [peer] } else { store.managers = [peer] }
         var chat = ChatRoom(id:room)
         chat.members = ["@u:s":"User","@a:s":"Leader"]
         store.matrix.rooms[room] = chat
@@ -738,6 +739,42 @@ struct QueueTests {
                                        extra:["url":.string("mxc://s/image")])
         #expect(!sent)
         #expect(count == 0)
+    }
+
+    @Test func completedWorkerDMAddressesQueuedFileWithoutChangingItsName() async throws {
+        let store = try setup(worker:true)
+        func update(_ time:Int, _ status:String) throws {
+            let event = try JSONDecoder().decode(MatrixEvent.self,from:Data("""
+            {"type":"m.room.message","event_id":"$direct\(time)","sender":"@a:s","origin_server_ts":\(time),
+             "content":{"com.agentteams.execution":{"run_id":"direct","status":"\(status)","capabilities":["stop","steer"]}}}
+            """.utf8))
+            store.matrix.rooms[room]?.ingest([event])
+        }
+        try update(2,"running")
+        let run = try #require(store.active(room).first)
+        let item = QueuedMessage(id:UUID().uuidString,waitingFor:run,text:"note.txt",mention:nil,
+            extra:["msgtype":.string("m.file"),"url":.string("mxc://s/file")])
+        store.queues[room] = [item]
+        try update(3,"completed")
+        var calls = 0
+        QueueProtocol.handle = { request in
+            calls += 1
+            var data = request.httpBody ?? Data()
+            if data.isEmpty, let stream = request.httpBodyStream {
+                stream.open()
+                defer { stream.close() }
+                var bytes = [UInt8](repeating:0,count:4096)
+                let count = stream.read(&bytes,maxLength:bytes.count)
+                if count > 0 { data = Data(bytes.prefix(count)) }
+            }
+            let body = try? JSONDecoder().decode([String:JSONValue].self,from:data)
+            #expect(body?["body"] == .string("note.txt"))
+            #expect(body?["m.mentions"]?.object?["user_ids"]?.strings == ["@a:s"])
+            return 200
+        }
+        defer { QueueProtocol.handle = nil }
+        await store.sendQueued(item,room:room,automatic:true)
+        #expect(calls == 1 && store.queues[room] == nil)
     }
 
     @Test func directStopKeepsTheMatrixIDAndNeverReleasesAQueuedMessage() async throws {
