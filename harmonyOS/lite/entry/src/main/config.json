@@ -1,0 +1,18 @@
+{
+  "app": {
+    "bundleName": "org.agentteams.watchlite",
+    "vendor": "AgentTeams",
+    "version": { "code": 1, "name": "0.0.1" }
+  },
+  "deviceConfig": {},
+  "module": {
+    "deviceType": ["liteWearable"],
+    "reqPermissions": [{ "name": "ohos.permission.INTERNET" }],
+    "distro": { "deliveryWithInstall": true, "moduleName": "entry", "moduleType": "entry" },
+    "abilities": [{
+      "name": ".MainAbility", "srcLanguage": "js", "srcPath": "MainAbility",
+      "icon": "$media:app_icon", "label": "$string:app_name", "type": "page"
+    }],
+    "js": [{ "name": ".MainAbility", "pages": ["pages/index/index"] }]
+  }
+}
