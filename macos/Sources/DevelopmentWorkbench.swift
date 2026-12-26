@@ -6,6 +6,8 @@ struct TaskWorkspaceView: View {
     let context: TaskWorkspaceContext
     let room: ChatRoom
     let row: Conversation
+    @State private var layout = FilmLayout.list
+    @State private var jump: FilmJump?
     @State private var expanded = false
     @State private var events: [DevelopmentEdit] = []
     private var edits: [DevelopmentEdit] {
@@ -50,7 +52,19 @@ struct TaskWorkspaceView: View {
                 HStack {
                     TaskNavigationButton(store:store)
                     ReturnButton(store:store)
-                    Text(context.kind.title).bold()
+                    if context.kind == .video {
+                        Text("任务详情  /  短剧审片  /").foregroundStyle(Color.muted)
+                        Text(current.title).lineLimit(1).bold().frame(maxWidth:240,alignment:.leading)
+                        Spacer()
+                        ForEach(FilmLayout.allCases,id:\.self) { mode in
+                            Button(mode.rawValue) { layout = mode }.buttonStyle(.plain)
+                                .frame(height:55).padding(.horizontal,5)
+                                .foregroundStyle(layout == mode ? Color.primary : Color.muted)
+                                .overlay(alignment:.bottom) { if layout == mode { Color.tabIndicator.frame(height:2) } }
+                        }
+                        Spacer()
+                        if !narrow { Text("任务协作 · 消息发送至原房间").foregroundStyle(Color.muted).font(.caption) }
+                    } else { Text(context.kind.title).bold() }
                     if context.kind == .development {
                         Divider().frame(height:16)
                         branchPicker
@@ -60,21 +74,24 @@ struct TaskWorkspaceView: View {
                         Button(chat ? "返回预览" : "任务群聊") { chat.toggle() }
                     }
                     Button { store.goBack() } label: { Image(systemName:"xmark") }.help("返回任务")
-                }.padding(.horizontal,16).frame(height:48)
+                }.padding(.horizontal,16).frame(height:context.kind == .video ? 56 : 48)
                 Divider()
                 HStack(spacing:0) {
                     if !narrow || !chat {
-                        overview.frame(width:min(245,geo.size.width * 0.19))
-                        Divider()
+                        if context.kind != .video {
+                            overview.frame(width:min(245,geo.size.width * 0.19))
+                            Divider()
+                        }
                         if context.kind == .development {
                             center
                         } else {
-                            MediaReview(store:store,context:context,children:children)
+                            MediaReview(store:store,context:context,children:children,layout:layout,jump:jump)
                         }
                     }
                     if !narrow || chat {
                         Divider()
-                        Timeline(store:store,room:room,row:row,compact:true,listHidden:.constant(true),embedded:true)
+                        Timeline(store:store,room:room,row:row,compact:true,listHidden:.constant(true),embedded:true,
+                                 filmJump:context.kind == .video ? { point in jump = point; chat = false } : nil)
                             .frame(width:narrow ? nil : max(330,geo.size.width * 0.31))
                     }
                 }

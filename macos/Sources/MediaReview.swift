@@ -5,11 +5,15 @@ struct MediaReview: View {
     let store: Workspace
     let context: TaskWorkspaceContext
     let children: [WorkItemRecord]
+    let layout: FilmLayout
+    let jump: FilmJump?
     @State private var catalogs: [String:[WorkFile]] = [:]
     @State private var loaded: [String:String] = [:]
     @State private var pinned: String?
     @State private var refresh = 0
-    @State private var loading = false
+    @State private var loading = true
+    @State private var revision = 0
+    @State private var ready = false
     @State private var failed = false
 
     private var tasks: [WorkItemRecord] {
@@ -19,15 +23,58 @@ struct MediaReview: View {
     private var files: [WorkFile] {
         var versions = Set<[String]>()
         return tasks.flatMap { catalogs[$0.id] ?? [] }.filter { file in
-            guard case .task(_,let entry) = file.source else { return false }
+            guard context.kind.accepts(file),case .task(_,let entry) = file.source else { return false }
             let version = entry.text("version")
             return versions.insert([file.path, version.isEmpty ? file.id : version]).inserted
         }
     }
 
     var body: some View {
-        let choices = files
+        let choices = ready ? files : []
         let selected = choices.first { $0.id == pinned } ?? preferred(choices)
+        Group {
+            if context.kind == .video {
+                FilmReview(store:store,room:context.room,files:choices,preferred:preferred(choices),layout:layout,
+                           jump:jump,loading:loading,failed:failed,refresh:{ refresh += 1 },
+                           sources:tasks.flatMap { catalogs[$0.id] ?? [] }.filter { $0.type == "md" || $0.path == "preview/current.json" })
+            } else {
+                slides(choices,selected:selected)
+            }
+        }
+        .task(id:context.kind == .video && tasks.contains { $0.stage == "进行中" }) {
+            guard context.kind == .video && tasks.contains(where:{ $0.stage == "进行中" }) else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for:.seconds(20)) } catch { return }
+                if !loading && NSApp.isActive { revision += 1 }
+            }
+        }
+        .task(id:[String(refresh),String(revision)] + tasks.map { $0.id + "/" + $0.status }) {
+            guard let session = store.session else { return }
+            loading = true
+            failed = false
+            defer { if !Task.isCancelled { loading = false; ready = true } }
+            for task in tasks {
+                let key = "\(refresh)/\(task.status)/" + (task.stage == "进行中" ? String(revision) : "")
+                if loaded[task.id] == key { continue }
+                if task.id == context.item.id && refresh == 0 && revision == 0 && task.status == context.item.status && !context.files.isEmpty {
+                    catalogs[task.id] = context.files
+                } else {
+                    do {
+                        let list = try await store.api.outputs(session,task:task)
+                        guard !Task.isCancelled, store.session?.id == session.id else { return }
+                        catalogs[task.id] = list.filter(context.kind.includesSource)
+                    } catch {
+                        if Task.isCancelled { return }
+                        failed = true
+                        continue
+                    }
+                }
+                loaded[task.id] = key
+            }
+        }
+    }
+
+    private func slides(_ choices:[WorkFile],selected:WorkFile?) -> some View {
         VStack(spacing:0) {
             HStack {
                 if let selected {
@@ -55,30 +102,6 @@ struct MediaReview: View {
                     description:Text("可先查看任务进度，在群聊中与成员沟通。"))
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
-        .task(id:[String(refresh)] + tasks.map { $0.id + "/" + $0.status }) {
-            guard let session = store.session else { return }
-            loading = true
-            failed = false
-            defer { if !Task.isCancelled { loading = false } }
-            for task in tasks {
-                let key = "\(refresh)/\(task.status)"
-                if loaded[task.id] == key { continue }
-                if task.id == context.item.id && refresh == 0 && task.status == context.item.status && !context.files.isEmpty {
-                    catalogs[task.id] = context.files
-                } else {
-                    do {
-                        let list = try await store.api.outputs(session,task:task)
-                        guard !Task.isCancelled, store.session?.id == session.id else { return }
-                        catalogs[task.id] = list.filter(context.kind.accepts)
-                    } catch {
-                        if Task.isCancelled { return }
-                        failed = true
-                        continue
-                    }
-                }
-                loaded[task.id] = key
-            }
-        }
     }
 
     private func preferred(_ files: [WorkFile]) -> WorkFile? {

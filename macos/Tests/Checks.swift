@@ -13,6 +13,7 @@ import ATCore
         }
         try await checkVoiceNavigation()
         try checkDevelopment()
+        checkFilmReview()
         let events = #"""
         [
           {"event_id":"$a","type":"m.room.message","sender":"@bot:s","origin_server_ts":1,"content":{"body":"首段","org.agentteams.streaming":true}},

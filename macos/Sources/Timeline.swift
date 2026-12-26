@@ -99,6 +99,7 @@ struct Timeline: View {
     var compact = false
     @Binding var listHidden:Bool
     var embedded = false
+    var filmJump: ((FilmJump) -> Void)?
     @State private var roomsOpen = false
     @State private var search = ""
     @State private var searching = false
@@ -825,6 +826,11 @@ struct Timeline: View {
                             if notice.isMention { Text("@你") }
                         }
                     }.font(.system(size:13))
+                }
+                if let filmJump, let (reference,point) = FilmPoint.parse(item.body) {
+                    Button("定位到 " + FilmPoint.clock(point.seconds),systemImage:"play.rectangle") {
+                        filmJump(FilmJump(reference:reference,point:point))
+                    }.buttonStyle(.link)
                 }
                 if let ref = item.visibleReply(agent:store.agentIDs.contains(item.sender)) {
                     let original = all.first { $0.id == ref }

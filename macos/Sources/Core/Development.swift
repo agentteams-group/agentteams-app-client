@@ -17,6 +17,12 @@ enum TaskWorkspaceKind: String, CaseIterable {
         case .video: "film"
         }
     }
+    func includesSource(_ file: WorkFile) -> Bool {
+        if accepts(file) { return true }
+        guard self == .video, !file.sensitive, !file.directory else { return false }
+        return file.path == "preview/current.json" || (file.type == "md" &&
+            file.path.range(of:"storyboard|分镜",options:[.regularExpression,.caseInsensitive]) != nil)
+    }
     func accepts(_ file: WorkFile) -> Bool {
         guard !file.sensitive, !file.directory else { return false }
         switch self {
@@ -51,7 +57,7 @@ struct TaskWorkspaceContext {
             guard hints.contains(where:{ $0.range(of:pattern,options:[.regularExpression,.caseInsensitive]) != nil }) else { return nil }
         }
         self.kind = kind
-        self.files = files.filter(kind.accepts)
+        self.files = files.filter(kind.includesSource)
         self.item = item
         self.room = room
         self.detail = detail
