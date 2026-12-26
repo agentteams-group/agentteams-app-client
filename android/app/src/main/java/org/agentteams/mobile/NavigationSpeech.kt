@@ -7,6 +7,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -77,6 +78,7 @@ internal fun BoxScope.NavigationSpeechHost(
     }
     if (!speech.enabled) return
     val bound = speech.composerRoom
+    val context = LocalContext.current
     if (bound != null && bound != state.selectedRoom?.id) {
         LaunchedEffect(bound) { speech.enabled = false }
         return
@@ -184,8 +186,15 @@ internal fun BoxScope.NavigationSpeechHost(
                         return@LaunchedEffect
                     }
                     val local = if (bound == null) state.quickVoice(text) else null
+                    // The device recognizer uses the system language. Bundled Whisper uses Chinese.
+                    val brief = if (bound != null && bound == room &&
+                        (java.util.Locale.getDefault().language == "zh" || !hasDeviceRecognizer(context))) {
+                        state.matrix.rooms[bound]?.chineseSpeechContext(session.userId, state.tasks.firstOrNull {
+                            it.roomId == bound || it.executionRoomId == bound
+                        }?.title)
+                    } else null
                     val action = local ?: model.api.resolveNavigation(session,text,"chat",state.voiceTask()!=null,
-                        continuousRun = run != null, fromComposer = bound != null)
+                        continuousRun = run != null, fromComposer = bound != null, context = brief)
                     if (model.state.value.session?.id != session.id || model.state.value.selectedRoom?.id != state.selectedRoom?.id) return@LaunchedEffect
                     if (action.action == "hold") { held = text; resume(true); return@LaunchedEffect }
                     if (action.action == "ignore") { resume(); return@LaunchedEffect }
@@ -194,7 +203,8 @@ internal fun BoxScope.NavigationSpeechHost(
                         val request = SpeechDelivery(room,run,text,action.action == "queue" || action.action == "confirm" && run != null)
                         if (action.action == "confirm" || (run == null) != (action.action == "send")) {
                             pending = request; pause("请核对后发送")
-                        } else deliver(request)
+                        } else deliver(if (brief != null && !action.correctedText.isNullOrBlank())
+                            request.copy(words = action.correctedText.orEmpty()) else request)
                         return@LaunchedEffect
                     }
                     if (bound != null) { resume(); return@LaunchedEffect }

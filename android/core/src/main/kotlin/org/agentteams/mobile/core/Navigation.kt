@@ -1,14 +1,33 @@
 package org.agentteams.mobile.core
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.put
 
 @Serializable
-data class NavigationAction(val action: String, val target: String = "", val scope: String = "")
+data class NavigationAction(val action: String, val target: String = "", val scope: String = "",
+                            val correctedText: String? = null)
+
+fun ChatRoom.chineseSpeechContext(user: String, task: String?): JsonObject? {
+    if (encrypted) return null
+    val title = task ?: name.takeUnless { it == id }.orEmpty()
+    val recent = messages.takeLast(12).filter {
+        it.sender == user && it.relation == null && it.content.text("msgtype") == "m.text" && it.body.isNotBlank()
+    }.takeLast(2)
+    if (title.isBlank() && recent.isEmpty()) return null
+    return buildJsonObject {
+        put("language", "zh")
+        put("task", title.take(160))
+        putJsonArray("recent") { recent.forEach { add(JsonPrimitive(it.body.take(80))) } }
+    }
+}
 
 suspend fun ApiClient.resolveNavigation(session: AccountSession, text: String, page: String, hasTask: Boolean,
-                                        continuousRun: Boolean? = null, fromComposer: Boolean = false): NavigationAction {
+                                        continuousRun: Boolean? = null, fromComposer: Boolean = false,
+                                        context: JsonObject? = null): NavigationAction {
     val body = buildJsonObject {
         put("text", text)
         put("page", page)
@@ -16,6 +35,7 @@ suspend fun ApiClient.resolveNavigation(session: AccountSession, text: String, p
         if (continuousRun != null) {
             put("mode", if (fromComposer) "composer" else "continuous")
             put("running", continuousRun)
+            if (fromComposer && context != null) put("context", context)
         }
     }
     return json.decodeFromString(controller(session, listOf("navigation", "resolve"), method = "POST", body = body))

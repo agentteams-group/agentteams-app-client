@@ -162,16 +162,23 @@ struct APITests {
 
     @Test func speechClassificationSeparatesComposerFromNavigation() async throws {
         let session = try session()
+        var room = ChatRoom(id:"!chat",name:"演示")
+        let brief = room.chineseSpeechContext(user:session.userID,task:"演示",focus:"第3页")
+        room.encrypted = true
+        #expect(room.chineseSpeechContext(user:session.userID,task:"演示") == nil)
         for composer in [false, true] {
             let api = client { request in
                 #expect(request.url?.path == "/prefix/api/v1/navigation/resolve")
                 let body = try #require(JSONSerialization.jsonObject(with:request.bodyData) as? [String:Any])
                 #expect(body["mode"] as? String == (composer ? "composer" : "continuous"))
                 #expect(body["running"] as? Bool == true)
-                #expect(body["text"] as? String == "标题居中")
-                return (200,#"{"action":"supplement"}"#)
+                #expect(body["text"] as? String == "第三夜标题居中")
+                let context = body["context"] as? [String:Any]
+                #expect((context?["focus"] as? String) == (composer ? "第3页" : nil))
+                return (200,#"{"action":"supplement","correctedText":"第三页标题居中"}"#)
             }
-            let result = try await api.classifySpeech("标题居中",running:true,fromComposer:composer,session:session)
+            let result = try await api.classifySpeech("第三夜标题居中",running:true,fromComposer:composer,context:brief,session:session)
+            #expect(result.correctedText == "第三页标题居中")
             #expect(result.action == "supplement")
         }
     }

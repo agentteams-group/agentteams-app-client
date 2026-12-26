@@ -101,6 +101,9 @@ private suspend fun recordAudio(window: LocalSpeechWindow?, volume: (Float) -> U
     }
 }
 
+internal fun hasDeviceRecognizer(context: android.content.Context) =
+    Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+
 @Composable internal fun RowScope.SpeechInput(enabled: Boolean, model: AppViewModel, route: Pair<String, ChatExecution?>, append: (String, Boolean) -> Unit,
     error: (String?) -> Unit, navigation: Boolean = false,
     continuous: Boolean = false, feedback: (String) -> Unit = {}, longPress: (() -> Unit)? = null,
@@ -156,7 +159,7 @@ private suspend fun recordAudio(window: LocalSpeechWindow?, volume: (Float) -> U
         partial = ""
         sendAfter = false
         levels = List(10) { 0f }
-        val local = Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+        val local = hasDeviceRecognizer(context)
         if (!local) {
             recording = scope.launch {
                 val current = coroutineContext.job

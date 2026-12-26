@@ -10,6 +10,7 @@ struct NavigationBubble: View {
     @State private var paused = false
     @State private var sending = false
     @State private var held = ""
+    @State private var chinese = false
     private struct Confirmation {
         let room: String
         let text: String
@@ -98,6 +99,7 @@ struct NavigationBubble: View {
             let key = "speech.\(signed.account.controller.base.absoluteString).\(signed.account.userID)"
             let settings = UserDefaults.standard
             let language = SpeechLanguage(rawValue:settings.string(forKey:key + ".language") ?? "") ?? .zh
+            chinese = language == .zh
             let cloud = !continuous && settings.bool(forKey:key + ".dashscope")
             let service = DashboardSpeech(signed:signed,level:store.profile?.permissionLevel)
             await voice.start(cloud:cloud ? service : nil,language:language)
@@ -264,8 +266,16 @@ struct NavigationBubble: View {
             if let local = quick(text) { action = local }
             else if continuous {
                 let bound = store.listeningRoom
+                var brief: JSONValue?
+                if chinese, let bound, bound == room {
+                    let work = store.taskWorkspace.flatMap { $0.room == bound ? $0 : nil }
+                    let location = store.speechFocus.flatMap { $0.room == bound ? $0.location : nil }
+                    brief = store.matrix.rooms[bound]?.chineseSpeechContext(user:signed.account.userID,
+                        task:work?.item.title ?? store.records.first { $0.room == bound }?.title,
+                        focus:location ?? work?.kind.title ?? "")
+                }
                 let intent = try await store.api.classifySpeech(text,running:run != nil,
-                    fromComposer:bound != nil,session:signed.account)
+                    fromComposer:bound != nil,context:brief,session:signed.account)
                 guard !Task.isCancelled, store.navigationContext == context, store.selected == room,
                       store.listeningRoom == bound, store.session?.id == signed.account.id else { return }
                 if bound != nil && intent.navigation != nil { restart(); return }
@@ -275,7 +285,7 @@ struct NavigationBubble: View {
                     guard let room,store.acceptsSpeech(room),intent.action != "ignore" else { restart(); return }
                     switch (intent.action,run) {
                     case ("send",nil),("supplement",.some),("queue",.some):
-                        await deliver(room,text,run,queue:intent.action == "queue")
+                        await deliver(room,brief == nil ? text : intent.correctedText ?? text,run,queue:intent.action == "queue")
                     default: paused = true; confirmation = Confirmation(room:room,text:text,run:run,stop:false); notice = "请核对后发送"
                     }
                     return

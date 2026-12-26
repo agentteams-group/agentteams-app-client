@@ -236,8 +236,13 @@ struct ContinuousSpeech: View {
                         navigate(action,snapshot)
                         return
                     }
+                    var brief: JSONValue?
+                    if fromComposer, language == .chinese, let room = destination?.id {
+                        brief = store.matrix.rooms[room]?.chineseSpeechContext(user:session.userID,
+                            task:store.tasks.first { $0.roomID == room }?.title)
+                    }
                     let result = try await store.api.classifySpeech(snapshot,running:target != nil,hasCurrentTask:hasCurrentTask,
-                        fromComposer:fromComposer,session:session)
+                        fromComposer:fromComposer,context:brief,session:session)
                     guard current(), session.id == store.session?.id else { return }
                     if let action = result.navigation {
                         restart()
@@ -253,7 +258,8 @@ struct ContinuousSpeech: View {
                         status = "请继续说…"
                         if input.draft.phase == .editing { pending = snapshot; restart(clear:false) }
                     case "ignore": restart()
-                    case "send","supplement","queue": await deliver(snapshot,result.action,target)
+                    case "send","supplement","queue":
+                        await deliver(brief == nil ? snapshot : result.correctedText ?? snapshot,result.action,target)
                     default:
                         controls.review = .init(action:target == nil ? "send" : "queue",target:target)
                         suspend("请核对指令后确认",snapshot)

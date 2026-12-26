@@ -373,8 +373,23 @@ extension APIClient {
     }
 }
 
+extension ChatRoom {
+    package func chineseSpeechContext(user: String, task: String?, focus: String = "") -> JSONValue? {
+        guard !encrypted else { return nil }
+        let recent = messages.suffix(12).filter {
+            $0.sender == user && $0.content["msgtype"]?.string == "m.text" &&
+                $0.content["m.relates_to"] == nil && !$0.body.isEmpty
+        }.suffix(2).map { JSONValue.string(String($0.body.prefix(80))) }
+        let title = task ?? (name == id ? "" : name)
+        guard !title.isEmpty || !focus.isEmpty || !recent.isEmpty else { return nil }
+        return .object(["language":.string("zh"), "task":.string(String(title.prefix(160))),
+                        "focus":.string(String(focus.prefix(80))), "recent":.array(recent)])
+    }
+}
+
 package struct VoiceIntent: Decodable {
     package let action: String
+    package let correctedText: String?
     package let target, scope: String?
     package var navigation: VoiceNavigationAction? {
         guard let kind = VoiceNavigationAction.Kind(rawValue:action),
@@ -385,10 +400,13 @@ package struct VoiceIntent: Decodable {
 
 extension APIClient {
     package func classifySpeech(_ text: String, running: Bool, hasCurrentTask: Bool = false,
-                                fromComposer: Bool = false, session: AccountSession) async throws -> VoiceIntent {
-        try await request(VoiceIntent.self, server:session.controller,
+                                fromComposer: Bool = false, context: JSONValue? = nil, session: AccountSession) async throws -> VoiceIntent {
+        var body: [String:JSONValue] = ["text":.string(text),"page":.string("chat"),
+            "mode":.string(fromComposer ? "composer" : "continuous"),
+            "running":.bool(running),"hasCurrentTask":.bool(hasCurrentTask)]
+        if fromComposer { body["context"] = context }
+        return try await request(VoiceIntent.self, server:session.controller,
             path:["api","v1","navigation","resolve"], token:session.accessToken, method:"POST",
-            body:["text":.string(text),"page":.string("chat"),"mode":.string(fromComposer ? "composer" : "continuous"),
-                  "running":.bool(running),"hasCurrentTask":.bool(hasCurrentTask)])
+            body:body)
     }
 }

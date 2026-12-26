@@ -309,6 +309,7 @@ struct QueuedDraft: Identifiable {
         return key
     }
     var taskWorkspace: TaskWorkspaceContext?
+    var speechFocus: (room: String, location: String)?
     var developmentRevision = 0
     func openWorkspace(_ context: TaskWorkspaceContext) {
         guard canAccessRoom(context.room), matrix.rooms[context.room]?.encrypted == false,
