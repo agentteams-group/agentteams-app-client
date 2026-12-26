@@ -195,6 +195,8 @@ struct TaskDetailView: View {
     @State private var snapshot: TaskSnapshot.Detail?
     @State private var meta: [String: JSONValue] = [:]
     @State private var files: [WorkspaceFile] = []
+    @State private var filesFailed = false
+    @State private var workbench: TaskWorkbench?
     @State private var failures: [String] = []
     @State private var selected: TaskNode?
     @State private var focusedNode: String?
@@ -318,7 +320,7 @@ struct TaskDetailView: View {
         .task(id:revision) { await load() }
         .task(id:trace.request) { if let request = trace.request { await loadTrace(request) } }
         .onChange(of:store.session?.id) { trace = TaskTraceLoad() }
-        .onChange(of:task.id) { trace = TaskTraceLoad() }
+        .onChange(of:task.id) { trace = TaskTraceLoad(); workbench = nil }
         .onChange(of:selected?.taskId) { _, id in if let id { focusedNode = id } }
         .sheet(item: $selected) { node in
             NodePage(store: store, task: task, node: node, nodes: nodes, root:meta, focused:$focusedNode)
@@ -416,8 +418,36 @@ struct TaskDetailView: View {
 
     private var overview: some View {
         let stage = TaskStage(status:snapshot?.status ?? task.status)
+        let choices = TaskWorkbench.selected(snapshot?.workbenches ?? meta["workbenches"]?.strings ?? [])
         return VStack(alignment: .leading, spacing: 12) {
             overviewCard
+            if !choices.isEmpty {
+                VStack(alignment:.leading,spacing:10) {
+                    Text("任务工作台").font(.bar)
+                    ScrollView(.horizontal, showsIndicators:false) {
+                        HStack(spacing:8) {
+                            ForEach(choices, id:\.self) { choice in
+                                Button(choice.title) { workbench = workbench == choice ? nil : choice }
+                                    .buttonStyle(ActionStyle(primary:workbench == choice))
+                                    .accessibilityAddTraits(workbench == choice ? .isSelected : [])
+                            }
+                        }
+                    }
+                    if let workbench, choices.contains(workbench) {
+                        let matches = files.filter(workbench.accepts)
+                        if matches.isEmpty {
+                            Text(loading ? "正在读取交付文件…" : filesFailed ? "交付文件读取失败" : "暂无相关交付文件").font(.meta).foregroundStyle(Color.muted)
+                        } else {
+                            fileRows(matches)
+                        }
+                        if let room = collaborationRoom, !store.readOnly.contains(room),
+                           store.matrix.rooms[room] != nil, store.allowsRoom(room) {
+                            Button("在协作会话中反馈") { store.openRoom(room,name:task.title) }
+                                .buttonStyle(ActionStyle(primary:false))
+                        }
+                    }
+                }.padding(4).panel()
+            }
             #if os(iOS)
             if (meta["task_kind"]?.string ?? record?.task_kind) == "main", snapshot != nil,
                stage != .completed, stage != .cancelled {
@@ -615,7 +645,7 @@ struct TaskDetailView: View {
 
     private func load() async {
         guard let s = store.session else { return }
-        loading = true; failures = []
+        loading = true; failures = []; filesFailed = false
         defer { if !Task.isCancelled { loading = false } }
         do {
             let value = try await store.api.detail(TaskSnapshot.self, s, task: task).task
@@ -640,7 +670,7 @@ struct TaskDetailView: View {
         guard !Task.isCancelled else { return }
         var artifacts = snapshot?.artifacts ?? []
         do { artifacts += try await store.api.detail(ArtifactList.self, s, task: task, part: "files").files ?? [] }
-        catch { failures.append("产物 · " + error.localizedDescription) }
+        catch { filesFailed = true; failures.append("产物 · " + error.localizedDescription) }
         files = task.outputFiles(artifacts,resultPath:meta["result_path"]?.string)
     }
 }

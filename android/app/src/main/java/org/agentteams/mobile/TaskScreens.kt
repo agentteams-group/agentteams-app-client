@@ -441,7 +441,8 @@ internal class TaskStepOrder(graph: List<List<BoardTask>>, children: List<BoardT
     var meta by remember(indexed.id, indexed.status) { mutableStateOf<TaskMetadata?>(null) }
     val status = meta?.status?.takeIf { indexed.kind != null && TaskStage.from(it) != TaskStage.UNKNOWN }
     val task = if (status == null || status == indexed.status) indexed else indexed.copy(status = status)
-    var files by remember { mutableStateOf<List<TaskFile>?>(null) }
+    var files by remember(indexed.id) { mutableStateOf<List<TaskFile>?>(null) }
+    var workbench by rememberSaveable(indexed.id) { mutableStateOf<TaskWorkbench?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var selectedFile by rememberSaveable(task.id) { mutableStateOf<String?>(null) }
     var filesError by remember { mutableStateOf<String?>(null) }
@@ -535,6 +536,12 @@ internal class TaskStepOrder(graph: List<List<BoardTask>>, children: List<BoardT
         state.canAccessRoom(collaboration) && !state.archived(collaboration) && archives[collaboration]?.archived != true
     val showChat = collaboration != null && collaboration !in state.deletedRooms &&
         !state.archived(collaboration) && archives[collaboration]?.archived != true
+    val openFile: (TaskFile) -> Unit = { file ->
+        if (!working) {
+            selectedFile = file.name
+            preview = model.taskPreview(task, file)
+        }
+    }
     val enterChat: () -> Unit = {
         if (collaboration != null && canChat) {
             closeBar?.invoke()
@@ -616,6 +623,27 @@ internal class TaskStepOrder(graph: List<List<BoardTask>>, children: List<BoardT
             when (selected) {
                 0 -> {
                     TaskOverviewCard(task, state, children, meta, model::openTask)
+                    val choices = TaskWorkbench.selected(meta?.workbenches)
+                    if (choices.isNotEmpty()) DetailPanel {
+                        Text("任务工作台", style = MaterialTheme.typography.titleSmall)
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            choices.forEach { choice ->
+                                FilterChip(selected = workbench == choice,
+                                    onClick = { workbench = if (workbench == choice) null else choice },
+                                    label = { Text(choice.title) })
+                            }
+                        }
+                        workbench?.takeIf { it in choices }?.let { selectedDesk ->
+                            val matches = files.orEmpty().filter(selectedDesk::accepts)
+                            if (filesError != null) ErrorBanner(filesError!!)
+                            else if (matches.isEmpty()) Text(if (files == null) "正在读取交付文件…" else "暂无相关交付文件",
+                                style = MaterialTheme.typography.bodySmall)
+                            matches.forEach { file ->
+                                DeliveryRow(model, task, file, selectedFile == file.name) { openFile(file) }
+                            }
+                            if (canChat) Action("在协作会话中反馈", click = enterChat)
+                        }
+                    }
                     if (task.kind == "main" && meta != null && task.status in setOf("planned","assigned","in_progress","submitted","blocked")) {
                         PersistPanel(meta?.persist, task.status == "blocked", !working && !archived && (canCancel || (task.status == "blocked" && meta?.persist != null &&
                             (state.profile?.isPlatformAdmin == true || state.teams.any { it.matches(task.teamId) && it.isAdmin(state.profile,state.session?.userId) })))) { mode, url ->
@@ -646,12 +674,7 @@ internal class TaskStepOrder(graph: List<List<BoardTask>>, children: List<BoardT
                         filesError?.let { ErrorBanner(it) }
                         if (files == null && filesError == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                         files.orEmpty().forEach { file ->
-                            DeliveryRow(model, task, file, selectedFile == file.name) {
-                                if (!working) {
-                                    selectedFile = file.name
-                                    preview = model.taskPreview(task, file)
-                                }
-                            }
+                            DeliveryRow(model, task, file, selectedFile == file.name) { openFile(file) }
                         }
                     }
                     if (children.isNotEmpty()) {

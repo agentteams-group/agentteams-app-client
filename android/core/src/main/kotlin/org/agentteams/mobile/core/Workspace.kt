@@ -68,6 +68,19 @@ import java.text.Collator
     }
 }
 
+enum class TaskWorkbench(val key: String, val title: String, private vararg val extensions: String) {
+    DEVELOPMENT("development", "研发", "patch","diff","zip","tar","gz","go","py","rs","swift","kt","java","js","jsx","ts","tsx","html","css","json","yaml","yml","sh","sql"),
+    PPT("ppt", "PPT 审稿", "ppt","pptx","pdf"),
+    VIDEO("video", "视频审片", "mp4","mov","m4v","webm"),
+    MUSIC("music", "音乐制作", "mp3","wav","flac","m4a","ogg","aac");
+
+    fun accepts(file: TaskFile) = !file.sensitive && file.displayName.substringAfterLast('.', "").lowercase() in extensions
+
+    companion object {
+        fun selected(tags: List<String>?) = entries.filter { it.key in tags.orEmpty() }
+    }
+}
+
 @Serializable data class TaskMetadata(
     val status: String? = null, val spec: String? = null, val summary: String? = null,
     val result_summary: String? = null, val history: List<Transition> = emptyList(), val room_id: String? = null,
@@ -79,6 +92,7 @@ import java.text.Collator
     val submission_id: String? = null, val submitted_at: String? = null, val reviewed_at: String? = null,
     val task_review: JsonObject? = null, val cancelled_at: String? = null, val cancel_reason: String? = null,
     val persist: PersistWatch? = null,
+    val workbenches: List<String>? = null,
 ) {
     @Serializable data class Transition(val ts: String? = null, val actor: String? = null, val action: String? = null,
         val to: String? = null, val note: String? = null, val from: String? = null, val seq: Int? = null)
