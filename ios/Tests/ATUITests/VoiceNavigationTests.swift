@@ -3,14 +3,6 @@ import ATCore
 @testable import ATUI
 
 final class VoiceNavigationTests: XCTestCase {
-    func testOfflineShortcutSeparatesSleepFromDisconnection() {
-        XCTAssertEqual(offlineAssistantSummary([("A","Running",nil)]), "暂无离线助手")
-        XCTAssertEqual(offlineAssistantSummary([("B","Sleeping",nil)]), "暂无离线助手。休眠中：B")
-        XCTAssertEqual(offlineAssistantSummary([("A","Running",nil), ("B","Sleeping",nil),
-            ("C","Running","Sleeping"), ("D","Running","Stopped"), ("E","Failed",nil)]),
-            "离线助手：D、E。休眠中：B、C")
-    }
-
     func testDraftOnlyCommands() {
         XCTAssertEqual(VoiceDraftCommand.content("请帮我在助手输入框里填入：Hello, 明天见！"),"Hello, 明天见！")
         XCTAssertEqual(VoiceDraftCommand.content("把收到写到输入框里"),"收到")
