@@ -1350,6 +1350,38 @@ struct QueueTests {
         #expect(store.queues[room]?.first?.deliveryError?.contains("权限") == true)
     }
 
+    @Test(arguments: ["stopped", "failed", "unavailable"], [true, false])
+    func interruptedQueueNeedsManualDelivery(_ status: String, direct: Bool) async throws {
+        let store = try setup()
+        func update(_ phase:String, _ id:String, _ time:Int) throws {
+            if !direct { return try ingest(store,phase,id,time) }
+            let event = try JSONDecoder().decode(MatrixEvent.self,from:Data("""
+            {"type":"m.room.message","event_id":"$d\(time)","origin_server_ts":\(time),"sender":"@a:s",
+            "content":{"com.agentteams.execution":{"run_id":"\(id)","status":"\(phase)","capabilities":["stop","steer"]}}}
+            """.utf8))
+            store.matrix.rooms[room]?.ingest([event])
+        }
+        if direct { try update("running","direct",2) }
+        let first = try enqueue(store,"first")
+        let second = try enqueue(store,"second")
+        #expect(first.waitingFor.group == !direct)
+        var requests = [String]()
+        QueueProtocol.handle = { request in requests.append(request.url!.path); return 200 }
+        defer { QueueProtocol.handle = nil }
+        try update(status,direct ? "direct" : "first",3)
+        await store.sendQueued(first,room:room,automatic:true)
+        try update("running","unrelated",4)
+        try update("completed","unrelated",5)
+        await store.sendQueued(first,room:room,automatic:true)
+        #expect(requests.isEmpty)
+        await store.sendQueued(first,room:room)
+        try update("running","new",6)
+        try update("completed","new",7)
+        await store.sendQueued(second,room:room,automatic:true)
+        #expect(requests.map { String($0.suffix(36)) } == [first.id])
+        #expect(store.queues[room]?.first?.id == second.id)
+    }
+
     @Test func releaseRequiresVerifiedTwoMemberRoomAndDistinctCompletions() async throws {
         let store = try setup()
         let first = try enqueue(store,"first")

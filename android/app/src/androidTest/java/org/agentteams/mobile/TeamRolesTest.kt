@@ -99,6 +99,21 @@ class TeamRolesTest {
         check(!state(stopping).controlReady("r", run))
     }
 
+    @Test fun interruptedDirectQueueRequiresManualActionAcrossNewCompletions() {
+        val run = ChatExecution("active", "@bot:s", "running", startedAt = 10)
+        val queued = QueuedMessage("next", run.agentId, "txn", run, null, messageRelations(null, null))
+        for (status in listOf("stopped", "failed", "unavailable")) {
+            val end = run.copy(status = status)
+            val held = queued.afterInterruption(end)
+            check(held.manualOnly)
+            check(held.afterInterruption(run.copy(runId = "next", startedAt = 30, status = "completed")).manualOnly)
+            check(!queued.afterInterruption(end.copy(agentId = "@other:s")).manualOnly)
+            check(!queued.afterInterruption(end.copy(runId = "older", startedAt = 1)).manualOnly)
+            check(!queued.afterInterruption(end.copy(group = true)).manualOnly)
+        }
+        check(!queued.afterInterruption(run.copy(status = "stopping")).manualOnly)
+    }
+
     @Test fun limitedSyncCanReleaseOnlyTheMatchingQueuedRunAfterMembershipIsRestored() {
         val me = AccountSession("matrix", "controller", "", "@me:s")
         val agent = Assistant("bot", matrixUserID = "@bot:s")

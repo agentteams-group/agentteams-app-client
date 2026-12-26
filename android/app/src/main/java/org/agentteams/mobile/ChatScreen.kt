@@ -1309,6 +1309,7 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
             val enabled = canSend(entry)
             val label = listOfNotNull("${index + 1}", "@${name.removePrefix("@")}", if (thread != null) "话题" else null,
                 if (quote != null && quote != thread) "引用" else null, if (entry.failed) "发送失败" else null,
+                if (entry.manualOnly && !entry.failed) "执行已中断，请手动发送或移除" else null,
                 if (!enabled) "待确认目标" else null).joinToString(" · ")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {

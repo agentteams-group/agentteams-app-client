@@ -2666,6 +2666,8 @@ private struct QueuedMessages: View {
                                 else if item.failed {
                                     Text(item.deliveryError ?? "发送失败，内容已保留。")
                                         .foregroundStyle(Color.waiting).lineLimit(expanded == item.id ? nil : 2)
+                                } else if item.manualOnly {
+                                    Text("执行已中断，请手动发送或移除").foregroundStyle(Color.waiting)
                                 }
                             }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityIdentifier("queue.item.\(index)")

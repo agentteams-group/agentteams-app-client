@@ -22,7 +22,16 @@ internal fun refreshError(label: String, error: Exception): String {
 data class QueuedMessage(
     val text: String, val target: String?, val transaction: String, val execution: ChatExecution,
     val attachment: AttachmentDraft?, val extra: JsonObject, val failed: Boolean = false, val lastReleasedRun: String? = null,
-)
+    val manualOnly: Boolean = false,
+) {
+    fun afterInterruption(latest: ChatExecution): QueuedMessage =
+        if (latest.agentId == execution.agentId && !execution.group && latest.interruptsDirectQueue() &&
+            (latest.runId == execution.runId || latest.startedAt > execution.startedAt)) copy(manualOnly = true)
+        else this
+}
+
+private fun ChatExecution.interruptsDirectQueue() =
+    !group && (status == "stopped" || status == "failed" || status == "unavailable")
 
 data class RoomDestination(val id: String, val name: String, val target: String? = null, val eventId: String? = null, val mention: Boolean = false)
 data class AppState(
@@ -535,9 +544,13 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
                         if (snapshot.sending || !snapshot.syncReady || snapshot.session?.id != s.id) return@collect
                         for ((room, queue) in snapshot.queues) {
                             val first = queue.firstOrNull() ?: continue
-                            if (!snapshot.archiveLoaded || !snapshot.writable(room) || first.failed) continue
+                            if (!snapshot.archiveLoaded || !snapshot.writable(room)) continue
                             val latest = snapshot.queuedExecution(room, first) ?: continue
-                            if (latest.canRelease(first.execution, first.lastReleasedRun)) {
+                            if (latest.interruptsDirectQueue()) {
+                                // A later completion must not deliver messages left over from this run.
+                                val held = queue.map { it.afterInterruption(latest) }
+                                if (held != queue) mutable.compareAndSet(snapshot, snapshot.copy(queues = snapshot.queues + (room to held)))
+                            } else if (!first.manualOnly && !first.failed && latest.canRelease(first.execution, first.lastReleasedRun)) {
                                 dispatchQueued(room, first, automatic = true)
                                 break
                             }
@@ -839,7 +852,7 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
         val queue = snapshot.queues[room].orEmpty()
         if (snapshot.sending || !snapshot.writable(room) || item !in queue) return
         val latest = snapshot.queuedExecution(room, item) ?: return
-        if (automatic && (item != queue.first() || item.failed || !latest.canRelease(item.execution, item.lastReleasedRun))) return
+        if (automatic && (item != queue.first() || item.manualOnly || item.failed || !latest.canRelease(item.execution, item.lastReleasedRun))) return
         val sent = send(room, item.text, item.target, item.transaction, item.extra, item.attachment)
         updateFor(s) { state ->
             val remaining = state.queues[room].orEmpty().mapNotNull {
