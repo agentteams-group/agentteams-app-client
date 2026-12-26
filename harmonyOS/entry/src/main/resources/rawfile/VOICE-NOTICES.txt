@@ -1,0 +1,8 @@
+Speech recognition uses sherpa-onnx 1.13.3 (Next-gen Kaldi) and the
+sherpa-onnx-streaming-zipformer-zh-14M-2023-02-23 Chinese model (csukuangfj).
+Both are distributed under the Apache License 2.0 in Apache-2.0.txt.
+https://github.com/k2-fsa/sherpa-onnx
+https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-zh-14M-2023-02-23
+
+ONNX Runtime is distributed under the MIT License in ONNX-LICENSE.txt.
+https://github.com/microsoft/onnxruntime

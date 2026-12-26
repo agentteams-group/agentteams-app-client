@@ -1,4 +1,6 @@
 import { util } from '@kit.ArkTS'
+import { common } from '@kit.AbilityKit'
+import { Voice } from '../Voice'
 import { Board, Client, Item, Route } from '../Client'
 import { Network } from '../Network'
 import { Demo } from '../Demo'
@@ -11,6 +13,9 @@ const panel = '#1D222C'
 @Entry
 @Component
 struct Index {
+  private voice: Voice = new Voice()
+  @State listening: string = ''
+  @State transcript: string = ''
   private client: Client = new Client(new Network())
   private scroll: Scroller = new Scroller()
   private transaction: string = ''
@@ -60,12 +65,17 @@ struct Index {
   }
 
   onPageHide(): void {
+    this.cancelVoice()
     clearInterval(this.timer)
     this.password = ''
     this.decision = ''
   }
 
   onBackPress(): boolean {
+    if (this.listening) {
+      this.cancelVoice()
+      return true
+    }
     if (this.busy) return true
     if (this.page === '首页' || this.page === '登录') return false
     this.back()
@@ -102,6 +112,45 @@ struct Index {
     }
     this.route = route
     this.go('写消息')
+  }
+
+  private voiceTarget(): Route {
+    return this.board.routes.find((r: Route) => r.room === this.route.room && r.agent === this.route.agent)
+      ?? this.board.routes[0]
+  }
+
+  private cancelVoice(): void {
+    this.voice.cancel()
+    this.listening = ''
+    this.transcript = ''
+  }
+
+  private dictate(): void {
+    if (this.busy || this.listening) return
+    this.scroll.scrollTo({ xOffset: 0, yOffset: 0 })
+    this.notice = ''
+    this.listening = '正在准备'
+    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
+    this.voice.start(ctx, (state: string, value: string) => {
+      if (state === '听写中') {
+        this.listening = state
+        this.transcript = value
+        return
+      }
+      this.listening = ''
+      this.transcript = ''
+      if (state === '错误') {
+        this.notice = value
+        return
+      }
+      const next = this.draft ? this.draft + ' ' + value : value
+      if (next.length > 500) {
+        this.notice = '超过 500 字，已保留原草稿'
+        return
+      }
+      this.draft = next
+      this.transaction = util.generateRandomUUID()
+    })
   }
 
   private async login(): Promise<void> {
@@ -239,7 +288,27 @@ struct Index {
   }
 
   @Builder
+  microphone(label: string, run: () => void) {
+    Button() {
+      Row({ space: 4 }) {
+        Image($r('app.media.mic')).width(20).height(20)
+        if (label) {
+          Text(label).fontSize(14).fontColor(accent).maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+      }
+    }.height(42).width(label ? '100%' : 44).backgroundColor('#0B3022')
+      .accessibilityText(label || '语音输入').onClick(run)
+  }
+
+  @Builder
   home() {
+    if (this.board.routes.length > 0) {
+      this.microphone('说给 ' + this.voiceTarget().name, () => {
+        this.compose(this.voiceTarget())
+        this.dictate()
+      })
+    }
     if (this.board.approvals.length > 0) {
       Button('待审批  ' + this.board.approvals.length).width('100%').height(40)
         .fontSize(16).fontColor('#FFD380').backgroundColor('#382910')
@@ -340,15 +409,30 @@ struct Index {
           })
         } else if (this.page === '写消息') {
           Text('发给 ' + this.route.name).fontColor(accent).fontSize(14).textAlign(TextAlign.Center)
-          TextArea({ placeholder: '输入指令', text: this.draft }).fontColor(Color.White)
-            .backgroundColor(panel).fontSize(15).height(60).maxLength(500)
-            .onChange((value: string) => {
-              this.draft = value
-              this.transaction = util.generateRandomUUID()
-            })
-          Button('发送').width('100%').height(40).fontSize(15).fontColor(accent)
-            .backgroundColor('#0B3022').enabled(!this.busy && this.draft.trim().length > 0)
-            .onClick(() => { this.submit() })
+          if (this.listening) {
+            Text(this.transcript || (this.listening === '听写中' ? '请说话…' : '正在准备…'))
+              .fontColor(Color.White).fontSize(15).textAlign(TextAlign.Center).maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Row({ space: 6 }) {
+              Button('取消').height(42).layoutWeight(1).backgroundColor(panel).fontSize(14)
+                .onClick(() => { this.cancelVoice() })
+              Button('说完了').height(42).layoutWeight(1).backgroundColor('#0B3022').fontColor(accent)
+                .fontSize(14).enabled(this.listening === '听写中').onClick(() => { this.voice.finish() })
+            }.width('100%')
+          } else {
+            TextArea({ placeholder: '输入指令', text: this.draft }).fontColor(Color.White)
+              .backgroundColor(panel).fontSize(15).height(60).maxLength(500)
+              .onChange((value: string) => {
+                this.draft = value
+                this.transaction = util.generateRandomUUID()
+              })
+            Row({ space: 6 }) {
+              this.microphone('', () => { this.dictate() })
+              Button('发送').layoutWeight(1).height(42).fontSize(15).fontColor(accent)
+                .backgroundColor('#0B3022').enabled(!this.busy && this.draft.trim().length > 0)
+                .onClick(() => { this.submit() })
+            }.width('100%')
+          }
         } else if (this.page === '待审批') {
           this.items(this.board.approvals)
         } else if (this.page === '最近消息') {
@@ -362,7 +446,7 @@ struct Index {
         } else {
           this.detail()
         }
-        if (this.page !== '首页' && this.page !== '登录' && this.page !== '退出登录' && !this.decision) {
+        if (!this.listening && this.page !== '首页' && this.page !== '登录' && this.page !== '退出登录' && !this.decision) {
           this.action('返回', muted, () => { this.back() })
         }
       }.width('78%').padding({ top: 22, bottom: 40 }).enabled(!this.busy)

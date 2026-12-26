@@ -9,3 +9,4 @@ local.properties
 *.csr
 *.jks
 .signing/
+entry/src/main/resources/rawfile/voice/
