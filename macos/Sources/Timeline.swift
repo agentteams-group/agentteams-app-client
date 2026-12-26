@@ -98,6 +98,7 @@ struct Timeline: View {
     let row: Conversation
     var compact = false
     @Binding var listHidden:Bool
+    var embedded = false
     @State private var roomsOpen = false
     @State private var search = ""
     @State private var searching = false
@@ -525,8 +526,8 @@ struct Timeline: View {
 
     private func header(active:[Execution],pending:ChatMessage?,latest:ChatMessage?) -> some View {
         HStack {
-            ReturnButton(store:store)
-            if !row.assistant && compact {
+            if !embedded { ReturnButton(store:store) }
+            if !embedded && !row.assistant && compact {
                 Button { roomsOpen.toggle() } label: { Image(systemName:"sidebar.left") }
                     .help("选择会话").accessibilityLabel("选择会话")
                     .popover(isPresented:$roomsOpen) {
@@ -534,7 +535,7 @@ struct Timeline: View {
                             roomsOpen = false
                         }.frame(width:285,height:395)
                     }
-            } else if !row.assistant {
+            } else if !embedded && !row.assistant {
                 let label = listHidden ? "显示会话列表" : "隐藏会话列表"
                 Button { listHidden.toggle() } label: { Image(systemName:"sidebar.left") }
                     .help(label).accessibilityLabel(label)
@@ -547,7 +548,7 @@ struct Timeline: View {
                 }
             }
             Spacer()
-            if !room.encrypted {
+            if !room.encrypted && !embedded {
                 RoomTokenMeter(api:store.api,session:store.session,room:room.id).id(room.id)
             }
             if !room.encrypted {

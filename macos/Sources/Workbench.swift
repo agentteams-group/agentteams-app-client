@@ -355,6 +355,11 @@ struct TaskPanel: View {
                 let stage = BoardStage(item)
                 Text(stage.rawValue).font(.system(size:13)).foregroundStyle(stage.color)
             }
+            if !archived, let context = DevelopmentContext(item,detail:detail) {
+                Button { store.openDevelopment(context) } label: {
+                    Label("研发工作台",systemImage:"chevron.left.forwardslash.chevron.right")
+                }
+            }
             ViewThatFits(in:.horizontal) {
                 HStack {
                     detailTabs
