@@ -22,6 +22,8 @@ Android、iOS 和 macOS 的共同实现目标和验收标准见 [App Client 功�
 
 [Wear OS 客户端](wearOS/README.md) 可单独安装到 Wear OS 3 及以上手表，复用 Android 的协议层和系统密钥库。
 
+[HarmonyOS 手表客户端](harmonyOS/README.md) 为开发中的独立 Wearable 工程，提供离线体验、助手私聊、任务列表和受限审批。尚无安装包。
+
 ```text
 android/
   app/                        Kotlin / Jetpack Compose App、Keystore
