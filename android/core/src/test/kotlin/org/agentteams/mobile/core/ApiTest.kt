@@ -985,6 +985,17 @@ class ApiTest {
         assertEquals("30000", request.requestUrl?.queryParameter("timeout"))
     }
 
+    @Test fun taskDeliveriesExcludeInputEvenWhenItSharesTheOutputName() = runBlocking {
+        enqueue("""{"files":[{"name":"sample.wav","artifactId":"source","kind":"input"},
+            {"name":"sample.wav","artifactId":"mix","kind":"output","version":"v2"},
+            {"name":"legacy.wav","artifactId":"legacy"}]}""")
+        val task = BoardTask("blue//qa", "qa", "", "blue", "验证", "", "completed", "qa", null, null)
+        val entries = api.taskFiles(session(), task)
+        assertEquals(listOf("mix", "legacy"), entries.map { it.artifactId })
+        assertEquals("v2", entries.first().version)
+        assertTrue(entries.all(TaskWorkbench.MUSIC::accepts))
+    }
+
     @Test fun taskFileUsesOriginalNestedPathAndVersionEvenWhenNamesMatch() = runBlocking {
         enqueue("""{"files":[{"name":"evidence/A/result.md","artifactId":"first","version":"v1","size":180},
             {"name":"evidence/B/result.md","artifactId":"second","version":"v2","size":0}]}""")

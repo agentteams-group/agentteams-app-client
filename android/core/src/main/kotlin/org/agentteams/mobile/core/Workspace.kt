@@ -122,7 +122,7 @@ enum class TaskWorkbench(val key: String, val title: String, private vararg val 
 }
 @Serializable data class WorkspaceFiles(val entries: List<WorkspaceFile> = emptyList())
 @Serializable data class TaskFile(val name: String, val artifactId: String? = null, val version: String? = null,
-    val size: Long? = null, val sensitive: Boolean = false) {
+    val size: Long? = null, val sensitive: Boolean = false, val kind: String? = null) {
     val displayName get() = name.substringAfterLast('/')
     val directory get() = name.substringBeforeLast('/', "")
 }
@@ -303,6 +303,7 @@ internal fun previewBytes(name: String, workspace: Boolean = false): Long {
 
 suspend fun ApiClient.taskFiles(s: AccountSession, task: BoardTask): List<TaskFile> =
     json.decodeFromString<TaskFiles>(controller(s, listOf("tasks", task.taskId, "files"), task.scope)).files
+        .filterNot { it.kind == "input" }
 private fun TaskFile.query(task: BoardTask) = task.scope + buildMap {
     put("name", name)
     artifactId?.let { put("artifactId", it) }
