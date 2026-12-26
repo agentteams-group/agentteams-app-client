@@ -142,7 +142,7 @@ private fun shortcut(key: String): NavigationAction? {
         "我的文件", "个人文件" -> return NavigationAction("open_page", "files")
         "任务动态", "任务进展", "最近有什么进展" -> return NavigationAction("open_task_board")
     }
-    if (Regex("然后|并且|删除|发送|取消|不要|不是|分享|转发|批准|拒绝|归档|别打开|别去|不要去|^(搜索|搜一下|搜|关闭|别|不)").containsMatchIn(title)) return null
+    if (Regex("然后|并且|删除|发送|取消|不要|不是|分享|转发|批准|拒绝|归档|别打开|别去|不要去|^(搜(?!索所有会话|全部消息)|关闭|别|不)").containsMatchIn(title)) return null
     for ((kind, regex) in namedCommands) {
         val name = regex.matchEntire(title)?.groupValues?.get(1) ?: continue
         if (name !in setOf("我的","这个","当前","指定","全部","所有")) return NavigationAction("locate", name, kind)
@@ -152,7 +152,17 @@ private fun shortcut(key: String): NavigationAction? {
 
 fun localNavigation(text: String): NavigationAction? {
     val command = text.filter(Char::isLetterOrDigit).lowercase()
-    shortcut(command)?.let { return it }
+    shortcut(command)?.let { action ->
+        // Keep the intent checks on normalized text, but search the literal identifier.
+        if (action.scope == "all_messages") {
+            val prefix = Regex("全局搜索|跨会话搜索?|搜索所有会话(?:里的)?|搜全部消息|搜全部消息").find(text)
+            if (prefix != null) {
+                val term = text.substring(prefix.range.last + 1).trim { it.isWhitespace() || it in "：:，,。！？!?" }
+                if (term.filter(Char::isLetterOrDigit).lowercase() == action.target) return action.copy(target = term)
+            }
+        }
+        return action
+    }
     if (command == "打开归档任务") return NavigationAction("open_page", "archived_tasks")
     return when (spokenTarget(command) ?: command) {
         "首页", "主页", "主页面", "手页", "首业", "应用首页", "主界面", "主屏幕", "首頁", "主頁", "home" -> NavigationAction("open_page", "home")

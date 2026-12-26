@@ -3,6 +3,19 @@ import ATCore
 @testable import ATUI
 
 final class VoiceNavigationTests: XCTestCase {
+    func testGlobalSearchPreservesIdentifiers() {
+        for term in ["q132-device81","Report_01.txt","release 1.3.2"] {
+            let action = VoiceNavigationAction.local("请帮我全局搜索 " + term + "。")
+            XCTAssertEqual(action?.scope,"all_messages")
+            XCTAssertEqual(action?.target,term)
+        }
+        XCTAssertNil(VoiceNavigationAction.local("全局搜索abc然后发送"))
+        for prefix in ["跨会话搜","跨会话搜索","搜索所有会话里的","搜全部消息"] {
+            XCTAssertEqual(VoiceNavigationAction.local(prefix + "a-b")?.target,"a-b")
+        }
+        XCTAssertNil(VoiceNavigationAction.local("搜索所有会话里的abc然后删除"))
+    }
+
     func testDraftOnlyCommands() {
         XCTAssertEqual(VoiceDraftCommand.content("请帮我在助手输入框里填入：Hello, 明天见！"),"Hello, 明天见！")
         XCTAssertEqual(VoiceDraftCommand.content("把收到写到输入框里"),"收到")

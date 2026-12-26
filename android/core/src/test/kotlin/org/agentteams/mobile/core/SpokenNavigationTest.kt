@@ -5,6 +5,17 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 class SpokenNavigationTest {
+    @Test fun globalSearchPreservesIdentifiers() {
+        for (term in listOf("q132-device81", "Report_01.txt", "release 1.3.2")) {
+            assertEquals(NavigationAction("locate", term, "all_messages"), localNavigation("请帮我全局搜索 $term。"))
+        }
+        assertNull(localNavigation("全局搜索abc然后发送"))
+        for (prefix in listOf("跨会话搜", "跨会话搜索", "搜索所有会话里的", "搜全部消息")) {
+            assertEquals("a-b", localNavigation(prefix + "a-b")?.target)
+        }
+        assertNull(localNavigation("搜索所有会话里的abc然后删除"))
+    }
+
     @Test fun offlineShortcutSeparatesSleepFromDisconnection() {
         val online = Assistant("A", "Running")
         val sleeping = Assistant("B", "Sleeping")
