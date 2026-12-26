@@ -300,6 +300,18 @@ class ApiClient(rootFile: java.io.File? = null, private val deviceName: String =
             put("iv",envelope.iv); put("ciphertext",envelope.ciphertext); put("wrappedKey",envelope.wrappedKey)
         })
 
+    suspend fun startAntigravity(s: AccountSession, ticket: SecureInputTicket): String {
+        val server = ServerAddress(s.controller)
+        require(server.acceptsSecureInput && secureInputId.matches(ticket.id))
+        ticket.check(ticket.id, s.userId)
+        require(ticket.isAntigravity && ticket.canEnter())
+        val response = request(server, listOf("api", "v1", "secure-inputs", ticket.id, "start"),
+            s.accessToken, "POST", body = buildJsonObject {}, noStore = true)
+        val link = requireNotNull(json.decodeFromString<JsonObject>(response).text("url"))
+        require(googleAccountLink(link, "/o/oauth2/"))
+        return link
+    }
+
     suspend fun cancelSecureInput(s: AccountSession,id: String): SecureInputTicket =
         secureInput(s,id,"cancel",buildJsonObject {})
 

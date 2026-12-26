@@ -241,6 +241,24 @@ internal fun ManagerSecureInputCard(context: ManagerInputContext, marker: Secure
     val focus = LocalFocusManager.current
     val permitted = remember(context.session.controller) { ServerAddress(context.session.controller).acceptsSecureInput }
 
+    val browser = androidx.compose.ui.platform.LocalUriHandler.current
+    fun openGoogle(current: SecureInputTicket) {
+        if (operation != null || !model.active(context)) return
+        generation++
+        error = null
+        credential = ""
+        operation = scope.launch {
+            try {
+                val link = current.verificationLink ?: model.api.startAntigravity(context.session, current)
+                if (model.active(context) && !expired && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    browser.openUri(link)
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { error = "无法打开 Google，请检查浏览器或重新申请授权。" }
+            finally { operation = null }
+        }
+    }
+
     fun apply(value: SecureInputTicket) {
         ticket = value
         if (!value.canEnter()) credential = ""
@@ -368,6 +386,9 @@ internal fun ManagerSecureInputCard(context: ManagerInputContext, marker: Secure
                 }
                 if (current.canEnter()) {
                     Text(current.description,style = typography.bodyMedium)
+                    if (current.isAntigravity) {
+                        Action("前往 Google 授权", enabled = operation == null && !expired, primary = true) { openGoogle(current) }
+                    }
                     AndroidView(
                         factory = { host ->
                             EditText(host).apply {
@@ -412,6 +433,9 @@ internal fun ManagerSecureInputCard(context: ManagerInputContext, marker: Secure
                         }
                     }
                 } else if (error == null) {
+                    if (current.verificationLink != null) {
+                        Action("前往 Google 验证账号", enabled = operation == null) { openGoogle(current) }
+                    }
                     Text(current.statusLabel,style = typography.labelMedium,
                         color = if (current.status == "saved") theme.tertiary else theme.onSurfaceVariant)
                 }
