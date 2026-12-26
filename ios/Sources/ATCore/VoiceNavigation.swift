@@ -1,5 +1,19 @@
 import Foundation
 
+public func offlineAssistantSummary(_ assistants: [(name: String, phase: String?, state: String?)]) -> String {
+    var offline = [String]()
+    var sleeping = [String]()
+    for agent in assistants {
+        if agent.phase == "Sleeping" || agent.state == "Sleeping" {
+            sleeping.append(agent.name)
+        } else if agent.phase != "Running" || agent.state == "Stopped" {
+            offline.append(agent.name)
+        }
+    }
+    let summary = offline.isEmpty ? "暂无离线助手" : "离线助手：" + offline.joined(separator: "、")
+    return sleeping.isEmpty ? summary : summary + "。休眠中：" + sleeping.joined(separator: "、")
+}
+
 // Local only. A recognized but incomplete instruction must never fall through to chat.
 package enum VoiceDraftCommand {
     package static func content(_ words: String) -> String? {

@@ -5,6 +5,16 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 class SpokenNavigationTest {
+    @Test fun offlineShortcutSeparatesSleepFromDisconnection() {
+        val online = Assistant("A", "Running")
+        val sleeping = Assistant("B", "Sleeping")
+        assertEquals("暂无离线助手", offlineAssistantSummary(listOf(online)))
+        assertEquals("暂无离线助手。休眠中：B", offlineAssistantSummary(listOf(sleeping)))
+        assertEquals("离线助手：D、E。休眠中：B、C", offlineAssistantSummary(listOf(online, sleeping,
+            Assistant("C", "Running", state = "Sleeping"), Assistant("D", "Running", state = "Stopped"),
+            Assistant("E", "Failed"))))
+    }
+
     @Test fun draftOnlyCommands() {
         assertNull(voiceDraftContent("把输入框的边框改成圆角"))
         assertEquals("Hello, 明天见！", voiceDraftContent("请帮我在助手输入框里填入：Hello, 明天见！"))

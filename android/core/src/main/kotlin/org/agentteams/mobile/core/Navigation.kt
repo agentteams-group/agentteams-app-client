@@ -7,6 +7,13 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.put
 
+fun offlineAssistantSummary(assistants: List<Assistant>): String {
+    val (sleeping, others) = assistants.partition { it.phase == "Sleeping" || it.state == "Sleeping" }
+    val offline = others.filter { it.phase != "Running" || it.state == "Stopped" }
+    val summary = if (offline.isEmpty()) "暂无离线助手" else "离线助手：" + offline.joinToString("、") { it.name }
+    return if (sleeping.isEmpty()) summary else summary + "。休眠中：" + sleeping.joinToString("、") { it.name }
+}
+
 @Serializable
 data class NavigationAction(val action: String, val target: String = "", val scope: String = "",
                             val correctedText: String? = null)
