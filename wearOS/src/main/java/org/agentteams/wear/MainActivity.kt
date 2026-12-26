@@ -90,13 +90,13 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable private fun Tile(icon: ImageVector, text: String, value: String = "", color: Color = Green,
-                             voice: Boolean = false, onClick: () -> Unit) {
+                             voice: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).clip(RoundedCornerShape(18.dp))
-        .background(if (voice) Color(0xFF06261C) else Panel).clickable(onClick = onClick)
+        .background(if (voice) Color(0xFF06261C) else Panel).clickable(enabled = enabled, onClick = onClick)
         .padding(horizontal = 11.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-        Icon(icon, null, tint = color, modifier = Modifier.size(16.dp))
-        Line(text, if (color == Red) Red else Color.White, lines = 1)
+        Icon(icon, null, tint = if (enabled) color else Muted, modifier = Modifier.size(16.dp))
+        Line(text, if (!enabled) Muted else if (color == Red) Red else Color.White, lines = 1)
         if (value.isNotEmpty()) {
             Spacer(Modifier.weight(1f))
             Line(value, color, small = true, lines = 1)
@@ -145,10 +145,17 @@ class MainActivity : ComponentActivity() {
     val compact = roundHome && LocalConfiguration.current.screenWidthDp < 210
     val edge = if (compact) 12.dp else if (round) 19.dp else 8.dp
     val scope = rememberCoroutineScope()
-    val scroll = rememberScrollState()
+    // Keep the list position while reading a card or composing its reply.
+    val listScroll = rememberScrollState()
+    val pageScroll = rememberScrollState()
+    val scroll = when (s.page) {
+        Page.PENDING, Page.RECENT, Page.RUNS -> listScroll
+        else -> pageScroll
+    }
     val focus = remember { FocusRequester() }
     LaunchedEffect(s.page, s.session?.id, s.issue, s.prompt) {
-        scroll.scrollTo(0)
+        if (s.page == Page.HOME) listScroll.scrollTo(0)
+        if (scroll !== listScroll || s.issue.isNotBlank()) scroll.scrollTo(0)
         focus.requestFocus()
     }
     val backGesture = if (s.page == Page.HOME) Modifier else Modifier.pointerInput(s.page) {
@@ -391,7 +398,7 @@ class MainActivity : ComponentActivity() {
         } catch (_: ActivityNotFoundException) { s.issue = "没有系统听写服务，可手动输入" }
     }
     Field("轻点输入文字", s.draft) { s.draft = it }
-    Tile(Icons.AutoMirrored.Outlined.Send, "确认发送") {
+    Tile(Icons.AutoMirrored.Outlined.Send, "确认发送", enabled = !s.busy && s.draft.isNotBlank()) {
         if (s.draft.isNotBlank()) s.submit(if (parent?.run != null) Action.Control(parent, s.draft)
             else Action.Message(route, s.draft, parent))
     }
@@ -435,5 +442,24 @@ class MainActivity : ComponentActivity() {
         }
         Line("系统定期检查，提醒可能延迟", Muted, true)
     }
-    Tile(Icons.AutoMirrored.Outlined.ExitToApp, "退出登录", color = Red) { s.logout() }
+    var confirmingLogout by remember { mutableStateOf(false) }
+    Tile(Icons.AutoMirrored.Outlined.ExitToApp, "退出登录", color = Red, enabled = !s.busy) { confirmingLogout = true }
+    if (confirmingLogout) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { confirmingLogout = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Column(Modifier.fillMaxSize().background(Color.Black).verticalScroll(rememberScrollState())
+                .padding(horizontal = 28.dp, vertical = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)) {
+                Line("退出手表登录？")
+                Tile(Icons.Outlined.Close, "取消") { confirmingLogout = false }
+                Tile(Icons.AutoMirrored.Outlined.ExitToApp, "确认退出", color = Red) {
+                    confirmingLogout = false
+                    s.logout()
+                }
+            }
+        }
+    }
 }
