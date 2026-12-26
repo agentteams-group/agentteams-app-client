@@ -77,6 +77,16 @@ import WatchKit
     }
 }
 
+private struct PrivacyLink: View {
+    var body: some View {
+        NavigationLink("隐私政策") {
+            ScrollView {
+                Text(ClientPrivacy.policy).font(.watchBody).frame(maxWidth: .infinity, alignment: .leading)
+            }.navigationTitle("隐私政策")
+        }
+    }
+}
+
 private struct SignIn: View {
     @EnvironmentObject var store: WatchStore
     @State private var address = "https://"
@@ -126,7 +136,9 @@ private struct SignIn: View {
             if address.lowercased().hasPrefix("http://") {
                 Text("HTTP 未加密，仅限可信局域网").font(.watchMeta).foregroundStyle(Color.warning)
             }
-            Tile(icon: "arrow.right", color: .brand, title: "登录") {
+            PrivacyLink()
+            Text(ClientPrivacy.consent).font(.watchMeta)
+            Tile(icon: "arrow.right", color: .brand, title: "同意并登录") {
                 submit()
             }.disabled(store.busy || name.isEmpty || password.isEmpty)
         }
@@ -210,6 +222,7 @@ private struct Page: View {
                 }
             case .settings:
                 AccountIdentity().id(store.session?.userID)
+                PrivacyLink()
                 PushSettings()
                 Tile(icon: "rectangle.portrait.and.arrow.right", color: .warning, title: "退出登录") {
                     Task { await store.logout() }

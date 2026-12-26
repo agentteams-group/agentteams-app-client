@@ -1,6 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { notify } from './gateway.mjs'
+import { apnsEndpoint, notify } from './gateway.mjs'
+
+test('APNs defaults to sandbox and rejects unknown environments', () => {
+  assert.equal(apnsEndpoint(), 'https://api.sandbox.push.apple.com')
+  assert.equal(apnsEndpoint('production'), 'https://api.push.apple.com')
+  assert.throws(() => apnsEndpoint('prod'), /APNS_ENV/)
+})
 
 const device = {pushkey:'a'.repeat(64),app_id:'watch',data:{recipient:'@alice:example'}}
 const event = {event_id:'$event',room_id:'!room',sender:'@bot:example',type:'m.room.message',devices:[device]}
