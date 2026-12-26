@@ -70,6 +70,20 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testComposerVoiceStaysActiveAfterReleaseAndDraft() throws {
+        let app = try launchVoiceNavigation(["打开 AgentTeams 助手"],continuous:"填入：调整第三页")
+        app.buttons["navigation.voice"].firstMatch.tap()
+        let input = app.textFields["chat.composer"]
+        XCTAssertTrue(input.wait(for:\.isEnabled,toEqual:true,timeout:10))
+        app.buttons["语音输入"].firstMatch.press(forDuration:0.85)
+        let stop = app.buttons["停止持续语音"]
+        XCTAssertTrue(stop.waitForExistence(timeout:3))
+        wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@", "调整第三页"),object:input)],timeout:10)
+        stop.tap()
+        XCTAssertTrue(stop.waitForNonExistence(timeout:3))
+    }
+
+    @MainActor
     func testVoiceFillOnlyAppendsToDraft() throws {
         let app = try launchVoiceNavigation(["打开 AgentTeams 助手", "填入：打开首页"],continuous:"填入：停止当前执行")
         let mic = app.buttons["navigation.voice"].firstMatch

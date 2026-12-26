@@ -96,6 +96,7 @@ struct ContinuousSpeech: View {
     let navigate: (VoiceNavigationAction,String) -> Void
     let insertDraft: (String) -> Void
     let submit: (String,String,Execution?) async -> Bool
+    var fromComposer = false
     private var input: SpeechInput { controls.input }
     @Environment(\.scenePhase) private var phase
     @AppStorage("speech.language") private var language = SpeechLanguage.chinese
@@ -214,7 +215,7 @@ struct ContinuousSpeech: View {
                     if ["结束语音","退出持续语音","停止监听"].contains(command) { close(); return }
                     if command == "暂停监听" { suspend("已暂停",pending); return }
                     if let content = VoiceDraftCommand.content(snapshot) {
-                        close()
+                        if fromComposer { restart() } else { close() }
                         insertDraft(content)
                         return
                     }
@@ -302,7 +303,7 @@ struct ContinuousSpeech: View {
         if clear { pending = "" }
         controls.expanded = false
         paused = false; controls.review = nil
-        status = currentAssistant == nil ? "持续语音 · 可继续说导航指令" : "持续语音 · 停顿一秒后自动发送"
+        status = currentAssistant == nil ? "持续语音 · 可继续说导航指令" : "持续语音 · 明确指令自动发送"
         cycle = UUID()
     }
     private func deliver(_ text:String,_ action:String,_ target:Execution?) async {

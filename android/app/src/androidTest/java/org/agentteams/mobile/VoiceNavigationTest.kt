@@ -159,6 +159,25 @@ class VoiceNavigationTest {
         compose.runOnIdle { assertFalse(opened) }
     }
 
+    @Test fun composerListeningCannotFollowAnotherRoom() {
+        val model = model()
+        var state by mutableStateOf(initial.copy(session = AccountSession("matrix","controller","","@me:s"),
+            selectedRoom = RoomDestination("!a:s","任务")))
+        val speech = NavigationSpeech().apply { start("!a:s") }
+        compose.setContent {
+            AppTheme {
+                Box(Modifier.fillMaxSize()) {
+                    NavigationSpeechHost(state,model,speech,state.selectedRoom!!.id) { _, _, _ -> }
+                }
+            }
+        }
+        compose.runOnIdle {
+            assertTrue(speech.enabled)
+            state = state.copy(selectedRoom = RoomDestination("!b:s","另一个任务"))
+        }
+        compose.runOnIdle { assertFalse(speech.enabled) }
+    }
+
     @Test fun pausedNavigationRemainsAccessibleAfterRouteChange() {
         val model = model()
         val state = initial.copy(session = AccountSession("matrix","controller","","@me:s"))

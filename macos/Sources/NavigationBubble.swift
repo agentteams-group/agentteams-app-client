@@ -121,9 +121,11 @@ struct NavigationBubble: View {
             if next != .active && voice.session.phase != .authorizing { dismiss() }
         }
         .onChange(of:store.section) { _,_ in
+            if store.listeningRoom != nil { dismiss(); return }
             if continuous && jump == nil && !sending { paused ? pause() : restart() }
         }
         .onChange(of:store.selected) { _,_ in
+            if store.listeningRoom != nil { dismiss(); return }
             if continuous && jump == nil && !sending { paused ? pause() : restart() }
         }
         .onChange(of:confirmation.flatMap { active($0.room) }) { _, current in
@@ -193,13 +195,13 @@ struct NavigationBubble: View {
 
     private func active(_ room:String) -> Execution? {
         guard let chat = store.matrix.rooms[room] else { return nil }
+        if store.listeningRoom == room && !store.conversations.contains(where:{ $0.id == room && $0.assistant }) { return nil }
         return Execution.active(chat,user:store.user,agents:store.agentIDs).first
     }
 
     private func deliver(_ room:String,_ text:String,_ run:Execution?,queue:Bool,stop:Bool = false) async {
-        guard VoiceDraftCommand.content(text) == nil, presented, store.session?.id == signed.account.id, store.section == .assistant,
+        guard VoiceDraftCommand.content(text) == nil, presented, store.session?.id == signed.account.id, store.acceptsSpeech(room),
               store.selected == room, store.hydrated.contains(room), !store.missingHistory(room),
-              store.conversations.contains(where:{ $0.id == room && $0.assistant }),
               !store.isArchived(room), store.canAccessRoom(room), store.canPost(room),
               active(room) == run, run.map({ !store.isStopping($0,in:room) }) ?? true,
               !stop || run?.stop == true else { pause(); notice = "会话已变化，未发送"; return }
@@ -225,8 +227,7 @@ struct NavigationBubble: View {
         do {
             if let content = VoiceDraftCommand.content(text) {
                 pause()
-                guard !content.isEmpty, let room, store.session?.id == signed.account.id, store.section == .assistant,
-                      store.conversations.contains(where:{ $0.id == room && $0.assistant }),
+                guard !content.isEmpty, let room, store.session?.id == signed.account.id, store.acceptsSpeech(room),
                       store.canPost(room), !store.isArchived(room), !store.sending.contains(room),
                       store.drafts[room]?.edit == nil, store.drafts[room]?.attempt == nil else {
                     notice = "请在可用的助手输入框中填入内容，未发送。"
@@ -236,7 +237,7 @@ struct NavigationBubble: View {
                 draft.text += (draft.text.isEmpty ? "" : " ") + content
                 draft.transaction = UUID().uuidString
                 store.drafts[room] = draft
-                dismiss()
+                if store.listeningRoom != nil { restart() } else { dismiss() }
                 return
             }
             if continuous && ["结束语音","退出持续语音","停止监听"].contains(text.filter(\.isLetter)) { dismiss(); return }
@@ -267,7 +268,7 @@ struct NavigationBubble: View {
                 if let navigation = intent.navigation { action = navigation }
                 else {
                     if intent.action == "hold" { held = text; restart(keep:true); return }
-                    guard let room,store.section == .assistant,intent.action != "ignore" else { restart(); return }
+                    guard let room,store.acceptsSpeech(room),intent.action != "ignore" else { restart(); return }
                     switch (intent.action,run) {
                     case ("send",nil),("supplement",.some),("queue",.some):
                         await deliver(room,text,run,queue:intent.action == "queue")

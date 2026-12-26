@@ -247,11 +247,11 @@ private suspend fun recordAudio(window: LocalSpeechWindow?, volume: (Float) -> U
     }
     if (!busy) normal {
         val start = { error(null); recordedRoute = route; permission.launch(Manifest.permission.RECORD_AUDIO) }
-        if (navigation && longPress != null) {
-            Box(Modifier.size(48.dp).combinedClickable(enabled = enabled, onClick = start,
-                onLongClickLabel = "持续语音，停顿一秒后自动发送", onLongClick = longPress),
+        if (longPress != null) {
+            Box(Modifier.size(if (navigation) 48.dp else 36.dp,48.dp).combinedClickable(enabled = enabled, onClick = start,
+                onLongClickLabel = "持续语音，明确指令自动发送", onLongClick = longPress),
                 contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.MicNone, "语音导航", Modifier.size(19.dp))
+                Icon(Icons.Outlined.MicNone, if (navigation) "语音导航" else "语音", Modifier.size(19.dp))
             }
         } else IconButton(modifier = Modifier.size(if (navigation) 48.dp else 36.dp, 48.dp), enabled = enabled, onClick = start) {
             Icon(Icons.Outlined.MicNone, if (navigation) "语音导航" else "语音", Modifier.size(19.dp))

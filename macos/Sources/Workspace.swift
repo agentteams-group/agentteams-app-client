@@ -189,6 +189,12 @@ struct QueuedDraft: Identifiable {
     var voiceRoom: VoiceRoomRequest?
     var voiceEvents: [String:String] = [:]
     var voiceComposer: VoiceRoomRequest?
+    var listeningRoom: String?
+    func acceptsSpeech(_ room:String) -> Bool {
+        guard selected == room else { return false }
+        if let bound = listeningRoom { return bound == room }
+        return section == .assistant && conversations.contains(where:{ $0.id == room && $0.assistant })
+    }
     var lastVoiceFile: WorkFile?
     var priorChat: String? { history.reversed().compactMap { $0.room }.first { $0 != selected && canAccessRoom($0) } }
     var showArchivedChats = false

@@ -353,7 +353,14 @@ struct VoiceStatus: View {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var startComposerVoice: (() -> Void)? = nil
+    @Entry var composerVoiceAllowed = false
+}
+
 struct VoiceButton: View {
+    @Environment(\.startComposerVoice) private var startContinuous
+    @Environment(\.composerVoiceAllowed) private var allowed
     @AppStorage("speech.language") private var language = SpeechLanguage.chinese
     @Bindable var voice: SpeechInput
     let scope: String
@@ -376,21 +383,42 @@ struct VoiceButton: View {
         }
     }
 
+    private func record() {
+        voice.prepare(language,scope:scope)
+        if voice.authorized && voice.local {
+            let prompt = voice.draft.id
+            Task { await voice.start(localOnly:true,prompt:prompt) }
+        } else { voice.presented = true }
+    }
+
+    private var microphone: some View {
+        Image(systemName:"mic").dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .composerToolTarget(width:36,accessibilityWidth:44)
+            .contentShape(Rectangle())
+    }
+
     var body: some View {
-        Button {
-            voice.prepare(language,scope:scope)
-            if voice.authorized && voice.local {
-                let prompt = voice.draft.id
-                Task { await voice.start(localOnly:true,prompt:prompt) }
-            } else { voice.presented = true }
-        } label: {
-            Image(systemName:"mic").dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                .composerToolTarget(width:36,accessibilityWidth:44)
-        }.accessibilityLabel("语音输入")
+        Group {
+            if allowed, let startContinuous {
+                microphone.gesture(LongPressGesture(minimumDuration:0.55).exclusively(before:TapGesture()).onEnded { result in
+                    switch result {
+                    case .first: startContinuous()
+                    case .second: record()
+                    }
+                })
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { record() }
+                .accessibilityAction(named:"持续语音") { startContinuous() }
+                .accessibilityHint("长按开启持续语音，明确指令自动发送")
+            } else {
+                Button(action:record) { microphone }
+                    .contextMenu { if !voice.draft.busy { languages } }
+                    .accessibilityHint("长按选择识别语言")
+            }
+        }
+        .accessibilityLabel("语音输入")
         .accessibilityValue(voice.authorized ? "已授权" : "未授权")
-        .accessibilityHint("长按选择识别语言")
         .disabled(voice.draft.busy)
-        .contextMenu { if !voice.draft.busy { languages } }
         .sheet(isPresented:$voice.presented) {
             VStack(alignment:.leading,spacing:10) {
                 HStack {

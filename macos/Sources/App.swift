@@ -163,7 +163,14 @@ struct RootView: View {
                 NavigationBubble(store:store,signed:signed,presented:$navigating,continuous:continuousVoice).id(signed.account.id)
             }
         }
-        .onChange(of:store.session?.id) { _,_ in navigating = false }
+        .onChange(of:store.listeningRoom) { _,room in
+            continuousVoice = room != nil
+            navigating = room != nil
+        }
+        .onChange(of:navigating) { _,active in
+            if !active { store.listeningRoom = nil }
+        }
+        .onChange(of:store.session?.id) { _,_ in navigating = false; store.listeningRoom = nil }
         .sheet(isPresented:$store.showArchivedChats) { TopicBrowser(store:store,parent:nil) }
         .sheet(item:$store.voiceTopicParent) { TopicBrowser(store:store,parent:$0) }
         .sheet(isPresented:$store.showAccountInfo) {

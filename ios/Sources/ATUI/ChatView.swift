@@ -1246,8 +1246,16 @@ struct ChatView: View {
                         Color.clear.frame(height:44)
                             .onGeometryChange(for:CGRect.self) { $0.frame(in:.named("composer")) } action: { composerSlot = $0 }
                         #if os(iOS)
-                        VoiceButton(voice:voice,scope:key)
-                            .id("voice/" + key).disabled(continuous || !voiceBusy && (!canCompose || !ready || draft.busy || sending || draft.edit != nil))
+                        if continuous {
+                            Button { listening?.wrappedValue = false } label: {
+                                Image(systemName:"stop.circle.fill").foregroundStyle(.red).composerToolTarget()
+                            }.accessibilityLabel("停止持续语音")
+                        } else {
+                            VoiceButton(voice:voice,scope:key)
+                                .environment(\.composerVoiceAllowed, !destination.newTopic && thread == nil &&
+                                    (isAssistant || store.tasks.contains { $0.roomID == destination.id }))
+                                .id("voice/" + key).disabled(!voiceBusy && (!canCompose || !ready || draft.busy || sending || draft.edit != nil))
+                        }
                         #endif
                     }
                     .opacity(recordingBar ? 0 : 1).allowsHitTesting(!recordingBar).accessibilityHidden(recordingBar)

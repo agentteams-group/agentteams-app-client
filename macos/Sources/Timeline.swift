@@ -479,7 +479,7 @@ struct Timeline: View {
                 } else { Composer(store:store,room:room,focused:$composerFocused,focusDraft:focusDraft,onSend:{
                                   guard draft.thread == nil else { return }
                                   destination = "end"
-                              },active:active,assistant:row.assistant,
+                              },active:active,assistant:row.assistant,embedded:embedded,
                                   group:store.matrix.usesGroupReadStatus(room:room.id,assistant:row.assistant)).id(draft.thread) }
             }
         }
@@ -1089,6 +1089,7 @@ struct Composer: View {
     let onSend: () -> Void
     let active:[Execution]
     let assistant:Bool
+    var embedded = false
     let group:Bool
     @State private var voice = VoiceInput()
     @Environment(\.scenePhase) private var phase
@@ -1184,8 +1185,13 @@ struct Composer: View {
                     Self.handleReturn(in:NSApp.keyWindow?.firstResponder as? NSTextView,modifiers:key.modifiers,submit:submit)
                 }
             HStack(spacing:9) {
-                if let signed = store.signed {
-                    VoiceControls(store:store,voice:voice,signed:signed) {
+                if store.listeningRoom == room.id {
+                    Button("停止持续语音",systemImage:"stop.circle.fill") { store.listeningRoom = nil }
+                        .labelStyle(.iconOnly).foregroundStyle(.red).help("停止持续语音")
+                } else if let signed = store.signed {
+                    let allowed = (embedded || assistant || store.records.contains { $0.room == room.id }) &&
+                        draft.thread == nil && draft.edit == nil && draft.attempt == nil
+                    VoiceControls(store:store,voice:voice,signed:signed,room:allowed ? room.id : nil) {
                         if store.drafts[room.id] == nil { store.drafts[room.id] = Draft() }
                         recordingTarget = (signed.account.id,draft.transaction,destination)
                     }.disabled(voice.session.holdsSend || busy)
