@@ -6,6 +6,8 @@ struct TaskWorkspaceView: View {
     let context: TaskWorkspaceContext
     let room: ChatRoom
     let row: Conversation
+    @State private var focus = false
+    @State private var slideJump: SlideJump?
     @State private var layout = FilmLayout.list
     @State private var jump: FilmJump?
     @State private var expanded = false
@@ -45,6 +47,12 @@ struct TaskWorkspaceView: View {
             .filter { seen.insert($0.agent).inserted }.prefix(4).sorted { $0.agent < $1.agent }
     }
 
+    private func reviewTab(_ title:String,selected:Bool,action:@escaping () -> Void) -> some View {
+        Button(title,action:action).buttonStyle(.plain).frame(height:55).padding(.horizontal,5)
+            .foregroundStyle(selected ? Color.primary : Color.muted)
+            .overlay(alignment:.bottom) { if selected { Color.tabIndicator.frame(height:2) } }
+    }
+
     var body: some View {
         GeometryReader { geo in
             let narrow = geo.size.width < 980
@@ -52,15 +60,17 @@ struct TaskWorkspaceView: View {
                 HStack {
                     TaskNavigationButton(store:store)
                     ReturnButton(store:store)
-                    if context.kind == .video {
-                        Text("任务详情  /  短剧审片  /").foregroundStyle(Color.muted)
+                    if context.kind != .development {
+                        Text(context.kind == .ppt ? "任务详情  /  PPT 审稿  /" : "任务详情  /  短剧审片  /").foregroundStyle(Color.muted)
                         Text(current.title).lineLimit(1).bold().frame(maxWidth:240,alignment:.leading)
                         Spacer()
-                        ForEach(FilmLayout.allCases,id:\.self) { mode in
-                            Button(mode.rawValue) { layout = mode }.buttonStyle(.plain)
-                                .frame(height:55).padding(.horizontal,5)
-                                .foregroundStyle(layout == mode ? Color.primary : Color.muted)
-                                .overlay(alignment:.bottom) { if layout == mode { Color.tabIndicator.frame(height:2) } }
+                        if context.kind == .ppt {
+                            reviewTab("逐页审稿",selected:!focus) { focus = false }
+                            reviewTab("专注阅读",selected:focus) { focus = true }
+                        } else {
+                            ForEach(FilmLayout.allCases,id:\.self) { mode in
+                                reviewTab(mode.rawValue,selected:layout == mode) { layout = mode }
+                            }
                         }
                         Spacer()
                         if !narrow { Text("任务协作 · 消息发送至原房间").foregroundStyle(Color.muted).font(.caption) }
@@ -74,23 +84,29 @@ struct TaskWorkspaceView: View {
                         Button(chat ? "返回预览" : "任务群聊") { chat.toggle() }
                     }
                     Button { store.goBack() } label: { Image(systemName:"xmark") }.help("返回任务")
-                }.padding(.horizontal,16).frame(height:context.kind == .video ? 56 : 48)
+                }.padding(.horizontal,16).frame(height:context.kind == .development ? 48 : 56)
                 Divider()
                 HStack(spacing:0) {
-                    if !narrow || !chat {
-                        if context.kind != .video {
+                    if context.kind == .development {
+                        if !narrow || !chat {
                             overview.frame(width:min(245,geo.size.width * 0.19))
                             Divider()
-                        }
-                        if context.kind == .development {
                             center
-                        } else {
-                            MediaReview(store:store,context:context,children:children,layout:layout,jump:jump)
                         }
+                    } else {
+                        let hidden = narrow && chat
+                        MediaReview(store:store,context:context,children:children,layout:layout,jump:jump,focus:focus,slideJump:slideJump)
+                            .overlay(alignment:.topTrailing) {
+                                ReviewActivity(store:store,room:room).padding(.top,62).padding(.trailing,20)
+                            }
+                            .frame(width:hidden ? geo.size.width : nil)
+                            .frame(width:hidden ? 0 : nil).clipped()
+                            .allowsHitTesting(!hidden).accessibilityHidden(hidden)
                     }
                     if !narrow || chat {
                         Divider()
                         Timeline(store:store,room:room,row:row,compact:true,listHidden:.constant(true),embedded:true,
+                                 slideJump:context.kind == .ppt ? { point in slideJump = point; chat = false } : nil,
                                  filmJump:context.kind == .video ? { point in jump = point; chat = false } : nil)
                             .frame(width:narrow ? nil : max(330,geo.size.width * 0.31))
                     }

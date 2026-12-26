@@ -19,8 +19,8 @@ enum TaskWorkspaceKind: String, CaseIterable {
     }
     func includesSource(_ file: WorkFile) -> Bool {
         if accepts(file) { return true }
-        guard self == .video, !file.sensitive, !file.directory else { return false }
-        return file.path == "preview/current.json" || (file.type == "md" &&
+        guard self != .development, !file.sensitive, !file.directory else { return false }
+        return file.path == "preview/current.json" || (self == .video && file.type == "md" &&
             file.path.range(of:"storyboard|分镜",options:[.regularExpression,.caseInsensitive]) != nil)
     }
     func accepts(_ file: WorkFile) -> Bool {

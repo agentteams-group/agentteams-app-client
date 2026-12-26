@@ -7,9 +7,10 @@ struct MediaReview: View {
     let children: [WorkItemRecord]
     let layout: FilmLayout
     let jump: FilmJump?
+    let focus: Bool
+    let slideJump: SlideJump?
     @State private var catalogs: [String:[WorkFile]] = [:]
     @State private var loaded: [String:String] = [:]
-    @State private var pinned: String?
     @State private var refresh = 0
     @State private var loading = true
     @State private var revision = 0
@@ -21,30 +22,36 @@ struct MediaReview: View {
         return [current] + children.filter { !$0.workflowNode && !$0.key.isEmpty && $0.id != current.id }
     }
     private var files: [WorkFile] {
-        var versions = Set<[String]>()
+        var seen = Set<String>()
         return tasks.flatMap { catalogs[$0.id] ?? [] }.filter { file in
-            guard context.kind.accepts(file),case .task(_,let entry) = file.source else { return false }
-            let version = entry.text("version")
-            return versions.insert([file.path, version.isEmpty ? file.id : version]).inserted
+            guard context.kind.accepts(file),case .task(_,let entry) = file.source,
+                  entry.text("kind") != "input" else { return false }
+            return seen.insert(file.id).inserted
         }
+    }
+
+    private func watches(_ task:WorkItemRecord) -> Bool {
+        task.stage == "进行中" || ["assigned","revision","in_progress"].contains(task.status)
     }
 
     var body: some View {
         let choices = ready ? files : []
-        let selected = choices.first { $0.id == pinned } ?? preferred(choices)
+        let sources = tasks.flatMap { catalogs[$0.id] ?? [] }
         Group {
             if context.kind == .video {
                 FilmReview(store:store,room:context.room,files:choices,preferred:preferred(choices),layout:layout,
                            jump:jump,loading:loading,failed:failed,refresh:{ refresh += 1 },
-                           sources:tasks.flatMap { catalogs[$0.id] ?? [] }.filter { $0.type == "md" || $0.path == "preview/current.json" })
+                           sources:sources.filter { $0.type == "md" || $0.path == "preview/current.json" })
             } else {
-                slides(choices,selected:selected)
+                SlideReview(store:store,room:context.room,files:choices,preferred:preferred(choices),
+                            locators:sources.filter { $0.path == "preview/current.json" },focus:focus,
+                            jump:slideJump,loading:loading,failed:failed,refresh:{ refresh += 1 })
             }
         }
-        .task(id:context.kind == .video && tasks.contains { $0.stage == "进行中" }) {
-            guard context.kind == .video && tasks.contains(where:{ $0.stage == "进行中" }) else { return }
+        .task(id:tasks.contains(where:watches)) {
+            guard tasks.contains(where:watches) else { return }
             while !Task.isCancelled {
-                do { try await Task.sleep(for:.seconds(20)) } catch { return }
+                do { try await Task.sleep(for:.seconds(context.kind == .ppt ? 2 : 20)) } catch { return }
                 if !loading && NSApp.isActive { revision += 1 }
             }
         }
@@ -54,7 +61,7 @@ struct MediaReview: View {
             failed = false
             defer { if !Task.isCancelled { loading = false; ready = true } }
             for task in tasks {
-                let key = "\(refresh)/\(task.status)/" + (task.stage == "进行中" ? String(revision) : "")
+                let key = "\(refresh)/\(task.status)/" + (watches(task) ? String(revision) : "")
                 if loaded[task.id] == key { continue }
                 if task.id == context.item.id && refresh == 0 && revision == 0 && task.status == context.item.status && !context.files.isEmpty {
                     catalogs[task.id] = context.files
@@ -62,7 +69,10 @@ struct MediaReview: View {
                     do {
                         let list = try await store.api.outputs(session,task:task)
                         guard !Task.isCancelled, store.session?.id == session.id else { return }
-                        catalogs[task.id] = list.filter(context.kind.includesSource)
+                        let next = list.filter(context.kind.includesSource)
+                        if catalogs[task.id]?.map(\.id) != next.map(\.id) || loaded[task.id]?.hasPrefix("\(refresh)/\(task.status)/") != true {
+                            catalogs[task.id] = next
+                        }
                     } catch {
                         if Task.isCancelled { return }
                         failed = true
@@ -74,50 +84,48 @@ struct MediaReview: View {
         }
     }
 
-    private func slides(_ choices:[WorkFile],selected:WorkFile?) -> some View {
-        VStack(spacing:0) {
-            HStack {
-                if let selected {
-                    Picker("版本",selection:Binding(get:{ selected.id },set:{ pinned = $0 })) {
-                        ForEach(choices) { file in
-                            Text(label(file)).tag(file.id)
-                        }
-                    }.lineLimit(1)
-                } else {
-                    Text(context.kind == .ppt ? "演示文稿" : "视频").bold()
-                }
-                Spacer()
-                if loading { ProgressView().controlSize(.small) }
-                Button { refresh += 1 } label: { Image(systemName:"arrow.clockwise") }
-                    .disabled(loading).help("刷新任务文件").accessibilityLabel("刷新任务文件")
-            }.padding(12)
-            Divider()
-            if failed { Text("部分任务文件读取失败，请刷新重试。").foregroundStyle(Color.danger).padding(8) }
-            if loading && pinned == nil && !context.detail.rows("artifacts").isEmpty {
-                ProgressView().frame(maxWidth:.infinity,maxHeight:.infinity)
-            } else if let selected {
-                FilePreview(embedded:true,store:store,file:selected).id(selected.id)
-            } else {
-                ContentUnavailableView(loading ? "读取任务文件中" : "等待可预览的文件",systemImage:context.kind.symbol,
-                    description:Text("可先查看任务进度，在群聊中与成员沟通。"))
-            }
-        }.frame(maxWidth:.infinity,maxHeight:.infinity)
-    }
-
     private func preferred(_ files: [WorkFile]) -> WorkFile? {
         for final in context.detail.rows("artifacts") where !final.text("version").isEmpty {
             if let match = files.first(where:{ file in
-                guard case .task(_,let entry) = file.source else { return false }
+                guard case .task(let node,let entry) = file.source else { return false }
                 return file.path == final.text("name") && entry.text("version") == final.text("version")
+                    && (final.text("taskId").isEmpty || node.key == final.text("taskId"))
+                    && (final.text("artifactId").isEmpty || entry.text("artifactId") == final.text("artifactId"))
             }) { return match }
         }
-        return files.first
+        return files.first { !$0.path.contains("/") } ?? files.first
+    }
+}
+
+// Reuse the room's execution events. An active tool is not proof of a published revision.
+struct ReviewActivity: View {
+    let store: Workspace
+    let room: ChatRoom
+
+    var body: some View {
+        if store.hydrated.contains(room.id) {
+            let active = Execution.active(room,user:store.user,agents:store.agentIDs)
+            VStack(alignment:.trailing,spacing:6) {
+                ForEach(active,id:\.agent) { run in
+                    let name = String(run.agent.dropFirst().prefix { $0 != ":" })
+                    let tool = currentTool(run)
+                    HStack(spacing:6) {
+                        Avatar(store:store,name:name,pictures:[store.portrait(run.agent,in:room)],size:22)
+                        Text(name + " · " + (tool ?? "任务执行中")).font(.caption).lineLimit(1)
+                    }.padding(5).background(.regularMaterial,in:Capsule())
+                        .overlay(Capsule().stroke(Color.tabIndicator)).fixedSize()
+                }
+            }.allowsHitTesting(false)
+        }
     }
 
-    private func label(_ file: WorkFile) -> String {
-        guard case .task(_,let entry) = file.source else { return file.name }
-        let draft = entry.text("kind") == "intermediate" ? "草稿 · " : ""
-        let version = entry.text("version")
-        return draft + file.path + (version.isEmpty ? "" : " · " + version.prefix(7))
+    private func currentTool(_ run:Execution) -> String? {
+        guard let feed = store.feeds[room.id],let anchor = feed.controlAnchor(run),
+              let tools = feed.process[anchor] else { return nil }
+        for block in tools.reversed() {
+            let tool = ToolActivity(block,index:0)
+            if tool.call && tool.running { return tool.title }
+        }
+        return nil
     }
 }
