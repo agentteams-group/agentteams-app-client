@@ -99,6 +99,7 @@ struct Timeline: View {
     var compact = false
     @Binding var listHidden:Bool
     var embedded = false
+    var slideJump: ((SlideJump) -> Void)?
     var filmJump: ((FilmJump) -> Void)?
     @State private var roomsOpen = false
     @State private var search = ""
@@ -826,6 +827,11 @@ struct Timeline: View {
                             if notice.isMention { Text("@你") }
                         }
                     }.font(.system(size:13))
+                }
+                if let slideJump, let link = SlideJump.parse(item.body) {
+                    Button("回看第 \(link.page) 页",systemImage:"rectangle.on.rectangle") {
+                        slideJump(link)
+                    }.buttonStyle(.link)
                 }
                 if let filmJump, let (reference,point) = FilmPoint.parse(item.body) {
                     Button("定位到 " + FilmPoint.clock(point.seconds),systemImage:"play.rectangle") {
