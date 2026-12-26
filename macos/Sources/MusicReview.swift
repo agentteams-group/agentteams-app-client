@@ -2,6 +2,32 @@ import SwiftUI
 import AVFoundation
 import ATCore
 
+// Dashboard music/review.tsx embeds the exact artifact reference in chat.
+struct MusicJump: Identifiable {
+    let id = UUID()
+    let start, end: Double
+    let reference: String
+
+    static func parse(_ text:String) -> Self? {
+        guard text.contains("【改歌 "),
+              let match = text.firstMatch(of:#/【改歌 ([0-9]{2,6}):([0-5][0-9]\.[0-9]{3})–([0-9]{2,6}):([0-5][0-9]\.[0-9]{3}) · ([^】\n\r]+)】/#),
+              let m1 = Double(match.1), let s1 = Double(match.2),
+              let m2 = Double(match.3), let s2 = Double(match.4) else { return nil }
+        let start = m1 * 60 + s1, end = m2 * 60 + s2
+        guard start < end else { return nil }
+        return MusicJump(start:start,end:end,reference:String(match.5))
+    }
+
+    func resolve(_ files:[WorkFile]) -> WorkFile? {
+        let matches = files.filter { TaskWorkspaceKind.music.accepts($0) && $0.reviewReference == reference }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    func fits(duration:Double) -> Bool {
+        duration.isFinite && start < duration && end <= duration + 0.0005
+    }
+}
+
 extension WorkFile {
     func musicMark(from start:Double,to end:Double) -> String? {
         guard TaskWorkspaceKind.music.accepts(self), !reviewReference.isEmpty,
@@ -16,9 +42,13 @@ struct MusicReview: View {
     let room: String
     let files: [WorkFile]
     let preferred: WorkFile?
+    let jump: MusicJump?
     let loading, failed: Bool
     let refresh: () -> Void
     @State private var selection: String?
+    @State private var handled: UUID?
+    @State private var range: MusicJump?
+    @State private var unavailable = false
     @State private var sheet: WorkFile?
     @State private var instrumental = true
     @State private var seconds = 60
@@ -42,11 +72,16 @@ struct MusicReview: View {
                 Button("刷新",action:refresh).disabled(loading)
             }
             if failed { Text("部分任务文件加载失败，请刷新重试。").foregroundStyle(.secondary) }
+            if unavailable { Text("无法唯一匹配批注中的音频版本，请核对交付文件。").foregroundStyle(.secondary) }
             if let active {
-                Picker("试听版本",selection:Binding(get:{ active.id },set:{ selection = $0 })) {
+                Picker("试听版本",selection:Binding(get:{ active.id },set:{
+                    selection = $0
+                    range = nil
+                    unavailable = false
+                })) {
                     ForEach(files) { file in Text(file.reviewReference).tag(file.id) }
                 }
-                MusicPlayer(store:store,file:active,append:append).id(active.id)
+                MusicPlayer(store:store,file:active,jump:active.id == selection ? range : nil,append:append).id(active.id)
                 Button("文件操作") { sheet = active }
             } else if !loading && !failed {
                 Text("在任务群聊中确认制作要求，交付后可在这里试听和批注。")
@@ -66,12 +101,27 @@ struct MusicReview: View {
             }
             Spacer()
         }.padding(24).sheet(item:$sheet) { FilePreview(store:store,file:$0) }
+        .onChange(of:jump?.id,initial:true) { handleJump() }
+        .onChange(of:loading) { handleJump() }
+    }
+
+    private func handleJump() {
+        guard !loading, !failed, let jump, handled != jump.id else { return }
+        handled = jump.id
+        guard let file = jump.resolve(files) else {
+            unavailable = true
+            return
+        }
+        unavailable = false
+        selection = file.id
+        range = jump
     }
 }
 
 private struct MusicPlayer: View {
     let store: Workspace
     let file: WorkFile
+    let jump: MusicJump?
     let append: (String) -> Void
     @State private var player: AVAudioPlayer?
     @State private var elapsed = 0.0
@@ -80,11 +130,24 @@ private struct MusicPlayer: View {
     @State private var looping = false
     @State private var playing = false
     @State private var error: String?
+    @State private var outsideTrack = false
+
+    private func seekToMark() {
+        guard let player, let jump else { return }
+        outsideTrack = !jump.fits(duration:player.duration)
+        guard !outsideTrack else { return }
+        start = jump.start
+        end = min(jump.end,player.duration)
+        elapsed = start
+        player.currentTime = start
+        looping = true
+    }
 
     var body: some View {
         VStack(alignment:.leading,spacing:14) {
             if let error { Text(error) }
             else if let player {
+                if outsideTrack { Text("批注区间超出此版本时长。").foregroundStyle(.secondary) }
                 Text(FilmPoint.clock(elapsed) + " / " + FilmPoint.clock(player.duration)).monospacedDigit()
                 Slider(value:Binding(get:{ elapsed },set:{ elapsed = $0; player.currentTime = $0 }),in:0...player.duration)
                 HStack {
@@ -123,6 +186,8 @@ private struct MusicPlayer: View {
                 if !Task.isCancelled { self.error = "无法预览此音频，请下载或选择其他版本。" }
             }
         }
+        .onChange(of:player != nil) { seekToMark() }
+        .onChange(of:jump?.id) { seekToMark() }
         .onDisappear { player?.stop(); playing = false }
         .task(id:playing) {
             guard playing, let audio = player else { return }

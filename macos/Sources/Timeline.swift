@@ -101,6 +101,7 @@ struct Timeline: View {
     var embedded = false
     var slideJump: ((SlideJump) -> Void)?
     var filmJump: ((FilmJump) -> Void)?
+    var musicJump: ((MusicJump) -> Void)?
     @State private var roomsOpen = false
     @State private var search = ""
     @State private var searching = false
@@ -840,6 +841,11 @@ struct Timeline: View {
                 if let slideJump, let link = SlideJump.parse(item.body) {
                     Button("回看第 \(link.page) 页",systemImage:"rectangle.on.rectangle") {
                         slideJump(link)
+                    }.buttonStyle(.link)
+                }
+                if let musicJump, let link = MusicJump.parse(item.body) {
+                    Button("回听 " + FilmPoint.clock(link.start) + "–" + FilmPoint.clock(link.end),systemImage:"headphones") {
+                        musicJump(link)
                     }.buttonStyle(.link)
                 }
                 if let filmJump, let (reference,point) = FilmPoint.parse(item.body) {

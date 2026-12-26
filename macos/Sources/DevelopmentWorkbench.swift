@@ -8,6 +8,7 @@ struct TaskWorkspaceView: View {
     let row: Conversation
     @State private var focus = false
     @State private var slideJump: SlideJump?
+    @State private var musicJump: MusicJump?
     @State private var layout = FilmLayout.list
     @State private var jump: FilmJump?
     @State private var expanded = false
@@ -95,7 +96,7 @@ struct TaskWorkspaceView: View {
                         }
                     } else {
                         let hidden = narrow && chat
-                        MediaReview(store:store,context:context,children:children,layout:layout,jump:jump,focus:focus,slideJump:slideJump)
+                        MediaReview(store:store,context:context,children:children,layout:layout,jump:jump,focus:focus,slideJump:slideJump,musicJump:musicJump)
                             .overlay(alignment:.topTrailing) {
                                 ReviewActivity(store:store,room:room).padding(.top,62).padding(.trailing,20)
                             }
@@ -107,7 +108,8 @@ struct TaskWorkspaceView: View {
                         Divider()
                         Timeline(store:store,room:room,row:row,compact:true,listHidden:.constant(true),embedded:true,
                                  slideJump:context.kind == .ppt ? { point in slideJump = point; chat = false } : nil,
-                                 filmJump:context.kind == .video ? { point in jump = point; chat = false } : nil)
+                                 filmJump:context.kind == .video ? { point in jump = point; chat = false } : nil,
+                                 musicJump:context.kind == .music ? { point in musicJump = point; chat = false } : nil)
                             .frame(width:narrow ? nil : max(330,geo.size.width * 0.31))
                     }
                 }
