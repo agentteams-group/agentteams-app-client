@@ -347,9 +347,11 @@ class ApiTest {
         val room = ChatRoom("!task", "演示")
         val brief = room.chineseSpeechContext(session().userId, "演示")
         assertEquals(null, room.copy(encrypted = true).chineseSpeechContext(session().userId, "演示"))
-        for (composer in listOf(false, true)) {
+        for (conversation in listOf(null, "task", "assistant")) {
+            val composer = conversation != null
             enqueue("""{"action":"supplement","correctedText":"第三页标题居中"}""")
-            val result = api.resolveNavigation(session(), "第三夜标题居中", "chat", false, true, fromComposer = composer, context = brief)
+            val result = api.resolveNavigation(session(), "第三夜标题居中", "chat", false, true, fromComposer = composer,
+                context = brief, assistantChat = conversation == "assistant")
             assertEquals("第三页标题居中", result.correctedText)
             assertEquals("supplement", result.action)
             val post = server.takeRequest()
@@ -359,6 +361,7 @@ class ApiTest {
             assertEquals(true, body["running"]?.jsonPrimitive?.boolean)
             assertEquals("第三夜标题居中", body["text"]?.jsonPrimitive?.content)
             assertEquals(if (composer) brief else null, body["context"])
+            assertEquals(conversation, body["conversation"]?.jsonPrimitive?.content)
         }
     }
 

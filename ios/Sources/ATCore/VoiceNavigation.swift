@@ -11,7 +11,7 @@ package enum VoiceDraftCommand {
         if text.range(of:suffix,options:.regularExpression) != nil {
             return text.replacingOccurrences(of:suffix,with:"$1",options:.regularExpression)
         }
-        return text.range(of:#"输入框|填入|填到|只填|仅填|只输入|只写草稿|不要发送|别发送|先别发|不要发出去|不发送|别发出去"#,options:.regularExpression) == nil ? nil : ""
+        return text.range(of:#"输入框[里中]?(?:写上|写入|填写|填上|输入)|(?:放到|写到|输入到)(?:当前)?(?:助手|消息|聊天)?输入框|填入|填到|只填|仅填|只输入|只写草稿|不要发送|别发送|先别发|不要发出去|不发送|别发出去"#,options:.regularExpression) == nil ? nil : ""
     }
 }
 
@@ -400,11 +400,15 @@ package struct VoiceIntent: Decodable {
 
 extension APIClient {
     package func classifySpeech(_ text: String, running: Bool, hasCurrentTask: Bool = false,
-                                fromComposer: Bool = false, context: JSONValue? = nil, session: AccountSession) async throws -> VoiceIntent {
+                                fromComposer: Bool = false, assistantChat: Bool = false,
+                                context: JSONValue? = nil, session: AccountSession) async throws -> VoiceIntent {
         var body: [String:JSONValue] = ["text":.string(text),"page":.string("chat"),
             "mode":.string(fromComposer ? "composer" : "continuous"),
             "running":.bool(running),"hasCurrentTask":.bool(hasCurrentTask)]
-        if fromComposer { body["context"] = context }
+        if fromComposer {
+            body["conversation"] = .string(assistantChat ? "assistant" : "task")
+            body["context"] = context
+        }
         return try await request(VoiceIntent.self, server:session.controller,
             path:["api","v1","navigation","resolve"], token:session.accessToken, method:"POST",
             body:body)

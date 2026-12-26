@@ -27,7 +27,7 @@ fun ChatRoom.chineseSpeechContext(user: String, task: String?): JsonObject? {
 
 suspend fun ApiClient.resolveNavigation(session: AccountSession, text: String, page: String, hasTask: Boolean,
                                         continuousRun: Boolean? = null, fromComposer: Boolean = false,
-                                        context: JsonObject? = null): NavigationAction {
+                                        context: JsonObject? = null, assistantChat: Boolean = false): NavigationAction {
     val body = buildJsonObject {
         put("text", text)
         put("page", page)
@@ -35,7 +35,10 @@ suspend fun ApiClient.resolveNavigation(session: AccountSession, text: String, p
         if (continuousRun != null) {
             put("mode", if (fromComposer) "composer" else "continuous")
             put("running", continuousRun)
-            if (fromComposer && context != null) put("context", context)
+            if (fromComposer) {
+                put("conversation", if (assistantChat) "assistant" else "task")
+                if (context != null) put("context", context)
+            }
         }
     }
     return json.decodeFromString(controller(session, listOf("navigation", "resolve"), method = "POST", body = body))
@@ -44,7 +47,7 @@ suspend fun ApiClient.resolveNavigation(session: AccountSession, text: String, p
 // A non-null result is draft-only, including an incomplete request with no safe payload.
 private val draftPrefix = Regex("""^(?:请你?|麻烦你?)?(?:帮我|给我)?(?:在|往|向)?(?:(?:当前)?(?:助手|聊天|消息)?输入框(?:里|中)?\s*[，,：:]?\s*)?(?:填入|填写|输入(?!框|法)|写入|填上|写上)(?:一下)?(?:以下内容|这段话)?[\s，,：:]*""")
 private val draftSuffix = Regex("""^(?:请你?|麻烦你?)?(?:帮我|给我)?把(.+?)(?:填入|填到|写入|写到|放到|输入到)(?:当前)?(?:助手|聊天|消息)?输入框(?:里|中)?[。！!]*$""")
-private val draftMarker = Regex("""输入框|填入|填到|只填|仅填|只输入|只写草稿|不要发送|别发送|先别发|不要发出去|不发送|别发出去""")
+private val draftMarker = Regex("""输入框[里中]?(?:写上|写入|填写|填上|输入)|(?:放到|写到|输入到)(?:当前)?(?:助手|消息|聊天)?输入框|填入|填到|只填|仅填|只输入|只写草稿|不要发送|别发送|先别发|不要发出去|不发送|别发出去""")
 
 fun voiceDraftContent(words: String): String? {
     val text = words.trim()

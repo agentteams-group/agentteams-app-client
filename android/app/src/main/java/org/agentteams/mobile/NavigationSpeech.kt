@@ -193,8 +193,10 @@ internal fun BoxScope.NavigationSpeechHost(
                             it.roomId == bound || it.executionRoomId == bound
                         }?.title)
                     } else null
+                    val parent = bound?.let { state.topicParent(it) ?: it }
                     val action = local ?: model.api.resolveNavigation(session,text,"chat",state.voiceTask()!=null,
-                        continuousRun = run != null, fromComposer = bound != null, context = brief)
+                        continuousRun = run != null, fromComposer = bound != null, context = brief,
+                        assistantChat = parent != null && state.assistantRooms.any { it.id == parent })
                     if (model.state.value.session?.id != session.id || model.state.value.selectedRoom?.id != state.selectedRoom?.id) return@LaunchedEffect
                     if (action.action == "hold") { held = text; resume(true); return@LaunchedEffect }
                     if (action.action == "ignore") { resume(); return@LaunchedEffect }

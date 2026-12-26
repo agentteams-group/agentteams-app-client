@@ -242,7 +242,8 @@ struct ContinuousSpeech: View {
                             task:store.tasks.first { $0.roomID == room }?.title)
                     }
                     let result = try await store.api.classifySpeech(snapshot,running:target != nil,hasCurrentTask:hasCurrentTask,
-                        fromComposer:fromComposer,context:brief,session:session)
+                        fromComposer:fromComposer,assistantChat:destination.flatMap { store.topicParent($0) } != nil,
+                        context:brief,session:session)
                     guard current(), session.id == store.session?.id else { return }
                     if let action = result.navigation {
                         restart()

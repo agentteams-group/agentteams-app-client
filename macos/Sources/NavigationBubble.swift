@@ -274,8 +274,12 @@ struct NavigationBubble: View {
                         task:work?.item.title ?? store.records.first { $0.room == bound }?.title,
                         focus:location ?? work?.kind.title ?? "")
                 }
+                let assistantChat = bound.map { id in
+                    let parent = store.topicParent(id) ?? id
+                    return store.conversations.contains { $0.id == parent && $0.assistant }
+                } ?? false
                 let intent = try await store.api.classifySpeech(text,running:run != nil,
-                    fromComposer:bound != nil,context:brief,session:signed.account)
+                    fromComposer:bound != nil,assistantChat:assistantChat,context:brief,session:signed.account)
                 guard !Task.isCancelled, store.navigationContext == context, store.selected == room,
                       store.listeningRoom == bound, store.session?.id == signed.account.id else { return }
                 if bound != nil && intent.navigation != nil { restart(); return }
