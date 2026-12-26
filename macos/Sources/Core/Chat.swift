@@ -194,9 +194,7 @@ struct Execution: Equatable {
     func nextDirectRun(in room:ChatRoom,user:String) -> Execution? {
         guard !group, room.members.count == 2 else { return nil }
         let events = Self.updates(room,user:user,agents:[agent])
-        guard let end = events.firstIndex(where:{
-            matches($0.run) && ["completed","stopped","failed"].contains($0.status)
-        }) else { return nil }
+        guard let end = events.firstIndex(where:{ matches($0.run) && $0.status == "completed" }) else { return nil }
         var seen = Set(events[...end].map { $0.run.id })
         var next:Execution?
         for (run,status) in events.dropFirst(end + 1) where !run.group && status == "running" {

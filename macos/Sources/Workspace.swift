@@ -1067,6 +1067,11 @@ struct QueuedDraft: Identifiable {
                 error = "运行已不可用，排队消息尚未发送。"
                 break
             }
+            if !waiting.group && result != "completed" {
+                pauseQueue(id)
+                error = "本轮已停止或失败，排队消息已保留。请手动重试或移除。"
+                break
+            }
             guard !Execution.active(room,user:user,agents:agentIDs).contains(where:{ $0.agent == entry.run.agent }) else { break }
             await send(id,queued:entry) { [self] in
                 // Mark the other queued DMs while the room send lock is still held.

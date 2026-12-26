@@ -320,6 +320,19 @@ private final class StubMatrix: URLProtocol {
         precondition(StubMatrix.queuedBodies.allSatisfy { $0["m.mentions"]?.object?["user_ids"]?.strings == ["@bot:s"] })
         store.workers = []
         precondition(store.queues[id]?.isEmpty == true && store.drafts["!other:s"]?.text == "其他会话")
+        for status in ["stopped","failed"] {
+            let halted = Execution(id:status,agent:"@bot:s",group:false,capabilities:["stop","steer"])
+            store.matrix.rooms[id]?.ingest([try direct("$start-"+status,6,status,"running")])
+            store.drafts[id] = Draft(text:"hold "+status,transaction:"hold-"+status)
+            store.enqueue(id,run:halted)
+            store.matrix.rooms[id]?.ingest([try direct("$end-"+status,7,status,status)])
+            await store.drain(id)
+            precondition(StubMatrix.requests.count == 4 && store.queues[id]?.first?.id == "hold-"+status &&
+                         store.queues[id]?.first?.failed == true,
+                         "Stopped or failed DM runs must not auto-send")
+            store.queues[id] = nil
+        }
+        print("PASS · direct queue holds after stop or failure, one completion releases one addressed message")
     }
     store.archived = [["room_id":.string(id)]]
     store.drafts[id] = Draft(text:"归档后不允许发送")
