@@ -1110,7 +1110,6 @@ public final class AppStore {
             sendingRooms[room]?.recheckQueue = true
             return
         }
-        guard !first.failed else { return }
         Task {
             guard session?.id == id else { return }
             await sendQueued(first,room:room,automatic:true)
@@ -1126,12 +1125,23 @@ public final class AppStore {
     func sendQueued(_ selected: QueuedMessage, room: String, automatic: Bool = false) async {
         guard let s = session, !sending(in:room), let chat = matrix.rooms[room],
               let item = queues[room]?.first(where:{ $0.id == selected.id }) else { return }
-        guard !automatic || (item.id == queues[room]?.first?.id && !item.failed) else { return }
+        guard !automatic || item.id == queues[room]?.first?.id else { return }
         guard let run = latest(room).first(where:{ $0.agent == item.waitingFor.agent }),
-              canQueue(run,room:room), !stopping(run,room:room) else {
+              canQueue(run,room:room) else {
             if !automatic { error = "无法确认当前执行状态，请稍后重试。" }
             return
         }
+        if automatic, ["stopped","failed","unavailable"].contains(run.status) {
+            // A later successful request must not release messages from this interruption.
+            if var queue = queues[room] {
+                for index in queue.indices where queue[index].waitingFor.agent == run.agent {
+                    queue[index].manualOnly = true
+                }
+                queues[room] = queue
+            }
+            return
+        }
+        guard !stopping(run,room:room), !automatic || (!item.failed && !item.manualOnly) else { return }
         let route: SendRoute = run.status == "running" ? .supplement(run) : .message
         if let previous = item.failedRoute, previous != route {
             deliveryFailure("原执行目标已变化，未重发排队消息。",room:room,transaction:item.id)
@@ -1467,6 +1477,7 @@ struct QueuedMessage: Identifiable {
     let extra: [String: JSONValue]
     var failedRoute: SendRoute?
     var deliveryError: String?
+    var manualOnly = false
     var failed: Bool { failedRoute != nil }
 }
 
