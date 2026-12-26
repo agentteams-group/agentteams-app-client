@@ -1,26 +1,28 @@
-import { http } from '@kit.NetworkKit'
+import { rcp } from '@kit.RemoteCommunicationKit'
 import { Transport } from './Client'
 
 export class Network implements Transport {
   async request(url: string, method: string, token: string, body: string): Promise<string> {
-    const request = http.createHttp()
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-    if (token) headers['Authorization'] = 'Bearer ' + token
-    const options: http.HttpRequestOptions = {
-      method: method === 'GET' ? http.RequestMethod.GET :
-        (method === 'PUT' ? http.RequestMethod.PUT : http.RequestMethod.POST),
-      header: headers, usingCache: false, maxRedirects: 0,
-      expectDataType: http.HttpDataType.STRING, connectTimeout: 10000, readTimeout: 20000
+    const headers: rcp.RequestHeaders = {
+      'content-type': 'application/json',
+      'cache-control': 'no-store'
     }
-    if (body) options.extraData = body
-    try {
-      const response = await request.request(url, options)
-      if (response.responseCode < 200 || response.responseCode >= 300) {
-        throw new Error('请求失败 ' + response.responseCode)
+    if (token) headers.authorization = 'Bearer ' + token
+    // NetworkKit's maxRedirects only works from API 23. Never forward credentials on older watches.
+    const session = rcp.createSession({
+      requestConfiguration: {
+        transfer: { autoRedirect: false, timeout: { connectMs: 10000, transferMs: 30000 } }
       }
-      return response.result as string
+    })
+    try {
+      const request = new rcp.Request(url, method, headers, body || undefined)
+      const response = await session.fetch(request)
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw new Error('请求失败 ' + response.statusCode)
+      }
+      return response.toString() ?? ''
     } finally {
-      request.destroy()
+      session.close()
     }
   }
 }

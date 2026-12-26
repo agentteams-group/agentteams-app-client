@@ -1,6 +1,8 @@
 # AgentTeams for HarmonyOS Wearable
 
-独立的 ArkTS / ArkUI 手表客户端，面向 HUAWEI WATCH 6 系列的全能模式。工程使用 Wearable 设备类型，未适配 GT、FIT 或手环的 Lite Wearable 平台。最低 HarmonyOS 6.1.0（API 23），用于关闭 HTTP 自动重定向。请先核对目标手表的系统版本和开发调试支持。
+独立的 ArkTS / ArkUI 手表客户端，面向 HUAWEI WATCH 5、WATCH 6 和 WATCH 6 Pro 的全能模式。最低运行版本为 HarmonyOS 5.1.0（API 18），编译目标仍为 API 23。网络层通过 Remote Communication Kit 禁止自动重定向，避免登录密码和令牌随请求跳转。
+
+以上为适配目标，尚未通过真机验收。WATCH GT 5 和 WATCH 5 属于不同应用平台。GT、FIT 和手环的 Lite Wearable 应用需要独立工程，不能安装此 Wearable 包。
 
 ## 运行
 
@@ -20,4 +22,4 @@
 
 使用 Node.js 22 和 TypeScript 5.8（`tsc` 在 PATH 中）运行 `sh tests/run.sh`。测试使用模拟传输，覆盖会话、离线体验、消息路由、审批提交及权限变化。构建产物位于被忽略的 build 目录。
 
-设备验收还需检查圆屏边缘、输入法和返回手势，分别在 Wi-Fi 和蜂窝网络登录测试实例。锁屏再解锁、杀进程重开并退出，确认会话恢复和清除。用另一端处理同一审批后，再在手表确认，检查服务端没有重复决定。
+分别在 WATCH 5（API 18）和 WATCH 6 系列上检查圆屏边缘、输入法和返回手势，在 Wi-Fi 和蜂窝网络登录测试实例。用测试账号验证登录接口返回 307 时不跟随跳转。锁屏再解锁、杀进程重开并退出，确认会话恢复和清除。用另一端处理同一审批后，再在手表确认，检查服务端没有重复决定。
