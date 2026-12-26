@@ -42,12 +42,19 @@ export async function notify(event, bundle, send) {
   return { rejected }
 }
 
-function provider(bundle, cert, key) {
+export function apnsEndpoint(environment = 'sandbox') {
+  if (environment === 'sandbox') return 'https://api.sandbox.push.apple.com'
+  if (environment === 'production') return 'https://api.push.apple.com'
+  throw Error('APNS_ENV must be sandbox or production')
+}
+
+function provider(bundle, cert, key, endpoint) {
   let client
   return (token, collapse, payload) => new Promise((resolve,reject) => {
     if (!client || client.closed || client.destroyed) {
-      client = connect('https://api.sandbox.push.apple.com',{ cert, key })
-      client.on('error', () => client?.destroy())
+      const session = connect(endpoint,{ cert, key })
+      session.on('error', () => session.destroy())
+      client = session
     }
     const stream = client.request({
       ':method':'POST', ':path':'/3/device/' + token, 'apns-topic':bundle,
@@ -65,7 +72,7 @@ function provider(bundle, cert, key) {
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { WATCH_BUNDLE, APNS_CERT, APNS_KEY } = process.env
   if (!WATCH_BUNDLE || !APNS_CERT || !APNS_KEY) throw Error('Set WATCH_BUNDLE, APNS_CERT and APNS_KEY')
-  const send = provider(WATCH_BUNDLE,readFileSync(APNS_CERT),readFileSync(APNS_KEY))
+  const send = provider(WATCH_BUNDLE,readFileSync(APNS_CERT),readFileSync(APNS_KEY),apnsEndpoint(process.env.APNS_ENV))
   createServer(async (req,res) => {
     if (req.method !== 'POST' || req.url !== '/_matrix/push/v1/notify') return res.writeHead(404).end()
     try {

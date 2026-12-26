@@ -710,6 +710,23 @@ private struct AgentTeamsMark: View {
     }
 }
 
+private struct PrivacyButton: View {
+    @State private var presented = false
+
+    var body: some View {
+        Button("隐私政策") { presented = true }
+            .sheet(isPresented: $presented) {
+                NavigationStack {
+                    ScrollView {
+                        Text(ClientPrivacy.policy).frame(maxWidth: .infinity, alignment: .leading).padding()
+                    }
+                    .navigationTitle("隐私政策")
+                    .toolbar { Button("完成") { presented = false } }
+                }
+            }
+    }
+}
+
 private struct LoginView: View {
     private static let backdrop = brandImage("WorkspaceNight", "jpg")
 
@@ -850,6 +867,10 @@ private struct LoginView: View {
                     .textContentType(.password)
             }
             issue(.credentials)
+            VStack(alignment: .leading, spacing: 4) {
+                PrivacyButton().buttonStyle(.borderless)
+                Text(ClientPrivacy.consent).foregroundStyle(Color.muted)
+            }.font(.footnote)
             if let error = store.error { ErrorBanner(text: error) }
             Button {
                 Task {
@@ -862,10 +883,11 @@ private struct LoginView: View {
             } label: {
                 HStack(spacing: 8) {
                     if store.authenticating { ProgressView().controlSize(.small) }
-                    Text(store.authenticating ? "正在进入…" : "进入工作区")
+                    Text(store.authenticating ? "正在进入…" : "同意并进入工作区")
                 }
                 .frame(maxWidth: .infinity, minHeight: 46)
             }
+            .accessibilityIdentifier("进入工作区")
             .buttonStyle(LoginButtonStyle())
             .disabled((try? ServerAddress(workspace)) == nil ||
                       username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
@@ -980,6 +1002,7 @@ private struct AccountView: View {
                     if let cacheResult { Text(cacheResult).font(.meta).foregroundStyle(Color.muted) }
                 } footer: { Text("每个房间最多缓存最近 2,000 条消息。上滑可加载更早的消息。") }
                 Section {
+                    PrivacyButton()
                     Button("退出登录", role: .destructive) { confirmLogout = true }
                 } footer: { Text("登录凭据保存在系统钥匙串，密码不会保存。") }
             }

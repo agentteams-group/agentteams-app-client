@@ -3,6 +3,19 @@ import XCTest
 final class AssistantNavigationTests: XCTestCase {
     #if targetEnvironment(simulator)
     @MainActor
+    func testPrivacyBeforeSignIn() throws {
+        let app = XCUIApplication()
+        app.launch()
+        let policy = app.buttons["隐私政策"]
+        if app.buttons["账号与连接"].waitForExistence(timeout: 2) { throw XCTSkip("Requires a signed-out simulator") }
+        XCTAssertTrue(policy.waitForExistence(timeout: 10))
+        policy.tap()
+        XCTAssertTrue(app.buttons["完成"].waitForExistence(timeout: 5))
+        app.buttons["完成"].tap()
+        XCTAssertTrue(app.buttons["进入工作区"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testManualEnterpriseLoginAsksBeforeSendingCredentials() throws {
         guard let address = ProcessInfo.processInfo.environment["AT_IOS_MANUAL_TLS_ENTRY"] else {
             throw XCTSkip("Requires a fresh simulator and an AgentTeams HTTPS IP with a local CA.")

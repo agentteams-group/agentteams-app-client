@@ -4,6 +4,8 @@
     classes = {};
     objectVersion = 56;
     objects = {
+        A10000000000000000000004 = {isa = PBXBuildFile; fileRef = A20000000000000000000006; };
+        A20000000000000000000006 = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
         B10000000000000000000001 = {isa = PBXBuildFile; fileRef = B20000000000000000000001; };
         B20000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UITests/AssistantNavigationTests.swift; sourceTree = "<group>"; };
         B20000000000000000000002 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MobileUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -32,11 +34,11 @@
         A20000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.Debug.plist; sourceTree = "<group>"; };
         A20000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
         A30000000000000000000001 = {isa = PBXGroup; children = (A30000000000000000000002, B20000000000000000000001, A30000000000000000000003); sourceTree = "<group>"; };
-        A30000000000000000000002 = {isa = PBXGroup; children = (A20000000000000000000001, A20000000000000000000003, A20000000000000000000004, A20000000000000000000005); path = App; sourceTree = "<group>"; };
+        A30000000000000000000002 = {isa = PBXGroup; children = (A20000000000000000000001, A20000000000000000000003, A20000000000000000000004, A20000000000000000000005, A20000000000000000000006); path = App; sourceTree = "<group>"; };
         A30000000000000000000003 = {isa = PBXGroup; children = (A20000000000000000000002, B20000000000000000000002); name = Products; sourceTree = "<group>"; };
         A40000000000000000000001 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000001); runOnlyForDeploymentPostprocessing = 0; };
         A40000000000000000000002 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000002); runOnlyForDeploymentPostprocessing = 0; };
-        A40000000000000000000003 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000003); runOnlyForDeploymentPostprocessing = 0; };
+        A40000000000000000000003 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000003, A10000000000000000000004); runOnlyForDeploymentPostprocessing = 0; };
         A50000000000000000000001 = {
             isa = PBXNativeTarget;
             buildConfigurationList = A80000000000000000000002;
@@ -93,7 +95,10 @@
                 ENABLE_USER_SCRIPT_SANDBOXING = YES;
                 ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
                 GENERATE_INFOPLIST_FILE = NO;
-                INFOPLIST_FILE = App/Info.plist;
+                // Archive uses ATS by default. Preserve local HTTP for ordinary device builds.
+                AT_INFO_build = App/Info.Debug.plist;
+                AT_INFO_install = App/Info.plist;
+                INFOPLIST_FILE = "$(AT_INFO_$(ACTION):default=App/Info.plist)";
                 LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
                 MARKETING_VERSION = 0.0.2;
                 PRODUCT_BUNDLE_IDENTIFIER = org.agentteams.mobile;

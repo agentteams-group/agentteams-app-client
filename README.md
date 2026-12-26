@@ -33,7 +33,7 @@ ios/
   Sources/ATCore/              HTTP 接入、Matrix 同步、任务模型
   Sources/ATUI/                SwiftUI 页面、会话状态、钥匙串
   Tests/ATCoreTests/           接口契约与状态测试
-watchOS/                      独立 SwiftUI 手表应用、协议测试和可选开发推送网关
+watchOS/                      独立 SwiftUI 手表应用、协议测试和可选 APNs 推送网关
 wearOS/                       独立 Compose 手表应用、后台提醒与协议测试
 docs/                         共用接入说明
 scripts/check.sh              本地校验
@@ -64,9 +64,13 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 Windows 使用 `gradlew.bat`。Debug APK 自动使用本地调试签名，无需先发布到应用商店。正式签名使用你自己的证书，不要把证书提交到仓库。完整说明见 [Android 构建与验收](android/README.md)。
 
+## Apple 商店发布
+
+[iOS、独立 Apple Watch 的签名、归档与 TestFlight 上传](docs/apple-distribution.md)。本地检查不需要付费开发者账号。
+
 ## iOS 本地构建
 
-需要安装完整 **Xcode 16 或更新版本**及 iOS Simulator SDK。支持 **iOS 17+**；不依赖第三方 Swift 包，也无需部署新的服务端。
+需要安装完整 **Xcode 16 或更新版本**及 iOS Simulator SDK。支持 **iOS 17+**；首次构建需解析 ZIPFoundation 依赖，无需部署新的服务端。
 
 1. 打开 `ios/AgentTeamsMobile.xcodeproj`，选择 `AgentTeamsMobile` scheme。
 2. 选择 iPhone 模拟器，直接 Run。
@@ -92,7 +96,7 @@ xcodebuild -project ios/AgentTeamsMobile.xcodeproj \
 
 需要可安装的 App 时，在 Xcode 选择自己的 Team、以签名方式运行或归档。无需先上架 App Store。服务端地址、密码、开发者 Team 都没有写死在工程中。
 
-Debug 和 Release 都支持 HTTP。登录页会提示 HTTP 未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。使用局域网服务时允许系统的“本地网络”权限。
+本地 Debug 和普通 Release 构建支持 HTTP。iOS 商店归档仅启用 ATS 本地网络例外，公网请使用 HTTPS。登录页会提示 HTTP 未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。使用局域网服务时允许系统的“本地网络”权限。
 
 ## 校验
 
