@@ -528,6 +528,17 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.padding(24.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("账号与连接", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+            val preferences = LocalContext.current.getSharedPreferences("speech",0)
+            val key = session.cloudSpeechKey
+            var cloud by remember(key) { mutableStateOf(preferences.getBoolean(key,false)) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("会话持续语音使用百炼（中文）",Modifier.weight(1f))
+                Switch(checked = cloud, onCheckedChange = {
+                    cloud = it
+                    preferences.edit().putBoolean(key,it).apply()
+                })
+            }
+            Text("开启后长按会话麦克风，录音逐段上传至百炼并按量计费。离开会话时暂停。",style = MaterialTheme.typography.bodySmall)
             Row(Modifier.fillMaxWidth().clickable(enabled = connected && state.profile != null) { editing = true },
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Avatar("我", account = state.avatarKey(state.session?.userId))

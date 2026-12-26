@@ -732,8 +732,10 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     val sendEnabled = valid && (!canSteer || (synced && controlAllowed))
     var voiceSend by remember { mutableStateOf<String?>(null) }
     val navigationSpeech = LocalNavigationSpeech.current
+    val covered = !unobscured || thread != null || query != null || topicsOpen
+    SideEffect { navigationSpeech?.covered = covered }
     val insertDraft by rememberUpdatedState<(String, String) -> Boolean> { roomId, content ->
-        if (roomId != destination.id || !assistant || !ready || !writable || state.sending ||
+        if (roomId != destination.id || (!assistant && navigationSpeech?.composerRoom != roomId) || !ready || !writable || state.sending ||
             sendingFile || failed || editing != null || !unobscured) false
         else {
             voiceSend = null
@@ -919,11 +921,16 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                         draft = listOf(draft, content ?: text).filter { it.isNotBlank() }.joinToString(" ")
                         transaction = UUID.randomUUID().toString()
                         if (send && content == null) voiceSend = transaction
-                    }, error = { inputError = it }) { mic ->
+                    }, error = { inputError = it }, longPress = navigationSpeech?.takeIf {
+                        !it.activeIn(destination.id) && editing == null && thread == null && reply == null &&
+                            (assistant || state.tasks.any { task -> task.roomId == destination.id } || state.selectedTask != null)
+                    }?.let { speech -> { speech.start(destination.id) } }) { mic ->
                         ChatComposer(draft, if (canSteer) "补充当前任务…" else "输入消息…",
                             onDraft = { draft = it; inputError = null; transaction = UUID.randomUUID().toString() },
                             trailing = {
-                                mic()
+                                if (navigationSpeech?.enabled == true && navigationSpeech.composerRoom == destination.id) {
+                                    TextButton(onClick = { navigationSpeech.enabled = false }) { Text("停止") }
+                                } else mic()
                                 Action(if (state.sending) "发送中" else if (failed) "重试" else "发送", sendEnabled, primary = true) { submit() }
                             }) {
                             if (editing == null) Box {

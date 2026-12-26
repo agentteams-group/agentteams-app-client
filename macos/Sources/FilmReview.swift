@@ -138,7 +138,13 @@ struct FilmReview: View {
         }
         .onChange(of:jump?.id,initial:true) { handleJump() }
         .onChange(of:loading) { handleJump() }
-        .onDisappear { player?.pause(); playing = false }
+        .onChange(of:elapsed.rounded(.down),initial:true) {
+            if elapsed.isFinite { store.speechFocus = (room, "视频 第\(Int(elapsed))秒") }
+        }
+        .onDisappear {
+            player?.pause(); playing = false
+            if store.speechFocus?.room == room { store.speechFocus = nil }
+        }
     }
 
     private var toolbar: some View {

@@ -6,6 +6,7 @@ import kotlin.test.assertNull
 
 class SpokenNavigationTest {
     @Test fun draftOnlyCommands() {
+        assertNull(voiceDraftContent("把输入框的边框改成圆角"))
         assertEquals("Hello, 明天见！", voiceDraftContent("请帮我在助手输入框里填入：Hello, 明天见！"))
         assertEquals("收到", voiceDraftContent("把收到写到输入框里"))
         assertEquals("", voiceDraftContent("填入"))

@@ -280,7 +280,7 @@ internal fun VoiceBubble(text: String, dismiss: () -> Unit, content: @Composable
 @Composable
 internal fun VoiceNavigation(state: AppState, model: AppViewModel, page: String) {
     val speech = LocalNavigationSpeech.current
-    if (speech != null && speech.enabled) {
+    if (speech != null && speech.activeIn(state.selectedRoom?.id)) {
         IconButton(onClick = { speech.expanded = !speech.expanded }) {
             if (!speech.paused) CircularProgressIndicator(Modifier.size(32.dp),color = Color(0xff19b85c),strokeWidth = 2.dp)
             Icon(Icons.Outlined.MicNone, "持续语音", Modifier.size(18.dp))

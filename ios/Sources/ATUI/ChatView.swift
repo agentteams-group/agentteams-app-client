@@ -395,6 +395,11 @@ struct ChatView: View {
                 TopicSwitcher(store:store,parent:parent,selected:destination,expanded:$selectingTopic)
             }
         }
+        .onChange(of:!timelineCovered && thread == nil && !assistantSettings && !selectingTopic && previewFile == nil,
+                  initial:true) { _, open in
+            if open { store.visibleSpeechRoom = destination.id }
+            else if store.visibleSpeechRoom == destination.id { store.visibleSpeechRoom = nil }
+        }
         .onAppear { visible = true; acknowledge() }
         .onChange(of:runs.isEmpty) { _,finished in
             if finished, visible, phase == .active, isAssistant {
@@ -409,7 +414,10 @@ struct ChatView: View {
                 restoreAnchor = previewAnchor
             }
         }
-        .onDisappear { historyPull?.cancel(); visible = false; showMentions = false; restoreAnchor = nil }
+        .onDisappear {
+            if store.visibleSpeechRoom == destination.id { store.visibleSpeechRoom = nil }
+            historyPull?.cancel(); visible = false; showMentions = false; restoreAnchor = nil
+        }
         .onChange(of:key) { _,_ in historyPull?.cancel() }
         .onChange(of:voiceAction?.wrappedValue, initial:true) { _, action in
             guard let action,
@@ -1246,8 +1254,16 @@ struct ChatView: View {
                         Color.clear.frame(height:44)
                             .onGeometryChange(for:CGRect.self) { $0.frame(in:.named("composer")) } action: { composerSlot = $0 }
                         #if os(iOS)
-                        VoiceButton(voice:voice,scope:key)
-                            .id("voice/" + key).disabled(continuous || !voiceBusy && (!canCompose || !ready || draft.busy || sending || draft.edit != nil))
+                        if continuous {
+                            Button { listening?.wrappedValue = false } label: {
+                                Image(systemName:"stop.circle.fill").foregroundStyle(.red).composerToolTarget()
+                            }.accessibilityLabel("停止持续语音")
+                        } else {
+                            VoiceButton(voice:voice,scope:key)
+                                .environment(\.composerVoiceAllowed, !destination.newTopic && thread == nil &&
+                                    (isAssistant || store.tasks.contains { $0.roomID == destination.id }))
+                                .id("voice/" + key).disabled(!voiceBusy && (!canCompose || !ready || draft.busy || sending || draft.edit != nil))
+                        }
                         #endif
                     }
                     .opacity(recordingBar ? 0 : 1).allowsHitTesting(!recordingBar).accessibilityHidden(recordingBar)

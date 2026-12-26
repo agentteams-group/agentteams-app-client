@@ -2,11 +2,38 @@ package org.agentteams.mobile.core
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.jsonObject
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import org.jtransforms.fft.FloatFFT_1D
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import kotlin.math.*
+
+internal fun speechWav(samples: ShortArray): ByteArray {
+    require(samples.size in 1..16000 * 60)
+    val size = samples.size * 2
+    val buffer = ByteBuffer.allocate(44 + size).order(ByteOrder.LITTLE_ENDIAN)
+    buffer.put("RIFF".toByteArray()).putInt(36 + size).put("WAVEfmt ".toByteArray())
+        .putInt(16).putShort(1).putShort(1).putInt(16000).putInt(32000)
+        .putShort(2).putShort(16).put("data".toByteArray()).putInt(size)
+    buffer.asShortBuffer().put(samples)
+    return buffer.array()
+}
+
+suspend fun ApiClient.transcribeSpeech(s: AccountSession, samples: ShortArray): String {
+    val unified = s.unifiedAvatarGateway
+    val cookie = if (unified) null else requireNotNull(s.dashboard).also {
+        require(it.controller == s.controller && it.userId == s.userId)
+    }.cookie
+    val result = transfer(ServerAddress(s.controller), listOf("dashboard","api","agentteams","speech",""),
+        s.accessToken.takeIf { unified }, "POST", mapOf("language" to "zh"),
+        speechWav(samples).toRequestBody("audio/wav".toMediaType()), cookie = cookie)
+    return requireNotNull(json.parseToJsonElement(result.bytes.decodeToString()).jsonObject.text("text")).trim()
+}
 
 // Dashboard scripts/prepare-speech-assets.mjs pins multilingual Whisper tiny at ff41770.
 private val assets = mapOf(

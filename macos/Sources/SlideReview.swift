@@ -86,6 +86,10 @@ struct SlideReview: View {
         .task(id:[active?.id,String(retry)]) { await load() }
         .task(id:[active?.id,locator?.id,count > 0 && displayed?.id == active?.id ? "ready" : nil]) { await followPage() }
         .onChange(of:jump?.id,initial:true) { handleJump() }
+        .onChange(of:count > 0 ? page : 0,initial:true) {
+            store.speechFocus = (room, count > 0 ? "PPT 第\(page)页" : "PPT")
+        }
+        .onDisappear { if store.speechFocus?.room == room { store.speechFocus = nil } }
         .onChange(of:loading) { handleJump() }
     }
 
