@@ -6,6 +6,22 @@ import kotlin.test.*
 
 class HITLTest {
     private fun message(content: String, sender: String = "@worker:s") = ChatMessage("request", sender, System.currentTimeMillis(), "Human input", json.parseToJsonElement(content).jsonObject)
+    @Test fun antigravityReceiptsKeepTheCardAndPreserveOtherText() {
+        fun event(status: String) = message("""{"org.agentteams.approval":{"version":1,"runtime":"antigravity",
+            "request_id":"req","context_id":"turn","status":"$status","tool_name":"read",
+            "reply_format":"com.agentteams.answer"}}""").copy(id=status,revisionId=status,body="read · $status")
+        val pending = event("pending")
+        val agents = setOf(pending.sender)
+        for (status in listOf("approved","rejected","expired","cancelled")) {
+            val receipt = event(status)
+            val shown = visibleTimeline(listOf(pending,receipt),agents).single()
+            assertTrue(shown.containsEvent(receipt.id))
+            assertEquals(listOf(receipt),shown.decisionActivity)
+            assertEquals(2,visibleTimeline(listOf(pending,receipt.copy(body="keep this comment")),agents).size)
+            assertEquals(listOf(receipt),visibleTimeline(listOf(receipt),agents))
+        }
+    }
+
     @Test fun onlyRelatedApprovalProtocolMessagesCollapseIntoTheLoadedCard() {
         val request = message("""{"org.agentteams.approval":{"version":1,"runtime":"codex","request_id":"0",
             "context_id":"turn","status":"pending","tool_name":"mcp","reply_format":"com.agentteams.answer"}}""")

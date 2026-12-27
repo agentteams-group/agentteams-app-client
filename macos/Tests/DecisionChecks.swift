@@ -69,6 +69,25 @@ import Foundation
             "runtime":.string("codex"),"context_id":.string(context),"tool_name":.string("read"),
             "status":.string(status),"reply_format":.string("com.agentteams.answer")])]
     }
+    func google(_ status:String, body:String? = nil) -> Object {
+        var data = approval(status)["org.agentteams.approval"]!.object!
+        data["runtime"] = .string("antigravity")
+        return ["msgtype":.string("m.text"), "body":.string(body ?? "read · " + status),
+                "org.agentteams.approval":.object(data)]
+    }
+    for status in ["approved","rejected","expired","cancelled"] {
+        var room = ChatRoom(id:roomID)
+        let pending = try sampleEvent("$pending",10,google("pending"),from:bot)
+        let receipt = try sampleEvent("$receipt",11,google(status),from:bot)
+        let other = try sampleEvent("$comment",12,google(status,body:"keep this comment"),from:bot)
+        room.ingestMac([receipt])
+        precondition(RoomFeed(room,agents:[bot]).bubbles.count == 1)
+        room.ingestMac([pending,other])
+        let feed = RoomFeed(room,agents:[bot])
+        precondition(feed.messages.count == 3 && feed.owner["$receipt"] == "$pending")
+        precondition(feed.bubbles.map(\.id) == ["$pending","$comment"])
+    }
+    print("PASS · Antigravity approvals retain receipts without duplicate bubbles")
     let request = try sampleEvent("$approve",10,approval("pending"),from:bot)
     let wrongAgent = try sampleEvent("$wrong",11,approval("approved"),from:"@other:s")
     let wrongContext = try sampleEvent("$other",12,approval("rejected",context:"elsewhere"),from:bot)

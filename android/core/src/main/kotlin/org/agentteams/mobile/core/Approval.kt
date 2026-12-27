@@ -148,6 +148,10 @@ private fun Approval.isProtocolActivity(item: ChatMessage): Boolean {
     }
     val status = receiptStatus(item) ?: return false
     if (item.body.isBlank()) return true
+    if (runtime == "antigravity") {
+        val receipt = item.content.obj("org.agentteams.approval") ?: return false
+        return receipt.text("tool_name") == tool && item.body == "$tool · $status"
+    }
     if (runtime != "codex") return false
     return when (status) {
         "approved" -> item.body == "Codex approval $requestId: accept."
