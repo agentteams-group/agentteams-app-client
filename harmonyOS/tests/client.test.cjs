@@ -174,3 +174,43 @@ test('unknown and risky tools remain read-only', async () => {
     assert.equal(server.writes.length, 0)
   }
 })
+
+test('structured decisions match the exact source, agent and context', async () => {
+  const server = new Server()
+  Object.assign(server.requestData, { runtime: 'antigravity', context_id: 'x', reply_format: 'com.agentteams.answer' })
+  const { client } = await start(server)
+  const data = { kind: 'tool_approval', actor: user, agent_id: agent, context_id: 'x',
+    confirmation_id: 'r', answer: 'approved' }
+  const link = { rel_type: 'm.reference', event_id: '$a' }
+  const reply = message('$reply', {}, user)
+  server.events.push(reply)
+  for (const [patch, relation] of [
+    [{ context_id: 'other' }, link], [{ actor: agent }, link], [{ agent_id: user }, link],
+    [{ answer: 'unknown' }, link], [{ kind: 'other' }, link], [{}, {}], [{}, { ...link, event_id: '$other' }]
+  ]) {
+    reply.content = { 'com.agentteams.answer': { ...data, ...patch }, 'm.relates_to': relation }
+    assert.equal((await client.load()).approvals.length, 1)
+  }
+  for (const relation of [link, { 'm.in_reply_to': { event_id: '$a' } }]) {
+    reply.content = { 'com.agentteams.answer': data, 'm.relates_to': relation }
+    assert.equal((await client.load()).approvals.length, 0)
+  }
+})
+
+test('terminal receipts supersede pending cards in either sync order', async () => {
+  const server = new Server()
+  Object.assign(server.requestData, { runtime: 'antigravity', context_id: 'x', reply_format: 'com.agentteams.answer' })
+  const { client, board } = await start(server)
+  for (const status of ['approved', 'rejected', 'expired', 'cancelled']) {
+    const receipt = message('$receipt', { [approval]: { ...server.requestData, status, context_id: 'other' } })
+    server.events.unshift(receipt)
+    assert.equal((await client.load()).approvals.length, 1)
+    receipt.content[approval].context_id = 'x'
+    assert.equal((await client.load()).approvals.length, 0)
+    await assert.rejects(client.decide(board.approvals[0], true, 'tx'), /审批已变化/)
+    server.events.push(server.events.shift())
+    assert.equal((await client.load()).approvals.length, 0)
+    server.events.pop()
+  }
+  assert.equal(server.writes.length, 0)
+})

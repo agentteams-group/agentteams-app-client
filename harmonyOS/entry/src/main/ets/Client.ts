@@ -63,6 +63,22 @@ function canPost(events: Data[], user: string, agent: string): boolean {
     Number.isInteger(power) && Number.isInteger(required) && power >= required
 }
 
+function approvalRef(a: Data): string {
+  return JSON.stringify([a.runtime, a.context_id, a.request_id])
+}
+
+function answered(m: Data, user: string, agent: string, event: string, a: Data): boolean {
+  const reply = m.content?.[answer]
+  if (m.type !== 'm.room.message' || m.sender !== user || !reply || reply.confirmation_id !== a.request_id) return false
+  if (a.reply_format !== answer) return true
+  const relation = m.content['m.relates_to']
+  const source = relation?.['m.in_reply_to']?.event_id ??
+    (relation?.rel_type === 'm.reference' ? relation.event_id : undefined)
+  return source === event && (reply.actor === undefined || reply.actor === user) &&
+    reply.kind === 'tool_approval' && reply.agent_id === agent && reply.context_id === a.context_id &&
+    (reply.answer === 'approved' || reply.answer === 'rejected')
+}
+
 function collect(board: Board, route: Route, room: Data, user: string): void {
   const events: Data[] = [...(room.state?.events ?? []), ...(room.timeline?.events ?? [])]
   if (!canPost(events, user, route.agent)) return
@@ -75,6 +91,13 @@ function collect(board: Board, route: Route, room: Data, user: string): void {
     if (relation?.rel_type === 'm.replace') changed.add(relation.event_id)
   }
   const seen = new Set<string>()
+  // A terminal receipt can precede its source in a replayed timeline.
+  for (const e of events) {
+    const a = e.content?.[key]
+    if (e.type === 'm.room.message' && e.sender === route.agent && valid(e.event_id) &&
+        !changed.has(e.event_id) && e.content?.['m.relates_to']?.rel_type !== 'm.replace' &&
+        a && ['approved', 'rejected', 'cancelled', 'expired'].includes(a.status)) seen.add(approvalRef(a))
+  }
   for (const e of events.reverse()) {
     const c = e.content
     if (e.type !== 'm.room.message' || !valid(e.event_id) || !c || changed.has(e.event_id) ||
@@ -88,14 +111,14 @@ function collect(board: Board, route: Route, room: Data, user: string): void {
       continue
     }
     if (e.sender !== route.agent) continue
-    const ref = JSON.stringify([a.runtime, a.context_id, a.request_id])
+    const ref = approvalRef(a)
     if (seen.has(ref)) continue
     seen.add(ref)
     if (a.status !== 'pending' || a.version !== 1 || !valid(a.tool_name)) continue
     const recipients = c['m.mentions']?.user_ids ?? []
     if (!Array.isArray(recipients) || (recipients.length || a.runtime === 'task') && !recipients.includes(user)) continue
     if (a.expires_at != null && (!Number.isFinite(a.expires_at) || a.expires_at <= Date.now())) continue
-    if (events.some(m => m.sender === user && m.content?.[answer]?.confirmation_id === a.request_id)) continue
+    if (events.some(m => answered(m, user, route.agent, e.event_id, a))) continue
     const summary = [c.body, a.parameters, a.risk_details].filter(valid).join('\n')
     const detail = a.runtime === 'task' ? summary + '\n任务 ' + a.task_id + '\n提交 ' + a.context_id : summary
     board.approvals.push(new Item(route.name + ' · ' + a.tool_name, detail, route, e.event_id,
