@@ -3,6 +3,17 @@ import Testing
 @testable import ATUI
 
 struct MarkdownTests {
+    @Test func chatParagraphsKeepLineBreaksAndEmphasis() {
+        let source = "第一行\n第二行\n\n**结论**"
+        #expect(MarkdownBlock.parse(source).count == 1)
+        let blocks = MarkdownBlock.parse(source,separateParagraphs:true)
+        guard blocks.count == 2, case .text(let first) = blocks[0], case .text(let last) = blocks[1] else {
+            Issue.record("聊天段落未按空行分开"); return
+        }
+        #expect(String(first.characters) == "第一行\n第二行")
+        #expect(last.runs.first?.inlinePresentationIntent?.contains(.stronglyEmphasized) == true)
+    }
+
     @Test func headingsListsAndFencesRemainSeparate() throws {
         let blocks = MarkdownBlock.parse("## 任务结果\n\n- **结论** 通过\n- 下一项\n\n```swift\nlet x = \"## title\"\n```")
         #expect(blocks.count == 4)

@@ -97,7 +97,7 @@ struct ToolProcess:View {
                     if !steps.isEmpty {
                         Button(action:toggle) {
                             HStack(spacing:4) {
-                                Text(counts).lineLimit(1)
+                                Text(counts).font(.system(size:14)).lineLimit(1)
                                 Image(systemName:"chevron.right").rotationEffect(.degrees(showing ? 90 : 0))
                             }.foregroundStyle(Color.muted).frame(height:26).contentShape(Rectangle())
                         }
@@ -125,7 +125,7 @@ struct ToolProcess:View {
                         }
                         Image(systemName:"chevron.right").font(.system(size:10,weight:.medium))
                             .rotationEffect(.degrees(showing ? 90 : 0))
-                    }.font(.system(size:12)).lineLimit(1).foregroundStyle(Color.muted)
+                    }.font(.system(size:14)).lineLimit(1).foregroundStyle(Color.muted)
                         .padding(.horizontal,5).frame(minHeight:26)
                         .background(Color.secondary.opacity(0.065),in:RoundedRectangle(cornerRadius:7))
                         .contentShape(Rectangle())

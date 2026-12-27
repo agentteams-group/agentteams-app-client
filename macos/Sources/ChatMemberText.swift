@@ -35,6 +35,14 @@ struct ChatMemberText: View {
                             .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
                     }
                 }
+            } else if store.agentIDs.contains(message.sender), !text.contains("```"), !text.contains("~~~"),
+                      text.contains("\n\n") || text.contains("\r\n\r\n") {
+                let paragraphs = text.split(separator: #/\R(?:[ \t]*\R)+/#)
+                VStack(alignment:.leading,spacing:9) {
+                    ForEach(paragraphs.indices,id:\.self) { index in
+                        Text(inline(String(paragraphs[index]),mentions:mentions)).textSelection(.enabled)
+                    }
+                }
             } else if !text.isEmpty {
                 Text(inline(text,mentions:mentions)).textSelection(.enabled)
             }
