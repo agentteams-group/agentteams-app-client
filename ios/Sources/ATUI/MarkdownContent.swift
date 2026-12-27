@@ -3,10 +3,13 @@ import SwiftUI
 enum MarkdownBlock: Equatable {
     case text(AttributedString), heading(AttributedString), listItem(String,AttributedString), code(String), table([[AttributedString]])
 
-    static func parse(_ source: String) -> [Self] {
+    static func parse(_ source: String, separateParagraphs: Bool = false) -> [Self] {
         func inline() -> [Self] {
-            let value = try? AttributedString(markdown:source,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))
-            return [.text(value ?? AttributedString(source))]
+            let paragraphs = separateParagraphs ? source.split(separator: #/\R(?:[ \t]*\R)+/#) : [source[...]]
+            return paragraphs.map { paragraph in
+                let value = try? AttributedString(markdown:String(paragraph),options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))
+                return .text(value ?? AttributedString(String(paragraph)))
+            }
         }
         guard source.contains("\n") || source.hasPrefix("#") || source.hasPrefix("- "),
               let value = try? AttributedString(markdown:source) else { return inline() }
@@ -59,6 +62,7 @@ enum MarkdownBlock: Equatable {
 struct MarkdownContent: View {
     let source: String
     var blockSpacing: CGFloat = 5
+    var separateParagraphs = false
     @Environment(\.messageMentions) private var mentions
     @ScaledMetric(relativeTo:.caption) private var cellWidth = 152.0
 
@@ -84,7 +88,7 @@ struct MarkdownContent: View {
     }
 
     var body: some View {
-        let blocks = MarkdownBlock.parse(source)
+        let blocks = MarkdownBlock.parse(source,separateParagraphs:separateParagraphs)
         VStack(alignment:.leading,spacing:blockSpacing) {
             ForEach(blocks.indices,id:\.self) { index in
                 switch blocks[index] {

@@ -53,6 +53,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
@@ -250,6 +251,7 @@ import org.agentteams.mobile.core.*
     val current = tools.lastOrNull { streaming && it.running } ?: tools.lastOrNull()
     val title = if (blocks.isEmpty()) "等待进展" else if (current == null) "思考摘要" else current.lineTitle
     val status = runLabel ?: "进行中"
+    val summaryStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp, lineHeight = 20.sp)
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().bringIntoViewRequester(header).semantics { stateDescription = if (expanded) "已展开" else "已收起" }
@@ -271,7 +273,7 @@ import org.agentteams.mobile.core.*
                 }
                 CircularProgressIndicator(Modifier.size(12.dp), color = tint, strokeWidth = 1.5.dp)
                 if (groups.none { it.name.isNotEmpty() } || status !in listOf("进行中", "执行中")) {
-                    Text(status, style = MaterialTheme.typography.bodySmall, color = tint)
+                    Text(status, style = summaryStyle, color = tint)
                 }
                 if (stop != null) Row(Modifier.clickable(role = Role.Button, onClick = stop)
                     .sizeIn(minWidth = 48.dp, minHeight = 34.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -279,13 +281,13 @@ import org.agentteams.mobile.core.*
                     Text("停止", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
                 Text(if (tools.isNotEmpty() && runLabel?.startsWith("等待") != true) counts else title, Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    style = summaryStyle, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             } else {
                 if (completed) {
                     Icon(Icons.Outlined.CheckCircle, "执行过程", Modifier.size(16.dp), tint = androidx.compose.ui.graphics.Color(0xff29ca65))
-                    Text("已完成", style = MaterialTheme.typography.bodySmall)
+                    Text("已完成", style = summaryStyle)
                 } else Icon(Icons.Outlined.List, "执行过程", Modifier.size(16.dp), tint = muted)
-                Text(counts, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                Text(counts, Modifier.weight(1f), style = summaryStyle,
                     color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (expanded && failed > 0) {

@@ -1363,7 +1363,12 @@ private val markdownToken = Regex("[`*#\\[]|(^|\\s)_\\S+_")
             }) {
                 if (body.contains(markdownToken) || hasTable(body) || LocalMessageMentions.current?.hasMention(body) == true)
                     MarkdownText(body, onMessage = openMenu)
-                else Text(body, style = chatBody)
+                else if (agent && !mine && "\n\n" in body) {
+                    val paragraphs = remember(body) { body.split(Regex("\\n{2,}")) }
+                    Column(Modifier.semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                        paragraphs.forEach { Text(it, style = chatBody) }
+                    }
+                } else Text(body, style = chatBody)
             }
             if (collapse && overflow && !expanded) Box(Modifier.align(Alignment.BottomCenter)
                 .matchParentSize().background(Brush.verticalGradient(0.85f to Color.Transparent, 1f to bg)))

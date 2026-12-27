@@ -652,6 +652,7 @@ extension EnvironmentValues {
 }
 
 struct ProcessView: View {
+    @ScaledMetric(relativeTo:.footnote) private var summarySize: CGFloat = 14
     @State private var disclosure = ProcessDisclosureAnchor()
     let process: RunProcess
     @State private var manuallyToggled = false
@@ -728,7 +729,7 @@ struct ProcessView: View {
                             }
                             Image(systemName:expanded ? "chevron.up" : "chevron.down").font(.caption2).accessibilityHidden(true)
                             Spacer(minLength:0)
-                        }.font(.copy).foregroundStyle(Color.muted).multilineTextAlignment(.leading)
+                        }.font(.system(size:summarySize)).foregroundStyle(Color.muted).multilineTextAlignment(.leading)
                             .padding(.vertical,compactHeader ? 2 : 4)
                             .frame(minHeight:size.isAccessibilitySize || voiceOver ? 44 : 32,
                                    alignment:compactHeader ? .bottom : .center).contentShape(Rectangle())
@@ -1185,7 +1186,7 @@ struct AgentText: View {
     }
 
     private func answer(_ text: String) -> some View {
-        let content = MarkdownContent(source:text,blockSpacing:9).font(.callout).lineSpacing(4)
+        let content = MarkdownContent(source:text,blockSpacing:9,separateParagraphs:true).font(.callout).lineSpacing(4)
             .fixedSize(horizontal:false,vertical:true)
         return Group {
             if historicalAnswer && !streaming && !voiceOver && (!progressive || reduced || shown == self.text) {
