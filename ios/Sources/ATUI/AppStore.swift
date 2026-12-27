@@ -298,7 +298,9 @@ public final class AppStore {
     func status(_ question: QuestionRequest) -> DecisionStatus {
         let state = question.status(in: matrix.rooms[question.roomID]?.messages ?? [], user: session?.userID ?? "",
                                     submitted: submittedApprovals.contains(question.id))
-        if state == .pending && question.responseDeadline <= Date().timeIntervalSince1970 * 1000 { return .expired }
+        if (state == .pending || state == .submitted) && question.responseDeadline <= Date().timeIntervalSince1970 * 1000 {
+            return .expired
+        }
         return state
     }
 

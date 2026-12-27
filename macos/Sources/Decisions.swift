@@ -16,7 +16,7 @@ enum Decision {
     }
     var deadline: Date? {
         let ms: Double?
-        switch self { case .approval(let a): ms = a.expiresAt; case .question(let q): ms = q.expiresAt }
+        switch self { case .approval(let a): ms = a.expiresAt; case .question(let q): ms = q.responseDeadline }
         return ms.map { Date(timeIntervalSince1970:$0 / 1000) }
     }
 
@@ -122,9 +122,9 @@ extension Workspace {
             if let receipt = item.receipt(message) { return receipt }
             if item.ownReply(message,user:user) { delivered = true }
         }
+        if let deadline = item.deadline,deadline <= Date() { return .expired }
         if delivered { return .submitted }
         if submitting.contains(item.key) { return .sending }
-        if let deadline = item.deadline,deadline <= Date() { return .expired }
         if archived.contains(where:{ $0.text("room_id") == id }) { return .archived }
         if !canAccessRoom(id) || matrix.rooms[id]?.encrypted != false { return .unavailable }
         if !canPost(id) { return .readOnly }
