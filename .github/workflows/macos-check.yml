@@ -1,0 +1,22 @@
+name: macOS shared UI checks
+on:
+  pull_request:
+    paths:
+      - 'macos/**'
+      - 'ios/Sources/ATCore/**'
+      - 'ios/Sources/ATUI/**'
+      - 'ios/Package.*'
+      - '.github/workflows/macos-check.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    # Match the iOS workflow so retries can use a separate hosted runner pool.
+    runs-on: ${{ github.run_attempt > 1 && 'macos-26-intel' || 'macos-latest' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile the macOS source list and run client checks
+        run: bash macos/build.sh test
