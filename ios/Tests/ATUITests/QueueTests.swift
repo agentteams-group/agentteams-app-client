@@ -580,6 +580,15 @@ struct QueueTests {
         let sent = await store.answer(question,selected:[:],custom:["0":"yes"],transactionID:"question")
         let approved = await store.answer(approval,approve:true,transactionID:"approval")
         #expect(!sent && !approved)
+        let actor = try #require(store.session?.userID)
+        let answer = MatrixEvent(event_id:"$sent",sender:actor,type:"m.room.message",origin_server_ts:3,
+                                 state_key:nil,redacts:nil,content:[
+            "body":.string("yes"),"msgtype":.string("m.text"),
+            "m.relates_to":.object(["rel_type":.string("m.reference"),"event_id":.string("$req")]),
+            "com.agentteams.answer":.object(["kind":.string("ask_user"),"agent_id":.string("@a:s"),
+                "actor":.string(actor),"confirmation_id":.string("q"),"answer":.string("yes")])])
+        store.matrix.rooms[room]?.ingest([answer])
+        #expect(store.status(question) == .expired)
         store.matrix.rooms[room]?.ingest([try event("$receipt",raw.replacingOccurrences(of:"pending",with:"cancelled"))])
         #expect(store.status(question) == .cancelled && store.status(approval) == .cancelled)
     }

@@ -25,7 +25,8 @@ import Foundation
                 events.events = room.events.filter { $0.value.timestamp < reply.timestamp || $0.key == reply.id || $0.key == source.id }
                 replay.matrix.rooms[room.id] = events
                 replay.rebuild(room.id)
-                precondition(replay.status(item,source:source) == .submitted)
+                let expired = item.deadline.map { $0 <= Date() } ?? false
+                precondition(replay.status(item,source:source) == (expired ? .expired : .submitted))
                 precondition(!replay.inbox(room.id).contains { $0.id == item.key })
                 if let receipt = feed.messages.first(where:{ $0.timestamp >= reply.timestamp && item.receipt($0) != nil }) {
                     replay.matrix.rooms[room.id] = room
@@ -138,7 +139,22 @@ import Foundation
       {"id":"two","multi_select":true,"question":"可多选","options":[{"id":"c","label":"丙"},{"id":"d","label":"丁"}]},
       {"id":"three","question":"补充说明"}]}]}}
     """#
-    let data = try JSONDecoder().decode(Object.self,from:Data(question.utf8))
+    let oldQuestion = question.replacingOccurrences(of:#""confirmation_id":"q""#,with:#""confirmation_id":"old""#)
+    let stale = try JSONDecoder().decode(Object.self,from:Data(oldQuestion.utf8))
+    store.matrix.rooms[roomID]?.ingest([try sampleEvent("$oldQuestion",15,stale,from:bot)])
+    store.rebuild(roomID)
+    let oldMessage = store.feeds[roomID]!.messages.first { $0.id == "$oldQuestion" }!
+    let oldRequest = QuestionRequest.parse(oldMessage,roomID:roomID)[0]
+    let oldDecision = Decision.question(oldRequest)
+    precondition(store.status(oldDecision,source:oldMessage) == .expired, "Expired question must leave the inbox")
+    let submitted = oldRequest.response(selected:["one":["a"],"two":["c"]],custom:["three":"yes"],actor:store.user)!
+    store.matrix.rooms[roomID]?.ingest([try sampleEvent("$oldAnswer",15,submitted.1,from:store.user)])
+    store.rebuild(roomID)
+    let oldAnswer = store.feeds[roomID]!.messages.first { $0.id == "$oldAnswer" }!
+    precondition(oldDecision.ownReply(oldAnswer,user:store.user))
+    precondition(store.status(oldDecision,source:oldMessage) == .expired)
+    let activeQuestion = question.replacingOccurrences(of:#""type":"confirmation""#,with:#""type":"confirmation","expires_at":4102444800000"#)
+    let data = try JSONDecoder().decode(Object.self,from:Data(activeQuestion.utf8))
     let event = try sampleEvent("$question",16,data,from:bot)
     store.matrix.rooms[roomID]?.ingest([event])
     store.rebuild(roomID)
@@ -155,7 +171,7 @@ import Foundation
     precondition(decisionQ.ownReply(webAnswer,user:store.user))
     precondition(q.summary(answer) == ["one":"甲","two":"丙；丁","three":"说明"])
     precondition(q.summary(["responses":.array([.object(["id":.string("one"),"selected":.array([.string("unknown")])])])]).isEmpty)
-    let directed = try JSONDecoder().decode(Object.self,from:Data(question.replacingOccurrences(
+    let directed = try JSONDecoder().decode(Object.self,from:Data(activeQuestion.replacingOccurrences(
         of:#""confirmation_id":"q""#,with:#""confirmation_id":"other","requested_of":"@me:elsewhere""#).utf8))
     store.matrix.rooms[roomID]?.ingest([try sampleEvent("$directed",16,directed,from:bot)])
     store.rebuild(roomID)
@@ -195,6 +211,15 @@ import Foundation
     let expiredDecision = Decision.approval(Approval(message:expired,roomID:roomID)!)
     precondition(store.status(expiredDecision,source:expired) == .expired)
     precondition(store.inbox(roomID).isEmpty)
+    let oldVote = Approval(message:expired,roomID:roomID)!.answerContent(approve:true,actor:store.user)
+    store.matrix.rooms[roomID]?.ingest([try sampleEvent("$oldVote",18,oldVote,from:store.user)])
+    store.rebuild(roomID)
+    precondition(store.status(expiredDecision,source:expired) == .expired)
+    let lateReceipt = try sampleEvent("$lateVote",18,approval("approved",context:"limited"),from:bot)
+    store.matrix.rooms[roomID]?.ingest([lateReceipt])
+    store.rebuild(roomID)
+    precondition(store.status(expiredDecision,source:expired) == .approved)
+    print("PASS · expired questions and submitted approvals respect deadlines until the owner receipt")
     let retryEvent = try sampleEvent("$retry",19,approval("pending",context:"retry"),from:bot)
     store.matrix.rooms[roomID]?.ingest([retryEvent])
     store.rebuild(roomID)
