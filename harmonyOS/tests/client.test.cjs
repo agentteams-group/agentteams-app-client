@@ -292,3 +292,15 @@ test('only an owner receipt resolves a question in either order', async () => {
     await assert.rejects(client.answer(board.questions[0], responses, 'tx'))
   }
 })
+
+test('question notifications do not override the requested respondent', async () => {
+  const { server, ask, block } = askServer()
+  ask.content['m.mentions'] = { user_ids: ['@other:demo'] }
+  const { client, board } = await start(server)
+  assert.equal(board.questions.length, 1)
+  delete block.requested_of
+  assert.equal((await client.load()).questions.length, 1)
+  block.requested_of = '@other:demo'
+  ask.content['m.mentions'] = { user_ids: [user] }
+  assert.equal((await client.load()).questions.length, 0)
+})
