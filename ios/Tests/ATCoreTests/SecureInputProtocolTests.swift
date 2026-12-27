@@ -110,3 +110,31 @@ struct SecureInputProtocolTests {
         #expect(throws: (any Error).self) { try ticket("https://docs.example.test/mcp","other").check(id:id,recipient:"@alice:test") }
     }
 }
+
+extension SecureInputProtocolTests {
+    @Test func deviceLoginIsBoundToOneMemberAndRecipient() throws {
+        func ticket(_ endpoint: String) throws -> SecureInputTicket {
+            let body = ["id":id,"recipient":"@alice:test","provider":"chatgpt-worker","name":"dev","target":"dev",
+                        "endpoint":endpoint,"expiresAt":"2030-01-01T00:00:00Z","status":"pending"]
+            return try JSONDecoder().decode(SecureInputTicket.self,from:JSONSerialization.data(withJSONObject:body))
+        }
+        let item = try ticket("native://chatgpt-worker/dev")
+        try item.check(id:id,recipient:"@alice:test")
+        #expect(item.isDeviceLogin)
+        #expect(!item.valid("ABCD-1234"))
+        #expect(throws: (any Error).self) { try item.seal("ABCD-1234") }
+        #expect(throws: (any Error).self) { try item.check(id:id,recipient:"@bob:test") }
+        #expect(throws: (any Error).self) { try ticket("native://chatgpt-manager/dev").check(id:id,recipient:"@alice:test") }
+    }
+
+    @Test func deviceChallengeRequiresOfficialDestination() throws {
+        let url = DeviceLoginState.page.absoluteString
+        let item = DeviceLoginResponse(authenticated:false,url:url,deviceCode:"ABCD-1234",reason:nil)
+        #expect(try item.validated(for:.start) == .challenge("ABCD-1234"))
+        #expect(throws: (any Error).self) { try item.validated(for:.status) }
+        let forged = DeviceLoginResponse(authenticated:false,url:url+"?redirect=evil",deviceCode:"ABCD-1234",reason:nil)
+        #expect(throws: (any Error).self) { try forged.validated(for:.start) }
+        let waiting = DeviceLoginResponse(authenticated:false,url:nil,deviceCode:nil,reason:"pending")
+        #expect(try waiting.validated(for:.status) == .waiting)
+    }
+}

@@ -368,7 +368,12 @@ struct ManagerSecureInputCard: View {
                     Text(ticket.endpoint).font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal:false,vertical:true).accessibilityLabel("连接地址 \(ticket.endpoint)")
                 }
-                if ticket.canEnter {
+                if ticket.isDeviceLogin && ticket.status == .pending && !expired {
+                    DeviceLoginCard { action in
+                        guard context.active() else { throw CancellationError() }
+                        return try await context.api.deviceLogin(context.session,ticket:ticket,action:action)
+                    }.id(context.key + marker.id)
+                } else if ticket.canEnter {
                     Text(ticket.description).font(.subheadline)
                     if ticket.isAntigravity {
                         VStack(alignment:.leading,spacing:8) {
