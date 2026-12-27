@@ -302,6 +302,20 @@ public final class APIClient: @unchecked Sendable {
             "ciphertext":.string(envelope.ciphertext),"wrappedKey":.string(envelope.wrappedKey)])
     }
 
+    package func startAntigravity(_ s: AccountSession,ticket: SecureInputTicket) async throws -> URL {
+        guard s.controller.acceptsSecureInput, SquadCatalog.matches(ticket.id,"[a-f0-9]{32}") else {
+            throw APIError.invalidAddress
+        }
+        try ticket.check(id:ticket.id,recipient:s.userID)
+        guard ticket.isAntigravity, ticket.canEnter else { throw APIError.invalidResponse }
+        struct Start: Decodable { let url: String }
+        let response = try await perform(Start.self,server:s.controller,
+            path:["api","v1","secure-inputs",ticket.id,"start"],token:s.accessToken,
+            method:"POST",query:[:],body:[:],noStore:true)
+        guard let url = SecureInputTicket.googleURL(response.url,step:.login) else { throw APIError.invalidResponse }
+        return url
+    }
+
     package func cancelSecureInput(_ s: AccountSession,id: String) async throws -> SecureInputTicket {
         try await secureInput(s,id:id,action:"cancel",body:[:])
     }

@@ -160,6 +160,26 @@ struct APITests {
                        accessToken: "test-token", userID: "@alice:example.com")
     }
 
+    @Test func antigravityStartsOnlyForAnActiveMemberTicket() async throws {
+        let s = try session()
+        let (_,key) = try SecureInputProtocolTests.fixtureKeyPair()
+        let fixture = AntigravityLoginTests()
+        let link = "https://accounts.google.com/o/oauth2/auth?client_id=test"
+        let api = client { request in
+            #expect(request.url?.absoluteString == "https://controller.example.com/prefix/api/v1/secure-inputs/\(fixture.id)/start")
+            #expect(request.httpMethod == "POST")
+            #expect(request.value(forHTTPHeaderField:"Cache-Control") == "no-store")
+            return (200,"{\"url\":\"\(link)\"}")
+        }
+        let t = try fixture.ticket("antigravity-worker",["recipient":s.userID,"publicKey":key])
+        let url = try await api.startAntigravity(s,ticket:t)
+        #expect(url.absoluteString == link)
+        let stale = try fixture.ticket("antigravity-worker",["recipient":s.userID,"publicKey":key,"expiresAt":"2000-01-01T00:00:00Z"])
+        await #expect(throws: APIError.self) { try await api.startAntigravity(s,ticket:stale) }
+        let untrusted = client { _ in (200,#"{"url":"https://example.org/o/oauth2/auth"}"#) }
+        await #expect(throws: APIError.self) { try await untrusted.startAntigravity(s,ticket:t) }
+    }
+
     @Test func speechClassificationSeparatesComposerFromNavigation() async throws {
         #expect(VoiceDraftCommand.content("把输入框的边框改成圆角") == nil)
         #expect(VoiceDraftCommand.content("在输入框写上明天再说") == "明天再说")

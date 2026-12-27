@@ -55,7 +55,7 @@ struct SecureInputProtocolTests {
         #expect(SecureInputMarker(thread,manager:manager,user:user) == nil)
     }
 
-    @Test func controllerCanOpenTheEnvelopeOnlyForTheOriginalRequest() throws {
+    static func fixtureKeyPair() throws -> (SecKey,String) {
         let privateKey = try #require(SecKeyCreateRandomKey([
             kSecAttrKeyType:kSecAttrKeyTypeRSA,kSecAttrKeySizeInBits:2048
         ] as CFDictionary,nil))
@@ -68,6 +68,11 @@ struct SecureInputProtocolTests {
         }
         let algorithm = Data([0x30,0x0d,0x06,0x09,0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01,0x01,0x05,0])
         let spki = der(0x30,algorithm + der(0x03,Data([0])+rsa)).base64EncodedString()
+        return (privateKey,spki)
+    }
+
+    @Test func controllerCanOpenTheEnvelopeOnlyForTheOriginalRequest() throws {
+        let (privateKey,spki) = try Self.fixtureKeyPair()
         let envelope = try SecureInputEnvelope.seal("fixture-only-42",id:id,publicKey:spki)
         let wrapped = try #require(Data(base64Encoded:envelope.wrappedKey))
         let aes = try #require(SecKeyCreateDecryptedData(privateKey,.rsaEncryptionOAEPSHA256,wrapped as CFData,nil)) as Data
