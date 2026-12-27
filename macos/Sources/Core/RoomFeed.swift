@@ -292,6 +292,33 @@ struct RoomFeed {
             }
         }
         projectAnswers(turns)
+        foldApprovalReceipts(roomID:room.id,agents:agents)
+    }
+
+    private mutating func foldApprovalReceipts(roomID:String,agents:Set<String>) {
+        // Keep the full messages for decisions, but anchor canonical receipts to the loaded card.
+        var cards = [[String]:(ChatMessage,Approval)]()
+        var foldedReceipts = Set<String>()
+        for row in bubbles where agents.contains(row.message.sender) {
+            let item = row.message
+            guard let data = item.content["org.agentteams.approval"]?.object,
+                  data.text("runtime") == "antigravity", data["version"] == .number(1) else { continue }
+            let request = [item.sender,data.text("context_id"),data.text("request_id")]
+            if let card = Approval(message:item,roomID:roomID), card.structuredReply {
+                cards[request] = (item,card)
+                continue
+            }
+            let status = data.text("status")
+            guard let (source,card) = cards[request],
+                  source.content.thread == item.content.thread,
+                  card.tool == data.text("tool_name"),
+                  ["approved","rejected","expired","cancelled"].contains(status),
+                  item.body == card.tool + " · " + status, item.blocks.isEmpty,
+                  row.relatedAttachments.isEmpty, item.media == nil, item.taskArtifact == nil, item.content["url"] == nil else { continue }
+            owner[item.id] = source.id
+            foldedReceipts.insert(item.id)
+        }
+        bubbles.removeAll { foldedReceipts.contains($0.id) }
     }
 
     // Matrix edits update an individual segment. The final reply is often a
