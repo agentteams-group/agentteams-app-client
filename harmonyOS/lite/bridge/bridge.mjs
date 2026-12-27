@@ -34,6 +34,21 @@ export function createBridge(client, now = Date.now) {
     if (!item) return { ...result, count: 0 }
     result.title = item.title.slice(0, 48)
     result.text = item.text.length > 320 ? item.text.slice(0, 319) + '…' : item.text
+    if (kind === 'questions') {
+      const question = item.questions[0]
+      const options = question.options
+      const detail = [item.text, ...options.map((option, i) =>
+        (i + 1) + '. ' + option.label + (option.description ? ' — ' + option.description : ''))].join('\n')
+      if (item.questions.length === 1 && !question.multiple && options.length > 0 &&
+          options.length <= 9 && item.title.length <= 48 && detail.length <= 320) {
+        result.text = detail
+        result.choices = options.map((_, i) => '选项 ' + (i + 1))
+        result.ref = randomUUID()
+        pending.set(result.ref, item)
+      } else {
+        result.title = '仅查看 · ' + result.title
+      }
+    }
     if (kind === 'approvals') {
       // Never authorize against truncated information or a client-supplied Matrix identifier.
       if (item.actionable && item.title.length <= 48 && item.text.length <= 320) {
@@ -63,14 +78,22 @@ export function createBridge(client, now = Date.now) {
         pending.clear()
         return { expired: true }
       }
+      if (input.op === 'answer') {
+        const item = pending.get(input.ref)
+        const option = item?.questions?.[0]?.options[input.index]
+        if (!Number.isSafeInteger(input.index) || !option) return { error: '提问已变化，请刷新' }
+        pending.clear()
+        await client.answer(item, [{ selected: [option.id], custom: '' }], randomUUID())
+        return { submitted: true }
+      }
       if (input.op === 'decide') {
         const item = pending.get(input.ref)
-        if (!item || typeof input.allow !== 'boolean') return { error: '审批已变化，请刷新' }
+        if (!item || item.questions?.length || typeof input.allow !== 'boolean') return { error: '审批已变化，请刷新' }
         pending.clear()
         await client.decide(item, input.allow, randomUUID())
         return { submitted: true }
       }
-      if (!['approvals', 'tasks', 'messages'].includes(input.op) ||
+      if (!['approvals', 'questions', 'tasks', 'messages'].includes(input.op) ||
           !Number.isSafeInteger(input.index) || input.index < 0) return { error: '请求无效' }
       pending.clear()
       return card(await client.load(), input.op, input.index)

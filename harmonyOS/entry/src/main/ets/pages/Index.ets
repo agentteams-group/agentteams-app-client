@@ -1,7 +1,7 @@
 import { util } from '@kit.ArkTS'
 import { common } from '@kit.AbilityKit'
 import { Voice } from '../Voice'
-import { Board, Client, Item, Route } from '../Client'
+import { Board, Client, Item, Route, Choice, Question, ResponseDraft } from '../Client'
 import { Network } from '../Network'
 import { Demo } from '../Demo'
 import { readSession, saveSession, clearSession } from '../Session'
@@ -36,6 +36,7 @@ struct Index {
   @State draft: string = ''
   @State selected: Item = new Item('', '')
   @State decision: string = ''
+  @State answers: ResponseDraft[] = []
 
   aboutToAppear(): void {
     this.resumeSession()
@@ -94,7 +95,7 @@ struct Index {
     if (this.decision) {
       this.decision = ''
       this.notice = ''
-    } else if (this.page === '详情' || this.page === '审批详情') {
+    } else if (this.page === '详情' || this.page === '审批详情' || this.page === '答复提问') {
       this.go(this.origin)
       this.restoreOffset = this.listOffset
     } else if (this.page === '写消息') {
@@ -211,8 +212,9 @@ struct Index {
 
   private async submit(): Promise<void> {
     if (this.busy) return
+    const answering = this.page === '答复提问'
     const sending = this.page === '写消息'
-    if (!sending && (!this.decision || this.page !== '审批详情')) return
+    if (!sending && (!this.decision || (!answering && this.page !== '审批详情'))) return
     if (sending && !this.draft.trim()) {
       this.notice = '请输入消息'
       return
@@ -223,9 +225,14 @@ struct Index {
         await this.client.send(this.route, this.draft, this.transaction)
         this.draft = ''
       } else {
-        await this.client.decide(this.selected, this.decision === '批准', this.transaction)
+        if (answering) {
+          await this.client.answer(this.selected, this.answers, this.transaction)
+        } else {
+          await this.client.decide(this.selected, this.decision === '批准', this.transaction)
+        }
       }
       this.go(sending ? '最近消息' : '首页')
+      if (answering) this.answers = []
     } catch {
       this.decision = ''
       if (sending) {
@@ -235,11 +242,11 @@ struct Index {
         this.go('首页')
       }
       this.busy = false
-      if (!sending) await this.refresh('未确认审批结果，请核对')
+      if (!sending) await this.refresh(answering ? '未确认答复结果，请核对' : '未确认审批结果，请核对')
       return
     }
     this.busy = false
-    await this.refresh(sending ? '消息已发送' : '决定已提交')
+    await this.refresh(sending ? '消息已发送' : answering ? '答复已提交' : '决定已提交')
   }
 
   private async logout(): Promise<void> {
@@ -257,6 +264,7 @@ struct Index {
     this.board = new Board()
     this.route = new Route('', '', '')
     this.selected = new Item('', '')
+    this.answers = []
     this.draft = ''
     this.go('登录', revoked ? '' : '本机已退出，请在其他设备撤销会话')
     this.busy = false
@@ -309,6 +317,9 @@ struct Index {
         this.dictate()
       })
     }
+    if (this.board.questions.length > 0) {
+      this.action('待答复  ' + this.board.questions.length, accent, () => { this.go('待答复') })
+    }
     if (this.board.approvals.length > 0) {
       Button('待审批  ' + this.board.approvals.length).width('100%').height(40)
         .fontSize(16).fontColor('#FFD380').backgroundColor('#382910')
@@ -327,7 +338,7 @@ struct Index {
   @Builder
   items(list: Item[]) {
     if (list.length === 0) {
-      Text(this.page === '待审批' ? '暂无待审批事项' : this.page === '最近消息' ? '暂无消息' : '暂无任务')
+      Text(this.page === '待答复' ? '暂无待答复提问' : this.page === '待审批' ? '暂无待审批事项' : this.page === '最近消息' ? '暂无消息' : '暂无任务')
         .fontColor(muted).fontSize(15)
     }
     ForEach(list, (item: Item) => {
@@ -340,9 +351,62 @@ struct Index {
         this.origin = this.page
         this.listOffset = this.scroll.currentOffset().yOffset
         this.selected = item
-        this.go(item.approval ? '审批详情' : '详情')
+        this.answers = item.questions.map(() => new ResponseDraft())
+        this.go(item.questions.length > 0 ? '答复提问' : item.approval ? '审批详情' : '详情')
       })
     })
+  }
+
+  private pick(index: number, option: Choice): void {
+    const ids = this.answers[index].selected
+    const next = ids.includes(option.id) ? ids.filter((id: string) => id !== option.id) :
+      this.selected.questions[index].multiple ? ids.concat(option.id) : [option.id]
+    this.answers[index] = new ResponseDraft(next)
+  }
+
+  private reviewAnswers(): void {
+    if (this.answers.some((a: ResponseDraft) => !a.selected.length && !a.custom.trim())) {
+      this.notice = '请回答每个问题'
+    } else {
+      this.notice = ''
+      this.decision = '答复'
+      this.transaction = util.generateRandomUUID()
+    }
+    this.scroll.scrollTo({ xOffset: 0, yOffset: 0 })
+  }
+
+  @Builder
+  questionForm() {
+    Text(this.selected.title).fontSize(14).fontColor(accent)
+    ForEach(this.selected.questions, (q: Question, index: number) => {
+      Text(q.text).fontSize(16).fontColor(Color.White).wordBreak(WordBreak.BREAK_ALL)
+      if (this.decision) {
+        Text(this.answers[index].custom.trim() || q.options.filter((o: Choice) =>
+          this.answers[index].selected.includes(o.id)).map((o: Choice) => o.label).join('；'))
+          .fontSize(15).fontColor(accent).wordBreak(WordBreak.BREAK_ALL)
+      } else {
+        if (q.options.length) {
+          Text(q.multiple ? '可多选或填写文字' : '单选或填写文字').fontColor(muted).fontSize(13)
+          ForEach(q.options, (option: Choice) => {
+            Text((this.answers[index].selected.includes(option.id) ? '✓ ' : '') + option.label +
+              (option.description ? '\n' + option.description : '')).fontSize(15).fontColor(accent)
+              .wordBreak(WordBreak.BREAK_ALL).padding(12).width('100%').backgroundColor(panel).borderRadius(16)
+              .onClick(() => { this.pick(index, option) })
+          })
+        }
+        TextArea({ placeholder: '文字答复', text: this.answers[index].custom })
+          .backgroundColor(panel).fontColor(Color.White).fontSize(15).height(60).maxLength(500)
+          .onChange((value: string) => {
+            if (value !== this.answers[index].custom) this.answers[index] = new ResponseDraft([], value)
+          })
+      }
+    })
+    if (this.decision) {
+      this.action('修改', muted, () => { this.back() })
+      this.action('确认答复', accent, () => { this.submit() })
+    } else {
+      this.action('核对答复', accent, () => { this.reviewAnswers() })
+    }
   }
 
   @Builder
@@ -433,6 +497,10 @@ struct Index {
                 .onClick(() => { this.submit() })
             }.width('100%')
           }
+        } else if (this.page === '待答复') {
+          this.items(this.board.questions)
+        } else if (this.page === '答复提问') {
+          this.questionForm()
         } else if (this.page === '待审批') {
           this.items(this.board.approvals)
         } else if (this.page === '最近消息') {

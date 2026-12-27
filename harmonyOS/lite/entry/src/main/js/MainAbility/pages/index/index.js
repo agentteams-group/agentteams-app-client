@@ -45,7 +45,7 @@ function displayLines(value) {
 export default {
   data: {
     mode: 'pin', pin: '', notice: '', busy: false, section: '', index: 0, count: 0,
-    title: '', detail: '', lines: [], canDecide: false, choice: '', position: ''
+    title: '', detail: '', lines: [], choices: [], canDecide: false, choice: '', position: ''
   },
 
   onDestroy() {
@@ -83,6 +83,7 @@ export default {
     if (this.busy) return
     ref = ''
     this.choice = ''
+    this.choices = []
     this.canDecide = false
     this.detail = ''
     this.lines = []
@@ -96,6 +97,7 @@ export default {
     this.section = kind
     this.index = offset
     this.choice = ''
+    this.choices = []
     this.canDecide = false
     ref = ''
     this.call({ op: kind, index: offset })
@@ -110,14 +112,18 @@ export default {
   },
 
   choose(value) {
-    if (!this.busy && this.canDecide) this.choice = value
+    if (!this.busy && (this.canDecide || !value || this.choices.indexOf(value) >= 0)) this.choice = value
   },
 
   submit() {
-    if (this.busy || !this.choice || !this.canDecide || !ref) return
-    const payload = { op: 'decide', ref: ref, allow: this.choice === '批准' }
+    if (this.busy || !this.choice || !ref) return
+    const index = this.choices.indexOf(this.choice)
+    if (!this.canDecide && index < 0) return
+    const payload = this.canDecide ? { op: 'decide', ref: ref, allow: this.choice === '批准' }
+      : { op: 'answer', ref: ref, index: index }
     ref = ''
     this.choice = ''
+    this.choices = []
     this.canDecide = false
     this.call(payload)
   },
@@ -168,7 +174,8 @@ export default {
         this.lines = displayLines(this.title + '\n' + this.detail)
         this.position = this.count ? (this.index + 1) + ' / ' + this.count : ''
         ref = result.ref
-        this.canDecide = !!ref
+        this.canDecide = !!ref && this.section === 'approvals'
+        this.choices = ref && this.section === 'questions' ? result.choices || [] : []
         this.mode = 'card'
       } else {
         this.home()
