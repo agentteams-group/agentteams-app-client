@@ -104,8 +104,7 @@ function confirmations(content: Data): Data[] {
 function questionItem(e: Data, block: Data, route: Route, user: string): Item | undefined {
   if (!valid(block.confirmation_id) || (block.status != null && block.status !== 'pending') ||
       block.reply_format !== answer || (block.requested_of && block.requested_of !== user)) return
-  const recipients = e.content['m.mentions']?.user_ids ?? []
-  if (!Array.isArray(recipients) || (recipients.length && !recipients.includes(user))) return
+  // requested_of identifies the respondent. Matrix mentions only route notifications.
   const deadline = block.expires_at > 0 ? block.expires_at : e.origin_server_ts + 1800000
   if (!Number.isFinite(deadline) || deadline <= Date.now()) return
   const source = block.questions ?? [block]

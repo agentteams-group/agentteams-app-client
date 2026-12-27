@@ -34,6 +34,7 @@ data class Approval(
     fun sentBy(user: String, messages: List<ChatMessage>) = taskId == null && messages.any { other ->
         val answer = other.content.obj("com.agentteams.answer")
         other.sender == user && other.decisionTarget == eventId && answer?.text("confirmation_id") == requestId &&
+            ("actor" !in answer || answer["actor"] == JsonPrimitive(user)) &&
             (!structuredReply || (answer.text("kind") == "tool_approval" && answer.text("answer") in setOf("approved", "rejected") &&
                 answer.text("agent_id") == sender && answer.text("context_id") == contextId))
     }

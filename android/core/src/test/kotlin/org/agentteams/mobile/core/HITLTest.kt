@@ -147,6 +147,9 @@ class HITLTest {
         assertEquals("approved", approval.receipt(listOf(accepted)))
         val answer = ChatMessage("answered", "@me:s", 2, "", approval.answerContent(false, "@me:s"))
         assertTrue(approval.sentBy("@me:s", listOf(answer)))
+        val mismatched = answer.copy(content = json.parseToJsonElement(
+            answer.content.toString().replace("@me:s", "@other:s")).jsonObject)
+        assertFalse(approval.sentBy("@me:s", listOf(mismatched)))
         val malformed = answer.copy(content = json.parseToJsonElement(answer.content.toString().replace("rejected", "unknown")).jsonObject)
         assertFalse(approval.sentBy("@me:s", listOf(malformed)))
         fun relation(type: String) = buildJsonObject { put("rel_type", type); put("event_id", approval.eventId) }
@@ -284,6 +287,9 @@ class HITLTest {
         val answer = assertNotNull(request.response(emptyMap(), mapOf("0" to "yes"), "@human:s"))
         val own = ChatMessage("answer", "@human:s", 2, answer.first, answer.second)
         assertTrue(request.sentBy("@human:s", listOf(own)))
+        val mismatched = own.copy(content = json.parseToJsonElement(
+            own.content.toString().replace("@human:s", "@other:s")).jsonObject)
+        assertFalse(request.sentBy("@human:s", listOf(mismatched)))
         val reference = own.copy(relation = buildJsonObject { put("rel_type", "m.reference"); put("event_id", input.id) })
         assertTrue(request.sentBy("@human:s", listOf(reference)))
         assertFalse(request.copy(eventId = "other").sentBy("@human:s", listOf(reference)))

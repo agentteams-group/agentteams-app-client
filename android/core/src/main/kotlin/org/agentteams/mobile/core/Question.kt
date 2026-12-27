@@ -15,7 +15,8 @@ data class QuestionRequest(val requestId: String, val roomId: String, val eventI
     fun submissions(user: String, messages: List<ChatMessage>) = messages.asSequence().mapNotNull { other ->
         if (other.sender != user || other.decisionTarget != eventId) return@mapNotNull null
         other.content.obj("com.agentteams.answer")?.takeIf {
-            it.text("confirmation_id") == requestId && it.text("agent_id") == sender && it.text("kind") == "ask_user"
+            ("actor" !in it || it["actor"] == JsonPrimitive(user)) &&
+                it.text("confirmation_id") == requestId && it.text("agent_id") == sender && it.text("kind") == "ask_user"
         }
     }.distinctBy { it["responses"] ?: it["answer"] }
 
