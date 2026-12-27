@@ -160,6 +160,28 @@ struct APITests {
                        accessToken: "test-token", userID: "@alice:example.com")
     }
 
+    @Test func antigravityAccountOperationsRequireExplicitResults() async throws {
+        let s = try session()
+        let (_,key) = try SecureInputProtocolTests.fixtureKeyPair()
+        let fixture = AntigravityLoginTests()
+        let t = try fixture.ticket("antigravity-manager",["recipient":s.userID,"publicKey":key])
+        let api = client { request in
+            #expect(request.httpMethod == "POST")
+            #expect(request.value(forHTTPHeaderField:"Cache-Control") == "no-store")
+            let path = "/prefix/api/v1/secure-inputs/\(fixture.id)/"
+            if request.url?.path == path + "status" { return (200,#"{"authenticated":true}"#) }
+            #expect(request.url?.path == path + "logout")
+            return (200,#"{"authenticated":false}"#)
+        }
+        let active = try await api.antigravitySignedIn(s,ticket:t)
+        #expect(active)
+        try await api.logoutAntigravity(s,ticket:t)
+        let stillActive = client { _ in (200,#"{"authenticated":true}"#) }
+        await #expect(throws: APIError.self) { try await stillActive.logoutAntigravity(s,ticket:t) }
+        let invalid = client { _ in (200,#"{"authenticated":"false"}"#) }
+        await #expect(throws: (any Error).self) { try await invalid.antigravitySignedIn(s,ticket:t) }
+    }
+
     @Test func antigravityStartsOnlyForAnActiveMemberTicket() async throws {
         let s = try session()
         let (_,key) = try SecureInputProtocolTests.fixtureKeyPair()

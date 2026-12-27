@@ -302,16 +302,32 @@ public final class APIClient: @unchecked Sendable {
             "ciphertext":.string(envelope.ciphertext),"wrappedKey":.string(envelope.wrappedKey)])
     }
 
-    package func startAntigravity(_ s: AccountSession,ticket: SecureInputTicket) async throws -> URL {
+    private func antigravityAction<T: Decodable>(_ type: T.Type,_ s: AccountSession,
+                                                 ticket: SecureInputTicket,action: String) async throws -> T {
         guard s.controller.acceptsSecureInput, SquadCatalog.matches(ticket.id,"[a-f0-9]{32}") else {
             throw APIError.invalidAddress
         }
         try ticket.check(id:ticket.id,recipient:s.userID)
         guard ticket.isAntigravity, ticket.canEnter else { throw APIError.invalidResponse }
-        struct Start: Decodable { let url: String }
-        let response = try await perform(Start.self,server:s.controller,
-            path:["api","v1","secure-inputs",ticket.id,"start"],token:s.accessToken,
+        return try await perform(type,server:s.controller,
+            path:["api","v1","secure-inputs",ticket.id,action],token:s.accessToken,
             method:"POST",query:[:],body:[:],noStore:true)
+    }
+
+    private struct AccountState: Decodable { let authenticated: Bool }
+
+    package func antigravitySignedIn(_ s: AccountSession,ticket: SecureInputTicket) async throws -> Bool {
+        try await antigravityAction(AccountState.self,s,ticket:ticket,action:"status").authenticated
+    }
+
+    package func logoutAntigravity(_ s: AccountSession,ticket: SecureInputTicket) async throws {
+        let state = try await antigravityAction(AccountState.self,s,ticket:ticket,action:"logout")
+        guard !state.authenticated else { throw APIError.invalidResponse }
+    }
+
+    package func startAntigravity(_ s: AccountSession,ticket: SecureInputTicket) async throws -> URL {
+        struct Start: Decodable { let url: String }
+        let response = try await antigravityAction(Start.self,s,ticket:ticket,action:"start")
         guard let url = SecureInputTicket.googleURL(response.url,step:.login) else { throw APIError.invalidResponse }
         return url
     }

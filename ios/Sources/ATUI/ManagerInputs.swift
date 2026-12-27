@@ -311,6 +311,8 @@ struct ManagerSecureInputCard: View {
     let marker: SecureInputMarker
     @Environment(\.scenePhase) private var phase
     @Environment(\.openURL) private var openURL
+    @State private var accountNotice: String?
+    @State private var confirmLogout = false
     @State private var ticket: SecureInputTicket?
     @State private var credential = ""
     @State private var operation: Task<Void,Never>?
@@ -369,8 +371,21 @@ struct ManagerSecureInputCard: View {
                 if ticket.canEnter {
                     Text(ticket.description).font(.subheadline)
                     if ticket.isAntigravity {
-                        Button("前往 Google 授权") { startGoogle(ticket) }
-                            .managerAction(primary:false).disabled(operation != nil || expired)
+                        VStack(alignment:.leading,spacing:8) {
+                            Button("前往 Google 授权") { googleAction(.start,ticket) }.managerAction(primary:false)
+                            HStack {
+                                Button("检查状态") { googleAction(.status,ticket) }.managerAction(primary:false)
+                                Button("退出账号",role:.destructive) { confirmLogout = true }.managerAction(primary:false)
+                            }
+                            if let accountNotice { Text(accountNotice).font(.footnote) }
+                        }
+                        .disabled(operation != nil || expired)
+                        .confirmationDialog("退出 Google 账号？",isPresented:$confirmLogout,titleVisibility:.visible) {
+                            Button("确认退出",role:.destructive) { googleAction(.logout,ticket) }
+                            Button("取消",role:.cancel) {}
+                        } message: {
+                            Text("成员 \(ticket.name) 将暂停处理任务。")
+                        }
                     }
                     SecureField(ticket.placeholder,text:$credential)
                         .textFieldStyle(.plain).managerField().accessibilityLabel(ticket.label)
@@ -456,6 +471,8 @@ struct ManagerSecureInputCard: View {
             error = nil
             expired = false
             showsDetails = false
+            accountNotice = nil
+            confirmLogout = false
             generation = UUID()
         }
     }
@@ -478,22 +495,38 @@ struct ManagerSecureInputCard: View {
         ticket = value
         if !value.canEnter { credential = "" }
     }
-    private func startGoogle(_ current: SecureInputTicket) {
+    private enum AccountAction { case start, status, logout }
+
+    private func googleAction(_ action: AccountAction,_ current: SecureInputTicket) {
         guard operation == nil, context.active(), current.canEnter else { return }
-        credential = ""
+        if action != .status { credential = "" }
+        accountNotice = nil
         error = nil
         generation = UUID()
         let observation = generation
         operation = Task {
             defer { operation = nil }
             do {
-                let url = try await context.api.startAntigravity(context.session,ticket:current)
-                guard !Task.isCancelled, observation == generation, context.active(),
-                      phase == .active, current.canEnter else { return }
-                openURL(url)
+                let result: String
+                switch action {
+                case .start:
+                    let url = try await context.api.startAntigravity(context.session,ticket:current)
+                    guard !Task.isCancelled, observation == generation, context.active(),
+                          phase == .active, current.canEnter else { return }
+                    openURL(url)
+                    return
+                case .status:
+                    let active = try await context.api.antigravitySignedIn(context.session,ticket:current)
+                    result = active ? "已登录" : "未登录或已暂停，请重新授权。"
+                case .logout:
+                    try await context.api.logoutAntigravity(context.session,ticket:current)
+                    result = "已退出，成员已暂停。"
+                }
+                guard !Task.isCancelled, observation == generation, context.active() else { return }
+                accountNotice = result
             } catch {
                 guard !Task.isCancelled, observation == generation, context.active() else { return }
-                self.error = failure(error)
+                self.error = action == .logout ? "未能确认退出，请重新检查状态。" : failure(error)
             }
         }
     }
