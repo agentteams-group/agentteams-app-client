@@ -1,0 +1,21 @@
+name: macOS shared UI checks
+on:
+  pull_request:
+    paths:
+      - 'macos/**'
+      - 'ios/Sources/ATCore/**'
+      - 'ios/Sources/ATUI/**'
+      - 'ios/Package.*'
+      - '.github/workflows/macos-check.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile the macOS source list and run client checks
+        run: bash macos/build.sh test
