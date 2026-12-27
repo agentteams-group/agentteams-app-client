@@ -106,6 +106,8 @@ package struct SecureInputMarker: Equatable, Sendable {
 package struct SecureInputTicket: Decodable, Sendable {
     package enum Status: String, Decodable, Sendable {
         case pending, processing, saved, cancelled, conflict, failed
+        case verificationRequired = "verification_required"
+        case regionUnavailable = "region_unavailable"
         package var label: String {
             switch self {
             case .pending: "等待输入"
@@ -114,6 +116,8 @@ package struct SecureInputTicket: Decodable, Sendable {
             case .cancelled: "已取消"
             case .conflict: "存在同名连接，原连接保留"
             case .failed: "保存失败，请检查配置"
+            case .verificationRequired: "请本人完成 Google 验证，再请 Manager 重新发起授权。"
+            case .regionUnavailable: "Google 提示当前地区无法使用 Antigravity。"
             }
         }
     }
@@ -123,6 +127,34 @@ package struct SecureInputTicket: Decodable, Sendable {
     package let id, recipient, provider, name, target, endpoint, expiresAt: String
     package let model, credentialType, field: String?
     package let status: Status
+    private let verificationURL: String?
+    package var isAntigravity: Bool {
+        provider == "antigravity-manager" || provider == "antigravity-worker"
+    }
+
+    enum GoogleStep: String {
+        case login = "/o/oauth2/"
+        case verify = "/v3/signin/"
+    }
+
+    static func googleURL(_ raw: String, step: GoogleStep) -> URL? {
+        guard raw.utf8.count <= 8192, raw.hasPrefix("https://accounts.google.com" + step.rawValue),
+              !raw.contains("\\"), !raw.contains(where: { $0.isWhitespace || $0.isNewline }),
+              !raw.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+              let parts = URLComponents(string:raw), parts.scheme == "https", parts.host == "accounts.google.com",
+              parts.user == nil, parts.password == nil, parts.port == nil,
+              parts.percentEncodedPath.hasPrefix(step.rawValue), !parts.percentEncodedPath.contains("%"),
+              !parts.path.split(separator:"/").contains(where: { $0 == "." || $0 == ".." })
+        else { return nil }
+        return parts.url
+    }
+
+    package var verificationLink: URL? {
+        guard isAntigravity, status == .verificationRequired, let verificationURL,
+              expiration.map({ $0 > Date() }) == true else { return nil }
+        return Self.googleURL(verificationURL,step:.verify)
+    }
+
     let publicKey: String?
     let display: Display?
 
@@ -166,7 +198,12 @@ package struct SecureInputTicket: Decodable, Sendable {
                          "bailian":"https://dashscope.aliyuncs.com/compatible-mode/v1",
                          "github":"https://api.githubcopilot.com/mcp/"]
         let destination: Bool
-        if isBinding {
+        if !isAntigravity && (status == .verificationRequired || status == .regionUnavailable) {
+            throw APIError.invalidResponse
+        }
+        if isAntigravity {
+            destination = field == nil && target == name && endpoint == "native://\(provider)/\(name)"
+        } else if isBinding {
             guard let field, target == name + " · " + field else { throw APIError.invalidResponse }
             let url = URLComponents(string:endpoint)
             let http = ["http","https"].contains(url?.scheme?.lowercased() ?? "") && url?.host?.isEmpty == false &&
@@ -193,7 +230,7 @@ package struct SecureInputTicket: Decodable, Sendable {
               expiration != nil, SquadCatalog.matches(name,"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}"),
               !target.isEmpty, target.unicodeScalars.count <= 256,
               !target.unicodeScalars.contains(where:{ CharacterSet.controlCharacters.contains($0) }),
-              (showsDestination || provider == "github") ? (model ?? "").isEmpty : model.map(SquadCatalog.modelName) == true
+              (isAntigravity || showsDestination || provider == "github") ? (model ?? "").isEmpty : model.map(SquadCatalog.modelName) == true
         else { throw APIError.invalidResponse }
     }
 

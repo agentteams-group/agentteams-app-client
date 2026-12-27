@@ -310,6 +310,7 @@ struct ManagerSecureInputCard: View {
     let context: ManagerChatContext
     let marker: SecureInputMarker
     @Environment(\.scenePhase) private var phase
+    @Environment(\.openURL) private var openURL
     @State private var ticket: SecureInputTicket?
     @State private var credential = ""
     @State private var operation: Task<Void,Never>?
@@ -367,6 +368,10 @@ struct ManagerSecureInputCard: View {
                 }
                 if ticket.canEnter {
                     Text(ticket.description).font(.subheadline)
+                    if ticket.isAntigravity {
+                        Button("前往 Google 授权") { startGoogle(ticket) }
+                            .managerAction(primary:false).disabled(operation != nil || expired)
+                    }
                     SecureField(ticket.placeholder,text:$credential)
                         .textFieldStyle(.plain).managerField().accessibilityLabel(ticket.label)
                         #if os(iOS)
@@ -397,6 +402,12 @@ struct ManagerSecureInputCard: View {
                         }
                     }.font(.footnote.weight(.medium))
                         .foregroundStyle(ticket.status == .saved ? Color.running : .secondary)
+                    if ticket.verificationLink != nil {
+                        Button("前往 Google 验证") {
+                            guard context.active(), let url = ticket.verificationLink else { return }
+                            openURL(url)
+                        }.managerAction(primary:false)
+                    }
                 }
             }
             if let receipt = marker.receipt, ticket == nil, expired {
@@ -467,6 +478,26 @@ struct ManagerSecureInputCard: View {
         ticket = value
         if !value.canEnter { credential = "" }
     }
+    private func startGoogle(_ current: SecureInputTicket) {
+        guard operation == nil, context.active(), current.canEnter else { return }
+        credential = ""
+        error = nil
+        generation = UUID()
+        let observation = generation
+        operation = Task {
+            defer { operation = nil }
+            do {
+                let url = try await context.api.startAntigravity(context.session,ticket:current)
+                guard !Task.isCancelled, observation == generation, context.active(),
+                      phase == .active, current.canEnter else { return }
+                openURL(url)
+            } catch {
+                guard !Task.isCancelled, observation == generation, context.active() else { return }
+                self.error = failure(error)
+            }
+        }
+    }
+
     private func mutate(cancel: Bool) {
         guard operation == nil, context.active(), let ticket, ticket.canEnter else { return }
         let envelope: SecureInputEnvelope?
