@@ -5,6 +5,7 @@ import UIKit
 #endif
 
 struct DeviceLoginCard: View {
+    let cancel: @MainActor () -> Void
     let request: @MainActor (DeviceLoginAction) async throws -> DeviceLoginState
     @Environment(\.scenePhase) private var phase
     @State private var code = ""
@@ -46,13 +47,15 @@ struct DeviceLoginCard: View {
                 Button("检查状态") { run(.status) }
                 if signedIn {
                     Button("退出登录",role:.destructive) { confirmLogout = true }
+                } else {
+                    Button("取消授权请求",action:cancel)
                 }
                 if operation != nil { ProgressView().controlSize(.small) }
             }.buttonStyle(.bordered)
             if !message.isEmpty { Text(message).font(.footnote).foregroundStyle(.secondary) }
         }
         .disabled(operation != nil)
-        .confirmationDialog("退出后该成员将暂停使用 ChatGPT。",isPresented:$confirmLogout) {
+        .confirmationDialog("退出会中断该成员正在使用 ChatGPT 的任务。",isPresented:$confirmLogout) {
             Button("退出登录",role:.destructive) { run(.logout) }
         }
         .onChange(of:phase) {

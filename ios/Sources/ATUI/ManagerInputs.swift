@@ -369,10 +369,10 @@ struct ManagerSecureInputCard: View {
                         .fixedSize(horizontal:false,vertical:true).accessibilityLabel("连接地址 \(ticket.endpoint)")
                 }
                 if ticket.isDeviceLogin && ticket.status == .pending && !expired {
-                    DeviceLoginCard { action in
+                    DeviceLoginCard(cancel: { mutate(cancel:true) }) { action in
                         guard context.active() else { throw CancellationError() }
                         return try await context.api.deviceLogin(context.session,ticket:ticket,action:action)
-                    }.id(context.key + marker.id)
+                    }.id(context.key + marker.id).disabled(operation != nil)
                 } else if ticket.canEnter {
                     Text(ticket.description).font(.subheadline)
                     if ticket.isAntigravity {
@@ -537,7 +537,8 @@ struct ManagerSecureInputCard: View {
     }
 
     private func mutate(cancel: Bool) {
-        guard operation == nil, context.active(), let ticket, ticket.canEnter else { return }
+        guard operation == nil, context.active(), let ticket, !expired,
+              ticket.canEnter || (cancel && ticket.isDeviceLogin && ticket.status == .pending) else { return }
         let envelope: SecureInputEnvelope?
         do { envelope = cancel ? nil : try ticket.seal(credential) }
         catch { self.error = "凭证校验失败，请重新输入。"; credential = ""; return }
