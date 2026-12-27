@@ -308,16 +308,31 @@ class ApiClient(rootFile: java.io.File? = null, private val deviceName: String =
             put("iv",envelope.iv); put("ciphertext",envelope.ciphertext); put("wrappedKey",envelope.wrappedKey)
         })
 
-    suspend fun startAntigravity(s: AccountSession, ticket: SecureInputTicket): String {
+    private suspend fun antigravityAction(s: AccountSession, ticket: SecureInputTicket, action: String): JsonObject {
         val server = ServerAddress(s.controller)
         require(server.acceptsSecureInput && secureInputId.matches(ticket.id))
         ticket.check(ticket.id, s.userId)
         require(ticket.isAntigravity && ticket.canEnter())
-        val response = request(server, listOf("api", "v1", "secure-inputs", ticket.id, "start"),
+        val response = request(server, listOf("api", "v1", "secure-inputs", ticket.id, action),
             s.accessToken, "POST", body = buildJsonObject {}, noStore = true)
-        val link = requireNotNull(json.decodeFromString<JsonObject>(response).text("url"))
+        return json.decodeFromString<JsonObject>(response)
+    }
+
+    suspend fun startAntigravity(s: AccountSession, ticket: SecureInputTicket): String {
+        val link = requireNotNull(antigravityAction(s, ticket, "start").text("url"))
         require(googleAccountLink(link, "/o/oauth2/"))
         return link
+    }
+
+    suspend fun antigravitySignedIn(s: AccountSession, ticket: SecureInputTicket): Boolean =
+        when (antigravityAction(s, ticket, "status")["authenticated"]) {
+            JsonPrimitive(true) -> true
+            JsonPrimitive(false) -> false
+            else -> throw IOException("无法确认登录状态")
+        }
+
+    suspend fun logoutAntigravity(s: AccountSession, ticket: SecureInputTicket) {
+        check(antigravityAction(s, ticket, "logout")["authenticated"] == JsonPrimitive(false))
     }
 
     suspend fun cancelSecureInput(s: AccountSession,id: String): SecureInputTicket =
