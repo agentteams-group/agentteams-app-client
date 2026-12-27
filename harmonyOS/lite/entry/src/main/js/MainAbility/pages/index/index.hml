@@ -23,6 +23,7 @@
     <text class="key" onclick="erase">退格</text>
   </list-item>
   <list-item class="line" if="{{mode === 'home'}}"><text class="button hint" onclick="open('approvals',0)">待审批</text></list-item>
+  <list-item class="line" if="{{mode === 'home'}}"><text class="button" onclick="open('questions',0)">待答复</text></list-item>
   <list-item class="line" if="{{mode === 'home'}}"><text class="button" onclick="open('messages',0)">最近消息</text></list-item>
   <list-item class="line" if="{{mode === 'home'}}"><text class="button" onclick="open('tasks',0)">任务进度</text></list-item>
   <list-item class="line" if="{{mode === 'home'}}"><text class="button" onclick="exit">断开配对</text></list-item>
@@ -30,6 +31,7 @@
   <list-item class="line" if="{{mode === 'disconnect'}}"><text class="button red" onclick="disconnect">确认断开</text></list-item>
   <list-item class="line" if="{{mode === 'card'}}"><text class="brand">{{position}}</text></list-item>
   <list-item class="row" for="{{lines}}"><text class="copy">{{$item}}</text></list-item>
+  <list-item class="line" for="{{choices}}"><text class="button" if="{{!choice}}" onclick="choose($item)">{{$item}}</text></list-item>
   <list-item class="line" if="{{canDecide && !choice}}">
     <text class="half red" onclick="choose('拒绝')">拒绝</text>
     <text class="half green" onclick="choose('批准')">批准</text>

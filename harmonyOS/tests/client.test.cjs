@@ -214,3 +214,81 @@ test('terminal receipts supersede pending cards in either sync order', async () 
   }
   assert.equal(server.writes.length, 0)
 })
+
+function askServer() {
+  const server = new Server()
+  const block = { type: 'confirmation', status: 'pending', requested_of: user,
+    confirmation_id: 'ask1', reply_format: 'com.agentteams.answer', questions: [
+      { id: 'q1', question: '选两项', multi_select: true, options: [{ id: 'a', label: '甲' }, { id: 'b', label: '乙' }] },
+      { id: 'q2', question: '补充说明' }
+    ] }
+  const ask = message('$ask', { body: 'Question', 'org.agentteams.run': { version: '1', blocks: [block] } })
+  ask.origin_server_ts = Date.now()
+  server.events = [ask]
+  return { server, block, ask }
+}
+
+const responses = [{ selected: ['b', 'a'], custom: '' }, { selected: [], custom: ' 回答 ' }]
+
+test('watch replies preserve option order, question IDs, sender and source without granting tools', async () => {
+  const { server } = askServer()
+  const { client, board } = await start(server)
+  const card = board.questions[0]
+  assert.equal(board.approvals.length, 0)
+  await assert.rejects(client.decide(card, true, 'tx'))
+  for (const invalid of [[], [responses[0]], [{ selected: ['unknown'], custom: '' }, responses[1]],
+    [{ selected: ['a', 'a'], custom: '' }, responses[1]], [{ selected: ['a'], custom: 'both' }, responses[1]]]) {
+    await assert.rejects(client.answer(card, invalid, 'tx'))
+  }
+  await client.answer(card, responses, 'tx')
+  assert.equal(server.writes.length, 1)
+  const content = server.writes[0].body
+  const reply = content['com.agentteams.answer']
+  assert.equal(reply.kind, 'ask_user')
+  assert.equal(reply.agent_id, agent)
+  assert.equal(reply.actor, user)
+  assert.equal(reply.confirmation_id, 'ask1')
+  assert.deepEqual(reply.responses, [
+    { id: 'q1', selected: ['a', 'b'], custom: '' }, { id: 'q2', selected: [], custom: '回答' }])
+  assert.equal(content['m.relates_to']['m.in_reply_to'].event_id, '$ask')
+  await assert.rejects(client.answer(card, responses, 'tx2'))
+  assert.equal(server.writes.length, 1)
+})
+
+test('watch questions revalidate stale, answered, edited, expired and redirected cards', async () => {
+  for (const change of [
+    ({ block }) => { block.requested_of = '@other:demo' },
+    ({ block }) => { block.expires_at = 1 },
+    ({ block }) => { block.questions[0].question = '新问题' },
+    ({ block }) => { block.questions[0].multi_select = false },
+    ({ ask }) => { ask.origin_server_ts = 1 },
+    ({ server }) => server.events.push({ type: 'm.room.redaction', redacts: '$ask' }),
+    ({ server }) => server.events.push(message('$edit', { 'm.relates_to': { rel_type: 'm.replace', event_id: '$ask' } })),
+    ({ server }) => server.state.push(member('@third:demo')),
+    ({ server }) => server.events.push(message('$sent', { 'm.relates_to': { rel_type: 'm.reference', event_id: '$ask' },
+      'com.agentteams.answer': { kind: 'ask_user', agent_id: agent, confirmation_id: 'ask1' } }, user))
+  ]) {
+    const fixture = askServer()
+    const { client, board } = await start(fixture.server)
+    const card = board.questions[0]
+    change(fixture)
+    await assert.rejects(client.answer(card, responses, 'tx'))
+    assert.equal(fixture.server.writes.length, 0)
+  }
+})
+
+test('only an owner receipt resolves a question in either order', async () => {
+  for (const status of ['answered', 'cancelled', 'expired']) {
+    const { server } = askServer()
+    const receipt = message('$done', { 'org.agentteams.run': { version: '1', blocks: [
+      { type: 'confirmation', confirmation_id: 'ask1', status }] } }, '@other:demo')
+    server.events.unshift(receipt)
+    const { client, board } = await start(server)
+    assert.equal(board.questions.length, 1)
+    receipt.sender = agent
+    assert.equal((await client.load()).questions.length, 0)
+    server.events.reverse()
+    assert.equal((await client.load()).questions.length, 0)
+    await assert.rejects(client.answer(board.questions[0], responses, 'tx'))
+  }
+})

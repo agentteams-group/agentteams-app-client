@@ -6,7 +6,22 @@ export class Route {
   constructor(public room: string, public agent: string, public name: string) {}
 }
 
+export class Choice {
+  constructor(public id: string, public label: string, public description: string = '') {}
+}
+
+export class Question {
+  constructor(public id: string, public text: string, public multiple: boolean, public options: Choice[]) {}
+}
+
+export class ResponseDraft {
+  constructor(public selected: string[] = [], public custom: string = '') {}
+}
+
 export class Item {
+  questions: Question[] = []
+  confirmation = ''
+  revision = ''
   constructor(public title: string, public text: string, public route?: Route,
     public event = '', public approval = '', public actionable = false, public time = 0) {}
 }
@@ -14,6 +29,7 @@ export class Item {
 export class Board {
   routes: Route[] = []
   approvals: Item[] = []
+  questions: Item[] = []
   messages: Item[] = []
   tasks: Item[] = []
 }
@@ -79,6 +95,43 @@ function answered(m: Data, user: string, agent: string, event: string, a: Data):
     (reply.answer === 'approved' || reply.answer === 'rejected')
 }
 
+function confirmations(content: Data): Data[] {
+  const run = content?.['org.agentteams.run']
+  if (run?.version !== '1' || !Array.isArray(run.blocks)) return []
+  return run.blocks.filter((b: Data) => b?.type === 'confirmation').map((b: Data) => b.payload ?? b)
+}
+
+function questionItem(e: Data, block: Data, route: Route, user: string): Item | undefined {
+  if (!valid(block.confirmation_id) || (block.status != null && block.status !== 'pending') ||
+      block.reply_format !== answer || (block.requested_of && block.requested_of !== user)) return
+  const recipients = e.content['m.mentions']?.user_ids ?? []
+  if (!Array.isArray(recipients) || (recipients.length && !recipients.includes(user))) return
+  const deadline = block.expires_at > 0 ? block.expires_at : e.origin_server_ts + 1800000
+  if (!Number.isFinite(deadline) || deadline <= Date.now()) return
+  const source = block.questions ?? [block]
+  if (!Array.isArray(source) || !source.length) return
+  const item = new Item(route.name + ' · 提问', '', route, e.event_id, '', false, e.origin_server_ts)
+  item.confirmation = block.confirmation_id
+  item.revision = JSON.stringify([block, deadline])
+  for (const q of source) {
+    const key = q?.id ?? String(item.questions.length)
+    if (!valid(q?.question) || !valid(key) || item.questions.some(v => v.id === key) ||
+        !Array.isArray(q.options ?? [])) return
+    const options: Choice[] = []
+    for (const option of q.options ?? []) {
+      if (!valid(option?.id) || !valid(option.label) || options.some(v => v.id === option.id)) return
+      options.push(new Choice(option.id, option.label, valid(option.description) ? option.description : ''))
+    }
+    item.questions.push(new Question(key, q.question, q.multi_select === true, options))
+  }
+  item.text = item.questions.map(q => q.text).join('\n')
+  return item
+}
+
+function questionKey(item: Item): string {
+  return JSON.stringify([item.route?.room, item.event, item.confirmation])
+}
+
 function collect(board: Board, route: Route, room: Data, user: string): void {
   const events: Data[] = [...(room.state?.events ?? []), ...(room.timeline?.events ?? [])]
   if (!canPost(events, user, route.agent)) return
@@ -90,9 +143,16 @@ function collect(board: Board, route: Route, room: Data, user: string): void {
     const relation = e.content?.['m.relates_to']
     if (relation?.rel_type === 'm.replace') changed.add(relation.event_id)
   }
+  const closed = new Set<string>()
   const seen = new Set<string>()
   // A terminal receipt can precede its source in a replayed timeline.
   for (const e of events) {
+    if (e.type === 'm.room.message' && e.sender === route.agent && valid(e.event_id) &&
+        !changed.has(e.event_id) && e.content?.['m.relates_to']?.rel_type !== 'm.replace') {
+      for (const b of confirmations(e.content)) {
+        if (['answered', 'cancelled', 'expired'].includes(b.status)) closed.add(b.confirmation_id)
+      }
+    }
     const a = e.content?.[key]
     if (e.type === 'm.room.message' && e.sender === route.agent && valid(e.event_id) &&
         !changed.has(e.event_id) && e.content?.['m.relates_to']?.rel_type !== 'm.replace' &&
@@ -104,6 +164,27 @@ function collect(board: Board, route: Route, room: Data, user: string): void {
         c['m.relates_to']?.rel_type === 'm.replace' || c[answer]) continue
     const a = c[key]
     if (!a) {
+      const blocks = confirmations(c)
+      if (e.sender === route.agent && blocks.some(b => b.reply_format === answer ||
+          closed.has(b.confirmation_id))) {
+        for (const block of blocks) {
+          if (closed.has(block.confirmation_id)) continue
+          const item = questionItem(e, block, route, user)
+          if (!item) continue
+          closed.add(item.confirmation)
+          const sent = events.some(m => {
+            const reply = m.content?.[answer]
+            const link = m.content?.['m.relates_to']
+            const source = link?.['m.in_reply_to']?.event_id ??
+              (link?.rel_type === 'm.reference' ? link.event_id : undefined)
+            return m.type === 'm.room.message' && m.sender === user && source === item.event &&
+              reply?.kind === 'ask_user' && reply.agent_id === route.agent &&
+              reply.confirmation_id === item.confirmation && (reply.actor == null || reply.actor === user)
+          })
+          if (!sent) board.questions.push(item)
+        }
+        continue
+      }
       if (valid(c.body) && (e.sender === route.agent || e.sender === user)) {
         board.messages.push(new Item(e.sender === user ? '我 · ' + route.name : route.name,
           c.body, route, e.event_id, '', false, e.origin_server_ts))
@@ -222,6 +303,7 @@ export class Client {
     }
     board.messages.sort((a,b) => b.time - a.time)
     board.messages = board.messages.slice(0, 20)
+    board.questions = board.questions.filter(q => !this.submitted.has(questionKey(q))).sort((a,b) => b.time - a.time)
     board.approvals = board.approvals.filter(a => !this.submitted.has(a.event)).sort((a,b) => b.time - a.time)
     const labels: Record<string,string> = { planned: '待开始', assigned: '已派发', in_progress: '进行中',
       running: '执行中', submitted: '待验收', blocked: '阻塞', completed: '已完成', failed: '失败' }
@@ -248,6 +330,30 @@ export class Client {
     const board = await this.load()
     if (!board.routes.some(r => r.room === route.room && r.agent === route.agent)) throw new Error('会话已变化')
     await this.post(route, text.trim(), transaction, {})
+  }
+
+  async answer(item: Item, drafts: ResponseDraft[], transaction: string): Promise<void> {
+    const board = await this.load()
+    const current = board.questions.find(q => questionKey(q) === questionKey(item) &&
+      q.route?.agent === item.route?.agent && q.revision === item.revision)
+    if (!current?.route || drafts.length !== current.questions.length) throw new Error('提问已变化，请刷新')
+    const lines: string[] = []
+    const responses = current.questions.map((q, index) => {
+      const selected = drafts[index].selected
+      const custom = drafts[index].custom.trim()
+      const choices = q.options.filter(o => selected.includes(o.id))
+      if (choices.length !== selected.length || (!q.multiple && choices.length > 1) ||
+          Boolean(choices.length) === Boolean(custom) || custom.length > 500) throw new Error('请逐题作答')
+      lines.push(custom || choices.map(o => o.label).join('；'))
+      return { id: q.id, selected: choices.map(o => o.id), custom }
+    })
+    const text = '【干预答复】\n' + lines.join('\n')
+    await this.post(current.route, text, transaction, {
+      'm.relates_to': { 'm.in_reply_to': { event_id: current.event } },
+      [answer]: { kind: 'ask_user', actor: this.user, agent_id: current.route.agent,
+        confirmation_id: current.confirmation, answer: text, responses }
+    })
+    this.submitted.add(questionKey(current))
   }
 
   async decide(item: Item, allow: boolean, transaction: string): Promise<void> {

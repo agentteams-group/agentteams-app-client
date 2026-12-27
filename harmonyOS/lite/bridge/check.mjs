@@ -118,6 +118,24 @@ test('watch JS through HTTPS to the shared client and demo Matrix service', asyn
   for (const digit of pin) page.digit(digit)
   await pending
   assert.equal(page.mode, 'home')
+  page.open('questions', 0)
+  await pending
+  assert.equal(page.canDecide, false)
+  assert.match(page.detail, /2\. 全文/)
+  page.choose('批准')
+  assert.equal(page.choice, '')
+  page.choose(page.choices[0])
+  assert.equal(visible('onclick="submit"'), true)
+  page.choose('')
+  assert.equal(visible('onclick="submit"'), false)
+  page.choose(page.choices[1])
+  page.submit()
+  page.submit()
+  await pending
+  assert.match(page.notice, /已提交/)
+  page.open('questions', 0)
+  await pending
+  assert.equal(page.count, 0)
   page.open('tasks', 0)
   await pending
   assert.equal(page.count, 2)
@@ -171,4 +189,33 @@ test('watch JS through HTTPS to the shared client and demo Matrix service', asyn
   page.disconnect()
   await pending
   assert.equal(page.mode, 'pin')
+})
+
+test('single-choice answers bind to the displayed option and never to an approval', async () => {
+  const options = [{ id: 'internal', label: '北京', description: '北区' }]
+  const question = { options, multiple: false }
+  const item = { title: '提问', text: '城市？', questions: [question] }
+  const writes = []
+  const { pin, handle } = createBridge({
+    load: async () => ({ questions: [item] }),
+    answer: async (_, drafts) => writes.push(drafts),
+    decide: async () => writes.push('approval')
+  })
+  const { token } = await handle({ op: 'pair', pin })
+  const read = () => handle({ op: 'questions', token, index: 0 })
+  const card = await read()
+  assert.match(card.text, /1\. 北京 — 北区/)
+  assert.deepEqual(card.choices, ['选项 1'])
+  assert.ok(!JSON.stringify(card).includes('internal'))
+  const request = { token, ref: card.ref, op: 'answer', index: 0 }
+  assert.ok((await handle({ ...request, op: 'decide', allow: true })).error)
+  assert.ok((await handle({ ...request, index: 1 })).error)
+  assert.ok((await handle(request)).submitted)
+  assert.ok((await handle(request)).error)
+  assert.deepEqual(writes, [[{ selected: ['internal'], custom: '' }]])
+  question.multiple = true
+  assert.equal((await read()).ref, '')
+  question.multiple = false
+  options[0].description = 'x'.repeat(320)
+  assert.equal((await read()).ref, '')
 })
