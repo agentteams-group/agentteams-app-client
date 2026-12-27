@@ -242,7 +242,30 @@ internal fun ManagerSecureInputCard(context: ManagerInputContext, marker: Secure
     val permitted = remember(context.session.controller) { ServerAddress(context.session.controller).acceptsSecureInput }
 
     val browser = androidx.compose.ui.platform.LocalUriHandler.current
+    var accountNotice by remember(context,marker.id) { mutableStateOf<String?>(null) }
+    var confirmLogout by remember(context,marker.id) { mutableStateOf(false) }
+    fun checkGoogle(current: SecureInputTicket, logout: Boolean) {
+        if (operation != null || !model.active(context) || !current.canEnter()) return
+        generation++
+        accountNotice = null
+        error = null
+        if (logout) credential = ""
+        operation = scope.launch {
+            try {
+                val result = if (logout) {
+                    model.api.logoutAntigravity(context.session, current)
+                    "已退出，成员已暂停。"
+                } else if (model.api.antigravitySignedIn(context.session, current)) "已登录"
+                else "未登录或已暂停，请重新授权。"
+                if (model.active(context)) accountNotice = result
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                accountNotice = if (logout) "未能确认退出，请重新检查状态。" else "暂时无法确认登录状态。"
+            } finally { operation = null }
+        }
+    }
     fun openGoogle(current: SecureInputTicket) {
+        accountNotice = null
         if (operation != null || !model.active(context)) return
         generation++
         error = null
@@ -388,6 +411,25 @@ internal fun ManagerSecureInputCard(context: ManagerInputContext, marker: Secure
                     Text(current.description,style = typography.bodyMedium)
                     if (current.isAntigravity) {
                         Action("前往 Google 授权", enabled = operation == null && !expired, primary = true) { openGoogle(current) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Action("检查状态", enabled = operation == null && !expired) { checkGoogle(current, false) }
+                            Action("退出账号", enabled = operation == null && !expired) { confirmLogout = true }
+                        }
+                        accountNotice?.let { Text(it, style = typography.bodySmall) }
+                        if (confirmLogout) {
+                            AlertDialog(
+                                onDismissRequest = { confirmLogout = false },
+                                title = { Text("退出 Google 账号？") },
+                                text = { Text("成员 ${current.name} 将暂停处理任务。") },
+                                confirmButton = {
+                                    TextButton(onClick = {
+                                        confirmLogout = false
+                                        checkGoogle(current, true)
+                                    }) { Text("确认退出") }
+                                },
+                                dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text("取消") } }
+                            )
+                        }
                     }
                     AndroidView(
                         factory = { host ->
