@@ -89,9 +89,14 @@ class SecureInputTicket(
         "github" -> "用于授权 GitHub 连接。"
         else -> "用于配置模型连接。"
     }
-    val isDeviceLogin get() = provider == "chatgpt-manager" || provider == "chatgpt-worker"
+    val deviceProvider get() = when (provider) {
+        "chatgpt-manager", "chatgpt-worker" -> DeviceLoginProvider.CHATGPT
+        "qoder-subscription-worker" -> DeviceLoginProvider.QODER
+        else -> null
+    }
+    val isDeviceLogin get() = deviceProvider != null
     val isBrowserLogin get() = provider == "qwenpaw-chatgpt-worker" || provider == "deepseek-harness-chatgpt-worker"
-    val isChatGPT get() = isDeviceLogin || isBrowserLogin
+    val usesExternalLogin get() = isDeviceLogin || isBrowserLogin
     val isAntigravity get() = provider == "antigravity-manager" || provider == "antigravity-worker"
     val verificationLink get() = verificationURL?.takeIf {
         isAntigravity && status == "verification_required" && googleAccountLink(it, "/v3/signin/")
@@ -100,13 +105,13 @@ class SecureInputTicket(
     val isBinding get() = provider in setOf("agent-env","mcp-header","model-key")
     val showsDestination get() = isMCPUpdate || isBinding
     val isPassword get() = (isMCPUpdate && credentialType == "basic") || provider == "agent-env" || provider == "mcp-header"
-    fun valid(credential: String) = !isChatGPT && SecureInputEnvelope.valid(credential,isPassword)
+    fun valid(credential: String) = !usesExternalLogin && SecureInputEnvelope.valid(credential,isPassword)
     val label get() = copy(display?.label,32) ?: "凭证"
     val placeholder get() = copy(display?.placeholder,80) ?: "输入凭证"
     val submitLabel get() = copy(display?.submitLabel,16) ?: "保存"
     val expiration: Instant? get() = runCatching { Instant.parse(expiresAt) }.getOrNull()
     fun pending() = status == "pending" && expiration?.isAfter(Instant.now()) == true
-    fun canEnter() = !isChatGPT && pending() &&
+    fun canEnter() = !usesExternalLogin && pending() &&
         publicKey?.let { runCatching { SecureInputEnvelope.rsaKey(it) }.isSuccess } == true
     val statusLabel get() = when (status) {
         "region_unavailable" -> "Google 提示当前地区无法使用 Antigravity。"
@@ -132,7 +137,7 @@ class SecureInputTicket(
         val endpoints = mapOf("openai" to "https://api.openai.com/v1",
             "bailian" to "https://dashscope.aliyuncs.com/compatible-mode/v1",
             "github" to "https://api.githubcopilot.com/mcp/")
-        val destination = if (isChatGPT) {
+        val destination = if (usesExternalLogin) {
             field == null && credentialType == null && target == name && endpoint == "native://$provider/$name"
         } else if (isAntigravity) {
             field == null && target == name && endpoint == "native://$provider/$name" && model.isNullOrEmpty()
@@ -158,11 +163,11 @@ class SecureInputTicket(
                 (isAntigravity && status in setOf("verification_required","region_unavailable"))) &&
             name.matches(Regex("[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")) &&
             target.isNotEmpty() && target.codePointCount(0,target.length) <= 256 && target.none(Char::isISOControl) &&
-            (if (isChatGPT || isAntigravity || showsDestination || provider == "github") model.isNullOrEmpty() else model?.let(SquadCatalog::modelName) == true))
+            (if (usesExternalLogin || isAntigravity || showsDestination || provider == "github") model.isNullOrEmpty() else model?.let(SquadCatalog::modelName) == true))
     }
 
     fun seal(credential: String): SecureInputEnvelope {
-        require(!isChatGPT)
+        require(!usesExternalLogin)
         val key = publicKey ?: throw ApiException(410,"安全输入已失效")
         if (status != "pending" || expiration?.isAfter(Instant.now()) != true) throw ApiException(410,"安全输入已失效")
         return SecureInputEnvelope.seal(credential,id,key,isPassword)

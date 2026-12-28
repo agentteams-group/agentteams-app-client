@@ -165,16 +165,23 @@ package struct SecureInputTicket: Decodable, Sendable {
         return provider == "github" ? "用于授权 GitHub 连接。" : "用于配置模型连接。"
     }
     package var isMCPUpdate: Bool { provider == "mcp" }
-    package var isDeviceLogin: Bool { ["chatgpt-manager","chatgpt-worker"].contains(provider) }
+    package var deviceProvider: DeviceLoginProvider? {
+        switch provider {
+        case "chatgpt-manager", "chatgpt-worker": .chatGPT
+        case "qoder-subscription-worker": .qoder
+        default: nil
+        }
+    }
+    package var isDeviceLogin: Bool { deviceProvider != nil }
     package var isBrowserLogin: Bool { ["qwenpaw-chatgpt-worker","deepseek-harness-chatgpt-worker"].contains(provider) }
-    package var isChatGPT: Bool { isDeviceLogin || isBrowserLogin }
+    package var usesExternalLogin: Bool { isDeviceLogin || isBrowserLogin }
     package var isBinding: Bool { ["agent-env","mcp-header","model-key"].contains(provider) }
     package var showsDestination: Bool { isMCPUpdate || isBinding }
     package var isPassword: Bool { (isMCPUpdate && credentialType == "basic") || provider == "agent-env" || provider == "mcp-header" }
     package var statusLabel: String {
         showsDestination && status == .conflict ? "目标已变化，请重新发起" : status.label
     }
-    package func valid(_ credential: String) -> Bool { !isChatGPT && SecureInputEnvelope.valid(credential,password:isPassword) }
+    package func valid(_ credential: String) -> Bool { !usesExternalLogin && SecureInputEnvelope.valid(credential,password:isPassword) }
     package var label: String { copy(display?.label, limit:32) ?? "凭证" }
     package var placeholder: String { copy(display?.placeholder, limit:80) ?? "输入凭证" }
     package var submitLabel: String { copy(display?.submitLabel, limit:16) ?? "保存" }
@@ -186,7 +193,7 @@ package struct SecureInputTicket: Decodable, Sendable {
         return clock.date(from:expiresAt)
     }
     package var canEnter: Bool {
-        !isChatGPT && status == .pending && expiration.map { $0 > Date() } == true &&
+        !usesExternalLogin && status == .pending && expiration.map { $0 > Date() } == true &&
             publicKey.flatMap { try? SecureInputEnvelope.rsaKey($0) } != nil
     }
 
@@ -206,7 +213,7 @@ package struct SecureInputTicket: Decodable, Sendable {
         }
         if isAntigravity {
             destination = field == nil && target == name && endpoint == "native://\(provider)/\(name)"
-        } else if isChatGPT {
+        } else if usesExternalLogin {
             destination = target == name && endpoint == "native://" + provider + "/" + name &&
                 field == nil && credentialType == nil && (model ?? "").isEmpty
         } else if isBinding {
@@ -236,12 +243,12 @@ package struct SecureInputTicket: Decodable, Sendable {
               expiration != nil, SquadCatalog.matches(name,"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}"),
               !target.isEmpty, target.unicodeScalars.count <= 256,
               !target.unicodeScalars.contains(where:{ CharacterSet.controlCharacters.contains($0) }),
-              (isChatGPT || isAntigravity || showsDestination || provider == "github") ? (model ?? "").isEmpty : model.map(SquadCatalog.modelName) == true
+              (usesExternalLogin || isAntigravity || showsDestination || provider == "github") ? (model ?? "").isEmpty : model.map(SquadCatalog.modelName) == true
         else { throw APIError.invalidResponse }
     }
 
     package func seal(_ credential: String) throws -> SecureInputEnvelope {
-        guard !isChatGPT, status == .pending, expiration.map({ $0 > Date() }) == true, let publicKey
+        guard !usesExternalLogin, status == .pending, expiration.map({ $0 > Date() }) == true, let publicKey
         else { throw APIError.http(410,"安全输入已失效") }
         return try SecureInputEnvelope.seal(credential,id:id,publicKey:publicKey,password:isPassword)
     }

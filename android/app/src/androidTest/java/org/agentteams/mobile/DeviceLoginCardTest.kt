@@ -50,4 +50,43 @@ class DeviceLoginCardTest {
         compose.onNodeWithText("取消请求").performClick()
         check(cancelled.get())
     }
+
+    @Test fun qoderUsesOnlyTheOfficialLinkAndDoesNotOfferCodeEntry() {
+        val ticket = SecureInputTicket("b".repeat(32), "@admin:s", "qoder-subscription-worker", "dev",
+            "dev", "native://qoder-subscription-worker/dev", "2099-01-01T00:00:00Z", "pending")
+        val link = "https://qoder.com/device/selectAccounts?challenge=a&challenge_method=S256&nonce=c&machine_id=d&client_id=e"
+        val signedIn = AtomicBoolean()
+        val opened = java.util.concurrent.atomic.AtomicReference<String>()
+        val handler = object : androidx.compose.ui.platform.UriHandler {
+            override fun openUri(uri: String) { opened.set(uri) }
+        }
+        compose.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalUriHandler provides handler) {
+                AppTheme {
+                    androidx.compose.foundation.layout.Column {
+                        DeviceLoginCard(ticket, true, cancel = {}) { action ->
+                            when (action) {
+                                DeviceLoginAction.START -> DeviceLoginState.Authorization(link)
+                                DeviceLoginAction.STATUS -> if (signedIn.get()) DeviceLoginState.Connected else DeviceLoginState.Waiting
+                                DeviceLoginAction.LOGOUT -> DeviceLoginState.SignedOut
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("获取设备码").assertDoesNotExist()
+        compose.onNodeWithText("获取授权链接").performClick()
+        compose.onNodeWithText("前往 Qoder 授权").performClick()
+        check(opened.get() == link)
+        compose.onNodeWithText("复制设备码").assertDoesNotExist()
+        signedIn.set(true)
+        compose.onNodeWithText("检查状态").performClick()
+        compose.onNodeWithText("Qoder 已登录").assertIsDisplayed()
+        compose.onNodeWithText("前往 Qoder 授权").assertDoesNotExist()
+        compose.onNodeWithText("退出登录").performClick()
+        compose.onNodeWithText("退出 Qoder 账号？").assertIsDisplayed()
+        compose.onNodeWithText("确认退出").performClick()
+        compose.onNodeWithText("未登录或已退出").assertIsDisplayed()
+    }
 }

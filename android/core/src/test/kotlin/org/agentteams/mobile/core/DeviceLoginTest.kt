@@ -11,6 +11,17 @@ class DeviceLoginTest {
     private fun card(provider: String, member: String = "dev", expires: String = "2099-01-01T00:00:00Z") =
         SecureInputTicket(id, "@admin:s", provider, member, member, "native://$provider/dev", expires, "pending")
 
+    @Test fun qoderWorkerGrant() {
+        val ticket = card("qoder-subscription-worker")
+        ticket.check(id, "@admin:s")
+        assertTrue(ticket.isDeviceLogin)
+        assertFalse(ticket.canEnter())
+        assertFalse(ticket.valid("secret"))
+        assertFails { ticket.seal("secret") }
+        assertFails { card("qoder-subscription-manager").check(id, "@admin:s") }
+        assertFails { ticket.check(id, "@other:s") }
+    }
+
     @Test fun browserGrantsDoNotAcceptDeviceCodesOrCredentials() {
         for (name in listOf("qwenpaw-chatgpt", "deepseek-harness-chatgpt")) {
             val ticket = card("$name-worker")
@@ -68,5 +79,41 @@ class DeviceLoginTest {
         assertFails { decode("""{"authenticated":"true"}""", DeviceLoginAction.STATUS) }
         assertFails { decode("""{"authenticated":true,"deviceCode":"ABCD-1234"}""", DeviceLoginAction.STATUS) }
         assertFails { decode("""{"authenticated":true}""", DeviceLoginAction.LOGOUT) }
+    }
+    @Test fun qoderDeviceLinkIsBoundToTheGrant() = runBlocking {
+        val link = "https://qoder.com/device/selectAccounts?challenge=a&challenge_method=S256&nonce=c&machine_id=d&client_id=e"
+        val ticket = card("qoder-subscription-worker")
+        MockWebServer().use { server ->
+            val base = server.url("/prefix").toString()
+            val session = AccountSession(base, base, "test-token", "@admin:s")
+            val api = ApiClient()
+            suspend fun perform(action: DeviceLoginAction, body: String): DeviceLoginState {
+                server.enqueue(MockResponse().setBody(body))
+                val result = api.deviceLogin(session, ticket, action)
+                val request = server.takeRequest()
+                assertEquals("/prefix/api/v1/secure-inputs/$id/${action.path}", request.path)
+                assertEquals("POST", request.method)
+                assertEquals("Bearer test-token", request.getHeader("Authorization"))
+                return result
+            }
+            val start = perform(DeviceLoginAction.START, """{"authenticated":false,"url":"$link"}""")
+            assertEquals(link, assertIs<DeviceLoginState.Authorization>(start).url)
+            assertEquals(DeviceLoginState.Waiting, perform(DeviceLoginAction.STATUS, """{"authenticated":false,"reason":"pending"}"""))
+            assertEquals(DeviceLoginState.Connected, perform(DeviceLoginAction.STATUS, """{"authenticated":true}"""))
+            assertEquals(DeviceLoginState.SignedOut, perform(DeviceLoginAction.LOGOUT, """{"authenticated":false}"""))
+        }
+        fun response(url: String) = buildJsonObject { put("authenticated", false); put("url", url) }
+        val provider = DeviceLoginProvider.QODER
+        assertFails { response(link).deviceLoginState(DeviceLoginAction.START, DeviceLoginProvider.CHATGPT) }
+        assertFails { response(link).deviceLoginState(DeviceLoginAction.STATUS, provider) }
+        assertFails {
+            JsonObject(response(link) + ("deviceCode" to JsonPrimitive("ABCD-1234"))).deviceLoginState(DeviceLoginAction.START, provider)
+        }
+        for (invalid in listOf(link+"#x",link+"&nonce=x",link+"&next=y",link.replace("S256","plain"),
+            link.replace("qoder.com","qoder.com.example"),link.replace("nonce=c","nonce="),
+            link.replace("https:","http:"),CODEX_DEVICE_PAGE)) {
+            assertFails { response(invalid).deviceLoginState(DeviceLoginAction.START, provider) }
+        }
+        Unit
     }
 }

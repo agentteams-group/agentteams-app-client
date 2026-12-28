@@ -26,6 +26,7 @@ internal fun DeviceLoginCard(
     cancel: () -> Unit,
     request: suspend (DeviceLoginAction) -> DeviceLoginState,
 ) {
+    val provider = ticket.deviceProvider ?: return
     val context = LocalContext.current
     val browser = LocalUriHandler.current
     val scope = rememberCoroutineScope()
@@ -33,6 +34,7 @@ internal fun DeviceLoginCard(
     val phase by lifecycle.currentStateFlow.collectAsState()
     var busy by remember { mutableStateOf(false) }
     var connected by remember { mutableStateOf(false) }
+    var link by remember { mutableStateOf<String?>(null) }
     var code by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf(false) }
@@ -45,10 +47,11 @@ internal fun DeviceLoginCard(
         scope.launch {
             try {
                 when (val reply = request(action)) {
+                    is DeviceLoginState.Authorization -> { link = reply.url; connected = false }
                     is DeviceLoginState.Challenge -> { code = reply.code; connected = false }
-                    DeviceLoginState.Waiting -> notice = "等待 OpenAI 授权。"
-                    DeviceLoginState.Connected -> { code = null; connected = true; notice = "ChatGPT 已登录" }
-                    DeviceLoginState.SignedOut -> { code = null; connected = false; notice = "未登录或已退出" }
+                    DeviceLoginState.Waiting -> notice = if (provider == DeviceLoginProvider.QODER) "等待 Qoder 授权。" else "等待 OpenAI 授权。"
+                    DeviceLoginState.Connected -> { code = null; link = null; connected = true; notice = "${provider.label} 已登录" }
+                    DeviceLoginState.SignedOut -> { code = null; link = null; connected = false; notice = "未登录或已退出" }
                 }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { notice = "暂时无法确认授权，请检查成员状态或稍后重试。" }
@@ -56,23 +59,30 @@ internal fun DeviceLoginCard(
         }
     }
     val checkStatus by rememberUpdatedState { perform(DeviceLoginAction.STATUS) }
-    LaunchedEffect(code) {
-        if (code != null) {
+    LaunchedEffect(code, link) {
+        if (code != null || link != null) {
             delay(600_000)
             code = null
-            notice = "设备码已过期，请检查状态或重新获取。"
+            link = null
+            notice = "授权已过期，请检查状态或重新获取。"
         }
     }
-    LaunchedEffect(lifecycle, code) {
+    LaunchedEffect(lifecycle, code, link) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (code != null) {
+            while (code != null || link != null) {
                 checkStatus()
                 delay(5_000)
             }
         }
     }
     Text(ticket.description)
-    if (code != null) {
+    if (link != null) {
+        Action("前往 Qoder 授权", enabled = enabled, primary = true) {
+            val destination = link ?: return@Action
+            try { browser.openUri(destination) }
+            catch (_: Exception) { notice = "无法打开浏览器，请检查默认浏览器设置。" }
+        }
+    } else if (code != null) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val visible = phase == Lifecycle.State.RESUMED
             Text(if (visible) code.orEmpty() else "••••-••••", style = MaterialTheme.typography.titleLarge)
@@ -92,7 +102,8 @@ internal fun DeviceLoginCard(
             catch (_: Exception) { notice = "无法打开浏览器，请检查默认浏览器设置。" }
         }
     } else if (!connected) {
-        Action("获取设备码", enabled = available, primary = true) { perform(DeviceLoginAction.START) }
+        val label = if (provider == DeviceLoginProvider.QODER) "获取授权链接" else "获取设备码"
+        Action(label, enabled = available, primary = true) { perform(DeviceLoginAction.START) }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Action("检查状态", enabled = available) { perform(DeviceLoginAction.STATUS) }
@@ -102,8 +113,8 @@ internal fun DeviceLoginCard(
     if (!connected) Action("取消请求", enabled = available, click = cancel)
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },
-        title = { Text("退出 ChatGPT 账号？") },
-        text = { Text("成员 ${ticket.name} 正在使用 ChatGPT 的任务可能会中断。") },
+        title = { Text("退出 ${provider.label} 账号？") },
+        text = { Text("成员 ${ticket.name} 正在使用 ${provider.label} 的任务可能会中断。") },
         confirmButton = { TextButton(onClick = {
             confirm = false
             perform(DeviceLoginAction.LOGOUT)
