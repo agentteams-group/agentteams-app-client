@@ -127,6 +127,24 @@ extension SecureInputProtocolTests {
         #expect(throws: (any Error).self) { try ticket("native://chatgpt-manager/dev").check(id:id,recipient:"@alice:test") }
     }
 
+    @Test func browserLoginOnlyDirectsWorkersToDashboard() throws {
+        for provider in ["qwenpaw-chatgpt-worker", "deepseek-harness-chatgpt-worker"] {
+            func make(_ endpoint: String) throws -> SecureInputTicket {
+                let body = ["id":id,"recipient":"@alice:test","provider":provider,"name":"dev","target":"dev",
+                            "endpoint":endpoint,"expiresAt":"2099-01-01T00:00:00Z","status":"pending"]
+                return try JSONDecoder().decode(SecureInputTicket.self,from:JSONSerialization.data(withJSONObject:body))
+            }
+            let ticket = try make("native://\(provider)/dev")
+            try ticket.check(id:id,recipient:"@alice:test")
+            #expect(ticket.isBrowserLogin)
+            #expect(!ticket.isDeviceLogin)
+            #expect(!ticket.canEnter)
+            #expect(!ticket.valid("secret"))
+            #expect(throws: (any Error).self) { try ticket.seal("secret") }
+            #expect(throws: (any Error).self) { try make("native://\(provider)/other").check(id:id,recipient:"@alice:test") }
+        }
+    }
+
     @Test func deviceChallengeRequiresOfficialDestination() throws {
         let url = DeviceLoginState.page.absoluteString
         let item = DeviceLoginResponse(authenticated:false,url:url,deviceCode:"ABCD-1234",reason:nil)

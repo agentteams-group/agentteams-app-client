@@ -308,11 +308,20 @@ class ApiClient(rootFile: java.io.File? = null, private val deviceName: String =
             put("iv",envelope.iv); put("ciphertext",envelope.ciphertext); put("wrappedKey",envelope.wrappedKey)
         })
 
+    suspend fun deviceLogin(s: AccountSession, ticket: SecureInputTicket, action: DeviceLoginAction): DeviceLoginState {
+        require(ticket.isDeviceLogin && ticket.pending())
+        return accountAction(s, ticket, action.path).deviceLoginState(action)
+    }
+
     private suspend fun antigravityAction(s: AccountSession, ticket: SecureInputTicket, action: String): JsonObject {
+        require(ticket.isAntigravity && ticket.canEnter())
+        return accountAction(s, ticket, action)
+    }
+
+    private suspend fun accountAction(s: AccountSession, ticket: SecureInputTicket, action: String): JsonObject {
         val server = ServerAddress(s.controller)
         require(server.acceptsSecureInput && secureInputId.matches(ticket.id))
         ticket.check(ticket.id, s.userId)
-        require(ticket.isAntigravity && ticket.canEnter())
         val response = request(server, listOf("api", "v1", "secure-inputs", ticket.id, action),
             s.accessToken, "POST", body = buildJsonObject {}, noStore = true)
         return json.decodeFromString<JsonObject>(response)
