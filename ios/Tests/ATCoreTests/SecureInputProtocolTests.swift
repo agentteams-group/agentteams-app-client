@@ -155,4 +155,31 @@ extension SecureInputProtocolTests {
         let waiting = DeviceLoginResponse(authenticated:false,url:nil,deviceCode:nil,reason:"pending")
         #expect(try waiting.validated(for:.status) == .waiting)
     }
+    @Test func qoderWorkerGrant() throws {
+        let provider = "qoder-subscription-worker"
+        let body = ["id":id,"recipient":"@alice:test","provider":provider,"name":"dev","target":"dev",
+                    "endpoint":"native://qoder-subscription-worker/dev","expiresAt":"2099-01-01T00:00:00Z","status":"pending"]
+        let ticket = try JSONDecoder().decode(SecureInputTicket.self,from:JSONSerialization.data(withJSONObject:body))
+        try ticket.check(id:id,recipient:"@alice:test")
+        #expect(ticket.isDeviceLogin)
+        #expect(!ticket.canEnter)
+        #expect(!ticket.valid("secret"))
+        #expect(throws: (any Error).self) { try ticket.seal("secret") }
+        #expect(throws: (any Error).self) { try ticket.check(id:id,recipient:"@bob:test") }
+    }
+    @Test func qoderLinksAreBoundToTheGrant() throws {
+        let link = "https://qoder.com/device/selectAccounts?challenge=a&challenge_method=S256&nonce=c&machine_id=d&client_id=e"
+        func response(_ url: String, code: String? = nil) -> DeviceLoginResponse {
+            DeviceLoginResponse(authenticated:false,url:url,deviceCode:code,reason:nil)
+        }
+        #expect(try response(link).validated(for:.start,provider:.qoder) == .authorization(URL(string:link)!))
+        #expect(throws: (any Error).self) { try response(link).validated(for:.start,provider:.chatGPT) }
+        #expect(throws: (any Error).self) { try response(link).validated(for:.status,provider:.qoder) }
+        #expect(throws: (any Error).self) { try response(link,code:"ABCD-1234").validated(for:.start,provider:.qoder) }
+        for invalid in [link+"#x", link+"&nonce=x", link+"&next=y", link.replacingOccurrences(of:"S256",with:"plain"),
+                        link.replacingOccurrences(of:"qoder.com",with:"qoder.com.example"),link.replacingOccurrences(of:"nonce=c",with:"nonce="),
+                        link.replacingOccurrences(of:"https:",with:"http:"), DeviceLoginState.page.absoluteString] {
+            #expect(throws: (any Error).self) { try response(invalid).validated(for:.start,provider:.qoder) }
+        }
+    }
 }

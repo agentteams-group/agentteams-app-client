@@ -309,8 +309,9 @@ class ApiClient(rootFile: java.io.File? = null, private val deviceName: String =
         })
 
     suspend fun deviceLogin(s: AccountSession, ticket: SecureInputTicket, action: DeviceLoginAction): DeviceLoginState {
-        require(ticket.isDeviceLogin && ticket.pending())
-        return accountAction(s, ticket, action.path).deviceLoginState(action)
+        val provider = requireNotNull(ticket.deviceProvider)
+        require(ticket.pending())
+        return accountAction(s, ticket, action.path).deviceLoginState(action, provider)
     }
 
     private suspend fun antigravityAction(s: AccountSession, ticket: SecureInputTicket, action: String): JsonObject {

@@ -333,14 +333,14 @@ public final class APIClient: @unchecked Sendable {
     }
 
     package func deviceLogin(_ s: AccountSession, ticket: SecureInputTicket, action: DeviceLoginAction) async throws -> DeviceLoginState {
-        guard s.controller.acceptsSecureInput, ticket.isDeviceLogin, ticket.status == .pending,
+        guard s.controller.acceptsSecureInput, let provider = ticket.deviceProvider, ticket.status == .pending,
               SquadCatalog.matches(ticket.id,"[a-f0-9]{32}"), let expiry = ticket.expiration, expiry > Date()
         else { throw APIError.invalidAddress }
         try ticket.check(id:ticket.id,recipient:s.userID)
         let reply = try await perform(DeviceLoginResponse.self,server:s.controller,
             path:["api","v1","secure-inputs",ticket.id,action.rawValue],token:s.accessToken,
             method:"POST",query:[:],body:[:],noStore:true)
-        return try reply.validated(for:action)
+        return try reply.validated(for:action,provider:provider)
     }
 
     package func cancelSecureInput(_ s: AccountSession,id: String) async throws -> SecureInputTicket {
