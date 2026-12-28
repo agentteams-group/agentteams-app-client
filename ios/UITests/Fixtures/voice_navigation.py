@@ -85,16 +85,21 @@ class Fixture(BaseHTTPRequestHandler):
     avatar = 'open-peeps-1'
     topics = {}
     tail_phase = 0
+    large_graph = False
 
+
+    def unified_auth(self):
+        return self.headers.get('Authorization') == 'Bearer qa-fixture' and not self.headers.get('Cookie')
 
     def do_PUT(self):
         body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
         if '/send/m.room.message/' in self.path and '!topic-' in unquote(self.path):
             return self.reply({'event_id':'$first'})
-        if (self.path == '/dashboard/api/agentteams/avatars/human/qa/' and
-                self.headers.get('Cookie') == 'at_dash_sess=qa' and
-                self.headers.get('Authorization') == 'Bearer qa-fixture' and
-                json.loads(body) == {'preset': 'local-example'}):
+        unified = self.path == '/api/v1/avatars/human/qa' and self.unified_auth()
+        legacy = (self.path == '/dashboard/api/agentteams/avatars/human/qa/' and
+                  self.headers.get('Cookie') == 'at_dash_sess=qa' and
+                  self.headers.get('Authorization') == 'Bearer qa-fixture')
+        if (unified or legacy) and json.loads(body) == {'preset': 'local-example'}:
             Fixture.avatar = 'open-peeps-2'
             self.send_response(204)
             self.end_headers()
@@ -111,13 +116,26 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
-        if url.path == '/dashboard/api/agentteams/avatars/presets/':
-            if self.headers.get('Cookie') != 'at_dash_sess=qa' or url.query != 'kind=human':
+        if url.path == '/dashboard/api/agentteams/collaboration-files/':
+            if not self.unified_auth():
+                return self.reply({}, 401)
+            if parse_qs(url.query).get('team') != ['end-team']:
+                return self.reply({'error': 'unexpected team'}, 400)
+            return self.reply({'root': 'teams/End Team/shared/', 'objects': [
+                {'key': 'team-checklist.md', 'size': 128, 'isPrefix': False},
+            ]})
+        if url.path.startswith('/api/v1/avatars/') and not self.unified_auth():
+            return self.reply({}, 401)
+        if url.path in ('/api/v1/avatars/presets', '/dashboard/api/agentteams/avatars/presets/'):
+            if url.path.startswith('/dashboard/') and self.headers.get('Cookie') != 'at_dash_sess=qa':
+                return self.reply({}, 401)
+            if url.query != 'kind=human':
                 return self.reply({}, 401)
             return self.reply({'series': [{'id': 'local', 'label': '测试系列'}],
                                'presets': [{'series': 'local', 'id': 'local-example', 'label': '示例头像'}]})
-        if url.path in ('/dashboard/avatars/local/local-example.png', '/dashboard/api/agentteams/avatars/human/qa/'):
-            name = Fixture.avatar if url.path.endswith('/') else 'open-peeps-2'
+        if url.path in ('/dashboard/avatars/local/local-example.png', '/dashboard/api/agentteams/avatars/human/qa/',
+                        '/api/v1/avatars/presets/local-example.png', '/api/v1/avatars/human/qa'):
+            name = 'open-peeps-2' if url.path.endswith('.png') else Fixture.avatar
             data = (Path(__file__).resolve().parents[2] / 'Sources/ATUI/Avatars' / (name + '.png')).read_bytes()
             self.send_response(200)
             self.send_header('Content-Type', 'image/png')
@@ -131,7 +149,13 @@ class Fixture(BaseHTTPRequestHandler):
         if url.path == '/fixture/archivedActive':
             Fixture.active_archived = True
             return self.reply({})
+        if url.path == '/_matrix/client/v3/joined_rooms':
+            return self.reply({'joined_rooms': [ROOM, PLATFORM_ROOM, TEAM_ROOM]})
+        if url.path == '/fixture/largeGraph':
+            Fixture.large_graph = True
+            return self.reply({})
         if url.path == '/fixture/reset':
+            Fixture.large_graph = False
             Fixture.active_archived = False
         if url.path.endswith('/archive') and '/task-rooms/' in url.path:
             return self.reply({'is_task_room': True, 'archived': getattr(Fixture, 'active_archived', False), 'can_archive': True, 'can_delete': True})
@@ -220,6 +244,14 @@ class Fixture(BaseHTTPRequestHandler):
             '/api/v1/tasks/release': {'task': TASK | {'id': 'release', 'team': 'end-team', 'nodes': [{'id': 'check', 'taskId': 'check', 'title': '回归测试'}], 'artifacts': FILES}},
             '/api/v1/tasks/release/files': {'files': FILES},
         }
+        if Fixture.large_graph and url.path == '/api/v1/tasks/release':
+            # Overflow both axes even at the minimum zoom so the drag tests actual scrolling.
+            nodes = responses[url.path]['task']['nodes']
+            for i in range(7):
+                nodes.append({'id': f'step-{i}', 'taskId': f'step-{i}', 'title': f'阶段 {i}',
+                              'dependsOn': [nodes[-1]['taskId']]})
+            nodes.extend({'id': f'check-{i}', 'taskId': f'check-{i}', 'title': f'检查 {i}',
+                          'dependsOn': ['step-6']} for i in range(8))
         if os.getenv('AT_IOS_PREPARING_TASK') == '1':
             responses['/api/v1/tasks']['tasks'][0]['status'] = 'planned'
             if url.path == '/api/v1/tasks/release':
@@ -321,8 +353,9 @@ class Fixture(BaseHTTPRequestHandler):
             '打开我的收藏': ('chat', False, {'action': 'open_bookmarks'}),
             '打开 End Team 团队': ('teams', False, {'action': 'open_team', 'target': 'End Team'}),
             '打开 End Team 群聊': ('team', False, {'action': 'open_team_chat', 'target': 'End Team'}),
-            '搜会话同步': ('chat', True, {'action': 'search', 'scope': 'current_chat', 'target': '同步'}),
-            '搜索任务 Release': ('chat', True, {'action': 'search', 'scope': 'tasks', 'target': 'Release'}),
+            # Proof and Audit share TEAM_ROOM, so there is no unique current task.
+            '搜会话同步': ('chat', False, {'action': 'search', 'scope': 'current_chat', 'target': '同步'}),
+            '搜索任务 Release': ('chat', False, {'action': 'search', 'scope': 'tasks', 'target': 'Release'}),
             '看 Release Task 的拓扑': ('workbench', False, {'action': 'open_task_view', 'scope': 'topology', 'target': 'Release Task'}),
             '搜索我的文件 release': ('task', True, {'action': 'search', 'scope': 'files', 'target': 'release'}),
         }

@@ -39,11 +39,16 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(account.waitForExistence(timeout:4))
     }
 
-    @MainActor
-    private func launchVoiceNavigation(_ commands: [String], continuous: String? = nil, home: Bool = false) throws -> XCUIApplication {
+    private func voiceFixtureAddress() throws -> String {
         guard let address = ProcessInfo.processInfo.environment["AT_IOS_VOICE_NAVIGATION_FIXTURE"] else {
             throw XCTSkip("Run UITests/Fixtures/voice_navigation.py and set AT_IOS_VOICE_NAVIGATION_FIXTURE.")
         }
+        return address
+    }
+
+    @MainActor
+    private func launchVoiceNavigation(_ commands: [String], continuous: String? = nil, home: Bool = false) throws -> XCUIApplication {
+        let address = try voiceFixtureAddress()
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-matrixAddress",address,"-controllerAddress",address]
@@ -166,7 +171,7 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     private func phase(_ name: String) async throws {
-        let address = try XCTUnwrap(ProcessInfo.processInfo.environment["AT_IOS_VOICE_NAVIGATION_FIXTURE"])
+        let address = try voiceFixtureAddress()
         let url = try XCTUnwrap(URL(string:address + "/fixture/" + name))
         _ = try await URLSession.shared.data(from:url)
     }
@@ -558,7 +563,9 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
-    func testTaskTopologyPansAndResetsWithoutOpeningNode() throws {
+    func testTaskTopologyPansAndResetsWithoutOpeningNode() async throws {
+        try await phase("largeGraph")
+        addTeardownBlock { [self] in try await phase("reset") }
         let app = try launchVoiceNavigation([])
         XCTAssertTrue(app.buttons["工作台"].waitForExistence(timeout:12))
         app.buttons["工作台"].tap()
@@ -577,7 +584,7 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertLessThan(node.frame.midX,initial.midX - 15)
         XCTAssertLessThan(node.frame.midY,initial.midY - 15)
         XCTAssertFalse(app.staticTexts["节点详情"].exists)
-        app.buttons["适配"].tap()
+        app.buttons["适配拓扑"].tap()
         XCTAssertEqual(node.frame.midX,initial.midX,accuracy:3)
         XCTAssertEqual(node.frame.midY,initial.midY,accuracy:3)
         node.tap()
@@ -634,11 +641,12 @@ final class AssistantNavigationTests: XCTestCase {
         let button = app.buttons["进入任务房间"]
         XCTAssertTrue(button.waitForExistence(timeout:6))
         button.tap()
-        XCTAssertTrue(app.staticTexts["任务正在初始化，请稍候"].waitForExistence(timeout:2))
+        let waiting = app.staticTexts["协作房间尚未创建，请稍后重试"]
+        XCTAssertTrue(waiting.waitForExistence(timeout:3))
         capture("collaboration-wait")
         XCTAssertTrue(app.staticTexts["任务详情"].exists)
         XCTAssertTrue(app.buttons["进入来源会话"].exists)
-        XCTAssertTrue(app.staticTexts["任务正在初始化，请稍候"].waitForNonExistence(timeout:4))
+        XCTAssertTrue(waiting.waitForNonExistence(timeout:6))
         button.tap()
         XCTAssertTrue(app.staticTexts["任务详情"].waitForNonExistence(timeout:5))
         capture("collaboration-ready")
@@ -749,7 +757,13 @@ final class AssistantNavigationTests: XCTestCase {
         start(commands[1])
         XCTAssertTrue(bubble.waitForNonExistence(timeout:8))
         XCTAssertTrue(app.staticTexts["产物"].waitForExistence(timeout:5))
-        XCTAssertTrue(app.staticTexts["Release Task"].exists)
+        let location = app.buttons["artifacts.location"]
+        XCTAssertTrue(location.waitForExistence(timeout:5))
+        XCTAssertEqual(location.label,"end-team / Release Task")
+        for filename in ["release-notes.md", "verification-report.pdf"] {
+            let file = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@",filename)).firstMatch
+            XCTAssertTrue(file.waitForExistence(timeout:5),filename)
+        }
         start(commands[2])
         XCTAssertTrue(bubble.waitForNonExistence(timeout:8))
         XCTAssertTrue(assistant.waitForExistence(timeout:5))
@@ -813,8 +827,8 @@ final class AssistantNavigationTests: XCTestCase {
         let app = try launchVoiceNavigation(["打开 End Team 文件区","打开发布任务下的回归测试"])
         let voice = app.buttons["navigation.voice"]
         voice.tap()
-        XCTAssertTrue(app.staticTexts["连接 Dashboard"].waitForExistence(timeout:10))
-        XCTAssertTrue(app.buttons["End Team"].exists)
+        let file = app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "team-checklist.md")).firstMatch
+        XCTAssertTrue(file.waitForExistence(timeout:10))
         voice.tap()
         XCTAssertTrue(app.staticTexts["节点详情"].waitForExistence(timeout:10))
         XCTAssertTrue(app.buttons["子任务概要"].exists)
@@ -2992,7 +3006,7 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertLessThan(try percent(),enlarged)
         capture("graphShrink")
         XCTAssertFalse(app.staticTexts["节点详情"].exists)
-        app.buttons["适配"].tap()
+        app.buttons["适配拓扑"].tap()
         XCTAssertEqual(try percent(),start)
         XCTAssertTrue(app.staticTexts["节点列表"].exists)
         let first = graph.buttons.firstMatch
