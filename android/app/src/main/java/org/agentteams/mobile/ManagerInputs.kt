@@ -304,7 +304,7 @@ internal fun ManagerSecureInputCard(context: ManagerInputContext, marker: Secure
     }
     fun mutate(cancel: Boolean) {
         if (operation != null || !model.active(context)) return
-        val current = ticket?.takeIf { it.canEnter() } ?: return
+        val current = ticket?.takeIf { it.canEnter() || (cancel && it.isChatGPT && it.pending()) } ?: return
         val envelope = try { if (cancel) null else current.seal(credential) }
             catch (_: Exception) { credential = ""; error = "凭证校验失败，请重新输入。"; return }
         credential = ""
@@ -407,7 +407,21 @@ internal fun ManagerSecureInputCard(context: ManagerInputContext, marker: Secure
                     Text(current.endpoint,style = typography.bodySmall,color = theme.onSurfaceVariant,
                         modifier = Modifier.semantics { contentDescription = "连接地址 ${current.endpoint}" })
                 }
-                if (current.canEnter()) {
+                if (current.isChatGPT && current.pending() && !expired) {
+                    if (current.isBrowserLogin) {
+                        Text("请在电脑上用 127.0.0.1 打开本地 Dashboard，在同一张私密卡片中完成 ChatGPT 授权。请勿把回调链接发到聊天。")
+                        Action("取消请求", enabled = operation == null) { mutate(true) }
+                    } else {
+                        key(context, current.id, current.provider, current.name) {
+                            DeviceLoginCard(current, operation == null, cancel = { mutate(true) }) { action ->
+                                check(model.active(context))
+                                model.api.deviceLogin(context.session, current, action).also {
+                                    check(model.active(context))
+                                }
+                            }
+                        }
+                    }
+                } else if (current.canEnter()) {
                     Text(current.description,style = typography.bodyMedium)
                     if (current.isAntigravity) {
                         Action("前往 Google 授权", enabled = operation == null && !expired, primary = true) { openGoogle(current) }

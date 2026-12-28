@@ -368,7 +368,11 @@ struct ManagerSecureInputCard: View {
                     Text(ticket.endpoint).font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal:false,vertical:true).accessibilityLabel("连接地址 \(ticket.endpoint)")
                 }
-                if ticket.isDeviceLogin && ticket.status == .pending && !expired {
+                if ticket.isBrowserLogin && ticket.status == .pending && !expired {
+                    Text("请在电脑上用 127.0.0.1 打开本地 Dashboard，在同一张私密卡片中完成 ChatGPT 授权。请勿把回调链接发到聊天。")
+                        .font(.subheadline).fixedSize(horizontal:false,vertical:true)
+                    Button("取消请求") { mutate(cancel:true) }.managerAction(primary:false).disabled(operation != nil)
+                } else if ticket.isDeviceLogin && ticket.status == .pending && !expired {
                     DeviceLoginCard(cancel: { mutate(cancel:true) }) { action in
                         guard context.active() else { throw CancellationError() }
                         return try await context.api.deviceLogin(context.session,ticket:ticket,action:action)
@@ -538,7 +542,7 @@ struct ManagerSecureInputCard: View {
 
     private func mutate(cancel: Bool) {
         guard operation == nil, context.active(), let ticket, !expired,
-              ticket.canEnter || (cancel && ticket.isDeviceLogin && ticket.status == .pending) else { return }
+              ticket.canEnter || (cancel && ticket.isChatGPT && ticket.status == .pending) else { return }
         let envelope: SecureInputEnvelope?
         do { envelope = cancel ? nil : try ticket.seal(credential) }
         catch { self.error = "凭证校验失败，请重新输入。"; credential = ""; return }
