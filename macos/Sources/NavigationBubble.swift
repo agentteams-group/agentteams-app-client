@@ -108,7 +108,7 @@ struct NavigationBubble: View {
             let language = SpeechLanguage(rawValue:settings.string(forKey:key + ".language") ?? "") ?? .zh
             chinese = language == .zh
             let cloud = (!continuous || store.listeningRoom != nil) && settings.bool(forKey:key + ".dashscope")
-            let service = DashboardSpeech(signed:signed,level:store.profile?.permissionLevel)
+            let service = CoreSpeech(signed:signed,level:store.profile?.permissionLevel)
             await voice.start(cloud:cloud ? service : nil,language:language)
         }
         .task(id:voice.session.phase) {

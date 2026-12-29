@@ -4,7 +4,7 @@ import ATCore
 @MainActor func checkReview() throws {
     let store = Workspace(restore:false)
     let server = try ServerAddress("https://example.invalid")
-    store.signed = LoginSession(account:AccountSession(matrix:server,controller:server,accessToken:"",userID:"@me:s"),cookie:nil)
+    store.signed = LoginSession(account:AccountSession(matrix:server,controller:server,accessToken:"",userID:"@me:s"))
     store.profile = try JSONDecoder().decode(Profile.self,from:Data(#"{"name":"me","permissionLevel":2}"#.utf8))
     let id = "!r:s"
     var room = ChatRoom(id:id)

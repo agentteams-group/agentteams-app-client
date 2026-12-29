@@ -585,7 +585,7 @@ struct ChatView: View {
                 }
                 if !files.isEmpty {
                     Section("会话文件") {
-                        if photos.count > 1 { ChatImageGallery(store:store,files:photos).id(store.session?.dashboardID) }
+                        if photos.count > 1 { ChatImageGallery(store:store,files:photos).id(store.session?.id) }
                         ForEach(Array(files.enumerated()),id:\.offset) { _, file in
                             FileRow(store:store,item:file,inList:true).id(file)
                         }
@@ -2394,13 +2394,13 @@ private struct MessageBubble: View {
                     }
                 }
                 if !gallery.isEmpty {
-                    ChatImageGallery(store:store,files:gallery,captions:album.map(\.caption)).id(store.session?.dashboardID)
+                    ChatImageGallery(store:store,files:gallery,captions:album.map(\.caption)).id(store.session?.id)
                         .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
                 }
                 #if os(iOS)
                 if !references.isEmpty {
                     ChatReferenceList(store:store,files:references.filter { !gallery.contains(.team($0)) })
-                        .id(store.session?.dashboardID)
+                        .id(store.session?.id)
                 }
                 #else
                 ForEach(Array(references.enumerated()),id:\.offset) { _, file in

@@ -140,7 +140,7 @@ class ApiTest {
     }
 
     @Test fun moveVerifiesDestinationBeforeConditionalDelete() = runBlocking {
-        val editor = FileEditor(api,session(),"alice",null,null)
+        val editor = FileEditor(api,session(),"alice",null)
         enqueue("""{"entries":[]}""")
         enqueue("abc")
         enqueue("{}")
@@ -156,7 +156,7 @@ class ApiTest {
     }
 
     @Test fun noDeleteAfterCollisionOrBadReadback() = runBlocking {
-        val editor = FileEditor(api,session(),"alice",null,null)
+        val editor = FileEditor(api,session(),"alice",null)
         enqueue("""{"entries":[{"name":"file"}]}""")
         assertFailsWith<IllegalArgumentException> { editor.transfer(listOf("file"),false,listOf("dir"),false) }
         assertFailsWith<IllegalArgumentException> { editor.transfer(listOf(".agent-exports","private"),false,null,false) }
@@ -172,7 +172,7 @@ class ApiTest {
 
     @Test fun artifactLocationsUseContentAndReportIncompleteAreas() = runBlocking {
         val base = session()
-        val s = base.copy(dashboard = DashboardSession(base.userId, base.controller, "at_dash_sess=test", "token"))
+        val s = base
         val task = BoardTask("dev//t", "t", "", "dev", "任务", "", "completed", "qa", null, null)
         val version = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         val file = TaskFile("result.md", "1".repeat(64), version, 3)
@@ -196,7 +196,7 @@ class ApiTest {
 
     @Test fun artifactLocationsReadLegacyContentAndExcludeSource() = runBlocking {
         val base = session()
-        val s = base.copy(dashboard = DashboardSession(base.userId, base.controller, "at_dash_sess=test", "token"))
+        val s = base
         val task = BoardTask("dev//t", "t", "", "dev", "任务", "", "completed", "qa", null, null)
         enqueue("""{"entries":[{"path":"files/renamed","size":6}]}""")
         enqueue("legacy")
@@ -287,15 +287,13 @@ class ApiTest {
 
     @Test fun assistantPosesRequireOptInAndLinkedIdentity() = runBlocking {
         val s = session()
-        val view = DashboardSession(s.userId, s.controller, "at_dash_sess=qa", "device")
-        val linked = s.copy(dashboard = view)
-        assertNull(api.assistantPoses(s, "lead"))
+        val linked = s
         enqueue("old")
         assertNull(api.assistantPoses(linked, "lead"))
         server.takeRequest().apply {
-            assertEquals("/controller/dashboard/api/agentteams/avatars/agent/lead/?motion=poses-v2", path)
-            assertEquals(view.cookie, getHeader("Cookie"))
-            assertNull(getHeader("Authorization"))
+            assertEquals("/controller/api/v1/avatars/agent/lead?motion=poses-v2", path)
+            assertNull(getHeader("Cookie"))
+            assertEquals("Bearer test-token", getHeader("Authorization"))
         }
         server.enqueue(MockResponse().addHeader("x-agentteams-avatar-motion", "poses-v2").setBody("sheet"))
         assertEquals("sheet", api.assistantPoses(linked, "lead")?.decodeToString())
@@ -303,7 +301,7 @@ class ApiTest {
 
     @Test fun unifiedAvatarGatewayDoesNotRequireDashboard() = runBlocking {
         val original = session()
-        val s = original.copy(matrix = original.controller, dashboard = null)
+        val s = original.copy(matrix = original.controller)
         val library = AvatarLibrary(api, s)
         enqueue("""{"series":[{"id":"qa","label":"QA"}],"presets":[{"id":"local-qa","label":"QA","series":"qa"}]}""")
         library.refresh()
@@ -326,18 +324,17 @@ class ApiTest {
 
     @Test fun avatarLibraryFollowsDashboardCatalogAndSyncResult() = runBlocking {
         val s = session()
-        val view = DashboardSession(s.userId, s.controller, "at_dash_sess=qa", "device")
-        val library = AvatarLibrary(api, s.copy(dashboard = view))
+        val library = AvatarLibrary(api, s)
         enqueue("""{"series":[{"id":"qa","label":"QA"}],"presets":[{"id":"local-qa","label":"QA","series":"qa"}]}""")
         assertEquals("local-qa", library.refresh().presets.single().id)
         server.takeRequest().apply {
-            assertEquals("/controller/dashboard/api/agentteams/avatars/presets/?kind=human", path)
-            assertEquals(view.cookie, getHeader("Cookie"))
+            assertEquals("/controller/api/v1/avatars/presets?kind=human", path)
+            assertNull(getHeader("Cookie"))
         }
         enqueue("picture")
         assertEquals("picture", library.image("local-qa").decodeToString())
         server.takeRequest().apply {
-            assertEquals("/controller/dashboard/avatars/local/local-qa.png", path)
+            assertEquals("/controller/api/v1/avatars/presets/local-qa.png", path)
             assertNull(getHeader("Cookie"))
         }
         assertFailsWith<IllegalArgumentException> { library.image("../other") }
@@ -345,13 +342,13 @@ class ApiTest {
         assertFalse(library.save("alice", AvatarSelection.Preset("local-qa")))
         server.takeRequest().apply {
             assertEquals("PUT", method)
-            assertEquals("/controller/dashboard/api/agentteams/avatars/human/alice/", path)
-            assertEquals(view.cookie, getHeader("Cookie"))
-            assertNull(getHeader("Authorization"))
+            assertEquals("/controller/api/v1/avatars/human/alice", path)
+            assertNull(getHeader("Cookie"))
+            assertEquals("Bearer test-token", getHeader("Authorization"))
             assertEquals("""{"preset":"local-qa"}""", body.readUtf8())
         }
         enqueue("", 204)
-        val linked = AvatarLibrary(api, s.copy(matrix = s.controller, dashboard = view))
+        val linked = AvatarLibrary(api, s.copy(matrix = s.controller))
         assertTrue(linked.save("alice", AvatarSelection.Photo(byteArrayOf(1,2), "image/png")))
         server.takeRequest().apply {
             assertEquals("image/png",getHeader("Content-Type"))
@@ -679,9 +676,8 @@ class ApiTest {
 
     @Test fun teamReferenceUsesListingRootAndSteersWithoutReuploadingBytes() = runBlocking {
         val s = session()
-        val view = DashboardSession(s.userId, s.controller, "at_dash_sess=sample", "device")
         enqueue("""{"root":"teams/蓝/shared/","objects":[{"key":"docs/readme.md","size":9}]}""")
-        val file = api.teamFiles(s, view, "blue", listOf("docs")).single()
+        val file = api.teamFiles(s, "blue", listOf("docs")).single()
         server.takeRequest()
         val ref = assertNotNull(file.reference)
         assertEquals("teams/蓝/shared/docs/readme.md", ref.key)
@@ -701,19 +697,24 @@ class ApiTest {
         assertNull(content["url"])
     }
 
-    @Test fun dashboardCookieOnlyForMatchingAccountAndScopedFiles() = runBlocking {
-        server.enqueue(MockResponse().addHeader("Set-Cookie", "at_dash_sess=sample; HttpOnly; Path=/")
-            .setBody("""{"success":true,"matrix":{"userId":"@alice:s","accessToken":"dashboard-device"}}"""))
-        val view = api.dashboardLogin(session(), "secret")
-        assertEquals("/controller/dashboard/api/auth/login/", server.takeRequest().path)
+    @Test fun legacyStorageCredentialsAreIgnoredOnRestore() {
+        val previous = session()
+        val legacy = json.encodeToString(previous).dropLast(1) + ""","dashboard":{"cookie":"expired","deviceToken":"obsolete"}}"""
+        val restored = json.decodeFromString<AccountSession>(legacy)
+        assertEquals(previous.accessToken, restored.accessToken)
+        assertFalse(json.encodeToString(restored).contains("dashboard"))
+    }
+
+    @Test fun scopedFilesUseCoreSession() = runBlocking {
         enqueue("""{"objects":[{"key":"docs/readme.md","size":9},{"key":"other/test"}]}""")
-        assertEquals("readme.md", api.teamFiles(session(), view, "blue", listOf("docs")).single().name)
+        assertEquals("readme.md", api.teamFiles(session(), "blue", listOf("docs")).single().name)
         val request = server.takeRequest()
-        assertEquals("at_dash_sess=sample", request.getHeader("Cookie"))
-        assertNull(request.getHeader("Authorization"))
+        assertEquals("/controller/api/v1/collaboration-files", request.requestUrl?.encodedPath)
+        assertNull(request.getHeader("Cookie"))
+        assertEquals("Bearer test-token", request.getHeader("Authorization"))
         assertEquals("docs/", request.requestUrl?.queryParameter("prefix"))
         assertEquals("blue", request.requestUrl?.queryParameter("team"))
-        assertFailsWith<IllegalArgumentException> { api.teamFiles(session(), view, "blue", listOf("..")) }
+        assertFailsWith<IllegalArgumentException> { api.teamFiles(session(), "blue", listOf("..")) }
         Unit
     }
 
@@ -732,24 +733,22 @@ class ApiTest {
 
     @Test fun teamListingOmitsOnlyEmptyStorageMarkers() = runBlocking {
         val s = session()
-        val view = DashboardSession(s.userId, s.controller, "at_dash_sess=sample", "device")
         enqueue("""{"objects":[{"key":".agentteams-keep","size":0},{"key":".keep","size":0},
             {"key":"empty.txt","size":0},{"key":".keep/","isPrefix":true,"size":0},
             {"key":".agentteams-keep","size":8},{"key":".keep"}]}""")
         assertEquals(listOf(WorkspaceFile("empty.txt", size = 0), WorkspaceFile(".keep", "directory", 0),
             WorkspaceFile(".agentteams-keep", size = 8), WorkspaceFile(".keep")),
-            api.teamFiles(s, view, "blue", emptyList()))
+            api.teamFiles(s, "blue", emptyList()))
     }
 
-    @Test fun onlyTeamCookieExpiryRequiresStorageReauthentication() = runBlocking {
+    @Test fun teamFilesPropagateControllerErrors() = runBlocking {
         val s = session()
-        val view = DashboardSession(s.userId, s.controller, "at_dash_sess=expired", "old-device")
         enqueue("{}", 401)
-        assertFailsWith<StorageLoginRequired> { api.teamFiles(s, view, "blue", emptyList()) }
+        assertFailsWith<ApiException> { api.teamFiles(s, "blue", emptyList()) }
         enqueue("{}", 401)
-        assertFailsWith<StorageLoginRequired> { api.teamFile(s, view, "blue", listOf("qa.md")) }
+        assertFailsWith<ApiException> { api.teamFile(s, "blue", listOf("qa.md")) }
         enqueue("{}", 403)
-        assertEquals(403, assertFailsWith<ApiException> { api.teamFiles(s, view, "blue", emptyList()) }.status)
+        assertEquals(403, assertFailsWith<ApiException> { api.teamFiles(s, "blue", emptyList()) }.status)
         enqueue("{}", 401)
         assertEquals(401, assertFailsWith<ApiException> { api.workspaceFiles(s, "alice", emptyList()) }.status)
     }
@@ -769,38 +768,15 @@ class ApiTest {
         assertEquals("Bearer test-token", image.getHeader("Authorization"))
     }
 
-    @Test fun avatarUsesDashboardIdentityAndPublicPresetFallback() = runBlocking {
-        val s = session()
-        val view = DashboardSession(s.userId, s.controller, "at_dash_sess=test", "device")
-        enqueue("image")
-        api.avatar(s.copy(dashboard = view), AvatarKey("human", "alice"))
-        val request = server.takeRequest()
-        assertEquals("/controller/dashboard/api/agentteams/avatars/human/alice/", request.path)
-        assertEquals("at_dash_sess=test", request.getHeader("Cookie"))
-        enqueue("icon")
-        api.avatar(s, AvatarKey("agent", "default"))
-        val fallback = server.takeRequest()
-        assertEquals("/controller/dashboard/avatars/agentteams.png", fallback.path)
-        assertNull(fallback.getHeader("Cookie"))
-        assertNull(fallback.getHeader("Authorization"))
-    }
-
-    @Test fun privateAvatarExpiryOffersReconnectWithoutSendingCookieToPresets() = runBlocking {
-        val s = session()
-        val view = DashboardSession(s.userId, s.controller, "at_dash_sess=expired", "device")
-        val key = AvatarKey("human", "alice")
+    @Test fun avatarFailuresNeverFallBackToWeb() = runBlocking {
         for (status in listOf(401, 403, 503)) {
             enqueue("{}", status)
-            enqueue("public")
-            var expired = false
-            val image = api.avatar(s.copy(dashboard = view), key) { expired = true }
-            assertEquals("public", image.decodeToString())
-            assertEquals(status == 401, expired)
-            assertEquals(view.cookie, server.takeRequest().getHeader("Cookie"))
-            val preset = server.takeRequest()
-            assertEquals("/controller/dashboard/avatars/${key.preset()}.png", preset.path)
-            assertNull(preset.getHeader("Cookie"))
-            assertNull(preset.getHeader("Authorization"))
+            assertEquals(status, assertFailsWith<ApiException> { api.avatar(session(), AvatarKey("human", "alice")) }.status)
+            server.takeRequest().apply {
+                assertEquals("/controller/api/v1/avatars/human/alice", path)
+                assertNull(getHeader("Cookie"))
+                assertEquals("Bearer test-token", getHeader("Authorization"))
+            }
         }
     }
 
@@ -1231,18 +1207,17 @@ class ApiTest {
 
     @Test fun teamSaveReopensOnlyTheReturnedAttachmentKey() = runBlocking {
         val s = session()
-        val view = DashboardSession(s.userId, s.controller, "at_dash_sess=test", "device")
         val file = AttachmentDraftFile("pic.png", FilePayload(byteArrayOf(1, 2), "image/png"))
         enqueue("""{"key":"聊天附件/uuid-pic.png"}""")
-        val path = api.saveTeamFile(s, view, "team", file)
+        val path = api.saveTeamFile(s, "team", file)
         assertEquals(listOf("聊天附件", "uuid-pic.png"), path)
         assertEquals("聊天附件/", server.takeRequest().requestUrl?.queryParameter("prefix"))
         enqueue("ok")
-        api.teamFile(s, view, "team", path)
+        api.teamFile(s, "team", path)
         assertEquals("聊天附件/uuid-pic.png", server.takeRequest().requestUrl?.queryParameter("key"))
         for (invalid in listOf("聊天附件/../other", "elsewhere/pic.png", "聊天附件/")) {
             enqueue("""{"key":"$invalid"}""")
-            assertFailsWith<java.io.IOException> { api.saveTeamFile(s, view, "team", file) }
+            assertFailsWith<java.io.IOException> { api.saveTeamFile(s, "team", file) }
         }
     }
 
@@ -1329,15 +1304,14 @@ class ApiTest {
 
     @Test fun teamSearchPaginatesDirectoriesAndSkipsInvalidPrefixes() = runBlocking {
         val s = session()
-        val view = DashboardSession(s.userId, s.controller, "at_dash_sess=test", "device")
         val roots = (1..9).joinToString(",") { """{"key":"docs$it/","isPrefix":true}""" }
         enqueue("""{"objects":[$roots,{"key":"docs1/","isPrefix":true},{"key":"../","isPrefix":true}]}""")
         for (i in 1..9) enqueue("""{"objects":[{"key":"docs$i/page.md","size":$i},{"key":"other/root"}]}""")
-        val first = api.teamIndex(s, view, "blue")
+        val first = api.teamIndex(s, "blue")
         assertTrue(first.hasMore)
         assertEquals(8, server.requestCount)
         assertEquals(7, first.matches("page").size)
-        val all = api.teamIndex(s, view, "blue", first)
+        val all = api.teamIndex(s, "blue", first)
         assertFalse(all.hasMore)
         assertEquals(9L, all.matches("docs9/page").single().second.size)
         assertTrue(all.matches("docs1").first().second.isDirectory)
@@ -1347,8 +1321,8 @@ class ApiTest {
             val request = server.takeRequest()
             assertEquals("blue", request.requestUrl?.queryParameter("team"))
             assertEquals(if (i == 0) "" else "docs$i/", request.requestUrl?.queryParameter("prefix"))
-            assertEquals("at_dash_sess=test", request.getHeader("Cookie"))
-            assertNull(request.getHeader("Authorization"))
+            assertNull(request.getHeader("Cookie"))
+            assertEquals("Bearer test-token", request.getHeader("Authorization"))
         }
     }
 
@@ -1357,9 +1331,8 @@ class ApiTest {
         repeat(2) { enqueue("""{"entries":[],"nextKey":"repeat"}""") }
         val first = api.personalIndex(s, "alice")
         assertFailsWith<IllegalStateException> { api.personalIndex(s, "alice", first) }
-        val view = DashboardSession(s.userId, s.controller, "at_dash_sess=test", "device")
         enqueue("{}", 403)
-        assertEquals(403, assertFailsWith<ApiException> { api.teamIndex(s, view, "blue") }.status)
+        assertEquals(403, assertFailsWith<ApiException> { api.teamIndex(s, "blue") }.status)
     }
 
     @Test fun profileRefreshCanReconnectWhenAReusedConnectionBreaksBeforeHeaders() = runBlocking {

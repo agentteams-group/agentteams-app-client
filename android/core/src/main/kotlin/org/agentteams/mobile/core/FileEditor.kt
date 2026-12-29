@@ -5,7 +5,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.MediaType.Companion.toMediaType
 
 class FileEditor(private val api: ApiClient, private val session: AccountSession, owner: String,
-                 private val team: String?, private val dashboard: DashboardSession?) {
+                 private val team: String?) {
     private val human = owner
     private val base = listOf("api","v1") + if (team == null) listOf("humans",owner,"files") else listOf("teams",team,"shared-files")
 
@@ -18,10 +18,10 @@ class FileEditor(private val api: ApiClient, private val session: AccountSession
     }
 
     private suspend fun entries(path: List<String>) = if (team == null) api.workspaceFiles(session,human,path)
-        else api.teamFiles(session,requireNotNull(dashboard),team,path,markers = true)
+        else api.teamFiles(session,team,path,markers = true)
 
     private suspend fun read(path: List<String>): ByteArray = (if (team == null) api.workspaceFile(session,human,path)
-        else api.teamFile(session,requireNotNull(dashboard),team,path)).bytes
+        else api.teamFile(session,team,path)).bytes
 
     private suspend fun write(path: List<String>, bytes: ByteArray) {
         editable(path)

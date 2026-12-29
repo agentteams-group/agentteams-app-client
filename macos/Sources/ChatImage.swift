@@ -19,7 +19,7 @@ extension WorkFile {
         let data:Data
         let limit = 4 * 1024 * 1024
         do {
-            data = try await Dashboard.fetch(url,token:account.accessToken,transport:transport).0
+            data = try await CoreTransport.fetch(url,token:account.accessToken,transport:transport).0
         } catch APIError.http(404,_) where size > 0 && size <= limit {
             try Task.checkCancellation()
             data = try await read(login,limit:limit)
@@ -218,7 +218,7 @@ struct ChatVideo:View {
                                     }
                                 }
                             }
-                        }.disabled(store.signed?.cookie == nil || store.profile == nil)
+                        }.disabled(store.signed == nil || store.profile == nil)
                         if let login = store.signed {
                             ShareLink(item:SharedVideo(file:file,login:login,source:source),
                                       preview:SharePreview(file.displayName)) {

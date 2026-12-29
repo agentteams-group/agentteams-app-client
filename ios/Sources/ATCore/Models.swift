@@ -86,9 +86,7 @@ public struct AccountSession: Codable, Identifiable, Sendable {
     public let controller: ServerAddress
     public let accessToken: String
     public let userID: String
-    var dashboard: DashboardAccess?
     public var unifiedGateway: Bool { matrix == controller }
-    public var dashboardID: UUID? { unifiedGateway ? id : dashboard?.id }
 
     public init(matrix: ServerAddress, controller: ServerAddress, accessToken: String, userID: String) {
         id = UUID(); self.matrix = matrix; self.controller = controller

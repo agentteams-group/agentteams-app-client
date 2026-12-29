@@ -66,8 +66,7 @@ struct APITests {
     }
 
     @Test func artifactLocationsUseContentAndReportIncompleteAreas() async throws {
-        var s = try session()
-        s.dashboard = DashboardAccess(id:UUID(),cookie:"at_dash_sess=test",matrixToken:"token")
+        let s = try session()
         let teams = try JSONDecoder().decode([Team].self,from:Data(#"[{"name":"dev"},{"name":"blocked"}]"#.utf8))
         let version = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         let file = WorkspaceFile(name:"result.md",source:.artifact(task:"t",team:"dev",
@@ -617,9 +616,9 @@ struct APITests {
         let api = client { request in
             let url = try #require(request.url)
             #expect(request.httpMethod == "GET")
-            if url.path.contains("/dashboard/") {
-                #expect(request.value(forHTTPHeaderField:"Cookie") == "at_dash_sess=example")
-                #expect(request.value(forHTTPHeaderField:"Authorization") == nil)
+            if url.path == "/prefix/api/v1/collaboration-files" {
+                #expect(request.value(forHTTPHeaderField:"Cookie") == nil)
+                #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
                 #expect(url.query == "key=folder/item.pdf&team=dev")
             } else {
                 #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
@@ -637,8 +636,7 @@ struct APITests {
             }
             return (200,"payload")
         }
-        var s = try session()
-        s.dashboard = DashboardAccess(id:UUID(),cookie:"at_dash_sess=example",matrixToken:"other")
+        let s = try session()
         let artifact = WorkspaceFile(name:"folder/item.pdf",source:.artifact(task:"exec",team:"dev",id:"a",version:"v"))
         let personal = WorkspaceFile(name:"item.pdf",source:.personal(owner:"me",folder:["项目 1","资料"]))
         let chat = WorkspaceFile(name:"item.pdf",source:.matrix("mxc://host/blob"))
@@ -729,23 +727,21 @@ struct APITests {
         }
     }
 
-    @Test func assistantPosesRejectOldDashboardAndPreserveCookieScope() async throws {
+    @Test func assistantPosesRejectMissingMotionHeader() async throws {
         let s = try session()
         let api = client { req in
-            #expect(req.url?.path == "/prefix/dashboard/api/agentteams/avatars/agent/lead")
+            #expect(req.url?.path == "/prefix/api/v1/avatars/agent/lead")
             #expect(req.url?.query == "motion=poses-v2")
-            #expect(req.value(forHTTPHeaderField:"Authorization") == nil)
-            #expect(req.value(forHTTPHeaderField:"Cookie") == "at_dash_sess=qa")
+            #expect(req.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
+            #expect(req.value(forHTTPHeaderField:"Cookie") == nil)
             return (200,"ordinary image")
         }
-        await #expect(throws:APIError.self) { try await api.assistantPoses(s,name:"lead",cookie:"at_dash_sess=qa") }
         await #expect(throws:APIError.self) { try await api.assistantPoses(s,name:"lead") }
     }
 
     @Test func gatewayAvatarAndTeamFilesUseCurrentSession() async throws {
         let address = try ServerAddress("https://gateway.example.com")
-        var s = AccountSession(matrix:address,controller:address,accessToken:"test-token",userID:"@alice:test")
-        s.dashboard = DashboardAccess(id:UUID(),cookie:"expired",matrixToken:"old")
+        let s = AccountSession(matrix:address,controller:address,accessToken:"test-token",userID:"@alice:test")
         let api = client { req in
             #expect(req.value(forHTTPHeaderField:"Cookie") == nil)
             #expect(req.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
@@ -755,7 +751,7 @@ struct APITests {
             case "/api/v1/avatars/human/alice":
                 #expect(req.httpMethod == "PUT")
                 return (200,#"{"matrixSynced":true}"#)
-            case "/dashboard/api/agentteams/collaboration-files":
+            case "/api/v1/collaboration-files":
                 return (200,#"{"root":"teams/blue/shared/","objects":[]}"#)
             default: Issue.record("unexpected gateway request"); return (404,"")
             }
@@ -768,23 +764,23 @@ struct APITests {
         _ = try await api.teamFiles(s,team:team,folder:[])
     }
 
-    @Test func avatarLibraryUsesLinkedDashboardAndReportsPartialSync() async throws {
+    @Test func avatarLibraryUsesCoreAndReportsPartialSync() async throws {
         let s = try session()
         let api = client { req in
             let url = try #require(req.url)
-            #expect(req.value(forHTTPHeaderField:"Authorization") == nil)
-            if url.path.hasSuffix("/local/local-qa.png") {
+            #expect(req.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
+            if url.path.hasSuffix("/presets/local-qa.png") {
                 #expect(req.value(forHTTPHeaderField:"Cookie") == nil)
                 return (404,"")
             }
-            #expect(req.value(forHTTPHeaderField:"Cookie") == "at_dash_sess=qa")
+            #expect(req.value(forHTTPHeaderField:"Cookie") == nil)
             if req.httpMethod == "GET" {
-                #expect(url.path == "/prefix/dashboard/api/agentteams/avatars/presets")
+                #expect(url.path == "/prefix/api/v1/avatars/presets")
                 #expect(url.query == "kind=human")
                 return (200,#"{"series":[{"id":"qa","label":"QA"}],"presets":[{"id":"local-qa","label":"QA","series":"qa"}]}"#)
             }
             #expect(req.httpMethod == "PUT")
-            #expect(url.path == "/prefix/dashboard/api/agentteams/avatars/human/alice")
+            #expect(url.path == "/prefix/api/v1/avatars/human/alice")
             if req.value(forHTTPHeaderField:"Content-Type") == "image/png" {
                 #expect(req.bodyData == Data([1,2]))
                 return (204,"")
@@ -792,7 +788,7 @@ struct APITests {
             #expect(try JSONDecoder().decode([String:String].self,from:req.bodyData) == ["preset":"local-qa"])
             return (200,#"{"matrixSynced":false}"#)
         }
-        let library = AvatarLibrary(api:api,session:s,cookie:"at_dash_sess=qa")
+        let library = AvatarLibrary(api:api,session:s)
         let catalog = try await library.refresh()
         #expect(catalog.presets.first?.id == "local-qa")
         await #expect(throws:APIError.self) { try await library.image("local-qa") }
@@ -801,7 +797,7 @@ struct APITests {
         #expect(!synced)
         let uploaded = try await library.save(.image(Data([1,2]),"image/png"),name:"alice")
         #expect(uploaded)
-        await #expect(throws:APIError.self) { try await AvatarLibrary(api:api,session:s).refresh() }
+        _ = try await AvatarLibrary(api:api,session:s).refresh()
     }
 
     @Test func ownAvatarUsesMatrixWithoutDashboard() async throws {
@@ -820,26 +816,19 @@ struct APITests {
         #expect(try await api.download(s,mxc:mxc) == Data("image".utf8))
     }
 
-    @Test func dashboardKeepsCookieSeparateAndVerifiesMatrixIdentity() async throws {
+    @Test func splitServersUseCoreWithRestoredMatrixIdentity() async throws {
         let api = client { request in
             let path = request.url?.path ?? ""
-            if path.contains("/dashboard/") {
+            #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
+            #expect(request.value(forHTTPHeaderField:"Cookie") == nil)
+            if path.hasPrefix("/prefix/api/v1/") {
                 #expect(request.url?.host == "controller.example.com")
-                #expect(path.hasPrefix("/prefix/dashboard/api/"))
-                #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
-                if path.contains("/auth/login") {
-                    let body = try JSONDecoder().decode([String:String].self, from: request.bodyData)
-                    #expect(body["username"] == "@alice:example.com")
-                    #expect(request.value(forHTTPHeaderField:"Cookie") == nil)
-                    return (200, #"{"success":true,"mode":"matrix","user":{"username":"alice"},"matrix":{"userId":"@alice:example.com","accessToken":"second"}}"#)
-                }
-                #expect(request.value(forHTTPHeaderField:"Cookie") == "at_dash_sess=sample")
                 if path.contains("/avatars/agent/default") { return (200, "image") }
                 if path.contains("/collaboration-files") {
                     #expect(request.url?.query?.contains("team=blue") == true)
                     return (200, #"{"root":"teams/blue/shared/","objects":[{"key":".keep","size":0,"isPrefix":false},{"key":"docs/","isPrefix":true,"size":0},{"key":"../x","isPrefix":false,"size":1},{"key":"other/z","isPrefix":false,"size":1}]}"#)
                 }
-                #expect(path.contains("/auth/logout"))
+                Issue.record("Unexpected Core request")
                 return (200,"{}")
             }
             #expect(request.value(forHTTPHeaderField: "Cookie") == nil)
@@ -848,11 +837,11 @@ struct APITests {
             return (200,"{}")
         }
         let original = try session()
-        let linked = try await api.connectDashboard(original, password:"test")
+        let linked = original
         #expect(linked.id == original.id)
         #expect(linked.accessToken == original.accessToken)
         let restored = try JSONDecoder().decode(AccountSession.self, from: JSONEncoder().encode(linked))
-        let avatar = try await api.dashboardAvatar(restored, name:"default", agent:true)
+        let avatar = try await api.accountAvatar(restored, name:"default", agent:true)
         #expect(avatar == Data("image".utf8))
         let team = try JSONDecoder().decode(Team.self,from:Data(#"{"name":"blue","humanMembers":["alice",{"name":"bob"}]}"#.utf8))
         #expect(team.includes(human:"alice") && team.includes(human:"bob") && !team.includes(human:"other"))
@@ -910,18 +899,17 @@ struct APITests {
                 return (201,"{}")
             }
             #expect(request.httpMethod == "POST")
-            #expect(request.value(forHTTPHeaderField:"Cookie") == "at_dash_sess=sample")
-            #expect(request.value(forHTTPHeaderField:"Authorization") == nil)
+            #expect(request.value(forHTTPHeaderField:"Cookie") == nil)
+            #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
             let url = try #require(request.url)
-            #expect(url.path.hasSuffix("/agentteams/collaboration-files"))
+            #expect(url.path.hasSuffix("/api/v1/collaboration-files"))
             #expect(URLComponents(url:url, resolvingAgainstBaseURL:false)?.queryItems?.contains(.init(name:"prefix",value:"任务文件/")) == true)
             let boundary = try #require(request.value(forHTTPHeaderField:"Content-Type")?.components(separatedBy:"boundary=").last)
             let body = String(decoding:request.bodyData,as:UTF8.self)
             #expect(body == "--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"报告.txt\"\r\nContent-Type: text/plain\r\n\r\ntext\r\n--\(boundary)--\r\n")
             return (200,#"{"key":"任务文件/abc-报告.txt"}"#)
         }
-        var linked = try session()
-        linked.dashboard = DashboardAccess(id:UUID(),cookie:"at_dash_sess=sample",matrixToken:"second")
+        let linked = try session()
         let team = try JSONDecoder().decode(Team.self,from:Data(#"{"name":"t","teamName":"blue","humanMembers":["alice"]}"#.utf8))
         let data = Data("text".utf8)
         let saved = try await api.saveToTeam(linked, team:team, human:"alice", directory:.task, name:"报告.txt", data:data, mime:"text/plain")
@@ -986,17 +974,13 @@ struct APITests {
         #expect(TeamFile.references(.array(Array(repeating:ref.reference,count:25)),teams:[team]).count == 20)
     }
 
-    @Test func dashboardFailsClosedOnOtherAccountOrMissingLogin() async throws {
+    @Test func expiredCoreSessionNeverFallsBackToWeb() async throws {
         let api = client { request in
-            if request.url?.path.contains("/auth/login") == true {
-                return (200, #"{"success":true,"mode":"matrix","user":{"username":"alice"},"matrix":{"userId":"@alice:other","accessToken":"wrong"}}"#)
-            }
-            #expect(request.url?.path.contains("/logout") == true)
-            return (200,"{}")
+            #expect(request.url?.path == "/prefix/api/v1/avatars/agent/default")
+            #expect(request.value(forHTTPHeaderField:"Cookie") == nil)
+            return (401,"{}")
         }
-        let original = try session()
-        await #expect(throws: APIError.self) { try await api.connectDashboard(original, password:"test") }
-        await #expect(throws: APIError.self) { try await api.dashboardAvatar(original, name:"default", agent:true) }
+        await #expect(throws: APIError.self) { try await api.accountAvatar(session(),name:"default",agent:true) }
     }
 
     @Test func terminalAndRevisionTasksCannotSendCancellation() async throws {
@@ -1298,10 +1282,7 @@ private final class StubProtocol: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         do {
             let (status, body) = try Self.handler!(request)
-            var headers = ["Content-Type":"application/json"]
-            if request.url?.path.contains("/dashboard/api/auth/login") == true {
-                headers["Set-Cookie"] = "at_dash_sess=sample; Path=/; HttpOnly; SameSite=Lax"
-            }
+            let headers = ["Content-Type":"application/json"]
             let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: Data(body.utf8))

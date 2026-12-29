@@ -170,10 +170,10 @@ private data class LibraryRow(val key: String, val file: TaskFile, val stored: S
         }
     }
     val state by model.state.collectAsStateWithLifecycle()
-    var locations by remember(session.id, session.dashboard, state.teams, state.storageExpired, files, retry) {
+    var locations by remember(session.id, state.teams, files, retry) {
         mutableStateOf(emptyMap<TaskFile, ArtifactLocations>())
     }
-    LaunchedEffect(session.id, session.dashboard, state.teams, state.storageExpired, files, retry) {
+    LaunchedEffect(session.id, state.teams, files, retry) {
         if (task != null && files.isNotEmpty()) {
             try {
                 locations = model.artifactLocations(session, task, files.map { it.file })

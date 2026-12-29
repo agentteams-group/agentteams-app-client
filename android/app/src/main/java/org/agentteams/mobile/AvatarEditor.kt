@@ -134,7 +134,6 @@ private fun photo(input: InputStream): Pair<Bitmap, AvatarSelection.Photo?> {
     }
     fun failed(e: Exception) {
         if (e is CancellationException) throw e
-        if (!session.unifiedAvatarGateway && e is ApiException && e.status == 401) session.dashboard?.let(model::expireStorage)
     }
     LaunchedEffect(library, retry) {
         stale = false

@@ -18,7 +18,7 @@ class SpeechTest {
             val audio = ShortArray(16000) { 513 }
             assertEquals("调整第三页",api.transcribeSpeech(session,audio))
             val request = server.takeRequest()
-            assertEquals("/dashboard/api/agentteams/speech/?language=zh",request.path)
+            assertEquals("/api/v1/speech?language=zh",request.path)
             assertEquals("Bearer fixture",request.getHeader("Authorization"))
             assertEquals("audio/wav",request.getHeader("Content-Type"))
             val body = request.body.readByteArray()
@@ -27,10 +27,11 @@ class SpeechTest {
             assertEquals("data",body.decodeToString(36,40))
             assertContentEquals(byteArrayOf(1,2),body.copyOfRange(44,46))
             assertFailsWith<IllegalArgumentException> { speechWav(ShortArray(960001)) }
-            assertFailsWith<IllegalArgumentException> {
-                api.transcribeSpeech(session.copy(matrix = "https://matrix.example.org"),audio)
-            }
-            assertEquals(1,server.requestCount)
+            server.enqueue(MockResponse().setBody("""{"text":"ok"}"""))
+            api.transcribeSpeech(session.copy(matrix = "https://matrix.example.org"),audio)
+            val split = server.takeRequest()
+            assertEquals("Bearer fixture",split.getHeader("Authorization"))
+            assertNull(split.getHeader("Cookie"))
         }
     }
 
@@ -63,10 +64,10 @@ class SpeechTest {
             val s = AccountSession(server.url("/").toString(), server.url("/prefix/").toString(), "private", "@alice:s")
             val dir = Files.createTempDirectory("whisper").toFile()
             try {
-                assertFailsWith<java.io.IOException> { ApiClient().speechModel(s, dir) {} }
+                assertFailsWith<java.io.IOException> { ApiClient().downloadSpeechModel(ServerAddress(s.controller), dir) {} }
                 val request = server.takeRequest()
                 assertEquals("GET", request.method)
-                assertTrue(request.path!!.startsWith("/prefix/dashboard/speech/ff41770/models/onnx-community/whisper-tiny/"))
+                assertTrue(request.path!!.startsWith("/prefix/onnx-community/whisper-tiny/resolve/ff41770/"))
                 assertEquals(0L, request.bodySize)
                 assertNull(request.getHeader("Cookie"))
                 assertNull(request.getHeader("Authorization"))

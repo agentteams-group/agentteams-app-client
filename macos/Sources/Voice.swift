@@ -85,7 +85,7 @@ struct VoiceSession {
     private(set) var session = VoiceSession()
     private(set) var levels = Array(repeating:CGFloat(0),count:10)
 
-    func start(cloud:DashboardSpeech?,language:SpeechLanguage) async {
+    func start(cloud:CoreSpeech?,language:SpeechLanguage) async {
         guard !session.holdsSend else { return }
         let key = session.begin(cloud:cloud != nil)
         if let active = Self.active, active !== self, active.session.holdsSend {
@@ -216,7 +216,7 @@ struct VoiceSession {
                     self?.receive(key,text:text,final:true,failed:false)
                 } catch {
                     guard let self,self.session.id == key else { return }
-                    self.session.fail(key,message:DashboardSpeech.failure(error))
+                    self.session.fail(key,message:CoreSpeech.failure(error))
                     self.transcription = nil
                 }
             }

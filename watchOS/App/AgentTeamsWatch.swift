@@ -171,7 +171,7 @@ private struct AccountIdentity: View {
                 let data = try? await store.api.thumbnail(session, mxc: url),
                 let image = UIImage(data: data) {
                 picture = image
-            } else if let data = try? await store.api.dashboardAvatar(session, name: user, agent: false) {
+            } else if let data = try? await store.api.accountAvatar(session, name: user, agent: false) {
                 picture = UIImage(data: data)
             }
         }

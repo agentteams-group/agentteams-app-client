@@ -26,7 +26,7 @@ private final class TaskService: URLProtocol {
     let store = Workspace(restore:false,api:api)
     let server = try ServerAddress("https://example.invalid")
     let s = AccountSession(matrix:server,controller:server,accessToken:"test",userID:"@me:s")
-    store.signed = LoginSession(account:s,cookie:nil)
+    store.signed = LoginSession(account:s)
     let id = "!r:s"
     let active:Object = ["is_task_room":.bool(true),"archived":.bool(false),"can_archive":.bool(true)]
     let archived:Object = ["is_task_room":.bool(true),"archived":.bool(true),"can_archive":.bool(true),"can_delete":.bool(true)]

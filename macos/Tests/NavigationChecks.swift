@@ -22,7 +22,7 @@ private final class NavigationEndpoint: URLProtocol {
     let store = Workspace(restore:false,api:APIClient(transport:URLSession(configuration:config)))
     let server = try ServerAddress("https://example.invalid")
     let account = AccountSession(matrix:server,controller:server,accessToken:"sample",userID:"@me:s")
-    store.signed = LoginSession(account:account,cookie:nil)
+    store.signed = LoginSession(account:account)
     store.tasks = [
         ["task_id":.string("one"),"team_id":.string("red"),"title":.string("上线"),"status":.string("blocked"),
          "room_id":.string("!task:s"),"source_room_id":.string("!team:s")],

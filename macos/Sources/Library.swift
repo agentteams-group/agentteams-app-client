@@ -504,7 +504,7 @@ private struct FileBrowser: View {
                     if let cached = pages[folder] { children = cached }
                     else {
                         let title = store.teams.first { $0.text("name") == team }?.text("teamName") ?? ""
-                        children = try await Dashboard.folder(login,team:team,prefix:folder,title:title)
+                        children = try await CoreTransport.folder(login,team:team,prefix:folder,title:title)
                         guard !Task.isCancelled,request == key,login.account.id == store.session?.id else { return }
                         pages[folder] = children
                     }
@@ -556,7 +556,7 @@ struct FilePreview: View {
     @State private var upload:Progress?
     var saving:Bool { upload != nil }
     var destinations:[String] {
-        guard store.signed?.cookie != nil else { return [] }
+        guard store.signed != nil else { return [] }
         if file.copyDirectory.isEmpty { return store.profile?.isControllerAdmin == true ? store.teams.map { $0.text("name") } : [] }
         return store.copyTeams
     }
@@ -780,7 +780,7 @@ extension Workspace {
             }
         }
         else {
-            let temp = try await Dashboard.download(file.request(login))
+            let temp = try await CoreTransport.download(file.request(login))
             let manager = FileManager.default
             defer { try? manager.removeItem(at:temp) }
             guard login.account.id == session?.id else { return nil }

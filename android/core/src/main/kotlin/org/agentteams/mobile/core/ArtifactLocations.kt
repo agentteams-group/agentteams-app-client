@@ -64,7 +64,7 @@ suspend fun ApiClient.artifactLocations(s: AccountSession, human: String, teams:
         try {
             val sink = ContentDigest()
             if (team == null) workspaceFile(s, human, path, output = sink)
-            else teamRequest(s, requireNotNull(s.dashboard), team.name, path, download = true, output = sink)
+            else teamRequest(s, team.name, path, download = true, output = sink)
             val digest = sink.finish()
             for (file in candidates) if (digests[file] == digest) matches.getValue(file) += FileLocation(team, path)
         } catch (e: Exception) {
@@ -93,8 +93,7 @@ suspend fun ApiClient.artifactLocations(s: AccountSession, human: String, teams:
             currentCoroutineContext().ensureActive()
             val folder = folders.removeLast()
             try {
-                val view = s.dashboard ?: throw StorageLoginRequired()
-                for (entry in teamFiles(s, view, team.name, folder)) {
+                for (entry in teamFiles(s, team.name, folder)) {
                     val path = folder + entry.name
                     if (entry.isDirectory) {
                         // Immutable task blobs are the source, not user-saved copies.

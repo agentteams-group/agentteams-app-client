@@ -20,27 +20,17 @@ public enum AvatarSelection: Sendable {
 public actor AvatarLibrary {
     private let api: APIClient
     private let session: AccountSession
-    private let cookie: String?
     private let images = NSCache<NSString, NSData>()
     public private(set) var cached: AvatarCatalog?
 
-    public init(api: APIClient, session: AccountSession, cookie: String? = nil) {
+    public init(api: APIClient, session: AccountSession) {
         self.api = api
         self.session = session
-        self.cookie = cookie ?? session.dashboard?.cookie
         images.totalCostLimit = 16 << 20
     }
 
     private func request(_ route: [String], query: [String:String] = [:]) throws -> URLRequest {
-        if session.unifiedGateway {
-            return try api.dashboardURLRequest(session,route:["agentteams","avatars"] + route,query:query)
-        }
-        guard let cookie else { throw APIError.http(401,"Dashboard") }
-        let url = session.controller.url(["dashboard","api","agentteams","avatars"] + route + [""],query:query)
-        var req = URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData)
-        req.httpShouldHandleCookies = false
-        req.setValue(cookie,forHTTPHeaderField:"Cookie")
-        return req
+        try api.serviceURLRequest(session,route:["avatars"] + route,query:query)
     }
 
     private func send(_ req: URLRequest) async throws -> Data {
@@ -48,7 +38,7 @@ public actor AvatarLibrary {
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
         guard [200,204].contains(http.statusCode) else {
             let message = try? JSONDecoder().decode([String:String].self,from:data)["error"]
-            throw APIError.http(http.statusCode,message ?? "Dashboard")
+            throw APIError.http(http.statusCode,message ?? "Controller")
         }
         return data
     }
@@ -68,9 +58,7 @@ public actor AvatarLibrary {
     public func image(_ id: String) async throws -> Data {
         guard cached?.presets.contains(where: { $0.id == id }) == true else { throw APIError.invalidResponse }
         if let data = images.object(forKey:id as NSString) { return data as Data }
-        let path = ["dashboard","avatars"] + (id.hasPrefix("local-") ? ["local"] : []) + [id + ".png"]
-        var req = session.unifiedGateway ? try request(["presets",id + ".png"]) : URLRequest(url:session.controller.url(path))
-        req.httpShouldHandleCookies = false
+        let req = try request(["presets",id + ".png"])
         let data = try await send(req)
         guard data.starts(with:[137,80,78,71]), data.count <= 2 << 20 else { throw APIError.invalidResponse }
         images.setObject(data as NSData,forKey:id as NSString,cost:data.count)

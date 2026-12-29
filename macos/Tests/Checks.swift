@@ -81,11 +81,11 @@ import ATCore
         let env = ProcessInfo.processInfo.environment
         if env["AT_TEST_VAULT"] == "1" {
             let vault = SessionVault()
-            let original = LoginSession(account:AccountSession(matrix:route,controller:route,accessToken:"test",userID:"@sample:s"),cookie:"test")
+            let original = LoginSession(account:AccountSession(matrix:route,controller:route,accessToken:"test",userID:"@sample:s"))
             try vault.save(original)
             do {
                 let restored = try vault.load()
-                guard restored?.account.id == original.account.id,restored?.cookie == original.cookie else { throw APIError.invalidResponse }
+                guard restored?.account.id == original.account.id else { throw APIError.invalidResponse }
             } catch {
                 try? vault.clear()
                 throw error
@@ -114,7 +114,7 @@ import ATCore
         try checkReview()
         checkComposerReturn()
         checkVoiceDrafts()
-        try await checkDashboardSpeech()
+        try await checkCoreSpeech()
         #if compiler(>=6.2)
         if #available(macOS 26.0,*),let path = ProcessInfo.processInfo.environment["AT_TEST_SPEECH"] {
             try await checkLocalSpeech(path)
@@ -134,10 +134,10 @@ import ATCore
         let server = try ServerAddress(base)
         precondition(server.base.host == "127.0.0.1")
         if let key = env["AT_TEST_DEVELOPMENT_TASK"],let team = env["AT_TEST_DEVELOPMENT_TEAM"] {
-            let login = try await Dashboard.login(server,user:name,password:password)
+            let login = try await CoreTransport.login(server,user:name,password:password)
             do { try await checkDevelopmentRoom(login,key:key,team:team) }
-            catch { await Dashboard.logout(login); throw error }
-            await Dashboard.logout(login)
+            catch { await CoreTransport.logout(login); throw error }
+            await CoreTransport.logout(login)
             return
         }
         if env["AT_TEST_SPEECH_RECOVERY"] == "1" {
@@ -145,30 +145,29 @@ import ATCore
             return
         }
         if env["AT_TEST_SPEECH_ACCESS"] == "1" {
-            let signed = try await Dashboard.login(server,user:name,password:password)
+            let signed = try await CoreTransport.login(server,user:name,password:password)
             do {
                 let me = try await api.me(signed.account)
-                let result = await DashboardSpeech(signed:signed,level:me.permissionLevel).access()
+                let result = await CoreSpeech(signed:signed,level:me.permissionLevel).access()
                 print("Dashboard speech access · \(result) · no audio uploaded")
             } catch {
-                await Dashboard.logout(signed)
+                await CoreTransport.logout(signed)
                 throw error
             }
-            await Dashboard.logout(signed)
+            await CoreTransport.logout(signed)
             return
         }
         let s = try await api.macLogin(matrix: server, controller: server, user: name, password: password)
         do {
             if env["AT_TEST_AVATARS"] == "1" || env["AT_TEST_PERSONAL_COPY"] == "1" || env["AT_TEST_SHARED_FILES"] == "1" {
-                let signed = try await Dashboard.login(server,user:name,password:password)
+                let signed = try await CoreTransport.login(server,user:name,password:password)
                 do {
                     let me = try await api.me(signed.account)
-                    precondition(signed.cookie != nil)
                     precondition(signed.account.userID == s.userID)
                     let workers = try await api.list(signed.account,"workers")
                     let groups = try await api.list(signed.account,"teams")
                     if let team = groups.first {
-                        let files = try await Dashboard.folder(signed,team:team.text("name"),prefix:"",title:team.text("teamName"))
+                        let files = try await CoreTransport.folder(signed,team:team.text("name"),prefix:"",title:team.text("teamName"))
                         print("PASS · team directory: \(files.count) entries")
                     }
                     if env["AT_TEST_PERSONAL_COPY"] == "1" {
@@ -183,7 +182,7 @@ import ATCore
                     avatarStore.signed = signed
                     avatarStore.profile = me
                     for portrait in portraits {
-                        let bytes = try await Dashboard.avatar(portrait,session:signed.account,cookie:signed.cookie)
+                        let bytes = try await CoreTransport.avatar(portrait,session:signed.account)
                         guard let image = Portrait.thumbnail(bytes) else { throw APIError.invalidResponse }
                         if env["AT_TEST_AVATARS"] == "1" {
                             let key = portrait.kind == "human" ? avatarStore.accountPortrait : portrait
@@ -193,10 +192,10 @@ import ATCore
                     }
                     print("PASS · \(portraits.count) authenticated Dashboard avatars decoded" + (env["AT_TEST_AVATARS"] == "1" ? " and rendered" : ""))
                 } catch {
-                    await Dashboard.logout(signed)
+                    await CoreTransport.logout(signed)
                     throw error
                 }
-                await Dashboard.logout(signed)
+                await CoreTransport.logout(signed)
             }
             let batch = try await api.macSync(s, since:nil)
             let initial = batch.sync
@@ -211,7 +210,7 @@ import ATCore
             print("PASS · \(projectData.rows.count) workflow entries, \(projectData.unavailable) unavailable, \(graphs.count) main graphs, \(graphs.reduce(0) { $0 + $1.edges.count }) dependency edges, \(graphs.reduce(0) { $0 + $1.unresolved.count }) unresolved")
             let assistants = try await api.list(s, "managers")
             let access = Workspace(restore:false,api:api)
-            access.signed = LoginSession(account:s,cookie:nil)
+            access.signed = LoginSession(account:s)
             access.profile = try await api.me(s)
             access.teams = teams
             access.managers = assistants
@@ -253,7 +252,7 @@ import ATCore
             if env["AT_TEST_DELIVERIES"] == "1" {
                 access.workers = workers
                 access.tasks = board.map(\.raw)
-                let login = LoginSession(account:s,cookie:nil)
+                let login = LoginSession(account:s)
                 var linked = 0, fallback = 0, compared = 0
                 for room in history.rooms.values {
                     for entry in RoomFeed(room,agents:agents).bubbles {
@@ -331,7 +330,7 @@ import ATCore
                 // An invalid prior token exercises the real 401 without logging out
                 // a live device or requesting a second password login.
                 let trial = AccountSession(matrix:server,controller:server,accessToken:"expired-test-session",userID:s.userID)
-                client.signed = LoginSession(account:trial,cookie:nil)
+                client.signed = LoginSession(account:trial)
                 client.apply(initial)
                 client.managers = assistants
                 client.tasks = tasks
@@ -342,14 +341,14 @@ import ATCore
                 client.work.tab = "事件"
                 await client.perform { invalid in _ = try await api.macSync(invalid,since:nil) }
                 precondition(client.session == nil && client.matrix.rooms.isEmpty && client.drafts.isEmpty)
-                client.signed = LoginSession(account:s,cookie:nil)
+                client.signed = LoginSession(account:s)
                 client.apply(initial)
                 await client.refresh(s)
                 precondition(client.work.task == task.id && client.section == .work && client.work.tab == "事件")
                 precondition(client.drafts[room.id]?.text == "过期后仍需我确认" && client.queues.isEmpty)
                 print("PASS · isolated local Matrix 401, restored task, tab and unsent draft after same-account authentication")
             }
-            client.signed = LoginSession(account:s,cookie:nil)
+            client.signed = LoginSession(account:s)
             client.managers = assistants
             client.workers = workers
             client.apply(initial)
@@ -410,7 +409,7 @@ import ATCore
                     print("PASS · \(trace.rows("traces").count) traces")
                 } catch APIError.http(503,let reason) { print("UNAVAILABLE · Trace: \(reason)") }
             }
-            let login = LoginSession(account:s,cookie:nil)
+            let login = LoginSession(account:s)
             if env["AT_TEST_IMAGES"] == "1" {
                 let files = feeds.flatMap(\.bubbles).compactMap { $0.message.media }.filter { $0.imageMessage }
                 var decoded = 0
@@ -429,7 +428,7 @@ import ATCore
                 if let file = try await api.outputs(s,task:task).first, file.size < 4_000_000 {
                     let data = try await file.read(login)
                     precondition(data.count == file.size)
-                    let location = try await Dashboard.download(file.request(login))
+                    let location = try await CoreTransport.download(file.request(login))
                     defer { try? FileManager.default.removeItem(at:location) }
                     let downloaded = try Data(contentsOf:location)
                     guard downloaded == data else { throw APIError.invalidResponse }
@@ -465,7 +464,7 @@ import ATCore
         let listed = try await api.personalFiles(reader,owner:owner)
         guard saved.id == target.id,let found = listed.first(where:{ $0.id == target.id }),
               found.displayName == file.name,found.size == samplePhoto.count,
-              try await found.read(LoginSession(account:reader,cookie:nil)) == samplePhoto else { throw APIError.invalidResponse }
+              try await found.read(LoginSession(account:reader)) == samplePhoto else { throw APIError.invalidResponse }
         let store = Workspace(restore:false)
         store.signed = login
         store.profile = try await api.me(login.account)
@@ -473,7 +472,7 @@ import ATCore
         let visible = store.work.files.rows(listed).contains { $0.id == saved.id }
         // Move only this invocation's generated, byte-verified sample to the personal recycle bin.
         guard let url = try target.request(login).url else { throw APIError.invalidResponse }
-        _ = try await Dashboard.fetch(url,token:login.account.accessToken,method:"DELETE")
+        _ = try await CoreTransport.fetch(url,token:login.account.accessToken,method:"DELETE")
         let after = try await api.personalFiles(reader,owner:owner)
         guard !after.contains(where:{ $0.id == target.id }),visible,store.work.files.selected == saved.id,
               progress.isFinished else { throw APIError.invalidResponse }
@@ -489,7 +488,7 @@ import ATCore
         let personal = try await api.personalFiles(login.account,owner:owner)
         var checked = 0,matched = 0
         for team in teams {
-            let folder = try await Dashboard.folder(login,team:team.text("name"),prefix:"聊天附件/",title:team.text("teamName"))
+            let folder = try await CoreTransport.folder(login,team:team.text("name"),prefix:"聊天附件/",title:team.text("teamName"))
             for entry in folder.prefix(10) where !entry.directory {
                 guard let image = photos.first(where:{ $0.size == entry.size && $0.name == entry.displayName }) else { continue }
                 let bytes = try await image.read(login,limit:1_000_000)
@@ -535,7 +534,7 @@ import ATCore
                 edits.append(edit)
             }
             if ProcessInfo.processInfo.environment["AT_TEST_BACKFILL"] == "1" {
-                let login = LoginSession(account:s,cookie:nil)
+                let login = LoginSession(account:s)
                 let resumed = Workspace(restore:false,api:api)
                 resumed.signed = login
                 resumed.apply(initial)
@@ -559,7 +558,7 @@ import ATCore
             }
             if ProcessInfo.processInfo.environment["AT_TEST_SELF_MEDIA"] == "1" {
                 let store = Workspace(restore:false,api:api)
-                let login = LoginSession(account:s,cookie:nil)
+                let login = LoginSession(account:s)
                 store.signed = login
                 store.matrix = state
                 let attachment = try Attachment.image(samplePhoto)

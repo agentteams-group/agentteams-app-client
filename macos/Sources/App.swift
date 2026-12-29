@@ -203,7 +203,7 @@ struct RootView: View {
                     AvatarEditor(library:library,name:name) {
                         Avatar(store:store,name:name,pictures:[store.accountPortrait],size:78)
                     } connection: {
-                        DashboardSignIn(store:store,account:login.account)
+                        Text("请重新登录工作区。")
                     } updated: { _ in
                         guard login.account.id == store.session?.id else { return }
                         store.portraits.clear()
@@ -211,7 +211,7 @@ struct RootView: View {
                     }.frame(width:440,height:650)
                 } else {
                     ProgressView().onAppear {
-                        store.avatarLibrary = AvatarLibrary(api:store.api,session:login.account,cookie:login.cookie)
+                        store.avatarLibrary = AvatarLibrary(api:store.api,session:login.account)
                     }
                 }
             }

@@ -4,20 +4,20 @@ import ATCore
 struct VoiceControls:View {
     let store:Workspace
     let voice:VoiceInput
-    let service:DashboardSpeech
+    let service:CoreSpeech
     let prepare:() -> Void
     let room: String?
     @AppStorage private var cloud:Bool
     @AppStorage private var language:SpeechLanguage
     @State private var showing = false
-    @State private var access:DashboardSpeech.Access?
+    @State private var access:CoreSpeech.Access?
 
     init(store:Workspace,voice:VoiceInput,signed:LoginSession,room:String?,prepare:@escaping () -> Void) {
         self.room = room
         self.prepare = prepare
         self.store = store
         self.voice = voice
-        service = DashboardSpeech(signed:signed,level:store.profile?.permissionLevel)
+        service = CoreSpeech(signed:signed,level:store.profile?.permissionLevel)
         let key = "speech.\(signed.account.controller.base.absoluteString).\(signed.account.userID)"
         _cloud = AppStorage(wrappedValue:false,key + ".dashscope")
         _language = AppStorage(wrappedValue:.zh,key + ".language")
@@ -38,13 +38,6 @@ struct VoiceControls:View {
             .popover(isPresented:$showing,arrowEdge:.top) {
                 VStack(spacing:0) {
                     VoicePreferences(cloud:$cloud,language:$language,access:access)
-                    if access == .signIn {
-                        if service.signed.account.matrix == service.signed.account.controller {
-                            DashboardSignIn(store:store,account:service.signed.account)
-                        } else {
-                            Text("请使用同一工作区的统一登录地址。").font(.caption).padding(.bottom,12)
-                        }
-                    }
                 }
                 .task(id:"\(service.signed.account.id)-\(service.level ?? 0)") {
                     let result = await service.access()
@@ -82,41 +75,10 @@ struct VoiceControls:View {
     }
 }
 
-struct DashboardSignIn:View {
-    let store:Workspace
-    let account:AccountSession
-    @State private var password = ""
-    @State private var busy = false
-    @State private var problem = ""
-
-    var body:some View {
-        VStack(alignment:.leading,spacing:8) {
-            Divider()
-            Text(account.userID).lineLimit(1).truncationMode(.middle).help(account.controller.base.absoluteString)
-            HStack {
-                SecureField("当前账号密码",text:$password).textFieldStyle(.roundedBorder)
-                Button(busy ? "登录中…" : "登录") {
-                    let input = password
-                    password = ""
-                    busy = true
-                    problem = ""
-                    Task {
-                        defer { busy = false }
-                        do { try await store.reconnectDashboard(for:account.id,password:input) }
-                        catch APIError.http(401,_) { problem = "登录失败，请检查密码。" }
-                        catch { problem = "未能恢复 Dashboard 登录，请检查工作区连接。" }
-                    }
-                }.buttonStyle(Primary()).disabled(password.isEmpty)
-            }.disabled(busy)
-            if !problem.isEmpty { Text(problem).foregroundStyle(Color.danger) }
-        }.font(.system(size:12)).controlSize(.small).padding([.horizontal,.bottom],14).frame(width:272)
-    }
-}
-
 struct VoicePreferences:View {
     @Binding var cloud:Bool
     @Binding var language:SpeechLanguage
-    let access:DashboardSpeech.Access?
+    let access:CoreSpeech.Access?
 
     var body:some View {
         VStack(alignment:.leading,spacing:10) {
@@ -127,7 +89,7 @@ struct VoicePreferences:View {
                     .disabled(access != .available)
             }.padding(2).background(Color.canvas,in:RoundedRectangle(cornerRadius:8))
             Text(access == .available
-                 ? (cloud ? DashboardSpeech.Access.available.hint : "在这台 Mac 上识别，音频不上传。")
+                 ? (cloud ? CoreSpeech.Access.available.hint : "在这台 Mac 上识别，音频不上传。")
                  : (access?.hint ?? "正在检查百炼配置…"))
                 .foregroundStyle(Color.muted).fixedSize(horizontal:false,vertical:true)
             Divider()

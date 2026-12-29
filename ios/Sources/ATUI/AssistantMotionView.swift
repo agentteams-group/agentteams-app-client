@@ -5,7 +5,6 @@ import ImageIO
 struct AssistantMotionView<Fallback: View>: View {
     let api: APIClient
     let session: AccountSession?
-    var cookie: String? = nil
     let name: String
     let motion: AssistantMotion
     let workingUntil: Date
@@ -37,7 +36,7 @@ struct AssistantMotionView<Fallback: View>: View {
                 guard mode != .still, let session else { return }
                 repeat {
                     do {
-                        let bytes = try await api.assistantPoses(session,name:name,cookie:cookie)
+                        let bytes = try await api.assistantPoses(session,name:name)
                         if !Task.isCancelled, let source = CGImageSourceCreateWithData(bytes as CFData,nil),
                            let atlas = CGImageSourceCreateImageAtIndex(source,0,nil),
                            atlas.width == 384, atlas.height == 480 {

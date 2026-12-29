@@ -75,7 +75,7 @@ import ATCore
     _ = NSApplication.shared
     let store = Workspace(restore:false)
     let server = try ServerAddress("https://example.invalid")
-    store.signed = LoginSession(account:AccountSession(matrix:server,controller:server,accessToken:"",userID:"@me:s"),cookie:nil)
+    store.signed = LoginSession(account:AccountSession(matrix:server,controller:server,accessToken:"",userID:"@me:s"))
     let id = "!test:s"
     store.profile = try JSONDecoder().decode(Profile.self,from:Data(#"{"name":"me","permissionLevel":1}"#.utf8))
     store.managers = [["name":.string("default"),"roomID":.string(id),"matrixUserID":.string("@bot:s")]]

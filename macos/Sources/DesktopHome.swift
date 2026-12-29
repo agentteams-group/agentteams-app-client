@@ -24,16 +24,17 @@ extension Workspace {
     }
 
     func loadHomeAssets(_ login:LoginSession) async {
-        guard let cookie = login.cookie else { return }
         let server = login.account.controller
         var counts:[String:Int] = [:]
-        for (key,route,field) in [("models","higress/ai-providers","providers"),("skills","agentteams/skills","total"),("tools","agentteams/mcps","servers")] {
+        for (key,route) in [("models",["gateway","assets","models"]),("skills",["skills"]),("tools",["mcp-servers"])] {
             guard session?.id == login.account.id,!Task.isCancelled else { return }
-            let url = server.url(["dashboard","api"] + route.components(separatedBy:"/") + [""])
-            guard let result = try? await Dashboard.fetch(url,cookie:cookie,timeout:8),
-                  let data = try? JSONDecoder().decode(Object.self,from:result.0) else { continue }
-            if case .number(let total) = data[field] { counts[key] = Int(exactly:total) }
-            if case .array(let values) = data[field] { counts[key] = values.count }
+            let listModels = key == "models"
+            let url = server.url(["api","v1"] + route)
+            guard let result = try? await CoreTransport.fetch(url,token:login.account.accessToken,
+                    method:listModels ? "POST" : "GET", body:listModels ? Data(#"{"action":"list"}"#.utf8) : nil, timeout:8),
+                  let data = try? JSONDecoder().decode(JSONValue.self,from:result.0) else { continue }
+            if case .number(let total) = data.object?["total"] { counts[key] = Int(exactly:total) }
+            if case .array(let values) = data { counts[key] = values.count }
         }
         if session?.id == login.account.id, !Task.isCancelled { homeCounts = counts }
     }
@@ -86,7 +87,7 @@ struct DesktopHome: View {
                     VStack(alignment:.leading,spacing:18) {
                         greeting(tasks,count,unread.count) { withAnimation { proxy.scrollTo("attention",anchor:.top) } }
                         if let id = manager { composer(id,geo.size.width) }
-                        if store.signed?.cookie != nil { assets(geo.size.width) }
+                        if store.signed != nil { assets(geo.size.width) }
                         let wide = geo.size.width > 830
                         let side = count > 0 || !unread.isEmpty || !teamRooms.isEmpty
                         let taskLimit = wide ? min(12,max(5,Int((geo.size.height - 390) / 75))) : 5
@@ -122,8 +123,8 @@ struct DesktopHome: View {
                 }.inspectorColumnWidth(min:340,ideal:390,max:480)
             }
         }
-        .task(id:store.signed?.cookie != nil) {
-            guard let login = store.signed,login.cookie != nil else { return }
+        .task(id:store.session?.id) {
+            guard let login = store.signed else { return }
             while !Task.isCancelled {
                 await store.loadHomeAssets(login)
                 do { try await Task.sleep(for:.seconds(30)) } catch { return }
@@ -211,6 +212,12 @@ struct DesktopHome: View {
                     Divider().frame(height:20)
                     Spacer()
                     Button {
+                        if key == "files" {
+                            store.work.page = .files
+                            store.switchSection(.work)
+                            return
+                        }
+                        // Optional browser shortcut only. No session or credential is forwarded.
                         guard let server = store.session?.controller else { return }
                         if let url = URL(string:"#console/resources/"+key,relativeTo:server.url(["dashboard",""])) { NSWorkspace.shared.open(url.absoluteURL) }
                     } label: {
@@ -218,7 +225,7 @@ struct DesktopHome: View {
                             if width > 690 { Image(systemName:asset.symbol) }
                             Text(asset.label)
                             if key != "knowledge" && key != "files" { Text(store.homeCounts[key].map(String.init) ?? "—") }
-                            Image(systemName:"chevron.right").font(.caption)
+                            Image(systemName:key == "files" ? "chevron.right" : "arrow.up.right.square").font(.caption)
                         }
                     }
                 }

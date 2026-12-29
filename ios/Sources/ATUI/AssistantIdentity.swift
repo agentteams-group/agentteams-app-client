@@ -29,7 +29,7 @@ struct AssistantIdentity: View {
                     let phase = still ? 0 : clock.date.timeIntervalSinceReferenceDate * .pi / 0.945
                     AssistantMotionView(api:store.api,session:store.session,name:agent?.name ?? "",motion:mode,workingUntil:until,size:32) {
                         Avatar(store:store,roomID:identityID,side:32)
-                    }.id([roomID,agent?.name,store.session?.id.uuidString,store.session?.dashboardID?.uuidString])
+                    }.id([roomID,agent?.name,store.session?.id.uuidString])
                         .shadow(color:.black.opacity(0.12),radius:5,y:2)
                         .rotation3DEffect(.degrees(14 * sin(phase)),axis:(x:0,y:1,z:0))
                         .rotation3DEffect(.degrees(nodding && !still ? -20 : 5 * sin(phase * 2)),axis:(x:1,y:0,z:0))

@@ -65,7 +65,7 @@ struct ChatReferenceList: View {
         let documents = files.filter { !isGalleryImage($0) && !video($0) }
         if !images.isEmpty { ChatImageGallery(store:store,files:images) }
         ForEach(files.filter(video)) { file in
-            if store.session?.dashboardID != nil {
+            if store.session != nil {
                 ChatVideoAttachment(store:store,file:.team(file)).id(file).padding(.vertical,6)
             } else {
                 FileRow(store:store,item:.team(file))
@@ -239,7 +239,7 @@ struct ChatImageGallery: View {
             } else {
                 switch file {
                 case .team(let entry):
-                    guard session.dashboardID != nil, entry.isVisible(in:store.teams) else { throw APIError.invalidAddress }
+                    guard entry.isVisible(in:store.teams) else { throw APIError.invalidAddress }
                     let download = try await store.api.localFile(session,file:entry)
                     data = try await Self.read(download)
                 case .workspace(let entry):
@@ -250,7 +250,7 @@ struct ChatImageGallery: View {
             guard let preview = await ImageThumbnail.decode(data,maxPixels:900) else { throw APIError.invalidResponse }
             guard !Task.isCancelled, original != nil || !unavailable.contains(file), session.id == store.session?.id else { return }
             if case .team(let entry) = file {
-                guard session.dashboardID == store.session?.dashboardID, entry.isVisible(in:store.teams) else { return }
+                guard entry.isVisible(in:store.teams) else { return }
             }
             unavailable.remove(file)
             failed.remove(file)

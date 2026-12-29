@@ -49,7 +49,7 @@ data class AppState(
     val voiceEvents: Map<String,String> = emptyMap(), val lastFile: VoiceTarget? = null,
     val selectedRoom: RoomDestination? = null, val selectedTask: String? = null,
     val teams: List<Team> = emptyList(), val archivedRooms: List<ArchivedRoom> = emptyList(),
-    val upload: Pair<String, Int>? = null, val storageExpired: Boolean = false,
+    val upload: Pair<String, Int>? = null,
     val archiveLoaded: Boolean = false, val deletedRooms: Set<String> = emptySet(),
     val attachments: Map<String, AttachmentDraft> = emptyMap(),
     val queues: Map<String, List<QueuedMessage>> = emptyMap(),
@@ -163,9 +163,7 @@ data class AppState(
 
 class AppViewModel(private val vault: SessionVault, internal val api: ApiClient = ApiClient(vault.trustedRoots),
     private val messageCache: MessageCache? = null) : ViewModel() {
-    internal fun images(session: AccountSession) = AccountImages(session, api) {
-        session.dashboard?.let(::expireStorage)
-    }
+    internal fun images(session: AccountSession) = AccountImages(session, api)
     private val mutable = MutableStateFlow(AppState())
     val state: StateFlow<AppState> = mutable.asStateFlow()
     private val refreshLock = Mutex()
@@ -336,7 +334,7 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
                 returnTo = null
                 mutable.value = AppState(loadingSession = false)
                 try {
-                    try { s.dashboard?.let { api.dashboardLogout(s, it) } } finally { api.logout(s) }
+                    api.logout(s)
                 }
                 catch (error: Exception) {
                     if (error is CancellationException) throw error
@@ -652,7 +650,7 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
     private fun activeSession(): AccountSession = mutable.value.session ?: throw ApiException(401, "")
     private suspend fun humanName(s: AccountSession): String = mutable.value.profile?.name ?: api.me(s).name
 
-    suspend fun prepareSpeech(dir: java.io.File, progress: (Int) -> Unit) = api.speechModel(activeSession(), dir, progress)
+    suspend fun prepareSpeech(dir: java.io.File, progress: (Int) -> Unit) = api.speechModel(dir, progress)
     suspend fun reminder(scope: Map<String, String>, room: String) = api.reminder(activeSession(), scope, room)
     suspend fun saveReminder(scope: Map<String, String>, view: ReminderSettings, enabled: Boolean, seconds: Int) =
         api.saveReminder(activeSession(), scope, view, enabled, seconds)
@@ -673,7 +671,7 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
         check(current(session))
         val teams = mutable.value.teams
         val result = api.artifactLocations(session, humanName(session), teams, task, files)
-        check(current(session) && mutable.value.teams == teams && mutable.value.session?.dashboard == session.dashboard) {
+        check(current(session) && mutable.value.teams == teams) {
             "文件区已变化，请重新查找"
         }
         return result
@@ -759,26 +757,6 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
         }
         if (current(s)) loadArchived()
     }
-    fun loginStorage(password: String) = operation { s ->
-        val view = try { api.dashboardLogin(s, password) }
-        catch (failure: ApiException) {
-            if (failure.status == 401) error("团队文件登录失败，请检查 Dashboard 密码")
-            throw failure
-        }
-        val updated = s.copy(dashboard = view)
-        try {
-            check(current(s))
-            vault.save(updated)
-            updateFor(s) { it.copy(session = updated, storageExpired = false, error = null) }
-        } catch (error: Exception) {
-            withContext(NonCancellable) { runCatching { api.dashboardLogout(s, view) } }
-            throw error
-        }
-        s.dashboard?.takeIf { it.deviceToken != view.deviceToken && it.cookie != view.cookie }?.let { old ->
-            withTimeoutOrNull(3000) { runCatching { api.dashboardLogout(s, old) } }
-        }
-    }
-
     internal suspend fun avatarSaved(s: AccountSession) {
         val avatar = try { api.profileAvatar(s) } catch (e: Exception) {
             if (e is CancellationException) throw e
@@ -787,41 +765,26 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
         updateFor(s) { it.copy(profileAvatar = avatar) }
     }
 
-    internal fun expireStorage(view: DashboardSession) {
-        mutable.update { if (it.session?.dashboard === view) it.copy(storageExpired = true) else it }
-    }
-
-    private suspend fun <T> storage(s: AccountSession, request: suspend (DashboardSession) -> T): T {
-        val view = requireNotNull(s.dashboard) { "请在我的文件中连接团队文件区" }
-        try {
-            return request(view)
-        } catch (expired: StorageLoginRequired) {
-            expireStorage(view)
-            throw expired
-        }
-    }
-
     suspend fun fileIndex(team: String?, previous: FileIndex?): FileIndex {
         val s = activeSession()
         return if (team == null) api.personalIndex(s, humanName(s), previous)
-        else storage(s) { api.teamIndex(s, it, team, previous) }
+        else api.teamIndex(s, team, previous)
     }
 
     suspend fun editFiles(team: String?, operation: suspend FileEditor.() -> Unit) {
         val s = activeSession()
         val owner = humanName(s)
-        if (team == null) FileEditor(api, s, owner, null, null).operation()
-        else storage(s) { FileEditor(api, s, owner, team, it).operation() }
+        FileEditor(api, s, owner, team).operation()
     }
 
     suspend fun workspaceFiles(directory: List<String>, team: String? = null): List<WorkspaceFile> {
         val s = activeSession()
-        if (team != null) return storage(s) { api.teamFiles(s, it, team, directory) }
+        if (team != null) return api.teamFiles(s, team, directory)
         return api.workspaceFiles(s, humanName(s), directory)
     }
     suspend fun workspaceFile(path: List<String>, team: String? = null, preview: Boolean = true): FilePayload {
         val s = activeSession()
-        if (team != null) return storage(s) { api.teamFile(s, it, team, path, preview) }
+        if (team != null) return api.teamFile(s, team, path, preview)
         return api.workspaceFile(s, humanName(s), path, preview)
     }
     suspend fun saveAttachment(message: ChatMessage, team: String? = null, original: FilePayload? = null): List<String> {
@@ -830,7 +793,7 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
         return if (team == null) api.saveAttachment(s, humanName(s), message, file)
         else {
             val name = message.content.text("filename") ?: message.body
-            storage(s) { api.saveTeamFile(s, it, team, AttachmentDraftFile(name, file)) }
+            api.saveTeamFile(s, team, AttachmentDraftFile(name, file))
         }
     }
     suspend fun attachment(url: String, thumbnail: Boolean = false, expectedSize: Long? = null) = vault.mediaCache.attachment(api, activeSession(), url, thumbnail, expectedSize)

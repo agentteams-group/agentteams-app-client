@@ -46,7 +46,7 @@ private final class StubMatrix: URLProtocol {
     let store = Workspace(restore:false,api:APIClient(transport:URLSession(configuration:config)))
     let server = try ServerAddress("https://example.invalid")
     let id = "!group:s",user = "@me:s",agent = "@first:s",other = "@second:s"
-    store.signed = LoginSession(account:AccountSession(matrix:server,controller:server,accessToken:"",userID:user),cookie:nil)
+    store.signed = LoginSession(account:AccountSession(matrix:server,controller:server,accessToken:"",userID:user))
     store.workers = [agent,other].map { ["matrixUserID":.string($0)] }
     store.hydrated.insert(id)
     func event(_ name:String,_ state:String,from:String = "@first:s",owner:String = "@me:s",
@@ -148,7 +148,7 @@ private final class StubMatrix: URLProtocol {
     let store = Workspace(restore:false,api:APIClient(transport:URLSession(configuration:config)))
     let server = try ServerAddress("https://example.invalid")
     let user = AccountSession(matrix:server,controller:server,accessToken:"",userID:"@me:s")
-    store.signed = LoginSession(account:user,cookie:nil)
+    store.signed = LoginSession(account:user)
     store.profile = try JSONDecoder().decode(Profile.self,from:Data(#"{"name":"me","permissionLevel":1}"#.utf8))
     let dm = "!dm:s",group = "!group:s"
     store.matrix.rooms[dm] = ChatRoom(id:dm)
@@ -239,7 +239,7 @@ private final class StubMatrix: URLProtocol {
         }
         print("PASS · declined LAN certificate stops login before authentication, including separate Controller")
     }
-    store.signed = LoginSession(account:AccountSession(matrix:server,controller:server,accessToken:"",userID:"@me:s"),cookie:nil)
+    store.signed = LoginSession(account:AccountSession(matrix:server,controller:server,accessToken:"",userID:"@me:s"))
     let id = "!r:s"
     var room = ChatRoom(id:id)
     room.members = ["@me:s":"用户","@bot:s":"助手"]

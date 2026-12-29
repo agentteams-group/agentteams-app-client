@@ -44,13 +44,13 @@ suspend fun ApiClient.personalIndex(s: AccountSession, human: String, previous: 
     return FileIndex(results, cursor = next)
 }
 
-suspend fun ApiClient.teamIndex(s: AccountSession, view: DashboardSession, team: String, previous: FileIndex? = null): FileIndex {
+suspend fun ApiClient.teamIndex(s: AccountSession, team: String, previous: FileIndex? = null): FileIndex {
     val results = previous?.entries.orEmpty().toMutableMap()
     val remaining = ArrayDeque(previous?.pending ?: listOf(emptyList()))
     // Dashboard only lists direct children. Bound requests until the user asks for more.
     repeat(8) {
         val directory = remaining.removeFirstOrNull() ?: return FileIndex(results)
-        for (entry in teamFiles(s, view, team, directory)) {
+        for (entry in teamFiles(s, team, directory)) {
             val path = directory + entry.name
             val key = path.joinToString("/") + if (entry.isDirectory) "/" else ""
             if (results.put(key, path to entry) == null && entry.isDirectory) remaining.addLast(path)

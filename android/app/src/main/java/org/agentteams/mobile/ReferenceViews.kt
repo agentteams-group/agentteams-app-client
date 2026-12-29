@@ -48,7 +48,7 @@ internal val referenceSaver = Saver<List<FileReference>, String>(
 
 @Composable internal fun ReferenceList(refs: List<FileReference>, team: Team?, state: AppState, model: AppViewModel,
     thumbnails: ChatThumbnails, preview: (FileReference) -> Unit) {
-    val canLoad = state.session?.dashboard != null && !state.storageExpired
+    val canLoad = state.session != null
     val media = refs.filter { canLoad && it.belongsTo(team) }
     val images = media.filter { it.name.substringAfterLast('.').lowercase() in setOf("jpg","jpeg","png","webp","gif") && (it.size ?: 0) in 1L..16_777_216L }
     val videos = media.filter { isVideoFile(it.name) }
@@ -215,10 +215,6 @@ internal val referenceSaver = Saver<List<FileReference>, String>(
     val path = ref.pathFor(team)
     if (team == null || path == null) {
         LaunchedEffect(Unit) { close() }
-    } else if (state.session?.dashboard == null || state.storageExpired) {
-        AlertDialog(onDismissRequest = close, title = { Text("连接团队文件区") },
-            text = { Column(Modifier.verticalScroll(rememberScrollState())) { StorageConnection(state, model::loginStorage) } },
-            confirmButton = { TextButton(onClick = close) { Text("返回会话") } })
     } else {
         val request = remember(ref.key, team.name) {
             PreviewRequest(ref.name, origin = team.title) { model.workspaceFile(path, team.name) }

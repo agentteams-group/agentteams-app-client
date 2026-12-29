@@ -41,7 +41,7 @@ private final class HistoryPages:URLProtocol {
     config.protocolClasses = [HistoryPages.self]
     let store = Workspace(restore:false,api:APIClient(transport:URLSession(configuration:config)))
     let server = try ServerAddress("https://example.invalid")
-    store.signed = LoginSession(account:AccountSession(matrix:server,controller:server,accessToken:"",userID:"@me:s"),cookie:nil)
+    store.signed = LoginSession(account:AccountSession(matrix:server,controller:server,accessToken:"",userID:"@me:s"))
     let id = "!room:s"
     func sync(_ time:Int,_ text:String,_ cursor:String,limited:Bool) throws {
         let value = """

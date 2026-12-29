@@ -77,7 +77,7 @@ package final class SpeechWAV {
 extension APIClient {
     public func transcribeSpeech(_ audio:Data,language:String,session:AccountSession) async throws -> String {
         try Task.checkCancellation()
-        let (data,_) = try await dashboardRequest(session,route:["agentteams","speech"],
+        let (data,_) = try await serviceRequest(session,route:["speech"],
             query:["language":language],data:audio,mime:"audio/wav")
         struct Result:Decodable { let text:String }
         let text = try JSONDecoder().decode(Result.self,from:data).text.trimmingCharacters(in:.whitespacesAndNewlines)

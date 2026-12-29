@@ -1,12 +1,5 @@
 import Foundation
 
-// Only the explicitly linked account carries a Dashboard cookie. It stays in the session vault.
-struct DashboardAccess: Codable, Sendable {
-    let id: UUID
-    let cookie: String
-    let matrixToken: String
-}
-
 public struct TeamFile: Identifiable, Hashable, Sendable {
     public let team, root: String
     public let components: [String]
@@ -25,30 +18,18 @@ public struct TeamFile: Identifiable, Hashable, Sendable {
 }
 
 extension APIClient {
-    func dashboardURLRequest(_ session: AccountSession, route: [String], query: [String:String]) throws -> URLRequest {
+    func serviceURLRequest(_ session: AccountSession, route: [String], query: [String:String]) throws -> URLRequest {
         guard route.allSatisfy(TeamFile.valid) else { throw APIError.invalidAddress }
-        if session.unifiedGateway && route.starts(with:["agentteams","avatars"]) {
-            let url = session.controller.url(["api","v1"] + route.dropFirst(),query:query)
-            var request = URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData)
-            request.httpShouldHandleCookies = false
-            request.setValue("Bearer " + session.accessToken,forHTTPHeaderField:"Authorization")
-            return request
-        }
-        let url = session.controller.url(["dashboard","api"] + route + [""], query: query)
+        let url = session.controller.url(["api","v1"] + route, query: query)
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpShouldHandleCookies = false
-        if session.unifiedGateway && route.first == "agentteams" {
-            request.setValue("Bearer " + session.accessToken, forHTTPHeaderField: "Authorization")
-        } else if route != ["auth","login"] {
-            guard let access = session.dashboard else { throw APIError.http(401,"Dashboard") }
-            request.setValue(access.cookie, forHTTPHeaderField: "Cookie")
-        }
+        request.setValue("Bearer " + session.accessToken, forHTTPHeaderField:"Authorization")
         return request
     }
 
-    func dashboardRequest(_ session: AccountSession, route: [String], query: [String:String] = [:],
+    func serviceRequest(_ session: AccountSession, route: [String], query: [String:String] = [:],
                                   data: Data? = nil, mime: String = "application/json") async throws -> (Data, HTTPURLResponse) {
-        var request = try dashboardURLRequest(session,route:route,query:query)
+        var request = try serviceURLRequest(session,route:route,query:query)
         if let data {
             request.httpMethod = "POST"
             request.httpBody = data
@@ -58,47 +39,13 @@ extension APIClient {
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
             let detail = try? JSONDecoder().decode([String:JSONValue].self, from: bytes)
-            throw APIError.http(http.statusCode, detail?["error"]?.string ?? "Dashboard")
+            throw APIError.http(http.statusCode, detail?["error"]?.string ?? "Controller")
         }
         return (bytes, http)
     }
 
-    public func connectDashboard(_ session: AccountSession, password: String) async throws -> AccountSession {
-        let login = try JSONEncoder().encode(["username":session.userID, "password":password])
-        let (data, http) = try await dashboardRequest(session, route:["auth","login"], data:login)
-        let result = try JSONDecoder().decode([String: JSONValue].self, from:data)
-        guard let url = http.url, let raw = http.value(forHTTPHeaderField:"Set-Cookie"),
-              let cookie = HTTPCookie.cookies(withResponseHeaderFields:["Set-Cookie":raw], for:url)
-                .first(where: { $0.name == "at_dash_sess" && !$0.value.isEmpty }),
-              !cookie.isSecure || url.scheme == "https" else { throw APIError.invalidResponse }
-        let identity = result["matrix"]?.object
-        let sameAccount = identity?["userId"] == .string(session.userID) && result["mode"] == .string("matrix")
-        let token = sameAccount ? identity?["accessToken"]?.string ?? "" : ""
-        var linked = session
-        linked.dashboard = DashboardAccess(id: UUID(), cookie: cookie.name + "=" + cookie.value, matrixToken: token)
-        do {
-            guard result["success"] == .bool(true), sameAccount, !token.isEmpty, token != session.accessToken else {
-                throw APIError.invalidResponse
-            }
-            let profile = try await me(session)
-            guard result["user"]?.object?["username"] == .string(profile.name) else { throw APIError.invalidResponse }
-            return linked
-        } catch {
-            await logoutDashboard(linked)
-            throw error
-        }
-    }
-
-    public func logoutDashboard(_ session: AccountSession) async {
-        guard let access = session.dashboard else { return }
-        _ = try? await dashboardRequest(session, route:["auth","logout"], data:Data("{}".utf8))
-        guard !access.matrixToken.isEmpty, access.matrixToken != session.accessToken else { return }
-        _ = try? await request([String:JSONValue].self, server: session.matrix, path:["_matrix","client","v3","logout"],
-                               token:access.matrixToken, method:"POST", body:[:])
-    }
-
-    public func dashboardAvatar(_ session: AccountSession, name: String, agent: Bool) async throws -> Data {
-        try await dashboardRequest(session, route:["agentteams","avatars",agent ? "agent" : "human",name]).0
+    public func accountAvatar(_ session: AccountSession, name: String, agent: Bool) async throws -> Data {
+        try await serviceRequest(session, route:["avatars",agent ? "agent" : "human",name]).0
     }
 
     public func teamFiles(_ session: AccountSession, team: Team, folder: [String], includeMarkers: Bool = false) async throws -> [TeamFile] {
@@ -114,7 +61,7 @@ extension APIClient {
         guard folder.allSatisfy(TeamFile.valid), TeamFile.valid(team.name), TeamFile.valid(team.title) else {
             throw APIError.invalidAddress
         }
-        let (bytes, _) = try await dashboardRequest(session, route:["agentteams","collaboration-files"],
+        let (bytes, _) = try await serviceRequest(session, route:["collaboration-files"],
                                                     query:["team":team.name, "prefix":folder.joined(separator:"/")])
         let list = try JSONDecoder().decode(Listing.self, from: bytes)
         guard list.root == "teams/\(team.title)/shared/" else { throw APIError.invalidResponse }
@@ -132,7 +79,7 @@ extension APIClient {
         guard !file.directory, !file.components.isEmpty, file.components.allSatisfy(TeamFile.valid) else {
             throw APIError.invalidAddress
         }
-        return try await dashboardRequest(session, route:["agentteams","collaboration-files"],
+        return try await serviceRequest(session, route:["collaboration-files"],
                                           query:["team":file.team,"key":file.key]).0
     }
 }
@@ -179,7 +126,7 @@ extension APIClient {
         var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(name)\"\r\nContent-Type: \(mime)\r\n\r\n".utf8)
         body.append(data)
         body.append(Data("\r\n--\(boundary)--\r\n".utf8))
-        let (response, _) = try await dashboardRequest(session, route:["agentteams","collaboration-files"],
+        let (response, _) = try await serviceRequest(session, route:["collaboration-files"],
             query:["team":team.name,"prefix":directory.rawValue + "/"], data:body, mime:"multipart/form-data; boundary=\(boundary)")
         let result = try JSONDecoder().decode([String:String].self,from:response)
         guard let parts = result["key"]?.components(separatedBy:"/"), parts.count == 2,
