@@ -179,7 +179,8 @@ package struct SecureInputTicket: Decodable, Sendable {
     package var showsDestination: Bool { isMCPUpdate || isBinding }
     package var isPassword: Bool { (isMCPUpdate && credentialType == "basic") || provider == "agent-env" || provider == "mcp-header" }
     package var statusLabel: String {
-        showsDestination && status == .conflict ? "目标已变化，请重新发起" : status.label
+        if deviceProvider == .chatGPT && status == .saved { return "已完成授权" }
+        return showsDestination && status == .conflict ? "目标已变化，请重新发起" : status.label
     }
     package func valid(_ credential: String) -> Bool { !usesExternalLogin && SecureInputEnvelope.valid(credential,password:isPassword) }
     package var label: String { copy(display?.label, limit:32) ?? "凭证" }

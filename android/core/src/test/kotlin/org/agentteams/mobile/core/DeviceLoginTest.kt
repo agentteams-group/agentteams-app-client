@@ -11,6 +11,14 @@ class DeviceLoginTest {
     private fun card(provider: String, member: String = "dev", expires: String = "2099-01-01T00:00:00Z") =
         SecureInputTicket(id, "@admin:s", provider, member, member, "native://$provider/dev", expires, "pending")
 
+    @Test fun confirmedDeviceLoginShowsReceipt() {
+        val ticket = SecureInputTicket(id, "@admin:s", "chatgpt-worker", "dev", "dev",
+            "native://chatgpt-worker/dev", "2026-01-01T00:00:00Z", "saved")
+        ticket.check(id, "@admin:s")
+        assertEquals("已完成授权", ticket.statusLabel)
+        assertFalse(ticket.canEnter())
+    }
+
     @Test fun qoderWorkerGrant() {
         val ticket = card("qoder-subscription-worker")
         ticket.check(id, "@admin:s")

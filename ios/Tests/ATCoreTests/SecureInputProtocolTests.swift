@@ -113,14 +113,18 @@ struct SecureInputProtocolTests {
 
 extension SecureInputProtocolTests {
     @Test func deviceLoginIsBoundToOneMemberAndRecipient() throws {
-        func ticket(_ endpoint: String) throws -> SecureInputTicket {
+        func ticket(_ endpoint: String, status: String = "pending") throws -> SecureInputTicket {
             let body = ["id":id,"recipient":"@alice:test","provider":"chatgpt-worker","name":"dev","target":"dev",
-                        "endpoint":endpoint,"expiresAt":"2030-01-01T00:00:00Z","status":"pending"]
+                        "endpoint":endpoint,"expiresAt":"2030-01-01T00:00:00Z","status":status]
             return try JSONDecoder().decode(SecureInputTicket.self,from:JSONSerialization.data(withJSONObject:body))
         }
         let item = try ticket("native://chatgpt-worker/dev")
         try item.check(id:id,recipient:"@alice:test")
         #expect(item.isDeviceLogin)
+        let saved = try ticket("native://chatgpt-worker/dev", status:"saved")
+        try saved.check(id:id,recipient:"@alice:test")
+        #expect(saved.statusLabel == "已完成授权")
+        #expect(!saved.canEnter)
         #expect(!item.valid("ABCD-1234"))
         #expect(throws: (any Error).self) { try item.seal("ABCD-1234") }
         #expect(throws: (any Error).self) { try item.check(id:id,recipient:"@bob:test") }
